@@ -72,7 +72,7 @@ def parser() -> argparse.ArgumentParser:
     )
     discover.add_argument("--json", action="store_true")
     discover.add_argument("--instance", help="Resolve one original instance's installed executable")
-    discover.add_argument("--driver", choices=["codex", "claude"], default="codex")
+    discover.add_argument("--driver", choices=["codex", "claude", "acp"], default="codex")
     diagnostic = commands.add_parser("diagnose", help="Explicit native handshake; no model task")
     diagnostic.add_argument("--instance", required=True)
     run = commands.add_parser("run", help="Run the Connector")
@@ -381,7 +381,11 @@ def main(argv: list[str] | None = None) -> int:
                         if not directory.is_absolute() or not directory.is_dir():
                             raise ValueError("Choose an existing task directory")
                         cwd = str(directory)
-                    arguments = value.get("args", original.args)
+                    # An ACP candidate carries the arguments that start its ACP server.
+                    chosen_args = "args" in value or bool(candidate and "args" in candidate)
+                    arguments = value.get(
+                        "args", candidate["args"] if chosen_args and candidate else original.args
+                    )
                     if not isinstance(arguments, list) or not all(
                         isinstance(argument, str) for argument in arguments
                     ):
@@ -415,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
                                 socket=existing.socket,
                                 endpoint=existing.endpoint,
                                 cwd=spec.cwd if "cwd" in value else existing.cwd,
-                                args=spec.args if "args" in value else existing.args,
+                                args=spec.args if chosen_args else existing.args,
                                 label=spec.label if "label" in value else existing.label,
                                 command=(
                                     spec.command
