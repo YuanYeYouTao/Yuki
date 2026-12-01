@@ -1,6 +1,6 @@
 # ACP 本机 Agent 扫描、Antigravity 接入与 ACP v2 评估任务书（2026-12-01）
 
-> 状态：**第 2 版，方案 A＋C 已在本地实施并验证，未提交、未发布**（实施记录见 §13）。方案 B 的真实委派验收（D10）未做。没有修改配置或生产数据。
+> 状态：**第 2 版，方案 A＋C 已合并并装到所有者的 Mac**：后端 #742（`9b6de989`，连接器 0.10.0）、Yuki-Desktop #101（`c0f89dc`）；实施与交付记录见 §13、§14。方案 B 的真实委派验收（D10）未做。服务器代码未改，没有部署 Bot，没有修改配置或生产数据。
 > **所有者决定（2026-12-01）**：D1 同意，ACP v2 不做；随后所有者决定实施方案 A＋C（启动参数没有引导，没人知道要填 `acp`）。
 > 补充事实：Desktop 的“选择程序”用 Electron `showOpenDialog` 且没有设 `noResolveAliases`，macOS 上选 `/opt/homebrew/bin/agy` 会被解析成带版本号的 `Caskroom/…/.homebrew-command-wrappers/agy`；`brew upgrade` 删掉旧版本目录后实例会失效，需重新选择程序。已在方案 C 中处理（§13）。
 > 撰写：Claude Code，模型 Claude Opus 5.5（`claude-opus-5-5`）。
@@ -356,3 +356,11 @@ v2 有真实收益：幂等键、原生排队和改向、`messageId`。但同时
 - 未做：Windows 实机（S9 只在 macOS 上模拟 `win32` 路径）、Linux 实机、真实 `agy` 委派（V1–V9）、Desktop 打包与签名。
 
 **未提交、未推送、未发布**：两个仓库的改动都只在本地分支。连接器发布、Desktop 随附新运行时并打包，另由所有者决定。
+
+## 14. 交付记录（2026-12-01）
+
+- 后端 [#742](https://github.com/YuanYeYouTao/Yuki/pull/742) CI 全绿（含 Windows、macOS、Ubuntu 的连接器任务），squash 合并为 `9b6de989`。连接器↔服务器协议仍为 5，服务器代码未改，没有部署 Bot。
+- Yuki-Desktop #101：契约 pin 到 `9b6de989`（client／admin 契约内容与哈希不变）。pin 推进后，`rich-media.spec.ts` 在三个平台都失败：测试辅助接口 `/__test/media-artifact` 发图片时仍读顶层 `event_id`，而后端 #738 起图片与文字分成两条，顶层没有这个值。改为取最后一条（图片那条）后，本机三个相关 spec 通过，CI 的 Linux、Windows 全部分片通过。mac-arm64 第 3 分片三次都因 GitHub macOS arm64 运行机容量不足，排队 15 分钟后被取消，没有开始执行。改在本机 macOS arm64 跑同一分片：109 通过、2 失败；失败的 `responsive-columns.spec.ts:21`、`voice.spec.ts:103` 在本机的 Desktop main（`d819c5e`）上同样失败，属于本机环境问题。squash 合并为 `c0f89dc`。
+- 本地打包：从 `9b6de989` 重建 `.cache/connector-runtime`（0.10.0）后执行 `package:dir`；用 Yuki Local Signing 签名，`codesign --verify --deep --strict` 通过。替换 `~/Applications/Yuki.app` 前确认连接器名下没有在进行的委派（只有空闲的 `codex app-server proxy` 和手动接入的 `antigravity acp`），用户终端里独立运行的 agy 不受影响。
+- 中途一次打包被 `checkConnectorRuntime` 拒绝：为了核对，直接运行了随附运行时，写入了 269 个 `.pyc`。重建干净的运行时后才打包。以后核对随附运行时，要用复制出来的副本。
+- 待所有者操作：启动时的钥匙串密码（"yuki-desktop Safe Storage"）；在「设定 → 这台电脑」点「更新并保留资料」，把正在使用的连接器从 0.9.9 换成 0.10.0。之前手动接入的 agy 实例记录的是带版本号的 Caskroom 路径，建议编辑该实例，用「寻找本机 ACP Agent」重新选一次，换成 `/opt/homebrew/bin/agy`。

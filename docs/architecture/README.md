@@ -1,6 +1,6 @@
 # 架构文档入口
 
-2026-12-01 [ACP 本机 Agent 扫描与 Antigravity 接入任务书](Yuki-ACP本机Agent扫描与Antigravity接入任务书-2026-12-01.md)：ACP v2 于 2026-11-20 进入 Preview，尚未冻结；Antigravity CLI（`agy acp`）本机实测只讲 v1，现行 v1 驱动可接入，所以 v2 本轮不做（§7 列出影响与启动条件，待所有者确认）。方案：连接器内置常用 ACP Agent 清单，查找 PATH、Homebrew、npm 及 Node 版本管理器、安装脚本目录，与 Codex／Claude 合用一个查找函数；只握手的 ACP 诊断；SDK 1.0.0 → 1.1.0；Desktop 对 ACP 也提供查找；真实 `agy` 验收。所有者同意不做 v2；方案 A＋C（连接器 0.10.0 与 Desktop）已在本地实施并验证，未提交、未发布；真实 `agy` 委派验收未做（§13）。
+2026-12-01 [ACP 本机 Agent 扫描与 Antigravity 接入任务书](Yuki-ACP本机Agent扫描与Antigravity接入任务书-2026-12-01.md)：ACP v2 于 2026-11-20 进入 Preview，尚未冻结；Antigravity CLI（`agy acp`）本机实测只讲 v1，现行 v1 驱动可接入，所以 v2 本轮不做（§7 列出影响与启动条件，待所有者确认）。方案：连接器内置常用 ACP Agent 清单，查找 PATH、Homebrew、npm 及 Node 版本管理器、安装脚本目录，与 Codex／Claude 合用一个查找函数；只握手的 ACP 诊断；SDK 1.0.0 → 1.1.0；Desktop 对 ACP 也提供查找；真实 `agy` 验收。所有者同意不做 v2；方案 A＋C 已合并（#742 `9b6de989`、Yuki-Desktop #101 `c0f89dc`）并装到所有者的 Mac，Bot 未改未部署；真实 `agy` 委派验收未做（§13、§14）。
 
 2026-11-23 [沙箱代理与环境配置任务书](Yuki-沙箱代理与环境配置任务书-2026-11-23.md)：#509、#524 按现行代码逐项核对。#524 除三档资源实测与 Docker Desktop 网络隔离实测外已由 #567、#607、#621–#624 与 Yuki-Desktop 档位选择完成，建议关闭；#509 只补放行配置的那一个代理端点（`YUKI-PROXY` 链）、保存值与环境实际值分开报告（`recreate_required: proxy`）、从沙箱内 `curl` 分段检测（`yuki setup environment-check --network`），不加管理页面、节点池或轮询。待所有者批准；实施在 draft PR #719。
 
