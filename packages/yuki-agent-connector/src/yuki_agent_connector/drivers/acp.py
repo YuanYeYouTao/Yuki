@@ -49,6 +49,13 @@ WORKSPACE_MODE = "workspace-write"
 # (for example after session/set_mode) and usage reports do not.
 TURN_CONTENT = {"agent_message_chunk", "tool_call", "tool_call_update", "plan"}
 ONE_TIME_KINDS = {"allow_once", "reject_once"}
+# A diagnostic handshake ends here; a live agent answers `initialize` in well under it.
+HANDSHAKE_SECONDS = 20.0
+CLIENT_CAPABILITIES = ClientCapabilities(
+    fs=FileSystemCapabilities(read_text_file=True, write_text_file=True),
+    terminal=True,
+)
+CLIENT_INFO = Implementation(name="Yuki Agent Connector", version=__version__)
 
 
 def dump(value: Any) -> Any:
@@ -68,6 +75,48 @@ def ask_override(scope: dict[str, Any] | None, cwd: str) -> dict[str, Any]:
         return {}
     ask = [*SCOPE_ASK, *SCOPE_REPORTED]
     return {"claudeCode": {"options": {"settings": {"permissions": {"ask": ask}}}}}
+
+
+def agent_environment(spec: Instance) -> dict[str, str]:
+    """The command's own directory first: npm, Homebrew and Node version managers install
+    a ``#!/usr/bin/env node`` agent beside its interpreter, which a Desktop-started
+    connector's PATH does not contain."""
+    environment = spec.environment()
+    directories = [str(Path(spec.command).parent), environment.get("PATH", "")]
+    environment["PATH"] = os.pathsep.join(item for item in directories if item)
+    return environment
+
+
+class Handshake:
+    """The client side of a diagnostic handshake: no session, so no agent requests."""
+
+
+async def handshake(spec: Instance) -> dict[str, Any]:
+    """Start the agent, negotiate ACP, stop it. Not login, quota or a delegation."""
+    async with (
+        asyncio.timeout(HANDSHAKE_SECONDS),
+        spawn_agent_process(
+            cast(Client, Handshake()),
+            spec.command,
+            *spec.args,
+            cwd=spec.cwd,
+            env=agent_environment(spec),
+            transport_kwargs={"stderr": asyncio.subprocess.DEVNULL},
+        ) as (connection, _),
+    ):
+        initialized = await connection.initialize(
+            protocol_version=1, client_capabilities=CLIENT_CAPABILITIES, client_info=CLIENT_INFO
+        )
+    if initialized.protocol_version != 1:
+        raise DriverError(
+            "native_protocol_unsupported", "ACP agent did not negotiate protocol version 1"
+        )
+    info = initialized.agent_info
+    return {
+        "protocol": initialized.protocol_version,
+        "agent": {"name": info.name, "version": info.version} if info else None,
+        "auth_methods": [method.id for method in initialized.auth_methods or []],
+    }
 
 
 def modes(response: Any) -> list[str]:
@@ -175,18 +224,15 @@ class ACPDriver:
                 self.spec.command,
                 *self.spec.args,
                 cwd=self.spec.cwd,
-                env=self.spec.environment(),
+                env=agent_environment(self.spec),
                 observers=[self.observe],
                 transport_kwargs={"stderr": asyncio.subprocess.DEVNULL},
             ) as (connection, process):
                 self.connection = connection
                 initialized = await connection.initialize(
                     protocol_version=1,
-                    client_capabilities=ClientCapabilities(
-                        fs=FileSystemCapabilities(read_text_file=True, write_text_file=True),
-                        terminal=True,
-                    ),
-                    client_info=Implementation(name="Yuki Agent Connector", version=__version__),
+                    client_capabilities=CLIENT_CAPABILITIES,
+                    client_info=CLIENT_INFO,
                 )
                 if initialized.protocol_version != 1:
                     raise DriverError(

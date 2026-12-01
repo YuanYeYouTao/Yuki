@@ -2,7 +2,7 @@
 
 Yuki 继续运行在服务器，Codex、Claude Code 或 ACP Agent 留在用户电脑。电脑主动连接原 Yuki HTTP 服务上的 `/agents/v1/connect`，不用开放电脑入站端口，不上传原生登录文件，也不用在服务器安装 Codex。
 
-连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.9.9`，设备协议为 `5`（与 Bot 一次硬切：协议不同的一端在握手时被拒，连接器停在 `protocol_unsupported`，不循环重连；更新较旧的一端）。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
+连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.0`，设备协议为 `5`（与 Bot 一次硬切：协议不同的一端在握手时被拒，连接器停在 `protocol_unsupported`，不循环重连；更新较旧的一端）。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
 
 ## 本机完整访问
 
@@ -124,6 +124,10 @@ yuki-agent-connector instance add --label "ACP Agent" --driver acp --command /pa
 ```
 
 按该程序说明逐项添加`--agent-arg=...`，不统一补`--stdio`；桌面每行一个参数，空行也会传入，不需要时移除。文件与终端回调在这台电脑执行。各 Agent 的 list／load／resume／steer 等能力以实际协商为准，不支持时不暗中改成取消重启或新建会话。
+
+`discover --driver acp --json`（0.10.0 起）按内置清单 [`acp_agents.json`](../../packages/yuki-agent-connector/src/yuki_agent_connector/acp_agents.json) 只读查找常用 ACP Agent（Antigravity `agy acp`、Gemini CLI `gemini --acp`、OpenCode `opencode acp`、`claude-agent-acp`、`codex-acp` 等 16 项），候选带 `args`（进入 ACP 模式的参数）、`agent`、`name` 与 `channel`（`homebrew`、`npm`、`nvm`、`fnm`、`volta`、`mise`、`asdf`、`pnpm`、`bun`、`user`、`app`、`path`，只用于显示）。查找目录与 Codex、Claude 共用：PATH、`~/.local/bin` 等用户目录、Homebrew、npm 全局前缀（`NPM_CONFIG_PREFIX` 或 `~/.npmrc` 的 `prefix`，不运行 npm）、nvm／fnm／mise／asdf 的每个已装版本（新版本在前）、pnpm、Windows 的 `%APPDATA%\npm`、WinGet 链接与 scoop，以及清单项自己的安装目录（如 `%LOCALAPPDATA%\agy\bin`、`~/.opencode/bin`）和 macOS `.app`。扫描不启动任何程序。记录的是找到的路径本身（Homebrew 的 `/opt/homebrew/bin/agy`），不是解析后带版本号的 Caskroom 路径，`brew upgrade` 后实例仍可用。Windows 上 npm 安装的 Agent 只有 `.cmd`，候选改为 PATH 上的 `node.exe` 加包内 `bin` 脚本（来源 `npm-node:<bin>:<包目录>`，升级后按包重新解析脚本），`.cmd` 仍不能选；找不到 `node.exe` 就没有这个候选。`instance configure` 带 ACP 候选时取候选的参数，请求显式给 `args` 时以请求为准。
+
+ACP 驱动启动 Agent 时把命令所在目录放在 PATH 最前：npm、Homebrew 与 Node 版本管理器把 `#!/usr/bin/env node` 脚本和它的 `node` 装在同一目录，而 Desktop 启动的连接器 PATH 只有系统目录。ACP 的 `diagnose --instance ID`（0.10.0 起）只做 `initialize`（20 秒内），返回 Agent 名称、版本、协商的协议版本与 `auth_methods`，随后结束进程，不建会话；找不到程序为 `native_not_installed`，协商结果不是 v1 为 `native_protocol_unsupported`，进程退出、超时或不是 ACP 为 `native_diagnostic_failed`（带 `error_type`）。`available: true` 只表示握手成功，不表示已登录、有额度或委派可用；未登录在第一次建会话时报 `native_login_required`。连接器只讲 ACP v1（SDK `agent-client-protocol` 1.1.0）；v2 仍是 Preview，暂不接入（[任务书](../architecture/Yuki-ACP本机Agent扫描与Antigravity接入任务书-2026-12-01.md)）。
 
 `doctor` 沿各驱动检查原生目标，不发模型任务；默认 Codex 会先准备其官方 daemon，ACP 可启动所选协议程序握手，Claude 用原CLI核认证状态。它不证明模型额度、实际执行或端到端委托已验收。Desktop 保存/删除后沿原设备状态通道刷新，0.4.3 按实例套用变化，不重启其他 Agent、Shell 或文件传输。独立 CLI 的文件变更在后续状态请求或重连时读取；旧运行版本由其原服务重新加载，桌面只报告尚未同步，不接管或自动重启它。
 
@@ -295,6 +299,12 @@ python -m pytest tests/integration/test_local_codex_bridge_live.py -q -s
 
 2026-10-23 在 Windows 上以 `codex-cli 0.163.0` 和连接器 `0.1.0` 完成一次真实模型全链路验收：原生审批经内部问题 ID 回答，隔离目录写入和读回各有一条成功命令回执，最终标记与文件内容一致，原执行终态进入原 Work 的 continuation；测试通过，耗时 34.98 秒。9 条重要事件中含 3 条工具回执，其中首次沙盒执行失败、随后精确授权后的写入与读回成功，失败事实仍保留。该次缓存字段未提供，记录为 unknown。测试只归档自己的新原生会话，未停止用户 daemon；这份记录不涵盖生产上线、真实 QQ 投递、Claude 付费执行或其他 OS 的实机服务验收。
 
+
+## 0.10.0：ACP 本机 Agent 查找与握手诊断
+
+- `discover --driver acp`、ACP 候选参数、共用查找目录、Windows npm Agent 经 `node.exe` 启动、ACP 启动时命令目录前置 PATH 与只握手的 `diagnose`，见上文“通用 ACP”一节。Codex、Claude 的扫描改用同一组目录，nvm 等目录里的安装也能找到；原有来源与升级后重新解析不变。
+- SDK `agent-client-protocol` 1.0.0 → 1.1.0（v1 schema 1.23.0 → 1.35.0），wire 仍为 `protocolVersion=1`；1.1 的破坏性变更只涉及连接器未使用的不稳定特性。
+- 验证：[`test_acp_discovery.py`](../../packages/yuki-agent-connector/tests/test_acp_discovery.py) 先写失败情况（任务书 §8 S1–S11、R1–R4）再实现：假安装树覆盖 Homebrew 包装与升级、重复目录、nvm 多版本、npm 前缀、不可执行文件、扫描不启动进程、Windows npm、nvm 中的 Claude、候选参数写入实例；真实子进程覆盖最小 PATH 下 `#!/usr/bin/env` 脚本启动、握手诊断不建会话、退出／静默／版本不符／缺失四种失败。产物 `test-results/acp-discovery/<platform>.json`。本机真实只读检查（最小 PATH）：找到 `/opt/homebrew/bin/agy`（Homebrew，参数 `acp`），握手为 Antigravity ACP Server 1.5.14、协议 1，产物 `test-results/acp-discovery/real-agy-darwin.json`。未用真实 Antigravity 跑委派。
 
 ## 0.9.9：委派范围放宽组合命令（#647 D1）
 

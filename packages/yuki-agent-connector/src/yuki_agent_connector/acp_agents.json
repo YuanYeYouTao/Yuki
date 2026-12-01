@@ -1,0 +1,110 @@
+[
+  {
+    "id": "antigravity",
+    "name": "Antigravity",
+    "executables": ["agy"],
+    "args": ["acp"],
+    "dirs": {"win32": ["%LOCALAPPDATA%/agy/bin"]}
+  },
+  {
+    "id": "claude-agent-acp",
+    "name": "Claude Code (ACP)",
+    "executables": ["claude-agent-acp"],
+    "args": [],
+    "npm": "@agentclientprotocol/claude-agent-acp"
+  },
+  {
+    "id": "codex-acp",
+    "name": "Codex (ACP)",
+    "executables": ["codex-acp"],
+    "args": [],
+    "npm": "@agentclientprotocol/codex-acp"
+  },
+  {
+    "id": "gemini",
+    "name": "Gemini CLI",
+    "executables": ["gemini"],
+    "args": ["--acp"],
+    "npm": "@google/gemini-cli"
+  },
+  {
+    "id": "copilot",
+    "name": "GitHub Copilot CLI",
+    "executables": ["copilot"],
+    "args": ["--acp"],
+    "npm": "@github/copilot"
+  },
+  {
+    "id": "cursor-agent",
+    "name": "Cursor CLI",
+    "executables": ["cursor-agent"],
+    "args": ["acp"]
+  },
+  {
+    "id": "opencode",
+    "name": "OpenCode",
+    "executables": ["opencode"],
+    "args": ["acp"],
+    "npm": "opencode-ai",
+    "dirs": {"all": ["~/.opencode/bin"]}
+  },
+  {
+    "id": "goose",
+    "name": "Goose",
+    "executables": ["goose"],
+    "args": ["acp"]
+  },
+  {
+    "id": "qwen",
+    "name": "Qwen Code",
+    "executables": ["qwen"],
+    "args": ["--acp"],
+    "npm": "@qwen-code/qwen-code"
+  },
+  {
+    "id": "kimi",
+    "name": "Kimi Code",
+    "executables": ["kimi"],
+    "args": ["acp"],
+    "npm": "@moonshot-ai/kimi-code"
+  },
+  {
+    "id": "auggie",
+    "name": "Augment",
+    "executables": ["auggie"],
+    "args": ["--acp"],
+    "npm": "@augmentcode/auggie"
+  },
+  {
+    "id": "kiro-cli",
+    "name": "Kiro CLI",
+    "executables": ["kiro-cli"],
+    "args": ["acp"]
+  },
+  {
+    "id": "vibe-acp",
+    "name": "Mistral Vibe",
+    "executables": ["vibe-acp"],
+    "args": []
+  },
+  {
+    "id": "junie",
+    "name": "Junie",
+    "executables": ["junie"],
+    "args": ["--acp=true"],
+    "apps": ["Junie.app/Contents/MacOS/junie"]
+  },
+  {
+    "id": "cline",
+    "name": "Cline",
+    "executables": ["cline"],
+    "args": ["--acp"],
+    "npm": "cline"
+  },
+  {
+    "id": "kilo",
+    "name": "Kilo",
+    "executables": ["kilo"],
+    "args": ["acp"]
+  }
+]

@@ -1,13 +1,13 @@
 # Yuki Agent Connector
 
-Connector **0.9.9 / wire protocol 5** connects an existing computer to Yuki through
+Connector **0.10.0 / wire protocol 5** connects an existing computer to Yuki through
 one outbound WSS connection. It provides native Codex, Claude SDK and ACP
 connections, and optional local Shell/file capabilities. It does not
 install the Bot, create another business task system or mirror native histories.
 
 Desktop includes this locked Python runtime for the Connector. No user Python
 installation is required. Independent CLI installations use Python 3.12:
-`uv tool install path/to/yuki_agent_connector-0.9.9-py3-none-any.whl`.
+`uv tool install path/to/yuki_agent_connector-0.10.0-py3-none-any.whl`.
 
 ## Installation and ownership
 
@@ -80,6 +80,16 @@ not different connection modes or proof that a native service is running. Claude
 SDK calls the selected CLI; an npm installation is not an alternative to the SDK.
 ACP starts the selected compatible program with exact ordered arguments. Its flags
 come from that program's documentation, not a universal `--stdio` default.
+`discover --driver acp --json` (0.10.0) looks for the common ACP agents listed in
+`acp_agents.json` (for example `agy acp`, `gemini --acp`, `opencode acp`,
+`claude-agent-acp`, `codex-acp`) in PATH, user bin directories, Homebrew, the npm
+global prefix and every Node version installed by nvm/fnm/mise/asdf, without starting
+anything. Each candidate carries the `args` that start its ACP server; configuring a
+candidate stores them unless `args` is given explicitly. On Windows an npm-installed
+agent runs as `node.exe <package bin script>`. The ACP driver puts the command's own
+directory first on PATH so a `#!/usr/bin/env node` agent finds its interpreter. ACP
+`diagnose` only performs `initialize` and reports the agent's name, version, protocol
+and auth methods; it creates no session and does not prove login.
 
 Desktop starts its Connector with `run --desktop-stdin` and owns the open stdin
 pipe. Desktop exit or loss of that pipe stops this Connector through its normal
