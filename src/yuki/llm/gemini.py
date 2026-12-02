@@ -323,9 +323,8 @@ class GeminiProvider(JSONHTTPProvider):
             )
         truncated = candidate.get("finishReason") == "MAX_TOKENS"
         content = candidate.get("content")
-        if truncated and (
-            content is None or (isinstance(content, dict) and "parts" not in content)
-        ):
+        # A finished turn with nothing left to say (e.g. after `send`) omits its parts.
+        if content is None or (isinstance(content, dict) and "parts" not in content):
             content = {"role": "model", "parts": []}
         if not isinstance(content, dict) or not isinstance(content.get("parts"), list):
             raise LLMInvalidResponseError(
