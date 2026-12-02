@@ -202,7 +202,7 @@ async def test_auxiliary_session_header_keeps_original_body(database, tmp_path, 
                     try:
                         with model_dispatch_guard(control.validate):
                             result = await StructuredTaskRunner(models).run(
-                                task=ModelTask.UTILITY_STRUCTURED,
+                                task=ModelTask.MEMORY_EXTRACTION,
                                 instruction="读取所提供的原资料并返回结果。",
                                 structured_input={
                                     "work_id": control.current["id"],
@@ -230,7 +230,7 @@ async def test_auxiliary_session_header_keeps_original_body(database, tmp_path, 
                     else None
                 )
                 result = await StructuredTaskRunner(models).run(
-                    task=ModelTask.UTILITY_STRUCTURED,
+                    task=ModelTask.MEMORY_EXTRACTION,
                     instruction="读取所提供的原资料并返回结果。",
                     structured_input={"event_id": events[0].id},
                     output_model=_StructuredResult,

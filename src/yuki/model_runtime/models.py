@@ -22,7 +22,6 @@ class ModelTask(StrEnum):
     MEMORY_SELF_REFLECTION = "memory_self_reflection"
     MEMORY_DREAM = "memory_dream"
     PLUGIN_AGENT_SESSION = "plugin_agent_session"
-    UTILITY_STRUCTURED = "utility_structured"
 
 
 class ModelRequestKind(StrEnum):

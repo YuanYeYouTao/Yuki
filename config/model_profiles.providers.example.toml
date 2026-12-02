@@ -70,7 +70,6 @@ plugin_agent_session = "main"
 memory_extraction = "background_tasks"
 memory_self_reflection = "self_reflection"
 memory_dream = "background_tasks"
-utility_structured = "background_tasks"
 
 # Optional, explicit fallback chain per task (default: none). A fallback is tried only
 # when the previous profile certainly did not accept the request (connection, proxy or

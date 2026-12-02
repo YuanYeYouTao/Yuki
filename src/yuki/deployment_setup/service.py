@@ -68,7 +68,6 @@ _FLASH_TASKS = frozenset(
         ModelTask.MEMORY_EXTRACTION,
         ModelTask.MEMORY_SELF_REFLECTION,
         ModelTask.MEMORY_DREAM,
-        ModelTask.UTILITY_STRUCTURED,
     }
 )
 

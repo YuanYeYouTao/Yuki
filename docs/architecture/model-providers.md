@@ -30,6 +30,9 @@ ASR 可明确选择 `chat_completions` 或 `audio_transcriptions`，Embedding �
 主 Agent、插件、自动化、记忆、媒体与 Work 共用原执行层，不按消息内容自动选择模型。
 每个用途还可显式配置一条有序备用链，只在请求确定未被受理时使用，见[显式备用链](#显式备用链)。
 部署向导可选择主模型供应商和协议；多个 Profile 可分别配置 endpoint、密钥环境变量和任务路由。
+任务路由只有 `chat_agent`、`memory_extraction`、`memory_self_reflection`、`memory_dream`、
+`plugin_agent_session`。已删除的 `conversation_compaction` 与无调用方的 `utility_structured`
+在旧 TOML 中的路由和备用链读取时跳过并警告，管理 API 下次保存即从文件移除。
 默认示例仍是 DeepSeek，不会自动覆盖部署中的 `.env`、模型路由或人格提示词。
 部署文件统一为 `webui-config/model_profiles.toml`，API Key sidecar 与它同目录；旧部署
 `config/model_profiles.toml` 的迁移步骤见[运维说明](../operations/model-profile-path-migration.md)。
@@ -246,8 +249,7 @@ DeepSeek Responses 与其他协议保留各自的声明方式。
 ## 私有状态与恢复
 
 公共和私有 compact 都使用当前 Main Profile 的超时、输出与思考设置，沿原 system、
-工具、会话元数据和协议派发。没有独立 conversation_compaction 路由或摘要输出预算；
-旧 TOML 路由跳过并警告一次。自动 compact 由统一的 `context.compact_trigger_tokens`
+工具、会话元数据和协议派发。没有独立 conversation_compaction 路由或摘要输出预算。自动 compact 由统一的 `context.compact_trigger_tokens`
 提前触发，默认 `96000`（`CONTEXT_COMPACT_TRIGGER_TOKENS`）；触发值不充当容量上限或摘要目标。
 手动命令仅处理公共历史。硬容量由 Profile 的 `max_input_tokens`、`context_window_tokens`
 和本次输出额度计算，未声明项保持未知，不从模型名称猜容量，也不补隐含默认窗口。

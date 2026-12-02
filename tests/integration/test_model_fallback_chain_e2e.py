@@ -1084,7 +1084,6 @@ memory_extraction = "head"
 memory_self_reflection = "head"
 memory_dream = "head"
 plugin_agent_session = "head"
-utility_structured = "head"
 
 {fallbacks}
 """
