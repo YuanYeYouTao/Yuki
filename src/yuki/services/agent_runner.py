@@ -155,6 +155,9 @@ class AgentRunResult:
 
 
 class AgentToolBackend(CoordinatedToolBackend, Protocol):
+    # Delivered ``send`` parts of this execution, counted where each send settles.
+    messages_sent: int = 0
+
     async def execute_call(self, invocation: Invocation) -> str: ...
 
     async def render_result(self, outcome: ToolExecutionResult) -> str:
@@ -302,6 +305,8 @@ class AgentRunner:
                 origin=runtime.origin.value,
             ) as span:
                 result = await self._run_with_receipts(initial_messages, runtime, tools)
+                if tools is not None:
+                    result = replace(result, messages_sent=tools.messages_sent)
                 span.result = {
                     "tool_calls_used": result.tool_calls_used,
                     "model_requests": result.model_requests,
