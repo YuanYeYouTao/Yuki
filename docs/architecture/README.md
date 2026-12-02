@@ -1,5 +1,7 @@
 # 架构文档入口
 
+2026-12-02 [执行压缩反复触发修复任务书](Yuki-执行压缩反复触发修复任务书-2026-12-02.md)：私聊 `3a45e0` 公共历史略低于整理触发值，轮中几个工具轮就越线；请求带 Provider 原生 continuation 时公共压缩被 `continuation is None` 与公共规划的非 `ChatMessage` 私有尾两处排除，只剩执行压缩，它只整理小私有尾，每个工具轮都再买一次（12-02 42 次 E、0 次 P）。所有者同意的方向已核实：两处限制来自 `e06f144b`，担心丢原生状态，而 E 每次都已换链并用 `_native_tail_items` 转 portable 证据；P 复用同一转换，删除两处限制和随之恒真的硬容量交接条件，普通轮在内存保留各响应的可移植调用。顺带修复 Work 轮中采用 P 后两份 projection 发布按同一旧 revision 准备导致的 `ProjectionConflict`（删去轮中采用后的整份重提交）。Work 唤醒续跑仍只走 E（§9）。实施在 `fix/compact-thrash`，未合并、未部署。
+
 2026-12-01 [ACP 本机 Agent 扫描与 Antigravity 接入任务书](Yuki-ACP本机Agent扫描与Antigravity接入任务书-2026-12-01.md)：ACP v2 于 2026-11-20 进入 Preview，尚未冻结；Antigravity CLI（`agy acp`）本机实测只讲 v1，现行 v1 驱动可接入，所以 v2 本轮不做（§7 列出影响与启动条件，待所有者确认）。方案：连接器内置常用 ACP Agent 清单，查找 PATH、Homebrew、npm 及 Node 版本管理器、安装脚本目录，与 Codex／Claude 合用一个查找函数；只握手的 ACP 诊断；SDK 1.0.0 → 1.1.0；Desktop 对 ACP 也提供查找；真实 `agy` 验收。所有者同意不做 v2；方案 A＋C 已合并（#742 `9b6de989`、Yuki-Desktop #101 `c0f89dc`）并装到所有者的 Mac，Bot 未改未部署；真实 `agy` 委派验收未做（§13、§14）。
 
 2026-11-23 [沙箱代理与环境配置任务书](Yuki-沙箱代理与环境配置任务书-2026-11-23.md)：#509、#524 按现行代码逐项核对。#524 除三档资源实测与 Docker Desktop 网络隔离实测外已由 #567、#607、#621–#624 与 Yuki-Desktop 档位选择完成，建议关闭；#509 只补放行配置的那一个代理端点（`YUKI-PROXY` 链）、保存值与环境实际值分开报告（`recreate_required: proxy`）、从沙箱内 `curl` 分段检测（`yuki setup environment-check --network`），不加管理页面、节点池或轮询。待所有者批准；实施在 draft PR #719。

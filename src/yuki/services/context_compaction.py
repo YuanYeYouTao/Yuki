@@ -337,6 +337,8 @@ def public_compact_plan(
     input_budget: int | None,
     prepare: Callable[[ChatRequest], ChatRequest],
     focus: str = "",
+    responses: tuple[ChatMessage, ...] = (),
+    call_key: Callable[[str], str] | None = None,
 ) -> ExecutionCompactPlan:
     instruction = PUBLIC_COMPACT_INSTRUCTION + ("\n整理重点：" + focus if focus else "")
     fragments = tuple(context.fragments.iter_fragments())
@@ -368,13 +370,28 @@ def public_compact_plan(
             continuation_items=(),
         )
         retained = FrozenFragments.from_blocks((fragments[boundary:],))
-        private = original.entries()[len(initial) :]
-        if any(not isinstance(item, ChatMessage) for item in private):
-            raise WorkCapacityError("model_request_capacity")
+        entries = original.entries()
+        private = tuple(item for item in entries[len(initial) :] if isinstance(item, ChatMessage))
+        if len(private) != len(entries) - len(initial):
+            # Like E, retire the native chain: opaque provider state never moves
+            # onto the new public prefix; this turn's settled rounds continue as
+            # the same portable evidence, with the original call keys.
+            recorded, _, last_response = _recorded_rounds(entries, len(initial), responses)
+            private = tuple(
+                item.message
+                for item in _native_tail_items(
+                    entries[len(initial) :],
+                    recorded,
+                    last_response,
+                    call_key,
+                    offset=len(initial),
+                    keep_from=len(entries),
+                )
+            )
         return ExecutionCompactPlan(
             request,
             prefix,
-            tuple(item for item in private if isinstance(item, ChatMessage)),
+            private,
             {
                 "conversation_id": context.version.conversation_id,
                 "generation": context.version.generation,
@@ -488,6 +505,43 @@ def _native_tail_items(
             )
     flush_round()
     return tuple(result)
+
+
+def _recorded_rounds(
+    entries: tuple[ChatMessage | FunctionCallOutput | ProviderContinuation, ...],
+    initial_count: int,
+    responses: tuple[ChatMessage, ...],
+) -> tuple[dict[int, ChatMessage], int | None, ChatMessage | None]:
+    """Portable calls of each native response, from the existing observation journal.
+
+    Returns the checkpoint-indexed responses and this turn's last response
+    (index and message), whose round may not be observed by the normal Main yet.
+    """
+    checkpoints = [
+        index for index, entry in enumerate(entries) if isinstance(entry, ProviderContinuation)
+    ]
+    recorded = (
+        dict(zip(checkpoints[-len(responses) :], responses[-len(checkpoints) :], strict=False))
+        if responses
+        else {}
+    )
+    last_index = next(
+        (
+            index
+            for index in range(len(entries) - 1, initial_count - 1, -1)
+            if index in recorded
+            or (isinstance(entry := entries[index], ChatMessage) and entry.role == "assistant")
+        ),
+        None,
+    )
+    last = (
+        recorded[last_index]
+        if last_index in recorded
+        else cast(ChatMessage, entries[last_index])
+        if last_index is not None
+        else None
+    )
+    return recorded, last_index, last
 
 
 def _message_key(message: ChatMessage) -> tuple[object, ...]:
@@ -605,13 +659,8 @@ def execution_compact_plan(
                 # beyond the Host checkpoint already substituted into this chain.
                 minimum_boundary += 1
                 checkpoint_cost = message_token_cost(first)
-    checkpoints = [
-        index for index, entry in enumerate(entries) if isinstance(entry, ProviderContinuation)
-    ]
-    recorded = (
-        dict(zip(checkpoints[-len(responses) :], responses[-len(checkpoints) :], strict=False))
-        if responses
-        else {}
+    recorded, last_response_index, last_response = _recorded_rounds(
+        entries, len(initial), responses
     )
     counter = RequestTokenCounter(
         prepare(replace(main_request, messages=(), continuation=None, continuation_items=()))
@@ -644,22 +693,6 @@ def execution_compact_plan(
             candidates.append(index + 1)
     if pending or not candidates:
         raise WorkCapacityError("model_request_capacity")
-    last_response_index = next(
-        (
-            index
-            for index in range(len(entries) - 1, len(initial) - 1, -1)
-            if index in recorded
-            or (isinstance(entry := entries[index], ChatMessage) and entry.role == "assistant")
-        ),
-        None,
-    )
-    last_response = (
-        recorded[last_response_index]
-        if last_response_index in recorded
-        else cast(ChatMessage, entries[last_response_index])
-        if last_response_index is not None
-        else None
-    )
     keep_from = (
         last_response_index
         if last_response_index is not None
