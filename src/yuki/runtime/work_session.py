@@ -256,9 +256,9 @@ class WorkSession:
         if row:
             self.uses_recovery_transcript = True
             value = json.loads(row["payload_json"])
-            # Every protocol, with or without a provider continuation, resumes by
-            # appending to this original chain (#646). Only an adopted public
-            # compaction below moves the activation onto the new public prefix.
+            # The original chain is read to settle its calls and receipts. Unsettled
+            # calls, Provider pause replay and child Works continue on it; a paired
+            # root Work moves onto the current public composition below.
             self.transcript = decode_transcript(value["transcript"])
             metadata = value.get("metadata", {})
             self.handoff_work_id = metadata.get("handoff_work_id")
@@ -276,7 +276,6 @@ class WorkSession:
             self.source_keys = list(metadata.get("source_keys", []))
             self.input_ids = list(metadata.get("input_ids", []))
             compact = self.progress.get("context_compaction")
-            public_adopted = False
             if compact is not None and compact.get("phase") != "paired":
                 if (
                     public_compaction is not None
@@ -311,7 +310,6 @@ class WorkSession:
                     # first item after the old public prefix.
                     extras = extras[1:]
                     initial = TurnTranscript((*adopted, *extras))
-                    public_adopted = True
             await control.refresh_effects()
             # Pair recorded/unknown outcomes. A definitely undispatched call
             # still belongs to the original paid response; retain the whole
@@ -369,13 +367,14 @@ class WorkSession:
                 and not self.progress.get("provider_pause_replay")
             ):
                 # Resolve the old response against its original call keys. No old
-                # tool is executed again; the next request appends to this chain.
+                # tool is executed again.
                 if value["pending"]:
                     await self.save("paired")
-                if public_adopted:
-                    # The compaction moved the shared prefix. Present the original
-                    # unobserved round once on the adopted public history. Never
-                    # copy the creation-time chat or opaque provider continuation.
+                if not control.lease.work_id:
+                    # A paired root Work continues on the current public composition:
+                    # the original unobserved round is presented once as portable
+                    # evidence. Never copy the creation-time chat or opaque provider
+                    # continuation. A child Work appends to its private chain.
                     await self.rebase_business(initial)
         if control.current is not None and not self.uses_recovery_transcript:
             await self._append_business_material()
@@ -404,7 +403,7 @@ class WorkSession:
         return self.transcript
 
     async def rebase_business(self, initial: TurnTranscript) -> None:
-        """Continue a fully paired protocol on an adopted public compaction."""
+        """Continue a fully paired root Work on the current public composition."""
         assert self.transcript is not None
         unobserved_round = self._unobserved_tool_round()
         previous_chain = self.transcript.chain_id

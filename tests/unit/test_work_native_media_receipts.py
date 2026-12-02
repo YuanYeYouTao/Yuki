@@ -41,7 +41,7 @@ def _image(control, identity):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("crash_phase", ["response", "paired"])
-async def test_root_wakeup_keeps_selected_pixels_on_its_chain_without_old_tool_replay(
+async def test_root_wakeup_keeps_selected_pixels_on_current_composition_without_tool_replay(
     database, tmp_path, crash_phase
 ):
     control, session, _store = await owned_session(database, tmp_path)
@@ -69,16 +69,16 @@ async def test_root_wakeup_keeps_selected_pixels_on_its_chain_without_old_tool_r
     initial = TurnTranscript((ChatMessage("user", "continue original task"),))
     restored = await WorkSession(control, "result-test").restore(initial)
     messages = restored.request().messages
-    # The wakeup appends to the original paid chain (#646): its inbound image and
-    # call stay where they were, the selected pixels follow the result once, and
-    # the original call is paired from its receipt instead of being executed again.
-    assert restored.chain_id == chain
-    assert "continue original task" not in str(messages)
-    assert [image for message in messages for image in message.images] == [old_inbound, image]
-    assert [message.tool_calls for message in messages if message.tool_calls] == [(call,)]
-    assert [message.tool_call_id for message in messages if message.role == "tool"] == [call.id]
-    result_index = next(index for index, message in enumerate(messages) if message.role == "tool")
-    assert image in messages[result_index + 1].images
+    # F18: a paired root wake starts from the current composition (D). The
+    # Host-selected pixels follow once; the retired inbound image, the old call
+    # and its native result are not carried, and nothing is executed again.
+    assert restored.chain_id == initial.chain_id != chain
+    assert messages[0].content == "continue original task"
+    assert [image for message in messages for image in message.images] == [image]
+    assert not any(message.tool_calls or message.role == "tool" for message in messages)
+    assert not any("retired conversation text" in (message.content or "") for message in messages)
+    evidence = [m for m in messages if '"work_unobserved_tool_round"' in (m.content or "")]
+    assert len(evidence) == 1 and call.id in evidence[0].content
     assert executed == 1
     assert control.tools_started == 1
 

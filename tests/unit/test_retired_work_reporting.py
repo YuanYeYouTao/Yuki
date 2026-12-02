@@ -51,9 +51,32 @@ async def test_original_reporting_call_recovers_without_rewriting_paid_input(dat
         await invoke_tool(first, call, AsyncMock(return_value=original_receipt))
 
     resumed = WorkSession(control, first.contract)
-    restored = await resumed.restore(TurnTranscript((ChatMessage("user", "today"),)))
+    fresh = TurnTranscript((ChatMessage("user", "today"),))
+    restored = await resumed.restore(fresh)
     if executed:
-        first.transcript.append_result(call.id, original_receipt)
+        # The original call is settled by its receipt: a paired root wake starts from
+        # the current composition (D) and presents it once as portable evidence under
+        # its original effect key. The paid input is not rewritten or executed again.
+        original_key = first.call_key(call.id)
+        messages = restored.request().messages
+        assert restored.chain_id == fresh.chain_id != first.transcript.chain_id
+        assert messages[0].content == "today" and restored.request().continuation is None
+        assert not any(message.tool_calls or message.role == "tool" for message in messages)
+        [evidence] = [
+            json.loads(message.content)
+            for message in messages
+            if '"work_unobserved_tool_round"' in (message.content or "")
+        ]
+        assert evidence["calls"][0]["effect_key"] == original_key
+        assert evidence["calls"][0]["result"] == original_receipt
+        saved = await _saved(database, control)
+        assert saved["phase"] == "paired"
+        for key in ("work_id", "chain_id", "contract"):
+            assert saved[key] == original[key]
+        after = await control.repository.get(control.current["id"])
+        for key in ("id", "goal", "state", "checkpoint_json", "model_requests", "tool_calls"):
+            assert after[key] == before[key]
+        return
     assert restored.request() == first.transcript.request()
     assert resumed.call_key(call.id) == first.call_key(call.id)
 
@@ -63,20 +86,11 @@ async def test_original_reporting_call_recovers_without_rewriting_paid_input(dat
         )
 
     execute = AsyncMock(side_effect=execute_original)
+    # An original call without any receipt is finished on its own chain (F3).
     result = await invoke_tool(resumed, call, execute)
-    if executed:
-        assert result == original_receipt
-        execute.assert_not_awaited()
-    else:
-        assert "error" not in json.loads(result)
-        execute.assert_awaited_once()
-    saved = await _saved(database, control)
-    if executed:
-        assert saved["phase"] == "paired"
-        for key in ("work_id", "chain_id", "contract"):
-            assert saved[key] == original[key]
-    else:
-        assert saved == original
+    assert "error" not in json.loads(result)
+    execute.assert_awaited_once()
+    assert await _saved(database, control) == original
     after = await control.repository.get(control.current["id"])
     for key in ("id", "goal", "state", "checkpoint_json", "model_requests", "tool_calls"):
         assert after[key] == before[key]

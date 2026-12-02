@@ -77,7 +77,7 @@ created_at/updated_at 是原回执时间，生命周期和计数本身不能证�
 自主触发语义归程序规则。Main、SELF、自动化与子 Agent 复用相同入口。
 角色资料改名或 SOUL 编辑/reload 后，合法新激活使用新值；当前工具往返及原协议请求保持原材料。
 Main 的恢复合同只纳既有 INVARIANT 技术规则、实际模型设置和固定工具合同，SOUL 与名称保存在原请求正文中。
-改名不废弃原已付响应的未决工具尾部或签名，也不使未知派发可重购；新 SOUL 随新链生效：Work 唤醒沿原链追加（不论有无 Provider 原生 continuation），到压缩或合同变化换链时才用新值。
+改名不废弃原已付响应的未决工具尾部或签名，也不使未知派发可重购；新 SOUL 随新链生效：名称、SOUL 与常驻记忆在下一次已配对的 Work 唤醒生效（唤醒以当前组合开新链），尚未结清调用的精确恢复与同一激活内的后续请求仍用原值。
 工具说明使用中性角色称谓，不因改名重建 manifest；历史只认原事件名称快照，不用当前角色名补造旧名。
 桌面与 CLI 共用单 SOUL 读写/重载合同，详见[SOUL 管理与升级](../operations/soul-deployment-20261022.md)。
 Main 的系统约束、
@@ -356,19 +356,24 @@ SDK 先沿原 durable 来源取得实际 Work 租约，再准备上下文和请�
 核验。初始输入没有可容纳的合法切点时仍报告真实容量错误。
 
 恢复从原 journal 核对执行身份、预算、调用和回执；未决协议保持原签名和配对。
-跨唤醒续跑一律按精确恢复处理，不论原检查点有无 Provider 原生 continuation（Responses、Claude
-Messages、Gemini 适配器与带不透明推理状态的 Chat Completions 响应有；普通 Chat Completions 响应没有，
-#646）：接着原链追加，不重建前缀、不改写已付输入。根 Work 在下一次真实模型派发前经公共观察边界
-把原链未见过的新聊天补在末尾（见下文“根 Work 的精确协议恢复”）；Work 材料已在原链中，不再追加
-`work_current_material`，首个请求也不另加参与资料。尚未执行的调用先按原回执
-续跑完，再在同一链上继续。子 Work 不装载公共观察边界，沿私有检查点追加。
+已配对的根 Work 唤醒（原响应的调用都已按原回执配对、不是 Provider 暂停重放、不是子 Work）一律走
+`rebase_business`，不论原检查点有无 Provider 原生 continuation、不按协议区分（2026-12-02
+[Work 唤醒公共前缀重组](Yuki-Work唤醒公共前缀重组任务书-2026-12-02.md)，取代 #646 的“沿原链追加”）：
+本次激活以当前公共组合（与同一时刻用户轮相同的公共历史，恢复时采用了已付公共压缩则为采用后的历史）
+为前缀，接本次运行资料与触发、Host 选中的必要媒体、上一轮尚未观察的工具轮（portable 证据，保原调用键、
+参数与结果）和一份 `work_current_material`（目标、要求、执行检查点、`context_note` 与回执摘要）；
+旧 opaque、签名、思考、创建时聊天和更早各轮工具往返不搬入新链，原件仍在 journal，回执可经
+`get_tasks`、`run_id` 查。`chain_links` 记 `business_resume`。等待期间的新聊天已在组合中，同一激活
+后续请求的观察边界不再重复补入。越线时 P 的前缀匹配成立（#746），整理后仍高于触发值才轮到 E。
+准备阶段（`select_protocol_recovery`）与 `WorkSession.restore` 用同一条件：只有 Provider 暂停重放、
+子 Work 与尚未结清的原调用（无回执或确定未派发）选择精确恢复。
 
-唯一保留的 `rebase_business` 是压缩本身：根 Work 恢复时采用一份已付、有效、尚未配对的公共压缩，
-本次激活以采用后的公共历史为前缀，接上一轮尚未观察的工具轮（portable 证据，保原调用键、参数与
-结果）、Host 选中的必要媒体和一份 `work_current_material`；旧 opaque、签名、思考和创建时聊天不搬入
-新链。准备阶段（`select_protocol_recovery`）对这一种情况照旧组装新的公共上下文，两处判定同一条件。
+精确恢复接着原链追加，不重建前缀、不改写已付输入。尚未执行的调用先按原回执续跑完，再在同一链上
+继续（同一激活不换链）；根 Work 在下一次真实模型派发前经公共观察边界把原链未见过的新聊天补在末尾
+（见下文“根 Work 的精确协议恢复”），首个请求不另加 Work 材料与参与资料。子 Work 不装载公共观察
+边界，沿私有检查点追加。
 
-换新链只有三种情况：恢复合同哈希变化（INVARIANT 技术规则、固定工具声明与 manifest／Script API
+除上述已配对唤醒外，换新链只有三种情况：恢复合同哈希变化（INVARIANT 技术规则、固定工具声明与 manifest／Script API
 revision、web 设置、Profile revision）；来源守卫失败（根 Work 的原来源修订变化且原依赖无法再证明）；
 公共或执行压缩。新链保原 Work ID、预算和回执，`chain_links` 记录 from／to／reason；合同或来源变化时，
 旧链未配对的调用按原 effect key 只读对账，不重发。来源守卫与隐私清退仍按原依赖和隐私代次使旧来源失效，
@@ -446,8 +451,8 @@ epoch；模型原请求链不变。准备期间正文、附件或身份变化，
 writer 与执行时的 owner/fence/generation/期限条件，不以锁外读取代替 CAS。
 
 未决私有协议恢复在公共历史准备前核原 journal、固定合同和持久来源依赖；合法时复用原
-协议，不准备最终不会派发的新公共窗口。业务恢复按上文沿原链追加（仅采用公共压缩时
-`rebase_business`），最近一次私有 compact 检查点仍归原 Work。整理在完整往返边界建立新链，来源冲突不重购已付响应。
+协议，不准备最终不会派发的新公共窗口。已配对的根 Work 按上文以当前公共组合 `rebase_business`，
+最近一次私有 compact 检查点仍归原 Work，随 Work 材料进入新链。整理在完整往返边界建立新链，来源冲突不重购已付响应。
 新 Work source guard 使用 codec 3：普通事件来源按实际 owner、输入、版本和引用核验，
 不绑定无关的诊断 privacy counter；存在 observation 依赖时仍核原隐私依赖。
 旧 codec 2 继续按原完整指纹和原计数围栏读取，不原地升级或用当前上下文重新认证。
@@ -569,7 +574,7 @@ Executor 不在同一物理 attempt 前重复调用它。原 Work source guard �
 临时 projection 准备以同一 guard 的 fork/adopt 保持 stage/rollback，journal 冷恢复重新证明来源。
 这些读取准备不取代派发、journal/publication writer 和效果边界的真实授权与 CAS。
 
-根 Work 的精确协议恢复保留原私有前缀、签名和工具配对；原调用配对后，在下一次真实模型派发前沿同一公共观察边界追加该 Conversation 的新片段。可回收投影缺失时按原内部 Conversation 准备公共历史与摘要，不以空基线代替，也不改写已付输入。原 Work 只增加本次实际交给模型的事件依赖，共享投影中别轮新增的片段不成为它的来源门槛。插件原本未获历史读取时，恢复也不装载公共观察入口。
+根 Work 的精确协议恢复（尚未结清的原调用、Provider 暂停重放）保留原私有前缀、签名和工具配对；原调用配对后，在下一次真实模型派发前沿同一公共观察边界追加该 Conversation 的新片段。可回收投影缺失时按原内部 Conversation 准备公共历史与摘要，不以空基线代替，也不改写已付输入。原 Work 只增加本次实际交给模型的事件依赖，共享投影中别轮新增的片段不成为它的来源门槛。插件原本未获历史读取时，恢复也不装载公共观察入口。
 
 私聊（含 App 私聊）Main 收到首个含 `send` 以外调用的工具批次后、执行该批次之前，Host 先标记该轮已开始效果，再按 `validate_turn_snapshot` 核对版本；
 版本有效时，以预生成的 Work ID 在同一 writer 中提交接纳、接纳前已付模型计量与首份
