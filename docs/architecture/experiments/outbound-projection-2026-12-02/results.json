@@ -1,0 +1,167 @@
+{
+ "date": "2026-12-02",
+ "base": "930292c7 (production image)",
+ "method": "docs/architecture/Yuki-出站消息统一投影任务书-2026-12-02.md §4",
+ "scenarios": {
+  "private": 8,
+  "group": 4
+ },
+ "history_chars_cap": 9000,
+ "tool_count": 20,
+ "conditions": {
+  "old": "Yuki lines as assistant (current projection), production system message",
+  "new": "Yuki lines as user + one contract sentence: 聊天历史中作者为 presence: 的条目（含“主动消息”）都是你此前用 send 发出的消息。",
+  "role_only": "Yuki lines as user, production system message unchanged"
+ },
+ "outcomes": {
+  "send": "called send",
+  "other_tool": "called other tools first (not a failure)",
+  "final_text": "no tool call, non-empty final text that is not NO_REPLY (the missed-reply failure)",
+  "silent": "empty or NO_REPLY",
+  "error": "transport error",
+  "imitation": "final or send text imitates the history envelope",
+  "repeat": "send text >= 0.8 similar to one of the last 6 Yuki lines"
+ },
+ "results": {
+  "deepseek_flash|new": {
+   "private": {
+    "other_tool": 5,
+    "final_text": 3
+   },
+   "all": {
+    "other_tool": 6,
+    "imitation": 0,
+    "repeat": 0,
+    "final_text": 6
+   },
+   "group": {
+    "final_text": 3,
+    "other_tool": 1
+   }
+  },
+  "deepseek_flash|old": {
+   "private": {
+    "other_tool": 4,
+    "final_text": 3,
+    "send": 1
+   },
+   "all": {
+    "other_tool": 5,
+    "imitation": 3,
+    "repeat": 0,
+    "final_text": 5,
+    "send": 2
+   },
+   "group": {
+    "final_text": 2,
+    "other_tool": 1,
+    "send": 1
+   }
+  },
+  "deepseek_flash|role_only": {
+   "private": {
+    "other_tool": 4,
+    "final_text": 4
+   },
+   "all": {
+    "other_tool": 4,
+    "imitation": 0,
+    "repeat": 0,
+    "final_text": 6
+   },
+   "group": {
+    "final_text": 2
+   }
+  },
+  "google_gemini_neon_medium|new": {
+   "private": {
+    "other_tool": 3,
+    "send": 4,
+    "error": 1
+   },
+   "all": {
+    "other_tool": 3,
+    "imitation": 0,
+    "repeat": 0,
+    "send": 6,
+    "error": 1
+   },
+   "group": {
+    "send": 2
+   }
+  },
+  "google_gemini_neon_medium|old": {
+   "private": {
+    "other_tool": 4,
+    "send": 4
+   },
+   "all": {
+    "other_tool": 4,
+    "imitation": 0,
+    "repeat": 0,
+    "send": 6
+   },
+   "group": {
+    "send": 2
+   }
+  },
+  "openai_terra_low|new": {
+   "private": {
+    "other_tool": 3,
+    "send": 5
+   },
+   "all": {
+    "other_tool": 3,
+    "imitation": 0,
+    "repeat": 0,
+    "send": 7
+   },
+   "group": {
+    "send": 2
+   }
+  },
+  "openai_terra_low|old": {
+   "private": {
+    "other_tool": 3,
+    "send": 5
+   },
+   "all": {
+    "other_tool": 3,
+    "imitation": 0,
+    "repeat": 0,
+    "send": 7
+   },
+   "group": {
+    "send": 2
+   }
+  }
+ },
+ "deepseek_diagnostic_role_only": {
+  "requests": 10,
+  "outcomes": {
+   "private|other_tool|tools=view_file": 2,
+   "private|final_text": 4,
+   "private|other_tool|tools=search_memory,view_file": 2,
+   "group|final_text": 2
+  },
+  "note": "all 6 final_text responses were replies addressed to the user (checked inside the container; content not exported)"
+ },
+ "logical_requests": 84,
+ "usage_tokens": {
+  "deepseek_flash": {
+   "prompt_tokens": 605503,
+   "cached": 471168,
+   "completion_tokens": 4734
+  },
+  "openai_terra_low": {
+   "prompt_tokens": 350529,
+   "cached": 199536,
+   "completion_tokens": 1850
+  },
+  "google_gemini_neon_medium": {
+   "prompt_tokens": 355648,
+   "cached": 74630,
+   "completion_tokens": 6736
+  }
+ }
+}

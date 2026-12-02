@@ -34,7 +34,7 @@ def _original_grouping(renderer, rows):
             else (row.author_kind or "unknown", row.platform, row.sender_user_id)
         )
         key = (
-            message.role,
+            row.direction,
             identity,
             row.sender_display_name,
             prompt_origin_class(row),

@@ -57,6 +57,22 @@ def encoded(value: Any) -> bytes:
     return json.dumps(content(value), ensure_ascii=False).encode()
 
 
+def history_before_runtime(items: list[Any]) -> int:
+    """Blocks of public history ahead of the runtime material.
+
+    Chat events are all user-side, so Claude Messages coalesces the history and the
+    runtime material into one message; count its content blocks, not messages.
+    """
+    blocks = [
+        block
+        for item in items
+        for block in (item["content"] if isinstance(item.get("content"), list) else [item])
+    ]
+    return next(
+        index for index, block in enumerate(blocks) if b'\\"current_time\\"' in encoded(block)
+    )
+
+
 def digest(value: Any) -> str:
     return hashlib.sha256(encoded(value)).hexdigest()
 
@@ -275,7 +291,7 @@ async def test_dispatch_and_settlement_only_append_after_the_stable_prefix(
     ):
         before = items(wake - 1)
         common = common_prefix(before, items(wake))
-        history = next(index for index, item in enumerate(before) if b'\\"current_time\\"' in item)
+        history = history_before_runtime(payloads[wake - 1][items_key])
         # Every protocol appends a wakeup to the original chain (#646): the whole
         # earlier request, not only its public history, is the wake's prefix.
         assert history > 0 and common == len(before), (common, len(before))
@@ -491,9 +507,7 @@ async def test_two_delegations_complete_in_reverse_order(wire, native_app, monke
         common = common_prefix(
             [encoded(item) for item in before], [encoded(item) for item in after]
         )
-        history = next(
-            index for index, item in enumerate(before) if b'\\"current_time\\"' in encoded(item)
-        )
+        history = history_before_runtime(before)
         assert history > 0 and common == len(before), (common, len(before))
         cards = [
             json.loads(row["payload_json"])["text"]

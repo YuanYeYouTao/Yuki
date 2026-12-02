@@ -1,5 +1,7 @@
 # 架构文档入口
 
+2026-12-02 [出站消息统一投影任务书](Yuki-出站消息统一投影任务书-2026-12-02.md)：所有者拍板去掉特例，Yuki 自己发出的消息在上下文里与其他聊天事件一样是 user 侧事件（信封带角色名与 `presence:`），Yuki 发言只有 `send` 一条路，最终正文仍不投递；迁移 0169 只改已冻结公共窗口与已选呈现的角色，不碰已付请求、journal 与 compact 回执。风险逐项核查（缓存一次性未命中、协议、Work 原链过渡、其他消费者）无阻断。真实模型对照（84 次请求）：旧投影诱发的历史格式模仿消失，OpenAI、Gemini 不变，但 **DeepSeek 把回复写成正文的比例没有下降**（约一半），需所有者另行决定（§8）。实施在 PR，未合并、未部署。
+
 2026-12-01 [ACP 本机 Agent 扫描与 Antigravity 接入任务书](Yuki-ACP本机Agent扫描与Antigravity接入任务书-2026-12-01.md)：ACP v2 于 2026-11-20 进入 Preview，尚未冻结；Antigravity CLI（`agy acp`）本机实测只讲 v1，现行 v1 驱动可接入，所以 v2 本轮不做（§7 列出影响与启动条件，待所有者确认）。方案：连接器内置常用 ACP Agent 清单，查找 PATH、Homebrew、npm 及 Node 版本管理器、安装脚本目录，与 Codex／Claude 合用一个查找函数；只握手的 ACP 诊断；SDK 1.0.0 → 1.1.0；Desktop 对 ACP 也提供查找；真实 `agy` 验收。所有者同意不做 v2；方案 A＋C 已合并（#742 `9b6de989`、Yuki-Desktop #101 `c0f89dc`）并装到所有者的 Mac，Bot 未改未部署；真实 `agy` 委派验收未做（§13、§14）。
 
 2026-11-23 [沙箱代理与环境配置任务书](Yuki-沙箱代理与环境配置任务书-2026-11-23.md)：#509、#524 按现行代码逐项核对。#524 除三档资源实测与 Docker Desktop 网络隔离实测外已由 #567、#607、#621–#624 与 Yuki-Desktop 档位选择完成，建议关闭；#509 只补放行配置的那一个代理端点（`YUKI-PROXY` 链）、保存值与环境实际值分开报告（`recreate_required: proxy`）、从沙箱内 `curl` 分段检测（`yuki setup environment-check --network`），不加管理页面、节点池或轮询。待所有者批准；实施在 draft PR #719。
@@ -47,7 +49,7 @@ Mac 本地迁移、ARM64 Code Mode、完整数据恢复、两端 Connector 与 A
 
 代码删除与清理的固定基线计划见[任务书](Yuki-代码删除与清理任务书-2026-10-23.md)，B1–B6 的源码、验证和交付分别记录于[完整执行记录](../operations/code-deletion-20261023.md)；公开接口和连接器配套升级见[兼容说明](../upgrade-code-deletion-20261023.md)。
 
-本入口跟随 **4.0.0 待发布源码**；当前源码迁移 head 为 `0168`、Plugin API 为 `9.0`、个人 Client API revision 为 `15`；Main 工具声明以当前完整 manifest 为准。#448 的共享读取、唯一索引与停写升级见[聊天记录读取](chat-history.md)，实施和交付分开记录于[实施记录](../operations/chat-history-448-implementation-20261022.md)。4.0.0 正式范围和完整 PR 清单仍见 [4.0.0 发布说明](../releases/v4.0.0.md)，前版迁移见 [4.0 升级指南](../upgrade-4.0.0.md)，两套完整评测见 [benchmark 报告](../benchmarks/2026-10-20-yuki-flash-1017/README.md)。#455 的 ACP 方向 A 复用现有个人身份、Main/Work/Social 和原回执，见[个人 API](client-api.md#acp-方向-a)与[原任务书两轮审查](Yuki-控制面重构与多客户端接入任务书-2026-10-14.md#10-455-两轮审查与实施)。前阶段见[299实施记录](Yuki-299与多平台解耦实施记录-2026-10-16.md)和[453实施与验证](Yuki-453人物解耦实施与验证-2026-10-17.md)。历史发行见[3.9.0 发布说明](../releases/v3.9.0.md)。
+本入口跟随 **4.0.0 待发布源码**；当前源码迁移 head 为 `0169`、Plugin API 为 `9.0`、个人 Client API revision 为 `15`；Main 工具声明以当前完整 manifest 为准。#448 的共享读取、唯一索引与停写升级见[聊天记录读取](chat-history.md)，实施和交付分开记录于[实施记录](../operations/chat-history-448-implementation-20261022.md)。4.0.0 正式范围和完整 PR 清单仍见 [4.0.0 发布说明](../releases/v4.0.0.md)，前版迁移见 [4.0 升级指南](../upgrade-4.0.0.md)，两套完整评测见 [benchmark 报告](../benchmarks/2026-10-20-yuki-flash-1017/README.md)。#455 的 ACP 方向 A 复用现有个人身份、Main/Work/Social 和原回执，见[个人 API](client-api.md#acp-方向-a)与[原任务书两轮审查](Yuki-控制面重构与多客户端接入任务书-2026-10-14.md#10-455-两轮审查与实施)。前阶段见[299实施记录](Yuki-299与多平台解耦实施记录-2026-10-16.md)和[453实施与验证](Yuki-453人物解耦实施与验证-2026-10-17.md)。历史发行见[3.9.0 发布说明](../releases/v3.9.0.md)。
 
 提及定点查询、真实重名默认与迁移验证见[0142 修复记录](../operations/mention-resolution-0142.md)。其他 SQLite 热查询的原扫描证据见[10-20 只读审计](../operations/sqlite-query-scan-audit-20261020.md)，0143 修复、两轮终审与交付见[逐项修复记录](../operations/backend-audit-remediation-20261020.md)。
 

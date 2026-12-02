@@ -349,7 +349,7 @@ class MainAgentTurnService:
                 # Individual event fragments preserve arrival order when directed
                 # inputs and ordinary group observations interleave.
                 delta = tuple(
-                    (ids, replace(message, role="user"))
+                    (ids, message)
                     for row in fresh
                     for _, ids, message in renderer.main_agent_history((row,))
                 )

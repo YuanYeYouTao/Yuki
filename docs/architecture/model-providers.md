@@ -438,9 +438,9 @@ capability，原先未声明的连接仍不发送显式点。旧安装需核对�
 自行显式启用；已声明的连接在更换型号或端点时也需重新核对支持范围。支持范围与内容块格式见
 [OpenAI 缓存文档](https://developers.openai.com/api/docs/guides/prompt-caching)。
 OpenAI／兼容 Responses 适配器将初始静态说明放入可标记的 developer 内容块，
-并标记 Main 已有公共历史的最后一条 user 消息；后续 assistant 原文、本轮资料、
-当前触发和 Host 初始化仍在其后。Responses 的 output_text 不支持缓存断点，
-不向 assistant 内容块注入该字段；只有 assistant 的公共历史仍使用静态 developer 断点。
+并标记 Main 已有公共历史的最后一条消息（聊天事件一律是 user 侧，含 Yuki 自己发出的消息）；
+本轮资料、当前触发和 Host 初始化在其后。Responses 的 output_text 不支持缓存断点，
+不向 assistant 内容块注入该字段；没有公共历史时只用静态 developer 断点。
 继续使用默认 implicit 缓存，工具回合沿原协议尾部追加；显式点不改变消息正文、
 固定工具或执行顺序。缓存提示随原私有消息持久化，公共 FrozenFragments 只保留原事件内容；
 重新装配和 compact 沿实际公共边界产生新提示，不常驻旧运行资料、不新增缓存账本。
