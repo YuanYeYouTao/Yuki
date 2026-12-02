@@ -503,7 +503,7 @@ async def test_public_compact_automatic_and_manual_rows_and_structured_rows(
             await harness.processor.handle(command, MemorySender())
             structured_from = len(wire.sent)
             await wire.executor.execute(
-                ModelTask.UTILITY_STRUCTURED,
+                ModelTask.MEMORY_EXTRACTION,
                 ChatRequest(
                     messages=(ChatMessage("user", "Return ok."),),
                     model="synthetic-model",
@@ -533,7 +533,7 @@ async def test_public_compact_automatic_and_manual_rows_and_structured_rows(
     assert_wire_carries_no_observation(wire)
     assert_rows_name_sent_requests(wire.sent[:structured_from], rows[:structured_from])
     structured = rows[structured_from:]
-    assert [row["task"] for row in structured] == ["utility_structured"]
+    assert [row["task"] for row in structured] == ["memory_extraction"]
     assert observed(structured[0], "request_kind") is None
     assert observed(structured[0], "request_chain_id") is None
     plan = await insert_plan(wire)

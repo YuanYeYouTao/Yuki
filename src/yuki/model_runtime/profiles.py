@@ -157,8 +157,9 @@ _DEFAULT_REQUIREMENTS: dict[ModelTask, frozenset[ModelCapability]] = {
     ModelTask.MEMORY_SELF_REFLECTION: frozenset(),
     ModelTask.MEMORY_DREAM: frozenset(),
     ModelTask.PLUGIN_AGENT_SESSION: frozenset({ModelCapability.TOOLS}),
-    ModelTask.UTILITY_STRUCTURED: frozenset(),
 }
+# Deleted tasks that deployed TOML files may still route or chain.
+_RETIRED_ROUTES = frozenset({"conversation_compaction", "utility_structured"})
 
 
 def load_model_profile_catalog(
@@ -194,6 +195,13 @@ def normalize_model_profile_document(
     document = dict(document)
     document.pop("semantic_observation", None)
     validated = _ProfileDocument.model_validate(document)
+    for retired in sorted(_RETIRED_ROUTES.intersection({*validated.routes, *validated.fallbacks})):
+        # Admin's next save of an upgraded file omits the deleted task.
+        validated.routes.pop(retired, None)
+        validated.fallbacks.pop(retired, None)
+        logger.warning(
+            "Ignoring retired model route %s; remove it from model_profiles.toml", retired
+        )
     for profile_id, payload in validated.profiles.items():
         # An unset editable document field is absent in TOML; runtime defaults
         # remain owned by ModelProfile, not by another frontend configuration.
@@ -244,12 +252,6 @@ def parse_model_profile_catalog(
             )
             for profile_id, payload in document.profiles.items()
         }
-        raw_routes = dict(document.routes)
-        if raw_routes.pop("conversation_compaction", None) is not None:
-            logger.warning(
-                "Ignoring retired model route conversation_compaction; "
-                "remove it from model_profiles.toml"
-            )
         routes = {
             ModelTask(task_name): ModelRoute(
                 task=ModelTask(task_name),
@@ -257,7 +259,7 @@ def parse_model_profile_catalog(
                 required_capabilities=_DEFAULT_REQUIREMENTS[ModelTask(task_name)],
                 fallback_profile_ids=tuple(document.fallbacks.get(task_name, ())),
             )
-            for task_name, profile_id in raw_routes.items()
+            for task_name, profile_id in document.routes.items()
         }
         unknown = set(document.fallbacks).difference(task.value for task in routes)
         if unknown:
