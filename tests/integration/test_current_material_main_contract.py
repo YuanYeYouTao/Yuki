@@ -262,13 +262,11 @@ async def test_actual_main_http_separates_host_material_before_final_user_body(
                     if isinstance(item["content"], list)
                     and item["content"][-1].get("prompt_cache_breakpoint") == {"mode": "explicit"}
                 ]
-                # Yuki's own sent line is a user-side chat event, so the breakpoint
-                # covers the whole public history, ending at that line.
-                assert points == [0, len(wire[-1]["input"]) - 3]
-                assert "HISTORY_ASSISTANT_REPLY" in texts[points[-1]]
+                assert points == [0, len(wire[-1]["input"]) - 4]
+                assert "CURRENT_CHAT_INSTRUCTION" in texts[points[-1]]
                 assert wire[-1]["input"][points[-1]]["role"] == "user"
-                assert "CURRENT_CHAT_INSTRUCTION" in texts[points[-1] - 1]
-                assert wire[-1]["input"][points[-1] - 1]["role"] == "user"
+                assert "HISTORY_ASSISTANT_REPLY" in texts[points[-1] + 1]
+                assert wire[-1]["input"][points[-1] + 1]["role"] == "assistant"
                 assert sum(action == "send_group_msg" for action, _ in _env.bot.calls) == 1
                 await app.model_invocations.writer.drain()
                 async with database.read_session() as reader:

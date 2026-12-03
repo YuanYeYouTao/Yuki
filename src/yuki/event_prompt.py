@@ -238,6 +238,24 @@ class ChatEventPromptRenderer:
             else references.with_events(events)
         )
 
+    def message(
+        self,
+        row: EventRecord,
+        *,
+        current_event_id: int | None = None,
+        current_content: str = "",
+    ) -> ChatMessage:
+        """Return the provider-neutral message produced by the shared event projection."""
+
+        return ChatMessage(
+            role="assistant" if row.direction == "outbound" else "user",
+            content=self.render_event(
+                row,
+                current_event_id=current_event_id,
+                current_content=current_content,
+            ),
+        )
+
     def reference_message(
         self,
         row: EventRecord,
@@ -245,11 +263,7 @@ class ChatEventPromptRenderer:
         current_event_id: int | None = None,
         current_content: str = "",
     ) -> ChatMessage:
-        """Return the compact stable-event projection used by conversational models.
-
-        Every chat event, Yuki's own sent lines included, is a user-side observation
-        labelled by its envelope; Yuki speaks only through ``send``.
-        """
+        """Return the compact stable-event projection used by conversational models."""
 
         rendered = self.render_reference_event(
             row,
@@ -261,7 +275,10 @@ class ChatEventPromptRenderer:
             if separator:
                 local_time = local_datetime(row.occurred_at, self._timezone).strftime("%H:%M:%S")
                 rendered = f"[{local_time}｜{header[1:]}\n{event_line}"
-        return ChatMessage(role="user", content=rendered)
+        return ChatMessage(
+            role="assistant" if row.direction == "outbound" else "user",
+            content=rendered,
+        )
 
     def main_agent_history(
         self,
@@ -339,7 +356,7 @@ class ChatEventPromptRenderer:
     def group_identity(self, row: EventRecord) -> tuple[str, tuple[str, ...], str, str, int | None]:
         """The exact metadata key shared with the owner's raw grouping index."""
         return (
-            row.direction,
+            "assistant" if row.direction == "outbound" else "user",
             self._sender_identity(row),
             row.sender_display_name,
             prompt_origin_class(row),

@@ -1,0 +1,26 @@
+{
+  "date": "2026-12-03",
+  "model": "gemini-4-hydrogen",
+  "script": "gemini_cache_boundary.py",
+  "setup": "systemInstruction ~5k tokens + 150 synthetic chat lines (~19k prompt tokens); turn 0 request, in-turn follow-up after 5 s (model + user appended), next turn after 20 s (previous trigger, one model reply line, one new chat line, new runtime block, new trigger). Fresh random run id per trial so no trial reuses another's cache.",
+  "modes": {
+    "merged": "every chat line user, adjacent user Contents merged (Gemini adapter with #749)",
+    "separate": "every chat line user, one Content each",
+    "interleaved": "every 6th history line is a model Content (projection before #749 / after the revert)"
+  },
+  "next_turn_cached_tokens": {
+    "merged": [0, 0, 0, 0, 0, 0],
+    "separate": [0, 0, 0, 0, 0, 0],
+    "interleaved": [17137, 0, 16824, 17109, 17398]
+  },
+  "in_turn_cached_tokens_second_batch": {
+    "merged": [16860, 16861, 0, 0],
+    "separate": [17307, 16861, 16557, 17457],
+    "interleaved": [16806, 16806, 17704, 17378]
+  },
+  "identical_request_repeats_30s_apart": {
+    "merged": [0, 0, 17342],
+    "separate": [0, 17342, 0]
+  },
+  "note": "First batch stopped after 5 runs on a read timeout (merged 2, separate 2, interleaved 1 next-turn samples); second batch 4 trials per mode. Implicit caching is best effort even for identical requests, but across turns only the interleaved history ever hit (4/5), merged and separate never (0/12)."
+}
