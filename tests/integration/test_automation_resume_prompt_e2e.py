@@ -9,20 +9,16 @@ captured verbatim. Reproducible, deterministic facts go to
 
 Failure and regression cases, written before the fix:
 
-F1  Chat Completions exact recovery (no native continuation, #725):
+F1  Chat Completions paired resume (option D, task book 2026-12-02):
     The first due activation carries ``<runtime_context>`` and the schedule goal.
     After ``manage_task(start/update)`` + ``wait`` and wake-up via
-    ``WorkResumer._resume_automation``, the resumed request appends to the paid chain
-    without re-preparing ``<runtime_context>``; no message in the resumed request may
-    point at "本轮运行资料", and the appended trigger text must only state what exists.
-F2  Responses native continuation exact recovery (production protocol):
-    Same wait-and-resume flow with a ``ProviderContinuation``. The resumed request
-    keeps the continuation, adds no ``<runtime_context>`` in the resume delta, and
-    never mentions "本轮运行资料".
-F3  SELF-owned scheduled automation exact recovery:
-    A ``principal="self"`` scheduled Work resumed through ``_resume_automation``
-    follows the same rule: appends to the paid chain, no second ``<runtime_context>``,
-    and no reference to "本轮运行资料".
+    ``WorkResumer._resume_automation``, the paired resume starts a new chain from the
+    current composition with exactly one fresh ``<runtime_context>`` naming the current
+    goal; the original calls appear once as portable evidence, never as declarations;
+    no message points at "本轮运行资料" and the trigger text only states what exists.
+F2  Responses native continuation (production protocol): the same paired resume does
+    not carry the original continuation.
+F3  SELF-owned scheduled automation follows the same rule.
 F4  First due activation regression guard:
     A fresh due occurrence still prepares ``<runtime_context>`` (``origin``,
     ``automation_id``, ``run_id``, ``created_at``, ``scheduled_for``, ``current_time``)
@@ -48,7 +44,7 @@ from tests.integration.test_automation_lifecycle import calls, resumer
 from tests.support.automation_unified_delivery_helpers import sent, setup_run
 
 from yuki.automation.models import RunStatus
-from yuki.domain.messages import ChatMessage, FunctionCallOutput, ProviderContinuation
+from yuki.domain.messages import ChatMessage, ProviderContinuation
 from yuki.runtime.work_scheduler import WorkScheduler
 from yuki.runtime.work_schema_v1 import journal, work
 from yuki.runtime.work_wait import WorkWaitRepository
@@ -58,6 +54,7 @@ ARTIFACT = (
 )
 RESULTS: dict[str, object] = {}
 FORBIDDEN_PHRASE = "本轮运行资料"
+EVIDENCE = '{"kind": "work_unobserved_tool_round"'
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -207,6 +204,25 @@ def _record_resume_scenario(
     return entry
 
 
+def _assert_paired_resume_on_current_composition(entry, resumed_request, current_goal):
+    """Option D: a paired automation resume is a business resume on a new chain."""
+    assert resumed_request.continuation is None
+    assert entry["chain_prefix_preserved"] is False
+    assert entry["turn1_runtime_context_count"] == 1
+    assert entry["resume_runtime_context_count"] == 1
+    assert runtime_blocks(resumed_request)[0]["goal"] == current_goal
+    assert entry["mentions_absent_runtime_material"] is False
+    user_texts = [m.content or "" for m in resumed_request.messages if m.role == "user"]
+    assert any(text.endswith("继续原 Work。") for text in user_texts)
+    assert not any(m.tool_calls or m.role == "tool" for m in resumed_request.messages)
+    evidence = [
+        json.loads(text) for text in (t.strip() for t in user_texts) if text.startswith(EVIDENCE)
+    ]
+    assert [[call["call_id"] for call in item["calls"]] for item in evidence] == [
+        ["accept", "update", "wait"]
+    ]
+
+
 async def test_f1_chat_completions_automation_resume_omits_absent_runtime_material(
     database, tmp_path
 ):
@@ -220,7 +236,7 @@ async def test_f1_chat_completions_automation_resume_omits_absent_runtime_materi
     ) = await _run_due_then_wait_and_resume(database, tmp_path, principal="person")
     first_request, resumed_request = case.provider.requests[0], case.provider.requests[-1]
     entry = _record_resume_scenario(
-        "F1_chat_completions_exact_recovery",
+        "F1_chat_completions_paired_resume",
         principal="person",
         first_request=first_request,
         resumed_request=resumed_request,
@@ -228,18 +244,7 @@ async def test_f1_chat_completions_automation_resume_omits_absent_runtime_materi
         finished_run=finished_run,
     )
 
-    assert entry["chain_prefix_preserved"] is True
-    assert entry["turn1_runtime_context_count"] == 1
-    assert entry["resume_runtime_context_count"] == 1
-    assert entry["new_runtime_context_in_resume_delta"] is False
-    assert entry["mentions_absent_runtime_material"] is False
-    assert any(text.endswith("继续原 Work。") for text in entry["resume_delta_user_texts"])
-    goals = [
-        json.loads(call.function.arguments).get("goal")
-        for message in resumed_request.messages
-        for call in message.tool_calls
-    ]
-    assert current_goal in goals
+    _assert_paired_resume_on_current_composition(entry, resumed_request, current_goal)
     assert finished_work["goal"] == current_goal
     assert finished_run.id == original_run.id
     assert finished_run.status is RunStatus.SUCCEEDED
@@ -267,7 +272,7 @@ async def test_f2_responses_continuation_automation_resume_omits_absent_runtime_
     )
     first_request, resumed_request = case.provider.requests[0], case.provider.requests[-1]
     entry = _record_resume_scenario(
-        "F2_responses_continuation_exact_recovery",
+        "F2_responses_continuation_paired_resume",
         principal="person",
         first_request=first_request,
         resumed_request=resumed_request,
@@ -275,19 +280,7 @@ async def test_f2_responses_continuation_automation_resume_omits_absent_runtime_
         finished_run=finished_run,
     )
 
-    assert resumed_request.continuation == continuation
-    assert entry["chain_prefix_preserved"] is True
-    assert entry["turn1_runtime_context_count"] == 1
-    assert entry["resume_runtime_context_count"] == 1
-    assert entry["new_runtime_context_in_resume_delta"] is False
-    assert entry["mentions_absent_runtime_material"] is False
-    assert any(text.endswith("继续原 Work。") for text in entry["resume_delta_user_texts"])
-    paired_call_ids = {
-        item.call_id
-        for item in resumed_request.continuation_items
-        if isinstance(item, FunctionCallOutput)
-    }
-    assert paired_call_ids == {"accept", "update", "wait"}
+    _assert_paired_resume_on_current_composition(entry, resumed_request, current_goal)
     assert finished_work["goal"] == current_goal
     assert finished_run.id == original_run.id
     assert finished_run.status is RunStatus.SUCCEEDED
@@ -303,11 +296,11 @@ async def test_f3_self_scheduled_automation_resume_omits_absent_runtime_material
         _orig_work,
         finished_work,
         finished_run,
-        _current_goal,
+        current_goal,
     ) = await _run_due_then_wait_and_resume(database, tmp_path, principal="self")
     first_request, resumed_request = case.provider.requests[0], case.provider.requests[-1]
     entry = _record_resume_scenario(
-        "F3_self_automation_exact_recovery",
+        "F3_self_automation_paired_resume",
         principal="self",
         first_request=first_request,
         resumed_request=resumed_request,
@@ -315,12 +308,7 @@ async def test_f3_self_scheduled_automation_resume_omits_absent_runtime_material
         finished_run=finished_run,
     )
 
-    assert entry["chain_prefix_preserved"] is True
-    assert entry["turn1_runtime_context_count"] == 1
-    assert entry["resume_runtime_context_count"] == 1
-    assert entry["new_runtime_context_in_resume_delta"] is False
-    assert entry["mentions_absent_runtime_material"] is False
-    assert any(text.endswith("继续原 Work。") for text in entry["resume_delta_user_texts"])
+    _assert_paired_resume_on_current_composition(entry, resumed_request, current_goal)
     assert finished_run.id == original_run.id
     assert finished_run.status is RunStatus.SUCCEEDED
     assert finished_work["model_requests"] == finished_run.llm_calls == 2

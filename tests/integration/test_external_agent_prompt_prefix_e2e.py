@@ -4,13 +4,12 @@ The App, router, Work scheduler and connector transport are real. Scripted Main
 responses drive delegation, progress, permission and completion (P1–P4), an
 observed terminal permission (P5), and two children settling in reverse order
 (P6). Compare production Claude Messages, Chat Completions and OpenAI Responses
-payloads after removing moving cache markers. Every protocol, with or without a
-provider continuation, resumes a released Work by appending to its original chain:
-the request before a wait is a byte-for-byte prefix of the wake request (#646).
-The Responses model returns native function calls through the production parser so
-the runner supplies continuation items and tool outputs on later requests.
-Per-protocol hashes and wake boundaries are written under
-test-results/external-agent-prompt-prefix/.
+payloads after removing moving cache markers. A paired wake starts from the current
+public composition on every protocol (option D, task book 2026-12-02 §5.1): the
+request before a wait shares only its public history with the wake. The Responses
+model returns native function calls through the production parser so the runner
+supplies continuation items and tool outputs on later requests. Per-protocol hashes
+and wake boundaries are written under test-results/external-agent-prompt-prefix/.
 """
 
 import asyncio
@@ -47,7 +46,19 @@ MARKERS = {"cache_control", "prompt_cache_breakpoint"}
 def content(value: Any) -> Any:
     """The prompt content of a wire value: cache markers move by design."""
     if isinstance(value, dict):
-        return {key: content(item) for key, item in value.items() if key not in MARKERS}
+        stripped = {key: content(item) for key, item in value.items() if key not in MARKERS}
+        # A Responses breakpoint turns plain message text into one input_text block;
+        # without the marker both forms are the same prompt content.
+        blocks = stripped.get("content")
+        if (
+            isinstance(blocks, list)
+            and len(blocks) == 1
+            and isinstance(blocks[0], dict)
+            and blocks[0].keys() == {"type", "text"}
+            and blocks[0]["type"] == "input_text"
+        ):
+            stripped["content"] = blocks[0]["text"]
+        return stripped
     if isinstance(value, list):
         return [content(item) for item in value]
     return value
@@ -276,9 +287,10 @@ async def test_dispatch_and_settlement_only_append_after_the_stable_prefix(
         before = items(wake - 1)
         common = common_prefix(before, items(wake))
         history = next(index for index, item in enumerate(before) if b'\\"current_time\\"' in item)
-        # Every protocol appends a wakeup to the original chain (#646): the whole
-        # earlier request, not only its public history, is the wake's prefix.
-        assert history > 0 and common == len(before), (common, len(before))
+        # F16 (D): the wake starts from the current public composition, not from the
+        # whole previous request: it shares the public history and diverges at the
+        # per-activation runtime block.
+        assert history > 0 and history <= common < len(before), (common, history, len(before))
         after = items(wake)
         assert b"external_agent_card" in delivery.encode()
         assert occurrences(payloads[wake - 1][items_key], delivery) == 0
@@ -494,7 +506,7 @@ async def test_two_delegations_complete_in_reverse_order(wire, native_app, monke
         history = next(
             index for index, item in enumerate(before) if b'\\"current_time\\"' in encoded(item)
         )
-        assert history > 0 and common == len(before), (common, len(before))
+        assert history > 0 and history <= common < len(before), (common, history, len(before))
         cards = [
             json.loads(row["payload_json"])["text"]
             for row in settled["inputs"]
