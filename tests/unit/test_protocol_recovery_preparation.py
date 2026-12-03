@@ -73,7 +73,7 @@ async def as_child(control, original):
 
 @pytest.mark.parametrize(
     ("kind", "read_history"),
-    [("pause", False), ("child", True), ("paired_native", True), ("paired_native_root", False)],
+    [("pause", False), ("child", True), ("paired_native", True)],
 )
 async def test_public_preparation_does_not_publish_or_replace_original_paid_sources(
     database, tmp_path, kind, read_history
@@ -186,15 +186,58 @@ async def test_recovery_cache_miss_reads_original_internal_conversation_from_raw
     assert session.source_guard.version.scope == original.scope
 
 
-@pytest.mark.parametrize("kind", ["paired", "child", "legacy_staging"])
-async def test_paired_business_resume_selects_its_original_chain(database, kind):
-    """Without a provider continuation a paired wakeup still appends to its chain (#646)."""
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "paired",
+        "native",
+        "legacy_staging",
+        "paired_compaction",
+        "invalid_compaction",
+        "execution_compaction",
+    ],
+)
+async def test_paired_root_resume_builds_on_current_public_history(database, kind):
+    """A paired root wake starts from the current composition on every protocol (D).
+
+    Neither a provider continuation nor any compaction state of the original chain
+    selects exact recovery: the builder prepares current public history.
+    """
     control, session, _selected, _ = await _session(database)
-    if kind == "child":
-        control, session = await as_child(control, session)
+    if kind == "native":
+        session.transcript.accept(
+            ProviderContinuation(
+                provider="gemini",
+                protocol="gemini",
+                payload={"contents": [{"role": "model", "parts": [{"text": "private"}]}]},
+            )
+        )
     if kind == "legacy_staging":
         session.progress["compaction_staging"] = {"cursor": 1}
-    assert session.transcript.continuation is None
+    if kind == "paired_compaction":
+        session.progress["context_compaction"] = {"phase": "paired", "valid": True}
+    if kind == "invalid_compaction":
+        session.progress["context_compaction"] = {"phase": "dispatched", "valid": False}
+    if kind == "execution_compaction":
+        session.progress["context_compaction"] = {
+            "phase": "dispatched",
+            "valid": True,
+            "public": None,
+        }
+    await session.save("paired")
+    builder = AsyncMock(return_value="current-public-context")
+    assert (
+        await prepare_context(builder, control, recovery_contract="fixed-contract")
+        == "current-public-context"
+    )
+    builder.assert_awaited_once()
+    assert control.protocol_recovery_preparation is None
+
+
+async def test_child_resume_selects_its_original_chain(database):
+    """A child Work keeps appending to its private checkpoint (W10, F6)."""
+    control, session, _selected, _ = await _session(database)
+    control, session = await as_child(control, session)
     await session.save("paired")
     builder = AsyncMock(return_value="prepared-context")
     assert (
@@ -205,6 +248,19 @@ async def test_paired_business_resume_selects_its_original_chain(database, kind)
     assert recovery is not None
     assert recovery.snapshot.record["chain_id"] == session.transcript.chain_id
     assert recovery.guard.version == session.source_guard.version
+
+
+async def test_root_unexecuted_original_call_keeps_its_original_chain(database):
+    """F3: an original call without any receipt is finished on its own chain first."""
+    control, session, _selected, _ = await _session(database)
+    call = ToolCall("original-unexecuted", ToolFunction("workspace_read", "{}"))
+    session.transcript.append(ChatMessage("assistant", tool_calls=(call,)))
+    await session.save("response", (call,))
+    builder = AsyncMock(return_value="prepared-context")
+    await prepare_context(builder, control, recovery_contract="fixed-contract")
+    recovery = control.protocol_recovery_preparation
+    assert recovery is not None
+    assert recovery.snapshot.record["chain_id"] == session.transcript.chain_id
 
 
 @pytest.mark.parametrize("kind", ["contract", "legacy_guard", "source"])

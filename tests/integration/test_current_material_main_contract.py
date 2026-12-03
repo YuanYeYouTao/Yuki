@@ -771,34 +771,30 @@ async def test_original_gemini_work_provider_rename_keeps_contract_and_receipts(
             assert final["id"] == old_work["id"] and final["source_key"] == old_work["source_key"]
             assert final["source_json"] == old_work["source_json"]
             assert final["state"] == "completed" and final["model_requests"] == 3
+            # The paired root wake starts from the current composition (option D): the
+            # renamed connection keeps the same fixed contract and Work, the original
+            # native calls and signatures stay in the journal and leave with the old
+            # chain; the last unobserved round is portable evidence with its original key.
+            # neutral[2] is the original activation's yielded attempt on its own chain.
             assert len(wire) == 3 and neutral[2].request_chain_id == old_journal["chain_id"]
             assert neutral[2].continuation == transcript.request().continuation
-            assert neutral[2].continuation is not None
-            assert neutral[2].continuation.provider == "gemini"
-            assert neutral[2].continuation.protocol == "gemini"
-            assert wire[2]["contents"][: len(wire[1]["contents"])] == wire[1]["contents"]
+            assert neutral[-1].request_chain_id != old_journal["chain_id"]
+            assert neutral[-1].continuation is None
             resumed_parts = [part for item in wire[2]["contents"] for part in item["parts"]]
-            calls = [part["functionCall"] for part in resumed_parts if "functionCall" in part]
-            responses = [
-                part["functionResponse"] for part in resumed_parts if "functionResponse" in part
+            assert not any(
+                "functionCall" in part or "functionResponse" in part or "thoughtSignature" in part
+                for part in resumed_parts
+            )
+            [evidence] = [
+                json.loads(part["text"].strip())
+                for part in resumed_parts
+                if part.get("text", "").strip().startswith('{"kind": "work_unobserved_tool_round"')
             ]
-            assert [(call["id"], call["name"]) for call in calls] == [
-                ("original-accept", "manage_task"),
-                ("original-send", "send"),
-                ("original-read", "get_schedules"),
+            assert [(call["call_id"], call["tool"]) for call in evidence["calls"]] == [
+                ("original-read", "get_schedules")
             ]
-            assert [(response["id"], response["name"]) for response in responses] == [
-                (call["id"], call["name"]) for call in calls
-            ]
-            assert [
-                part["thoughtSignature"] for part in resumed_parts if "thoughtSignature" in part
-            ] == [
-                "original-paid-accept-signature",
-                "original-paid-send-signature",
-                "original-paid-private-read-signature",
-            ]
-            assert all(response["response"]["output"] for response in responses)
-            assert calls[1]["args"] == {"text": "ORIGINAL_SENT_RESULT"}
+            assert evidence["calls"][0]["effect_key"] in {row["effect_key"] for row in old_effects}
+            assert "ORIGINAL_SENT_RESULT" in json.dumps(wire[2], ensure_ascii=False)
             assert _fixed(wire[1]) == _fixed(wire[2])
             main_session = f"yuki:{old_work['conversation_id']}:g{old_work['generation']}"
             assert sessions == [

@@ -198,10 +198,14 @@ async def test_hard_capacity_preserves_paid_checkpoint_and_only_compacts_uncover
         await control.repository.release(control.lease)
 
 
-async def test_native_execution_compact_can_hand_over_to_newly_legal_public_compact(
+async def test_native_chain_takes_public_compact_at_hard_capacity(
     database, tmp_path, monkeypatch, compact_evidence
 ):
-    """E legally retires native state; a now-legal P must get its chance to fit."""
+    """A native continuation does not exclude P (task book 2026-12-02).
+
+    P retires the native state as E does: the unseen original round continues
+    as portable evidence with its original key, and P alone makes it fit.
+    """
     directory, evidence = compact_evidence
     control, session, original_initial = await _session(database, tmp_path)
     public_text = "REAL_PUBLIC_SOURCE " + "p" * 5500
@@ -315,7 +319,7 @@ async def test_native_execution_compact_can_hand_over_to_newly_legal_public_comp
         )
         result = await execution.request(1)
         evidence["normal_response"] = asdict(result)
-        assert maintenance == ["E", "P"]
+        assert maintenance == ["P"]
         normal = normals[-1]
         assert normal.continuation is None
         assert estimate_request_tokens(runner._capacity_request(normal)) <= 4096
@@ -336,13 +340,12 @@ async def test_native_execution_compact_can_hand_over_to_newly_legal_public_comp
         assert original_calls[0]["result"] == output
         assert original_calls[0]["effect_key"] == original_key
         assert json.loads(original_calls[0]["arguments"]) == json.loads(call.function.arguments)
-        assert new_input in text and private_summary in text
+        assert new_input in text and private_summary not in text
         assert public_text not in text
         checkpoint = await public.repository.read_checkpoint(public.version.conversation_id)
         assert checkpoint.selected_summary_coverage == public_event.event.id
         assert checkpoint.selected_summary_text == "PUBLIC_PAID_CHECKPOINT: decision retained."
-        e_wire, p_wire = payloads[1:3]
-        assert signature in json.dumps(e_wire)
+        p_wire = payloads[1]
         assert signature not in json.dumps(p_wire)
         assert private_summary not in json.dumps(p_wire) and new_input not in json.dumps(p_wire)
         assert signature not in json.dumps(payloads[-1])
@@ -448,10 +451,6 @@ async def test_cold_host_portable_receipt_is_protected_during_hard_preparation(
         control.session = reopened
         await reopened.restore(TurnTranscript(initial))
         session = reopened
-        if fresh_source:
-            # A cold wakeup appends to its chain (#646). The portable layout under
-            # test is the one adopting a paid public compaction produces.
-            await session.rebase_business(TurnTranscript(initial))
         evidence.setdefault("cold_transcripts", []).append(asdict(session.transcript.request()))
         await session.save("paired")
     provider = FakeLLMProvider(
@@ -474,7 +473,7 @@ async def test_cold_host_portable_receipt_is_protected_during_hard_preparation(
     await execution._finalize_initial_layout()
     evidence["frozen_initial"] = [asdict(item) for item in execution.initial_messages]
     if fresh_source:
-        # A public compaction adoption places its portable proof in Host initial
+        # A real cold Work restore places its portable proof in Host initial
         # material. Later fresh inputs follow that frozen block; do not call
         # the already retained Host initial block an unprotected private tail.
         for index in range(4):

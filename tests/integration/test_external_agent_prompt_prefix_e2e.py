@@ -4,13 +4,12 @@ The App, router, Work scheduler and connector transport are real. Scripted Main
 responses drive delegation, progress, permission and completion (P1–P4), an
 observed terminal permission (P5), and two children settling in reverse order
 (P6). Compare production Claude Messages, Chat Completions and OpenAI Responses
-payloads after removing moving cache markers. Every protocol, with or without a
-provider continuation, resumes a released Work by appending to its original chain:
-the request before a wait is a byte-for-byte prefix of the wake request (#646).
-The Responses model returns native function calls through the production parser so
-the runner supplies continuation items and tool outputs on later requests.
-Per-protocol hashes and wake boundaries are written under
-test-results/external-agent-prompt-prefix/.
+payloads after removing moving cache markers. A paired wake starts from the current
+public composition on every protocol (option D, task book 2026-12-02 §5.1): the
+request before a wait shares only its public history with the wake. The Responses
+model returns native function calls through the production parser so the runner
+supplies continuation items and tool outputs on later requests. Per-protocol hashes
+and wake boundaries are written under test-results/external-agent-prompt-prefix/.
 """
 
 import asyncio
@@ -47,7 +46,19 @@ MARKERS = {"cache_control", "prompt_cache_breakpoint"}
 def content(value: Any) -> Any:
     """The prompt content of a wire value: cache markers move by design."""
     if isinstance(value, dict):
-        return {key: content(item) for key, item in value.items() if key not in MARKERS}
+        stripped = {key: content(item) for key, item in value.items() if key not in MARKERS}
+        # A Responses breakpoint turns plain message text into one input_text block;
+        # without the marker both forms are the same prompt content.
+        blocks = stripped.get("content")
+        if (
+            isinstance(blocks, list)
+            and len(blocks) == 1
+            and isinstance(blocks[0], dict)
+            and blocks[0].keys() == {"type", "text"}
+            and blocks[0]["type"] == "input_text"
+        ):
+            stripped["content"] = blocks[0]["text"]
+        return stripped
     if isinstance(value, list):
         return [content(item) for item in value]
     return value
@@ -57,20 +68,36 @@ def encoded(value: Any) -> bytes:
     return json.dumps(content(value), ensure_ascii=False).encode()
 
 
-def history_before_runtime(items: list[Any]) -> int:
-    """Blocks of public history ahead of the runtime material.
+def content_blocks(items: list[Any]) -> list[bytes]:
+    """Encoded content blocks of a request.
 
     Chat events are all user-side, so Claude Messages coalesces the history and the
-    runtime material into one message; count its content blocks, not messages.
+    runtime material into one message; compare content blocks, not messages.
     """
-    blocks = [
-        block
-        for item in items
+    prompt = [content(item) for item in items]
+    return [
+        json.dumps(block, ensure_ascii=False).encode()
+        for item in prompt
         for block in (item["content"] if isinstance(item.get("content"), list) else [item])
     ]
+
+
+def history_before_runtime(items: list[Any]) -> int:
+    """Blocks of public history ahead of the runtime material."""
     return next(
-        index for index, block in enumerate(blocks) if b'\\"current_time\\"' in encoded(block)
+        index for index, block in enumerate(content_blocks(items)) if b'\\"current_time\\"' in block
     )
+
+
+def wake_public_history(before: list[Any], after: list[Any]) -> int:
+    """F16 (D): a wake starts from the current public composition, not from the whole
+    previous request: it shares the public history and diverges at the
+    per-activation runtime block."""
+    history = history_before_runtime(before)
+    blocks = content_blocks(before)
+    shared = common_prefix(blocks, content_blocks(after))
+    assert history > 0 and history <= shared < len(blocks), (shared, history, len(blocks))
+    return history
 
 
 def digest(value: Any) -> str:
@@ -291,10 +318,7 @@ async def test_dispatch_and_settlement_only_append_after_the_stable_prefix(
     ):
         before = items(wake - 1)
         common = common_prefix(before, items(wake))
-        history = history_before_runtime(payloads[wake - 1][items_key])
-        # Every protocol appends a wakeup to the original chain (#646): the whole
-        # earlier request, not only its public history, is the wake's prefix.
-        assert history > 0 and common == len(before), (common, len(before))
+        history = wake_public_history(payloads[wake - 1][items_key], payloads[wake][items_key])
         after = items(wake)
         assert b"external_agent_card" in delivery.encode()
         assert occurrences(payloads[wake - 1][items_key], delivery) == 0
@@ -507,8 +531,7 @@ async def test_two_delegations_complete_in_reverse_order(wire, native_app, monke
         common = common_prefix(
             [encoded(item) for item in before], [encoded(item) for item in after]
         )
-        history = history_before_runtime(before)
-        assert history > 0 and common == len(before), (common, len(before))
+        history = wake_public_history(before, after)
         cards = [
             json.loads(row["payload_json"])["text"]
             for row in settled["inputs"]
