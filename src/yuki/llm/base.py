@@ -38,6 +38,10 @@ class LLMRateLimitError(LLMUnavailableError):
     """The provider rejected the bounded request due to rate limits."""
 
 
+class LLMQuotaExhaustedError(LLMError):
+    """The account's quota or credit is exhausted; the same request fails until billing changes."""
+
+
 class LLMInvalidRequestError(LLMError):
     """The provider rejected a request shape or parameter."""
 

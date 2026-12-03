@@ -38,6 +38,7 @@ from yuki.llm.base import (
     LLMConfigurationError,
     LLMError,
     LLMProvider,
+    LLMQuotaExhaustedError,
     LLMRateLimitError,
     LLMTimeoutError,
     LLMUnavailableError,
@@ -74,6 +75,7 @@ _NOT_ACCEPTED_FAILURES = (
     LLMUnavailableError,
     LLMTimeoutError,
     LLMRateLimitError,
+    LLMQuotaExhaustedError,
     LLMAuthenticationError,
     LLMConfigurationError,
 )

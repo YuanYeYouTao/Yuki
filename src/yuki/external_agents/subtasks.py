@@ -65,8 +65,9 @@ def _dispatched(result: dict[str, Any]) -> dict[str, Any]:
 
 
 def _actor(control: Any) -> str:
+    # SELF carries no Person (``""``): it has no devices or agents of its own.
     actor = control.source.get("actor_person_id")
-    if not isinstance(actor, str):
+    if not isinstance(actor, str) or not actor:
         raise ValueError("external_agent_person_source_required")
     return actor
 

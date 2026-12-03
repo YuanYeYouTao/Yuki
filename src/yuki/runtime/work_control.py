@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 
+from yuki.client_api.errors import ClientError
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.audio import transcript_context
 from yuki.domain.messages import ChatMessage, ChatTool, ToolCall
@@ -105,6 +106,10 @@ _ERROR_MESSAGES = {
         "只能放弃已失败的任务；它现在不是 failed，先用 get_tasks 查看。"
     ),
     "release_requires_agent_subtask": "release 只用于编码 Agent 子任务或观察；其他任务用 cancel。",
+    "external_agent_person_source_required": (
+        "本人电脑和编码 Agent 按人授权；这次 SELF 自主执行没有对应的人，"
+        "不能查看或委派，没有产生效果。"
+    ),
     "subagent_message_target_terminal_or_missing": "该子任务已结束，不能再发消息。",
 }
 
@@ -900,7 +905,9 @@ class WorkControl:
                     tool_name=name,
                     provider_id="work_control",
                 )
-            if isinstance(exc, (ValueError, WorkConflict)):
+            # A refused identity/target (ClientError) is the call's own failure, as for
+            # business tools; it never fails the Work.
+            if isinstance(exc, (ValueError, WorkConflict, ClientError)):
                 code = "invalid_note" if isinstance(exc, ValidationError) else str(exc)
                 return ToolExecutionResult(
                     ok=False,
