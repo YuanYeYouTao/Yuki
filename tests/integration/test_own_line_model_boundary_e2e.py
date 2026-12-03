@@ -1,21 +1,24 @@
-"""Yuki's own sent messages reach later requests as labelled user-side chat events.
+"""Yuki's own sent messages reach later requests as assistant/model lines.
 
-Failure cases written before the implementation (see
-docs/architecture/Yuki-出站消息统一投影任务书-2026-12-02.md §5):
+#749 made them user-side events. On Gemini adjacent user Contents merge, so the whole
+public history became one user Content, and Gemini's implicit cache only carries a
+prefix across turns up to a model Content: every turn's first request paid for the full
+history again (production 2026-12-03, closed experiment in
+docs/architecture/Yuki-出站消息统一投影任务书-2026-12-02.md §9).
 
-* the next request shows Yuki's sent line as an assistant/model message, so in context
-  Yuki "replies" with plain text instead of ``send``;
-* the line loses its envelope (event number, ``presence:`` author) when its role changes;
-* a real adapter refuses or reorders the all-user history (Chat Completions, Responses,
-  Claude Messages, Gemini);
-* the Responses explicit cache breakpoint stays on an earlier user message instead of
-  the last public history line;
-* the persisted public window or selected representation still freezes an assistant line.
+Failure cases written before the revert:
+
+* the next request shows Yuki's sent line on the user side, so on Gemini the public
+  history has no model Content and no cross-turn cache boundary;
+* the line loses its envelope (event number, ``presence:`` author);
+* a real adapter refuses or reorders the history (Chat Completions, Responses, Claude
+  Messages, Gemini);
+* the persisted public window or selected representation freezes the line on the user
+  side.
 
 Each dialect writes the actual turn-2 wire roles to
 ``test-results/outbound-projection/<label>/<protocol>.json`` (label from
-``OUTBOUND_PROJECTION_LABEL``), so a run on the base revision and on this change can be
-compared.
+``OUTBOUND_PROJECTION_LABEL``).
 """
 
 import json
@@ -72,7 +75,7 @@ def _write(protocol, value):
 
 
 @pytest.mark.parametrize(("vendor", "protocol"), DIALECTS)
-async def test_own_sent_line_reaches_next_request_as_labelled_user_event(
+async def test_own_sent_line_reaches_next_request_as_model_line(
     database, tmp_path, vendor, protocol
 ):
     captured = []
@@ -141,25 +144,24 @@ async def test_own_sent_line_reaches_next_request_as_labelled_user_event(
             "own_line_roles": [role for role, text, _ in items if REPLY in text],
         },
     )
-    # No history line poses as Yuki's own plain-text answer.
-    assert not {"assistant", "model"} & set(roles)
     own = [(role, text, item) for role, text, item in items if REPLY in text]
     assert len(own) == 1
     role, text, _ = own[0]
-    assert role == "user"
+    assert role == ("model" if protocol == "gemini" else "assistant")
     assert f"presence:{sent.author_presence_id}" in text
     assert f"#{sent.id}>{REPLY}" in text
-    if protocol == "responses":
-        marked = [
-            index
-            for index, (_, _, value) in enumerate(items)
-            if isinstance(value.get("content"), list)
-            and any("prompt_cache_breakpoint" in block for block in value["content"])
-            and value.get("role") != "developer"
-        ]
-        # The breakpoint covers the whole public history, ending at Yuki's line.
-        assert marked == [items.index(own[0])]
-    persisted = [
-        entry["message"]["role"] for payload in chunks for entry in json.loads(payload)
-    ] + [json.loads(payload)["message"]["role"] for payload in selections]
-    assert persisted and set(persisted) == {"user"}
+    # The model line sits in the public history, before the current trigger.
+    assert items.index(own[0]) < next(
+        index for index, (_, value, _) in enumerate(items) if NEXT in value
+    )
+    persisted = {
+        entry["message"]["role"]
+        for payload in chunks
+        for entry in json.loads(payload)
+        if REPLY in entry["message"]["content"]
+    } | {
+        json.loads(payload)["message"]["role"]
+        for payload in selections
+        if REPLY in json.loads(payload)["message"]["content"]
+    }
+    assert persisted == {"assistant"}
