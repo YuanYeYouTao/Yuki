@@ -54,9 +54,11 @@ class LocalDeviceService:
 
     @staticmethod
     def actor(source: dict[str, Any] | None) -> str:
-        if source is None or not isinstance(source.get("actor_person_id"), str):
+        # SELF carries no Person (``""``): it has no device of its own.
+        actor = None if source is None else source.get("actor_person_id")
+        if not isinstance(actor, str) or not actor:
             raise ValueError("local_device_person_source_required")
-        return cast(str, source["actor_person_id"])
+        return actor
 
     async def status(self, device_id: str, actor: str) -> dict[str, Any]:
         connection = await self.connection(device_id, actor)

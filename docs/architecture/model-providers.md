@@ -300,6 +300,26 @@ DeepSeek Responses 与其他协议保留各自的声明方式。
   原 `ok`、进程状态、部分修改与未知事实完整保留；不按外部正文关键词猜错误，不据错误位
   授权重发。Gemini 继续使用 GenerateContent，不套用 Responses 专属字段。
 
+## 上游拒绝分类
+
+四种协议共用 `check_provider_response` 把 HTTP 拒绝分类，只读状态码与回复里的结构化
+`error.code`/`error.type`，不解析错误正文文字：
+
+- 5xx：本跳按传输重试规则有界重发，耗尽后为可重试的 provider 失败（504 另见下文）。
+- 401/403：`LLMAuthenticationError`，Work 不重试。
+- 429：限流 `LLMRateLimitError`，Work 按 2/10/30 秒重排，上游给出 `Retry-After`
+  时不早于它；无正文、非 JSON 正文和 Gemini 的 `RESOURCE_EXHAUSTED`（按分钟/日的配额，
+  会重置）都按限流。OpenAI 的 `error.type` 或 `error.code` 为 `insufficient_quota`
+  （额度或余额耗尽；2026-11-26 实际回复为 `type=insufficient_quota`、
+  `code=credit_balance_exhausted`）是 `LLMQuotaExhaustedError`：充值前等待不会成功，
+  Work 直接以该分类码失败、不重排（根 Work 由看门狗按失败 Work 报告），预算与回执沿原事实。
+- 402（DeepSeek 余额不足、OpenRouter 额度不足、Gemini 预付额度用尽、Anthropic
+  `billing_error`）与 400 等其余 4xx：不可重试；Anthropic 余额过低以 400
+  `invalid_request_error` 返回，按请求错误处理。
+
+显式拒绝都只发一次，不花本跳的传输重试。备用链切换口径见下文，不因此改变：429（含额度
+耗尽）属于上游明确拒绝、确定未受理，可切到备用；402 与其余 4xx 不切换。
+
 ## 传输超时与断连
 
 Profile 的 `timeout_seconds` 限制单次物理请求等待回复、写请求体和等连接池名额；可选的

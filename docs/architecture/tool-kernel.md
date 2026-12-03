@@ -182,7 +182,8 @@ unknown 保留原调用事实，不全局禁止完成和其他新调用。
 同一合同下未派发的原调用恢复时按当前 schema 校验。`WorkControl` 与子任务工具只核当前事实
 （当前任务、归属、id 是否存在、时间可解析且带时区、`seconds` 有限、目标非空白）和 schema
 无法表达的跨字段规则（start 需要 goal、resume 需要 id）；Host 接纳 `admit_goal` 不经 schema，
-保留自己的目标检查。
+保留自己的目标检查。这些核验的拒绝（含身份/目标层的 `ClientError`，如人物已停用的
+`unauthenticated`）与业务工具一样是该调用的失败结果，不使整个 Work 失败。
 
 命令结果的模型投影为 `{id, status, output, exit_code, next_cursor}` 等实际字段，读取成功本身
 不加 `ok`；观察到的进程成败另以 `process.succeeded` 表示，typed 数据保留原 run_id、request_id、

@@ -11,6 +11,7 @@ from yuki.llm.base import (
     LLMAuthenticationError,
     LLMError,
     LLMInvalidRequestError,
+    LLMQuotaExhaustedError,
     LLMRateLimitError,
     RetryableProviderError,
 )
@@ -49,6 +50,11 @@ def check_provider_response(response: httpx.Response) -> None:
         if response.status_code >= 500
         else LLMAuthenticationError
         if response.status_code in {401, 403}
+        # OpenAI answers an exhausted quota or credit balance with 429 and the documented
+        # ``insufficient_quota`` type/code; waiting does not make it succeed.
+        else LLMQuotaExhaustedError
+        if response.status_code == 429
+        and "insufficient_quota" in (details.get("type"), details.get("code"))
         else LLMRateLimitError
         if response.status_code == 429
         else LLMInvalidRequestError

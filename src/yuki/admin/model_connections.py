@@ -12,6 +12,7 @@ from yuki.llm.base import (
     LLMAuthenticationError,
     LLMConfigurationError,
     LLMError,
+    LLMQuotaExhaustedError,
     LLMRateLimitError,
     LLMTimeoutError,
     LLMUnavailableError,
@@ -87,9 +88,9 @@ class ModelDiscoverResult(BaseModel):
 def error_category(error: LLMError) -> ModelConnectionError:
     if isinstance(error, LLMAuthenticationError):
         return "authentication"
+    if isinstance(error, LLMQuotaExhaustedError):
+        return "quota"
     if isinstance(error, LLMRateLimitError):
-        if error.diagnostics.get("code") == "insufficient_quota":
-            return "quota"
         return "rate_limit"
     if isinstance(error, LLMTimeoutError):
         return "timeout"
