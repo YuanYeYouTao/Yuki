@@ -698,7 +698,7 @@ class ExternalAgentService:
         control = current_work_control.get()
         trusted = {**(source or {}), **(control.source if control is not None else {})}
         actor = trusted.get("actor_person_id")
-        if not isinstance(actor, str):
+        if not isinstance(actor, str) or not actor:
             raise ValueError("external_agent_person_source_required")
         if action == "list":
             return await self._list(args, request_id, actor)

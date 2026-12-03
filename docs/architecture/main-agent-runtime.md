@@ -139,6 +139,10 @@ SELF 使用数据库内唯一的 `PrincipalRef(self, self)`，不携带真人 us
 `automation_run_id` 与 `scheduled_automation`，沿同一时间扫描、唯一到期发生和共同 Main 工具合同执行。`SelfInitiativeTrigger` 固定原 Conversation、
 generation、Presence 与传输目标：群里的唤醒带 Space 和群，私聊里的唤醒（定时唤醒，#541）没有 Space，目标是该私聊的对方账号。
 SELF 不必属于任何群；群里醒来只是恰好在某个群里醒。目标成员和资料来源都不授予其私人权限。
+本人电脑、编码 Agent 目录与委派按真人 Person 授权：SELF 来源的 `actor_person_id` 为空，
+`get_tasks(agents=…)`、带 executor 的 `start_subtask` 返回该调用自己的失败
+`external_agent_person_source_required`，本人设备上的文件与终端返回 `local_device_person_source_required`，
+都不使整个 Work 失败，也不扩大到主人的设备。
 `ConversationTurnSnapshot` 使用原 event、initiative run 或 automation run 三者之一；无事件工作不得借
 最近真人消息补锚点。SELF主入口除常驻记忆段外按需读取当前场景可见的SELF Memory：群里是当前群及该群可见范围，
 私聊里是 global 与可见人物为对方的 private；主动SELF写入沿原initiative和原执行的真实工具回执，不借真人事件，
