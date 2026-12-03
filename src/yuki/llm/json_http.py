@@ -27,6 +27,7 @@ from yuki.llm.base import (
     LLMError,
     LLMInvalidResponseError,
     LLMProvider,
+    LLMQuotaExhaustedError,
     LLMRateLimitError,
     LLMTimeoutError,
     LLMUnavailableError,
@@ -55,6 +56,7 @@ NOT_ACCEPTED_ERRORS: tuple[type[BaseException], ...] = (
     httpx.PoolTimeout,
     RetryableProviderError,
     LLMRateLimitError,
+    LLMQuotaExhaustedError,
     LLMAuthenticationError,
 )
 
