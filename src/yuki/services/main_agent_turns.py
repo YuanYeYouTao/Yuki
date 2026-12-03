@@ -520,6 +520,12 @@ class MainAgentTurnService:
                 # Paid material is a DTO from its original journal, not a
                 # structural ancestor. Adopt only the proved published owner.
                 retained = published.fragments
+                # Before this activation's first commit, the next Main commits
+                # the adopted composition. After it (a compact within the
+                # round), the published compact already owns the projection;
+                # later observation boundaries extend it and this activation's
+                # earlier events stay unpublished holes of the history source.
+                projection_closed = prepared.committed is not None
                 version = replace(version, selected_summary_text=summary)
                 prepared.context = replace(
                     prepared.context,
@@ -539,7 +545,6 @@ class MainAgentTurnService:
                     and context.current_event_id not in retained.event_ids
                     else retained
                 )
-                projection_closed = False
                 public_compaction.messages = composition.messages[:-1]
                 public_compaction.fragments = retained
                 public_compaction.version = version

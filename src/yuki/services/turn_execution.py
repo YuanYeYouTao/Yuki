@@ -99,6 +99,8 @@ class TurnState:
     boundary: ContextBoundary | None = None
     definitions: tuple[ChatTool, ...] = ()
     response_observation: dict[str, Any] = field(default_factory=dict)
+    # This activation's responses when no Work session records them.
+    response_observations: list[dict[str, Any]] = field(default_factory=list)
     coordinated: CoordinatedToolResult = field(default_factory=lambda: CoordinatedToolResult((), 0))
 
 
@@ -445,6 +447,8 @@ class TurnExecution:
             self.state.transcript = original
             self.initial_messages = decode_transcript(saved["prefix"]).request().messages
         self.state.response_observation = saved.get("response_observation", {})
+        if self.state.response_observation:
+            self.state.response_observations = [self.state.response_observation]
         if self.runtime.auxiliary_requests is not None:
             self.runtime.auxiliary_requests[0] = saved["model_requests"]
         if saved["valid"] and saved.get("public") is not None:
@@ -1011,20 +1015,21 @@ class TurnExecution:
         recorded = (
             active_session.progress.get("model_observations", [])
             if active_session is not None
-            else [self.state.response_observation]
-            if self.state.response_observation
-            else []
+            else self.state.response_observations
         )
-
-        def can_compact_public(candidate: ChatRequest) -> bool:
-            return (
-                public_context is not None
-                and bool(public_context.fragments)
-                and candidate.continuation is None
-                and candidate.messages[: len(public_context.messages)] == public_context.messages
-            )
-
-        public_eligible = can_compact_public(request)
+        responses = tuple(recorded_response(value) for value in recorded)
+        call_key = (
+            self.state.control.session.call_key
+            if self.state.control is not None and self.state.control.session is not None
+            else None
+        )
+        # A provider continuation does not exclude P: like E, P starts a new
+        # chain and continues this turn's settled rounds as portable evidence.
+        public_eligible = (
+            public_context is not None
+            and bool(public_context.fragments)
+            and request.messages[: len(public_context.messages)] == public_context.messages
+        )
         public_requested = self.runtime.compact_focus is not None
         try:
             plan = None
@@ -1039,6 +1044,8 @@ class TurnExecution:
                         input_budget=input_budget,
                         prepare=self.runner._capacity_request,
                         focus=self.runtime.compact_focus or "",
+                        responses=responses,
+                        call_key=call_key,
                     )
                 except WorkCapacityError:
                     if public_requested:
@@ -1073,12 +1080,8 @@ class TurnExecution:
                     input_budget=input_budget,
                     prepare=self.runner._capacity_request,
                     retained_public=tuple(self.state.public_tail),
-                    responses=tuple(recorded_response(value) for value in recorded),
-                    call_key=(
-                        self.state.control.session.call_key
-                        if self.state.control is not None and self.state.control.session is not None
-                        else None
-                    ),
+                    responses=responses,
+                    call_key=call_key,
                     focus="本轮程序持有的目标归属（null 表示没有当前业务 Work）：" + focus,
                     checkpoint_summary=self._execution_checkpoint_summary,
                     unobserved_tool_round=unobserved_tool_round,
@@ -1284,9 +1287,6 @@ class TurnExecution:
             and plan.public is None
             and input_budget is not None
             and estimate_request_tokens(self.runner._capacity_request(candidate)) > input_budget
-            # Retiring a native chain can make the existing public path legal.
-            # A public plan already tried on this input must not reopen this loop.
-            and (public_eligible or not can_compact_public(candidate))
         ):
             raise WorkCapacityError("model_request_capacity")
         return candidate
@@ -1337,6 +1337,8 @@ class TurnExecution:
             self.state.response_observation["sequence"] = self.state.control.session.sequence
             observations.append(self.state.response_observation)
             self.state.continuation_tools = self.state.definitions
+        else:
+            self.state.response_observations.append(self.state.response_observation)
         return response
 
     async def settle_truncated(
