@@ -299,7 +299,10 @@ class Desk:
             if display is None:
                 return failure(
                     "display_unavailable",
-                    f"找不到显示器 {args.get('display')}；可用的显示器见 get_environment。",
+                    f"找不到显示器 {args['display']}；可用的显示器见 get_environment。"
+                    if args.get("display") is not None
+                    else "这台电脑现在没有可用的显示器（显示器休眠、断开或正在切换）；"
+                    "动作没有执行，稍后再截图。",
                 )
             area = display
         limits = args["max_dimension"], args["max_pixels"]

@@ -174,3 +174,76 @@ def test_macos_counts_only_deliberate_input(monkeypatch: pytest.MonkeyPatch) -> 
     since.update({Quartz.kCGEventKeyDown: 3.0, Quartz.kCGEventScrollWheel: 0.2})
     assert screen.idle() == 0.2
     assert states == {Quartz.kCGEventSourceStateCombinedSessionState}
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="CoreGraphics display list")
+async def test_macos_display_that_has_left_is_not_a_display(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CoreGraphics can still list a display that has already left (a monitor going to sleep
+    or being swapped for a virtual one, a remote-control session changing the topology):
+    its real bounds are 0x0 and it has no current mode. On 2026-12-05 every ``computer``
+    call on the owner's Mac mini raised ``ZeroDivisionError`` on such a display and came
+    back ``action_unknown``.
+
+    Failure cases, written before the code:
+
+    - ``displays()`` divides by the departed display's zero width (``ZeroDivisionError``), so
+      the published facts and every screenshot or input fail.
+    - The departed display is published (width 0, scale 0) or chosen as the target.
+    - The displays that are really there are dropped along with it.
+    - With nothing else listed, the call is not a plain ``display_unavailable`` failure.
+
+    Only the list is altered; every geometry read of the departed ID is real CoreGraphics.
+    """
+    from yuki_agent_connector import screen_macos
+    from yuki_agent_connector.screen_macos import MacScreen, Quartz
+
+    real = Quartz.CGGetActiveDisplayList
+    _, present, count = real(32, None, None)
+    present = list(present[:count])
+    _, online, online_count = Quartz.CGGetOnlineDisplayList(32, None, None)
+    departed = max([*present, *online[:online_count], 0]) + 1000
+    bounds = Quartz.CGDisplayBounds(departed)
+    record: dict[str, Any] = {
+        "present": present,
+        "departed": departed,
+        "departed_bounds": [bounds.size.width, bounds.size.height],
+        "departed_mode": Quartz.CGDisplayCopyDisplayMode(departed) is not None,
+    }
+    assert Quartz.CGRectIsEmpty(bounds) and not record["departed_mode"]
+    listed = [*present, departed]
+
+    def active(capacity: int, displays: Any, _count: Any) -> tuple[int, list[int], int]:
+        return 0, listed, len(listed)
+
+    monkeypatch.setattr(screen_macos.Quartz, "CGGetActiveDisplayList", active)
+    screen = MacScreen()
+    try:
+        found = screen.displays()
+        record["displays"] = [display.fact() for display in found]
+        assert [int(display.id) for display in found] == present
+        assert all(display.width > 0 and display.pixel_width > 0 for display in found)
+
+        listed = [departed]
+        record["only_departed"] = [display.fact() for display in screen.displays()]
+        assert record["only_departed"] == []
+        desk = Desk(tmp_path, screen, lambda line: None, lambda: None)
+        monkeypatch.setattr(screen, "permissions", lambda: (True, True))
+        monkeypatch.setattr(screen, "unavailable", lambda: None)
+        shot = await desk.execute(
+            {
+                "id": "departed-shot",
+                "resource": "computer",
+                "action": "screenshot",
+                "arguments": LIMITS,
+            }
+        )
+        record["screenshot"] = shot
+        assert shot["status"] == "failed" and shot["error"] == "display_unavailable", shot
+        await desk.close()
+    finally:
+        ARTIFACTS.mkdir(parents=True, exist_ok=True)
+        (ARTIFACTS / "native-departed-display.json").write_text(
+            json.dumps(record, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
+        )
