@@ -2,7 +2,7 @@
 
 Yuki 继续运行在服务器，Codex、Claude Code 或 ACP Agent 留在用户电脑。电脑主动连接原 Yuki HTTP 服务上的 `/agents/v1/connect`，不用开放电脑入站端口，不上传原生登录文件，也不用在服务器安装 Codex。
 
-连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.0`，设备协议为 `5`（与 Bot 一次硬切：协议不同的一端在握手时被拒，连接器停在 `protocol_unsupported`，不循环重连；更新较旧的一端）。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
+连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.1`，设备协议为 `5`（与 Bot 一次硬切：协议不同的一端在握手时被拒，连接器停在 `protocol_unsupported`，不循环重连；更新较旧的一端）。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
 
 ## 本机完整访问
 
@@ -219,6 +219,7 @@ stdout 新增三种行，不改变状态行的形状：
 | --- | --- |
 | `screen_permission_required`／`input_permission_required` | macOS 未授予屏幕录制／辅助功能（授权给 Desktop 所在的 Yuki.app）；不投递任何事件 |
 | `display_locked` | macOS 锁屏或显示器休眠 |
+| `display_unavailable` | 给出的 `display` 不在当前显示器列表里；省略 `display` 时为此刻没有可用的显示器（0.10.1 起：macOS 仍列出但已离开的显示器——尺寸 0、无当前模式——不算显示器）。不投递任何事件，回执为 `failed` |
 | `desktop_unavailable` | macOS 控制台是其他用户或登录窗口；Windows 输入桌面不是 `Default`（锁屏、UAC） |
 | `target_elevated` | Windows 目标窗口所属进程完整性级别高于连接器（UIPI 会静默丢弃输入） |
 | `owner_active` | Yuki 上一次截图或输入之后出现了非 Yuki 输入（给 `window` 时还要求该窗口所属 App 是本人的前台 App 或在本人指针下）：等本人停手 1.5 秒（最多 10 秒）后拒绝，输入没有执行；重新截图后重试 |
@@ -299,6 +300,14 @@ python -m pytest tests/integration/test_local_codex_bridge_live.py -q -s
 
 2026-10-23 在 Windows 上以 `codex-cli 0.163.0` 和连接器 `0.1.0` 完成一次真实模型全链路验收：原生审批经内部问题 ID 回答，隔离目录写入和读回各有一条成功命令回执，最终标记与文件内容一致，原执行终态进入原 Work 的 continuation；测试通过，耗时 34.98 秒。9 条重要事件中含 3 条工具回执，其中首次沙盒执行失败、随后精确授权后的写入与读回成功，失败事实仍保留。该次缓存字段未提供，记录为 unknown。测试只归档自己的新原生会话，未停止用户 daemon；这份记录不涵盖生产上线、真实 QQ 投递、Claude 付费执行或其他 OS 的实机服务验收。
 
+
+## 0.10.1：已离开的显示器不再让 `computer` 变成 `action_unknown`
+
+- 2026-12-05 02:52–02:53（UTC+8）所有者的 Mac mini 未锁屏、显示器点亮，`computer` 连续三次（两次不写 journal 的读动作、一次 `key`）返回 `action_unknown`，同期 `run_command` 正常。连接器日志三条 `Native operation uncertain … (ZeroDivisionError)`，journal 里 `key` 的回执为 `unknown`／`native_result_not_confirmed`／`ZeroDivisionError`；`key` 没有投递（随后 `run_command` 读到未锁屏，锁屏发生在 10:53:14 PST，由另一条 `run_command` 的 `SACLockScreenImmediate` 引起）。
+- 原因：`CGGetActiveDisplayList` 仍可能列出已经离开的显示器（显示器休眠、换成虚拟显示器、远程控制改变拓扑；这台 Mac mini 上实测显示器 ID 在 `1`（2560×1440 实体屏）与 `19`（1920×1080 虚拟屏）之间切换）。已离开的 ID 在 CoreGraphics 里真实读到 0×0 尺寸、没有当前模式，`MacScreen.displays()` 在 `pixels[0] / bounds.size.width` 处除零。异常发生在任何投递之前，却落入连接器“派发后异常不能证明没执行”的通用分支，服务端据此回 `action_unknown`（“动作可能已经执行”）。
+- 修复：`displays()` 跳过没有当前模式或尺寸为空的显示器，不发布、不作为目标；省略 `display` 且此刻没有可用显示器时返回 `display_unavailable`（`failed`，不投递），不再提示“找不到显示器 None”。派发后的未知异常日志带完整 traceback。
+- 验证：先写失败情况再实现。[`test_screen_native.py`](../../packages/yuki-agent-connector/tests/test_screen_native.py) 在真实 macOS CoreGraphics 上把一个已离开的 ID 混入活动列表（只替换列表，几何全是真实读数），修复前复现同一行 `ZeroDivisionError`，修复后只列真实显示器、只剩离开的 ID 时截图为 `display_unavailable`；产物 `test-results/device-computer/native-departed-display.json`。[`test_desk_e2e.py`](../../packages/yuki-agent-connector/tests/test_desk_e2e.py) 的真实连接器进程在没有显示器时截图、`key`、`click` 都是 `failed`／`display_unavailable`、没有投递，显示器回来后截图恢复；产物 `test-results/device-computer/no-display-<platform>.json`。
+- 不涉及 Bot 与协议；在 Desktop 随附新连接器并点「更新连接器」后生效。
 
 ## 0.10.0：ACP 本机 Agent 查找与握手诊断
 

@@ -643,7 +643,7 @@ class Connector:
                 }
         except Exception as exc:
             # An exception after native dispatch cannot prove failure/no effect.
-            logger.error("Native operation uncertain: %s (%s)", key, type(exc).__name__)
+            logger.exception("Native operation uncertain: %s (%s)", key, type(exc).__name__)
             response = {
                 "type": "response",
                 "id": key,

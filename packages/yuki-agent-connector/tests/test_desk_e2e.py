@@ -445,3 +445,54 @@ async def test_plain_run_prints_no_desktop_lines(tmp_path: Path) -> None:
         await process.kill()
     write_artifact("plain-run", {"stdout": process.raw})
     assert process.lines == [] and process.raw == []
+
+
+async def test_no_display_now_is_a_plain_failure_never_an_unknown_result(tmp_path: Path) -> None:
+    """The operating system lists no display it can describe (2026-12-05 Mac mini: three
+    ``computer`` calls in a row came back ``action_unknown``).
+
+    Failure cases, written before the code:
+
+    - A screenshot or an input raises inside the Connector, so the Connector reports
+      ``status: unknown`` (``native_result_not_confirmed``) and the Bot answers
+      ``action_unknown`` — "may have run" for a call that never posted anything.
+    - The failure names a display the model never asked for ("找不到显示器 None").
+    - An input is posted, or written to the journal as possibly run, without a display.
+    - Once the display is back, the next screenshot still fails.
+    """
+    state, data = tmp_path / "state", tmp_path / "data"
+    state.mkdir()
+    script(state, displays=[])
+    cloud = Cloud()
+    results: dict[str, Any] = {}
+    async with serve(cloud.handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        Config(f"ws://127.0.0.1:{port}/", "original-device", "fixture", full_access=True).save(
+            data / "config.json"
+        )
+        process = ConnectorProcess(state, data)
+        await process.start()
+        try:
+            await cloud.connected.wait_for(1)
+            assert cloud.hello[0]["device_capabilities"]["computer"]["displays"] == []
+            for action, identity, extra in (
+                ("screenshot", "gone-shot", {}),
+                ("key", "gone-key", {"text": "ctrl+cmd+q"}),
+                ("click", "gone-click", {"x": 10, "y": 10}),
+            ):
+                response = await cloud.command("computer", action, identity, {**LIMITS, **extra})
+                results[identity] = response
+                result = response["result"]
+                assert result["status"] == "failed", response
+                assert result["error"] == "display_unavailable"
+                assert "None" not in result["message"]
+            assert events(state) == []
+
+            script(state, displays=[RETINA])
+            back = await cloud.command("computer", "screenshot", "back-shot", LIMITS)
+            results["back-shot"] = back
+            assert back["result"]["status"] == "succeeded" and back["result"]["display"] == "1"
+            await cloud.image(back["result"]["image"]["path"], "back-shot")
+        finally:
+            await process.kill()
+    write_artifact("no-display", {"results": results})

@@ -447,6 +447,10 @@ class MacScreen(Keys):
         for identity in identities[:count]:
             bounds = Quartz.CGDisplayBounds(identity)
             mode = Quartz.CGDisplayCopyDisplayMode(identity)
+            if mode is None or Quartz.CGRectIsEmpty(bounds):
+                # Still listed but already gone (a monitor sleeping or swapped for a virtual
+                # display, a remote session changing the topology): 0x0, no current mode.
+                continue
             pixels = (
                 Quartz.CGDisplayModeGetPixelWidth(mode),
                 Quartz.CGDisplayModeGetPixelHeight(mode),
