@@ -25,6 +25,7 @@ class PromptCompiler:
         *,
         history: tuple[ChatMessage, ...] = (),
         current_message: ChatMessage | None = None,
+        current_inputs: tuple[ChatMessage, ...] = (),
     ) -> CompiledPrompt:
         by_id: dict[str, PromptContribution] = {}
         for contribution in program.contributions:
@@ -54,6 +55,19 @@ class PromptCompiler:
                 messages[-offset] = replace(message, cache_breakpoint=True)
                 break
         if current_message is not None:
+            # Turn-only inputs follow the trigger's own line in the same final user
+            # message; the frozen history keeps only that line.
+            current_message = replace(
+                current_message,
+                content="\n\n".join(
+                    part
+                    for part in (
+                        current_message.content,
+                        *(item.content for item in current_inputs),
+                    )
+                    if part
+                ),
+            )
             messages.append(_with_current_material(current_message, dynamic_text))
         elif dynamic_text:
             messages.append(ChatMessage(role="user", content=dynamic_text))

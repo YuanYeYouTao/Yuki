@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.conversation.canonical_db_models import (
@@ -546,6 +546,9 @@ class CanonicalIngressResolver:
             operations=self._registry.social(connection),
             reply_to_message_id=overlay.reply_to_message_id,
             reply_to_event_id=overlay.reply_to_event_id,
+            quoted_yuki_file_ids=quoted_file_ids(overlay.reply_segments)
+            if overlay.reply_sender_user_id in yuki_ids
+            else (),
         )
         overlay = replace(
             overlay,
@@ -591,6 +594,19 @@ class CanonicalIngressResolver:
         )
 
 
+def quoted_file_ids(segments: tuple[dict[str, object], ...]) -> tuple[str, ...]:
+    """Native file IDs a platform quote carries, in order and without repeats."""
+    return tuple(
+        dict.fromkeys(
+            str(data["file_id"])
+            for segment in segments
+            if segment.get("type") == "file"
+            and isinstance(data := segment.get("data"), dict)
+            and data.get("file_id")
+        )
+    )
+
+
 async def resolve_canonical_reply(
     session: AsyncSession,
     *,
@@ -600,12 +616,17 @@ async def resolve_canonical_reply(
     operations: PlatformSocialOperations,
     reply_to_message_id: str | None,
     reply_to_event_id: int | None = None,
+    quoted_yuki_file_ids: tuple[str, ...] = (),
 ) -> tuple[bool | None, str | None, int | None]:
     """Resolve reply-to-Yuki from the unique keeper in this conversation.
 
     None/None/None means no usable keeper: policy may fall back to Presence ids.
     False plus a kind (including ``ambiguous``) is a found non-Yuki verdict and
     must not be overridden by ``reply_sender_user_id``.
+
+    A quoted Yuki file without a matching platform message ID (group files have
+    none) resolves through the native ``file_id`` its outbound event recorded; never
+    by name or content.
     """
 
     keepers: list[tuple[int, str]]
@@ -672,6 +693,27 @@ async def resolve_canonical_reply(
                 == namespace
             ):
                 keepers.append((row.id, row.author_kind))
+        if not keepers and quoted_yuki_file_ids:
+            files = func.json_each(ChatEventModel.segments_json).table_valued("value")
+            matches = await session.execute(
+                select(ChatEventModel.id, ChatEventModel.author_kind).where(
+                    # ix_chat_events_unreferenced_outbound
+                    ChatEventModel.canonical_conversation_id == conversation_id,
+                    ChatEventModel.direction == "outbound",
+                    ChatEventModel.native_message_id.is_(None),
+                    ChatEventModel.suppression_status == _KEEPER_STATUS,
+                    ChatEventModel.author_kind == AuthorKind.YUKI.value,
+                    select(files.c.value)
+                    .where(
+                        func.json_extract(files.c.value, "$.type") == "file",
+                        func.json_extract(files.c.value, "$.data.file_id").in_(
+                            quoted_yuki_file_ids
+                        ),
+                    )
+                    .exists(),
+                )
+            )
+            keepers = [(row.id, row.author_kind) for row in matches]
     if len(keepers) > 1:
         return False, _AMBIGUOUS_REPLY_AUTHOR, None
     if not keepers:

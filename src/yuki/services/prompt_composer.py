@@ -185,6 +185,7 @@ class PromptComposer:
             PromptProgram(contributions=tuple(contributions)),
             history=history,
             current_message=context.current_message,
+            current_inputs=context.current_inputs,
         )
         return PromptComposition(
             messages=compiled.messages,

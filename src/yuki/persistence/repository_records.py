@@ -88,10 +88,9 @@ class EventRecord:
     ingress_presence_id: str | None = None
     suppression_status: str | None = None
     caused_by_event_id: int | None = None
-    caused_by_external_source: str | None = None
-    caused_by_external_event_type: str | None = None
-    # Where a relayed Yuki message was requested, hydrated for prompts; never the body.
-    caused_by_relay: str | None = None
+    # The cause lives in another Conversation (a relayed Yuki message), hydrated for
+    # prompts from the cause's own conversation ID; never its body or Space name.
+    caused_by_relay: bool = False
     observed_at: datetime | None = None
 
     @property

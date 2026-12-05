@@ -11,7 +11,7 @@ from tests.unit.test_history_dispatch_ownership import _scene
 
 from yuki.conversation.frozen_fragments import FrozenFragments
 from yuki.conversation.projection_models import PromptProjectionModel
-from yuki.conversation.projections import PromptProjectionRepository
+from yuki.conversation.projections import PromptProjectionRepository, projection_context_key
 from yuki.conversation.prompt_history import PromptHistorySource
 from yuki.event_prompt import ChatEventPromptRenderer
 from yuki.llm.openai_compatible import OpenAICompatibleProvider
@@ -122,7 +122,6 @@ async def test_real_foreground_delta_preserves_full_render_bytes_and_dispatch(
             # The old algorithm renders the entire authorized tail before
             # discarding adopted bytes. Keep that oracle only in this test.
             renderer = ChatEventPromptRenderer(
-                raw.raw_events,
                 timezone=harness.settings.default_timezone,
                 self_name="Yuki",
             )
@@ -135,9 +134,7 @@ async def test_real_foreground_delta_preserves_full_render_bytes_and_dispatch(
             )
             assert tuple(context.history_messages) == expected.messages()
             assert context.current_message == renderer.reference_message(
-                next(row for row in raw.raw_events if row.id == context.current_event_id),
-                current_event_id=context.current_event_id,
-                current_content=kwargs["inbound"].text,
+                next(row for row in raw.raw_events if row.id == context.current_event_id)
             )
             oracle = chat._prompt_composer.compose(
                 inbound=kwargs["inbound"],
@@ -263,7 +260,7 @@ async def test_concurrent_admission_cannot_remove_an_older_candidates_captured_h
     scopes = chat._conversation_scopes
     raw = await scopes.load_prompt_snapshot(message.scope())
     repository = scopes.projections
-    renderer = ChatEventPromptRenderer(raw.raw_events, self_name="Yuki")
+    renderer = ChatEventPromptRenderer(self_name="Yuki")
     first, *holes = raw.raw_events
     initial = FrozenFragments.load([]).append_current(first.id, renderer.reference_message(first))
 
@@ -274,7 +271,9 @@ async def test_concurrent_admission_cannot_remove_an_older_candidates_captured_h
             generation=raw.scope.generation,
             expected_source_revision=raw.prompt_source_revision,
             starts_after_event_id=raw.scope.starts_after_event_id,
-            context_key="same-source",
+            context_key=projection_context_key(
+                raw.scope.id, raw.scope.generation, "Yuki", "Asia/Shanghai"
+            ),
             fragments=fragments,
             expected_epoch=previous.epoch_id if previous else None,
             expected_revision=previous.revision if previous else 0,

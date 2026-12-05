@@ -68,17 +68,14 @@ def _views(renderer: ChatEventPromptRenderer, event: EventRecord) -> tuple[str, 
     return (
         renderer.render_event(event),
         renderer.render_reference_event(event),
-        renderer.reference_message(
-            event, current_event_id=event.id, current_content=event.content
-        ).content
-        or "",
+        renderer.reference_message(event).content or "",
         renderer.main_agent_history((event,))[0][2].content or "",
     )
 
 
 def test_native_self_mention_reads_as_current_character_name_in_every_view() -> None:
     event = _event(1)
-    renderer = ChatEventPromptRenderer((event,), self_name="Yuki")
+    renderer = ChatEventPromptRenderer(self_name="Yuki")
 
     for text in _views(renderer, event):
         assert text.endswith(">@Yuki 笨蛋") or text.endswith("] @Yuki 笨蛋")
@@ -92,7 +89,7 @@ def test_self_mention_already_named_after_the_character_has_no_alias_label() -> 
         content="@Yuki 在吗",
         segments=(_mention("yuki", "Yuki", YUKI_ACCOUNT, 0),),
     )
-    renderer = ChatEventPromptRenderer((event,), self_name="Yuki")
+    renderer = ChatEventPromptRenderer(self_name="Yuki")
 
     for text in _views(renderer, event):
         assert f"提及:Yuki/@{{account:{YUKI_ACCOUNT}}}" in text
@@ -110,7 +107,7 @@ def test_member_mentions_and_literal_text_keep_their_event_time_names() -> None:
             _mention("yuki", "Agent", YUKI_ACCOUNT, content.rindex("@Agent")),
         ),
     )
-    renderer = ChatEventPromptRenderer((event,), self_name="Yuki")
+    renderer = ChatEventPromptRenderer(self_name="Yuki")
 
     for text in _views(renderer, event):
         assert text.endswith("@Agent 和 @BOT yuki 都在，@Yuki 也在")
@@ -122,7 +119,7 @@ def test_member_mentions_and_literal_text_keep_their_event_time_names() -> None:
 
 def test_literal_at_text_without_a_native_span_is_untouched() -> None:
     event = _event(1, content="@Agent 是谁", segments=({"type": "text", "data": {}},))
-    renderer = ChatEventPromptRenderer((event,), self_name="Yuki")
+    renderer = ChatEventPromptRenderer(self_name="Yuki")
 
     for text in _views(renderer, event):
         assert text.endswith("@Agent 是谁")
@@ -140,28 +137,17 @@ def test_own_outbound_lines_and_replies_to_them_use_the_character_name() -> None
         author_presence_id=PRESENCE,
     )
     reply = _event(2, content="真的吗", segments=(), reply_to_event_id=1)
-    renderer = ChatEventPromptRenderer((own, reply), self_name="Yuki")
+    renderer = ChatEventPromptRenderer(self_name="Yuki")
 
     assert renderer.render_reference_event(own).startswith(f"[Yuki|presence:{PRESENCE}]\n")
     assert f"发送者:Yuki|presence:{PRESENCE}" in renderer.render_event(own)
-    assert f"回复:#1/Yuki/presence:{PRESENCE}" in renderer.render_reference_event(reply)
+    # A reply names only the target's internal ID; its author is the target's own fact.
+    assert "|回复:#1>" in renderer.render_reference_event(reply)
     assert "Agent" not in renderer.main_agent_history((own, reply))[0][2].content
-
-
-def test_current_text_that_is_not_the_stored_body_is_not_rewritten_at_guessed_offsets() -> None:
-    event = _event(1)
-    renderer = ChatEventPromptRenderer((event,), self_name="Yuki")
-
-    current = renderer.reference_message(
-        event, current_event_id=event.id, current_content="笨蛋"
-    ).content
-
-    assert current is not None and current.endswith(">笨蛋")
-    assert "提及:Yuki(显示为Agent)" in current
 
 
 def test_rename_shows_the_new_character_name() -> None:
     event = _event(1)
-    renderer = ChatEventPromptRenderer((event,), self_name="ゆき")
+    renderer = ChatEventPromptRenderer(self_name="ゆき")
 
     assert renderer.render_reference_event(event).endswith(">@ゆき 笨蛋")

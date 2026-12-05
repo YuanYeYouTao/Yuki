@@ -110,6 +110,15 @@ def _inbound_segments(message: InboundMessage, admitted: IngressPreAdmit) -> lis
                 "mentioned_user_ids": list(message.mentioned_user_ids),
                 "mentioned_person_ids": list(message.mentioned_person_ids),
                 "reply_sender_user_id": message.reply_sender_user_id,
+                # A quote of a message the ledger never held keeps the platform's
+                # quoted text as this event's own fact (forget clears it).
+                **(
+                    {"reply_text": message.reply_text}
+                    if message.reply_to_event_id is None
+                    and message.reply_to_message_id
+                    and message.reply_text
+                    else {}
+                ),
             },
         }
     )

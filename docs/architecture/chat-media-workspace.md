@@ -11,7 +11,7 @@
 模型侧只保留 `view_file` 选读媒体（来源三选一：path 可带 device、artifact_id、event_id 加
 attachment）。文字、图片、文件与表情统一通过 `send` 发送；文件传单个
 `file={path 或 artifact_id, device?, name?}`，图片默认显示为聊天图片，`as_file=true` 或非图片时按
-文件发送（QQ 走 `upload_group_file`／`upload_private_file`）；程序内部冻结不可变 artifact 后沿原
+文件发送（QQ 群走 `upload_group_file`，私聊走 `send_private_msg` 的 `file` 段）；程序内部冻结不可变 artifact 后沿原
 Social 出口交付。没有独立发布或发文件的模型工具，也没有旧发送别名。
 终端后来改写或删除原文件，不改变已经发布的快照与投递回执。发布与普通 artifact 读回
 没有固定 200 MiB 单文件、512 MiB 总量或 1000 对象配额；真实磁盘和平台传输错误照实返回。
@@ -24,7 +24,7 @@ Social 出口交付。没有独立发布或发文件的模型工具，也没有�
 
 ## 媒体引用与读取
 
-入站消息在原位置留下 `[图片附件0]`、`[视频附件0]` 或 `[文件附件0：名称]` 等稳定文字标记。编号对应 `chat_events.id` 加附件序号（存储列 `attachment_index`；本轮附件索引与 `view_file`／`copy_file` 的参数名为 `attachment`）：接入在同一短事务写入真实 segment 位置、canonical Conversation、generation 和媒体元数据。标记只说明附件存在，不表示 Yuki 已看过内容。公共历史不放 URL、网关文件 ID、Base64 或缓存路径；当前激活的附件索引可提供共享沙箱的真实文件路径或尚在下载的目录，不把待缓存冒充已读。
+入站消息在原位置留下 `[图片附件0]`、`[视频附件0]` 或 `[文件附件0：名称]` 等稳定文字标记。编号对应 `chat_events.id` 加附件序号（存储列 `attachment_index`；本轮附件索引与 `view_file`／`copy_file` 的参数名为 `attachment`）：接入在同一短事务写入真实 segment 位置、canonical Conversation、generation 和媒体元数据。标记只说明附件存在，不表示 Yuki 已看过内容。公共历史只有附件句柄（这些标记），不放 URL、网关文件 ID、Base64、缓存状态或缓存路径；当前激活的 `[本轮附件索引]` 只在本轮 `current_inputs` 尾部（接在触发之后，不冻结），可提供共享沙箱的真实文件路径或尚在下载的目录，不把待缓存冒充已读。
 
 原生编辑在同一个原事件更新正文、提及与附件索引。仅 caption 或位置变化时复用同一媒体的原缓存期限；替换媒体后当前索引改指新原件，旧下载不得覆盖新来源。历史附件解析前后核当前来源、路径及内容版本，文档正文不能搭配另一版本的哈希。已经冻结的请求与工具结果保留原件；旧版本缓存沿原文件寿命回收，来源被遗忘或删除时不继续保留。
 
@@ -49,7 +49,7 @@ Bot 是原件缓存的唯一 writer 与清理 owner。Host 的 `data/conversatio
 
 主 Agent 的 `read_chat` 按当前会话浏览、筛选检索或 around 邻文返回真实内部事件 ID（附件以 `attachment` 标序号）。自动聊天上下文仍认原 Conversation、generation 与起点；显式历史查询可读当前获准的跨平台永久账本，不受 `/ai new` 的上下文 floor 截断，结果逐条保原入口来源，详见[聊天记录读取](chat-history.md)。共享原文件是独立的文件访问范围：`view_file` 与 `copy_file` 的附件来源按内部 event/attachment 找到真实入站 keeper，不另加当前 Conversation、generation 或 floor 的读取限制，也不向调用者拼入另一会话的自动上下文。图片与视频选读后才进入原 Main 的原生视觉输入；文档沿本地有界 reader 解析。附件工具不调用独立 Qwen，也不扣辅助模型请求，结果标明真实来源、hash 和处理模式。
 
-已知引用复用原 keeper 的内部事件与附件；Yuki 的出站图片沿真实不可变 artifact。原消息从未入账但当前确实观察到引用附件时，`source_snapshot_json` 只保存这一实际 segment，并在本次真实事件下追加附件槽，当前索引标明 `reply_observed`。不从平台消息号制造过去事件、作者或对话。快照在首次 writer 前序列化，编辑沿原内部引用事实处理，不在写事务解析整份历史。
+已知引用复用原 keeper 的内部事件与附件；Yuki 的出站图片沿真实不可变 artifact。原消息从未入账但当前确实观察到引用附件时，`source_snapshot_json` 只保存这一实际 segment，并在本次真实事件下追加附件槽，当前索引标明 `reply_observed`；引用文本存为本事件 `yuki_context` 段的 `reply_text` 快照（历史写 `回复:账本外消息`，正文只在本轮尾部展开，`read_chat` 以 `quote` 返回，遗忘被引用者时清除）。Yuki 发出的群文件没有平台消息 ID，出站事件记录上传返回的 `file_id`；入站引用未关联、被引用者是 Yuki 且引用段带 `file_id` 时，按它在同会话 Yuki 出站事件里唯一匹配，多于一个视为不明确，从不按文件名或内容匹配。私聊文件经 `send_private_msg` 的 `file` 段发出，回执带平台消息 ID。不从平台消息号制造过去事件、作者或对话。快照在首次 writer 前序列化，编辑沿原内部引用事实处理，不在写事务解析整份历史。
 
 附件工具命中缓存时直接读取原件；未缓存的原生文件按原事件的 `ingress_presence_id` 取得原接收连接，由 Provider 的 `media(handle)` 下载。当前工具所在账号不能替代原接收账号；公共 URL、内联资料和已有缓存不要求原连接在线。
 
@@ -60,7 +60,7 @@ observed 覆盖；Main 显式调用 `read_chat(around=外层事件 ID)` 时，�
 第一层（规则见[工具内核](tool-kernel.md#合并转发读取)）。内层媒体作为外层事件的观察附件槽登记，
 不下载、不读取，`view_file` 按原接收账号与原件缓存按需读取。原已付请求与历史工具结果不追溯改写。
 
-入场不展开 forward，不递归读取内层媒体、人物或记忆。全部外层图片、视频、贴纸和文件在首次 Main 输入只提供实际附件元信息；有正文、无正文和明确引用都沿同一份索引，附件存在不等于已经读取。旧 `AttachmentInputService`、自动 NativeInput、文档预加载及固定视觉失败回复整条链已退役，没有新的自动开关或关键词分流。
+入场不展开 forward，不递归读取内层媒体、人物或记忆。全部外层图片、视频、贴纸和文件在首次 Main 输入只提供实际附件元信息；有正文、无正文和明确引用都沿同一份索引（只在本轮尾部），附件存在不等于已经读取。旧 `AttachmentInputService`、自动 NativeInput、文档预加载及固定视觉失败回复整条链已退役，没有新的自动开关或关键词分流。
 
 共同媒体链消费 PlatformMediaGateway 的真实字节或可关闭流。QQ get_image/get_record、SILK、Telegram getFile 与凭据留在适配器；共同缓存和 ASR 复用原件，不伪造 OneBot 调用，也不把平台 file_id 跨端当文件。QQ `get_record(out_format=mp3)` 缓存平台实际交付的音频，不声称取得原 SILK。TG voice/audio 保存实际下载字节。
 

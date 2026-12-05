@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -16,6 +17,15 @@ if TYPE_CHECKING:
 
 
 DISPLAY_NAME_LIMIT = 128
+_CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def sanitize_input(text: str) -> str:
+    """Normalize line endings and remove unsafe control characters."""
+
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    normalized = _CONTROL_CHARACTERS.sub("", normalized)
+    return "\n".join(line.rstrip() for line in normalized.splitlines()).strip()
 
 
 def sanitize_display_name(value: str) -> str:
@@ -231,6 +241,15 @@ def mention_snapshots(segments: tuple[dict[str, Any], ...]) -> tuple[dict[str, A
         for segment in segments
         if segment.get("type") == "mention" and isinstance(data := segment.get("data"), dict)
     )
+
+
+def quote_snapshot(segments: tuple[dict[str, Any], ...]) -> str | None:
+    """The platform's text of an off-ledger quote, as the event recorded it at ingest."""
+    for segment in segments:
+        if segment.get("type") == "yuki_context" and isinstance(data := segment.get("data"), dict):
+            text = data.get("reply_text")
+            return text if isinstance(text, str) else None
+    return None
 
 
 @dataclass(frozen=True, slots=True)

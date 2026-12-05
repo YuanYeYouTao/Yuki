@@ -14,8 +14,8 @@ from tests.support.event_seed import seed_scoped_event
 from tests.support.projection import projection_record
 from tests.unit.test_history_dispatch_ownership import _scene
 
-from yuki.conversation.observation_models import ContextObservationModel, ContextSelectionModel
-from yuki.conversation.projection_models import PromptProjectionModel
+from yuki.conversation.observation_models import ContextObservationModel
+from yuki.conversation.projection_models import PromptProjectionChunkModel, PromptProjectionModel
 from yuki.conversation.scope import ConversationTurnSnapshot
 from yuki.domain.conversations import ConversationScope
 from yuki.domain.messages import (
@@ -211,21 +211,14 @@ async def test_repeated_source_keeps_entire_adopted_group_and_current_activation
                 .order_by(ChatEventModel.id)
             )
         )
-        original_selected = [
-            (row.id, row.payload_json)
-            for row in await reader.scalars(
-                select(ContextSelectionModel).order_by(ContextSelectionModel.id)
-            )
-        ]
     group = next(item for item in adopted if set(event_ids) <= set(item["event_ids"]))
     repeated = await chat._ledger.get_event(event_ids[1])
     assert repeated is not None
     renderer = ChatEventPromptRenderer(
-        (repeated,),
         timezone=harness.settings.default_timezone,
         self_name="Yuki",
     )
-    current = renderer.reference_message(repeated, current_event_id=repeated.id)
+    current = renderer.reference_message(repeated)
     if evicted:
         await chat.runtime.main_turns._projections.invalidate_view(
             message.conversation_id, reason="capacity"
@@ -238,33 +231,37 @@ async def test_repeated_source_keeps_entire_adopted_group_and_current_activation
         current_message=current,
         history_incremental=False,
         prepared_fragments=None,
-        history_fragments=tuple(
-            (ids, ChatMessage("user", "未采用的重新分组候选"))
-            for ids, _ in kwargs["context"].history_fragments
-        ),
-        history_event_fragments=tuple(
-            (ids, ChatMessage("user", "未采用的单事件候选"))
-            for ids, _ in kwargs["context"].history_event_fragments
-        ),
     )
+    if not evicted:
+        # The committed window wins over any regrouped candidate.
+        kwargs["context"] = replace(
+            kwargs["context"],
+            history_fragments=tuple(
+                (ids, ChatMessage("user", "未采用的重新分组候选"))
+                for ids, _ in kwargs["context"].history_fragments
+            ),
+            history_event_fragments=tuple(
+                (ids, ChatMessage("user", "未采用的单事件候选"))
+                for ids, _ in kwargs["context"].history_event_fragments
+            ),
+        )
     composition = await compose(**kwargs)
     with validating_request(TranscriptRequest(composition.messages, None, ())):
         await composition.commit_projection()
         await provider.complete(ChatRequest(messages=composition.messages, model="fake"))
     repeated_request = provider.requests[-1]
-    assert group["message"]["content"] in [m.content for m in repeated_request.messages]
     assert (repeated_request.messages[-1].content or "").endswith(current.content)
     saved = await _saved(database)
-    assert saved.payload_json == first.payload_json
     assert (saved.epoch_id != first.epoch_id) is evicted
     assert saved.rebuild_reason == ("capacity" if evicted else first.rebuild_reason)
-    async with database.read_session() as reader:
-        assert [
-            (row.id, row.payload_json)
-            for row in await reader.scalars(
-                select(ContextSelectionModel).order_by(ContextSelectionModel.id)
-            )
-        ] == original_selected
+    if evicted:
+        # An evicted window re-renders from the events' own facts; no stored
+        # earlier presentation is replayed.
+        contents = "\n".join(m.content or "" for m in repeated_request.messages)
+        assert contents.count("第一条原输入") == 1
+        return
+    assert group["message"]["content"] in [m.content for m in repeated_request.messages]
+    assert saved.payload_json == first.payload_json
     await harness.processor.handle(
         replace(
             message,
@@ -314,8 +311,8 @@ async def test_eventless_activation_does_not_create_public_trigger_after_evictio
         )
     async with database.read_session() as reader:
         assert all(
-            "activation-" not in row.payload_json
-            for row in await reader.scalars(select(ContextSelectionModel))
+            "activation-" not in payload
+            for payload in await reader.scalars(select(PromptProjectionChunkModel.payload_json))
         )
 
 

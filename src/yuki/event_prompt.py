@@ -1,8 +1,12 @@
-"""Shared, lossless chat-event rendering for model conversation context."""
+"""Shared, lossless chat-event rendering for model conversation context.
+
+One event's public text is a pure function of that event's own stored facts plus the
+deployment's renderer settings (character display name, timezone). Turn-only
+material (quoted bodies, attachment indexes, voice prompts) never enters it.
+"""
 
 from __future__ import annotations
 
-import re
 import sys
 from bisect import bisect_right
 from collections.abc import Iterable, Iterator, Set
@@ -10,25 +14,14 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 
 from yuki.domain.audio import transcript_context
-from yuki.domain.messages import ChatMessage, sanitize_display_name
+from yuki.domain.messages import ChatMessage, sanitize_display_name, sanitize_input
 from yuki.persistence.repository_records import EventRecord
 from yuki.time.formatting import local_datetime, local_iso, stored_utc
 
 _MAIN_HISTORY_GROUP_SPAN = timedelta(minutes=5)
 
-_CAUSAL_TOKEN_UNSAFE = re.compile(r"[^\w.:-]+", re.UNICODE)
 
-
-def _causal_token(value: str | None, *, fallback: str) -> str:
-    normalized = _CAUSAL_TOKEN_UNSAFE.sub("_", (value or "").strip())[:64].strip("_")
-    return normalized or fallback
-
-
-def proactive_message_label(
-    row: EventRecord,
-    *,
-    cause: EventRecord | None = None,
-) -> str | None:
+def proactive_message_label(row: EventRecord) -> str | None:
     """Return a model-only label for one genuine Yuki proactive message."""
 
     if row.direction == "outbound" and row.origin == "proactive_private":
@@ -37,15 +30,7 @@ def proactive_message_label(
         return None
     if row.caused_by_event_id is None:
         return "[主动消息｜历史来源未知]"
-    source = row.caused_by_external_source or (cause.external_source if cause is not None else None)
-    event_type = row.caused_by_external_event_type or (
-        cause.external_event_type if cause is not None else None
-    )
-    return (
-        f"[主动消息｜由外部事件 #{row.caused_by_event_id} 触发｜"
-        f"source={_causal_token(source, fallback='external')}｜"
-        f"type={_causal_token(event_type, fallback='event')}]"
-    )
+    return f"[主动消息｜由外部事件 #{row.caused_by_event_id} 触发]"
 
 
 def prompt_origin_class(row: EventRecord) -> str:
@@ -222,54 +207,22 @@ def self_mention_evidence(row: EventRecord, self_name: str) -> str:
 class ChatEventPromptRenderer:
     """Render one canonical prompt envelope for the main Agent."""
 
-    def __init__(
-        self,
-        events: Iterable[EventRecord] = (),
-        *,
-        self_name: str,
-        timezone: str = "Asia/Shanghai",
-        references: EventPromptReferences | None = None,
-    ) -> None:
+    def __init__(self, *, self_name: str, timezone: str = "Asia/Shanghai") -> None:
         self._self_name = sanitize_display_name(self_name)
         self._timezone = timezone
-        self._references = (
-            EventPromptIndex(events).capture()
-            if references is None
-            else references.with_events(events)
-        )
 
-    def message(
-        self,
-        row: EventRecord,
-        *,
-        current_event_id: int | None = None,
-        current_content: str = "",
-    ) -> ChatMessage:
+    def message(self, row: EventRecord) -> ChatMessage:
         """Return the provider-neutral message produced by the shared event projection."""
 
         return ChatMessage(
             role="assistant" if row.direction == "outbound" else "user",
-            content=self.render_event(
-                row,
-                current_event_id=current_event_id,
-                current_content=current_content,
-            ),
+            content=self.render_event(row),
         )
 
-    def reference_message(
-        self,
-        row: EventRecord,
-        *,
-        current_event_id: int | None = None,
-        current_content: str = "",
-    ) -> ChatMessage:
+    def reference_message(self, row: EventRecord) -> ChatMessage:
         """Return the compact stable-event projection used by conversational models."""
 
-        rendered = self.render_reference_event(
-            row,
-            current_event_id=current_event_id,
-            current_content=current_content,
-        )
+        rendered = self.render_reference_event(row)
         if row.event_kind == "message" and rendered:
             header, separator, event_line = rendered.partition("\n")
             if separator:
@@ -293,7 +246,7 @@ class ChatEventPromptRenderer:
         tuple[tuple[int, tuple[int, ...], ChatMessage], ...],
         tuple[tuple[int, tuple[int, ...], ChatMessage], ...],
     ]:
-        """Render once, retaining individual views from the same reference table."""
+        """Render once, retaining individual views of the same events."""
 
         grouped: list[tuple[int, tuple[int, ...], ChatMessage]] = []
         individual: list[tuple[int, tuple[int, ...], ChatMessage]] = []
@@ -363,20 +316,10 @@ class ChatEventPromptRenderer:
             row.caused_by_event_id,
         )
 
-    def render_event(
-        self,
-        row: EventRecord,
-        *,
-        current_event_id: int | None = None,
-        current_content: str = "",
-    ) -> str:
+    def render_event(self, row: EventRecord) -> str:
         """Render content plus immutable sender, reply, and mention relationships."""
 
-        content = self.event_content(
-            self._with_self_mentions(row),
-            current_event_id,
-            self._self_mentions_in(row, current_content),
-        )
+        content = self.event_content(self._with_self_mentions(row))
         if not content:
             return ""
         if row.event_kind == "external_event":
@@ -388,61 +331,30 @@ class ChatEventPromptRenderer:
             )
         return f"{self._event_envelope(row)} {content}"
 
-    def render_reference_event(
-        self,
-        row: EventRecord,
-        *,
-        current_event_id: int | None = None,
-        current_content: str = "",
-    ) -> str:
+    def render_reference_event(self, row: EventRecord) -> str:
         """Render one main-Agent event with a stable local event reference."""
 
-        content = self.event_content(
-            self._with_self_mentions(row),
-            current_event_id,
-            self._self_mentions_in(row, current_content),
-        )
+        content = self.event_content(self._with_self_mentions(row))
         if not content:
             return ""
         if row.event_kind == "external_event":
-            return self.render_event(
-                row,
-                current_event_id=current_event_id,
-                current_content=current_content,
-            )
-        proactive_label = proactive_message_label(
-            row,
-            cause=(
-                self._references.get(row.caused_by_event_id)
-                if row.caused_by_event_id is not None
-                else None
-            ),
-        )
+            return self.render_event(row)
         fields = [f"#{row.id}"]
-        if row.reply_to_event_id is not None:
-            target = self._reply_target(row)
-            fields.append(
-                f"回复:#{row.reply_to_event_id}/"
-                + (self._row_identity_label(target) if target is not None else "内容不可用")
-            )
-        elif row.reply_to_message_id:
-            fields.append("回复:引用不可用")
+        reply = self._reply_field(row)
+        if reply:
+            fields.append(reply)
         mention_field = self._mention_field(row)
         if mention_field:
             fields.append(mention_field)
-        if row.caused_by_relay is not None:
-            fields.append(f"转达:#{row.caused_by_event_id}/{row.caused_by_relay}")
-        envelope = f"[{self._display_name(row)}|{self._principal_ref(row)}]"
-        if proactive_label is not None:
-            envelope = proactive_label
+        if row.caused_by_relay:
+            fields.append(f"转达:#{row.caused_by_event_id}")
+        envelope = proactive_message_label(row) or (
+            f"[{self._display_name(row)}|{self._principal_ref(row)}]"
+        )
         return f"{envelope}\n{'|'.join(fields)}>{content}"
 
     @staticmethod
-    def event_content(
-        row: EventRecord,
-        current_event_id: int | None,
-        current_content: str,
-    ) -> str:
+    def event_content(row: EventRecord) -> str:
         """Return clean visible event content without internal transport markers."""
 
         forwarded = any(
@@ -456,8 +368,6 @@ class ChatEventPromptRenderer:
                 f"{content}\n{marker}".strip() if forwarded and marker not in content else content
             )
 
-        if row.id == current_event_id:
-            return marked(current_content)
         segment_types = {
             str(segment.get("type", "")) for segment in row.segments if isinstance(segment, dict)
         }
@@ -474,8 +384,9 @@ class ChatEventPromptRenderer:
                     if isinstance(tags, list):
                         label = "、".join(tag for tag in tags if isinstance(tag, str))
                         parts.append(f"[表情: {label}]" if label else "[表情]")
-            return marked("\n".join(parts).strip())
-        base = row.content.strip()
+            return marked(sanitize_input("\n".join(parts)))
+        # Not every ingress normalizes its stored body; the shown text does.
+        base = sanitize_input(row.content)
         if row.audio_transcript:
             base = f"{base}\n{transcript_context(row.audio_transcript)}".strip()
         if not row.visual_summary:
@@ -489,32 +400,21 @@ class ChatEventPromptRenderer:
             self._principal_ref(row),
             f"事件:#{row.id}",
         ]
-        if row.reply_to_event_id is not None:
-            target = self._reply_target(row)
-            fields.append(
-                f"回复:#{row.reply_to_event_id}/"
-                + (self._row_identity_label(target) if target is not None else "内容不可用")
-            )
-        elif row.reply_to_message_id:
-            fields.append("回复:引用不可用")
+        reply = self._reply_field(row)
+        if reply:
+            fields.append(reply)
         mention_field = self._mention_field(row)
         if mention_field:
             fields.append(mention_field)
         return f"[{'|'.join(fields)}]"
 
-    def _reply_target(self, row: EventRecord) -> EventRecord | None:
-        if row.reply_to_event_id is None:
-            return None
-        target = self._references.get(row.reply_to_event_id)
-        if (
-            target is None
-            or target.event_kind != "message"
-            or target.suppression_status not in (None, "keeper")
-            or row.canonical_conversation_id is None
-            or target.canonical_conversation_id != row.canonical_conversation_id
-        ):
-            return None
-        return target
+    @staticmethod
+    def _reply_field(row: EventRecord) -> str:
+        # Only the event's own facts: the target's internal ID, or that the quoted
+        # message never reached the ledger. read_chat reads either on demand.
+        if row.reply_to_event_id is not None:
+            return f"回复:#{row.reply_to_event_id}"
+        return "回复:账本外消息" if row.reply_to_message_id else ""
 
     def _mention_field(self, row: EventRecord) -> str:
         snapshots = tuple(
@@ -557,17 +457,11 @@ class ChatEventPromptRenderer:
             return (self._principal_ref(row),)
         return (row.author_kind or "unknown", row.platform, row.sender_user_id)
 
-    def _row_identity_label(self, row: EventRecord) -> str:
-        return f"{self._display_name(row)}/{self._principal_ref(row)}"
-
     def _display_name(self, row: EventRecord) -> str:
         # Yuki's lines read under the current character name; an event-time card or the
         # transport fallback would hide from her that these lines are her own.
         return self._self_name if row.author_kind == "yuki" else row.sender_display_name
 
-    def _self_mentions_in(self, row: EventRecord, content: str) -> str:
-        return self_mention_content(row, content, self._self_name)
-
     def _with_self_mentions(self, row: EventRecord) -> EventRecord:
-        content = self._self_mentions_in(row, row.content)
+        content = self_mention_content(row, row.content, self._self_name)
         return row if content == row.content else replace(row, content=content)

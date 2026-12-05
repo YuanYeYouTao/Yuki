@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
 from tests.conftest import build_harness, make_settings
 from tests.support.agent_backend import StubAgentBackend
 from tests.support.semantic_participation_host_helpers import _event_and_route
@@ -15,7 +15,7 @@ from tests.support.work_compaction_capacity_helpers import _grow, _runtime
 from tests.support.work_session import WorkSession, invoke_tool
 from tests.unit.test_work_journal_source_retry import _change, _session
 
-from yuki.conversation.observation_models import ContextObservationModel, ContextSelectionModel
+from yuki.conversation.observation_models import ContextObservationModel
 from yuki.conversation.projections import PromptProjectionRepository
 from yuki.conversation.scope_repository import ConversationScopeRepository
 from yuki.domain.conversations import ConversationScope
@@ -141,8 +141,6 @@ async def test_public_preparation_does_not_publish_or_replace_original_paid_sour
     assert result.read_version.conversation_id == control.lease.conversation_id
     assert session.source_guard.snapshot() == original
     assert await projections.read(control.lease.conversation_id) is None
-    async with database.read_session() as reader:
-        assert await reader.scalar(select(func.count()).select_from(ContextSelectionModel)) == 0
     loaded = await session.journal.load(control.lease, control.current["id"], "fixed-contract")
     assert "original-signature" in loaded.record["payload_json"]
     assert control.protocol_recovery_preparation.guard.snapshot() == original

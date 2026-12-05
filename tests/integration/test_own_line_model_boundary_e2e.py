@@ -33,7 +33,6 @@ from tests.integration.test_current_material_main_contract import _catalog, _dep
 from tests.support.provider_wire import DIALECTS, answer
 from tests.unit.test_ordinary_input_handoff import _tool
 
-from yuki.conversation.observation_models import ContextSelectionModel
 from yuki.conversation.projection_models import PromptProjectionChunkModel
 from yuki.domain.messages import ChatResponse
 from yuki.model_runtime.models import ModelCapability, ModelProtocol
@@ -133,7 +132,6 @@ async def test_own_sent_line_reaches_next_request_as_model_line(
             )
         ).one()
         chunks = list(await reader.scalars(select(PromptProjectionChunkModel.payload_json)))
-        selections = list(await reader.scalars(select(ContextSelectionModel.payload_json)))
 
     items = _items(captured[2], protocol)
     roles = [role for role, _, _ in items]
@@ -159,9 +157,5 @@ async def test_own_sent_line_reaches_next_request_as_model_line(
         for payload in chunks
         for entry in json.loads(payload)
         if REPLY in entry["message"]["content"]
-    } | {
-        json.loads(payload)["message"]["role"]
-        for payload in selections
-        if REPLY in json.loads(payload)["message"]["content"]
     }
     assert persisted == {"assistant"}

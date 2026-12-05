@@ -24,10 +24,10 @@ from yuki.domain.messages import (
     MessageAttachment,
     MessageMention,
     SenderIdentity,
+    sanitize_input,
 )
 from yuki.gateway.social import ForwardNode
 from yuki.services.qq_face_resolver import QQFaceResolver
-from yuki.services.renderer import sanitize_input
 
 _ATTACHMENT_TYPES: dict[str, AttachmentKind] = {
     "image": AttachmentKind.IMAGE,

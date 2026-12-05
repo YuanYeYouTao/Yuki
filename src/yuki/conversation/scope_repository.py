@@ -19,6 +19,7 @@ from yuki.conversation.projections import (
     SUMMARY_RENDERER_VERSION,
     PromptProjectionRepository,
     current_checkpoint_query,
+    projection_context_key,
 )
 from yuki.conversation.prompt_history import PromptHistorySource
 from yuki.conversation.scope import ConversationTurnSnapshot, turn_matches_hydrated_scope
@@ -27,9 +28,7 @@ from yuki.conversation.scope_models import (
     ConversationPromptSnapshot,
     ConversationScopeState,
 )
-from yuki.domain.conversations import ConversationScope, ScopeType
-from yuki.domain.messages import sanitize_display_name
-from yuki.identity.db_models import CanonicalSpaceModel
+from yuki.domain.conversations import ConversationScope
 from yuki.persistence.database import Database
 from yuki.persistence.models import ChatEventModel
 from yuki.persistence.repository_helpers import _event_record, keeper_event_clause
@@ -40,73 +39,39 @@ async def _with_cause_metadata(
     session: AsyncSession,
     events: tuple[EventRecord, ...],
 ) -> tuple[EventRecord, ...]:
-    """Bulk-hydrate cause labels for model projections without N+1 reads.
+    """Mark relayed Yuki messages from each cause's immutable conversation ID.
 
-    A plugin reply shows its external event's source/type. A Yuki message caused by a
-    request in another Conversation shows where it was requested: the requester's
-    event-time name for a private request, the group's name for a group request.
+    One batched read per delta; the cause's body, suppression state and current Space
+    name never reach the rendered line, which names only the cause's event ID.
     """
 
     cause_ids = tuple(
         dict.fromkeys(
             event.caused_by_event_id
             for event in events
-            if event.direction == "outbound" and event.caused_by_event_id is not None
+            if event.direction == "outbound"
+            and event.origin != "plugin_background"
+            and event.caused_by_event_id is not None
         )
     )
     if not cause_ids:
         return events
-    rows = (
-        await session.execute(
-            select(ChatEventModel, CanonicalSpaceModel.id, CanonicalSpaceModel.name)
-            .outerjoin(
-                CanonicalConversationModel,
-                CanonicalConversationModel.id == ChatEventModel.canonical_conversation_id,
+    conversations = {
+        cause_id: conversation_id
+        for cause_id, conversation_id in await session.execute(
+            select(ChatEventModel.id, ChatEventModel.canonical_conversation_id).where(
+                ChatEventModel.id.in_(cause_ids)
             )
-            .outerjoin(
-                CanonicalSpaceModel, CanonicalSpaceModel.id == CanonicalConversationModel.space_id
-            )
-            .where(ChatEventModel.id.in_(cause_ids), keeper_event_clause())
         )
-    ).all()
-    causes: dict[int, tuple[EventRecord, str | None, str | None]] = {
-        row.id: (_event_record(row), space_id, space_name) for row, space_id, space_name in rows
     }
-    enriched: list[EventRecord] = []
-    for event in events:
-        found = causes.get(event.caused_by_event_id or 0)
-        if found is None:
-            enriched.append(event)
-            continue
-        cause, space_id, space_name = found
-        if event.origin == "plugin_background":
-            same = cause.canonical_conversation_id == event.canonical_conversation_id
-            external = cause.event_kind == "external_event" and cause.direction == "external"
-            enriched.append(
-                replace(
-                    event,
-                    caused_by_external_source=cause.external_source,
-                    caused_by_external_event_type=cause.external_event_type,
-                )
-                if same and external
-                else event
-            )
-        elif cause.canonical_conversation_id == event.canonical_conversation_id:
-            enriched.append(event)
-        else:
-            enriched.append(
-                replace(event, caused_by_relay=_relay_source(cause, space_id, space_name, event))
-            )
-    return tuple(enriched)
-
-
-def _relay_source(
-    cause: EventRecord, space_id: str | None, space_name: str | None, event: EventRecord
-) -> str:
-    if space_id is not None:
-        return f"来自群 {sanitize_display_name(space_name or '') or f'space:{space_id}'}"
-    private_target = event.scope_type is ScopeType.PRIVATE
-    return f"受 {cause.sender_display_name} {'委托' if private_target else '私下委托'}"
+    return tuple(
+        replace(event, caused_by_relay=True)
+        if event.caused_by_event_id in conversations
+        and event.origin != "plugin_background"
+        and conversations[event.caused_by_event_id] != event.canonical_conversation_id
+        else event
+        for event in events
+    )
 
 
 class ConversationScopeRepository:
@@ -221,16 +186,20 @@ class ConversationScopeRepository:
             )
             projection = await self.projections.read(state.id, session=session)
             reusable = projection
-            if (
-                projection is not None
-                and projection.selected_summary_text
-                and (
-                    projection.selected_summary_kind is None
-                    or projection.selected_summary_renderer != SUMMARY_RENDERER_VERSION
+            if projection is not None and (
+                (
+                    projection.selected_summary_text
+                    and (
+                        projection.selected_summary_kind is None
+                        or projection.selected_summary_renderer != SUMMARY_RENDERER_VERSION
+                    )
                 )
+                or projection.context_key
+                != projection_context_key(state.id, state.generation, self_name, timezone)
             ):
-                # Keep the original head for its CAS/source_changed rebuild,
-                # but its obsolete derived membership cannot suppress raw bodies.
+                # Keep the original head for its CAS rebuild (source_changed or
+                # renderer_settings), but lines frozen under an obsolete renderer
+                # cannot suppress raw bodies.
                 reusable = None
             through = (
                 min(state.last_event_id, before_event_id - 1)

@@ -1720,6 +1720,14 @@ class SocialService:
                         route.connection.bot, destination, params["message"]
                     )
                     reference = transport_receipt.reference
+                    if transport_receipt.file_id is not None and ledger_segments is not None:
+                        # The outbound fact a later quote of this file carries.
+                        ledger_segments = tuple(
+                            {**item, "data": {**item["data"], "file_id": transport_receipt.file_id}}
+                            if item["type"] == "file"
+                            else item
+                            for item in ledger_segments
+                        )
                 elif action == "recall":
                     await operations.recall(route.connection.bot, destination, params["reference"])
                 else:

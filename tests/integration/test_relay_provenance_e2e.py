@@ -8,12 +8,12 @@ the rendered relay fields and whether the source body leaked) go to
 Failure cases, written before the implementation:
 
 R1  private -> group: the group outbound event keeps ``caused_by_event_id`` = the private
-    request event; the group history line carries ``转达:#<request>/受 <name> 私下委托``
-    and never the private request body;
+    request event; the group history line carries ``转达:#<request>`` (the event ID only,
+    2026-12-05 event render purity) and never the private request body;
 R2  a reply in the same Conversation stays without a cause and without a relay field;
-R3  group -> another person's private chat: ``转达:#<request>/来自群 <group name>``;
-R4  private -> another person's private chat: ``转达:#<request>/受 <name> 委托``;
-R5  group -> another group: ``来自群 <group name>``;
+R3  group -> another person's private chat: ``转达:#<request>``;
+R4  private -> another person's private chat: ``转达:#<request>``;
+R5  group -> another group: ``转达:#<request>``;
 R6  the same call replayed returns the original receipt with its delivered text and no
     second transport send (the stored cause still matches);
 R7  a send without a trusted request event (no inbound, e.g. automation / SELF) keeps no
@@ -117,7 +117,7 @@ async def history_lines(env, conversation_id):
         )
     scope: ConversationScope = _event_record(row).scope
     snapshot = await repository.prepare_prompt_snapshot(scope, self_name="Yuki")
-    renderer = ChatEventPromptRenderer(self_name="Yuki", references=snapshot.references)
+    renderer = ChatEventPromptRenderer(self_name="Yuki")
     return "\n".join(
         message.content or "" for _, _, message in renderer.main_agent_history(snapshot.raw_events)
     )
@@ -170,7 +170,7 @@ async def test_r1_r6_private_to_group_keeps_the_request_without_its_body(env):
     assert first["status"] == "succeeded"
     assert sent.canonical_conversation_id != request.conversation_id
     assert sent.caused_by_event_id == request.source_event_id
-    assert field == f"转达:#{request.source_event_id}/受 Owner 私下委托"
+    assert field == f"转达:#{request.source_event_id}"
     assert PRIVATE_SECRET not in rendered
     assert replay["status"] == "succeeded" and replay["event_id"] == first["event_id"]
     assert replay["delivered_text_available"] is True
@@ -190,7 +190,7 @@ async def test_r2_same_conversation_reply_has_no_cause(env):
     assert relay_field(rendered, sent.id) is None
 
 
-async def test_r3_group_to_private_names_the_group(env):
+async def test_r3_group_to_private_names_the_request_event(env):
     person, conversation = await takeover_person(env, "10002", "Mika")
     result = await relay_send(
         env, env.group_request, "群里有人找你", call_id="to-private", target={"person_id": person}
@@ -205,7 +205,7 @@ async def test_r3_group_to_private_names_the_group(env):
     }
     assert sent.canonical_conversation_id == conversation
     assert sent.caused_by_event_id == env.group_request.source_event_id
-    assert field == f"转达:#{env.group_request.source_event_id}/来自群 摄影群"
+    assert field == f"转达:#{env.group_request.source_event_id}"
 
 
 async def test_r4_r8_private_to_another_private_and_forget(env):
@@ -234,7 +234,7 @@ async def test_r4_r8_private_to_another_private_and_forget(env):
         "relay_field_after_forget": relay_field(after, sent.id),
     }
     assert sent.caused_by_event_id == requester.source_event_id
-    assert field == f"转达:#{requester.source_event_id}/受 Rin 委托"
+    assert field == f"转达:#{requester.source_event_id}"
     assert PRIVATE_SECRET not in rendered
     assert kept.caused_by_event_id is None
     assert relay_field(after, sent.id) is None
@@ -252,7 +252,7 @@ async def test_r5_group_to_another_group(env):
     field = relay_field(rendered, sent.id)
     RESULTS["R5"] = {"caused_by_event_id": sent.caused_by_event_id, "relay_field": field}
     assert sent.caused_by_event_id == env.group_request.source_event_id
-    assert field == f"转达:#{env.group_request.source_event_id}/来自群 摄影群"
+    assert field == f"转达:#{env.group_request.source_event_id}"
 
 
 async def test_r7_send_without_request_event_keeps_no_cause(env):

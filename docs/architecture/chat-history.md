@@ -3,6 +3,8 @@
 Main 使用 `read_chat`（2026-11-07 起取代 query_chat_history 的 recent/search/around 三个视图）。Social、个人入口、Client、Plugin
 共用 `EventLedgerRepository.query_history/history_around` 和原事件事实提取，各接口只组自己的信封。
 查询使用同一只读快照，没有 DML；原作者、Conversation、授权与已发生回执沿共同开发约束。
+公共上下文里事件只按内部 ID 互相指向（`回复:#T`、`转达:#C`），模型要看被引用或原因事件的原文时用
+`read_chat(around=#T)` 按事件 ID 查；账本外引用的平台文本是该事件自身的快照，以 `quote` 字段返回。
 
 ## 范围与页
 

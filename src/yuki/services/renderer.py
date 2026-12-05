@@ -6,18 +6,10 @@ import re
 
 from yuki_participation.self_report import extract_tail
 
+from yuki.domain.messages import sanitize_input
 from yuki.llm.base import LLMEmptyResponseError
 
-_CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _SENTENCE_BOUNDARY = re.compile(r"(?<=[。！？!?；;])")
-
-
-def sanitize_input(text: str) -> str:
-    """Normalize line endings and remove unsafe control characters."""
-
-    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    normalized = _CONTROL_CHARACTERS.sub("", normalized)
-    return "\n".join(line.rstrip() for line in normalized.splitlines()).strip()
 
 
 def sanitize_model_output(text: str, *, max_characters: int | None = None) -> str:

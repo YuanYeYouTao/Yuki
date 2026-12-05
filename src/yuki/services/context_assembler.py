@@ -65,6 +65,7 @@ class AssembledContext:
 
     metadata_payload: dict[str, Any]
     history_messages: Sequence[ChatMessage]
+    # A trigger event's pure public line: the exact form frozen into history.
     current_message: ChatMessage
     metrics: ContextMetrics
     history_self_name: str
@@ -85,6 +86,8 @@ class AssembledContext:
     resident_text: str = ""
     episode_index_text: str = ""
     episode_recent_text: str = ""
+    # Turn-only material after the trigger (``#{id}>…``), sent, never frozen.
+    current_inputs: tuple[ChatMessage, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,14 +167,8 @@ class ContextAssembler:
         source, references = snapshot.source, snapshot.references
         assert source is not None and references is not None
         current_id = current_event.id if current_event is not None else None
-        # The old bounded-history path includes this exact covered trigger as a
-        # reference, not any of its older reply/mention targets. Actorless wakeups
-        # keep their trigger private and do not enlarge the public reference table.
-        if current_event is not None and current_event.id not in references.event_ids:
-            references = references.with_events((current_event,))
         grouped, individual = source.render(
             snapshot.recent,
-            references=references,
             through_event_id=references._through,
             current_event_id=current_id,
         )
@@ -180,14 +177,11 @@ class ContextAssembler:
             frozen = FrozenFragments.load([])
         prepared = frozen.extend_history(grouped, individual)
         renderer = ChatEventPromptRenderer(
-            references=references,
             self_name=self._settings.character_identity.display_name,
             timezone=self._settings.default_timezone,
         )
         current = current_override or (
-            renderer.reference_message(
-                current_event, current_event_id=current_id, current_content=content
-            )
+            renderer.reference_message(current_event)
             if current_event is not None
             else ChatMessage("user", content)
         )

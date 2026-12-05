@@ -2943,12 +2943,12 @@ class MemoryMutationService:
         self_name: str,
     ) -> str:
         source = normalize_memory_text(
-            ChatEventPromptRenderer.event_content(event, None, ""),
+            ChatEventPromptRenderer.event_content(event),
         )
         if not source:
             raise MemoryMutationRejected("empty_trigger_event")
         shown = replace(event, content=self_mention_content(event, event.content, self_name))
-        rendered = normalize_memory_text(ChatEventPromptRenderer.event_content(shown, None, ""))
+        rendered = normalize_memory_text(ChatEventPromptRenderer.event_content(shown))
         quote = normalize_memory_text(request.evidence_quote or "")
         if not quote or (quote not in source and quote not in rendered):
             raise MemoryMutationRejected("evidence_quote_not_in_current_event")

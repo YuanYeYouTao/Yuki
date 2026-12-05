@@ -99,6 +99,8 @@ class PromptHistorySource:
         self._metadata_bytes = 0
         self._group_bytes = 0
         self._published = projection.fragments if projection is not None else None
+        self._compacted = projection is not None and projection.selected_summary_kind == "compact"
+        self._answered_through = 0
         self._timezone = timezone
 
     @property
@@ -150,12 +152,12 @@ class PromptHistorySource:
         return True
 
     def extend(self, rows: tuple[EventRecord, ...], *, through_event_id: int) -> None:
-        renderer = ChatEventPromptRenderer(rows, self_name=self._self_name, timezone=self._timezone)
+        renderer = ChatEventPromptRenderer(self_name=self._self_name, timezone=self._timezone)
         metadata = []
         for row in rows:
             if row.id in self._positions:
                 continue
-            visible = bool(renderer.event_content(row, None, ""))
+            visible = bool(renderer.event_content(row))
             item = _RawEvent(
                 replace(
                     row,
@@ -180,6 +182,8 @@ class PromptHistorySource:
             if not visible:
                 continue
             self._visible_ids.append(row.id)
+            if row.direction == "outbound":
+                self._answered_through = row.id
             if self._published is None or row.id not in self._published.event_ids:
                 self._pending[row.id] = None
             if self._groups:
@@ -273,23 +277,25 @@ class PromptHistorySource:
         self,
         rows: tuple[EventRecord, ...],
         *,
-        references: EventPromptReferences,
         through_event_id: int,
         current_event_id: int | None,
     ) -> tuple[tuple[EventFragment, ...], tuple[EventFragment, ...]]:
-        renderer = ChatEventPromptRenderer(
-            references=references,
-            self_name=self._self_name,
-            timezone=self._timezone,
-        )
+        renderer = ChatEventPromptRenderer(self_name=self._self_name, timezone=self._timezone)
         fresh = {row.id: row for row in rows if row.id != current_event_id}
         overrides = self._excluded_groups(current_event_id, through_event_id)
+        # After a mid-round compact the activation's already published events are
+        # holes. Each was frozen on its own (the trigger, an interjection, Yuki's
+        # line), so a hole Yuki has since answered keeps that boundary instead of
+        # joining a neighbouring hole; newer rows group as ordinary history.
+        answered = self._answered_through if self._compacted else 0
         selected: dict[int, tuple[int, list[int]]] = {}
         for event_id in fresh:
             number = self._group_of.get(event_id)
             if number is None:
                 continue
             ids = overrides.get(event_id)
+            if event_id < answered:
+                ids = (event_id,)
             if ids is None:
                 group = self._groups[number]
                 count = bisect_right(group, through_event_id) - int(

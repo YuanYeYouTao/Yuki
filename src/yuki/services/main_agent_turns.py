@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import replace
@@ -24,6 +22,7 @@ from yuki.conversation.projections import (
     ProjectionCapacityError,
     ProjectionConflict,
     PromptProjectionRepository,
+    projection_context_key,
 )
 from yuki.domain.messages import ChatMessage, InboundMessage
 from yuki.event_prompt import ChatEventPromptRenderer
@@ -153,7 +152,12 @@ class MainAgentTurnService:
                 else None
             )
             view_key = conversation_id
-            context_key = _hash([version.conversation_id, version.generation])
+            context_key = projection_context_key(
+                conversation_id,
+                version.generation,
+                context.history_self_name,
+                context.history_timezone,
+            )
             prepared = await prepare_history(
                 repository, context, view_key=view_key, context_key=context_key
             )
@@ -342,9 +346,7 @@ class MainAgentTurnService:
                         == refreshed[candidate.prepared.event.id].segments
                     )
                 renderer = ChatEventPromptRenderer(
-                    rows,
-                    self_name=context.history_self_name,
-                    timezone=context.history_timezone,
+                    self_name=context.history_self_name, timezone=context.history_timezone
                 )
                 # Individual event fragments preserve arrival order when directed
                 # inputs and ordinary group observations interleave.
@@ -371,18 +373,9 @@ class MainAgentTurnService:
                     if not await ledger.read_version_matches(current_version):
                         raise HistorySourceChangedError(current_version)
                     previous = prepared.committed or prepared.previous
-                    old = (
-                        previous.fragments
-                        if previous is not None
-                        else FrozenFragments.load(
-                            await repository.selected(
-                                view_key=view_key,
-                                conversation_id=conversation_id,
-                                generation=current_version.generation,
-                                visible_event_ids=known,
-                            )
-                        )
-                    )
+                    # Without any published head this activation's own window
+                    # (history plus the pure trigger) is the bootstrap base.
+                    old = previous.fragments if previous is not None else fragments
                     selected = old.extend_history(delta, delta)
                     control = current_work_control.get()
                     if (
@@ -659,9 +652,3 @@ class MainAgentTurnService:
                 backend,
             )
         return result
-
-
-def _hash(value: object) -> str:
-    return hashlib.sha256(
-        json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
-    ).hexdigest()

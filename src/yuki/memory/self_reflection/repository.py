@@ -705,7 +705,6 @@ class SelfReflectionRepository:
                     event_query = event_query.limit(max_events)
                     candidates = tuple(await reader.scalars(event_query))
                     renderer = ChatEventPromptRenderer(
-                        tuple(_event_record(r) for r in candidates),
                         self_name=self_name,
                         timezone=timezone,
                     )

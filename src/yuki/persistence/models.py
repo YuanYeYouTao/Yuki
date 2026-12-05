@@ -151,6 +151,16 @@ class ChatEventModel(Base):
             sqlite_where=text("native_message_id IS NOT NULL AND suppression_status = 'keeper'"),
         ),
         Index(
+            # Group file messages have no platform message ID; quotes link by file_id.
+            "ix_chat_events_unreferenced_outbound",
+            "canonical_conversation_id",
+            "id",
+            sqlite_where=text(
+                "direction = 'outbound' AND native_message_id IS NULL "
+                "AND suppression_status = 'keeper'"
+            ),
+        ),
+        Index(
             "ix_chat_events_social_source_author",
             "author_person_id",
             "id",

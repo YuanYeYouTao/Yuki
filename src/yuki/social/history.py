@@ -407,6 +407,7 @@ def chat_event(row: EventRecord, *, with_conversation: bool = False) -> dict[str
         "mentions": view["mentions"],
         "asr": view["asr"],
         "reply_to": view["reply_to_event_id"],
+        "quote": view["quote"],
         # Same key as view_file/copy_file's ``attachment`` parameter.
         "attachments": [
             {

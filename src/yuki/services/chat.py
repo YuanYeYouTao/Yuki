@@ -46,6 +46,7 @@ from yuki.domain.messages import (
     OutboundMedia,
     OutboundMessage,
     OutboundSendReceipt,
+    sanitize_input,
 )
 from yuki.domain.profiles import UserProfileSnapshot
 from yuki.execution_trace.phases import collect_phase_metrics, timed_lock, turn_detail
@@ -108,7 +109,7 @@ from yuki.services.plugin_events import (
 )
 from yuki.services.processing_status import ProcessingStatusService
 from yuki.services.prompt_composer import PromptComposer
-from yuki.services.renderer import sanitize_input, sanitize_model_output
+from yuki.services.renderer import sanitize_model_output
 from yuki.services.turn_coordinator import (
     ConversationTurnCoordinator,
     TurnSupersededError,
@@ -1086,9 +1087,9 @@ class ChatService:
                 current_work_control.get(),
                 recovery_contract=await self.runtime.main_turns.recovery_contract(runtime),
             )
-        current = self._with_input_material(
-            context.current_message, attachment_text=attachment_text
-        )
+        # The trigger is sent and frozen in its pure event form; prepared quotes,
+        # attachment indexes and voice material ride after it, like an interjection.
+        tail = self.ordinary_input_message(inbound, content, attachment_text=attachment_text)
 
         async def validate_preparation() -> None:
             if not await self.validate_turn_snapshot(turn_snapshot):
@@ -1097,7 +1098,7 @@ class ChatService:
         with preparation_detail("main_turn_composition"):
             composition = await self.runtime.main_turns.compose(
                 inbound=inbound,
-                context=replace(context, current_message=current),
+                context=replace(context, current_inputs=(tail,) if tail is not None else ()),
                 runtime=runtime,
                 allowed_capabilities=self.web_capabilities(runtime),
                 before_preparation=validate_preparation,

@@ -28,13 +28,12 @@ from tests.support.social_identity_cases import social_env
 from yuki.conversation.canonical_db_models import (
     CanonicalConversationModel,
 )
-from yuki.conversation.observation_models import ContextObservationModel, ContextSelectionModel
+from yuki.conversation.observation_models import ContextObservationModel
 from yuki.conversation.observation_schema import PROJECTION_TRIGGERS_0089
 from yuki.conversation.observations import (
     encode,
     validate_observations,
 )
-from yuki.conversation.projection_compact_schema import PROJECTION_TRIGGERS_0119
 from yuki.conversation.projection_identity_schema import PROJECTION_TRIGGERS_CURRENT
 from yuki.conversation.projection_models import PromptProjectionChunkModel, PromptProjectionModel
 from yuki.domain.conversations import ConversationScope
@@ -887,24 +886,16 @@ async def _trigger_sources(database, tmp_path, privacy_update):
             observation.summary_view_key = view
             writer.add(observation)
             await writer.flush()
-            representation = ContextSelectionModel(
-                view_key=view,
-                conversation_id=event.canonical_conversation_id,
-                generation=1,
-                source_key=hashlib.sha256(json.dumps([event.id]).encode()).hexdigest(),
-                event_ids_json=json.dumps([event.id]),
-                payload_json=encode(
+            owner = await writer.get(CanonicalConversationModel, event.canonical_conversation_id)
+            body = encode(
+                [
                     {
                         "kind": "model_input",
                         "event_ids": [event.id],
                         "message": {"role": "user", "content": "original frozen expression"},
                     }
-                ),
-                created_at=datetime.now(UTC),
+                ]
             )
-            writer.add(representation)
-            owner = await writer.get(CanonicalConversationModel, event.canonical_conversation_id)
-            body = encode([json.loads(representation.payload_json)])
             projection = PromptProjectionModel(
                 view_key=view,
                 conversation_id=owner.id,
@@ -937,7 +928,7 @@ _TRIGGER_OPERATIONS = (
     ("prompt_projection_audio_update", "audio", "source_changed", 1, 0),
     ("prompt_projection_owner_update", "owner", "source_changed", 1, 0),
     ("prompt_projection_event_metadata_update", "nickname", "source_changed", 1, 0),
-    ("context_selection_source_changed", "source_revision", "source_changed", 1, 0),
+    ("prompt_projection_source_revision", "source_revision", "source_changed", 1, 0),
     ("prompt_projection_reset", "cut", "reset", 1, 0),
     ("context_observation_privacy", "privacy_update", None, 0, 0),
     ("context_observation_privacy_initial", "privacy_insert", None, 0, 0),
@@ -956,7 +947,7 @@ _TRIGGER_OPERATIONS = (
 async def test_current_trigger_sql_keeps_material_and_source_boundaries(
     database, tmp_path, trigger, operation, reason, main_increment, other_increment
 ):
-    assert trigger in PROJECTION_TRIGGERS_0119
+    assert trigger in PROJECTION_TRIGGERS_CURRENT
     env, event, other, identities, moved_space = await _trigger_sources(
         database, tmp_path, operation == "privacy_update"
     )
@@ -1083,34 +1074,11 @@ async def test_current_trigger_sql_keeps_material_and_source_boundaries(
             assert (
                 await reader.execute(text(f"SELECT * FROM {table} ORDER BY rowid"))
             ).all() == original
-        if operation == "source_revision":
-            retained = list(
-                await reader.scalars(
-                    select(ContextSelectionModel).where(
-                        ContextSelectionModel.conversation_id == env.context.conversation_id
-                    )
-                )
-            )
-            assert not retained
-        elif operation in {"generation", "cut", "event_delete"}:
+        if operation in {"generation", "cut", "event_delete"}:
             if operation == "event_delete":
                 assert await reader.get(ContextObservationModel, identities[0]) is None
             else:
                 assert await reader.get(ContextObservationModel, identities[0]) is not None
-            assert not list(
-                await reader.scalars(
-                    select(ContextSelectionModel.id).where(
-                        ContextSelectionModel.conversation_id == env.context.conversation_id
-                    )
-                )
-            )
         elif operation in {"observation_delete", "privacy_insert", "privacy_update"}:
             assert await reader.get(ContextObservationModel, identities[0]) is None
-            assert list(
-                await reader.scalars(
-                    select(ContextSelectionModel.id).where(
-                        ContextSelectionModel.conversation_id == env.context.conversation_id
-                    )
-                )
-            )
         assert not list(await reader.execute(text("PRAGMA foreign_key_check")))

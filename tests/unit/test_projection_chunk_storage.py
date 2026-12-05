@@ -1,16 +1,13 @@
 """Real SQLite append work follows new chunks, with the original publication fence."""
 
-import json
 import sqlite3
 from dataclasses import replace
-from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import event, insert, select, update
+from sqlalchemy import event, select, update
 from tests.unit.test_history_missing_body import scene
 
 from yuki.conversation.frozen_fragments import FrozenFragments
-from yuki.conversation.observation_models import ContextSelectionModel
 from yuki.conversation.projection_models import PromptProjectionChunkModel
 from yuki.conversation.projections import ProjectionConflict, PromptProjectionRepository
 from yuki.conversation.prompt_history import PromptHistorySource
@@ -48,16 +45,14 @@ async def _chunks(database):
         )
 
 
-async def test_rebuild_proves_large_existing_selection_with_native_parameter_budget(database):
+async def test_large_rebuild_fits_the_native_parameter_budget(database):
     _ledger, context, _seed = await scene(database, 350)
     repository = PromptProjectionRepository(database)
     fragments = FrozenFragments.load([]).extend_history(context.history_fragments, ())
     publication = await _prepare(repository, context, fragments, reason="bootstrap")
     async with database.immediate_session() as writer:
         previous = await publication(writer)
-    async with database.read_session() as reader:
-        original = list(await reader.scalars(select(ContextSelectionModel.source_key)))
-    assert len(original) > 300
+    assert len(previous.fragments) > 300
 
     def native_limit(dbapi, _record, _proxy):
         dbapi.run_async(
@@ -75,10 +70,6 @@ async def test_rebuild_proves_large_existing_selection_with_native_parameter_bud
             rebuilt = await publication(writer)
         assert rebuilt.epoch_id != previous.epoch_id
         assert tuple(rebuilt.fragments.iter_fragments()) == tuple(fragments.iter_fragments())
-        async with database.read_session() as reader:
-            assert set(await reader.scalars(select(ContextSelectionModel.source_key))) == set(
-                original
-            )
     finally:
         event.remove(database.engine.sync_engine, "checkout", native_limit)
 
@@ -169,7 +160,7 @@ async def test_stale_candidate_and_forged_prefix_cannot_publish_or_mutate_a_snap
         await _prepare(repository, context, later, forged)
 
 
-async def test_replacement_stores_current_bytes_and_retires_old_chunks_not_provenance(database):
+async def test_replacement_stores_current_bytes_and_retires_old_chunks(database):
     _ledger, context, _seed = await scene(database, 3)
     repository = PromptProjectionRepository(database)
     identity = context.history_fragments[0][0][0]
@@ -190,9 +181,6 @@ async def test_replacement_stores_current_bytes_and_retires_old_chunks_not_prove
     assert [(epoch, ordinal) for epoch, ordinal, _ in await _chunks(database)] == [
         (current.epoch_id, 1)
     ]
-    async with database.read_session() as reader:
-        first = await reader.scalar(select(ContextSelectionModel.payload_json))
-    assert "first admitted" in first and "current epoch" not in first
     assert current.items()[0]["message"]["content"] == "current epoch"
 
 
@@ -285,70 +273,3 @@ async def test_new_epoch_and_late_old_source_remember_do_not_pin_an_unrelated_pr
     assert await repository.read(key) is current
     assert current.items()[0]["message"]["content"] == "new epoch body"
     assert source.reconcile(original)
-
-
-@pytest.mark.parametrize("visibility", ["sparse", "empty", "all"])
-async def test_cold_selection_range_prefilter_preserves_exact_sparse_membership(
-    database, monkeypatch, visibility
-):
-    _ledger, context, _seed = await scene(database, 3)
-    version = context.read_version
-    identities = sorted(context.visible_event_ids)
-    groups = [
-        (identities[0],),
-        (identities[1],),
-        (identities[0], identities[2]),
-        (),
-        (identities[0], 999999),
-    ]
-    items = [
-        {"event_ids": list(ids), "message": {"role": "user", "content": str(index)}}
-        for index, ids in enumerate(groups)
-    ]
-    async with database.immediate_session() as writer:
-        await writer.execute(
-            insert(ContextSelectionModel),
-            [
-                {
-                    "view_key": version.conversation_id,
-                    "conversation_id": version.conversation_id,
-                    "generation": version.generation,
-                    "source_key": f"sparse-{index}",
-                    "event_ids_json": json.dumps(item["event_ids"]),
-                    "min_event_id": min(groups[index], default=0),
-                    "max_event_id": max(groups[index], default=0),
-                    "payload_json": json.dumps(item),
-                    "created_at": datetime.now(UTC),
-                }
-                for index, item in enumerate(items)
-            ],
-        )
-    decode = json.loads
-
-    def no_outside_group(value, *args, **kwargs):
-        if visibility != "all":
-            assert value != json.dumps(list(groups[-1])), (
-                "decoded a group beyond the captured range"
-            )
-        return decode(value, *args, **kwargs)
-
-    monkeypatch.setattr(json, "loads", no_outside_group)
-    selected = await PromptProjectionRepository(database).selected(
-        view_key=version.conversation_id,
-        conversation_id=version.conversation_id,
-        generation=version.generation,
-        visible_event_ids=(
-            frozenset((identities[0], identities[2]))
-            if visibility == "sparse"
-            else frozenset()
-            if visibility == "empty"
-            else None
-        ),
-    )
-    assert selected == (
-        [items[0], items[2], items[3]]
-        if visibility == "sparse"
-        else [items[3]]
-        if visibility == "empty"
-        else items
-    )

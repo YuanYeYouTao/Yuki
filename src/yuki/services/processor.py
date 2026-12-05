@@ -46,6 +46,7 @@ from yuki.domain.messages import (
     LocalDeliveryReceipt,
     OutboundMessage,
     OutboundSendReceipt,
+    sanitize_input,
 )
 from yuki.domain.profiles import UserProfileSnapshot, sanitize_profile_name
 from yuki.emoji.library import EmojiLibrary
@@ -108,7 +109,6 @@ from yuki.services.policies import (
     evaluate_message,
 )
 from yuki.services.rate_limit import SlidingWindowRateLimiter
-from yuki.services.renderer import sanitize_input
 from yuki.services.turn_coordinator import (
     ConversationTurnCoordinator,
     TurnInterruptedError,
