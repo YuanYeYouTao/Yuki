@@ -122,6 +122,8 @@ def split_transport_message(
 @dataclass(frozen=True, slots=True)
 class TransportReceipt:
     reference: str | None
+    # A sent file's native ID when the platform returns no message ID for it.
+    file_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

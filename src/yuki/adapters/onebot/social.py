@@ -107,13 +107,21 @@ class OneBotSocialOperations:
         media = message.media
         if media is not None and media.kind == "file":
             async with self._file(media.content) as path:
+                if not group:
+                    # A private file segment uploads and sends in one action whose
+                    # receipt has the real message ID; upload_private_file drops it.
+                    result = await bot.call_api(
+                        "send_private_msg",
+                        **destination,
+                        message=[{"type": "file", "data": {"file": path, "name": media.filename}}],
+                    )
+                    return TransportReceipt(parse_onebot_send_receipt(result).platform_message_id)
                 result = await bot.call_api(
-                    "upload_group_file" if group else "upload_private_file",
-                    **destination,
-                    file=path,
-                    name=media.filename,
+                    "upload_group_file", **destination, file=path, name=media.filename
                 )
-            reference = None
+            # SnowLuma returns no message ID for a group file; its group file ID is
+            # what a later quote of it carries.
+            reference = file_id = None
             if isinstance(result, dict):
                 value = result.get("message_id")
                 if (
@@ -122,7 +130,9 @@ class OneBotSocialOperations:
                     and str(value).strip()
                 ):
                     reference = str(value).strip()
-            return TransportReceipt(reference)
+                if isinstance(result.get("file_id"), str):
+                    file_id = result["file_id"]
+            return TransportReceipt(reference, file_id=file_id)
         parts: list[dict[str, Any]] = []
         if message.reply_reference is not None:
             parts.append({"type": "reply", "data": {"id": message.reply_reference}})

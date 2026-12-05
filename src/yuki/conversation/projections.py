@@ -5,19 +5,16 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Set
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from sqlalchemy import Select, and_, func, select, text, update
-from sqlalchemy.dialects.sqlite import insert
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import Select, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
-from yuki.conversation.observation_models import ContextSelectionModel
 from yuki.conversation.observations import privacy_generation
 from yuki.conversation.projection_models import PromptProjectionChunkModel, PromptProjectionModel
 from yuki.execution_trace.phases import collect_phase_metrics, model_detail
@@ -29,8 +26,32 @@ if TYPE_CHECKING:
 
 SUMMARY_RENDERER_VERSION = 2
 REBUILD_REASONS = frozenset(
-    {"bootstrap", "reset", "compact", "capacity", "deleted_event", "source_changed"}
+    {
+        "bootstrap",
+        "reset",
+        "compact",
+        "capacity",
+        "deleted_event",
+        "source_changed",
+        # The character display name or timezone the event renderer reads changed.
+        "renderer_settings",
+        # Migration 0171: windows frozen before event rendering became pure.
+        "event_render_purity",
+    }
 )
+
+
+def projection_context_key(
+    conversation_id: str, generation: int, self_name: str, timezone: str
+) -> str:
+    """One epoch's renderer contract: a settings change is an explicit rebuild."""
+    return hashlib.sha256(
+        json.dumps(
+            [conversation_id, generation, self_name, timezone],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
 
 
 class ProjectionConflict(ValueError):
@@ -287,7 +308,7 @@ class PromptProjectionRepository:
         else:
             blocks = tuple(fragments.iter_blocks())
             size, count, tail = 2, 0, 0
-        encoded, additions = [], []
+        encoded = []
         for block in blocks:
             items = [fragment.item() for fragment in block]
             if not items:
@@ -296,12 +317,10 @@ class PromptProjectionRepository:
             size += len(payload.encode("utf-8")) - 2 + (1 if count else 0)
             count += len(items)
             encoded.append(payload)
-            additions.extend(items)
         collect_phase_metrics(item_count=count, payload_bytes=size)
         if size > self.view_bytes:
             raise ProjectionCapacityError("projection view budget exceeded")
 
-        prepared_sources = []
         with model_detail("projection_sources_read"):
             async with self.database.read_session() as reader:
                 await reader.execute(text("BEGIN"))
@@ -313,62 +332,6 @@ class PromptProjectionRepository:
                     owner.prompt_source_revision,
                 ) != (generation, starts_after_event_id, expected_source_revision):
                     raise ProjectionConflict("projection source changed")
-                candidates: dict[str, dict[str, Any]] = {}
-                for item in additions:
-                    key = _selection_key(item)
-                    if key in candidates and _encode_item(candidates[key]) != _encode_item(item):
-                        raise ProjectionConflict("selected representation identity conflict")
-                    candidates[key] = item
-                keys = list(candidates)
-                existing: dict[str, Any] = {}
-                for offset in range(0, len(keys), 256):
-                    rows = await reader.execute(
-                        select(
-                            ContextSelectionModel.source_key,
-                            ContextSelectionModel.conversation_id,
-                            ContextSelectionModel.generation,
-                            ContextSelectionModel.event_ids_json,
-                            ContextSelectionModel.payload_json,
-                        ).where(
-                            ContextSelectionModel.view_key == view_key,
-                            ContextSelectionModel.source_key.in_(keys[offset : offset + 256]),
-                        )
-                    )
-                    existing.update((row.source_key, row) for row in rows)
-                for key, item in candidates.items():
-                    row = existing.get(key)
-                    ids = item["event_ids"]
-                    if row is not None:
-                        if (row.conversation_id, row.generation, row.event_ids_json) != (
-                            conversation_id,
-                            generation,
-                            json.dumps(ids),
-                        ):
-                            raise ProjectionConflict("selected representation owner changed")
-                        if rebuild_reason is None and row.payload_json != _encode_item(item):
-                            raise ProjectionConflict("selected representation is immutable")
-                        continue
-                    prepared_sources.append(
-                        dict(
-                            view_key=view_key,
-                            conversation_id=conversation_id,
-                            generation=generation,
-                            source_key=key,
-                            event_ids_json=json.dumps(ids),
-                            min_event_id=min(ids, default=0),
-                            max_event_id=max(ids, default=0),
-                            payload_json=_encode_item(item),
-                            created_at=datetime.now(UTC),
-                        )
-                    )
-
-        existing_sources = json.dumps(
-            [
-                (key, row.conversation_id, row.generation, row.event_ids_json, row.payload_json)
-                for key, row in sorted(existing.items())
-            ]
-        )
-        existing_keys = tuple(sorted(existing))
 
         async def publish(session: AsyncSession) -> ProjectionSnapshot:
             source = await session.get(CanonicalConversationModel, conversation_id)
@@ -380,38 +343,6 @@ class PromptProjectionRepository:
                 raise ProjectionConflict("projection source changed")
             if await privacy_generation(session) != prepared_privacy:
                 raise ProjectionConflict("projection privacy changed")
-            if existing_keys:
-                wanted = func.json_each(existing_sources).table_valued("value")
-                selected = ContextSelectionModel
-                current_sources = tuple(
-                    await session.execute(
-                        select(
-                            selected.source_key,
-                            and_(
-                                selected.conversation_id.is_(
-                                    func.json_extract(wanted.c.value, "$[1]")
-                                ),
-                                selected.generation.is_(func.json_extract(wanted.c.value, "$[2]")),
-                                selected.event_ids_json.is_(
-                                    func.json_extract(wanted.c.value, "$[3]")
-                                ),
-                                selected.payload_json.is_(
-                                    func.json_extract(wanted.c.value, "$[4]")
-                                ),
-                            ),
-                        )
-                        .select_from(selected)
-                        .join(
-                            wanted, selected.source_key == func.json_extract(wanted.c.value, "$[0]")
-                        )
-                        .where(selected.view_key == view_key)
-                        .order_by(selected.source_key)
-                    )
-                )
-                if tuple(row[0] for row in current_sources) != existing_keys or not all(
-                    row[1] for row in current_sources
-                ):
-                    raise ProjectionConflict("selected source changed after preparation")
             old = await session.get(PromptProjectionModel, view_key)
             if old is None:
                 if expected_epoch is not None or expected_revision or rebuild_reason is None:
@@ -560,69 +491,10 @@ class PromptProjectionRepository:
                         payload_json=payload,
                     )
                 )
-            if prepared_sources:
-                try:
-                    for offset in range(0, len(prepared_sources), 64):
-                        await session.execute(
-                            insert(ContextSelectionModel).values(
-                                prepared_sources[offset : offset + 64]
-                            )
-                        )
-                except IntegrityError as exc:
-                    raise ProjectionConflict(
-                        "selected representation publication conflict"
-                    ) from exc
             await session.flush()
             return _snapshot(row, fragments)
 
         return ProjectionPublication(publish)
-
-    async def selected(
-        self,
-        *,
-        view_key: str,
-        conversation_id: str,
-        generation: int,
-        visible_event_ids: Set[int] | None = None,
-    ) -> list[dict[str, Any]]:
-        query = select(
-            ContextSelectionModel.id,
-            ContextSelectionModel.event_ids_json,
-        ).where(
-            ContextSelectionModel.view_key == view_key,
-            ContextSelectionModel.conversation_id == conversation_id,
-            ContextSelectionModel.generation == generation,
-        )
-        if visible_event_ids is not None:
-            empty_ids = query.where(ContextSelectionModel.max_event_id == 0)
-            if visible_event_ids:
-                first, last = min(visible_event_ids), max(visible_event_ids)
-                candidates = empty_ids.union_all(
-                    query.where(
-                        ContextSelectionModel.max_event_id.between(first, last),
-                        ContextSelectionModel.min_event_id >= first,
-                    )
-                ).subquery()
-                query = select(candidates.c.id, candidates.c.event_ids_json)
-            else:
-                query = empty_ids
-        async with self.database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
-            rows = await reader.execute(query.order_by("id"))
-            needed = [
-                identity
-                for identity, ids in rows
-                if visible_event_ids is None or set(json.loads(ids)) <= visible_event_ids
-            ]
-            payloads: dict[int, dict[str, Any]] = {}
-            for offset in range(0, len(needed), 256):
-                selected = await reader.execute(
-                    select(ContextSelectionModel.id, ContextSelectionModel.payload_json).where(
-                        ContextSelectionModel.id.in_(needed[offset : offset + 256])
-                    )
-                )
-                payloads.update((identity, json.loads(payload)) for identity, payload in selected)
-            return [payloads[identity] for identity in needed]
 
     async def invalidate_view(self, view_key: str, *, reason: str) -> None:
         if reason not in REBUILD_REASONS:
@@ -644,14 +516,6 @@ class PromptProjectionRepository:
                 )
             )
         self._views.pop(view_key, None)
-
-
-def _encode_item(item: dict[str, Any]) -> str:
-    return json.dumps(item, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-
-
-def _selection_key(item: dict[str, Any]) -> str:
-    return hashlib.sha256(json.dumps(item["event_ids"]).encode("utf-8")).hexdigest()
 
 
 def _prefix_version(row: PromptProjectionModel) -> tuple[object, ...]:

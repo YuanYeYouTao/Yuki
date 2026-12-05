@@ -5,7 +5,7 @@ from typing import Any
 
 from yuki.conversation.media_index import indexed_media_segments
 from yuki.domain.audio import parse_transcripts
-from yuki.domain.messages import mention_snapshots
+from yuki.domain.messages import mention_snapshots, quote_snapshot
 from yuki.persistence.repository_records import EventRecord
 from yuki.time.formatting import local_iso
 
@@ -55,6 +55,7 @@ def event_view(row: EventRecord, *, timezone: str = "Asia/Taipei") -> dict[str, 
             if item.source == "current"
         ],
         "reply_to_event_id": row.reply_to_event_id,
+        "quote": quote_snapshot(row.segments),
         "attachments": [
             {
                 "attachment_index": index,

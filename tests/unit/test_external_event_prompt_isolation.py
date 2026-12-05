@@ -210,7 +210,6 @@ def test_proactive_history_groups_by_origin_and_cause_without_changing_body() ->
         origin="plugin_background",
     )
     renderer = ChatEventPromptRenderer(
-        (ordinary, first_cause, first_part, second_part, second_cause, other_episode, legacy),
         self_name="Yuki",
     )
 
@@ -225,9 +224,9 @@ def test_proactive_history_groups_by_origin_and_cause_without_changing_body() ->
         (7,),
     ]
     first_episode = rendered[1][2].content or ""
-    assert "[20:00:03｜主动消息｜由外部事件 #2 触发｜source=github｜type=PullRequestEvent]" in (
-        first_episode
-    )
+    # The cause is named by its event ID only; its source and type are its own facts.
+    assert "[20:00:03｜主动消息｜由外部事件 #2 触发]\n" in first_episode
+    assert "github" not in first_episode
     assert "first proactive part" in first_episode
     assert "second proactive part" in first_episode
     assert (rendered[2][2].content or "").count("由外部事件 #5 触发") == 1
@@ -242,21 +241,17 @@ def test_public_source_projection_preserves_proactive_cause_label() -> None:
         author_kind="yuki",
         origin="plugin_background",
         caused_by_event_id=8,
-        caused_by_external_source="github",
-        caused_by_external_event_type="ReleaseEvent",
     )
 
-    projected = ChatEventPromptRenderer((event,), self_name="Yuki").render_reference_event(event)
+    projected = ChatEventPromptRenderer(self_name="Yuki").render_reference_event(event)
 
-    assert "由外部事件 #8 触发" in projected
-    assert "source=github" in projected
-    assert "type=ReleaseEvent" in projected
+    assert "[主动消息｜由外部事件 #8 触发]" in projected
     assert "release note" in projected
 
 
 def test_current_external_carrier_keeps_its_source_and_user_role_once() -> None:
     current = _external(9, "external summary", payload={"body": "payload body"})
-    renderer = ChatEventPromptRenderer((current,), self_name="Yuki")
+    renderer = ChatEventPromptRenderer(self_name="Yuki")
     message = renderer.reference_message(current)
     assert message.role == "user"
     assert "external summary" in (message.content or "")

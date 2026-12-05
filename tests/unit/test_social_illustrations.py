@@ -169,11 +169,20 @@ async def test_qq_library_sticker_reaches_native_small_sticker_payload_only(
                 ]
             else:
                 upload, payload = env.bot.calls[-1]
-                assert upload == ("upload_private_file" if private else "upload_group_file")
-                assert payload["name"] == "ordinary.png" and payload["file"].startswith(
-                    "/transfer/"
-                )
-                assert "message" not in payload
+                if private:
+                    # One file segment uploads and sends with a real message ID.
+                    assert upload == "send_private_msg"
+                    (segment,) = payload["message"]
+                    assert segment["type"] == "file"
+                    data = segment["data"]
+                    assert data["name"] == "ordinary.png"
+                    assert data["file"].startswith("/transfer/")
+                else:
+                    assert upload == "upload_group_file"
+                    assert payload["name"] == "ordinary.png" and payload["file"].startswith(
+                        "/transfer/"
+                    )
+                    assert "message" not in payload
         assert list((tmp_path / "transfer").iterdir()) == []
     finally:
         await delivery.close()

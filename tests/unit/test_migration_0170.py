@@ -20,7 +20,11 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import create_engine, text
 
-from yuki.conversation.projections import _encode_item
+
+def _encode_item(item):
+    # The stored JSON form of a frozen fragment at that schema version.
+    return json.dumps(item, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
 
 OWN = {
     "kind": "model_input",

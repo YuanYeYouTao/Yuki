@@ -166,6 +166,20 @@ def _redact_privacy_json(value: str, pattern: re.Pattern[str], marker: str) -> s
     return json.dumps(redact(json.loads(value)), ensure_ascii=False, separators=(",", ":"))
 
 
+def _forget_quote_snapshot(value: str, accounts: set[str]) -> str:
+    """Drop an off-ledger quote's text when the quoted sender is the forgotten person."""
+    if not value:
+        return value
+    segments = json.loads(value)
+    for segment in segments:
+        if (
+            segment.get("type") == "yuki_context"
+            and str(segment["data"].get("reply_sender_user_id")) in accounts
+        ):
+            segment["data"].pop("reply_text", None)
+    return json.dumps(segments, ensure_ascii=False, separators=(",", ":"))
+
+
 def _erase_person_configuration_snapshots(value: str, person_ids: tuple[str, ...]) -> str:
     """Forget archived Person config values while retaining original effect metadata."""
     material = json.loads(value)
@@ -348,6 +362,17 @@ def _privacy_mentions(
         )
     ).table_valued("value")
     for item in ownership:
+        # An off-ledger quote snapshot of this person's message (canonical_uow).
+        quoted = (
+            select(segments.c.value)
+            .where(
+                func.json_extract(segments.c.value, "$.type") == "yuki_context",
+                cast(func.json_extract(segments.c.value, "$.data.reply_sender_user_id"), String)
+                == item.account,
+            )
+            .exists()
+        )
+        conditions.append(and_(_ownership_window(item), quoted))
         if item.platform != "qq":
             continue
         actual_mention = (
@@ -947,7 +972,9 @@ class PeopleRepository:
                             for item in parse_transcripts(event.audio_transcript)
                         )
                     ),
-                    segments_json=_redact_privacy_json(event.segments_json, pattern, marker),
+                    segments_json=_redact_privacy_json(
+                        _forget_quote_snapshot(event.segments_json, aliases), pattern, marker
+                    ),
                 )
                 redactions.append(
                     _EventRedaction(

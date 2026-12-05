@@ -240,7 +240,9 @@ async def test_cross_entry_file_caption_retains_selected_binding(app_env, databa
             )
         )
     bot = SimpleNamespace(
-        self_id="8000", call_api=AsyncMock(side_effect=[{}, {"message_id": "qq-caption"}])
+        self_id="8000", call_api=AsyncMock(
+            side_effect=[{"message_id": "qq-file"}, {"message_id": "qq-caption"}]
+        )
     )
     env.gateway.registry.connect(bot, provider_id="snowluma", presence_id=presence.id)
     snapshot = snapshot_bytes(env.store, "result.txt", b"original file")
@@ -254,10 +256,12 @@ async def test_cross_entry_file_caption_retains_selected_binding(app_env, databa
         context,
     )
     assert result["status"] == "succeeded", result
+    # A private file is a file segment, so its receipt carries the message ID.
     assert [call.args[0] for call in bot.call_api.await_args_list] == [
-        "upload_private_file",
+        "send_private_msg",
         "send_private_msg",
     ]
+    assert bot.call_api.await_args_list[0].kwargs["message"][0]["type"] == "file"
     async with database.read_session() as session:
         outgoing = list(
             await session.scalars(

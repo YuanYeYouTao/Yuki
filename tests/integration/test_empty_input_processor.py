@@ -244,7 +244,8 @@ async def test_reference_without_body_reaches_canonical_resolution(database, int
     committed.assert_called_once()
     assert committed.call_args.args[0].event.reply_to_event_id == original.id
     current = provider.requests[-1].messages[-1].content
-    assert f"回复:#{original.id}" in current
+    # A bodyless event has no public line; the quote rides only in the turn tail.
+    assert f"#{committed.call_args.args[0].event.id}>[回复的消息]" in current
     assert "原消息的真实内容" in current
 
 

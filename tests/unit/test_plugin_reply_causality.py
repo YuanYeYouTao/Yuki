@@ -116,7 +116,7 @@ async def test_plugin_outbound_rejects_cross_conversation_cause(database: Databa
 
 
 @pytest.mark.asyncio
-async def test_raw_reply_hydrates_cause_metadata_after_source_is_covered(
+async def test_raw_reply_names_its_cause_after_source_is_covered(
     database: Database,
 ) -> None:
     writer = _writer(database)
@@ -147,10 +147,8 @@ async def test_raw_reply_hydrates_cause_metadata_after_source_is_covered(
     assert len(snapshot.raw_events) == 1
     reply = snapshot.raw_events[0]
     assert reply.caused_by_event_id == source_event_id
-    assert reply.caused_by_external_source == "fixture"
-    assert reply.caused_by_external_event_type == "fixture.created"
-    projected = ChatEventPromptRenderer(snapshot.raw_events, self_name="Yuki").main_agent_history(
-        snapshot.raw_events
-    )
-    assert "source=fixture" in (projected[0][2].content or "")
-    assert "type=fixture.created" in (projected[0][2].content or "")
+    # The covered cause is named by its event ID; its source is read on demand.
+    projected = ChatEventPromptRenderer(self_name="Yuki").main_agent_history(snapshot.raw_events)
+    content = projected[0][2].content or ""
+    assert f"｜主动消息｜由外部事件 #{source_event_id} 触发]" in content
+    assert "fixture" not in content

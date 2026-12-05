@@ -83,10 +83,9 @@ async def test_prompt_and_inbound_identity_use_internal_event_not_platform_id(da
     async with database.read_session() as session:
         event_id = await session.scalar(select(ChatEventModel.id))
     original = await ledger.get_event(event_id)
-    # The same QQ id in a different event must not substitute current user content.
+    # An event's text is its own stored body; no current input substitutes it.
     other = replace(original, id=event_id + 1)
-    assert ChatEventPromptRenderer.event_content(other, event_id, "replacement") == original.content
-    assert ChatEventPromptRenderer.event_content(original, event_id, "replacement") == "replacement"
+    assert ChatEventPromptRenderer.event_content(other) == original.content
     inbound = InboundMessage(
         ingress_key="reused",
         native_message_id="reused",

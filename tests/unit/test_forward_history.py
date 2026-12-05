@@ -54,9 +54,8 @@ async def test_pure_forward_remains_an_unexpanded_ledger_marker(database, tmp_pa
         database, tmp_path, [{"type": "forward", "data": {"id": "outer"}}]
     )
     event = await EventLedgerRepository(database).get_event(event_id)
-    for current in [None, event_id]:
-        text = ChatEventPromptRenderer.event_content(event, current, "current text")
-        assert text.count("[含合併轉發]") == 1
+    text = ChatEventPromptRenderer.event_content(event)
+    assert text.count("[含合併轉發]") == 1
 
 
 async def test_same_batch_history_reads_original_ledger_per_call(database, tmp_path):

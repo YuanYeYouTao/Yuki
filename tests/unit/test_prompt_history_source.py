@@ -29,7 +29,7 @@ def _source(rows, fragments):
 
 
 def _original(rows, frozen, current_id):
-    renderer = ChatEventPromptRenderer(rows, self_name="Yuki")
+    renderer = ChatEventPromptRenderer(self_name="Yuki")
     grouped, individual = renderer.main_agent_history_views(
         row for row in rows if row.id != current_id
     )
@@ -56,7 +56,7 @@ def test_incremental_groups_match_full_raw_with_current_holes_and_partial_overla
             )
         rows = tuple(rows)
         current_id = rng.randrange(1, len(rows) + 1)
-        renderer = ChatEventPromptRenderer(rows, self_name="Yuki")
+        renderer = ChatEventPromptRenderer(self_name="Yuki")
         frozen = FrozenFragments.load([]).extend_history(
             (
                 ((row.id,), renderer.reference_message(row))
@@ -69,7 +69,6 @@ def test_incremental_groups_match_full_raw_with_current_holes_and_partial_overla
         fresh = tuple(row for row in rows if row.id in source.pending(rows[-1].id))
         groups, singles = source.render(
             fresh,
-            references=source.capture(rows[-1].id),
             through_event_id=rows[-1].id,
             current_event_id=current_id,
         )
@@ -87,7 +86,6 @@ def test_failed_candidate_keeps_pending_until_original_committed_head():
     captured = source.capture(4)
     groups, singles = source.render(
         rows,
-        references=captured,
         through_event_id=4,
         current_event_id=4,
     )
@@ -104,7 +102,7 @@ def test_failed_candidate_keeps_pending_until_original_committed_head():
 def test_appended_event_delta_excludes_the_current_input():
     at = datetime(2026, 10, 18, tzinfo=UTC)
     rows = tuple(_event(i, at) for i in range(1, 4))
-    renderer = ChatEventPromptRenderer(rows, self_name="Yuki")
+    renderer = ChatEventPromptRenderer(self_name="Yuki")
     groups, singles = renderer.main_agent_history_views(rows)
     frozen = FrozenFragments.load([]).extend_history(
         tuple((ids, message) for _, ids, message in groups),
@@ -115,7 +113,6 @@ def test_appended_event_delta_excludes_the_current_input():
     source.extend(added, through_event_id=5)
     groups, singles = source.render(
         added,
-        references=source.capture(5),
         through_event_id=5,
         current_event_id=5,
     )
@@ -137,7 +134,6 @@ def test_unsubmitted_non_tail_current_does_not_replace_the_full_raw_group_index(
     captured_pending = source.pending(3)
     groups, _ = source.render(
         rows,
-        references=earlier,
         through_event_id=3,
         current_event_id=2,
     )
@@ -148,7 +144,6 @@ def test_unsubmitted_non_tail_current_does_not_replace_the_full_raw_group_index(
     source.extend((added,), through_event_id=4)
     later, singles = source.render(
         (*rows, added),
-        references=source.capture(4),
         through_event_id=4,
         current_event_id=4,
     )
@@ -159,7 +154,6 @@ def test_unsubmitted_non_tail_current_does_not_replace_the_full_raw_group_index(
     assert (
         source.render(
             rows,
-            references=earlier,
             through_event_id=3,
             current_event_id=2,
         )[0]

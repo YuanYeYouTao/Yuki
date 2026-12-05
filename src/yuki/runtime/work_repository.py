@@ -1422,10 +1422,7 @@ class WorkRepository:
         Affected group work can contain the deleted person's quoted content too,
         so discard its snapshots instead of trying to redact model projections.
         """
-        from yuki.conversation.observation_models import (
-            ContextObservationModel,
-            ContextSelectionModel,
-        )
+        from yuki.conversation.observation_models import ContextObservationModel
         from yuki.runtime.protocol_schema import refs as protocol_refs
         from yuki.tool_results.schema import artifact_refs
 
@@ -1448,11 +1445,6 @@ class WorkRepository:
         await session.execute(
             delete(ContextObservationModel).where(
                 ContextObservationModel.conversation_id == conversation_id
-            )
-        )
-        await session.execute(
-            delete(ContextSelectionModel).where(
-                ContextSelectionModel.conversation_id == conversation_id
             )
         )
         await session.execute(delete(protocol_refs).where(protocol_refs.c.work_id.in_(identities)))

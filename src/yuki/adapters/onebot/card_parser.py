@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from yuki.services.renderer import sanitize_input
+from yuki.domain.messages import sanitize_input
 
 _MAX_CARD_JSON_CHARACTERS = 128_000
 _MAX_FIELD_CHARACTERS = 500

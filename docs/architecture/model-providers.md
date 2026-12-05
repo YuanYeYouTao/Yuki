@@ -263,8 +263,9 @@ DeepSeek Responses 与其他协议保留各自的声明方式。
   协议或实际 Profile 修订变化必须显式开新链，不能把旧签名状态拼入新模型。
   原生协议的品牌改名不改写已存 provider、签名或 opaque 原件，也不阻断同一合同的续接。
 - 各协议复用同一 Conversation 的公共原事件投影；说话人、入口、Profile 和工具不另建历史视图。
-  本轮资料只在当前激活准备，
-  不冻结首份、差量或自动 snapshot，也不进入公共历史与摘要。工具、签名、opaque 和
+  本轮资料只在当前激活准备，作为 `current_inputs` 尾部接在纯形态触发之后的同一条 user 消息里
+  （Gemini 适配器本就合并相邻 user Content），不冻结首份、差量或自动 snapshot，也不进入公共
+  历史与摘要；公共历史里回复只写 `回复:#T`，需要原文时 `read_chat(around=#T)`。工具、签名、opaque 和
   continuation 属于原执行，不扩展为公共历史；已有私有检查点沿原合同保留。
   下一普通轮复用公共原消息，context_note 沿原 Work 私有资料入口读取。
   实际私有协议合同或来源变化按原原因建立新链，不改写旧聊天事件，
@@ -459,7 +460,7 @@ capability，原先未声明的连接仍不发送显式点。旧安装需核对�
 [OpenAI 缓存文档](https://developers.openai.com/api/docs/guides/prompt-caching)。
 OpenAI／兼容 Responses 适配器将初始静态说明放入可标记的 developer 内容块，
 并标记 Main 已有公共历史的最后一条 user 消息；后续 assistant 原文、本轮资料、
-当前触发和 Host 初始化仍在其后。Responses 的 output_text 不支持缓存断点，
+当前触发（纯形态，本轮资料尾部接在其后）和 Host 初始化仍在其后。Responses 的 output_text 不支持缓存断点，
 不向 assistant 内容块注入该字段；只有 assistant 的公共历史仍使用静态 developer 断点。
 继续使用默认 implicit 缓存，工具回合沿原协议尾部追加；显式点不改变消息正文、
 固定工具或执行顺序。缓存提示随原私有消息持久化，公共 FrozenFragments 只保留原事件内容；

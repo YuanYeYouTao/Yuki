@@ -294,9 +294,7 @@ class SelfReflectionService:
         dict[str, EventRecord],
         dict[str, StoredToolReceipt],
     ]:
-        all_events = (*batch.context_events, *batch.events)
         renderer = ChatEventPromptRenderer(
-            all_events,
             self_name=self._settings.character_identity.display_name,
             timezone=self._settings.memory_self_reflection_timezone,
         )
@@ -614,7 +612,7 @@ class SelfReflectionService:
     def _event_evidence_text(event: EventRecord | None) -> str:
         if event is None:
             raise ValueError("event evidence requires a real event")
-        return ChatEventPromptRenderer.event_content(event, None, "").strip()
+        return ChatEventPromptRenderer.event_content(event).strip()
 
     @staticmethod
     def _target(

@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Set
 from dataclasses import dataclass, replace
-from typing import Any
 
 from yuki.conversation.frozen_fragments import FrozenFragments
 from yuki.conversation.projections import (
@@ -80,7 +79,6 @@ async def prepare_history(
     version = context.read_version
     if version is None or version.conversation_id is None:
         raise ValueError("projection requires a canonical read version")
-    conversation_id = version.conversation_id
     previous = (
         context.projection_snapshot
         if context.history_incremental
@@ -101,6 +99,10 @@ async def prepare_history(
         # Legacy text did not record its renderer/kind. Rebuild from currently
         # authorized source instead of guessing a label for the old body.
         reason = "source_changed"
+    elif previous.context_key != context_key:
+        # The display name or timezone every event line reads changed: the source
+        # snapshot already rendered the whole window again with the current values.
+        reason = "renderer_settings"
     else:
         assert previous_fragments is not None
         frozen = previous_fragments
@@ -113,40 +115,6 @@ async def prepare_history(
             reason = "capacity"
             frozen = FrozenFragments.load([])
             frozen_event_ids = frozenset()
-    if not len(frozen):
-        # Representation provenance outlives the bounded projection cache. A
-        # genuine source/reset change clears it; ordinary eviction does not.
-        selected = await repository.selected(
-            view_key=view_key,
-            conversation_id=conversation_id,
-            generation=version.generation,
-            visible_event_ids=context.visible_event_ids,
-        )
-        # Grouping can change across an explicit capacity epoch. Replay each
-        # original event only once; use the current event fragment for the new
-        # portion of an overlapping group rather than duplicating its envelope.
-        unique: list[dict[str, Any]] = []
-        seen: set[int] = set()
-        singles = {
-            identity: message
-            for ids, message in context.history_event_fragments
-            for identity in ids
-        }
-        for item in selected:
-            ids = set(item["event_ids"])
-            if ids & seen:
-                for identity in item["event_ids"]:
-                    if identity not in seen and identity in singles:
-                        unique.extend(
-                            FrozenFragments.load([])
-                            .extend_history((((identity,), singles[identity]),), ())
-                            .items
-                        )
-            else:
-                unique.append(item)
-            seen.update(ids)
-        frozen = FrozenFragments.load(unique)
-        frozen_event_ids = frozen.event_ids
     collect_phase_metrics(F=len(frozen), E=len(frozen_event_ids))
     selected_context = context
     # Preserve a selected summary while it and all chat fit. New derived rows
@@ -169,9 +137,7 @@ async def prepare_history(
         if current_version != version:
             raise HistorySourceChangedError(version)
         renderer = ChatEventPromptRenderer(
-            missing_rows,
-            self_name=context.history_self_name,
-            timezone=context.history_timezone,
+            self_name=context.history_self_name, timezone=context.history_timezone
         )
         grouped, individual_rows = renderer.main_agent_history_views(missing_rows)
         additions = tuple((ids, message) for _, ids, message in grouped)

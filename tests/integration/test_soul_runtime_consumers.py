@@ -80,10 +80,12 @@ async def test_main_rename_keeps_the_active_prefix_and_frozen_tool_contract(
     assert manifest.revision == original_revision
     assert provider.requests[0].messages == observed[0].messages
     async with database.read_session() as reader:
-        assert (
-            await reader.scalars(select(PromptProjectionModel))
-        ).one().epoch_id == original_public
+        renamed = (await reader.scalars(select(PromptProjectionModel))).one()
         events = tuple(await reader.scalars(select(ChatEventModel)))
+    # The display name is a renderer setting: the next activation rebuilds the public
+    # window once from the unchanged events (2026-12-05 event render purity).
+    assert renamed.epoch_id != original_public
+    assert renamed.rebuild_reason == "renderer_settings"
     assert all("当前角色的名称是" not in row.content for row in events)
     assert "Aurora" not in "\n".join(
         item.content or "" for item in observed[-1].messages if item.role != "system"

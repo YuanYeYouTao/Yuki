@@ -77,19 +77,6 @@ _REQUIRED_COLUMNS: Mapping[str, frozenset[str]] = {
         }
     ),
     "prompt_projection_chunks": frozenset({"view_key", "epoch_id", "ordinal", "payload_json"}),
-    "model_context_selections": frozenset(
-        {
-            "id",
-            "view_key",
-            "conversation_id",
-            "generation",
-            "source_key",
-            "event_ids_json",
-            "min_event_id",
-            "max_event_id",
-            "payload_json",
-        }
-    ),
     "tool_artifact_refs": frozenset({"owner_kind", "owner_id", "handle_id"}),
     "runtime_protocol_objects": frozenset({"sha256", "byte_size", "prepared_at", "deleting"}),
     "runtime_protocol_refs": frozenset({"work_id", "sha256"}),
