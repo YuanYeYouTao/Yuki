@@ -12,7 +12,12 @@ which merges adjacent user Contents) for two shapes of the same conversation:
 Each trial uses a fresh run id, so no trial can reuse another's cache. For every shape it
 sends turn k, an in-turn follow-up 5 s later and turn k+1 20 s later, and prints prompt
 and cached token counts. Criterion (task book section 6): the next-turn hit of ``pure`` is
-not below ``prepared``.
+not below ``prepared``. Shape order is shuffled per trial.
+
+``padded`` and ``longer_next`` are length controls: the pure turn k, with the next request
+made longer by the bytes the prepared trigger adds (on the trigger's line, or on the new
+message). The 2026-12-05 run (``results.json``) found the next-turn hit follows the next
+request's length, not where the turn material sits.
 
 Usage, from the repository root:
 
@@ -101,7 +106,19 @@ def _shapes(run: str) -> dict[str, tuple[list[ChatMessage], list[ChatMessage]]]:
         runtime_next,
         ChatMessage("user", following),
     ]
-    return {"pure": (pure_k, pure_next), "prepared": (prepared_k, prepared_next)}
+    # Length controls: keep the pure turn k and only make the next request longer by the
+    # bytes the prepared trigger adds, either on the trigger's line or on the new message.
+    extra = len(prepared_trigger) - len(trigger)
+    filler = ("lamp " * (extra // 5 + 1))[:extra]
+    padded_next = [*pure_next]
+    padded_next[-4] = ChatMessage("user", f"{trigger}\n{filler}")
+    longer_next = [*pure_next[:-1], ChatMessage("user", f"{pure_next[-1].content}\n{filler}")]
+    return {
+        "pure": (pure_k, pure_next),
+        "prepared": (prepared_k, prepared_next),
+        "padded": (pure_k, padded_next),
+        "longer_next": (pure_k, longer_next),
+    }
 
 
 def _request(model: str, messages: list[ChatMessage]) -> ChatRequest:
@@ -117,11 +134,11 @@ async def _call(provider: GeminiProvider, request: ChatRequest) -> tuple[int | N
     return response.prompt_tokens, response.cached_prompt_tokens or 0
 
 
-async def _live(model: str, trials: int) -> list[dict[str, Any]]:
+async def _live(model: str, trials: int, shapes: list[str]) -> list[dict[str, Any]]:
     provider = _provider(os.environ["GEMINI_API_KEY"])
     results = []
     for trial in range(trials):
-        for shape in ("prepared", "pure"):
+        for shape in random.sample(shapes, len(shapes)):
             run = uuid.uuid4().hex[:8]
             turn_k, turn_next = _shapes(run)[shape]
             first = await _call(provider, _request(model, turn_k))
@@ -158,6 +175,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--model", default="gemini-4-hydrogen")
     parser.add_argument("--trials", type=int, default=3)
+    parser.add_argument("--shapes", default="prepared,pure,padded,longer_next")
     parser.add_argument("--dry-run", action="store_true")
     arguments = parser.parse_args()
     if arguments.dry_run:
@@ -173,7 +191,7 @@ def main() -> None:
             )
             print(shape, "turn_k", len(first), "next_turn", len(following), "shared", shared)
         return
-    results = asyncio.run(_live(arguments.model, arguments.trials))
+    results = asyncio.run(_live(arguments.model, arguments.trials, arguments.shapes.split(",")))
     HERE.joinpath("results.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
 
 
