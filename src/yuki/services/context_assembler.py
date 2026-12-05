@@ -77,6 +77,9 @@ class AssembledContext:
     history_fragments: tuple[tuple[tuple[int, ...], ChatMessage], ...] = ()
     history_event_fragments: tuple[tuple[tuple[int, ...], ChatMessage], ...] = ()
     current_event_id: int | None = None
+    # The trigger's public event form: what shared history freezes and later
+    # turns re-render. Prepared input material stays in current_message only.
+    current_event_message: ChatMessage | None = None
     projection_scope: str = ""
     history_timezone: str = "Asia/Shanghai"
     projection_snapshot: ProjectionSnapshot | None = None
@@ -215,6 +218,9 @@ class ContextAssembler:
             history_fragments=grouped,
             history_event_fragments=individual,
             current_event_id=current_id,
+            current_event_message=(
+                renderer.reference_message(current_event) if current_event is not None else None
+            ),
             projection_scope=projection_scope,
             history_self_name=self._settings.character_identity.display_name,
             history_timezone=self._settings.default_timezone,

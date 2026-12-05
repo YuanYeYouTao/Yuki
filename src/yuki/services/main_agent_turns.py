@@ -161,12 +161,15 @@ class MainAgentTurnService:
             assert composition.read_version is not None
             version = composition.read_version
             ordinary_source_guard = WorkSourceGuard(version)
-            fragments = (
-                prepared.fragments.append_current(context.current_event_id, context.current_message)
-                if context.current_event_id is not None
-                and context.current_event_id not in prepared.fragments.event_ids
-                else prepared.fragments
-            )
+            fragments = prepared.fragments
+            if (
+                context.current_event_id is not None
+                and context.current_event_id not in fragments.event_ids
+            ):
+                assert context.current_event_message is not None
+                fragments = fragments.append_current(
+                    context.current_event_id, context.current_event_message
+                )
             projection_closed = False
             control = current_work_control.get()
             recovery = control.protocol_recovery_preparation if control is not None else None
@@ -539,12 +542,15 @@ class MainAgentTurnService:
                 prepared.committed = published
                 prepared.reason = None
                 composition = compose_context(prepared.context)
-                fragments = (
-                    retained.append_current(context.current_event_id, context.current_message)
-                    if context.current_event_id is not None
+                fragments = retained
+                if (
+                    context.current_event_id is not None
                     and context.current_event_id not in retained.event_ids
-                    else retained
-                )
+                ):
+                    assert context.current_event_message is not None
+                    fragments = retained.append_current(
+                        context.current_event_id, context.current_event_message
+                    )
                 public_compaction.messages = composition.messages[:-1]
                 public_compaction.fragments = retained
                 public_compaction.version = version

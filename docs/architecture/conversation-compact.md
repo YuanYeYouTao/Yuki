@@ -51,7 +51,7 @@ compact 使用原 `_PrimaryDispatch`、模型并发槽位、来源核验和请�
 
 完成响应先持久化，再准备和发布结果。P 沿现有 projection CAS 核验 generation、来源 revision 与原 epoch；E 沿 Work journal 核验原租约和来源。发布事务同时核验隐私代次，外部请求、文件准备和历史扫描不占 SQLite writer。
 
-本激活首次提交 projection 之前采用的 P，由下一次 Main 派发提交采用后的组合；轮中（已提交之后）的 P 发布后，公共检查点直接拥有 projection，之后的观察边界在它上面追加，本激活此前已发布、未被检查点覆盖的事件作为历史来源的未发布空洞照常读取，不再整份重提交。此前 Work 轮中采用 P 会把重提交与观察边界放进同一次派发日志，二者按同一旧 revision 准备，Work 因 `ProjectionConflict` 失败。
+本激活首次提交 projection 之前采用的 P，由下一次 Main 派发提交采用后的组合；轮中（已提交之后）的 P 发布后，公共检查点直接拥有 projection，之后的观察边界在它上面追加，本激活此前已发布、未被检查点覆盖的事件作为历史来源的未发布空洞照常读取，不再整份重提交。空洞已有本 generation 的已选呈现（`model_context_selections`）时沿用该呈现，不按当前引用表重新渲染：检查点越过回复目标后重渲染会变成“内容不可用”，与已选呈现字节不同，之后每一轮都会因 `selected representation is immutable` 失败（生产 2026-12-04）。此前 Work 轮中采用 P 会把重提交与观察边界放进同一次派发日志，二者按同一旧 revision 准备，Work 因 `ProjectionConflict` 失败。
 
 新消息追加保留在账本及后续原文中，不另造暂停状态。发布失败后的冷恢复复用已存 response，不重新购买模型请求。只有 dispatched、没有持久响应的情况仍是未知已付，不盲目重发。删除、隐私清退、代际变化或真实来源变化使旧产物失效。
 恢复兼容性沿 Main 的 INVARIANT 技术规则、模型和固定工具合同；名称或 SOUL 热更新不废弃旧付费协议、签名和未决调用；当前人格在新链采用：压缩、合同变化或已配对的 Work 唤醒。已配对的根 Work 唤醒以当前公共组合开新链（不论有无原生 continuation），采用当前人格，越线时公共前缀匹配、可走 P；尚未结清调用的恢复、Provider 暂停重放与子 Work 沿原链，不换人格（2026-12-02 [Work 唤醒公共前缀重组](Yuki-Work唤醒公共前缀重组任务书-2026-12-02.md)，取代 #646 的“沿原链追加”）。

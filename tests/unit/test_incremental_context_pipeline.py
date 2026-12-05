@@ -174,7 +174,10 @@ async def test_real_foreground_delta_preserves_full_render_bytes_and_dispatch(
                 assert {"role": item.role, "content": item.content} in payload["messages"]
         assert captured[-1][0].projection_snapshot is not None
         for (context, _), cost in zip(captured[1:], costs[1:], strict=True):
-            assert cost == ((context.current_event_id,), (context.current_event_id,))
+            # The trigger renders once for this request and once as its public
+            # event form (what shared history freezes); no other event renders.
+            current = context.current_event_id
+            assert cost == ((current,), (current, current))
         # Raw history API keeps its full-tail contract while foreground preparation
         # fetches only pending bodies. Re-read the stable epoch without rendering.
         snapshot = await chat._conversation_scopes.prepare_prompt_snapshot(

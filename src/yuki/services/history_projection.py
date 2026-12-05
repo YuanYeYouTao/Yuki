@@ -14,6 +14,7 @@ from yuki.conversation.projections import (
     ProjectionSnapshot,
     PromptProjectionRepository,
 )
+from yuki.domain.messages import ChatMessage
 from yuki.event_prompt import ChatEventPromptRenderer
 from yuki.execution_trace.phases import collect_phase_metrics
 from yuki.persistence.event_repository import EventLedgerRepository
@@ -184,6 +185,37 @@ async def prepare_history(
             history_fragments=additions,
             history_event_fragments=individual,
         )
+    fresh = frozenset(
+        event_id for ids, _ in selected_context.history_event_fragments for event_id in ids
+    )
+    if previous is not None and reason is None and fresh:
+        # A public compact within a round leaves that activation's published
+        # events as holes of the new head. Their representation was already
+        # selected; a fresh render can differ (reply references, input material).
+        chosen = {
+            tuple(item["event_ids"]): ChatMessage(**item["message"])
+            for item in await repository.selected(
+                view_key=view_key,
+                conversation_id=conversation_id,
+                generation=version.generation,
+                visible_event_ids=fresh,
+            )
+        }
+        if chosen:
+            kept_groups = tuple(
+                (ids, chosen.get(tuple(ids), message))
+                for ids, message in selected_context.history_fragments
+            )
+            kept_events = tuple(
+                (ids, chosen.get(tuple(ids), message))
+                for ids, message in selected_context.history_event_fragments
+            )
+            selected_context = replace(
+                selected_context,
+                history_fragments=kept_groups,
+                history_event_fragments=kept_events,
+                prepared_fragments=previous.fragments.extend_history(kept_groups, kept_events),
+            )
     extended = (
         selected_context.prepared_fragments
         if selected_context.prepared_fragments is not None
