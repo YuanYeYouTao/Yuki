@@ -60,7 +60,6 @@ class AppSettings(DomainSettings):
     app_host: str
     app_port: int = Field(gt=0)
     log_level: str
-    log_message_content: bool
     database_url: str
 
 
@@ -86,8 +85,6 @@ class ModelRuntimeSettings(DomainSettings):
     llm_base_url: str
     llm_api_key: str
     llm_model: str
-    llm_timeout_seconds: float = Field(gt=0)
-    llm_max_retries: int = Field(ge=0)
     llm_temperature: float = Field(ge=0, le=2)
     llm_max_output_tokens: int = Field(gt=0)
     llm_thinking_enabled: bool | None
@@ -139,9 +136,6 @@ class PluginSettings(DomainSettings):
     plugin_http_max_response_bytes: int = Field(gt=0)
     plugin_http_timeout_seconds: float = Field(gt=0)
     plugin_ai_session_max_history_messages: int = Field(gt=0)
-    plugin_external_event_context_limit: int = Field(gt=0, le=100)
-    plugin_external_event_context_characters: int = Field(gt=0, le=32_000)
-    plugin_external_event_summary_characters: int = Field(gt=0, le=8_000)
 
     @field_validator("plugin_direct_command_bindings")
     @classmethod
