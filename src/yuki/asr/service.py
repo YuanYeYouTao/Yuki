@@ -85,8 +85,13 @@ class ASRService:
         }
 
     async def prepare(
-        self, message: InboundMessage, gateway: PlatformMediaGateway | None
+        self,
+        message: InboundMessage,
+        gateway: PlatformMediaGateway | None,
+        *,
+        quoted: tuple[AudioTranscript, ...] = (),
     ) -> AudioInput:
+        """``quoted`` is the replied original event's stored transcript; its voice is reused."""
         if not self.has_audio(message):
             return AudioInput()
         if not self._settings.asr_enabled:
@@ -101,7 +106,7 @@ class ASRService:
             # The deadline includes queueing, download, conversion and provider calls.
             async with asyncio.timeout(self._settings.asr_timeout_seconds):
                 async with self._slots:
-                    return await self._prepare(message, gateway, parts)
+                    return await self._prepare(message, gateway, parts, quoted)
         except TimeoutError:
             return AudioInput(transcript=serialize_transcripts(tuple(parts)), error="timeout")
         finally:
@@ -112,6 +117,7 @@ class ASRService:
         message: InboundMessage,
         gateway: PlatformMediaGateway | None,
         parts: list[AudioTranscript],
+        quoted: tuple[AudioTranscript, ...],
     ) -> AudioInput:
         assert self._provider is not None
         attachments = [
@@ -119,8 +125,19 @@ class ASRService:
             for a in (*message.attachments, *message.reply_attachments)
             if a.kind is AttachmentKind.AUDIO
         ]
+        # Reply slots number the original event's segments, as its own current voice did.
+        original_voice = {
+            item.segment_index: item.text for item in quoted if item.source == "current"
+        }
         error = ""
         for attachment in attachments:
+            if attachment.source == "reply" and attachment.segment_index in original_voice:
+                parts.append(
+                    AudioTranscript(
+                        "reply", attachment.segment_index, original_voice[attachment.segment_index]
+                    )
+                )
+                continue
             try:
                 if (
                     attachment.file_size is not None

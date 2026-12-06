@@ -108,6 +108,8 @@ Bot 与 sandbox Manager 的媒体读取实现须配套更新。来源、文件�
 
 ASR 沿配置的下载大小、单段时长、队列并发及整个入站准备截止时间处理音频。
 按真实附件顺序转写当前和引用语音，不固定只取三段，也不把已识别的长文字报告为无语音。
+引用语音先读同会话原事件已存的本身转写（只认其 `current` 段，按原事件片段位置对应），
+已有就直接作为本条的 `reply` 段，不再付一次 ASR；原事件没有转写（未识别、识别失败或编辑后已清空）才转写。
 `asr.protocol` 明确选择 `chat_completions`（默认 Qwen `input_audio`）或
 `audio_transcriptions`（`/audio/transcriptions` multipart 已转码音频、model 与纯转写 prompt，读取 `text`）；
 连接和模型沿实际配置，不按模型名猜协议，不失败改路或重试付费调用。ASR 配置重启后生效。
