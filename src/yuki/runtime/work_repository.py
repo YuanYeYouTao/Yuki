@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -90,6 +90,39 @@ class WorkLease:
 
 def encode_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
+
+
+async def deliver_notices(session: AsyncSession, notices: Sequence[dict[str, Any]]) -> None:
+    """Store auxiliary notices; each newly stored one wakes a Work nothing else will wake.
+
+    The one wake rule for results, completions and progress, which are not business
+    input: a ``waiting_external`` Work without an active wait is queued. An active
+    wait keeps its own conditions, other states keep their owners, and a notice
+    already stored under the same source key wakes nothing.
+    """
+    if not notices:
+        return
+    now = time.time()
+    delivered = set(
+        await session.scalars(
+            insert(inputs)
+            .on_conflict_do_nothing(index_elements=[inputs.c.source_key])
+            .returning(inputs.c.work_id),
+            [{**notice, "ready": True, "created": now} for notice in notices],
+        )
+    )
+    if delivered:
+        await session.execute(
+            update(work)
+            .where(
+                work.c.id.in_(delivered),
+                work.c.state == "waiting_external",
+                ~select(waits.c.id)
+                .where(waits.c.work_id == work.c.id, waits.c.status == "active")
+                .exists(),
+            )
+            .values(state="queued", revision=work.c.revision + 1, updated=now)
+        )
 
 
 class WorkRepository:
@@ -618,10 +651,14 @@ class WorkRepository:
         exit_reason: str | None = None,
         recovery_detail: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """The single state writer shared by normal settlement and failure recovery.
+        """The activation's state writer, shared by normal settlement and failure recovery.
 
         Callers own the transaction and lease assertion. Only newly authorized
-        input and genuinely active owned execution can defer completion.
+        input and genuinely active owned execution can defer completion. Writers
+        without this activation's lease keep their own entry points: management
+        (``manage_work``), facts that wake a Work (``deliver_notices``, wait
+        delivery, input preparation, ``resettle_deferred``) and native executor
+        settlement of delegation records.
         """
         values: dict[str, Any] = {
             "state": state,
@@ -819,41 +856,29 @@ class WorkRepository:
                         work.c.id == identity
                     )
                 )
-                await session.execute(
-                    insert(inputs)
-                    .values(
-                        conversation_id=row["conversation_id"],
-                        generation=row["generation"],
-                        source_key=f"work-result:{identity}:{row['revision']}",
-                        work_id=row["parent_work_id"],
-                        kind="completion",
-                        ready=True,
-                        payload_json=encode_json(
-                            {
-                                "text": encode_json(
-                                    {
-                                        "work_id": identity,
-                                        "state": row["state"],
-                                        "reason": row["reason"],
-                                        "result": result,
-                                    }
-                                )
-                            }
-                        ),
-                        created=time.time(),
-                    )
-                    .on_conflict_do_nothing(index_elements=[inputs.c.source_key])
-                )
-                await session.execute(
-                    update(work)
-                    .where(
-                        work.c.id == row["parent_work_id"],
-                        work.c.state == "waiting_external",
-                        ~select(waits.c.id)
-                        .where(waits.c.work_id == work.c.id, waits.c.status == "active")
-                        .exists(),
-                    )
-                    .values(state="queued", revision=work.c.revision + 1, updated=time.time())
+                await deliver_notices(
+                    session,
+                    [
+                        {
+                            "conversation_id": row["conversation_id"],
+                            "generation": row["generation"],
+                            "source_key": f"work-result:{identity}:{row['revision']}",
+                            "work_id": row["parent_work_id"],
+                            "kind": "completion",
+                            "payload_json": encode_json(
+                                {
+                                    "text": encode_json(
+                                        {
+                                            "work_id": identity,
+                                            "state": row["state"],
+                                            "reason": row["reason"],
+                                            "result": result,
+                                        }
+                                    )
+                                }
+                            ),
+                        }
+                    ],
                 )
         return dict(row)
 
@@ -1721,30 +1746,18 @@ class WorkRepository:
                 or source.get("generation") != parent["generation"]
             ):
                 raise WorkConflict("work_child_source_mismatch")
-            await session.execute(
-                insert(inputs)
-                .values(
-                    conversation_id=parent["conversation_id"],
-                    generation=parent["generation"],
-                    source_key=f"completion:{request_id}",
-                    work_id=parent["id"],
-                    kind="completion",
-                    ready=True,
-                    payload_json=payload_json,
-                    created=time.time(),
-                )
-                .on_conflict_do_nothing(index_elements=[inputs.c.source_key])
-            )
-            await session.execute(
-                update(work)
-                .where(
-                    work.c.id == parent["id"],
-                    work.c.state == "waiting_external",
-                    ~select(waits.c.id)
-                    .where(waits.c.work_id == work.c.id, waits.c.status == "active")
-                    .exists(),
-                )
-                .values(state="queued", revision=work.c.revision + 1, updated=time.time())
+            await deliver_notices(
+                session,
+                [
+                    {
+                        "conversation_id": parent["conversation_id"],
+                        "generation": parent["generation"],
+                        "source_key": f"completion:{request_id}",
+                        "work_id": parent["id"],
+                        "kind": "completion",
+                        "payload_json": payload_json,
+                    }
+                ],
             )
             receipt.state, receipt.reason = "observed", "forwarded_to_parent_work"
             receipt.updated_at = datetime.now(UTC)

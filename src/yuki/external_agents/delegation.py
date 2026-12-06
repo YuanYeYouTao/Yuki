@@ -29,7 +29,13 @@ from yuki.external_agents.db_models import (
 )
 from yuki.persistence.database import Database
 from yuki.runtime.subagent_schema import children
-from yuki.runtime.work_repository import TERMINAL, WorkConflict, WorkLease, WorkRepository
+from yuki.runtime.work_repository import (
+    TERMINAL,
+    WorkConflict,
+    WorkLease,
+    WorkRepository,
+    deliver_notices,
+)
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_wait_schema import waits
 
@@ -319,19 +325,18 @@ class Delegations:
             ensure_ascii=False,
             sort_keys=True,
         )
-        await session.execute(
-            insert(inputs)
-            .values(
-                conversation_id=row["conversation_id"],
-                generation=row["generation"],
-                source_key=f"worker-result:{record_id}:{row['revision']}",
-                work_id=row["parent_work_id"],
-                kind="subagent",
-                ready=True,
-                payload_json=json.dumps({"text": text}, ensure_ascii=False, sort_keys=True),
-                created=time.time(),
-            )
-            .on_conflict_do_nothing(index_elements=[inputs.c.source_key])
+        await deliver_notices(
+            session,
+            [
+                {
+                    "conversation_id": row["conversation_id"],
+                    "generation": row["generation"],
+                    "source_key": f"worker-result:{record_id}:{row['revision']}",
+                    "work_id": row["parent_work_id"],
+                    "kind": "subagent",
+                    "payload_json": json.dumps({"text": text}, ensure_ascii=False, sort_keys=True),
+                }
+            ],
         )
         await session.execute(
             update(children)
@@ -344,17 +349,6 @@ class Delegations:
                     sort_keys=True,
                 ),
             )
-        )
-        await session.execute(
-            update(work)
-            .where(
-                work.c.id == row["parent_work_id"],
-                work.c.state == "waiting_external",
-                ~select(waits.c.id)
-                .where(waits.c.work_id == work.c.id, waits.c.status == "active")
-                .exists(),
-            )
-            .values(state="queued", revision=work.c.revision + 1, updated=time.time())
         )
 
     async def resolved(self, session: AsyncSession, operation: AgentOperationModel) -> None:

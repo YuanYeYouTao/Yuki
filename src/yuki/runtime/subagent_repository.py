@@ -23,6 +23,7 @@ from yuki.runtime.work_repository import (
     WorkConflict,
     WorkLease,
     WorkRepository,
+    deliver_notices,
     encode_json,
 )
 from yuki.runtime.work_schema_v1 import effects, inputs, journal, work
@@ -547,42 +548,34 @@ class SubagentRepository:
             waiting_parent = ask and to_parent and target["state"] not in TERMINAL
             if text is None:
                 return {"message_id": key, "waiting_parent": waiting_parent}
-            inserted = (
-                await session.execute(
-                    insert(inputs)
-                    .values(
-                        conversation_id=lease.conversation_id,
-                        generation=lease.generation,
-                        source_key=key,
-                        work_id=destination,
-                        kind="subagent",
-                        ready=True,
-                        payload_json=payload_json,
-                        created=time.time(),
-                    )
-                    .on_conflict_do_nothing(index_elements=[inputs.c.source_key])
-                    .returning(inputs.c.id)
-                )
-            ).scalar_one_or_none()
-            waiting = await session.scalar(
-                select(waits.c.id)
-                .where(waits.c.work_id == destination, waits.c.status == "active")
-                .limit(1)
+            message = {
+                "conversation_id": lease.conversation_id,
+                "generation": lease.generation,
+                "source_key": key,
+                "work_id": destination,
+                "kind": "subagent",
+                "payload_json": payload_json,
+            }
+            if to_parent and not ask:
+                # A child's progress is a notice, not business input for its parent.
+                await deliver_notices(session, [message])
+                return {"message_id": key, "waiting_parent": waiting_parent}
+            inserted = await session.scalar(
+                insert(inputs)
+                .values(**message, ready=True, created=time.time())
+                .on_conflict_do_nothing(index_elements=[inputs.c.source_key])
+                .returning(inputs.c.id)
             )
-            business_input = ask or not to_parent
             if inserted is not None and (
                 target["state"] in {"waiting_external", "waiting_user"}
-                if to_parent and ask
-                else target["state"] == "waiting_external" and waiting is None
                 if to_parent
                 else target["state"] != "running"
             ):
-                if business_input:
-                    await session.execute(
-                        update(waits)
-                        .where(waits.c.work_id == destination, waits.c.status == "active")
-                        .values(status="cancelled", updated=time.time())
-                    )
+                await session.execute(
+                    update(waits)
+                    .where(waits.c.work_id == destination, waits.c.status == "active")
+                    .values(status="cancelled", updated=time.time())
+                )
                 await session.execute(
                     update(work)
                     .where(work.c.id == destination)
@@ -591,9 +584,7 @@ class SubagentRepository:
                         revision=work.c.revision + 1,
                         checkpoint_json=func.json_remove(
                             work.c.checkpoint_json, "$.accepted_control"
-                        )
-                        if business_input
-                        else work.c.checkpoint_json,
+                        ),
                         updated=time.time(),
                     )
                 )
@@ -730,36 +721,20 @@ class SubagentRepository:
             for identity, (lease, row, result) in entries.items()
             if identity in published and row["state"] in _RESULT_STATES
         ]
-        if notifications:
-            await session.execute(
-                insert(inputs).on_conflict_do_nothing(index_elements=[inputs.c.source_key]),
-                [
-                    {
-                        "conversation_id": lease.conversation_id
-                        if lease
-                        else row["conversation_id"],
-                        "generation": lease.generation if lease else row["generation"],
-                        "source_key": f"worker-result:{row['id']}:{row['revision']}",
-                        "work_id": row["parent_work_id"],
-                        "kind": "subagent",
-                        "ready": True,
-                        "payload_json": result[1],
-                        "created": time.time(),
-                    }
-                    for lease, row, result in notifications
-                ],
-            )
-            await session.execute(
-                update(work)
-                .where(
-                    work.c.id.in_({row["parent_work_id"] for _, row, _ in notifications}),
-                    work.c.state == "waiting_external",
-                    ~select(waits.c.id)
-                    .where(waits.c.work_id == work.c.id, waits.c.status == "active")
-                    .exists(),
-                )
-                .values(state="queued", revision=work.c.revision + 1, updated=time.time())
-            )
+        await deliver_notices(
+            session,
+            [
+                {
+                    "conversation_id": lease.conversation_id if lease else row["conversation_id"],
+                    "generation": lease.generation if lease else row["generation"],
+                    "source_key": f"worker-result:{row['id']}:{row['revision']}",
+                    "work_id": row["parent_work_id"],
+                    "kind": "subagent",
+                    "payload_json": result[1],
+                }
+                for lease, row, result in notifications
+            ],
+        )
         return published
 
 
