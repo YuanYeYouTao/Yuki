@@ -40,7 +40,9 @@ external_event 保持原事件类型，不伪装成人类聊天，不自动进�
 Worker、Main Agent、自省和 Dream 的新事实复用 [变更合同](memory-change.md)。提取保留真实主体、
 实际来源引用、原模型 confidence 和原 evidence；不设 retention/importance 最低价值门槛或待确认
 候选评分队列。无事实可记录时允许正常空输出。
-提取合同为 `memory-v2-extraction-v8` / schema 8（live 批量与 Rebuild 共用，直接生效、无开关）。指令写明：只为当前这件事给出、
+提取合同为 `memory-v2-extraction-v8` / schema 8，直接生效、无开关。live 提取按批调用
+`BATCH_EXTRACTION_INSTRUCTION`，Rebuild 按单事件调用 `EXTRACTION_INSTRUCTION`（`memory/event_extractor.py`）；
+两份指令正文与输入结构不同，只共用版本号和下面的价值、当次任务规则。指令写明：只为当前这件事给出、
 指向某个 PR、issue、分支、文件、任务书、当次交付物或当次会话的要求、决定或安排是当次任务指令，不提取，
 它们留在会话历史与任务记录里；以后都适用或一般做事方式才作为长期偏好；同一批同一个意思只输出一条。
 这是模型按内容判断，不是后端门槛，没有按字段丢弃 claim 的逻辑。跨批的同义条目交给 Dream 现有 merge。
