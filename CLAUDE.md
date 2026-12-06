@@ -26,6 +26,7 @@ uv run yuki-bot                            # 启动服务（NoneBot2 + FastAPI�
 - `qwen_embedding_integration` 标记需要真实 DashScope API。
 - 有头桌面测试（`test_computer_*` 等）在 CI 里跑在 `deploy/sandbox/Dockerfile.environment-desktop` 镜像中，需要 `YUKI_TEST_CHROMIUM`。
 - 部分测试需要 `ffmpeg`/`ffprobe`。
+- 在隔离的真实实例上做端到端验证（独立端口与 SQLite、模型 stub、证据存于 `test-results/verify-yuki/`）：见 `.claude/skills/verify-yuki/SKILL.md`。
 - `packages/yuki-agent-connector` 是独立发布的本机连接器，有自己的 `uv.lock`，在该目录下单独 `uv sync` / `ruff` / `mypy src` / `pytest`。
 
 ## 架构概览

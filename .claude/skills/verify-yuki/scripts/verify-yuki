@@ -1,0 +1,899 @@
+#!/usr/bin/env python3
+"""Launch, inspect, drive and tear down an isolated local Yuki for verification.
+
+Run ``verify-yuki --help`` or ``verify-yuki <command> --help``. Every command
+except ``launch`` and ``runs`` needs the run directory, given by ``--run DIR``
+or the ``VERIFY_YUKI_RUN`` environment variable that ``launch`` prints.
+
+The instance is the real ``yuki init-db`` + ``yuki-bot`` from this checkout,
+bound to 127.0.0.1 on a free port, with its own SQLite file, data directories
+and operator token under the run directory. Only the paid model provider is a
+loopback stub (``stub_model.py``). Evidence goes to
+``<repo>/test-results/verify-yuki/<run-id>/`` and survives ``cleanup``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import secrets
+import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+REPO = SCRIPTS.parents[3]
+RUN_ROOT = Path(os.environ.get("VERIFY_YUKI_RUN_ROOT") or tempfile.gettempdir()) / "verify-yuki"
+EVIDENCE_ROOT = REPO / "test-results" / "verify-yuki"
+VENV_BIN = REPO / ".venv" / "bin"
+PRODUCTION_PORT = 8080
+STUB_KEY_ENV = "VERIFY_YUKI_STUB_MODEL_KEY"
+OPERATOR_TOKEN_ENV = "YUKI_CONTROL_OPERATOR_TOKEN"
+OPERATOR_CAPABILITIES = [
+    "control.system.read",
+    "control.health.read",
+    "control.operation.read",
+    "control.config.read",
+    "control.character.read",
+    "control.character.mutate",
+    "control.work.read",
+    "control.execution.metadata.read",
+    "control.execution.content.read",
+    "identity.person.read",
+    "identity.person.create",
+    "identity.person.superuser",
+    "identity.person.rename",
+    "identity.binding.read",
+    "identity.client.pair",
+    "identity.client.revoke",
+    "identity.presence.read",
+]
+# Settings reads every environment variable case-insensitively, so the
+# instance gets a whitelisted environment instead of the caller's shell.
+PASSTHROUGH_ENV = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "TERM")
+
+
+def fail(message: str) -> None:
+    print(f"verify-yuki: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
+
+def write_private(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def free_port() -> int:
+    while True:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        if port != PRODUCTION_PORT:
+            return port
+
+
+class Run:
+    def __init__(self, directory: Path) -> None:
+        self.dir = directory.resolve()
+        state_file = self.dir / "state.json"
+        if not state_file.exists():
+            fail(f"{self.dir} has no state.json; it is not a verify-yuki run directory")
+        self.state = json.loads(state_file.read_text("utf-8"))
+        self.evidence = Path(self.state["evidence_dir"])
+
+    @classmethod
+    def from_args(cls, args: argparse.Namespace) -> Run:
+        directory = args.run or os.environ.get("VERIFY_YUKI_RUN")
+        if not directory:
+            fail("pass --run DIR or export VERIFY_YUKI_RUN (printed by `verify-yuki launch`)")
+        return cls(Path(directory))
+
+    def save(self) -> None:
+        (self.dir / "state.json").write_text(json.dumps(self.state, indent=2), "utf-8")
+
+    def secret(self, name: str) -> str:
+        return json.loads((self.dir / "secrets.json").read_text("utf-8"))[name]
+
+    def env(self) -> dict[str, str]:
+        env = {key: os.environ[key] for key in PASSTHROUGH_ENV if key in os.environ}
+        env.update(
+            {
+                "NO_PROXY": "127.0.0.1,localhost",
+                "no_proxy": "127.0.0.1,localhost",
+                STUB_KEY_ENV: self.secret("stub_model_key"),
+                OPERATOR_TOKEN_ENV: self.secret("operator_token"),
+                "YUKI_CONTROL_CREDENTIAL": self.secret("operator_token"),
+            }
+        )
+        return env
+
+    def next_evidence(self, folder: str, name: str, suffix: str = ".json") -> Path:
+        directory = self.evidence / folder
+        directory.mkdir(parents=True, exist_ok=True)
+        number = len(list(directory.iterdir())) + 1
+        return directory / f"{number:03d}-{name}{suffix}"
+
+    def note(self, entry: dict) -> None:
+        self.evidence.mkdir(parents=True, exist_ok=True)
+        with (self.evidence / "transcript.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"at": now(), **entry}, ensure_ascii=False) + "\n")
+
+
+def redact(value: object) -> object:
+    if isinstance(value, dict):
+        return {
+            key: "<redacted>" if key == "token" else redact(item) for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [redact(item) for item in value]
+    return value
+
+
+def request(
+    base: str, method: str, path: str, body: object = None, token: str | None = None, timeout=30
+) -> tuple[int, object]:
+    data = None if body is None else json.dumps(body).encode()
+    headers = {"Content-Type": "application/json"} if data is not None else {}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    call = urllib.request.Request(base + path, data=data, method=method, headers=headers)
+    try:
+        with opener.open(call, timeout=timeout) as response:
+            raw, status = response.read(), response.status
+    except urllib.error.HTTPError as error:
+        raw, status = error.read(), error.code
+    try:
+        return status, json.loads(raw)
+    except ValueError:
+        return status, raw.decode("utf-8", "replace")
+
+
+def run_yuki(
+    run: Run, arguments: list[str], log: Path | None = None
+) -> subprocess.CompletedProcess:
+    process = subprocess.run(
+        [str(VENV_BIN / "yuki"), *arguments],
+        cwd=run.dir,
+        env=run.env(),
+        capture_output=True,
+        text=True,
+    )
+    if log is not None:
+        log.write_text(
+            json.dumps(
+                {
+                    "command": ["yuki", *arguments],
+                    "exit_code": process.returncode,
+                    "stdout": process.stdout,
+                    "stderr": process.stderr,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            "utf-8",
+        )
+    return process
+
+
+def pid_command(pid: int) -> str:
+    result = subprocess.run(
+        ["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True
+    )
+    return result.stdout.strip()
+
+
+def listening_pids(port: int) -> set[int]:
+    result = subprocess.run(
+        ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"], capture_output=True, text=True
+    )
+    return {int(line) for line in result.stdout.split()}
+
+
+def start_process(run: Run, name: str, command: list[str], log: Path) -> int:
+    handle = log.open("ab")
+    process = subprocess.Popen(
+        command,
+        cwd=run.dir,
+        env=run.env(),
+        stdout=handle,
+        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    run.state["processes"][name] = {
+        "pid": process.pid,
+        "match": command[-1 if name == "bot" else 1],
+    }
+    run.save()
+    return process.pid
+
+
+def wait_for(predicate, seconds: float, what: str, alive=None):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        if alive is not None and not alive():
+            fail(f"process exited while waiting for {what}; see the run's logs/")
+        time.sleep(0.25)
+    fail(f"timed out after {seconds:.0f}s waiting for {what}")
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+# ---------------------------------------------------------------- launch
+
+
+def cmd_launch(args: argparse.Namespace) -> None:
+    run_id = time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3)
+    directory = RUN_ROOT / run_id
+    evidence = EVIDENCE_ROOT / run_id
+    for folder in ("data", "character", "webui-config", "workspace", "social-transfer", "logs"):
+        (directory / folder).mkdir(parents=True)
+    evidence.mkdir(parents=True)
+    git_head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True
+    ).stdout.strip()
+    port = free_port()
+    state = {
+        "run_id": run_id,
+        "run_dir": str(directory),
+        "evidence_dir": str(evidence),
+        "repo": str(REPO),
+        "git_head": git_head,
+        "base_url": f"http://127.0.0.1:{port}",
+        "port": port,
+        "database": str(directory / "data" / "yuki.db"),
+        "processes": {},
+        "launched_at": now(),
+    }
+    (directory / "state.json").write_text(json.dumps(state, indent=2), "utf-8")
+    write_private(
+        directory / "secrets.json",
+        json.dumps(
+            {
+                "operator_token": secrets.token_urlsafe(32),
+                "stub_model_key": "verify-yuki-stub-" + secrets.token_hex(8),
+            }
+        ),
+    )
+    run = Run(directory)
+    print(f"run directory: {directory}\nevidence:      {evidence}", flush=True)
+
+    if not args.skip_sync:
+        print("uv sync --all-extras --managed-python ...", flush=True)
+        synced = subprocess.run(
+            ["uv", "sync", "--all-extras", "--managed-python"],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+        )
+        (directory / "logs" / "uv-sync.log").write_text(synced.stdout + synced.stderr, "utf-8")
+        if synced.returncode:
+            fail(f"uv sync failed; see {directory}/logs/uv-sync.log")
+
+    # Verification scaffolding: the Docker image runs from /app, where alembic.ini,
+    # migrations/ and the data folders sit side by side. Mirror that layout here
+    # so `yuki init-db` and `yuki-bot` read only this run's .env, never the repo's.
+    (directory / "alembic.ini").symlink_to(REPO / "alembic.ini")
+    (directory / "migrations").symlink_to(REPO / "migrations")
+    (directory / "character" / "SOUL.md").write_text(
+        "你是 {{name}}，说话简短清楚。\n", encoding="utf-8"
+    )
+
+    stub_dir = directory / "model-stub"
+    stub_dir.mkdir()
+    start_process(
+        run,
+        "stub",
+        [
+            sys.executable,
+            str(SCRIPTS / "stub_model.py"),
+            "--port-file",
+            str(stub_dir / "port"),
+            "--record-dir",
+            str(stub_dir),
+            "--api-key-env",
+            STUB_KEY_ENV,
+        ],
+        directory / "logs" / "stub.log",
+    )
+    stub_port = int(
+        wait_for(
+            lambda: (stub_dir / "port").exists() and (stub_dir / "port").read_text(),
+            15,
+            "model stub port",
+        )
+    )
+    run.state["stub_url"] = f"http://127.0.0.1:{stub_port}"
+    run.save()
+
+    (directory / "webui-config" / "model_profiles.toml").write_text(
+        "schema_version = 3\n\n"
+        "# verify-yuki: every task routes to the loopback stub; no paid provider.\n"
+        "[profiles.verify_stub]\n"
+        'provider = "openai"\n'
+        'protocol = "chat_completions"\n'
+        f'base_url = "http://127.0.0.1:{stub_port}/v1"\n'
+        f'api_key_env = "{STUB_KEY_ENV}"\n'
+        'model = "verify-stub-model"\n'
+        "timeout_seconds = 30.0\n"
+        "max_retries = 0\n"
+        "default_temperature = 0.7\n"
+        "default_max_output_tokens = 2048\n"
+        'capabilities = ["tools", "structured_output"]\n\n'
+        "[routes]\n"
+        + "".join(
+            f'{task} = "verify_stub"\n'
+            for task in (
+                "chat_agent",
+                "memory_extraction",
+                "memory_self_reflection",
+                "memory_dream",
+                "plugin_agent_session",
+            )
+        ),
+        encoding="utf-8",
+    )
+    principal = str(uuid.uuid4())
+    (directory / "config").mkdir()
+    (directory / "config" / "control-operators.toml").write_text(
+        "[[operators]]\n"
+        f'principal_id = "{principal}"\n'
+        f'token_env = "{OPERATOR_TOKEN_ENV}"\n'
+        "enabled = true\n"
+        'roles = ["operator"]\n'
+        f"capabilities = {json.dumps(OPERATOR_CAPABILITIES)}\n",
+        encoding="utf-8",
+    )
+    (directory / ".env").write_text(
+        "# verify-yuki run configuration (no secrets; those are in the process env)\n"
+        "APP_HOST=127.0.0.1\n"
+        f"APP_PORT={port}\n"
+        f"ADMIN_API_URL=http://127.0.0.1:{port}\n"
+        f"DATABASE_URL=sqlite+aiosqlite:///{directory}/data/yuki.db\n"
+        "MODEL_PROFILES_FILE=webui-config/model_profiles.toml\n"
+        "PLATFORMS_FILE=webui-config/platforms.toml\n"
+        "SOUL_FILE=character/SOUL.md\n"
+        "CONTROL_OPERATORS_FILE=config/control-operators.toml\n"
+        f"SANDBOX_SOCKET={directory}/sandbox/manager.sock\n"
+        "RUNTIME_WORK_ENABLED=true\n"
+        "SUBAGENTS_ENABLED=false\n"
+        "PLUGIN_SYSTEM_ENABLED=false\n"
+        "WEB_MODE=disabled\n"
+        "ASR_ENABLED=false\n"
+        "VISION_ENABLED=false\n"
+        "MEMORY_EMBEDDING_ENABLED=false\n"
+        "MEMORY_SELF_REFLECTION_ENABLED=false\n"
+        "MEMORY_DREAM_ENABLED=false\n"
+        "CONVERSATION_SEMANTIC_PARTICIPATION_ENABLED=false\n"
+        "LOG_LEVEL=INFO\n",
+        encoding="utf-8",
+    )
+
+    print("yuki init-db ...", flush=True)
+    migrated = run_yuki(
+        run, ["init-db", "--character-name", args.character_name], evidence / "init-db.json"
+    )
+    if migrated.returncode:
+        fail(f"yuki init-db failed; see {evidence}/init-db.json")
+
+    print(f"yuki-bot on 127.0.0.1:{port} ...", flush=True)
+    bot = start_process(run, "bot", [str(VENV_BIN / "yuki-bot")], directory / "logs" / "bot.log")
+
+    def healthy():
+        try:
+            status, body = request(run.state["base_url"], "GET", "/healthz", timeout=5)
+        except OSError:
+            return None
+        return body if status == 200 and isinstance(body, dict) and body["status"] == "ok" else None
+
+    health = wait_for(healthy, args.timeout, "/healthz status=ok", alive=lambda: alive(bot))
+    if bot not in listening_pids(port):
+        fail(f"port {port} answers but is not owned by the bot pid {bot}")
+    run.state["version"] = health["version"]
+
+    # Seed: one Person and one paired device, through the operator CLI and the
+    # device API exactly as an installer and Yuki Desktop do.
+    created = run_yuki(
+        run,
+        ["admin", "person", "create", "--display-name", args.person_name],
+        run.next_evidence("cli", "person-create"),
+    )
+    if created.returncode:
+        fail("yuki admin person create failed; see evidence cli/")
+    person_id = json.loads(created.stdout)["resource_id"]
+    paired_code = run_yuki(
+        run,
+        ["admin", "client", "pair", "--person", person_id],
+        run.next_evidence("cli", "client-pair"),
+    )
+    if paired_code.returncode:
+        fail("yuki admin client pair failed; see evidence cli/")
+    code = json.loads(paired_code.stdout)["code"]
+    status, paired = request(
+        run.state["base_url"],
+        "POST",
+        "/client/v1/pair",
+        {"code": code, "device_label": "verify-yuki device"},
+    )
+    if status != 200:
+        fail(f"POST /client/v1/pair returned {status}: {paired}")
+    secrets_file = directory / "secrets.json"
+    stored = json.loads(secrets_file.read_text("utf-8"))
+    stored["device_token"] = paired["data"]["token"]
+    write_private(secrets_file, json.dumps(stored))
+    status, home = request(
+        run.state["base_url"], "GET", "/client/v1/home", token=stored["device_token"]
+    )
+    if status != 200:
+        fail(f"GET /client/v1/home returned {status}: {home}")
+    run.state.update(
+        person_id=person_id,
+        device_id=paired["data"]["device_id"],
+        conversation_id=home["data"]["main"]["conversation_id"],
+        ready_at=now(),
+    )
+    run.save()
+    run.note({"action": "launch", "base_url": run.state["base_url"], "version": health["version"]})
+    print(
+        json.dumps(
+            {
+                k: run.state[k]
+                for k in (
+                    "base_url",
+                    "version",
+                    "person_id",
+                    "device_id",
+                    "conversation_id",
+                    "stub_url",
+                )
+            },
+            indent=2,
+        )
+    )
+    print(f"\nready. export VERIFY_YUKI_RUN={directory}")
+
+
+# ---------------------------------------------------------------- doctor
+
+
+def cmd_doctor(args: argparse.Namespace) -> None:
+    run = Run.from_args(args)
+    checks: list[dict] = []
+
+    def check(name: str, ok: bool, detail: object) -> None:
+        checks.append({"check": name, "ok": bool(ok), "detail": detail})
+
+    base = run.state["base_url"]
+    port = run.state["port"]
+    check("not the production port", port != PRODUCTION_PORT, port)
+    check("bound to loopback", base.startswith("http://127.0.0.1:"), base)
+    database = Path(run.state["database"])
+    check("database inside run dir", database.resolve().is_relative_to(run.dir), str(database))
+    for name, info in run.state["processes"].items():
+        command = pid_command(info["pid"])
+        check(
+            f"{name} pid {info['pid']} is ours", info["match"] in command, command or "not running"
+        )
+    bot = run.state["processes"].get("bot", {}).get("pid")
+    owners = listening_pids(port)
+    check("port owned by our bot", bot in owners, sorted(owners))
+    try:
+        status, live = request(base, "GET", "/livez", timeout=5)
+        check("/livez", status == 200, live)
+        status, health = request(base, "GET", "/healthz", timeout=10)
+        check(
+            "/healthz status ok",
+            status == 200 and health.get("status") == "ok",
+            {
+                k: health.get(k)
+                for k in (
+                    "status",
+                    "version",
+                    "database",
+                    "database_writer",
+                    "llm_configured",
+                    "main_agent_manifest",
+                )
+            }
+            if isinstance(health, dict)
+            else health,
+        )
+        check(
+            "version matches launch",
+            isinstance(health, dict) and health.get("version") == run.state.get("version"),
+            {
+                "running": health.get("version") if isinstance(health, dict) else None,
+                "launched": run.state.get("version"),
+            },
+        )
+        status, meta = request(base, "GET", "/client/v1/meta", timeout=5)
+        check("/client/v1/meta", status == 200, meta.get("data") if status == 200 else meta)
+        status, me = request(base, "GET", "/client/v1/me", token=run.secret("device_token"))
+        check(
+            "device token valid (/client/v1/me)",
+            status == 200 and me["data"]["person_id"] == run.state["person_id"],
+            {"status": status, "person_id": me.get("data", {}).get("person_id")}
+            if isinstance(me, dict)
+            else me,
+        )
+    except OSError as error:
+        check("instance reachable", False, repr(error))
+    try:
+        status, stub = request(run.state["stub_url"], "GET", "/health", timeout=5)
+        check("model stub", status == 200, stub)
+    except (OSError, KeyError) as error:
+        check("model stub", False, repr(error))
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True
+    ).stdout.strip()
+    check(
+        "checkout HEAD unchanged since launch",
+        head == run.state["git_head"],
+        {
+            "launched": run.state["git_head"],
+            "now": head,
+            "hint": "relaunch to run the current code" if head != run.state["git_head"] else "",
+        },
+    )
+    healthy = all(item["ok"] for item in checks)
+    report = {"run_id": run.state["run_id"], "at": now(), "healthy": healthy, "checks": checks}
+    run.next_evidence("doctor", "doctor").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2), "utf-8"
+    )
+    for item in checks:
+        print(
+            f"{'ok  ' if item['ok'] else 'FAIL'} {item['check']}: "
+            f"{json.dumps(item['detail'], ensure_ascii=False)}"
+        )
+    print("healthy" if healthy else "NOT healthy: do not drive this instance")
+    raise SystemExit(0 if healthy else 1)
+
+
+# ---------------------------------------------------------------- drive
+
+
+def cmd_http(args: argparse.Namespace) -> None:
+    run = Run.from_args(args)
+    body = json.loads(args.data) if args.data else None
+    token = None if args.anon else run.secret("device_token")
+    status, response = request(run.state["base_url"], args.method.upper(), args.path, body, token)
+    record = {
+        "request": {
+            "method": args.method.upper(),
+            "path": args.path,
+            "body": redact(body),
+            "auth": "none" if args.anon else "device bearer",
+        },
+        "response": {"status": status, "body": redact(response)},
+    }
+    target = run.next_evidence("http", args.name)
+    target.write_text(json.dumps(record, ensure_ascii=False, indent=2), "utf-8")
+    run.note(
+        {
+            "action": "http",
+            "method": args.method.upper(),
+            "path": args.path,
+            "status": status,
+            "evidence": str(target),
+        }
+    )
+    if args.get:
+        # Print one field of the unredacted body (e.g. data.code) for shell chaining.
+        value: object = response
+        for key in args.get.split("."):
+            value = value[int(key)] if isinstance(value, list) else value[key]
+        print(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))
+    else:
+        print(json.dumps(record["response"], ensure_ascii=False, indent=2))
+    print(f"evidence: {target}", file=sys.stderr)
+    raise SystemExit(0 if 200 <= status < 300 else 2)
+
+
+def cmd_state(args: argparse.Namespace) -> None:
+    run = Run.from_args(args)
+    print(run.state[args.key] if args.key else json.dumps(run.state, indent=2))
+
+
+def cmd_send(args: argparse.Namespace) -> None:
+    run = Run.from_args(args)
+    base, token = run.state["base_url"], run.secret("device_token")
+    nonce = "verify-" + secrets.token_hex(6)
+    text = f"{args.text} ({nonce})"
+    request_id = str(uuid.uuid4())
+    status, receipt = request(
+        base, "POST", "/client/v1/messages", {"request_id": request_id, "text": text}, token
+    )
+    if status != 200:
+        fail(f"POST /client/v1/messages returned {status}: {receipt}")
+    inbound = receipt["data"]["event_id"]
+    conversation = receipt["data"]["conversation_id"]
+
+    def reply():
+        code, page = request(
+            base,
+            "GET",
+            f"/client/v1/conversations/{conversation}/events?after={inbound}",
+            token=token,
+        )
+        if code != 200:
+            fail(f"GET events returned {code}: {page}")
+        for item in page["data"]["items"]:
+            if item["direction"] == "outbound" and nonce in item["text"]:
+                return item, page
+        return None
+
+    found = wait_for(reply, args.timeout, f"Yuki's reply containing {nonce}")
+    item, page = found
+    _, original = request(base, "GET", f"/client/v1/requests/{request_id}", token=token)
+    # Model requests whose prompt carried this message: proof the text reached the model.
+    stub_dir = run.dir / "model-stub"
+    carried = {
+        int(path.stem)
+        for path in (stub_dir / "requests").glob("*.json")
+        if nonce in path.read_text("utf-8")
+    }
+    model_calls = [
+        entry
+        for entry in map(json.loads, (stub_dir / "requests.jsonl").read_text("utf-8").splitlines())
+        if entry["n"] in carried
+    ]
+    record = {
+        "sent": {"request_id": request_id, "text": text, "receipt": receipt["data"]},
+        "reply": item,
+        "events_after_inbound": page["data"],
+        "request_lookup": original,
+        "model_stub_calls_with_nonce": model_calls,
+    }
+    target = run.next_evidence("chat", "send")
+    target.write_text(json.dumps(record, ensure_ascii=False, indent=2), "utf-8")
+    run.note(
+        {
+            "action": "send",
+            "nonce": nonce,
+            "inbound_event": inbound,
+            "reply_event": item["event_id"],
+            "evidence": str(target),
+        }
+    )
+    print(
+        json.dumps(
+            {
+                "nonce": nonce,
+                "request_id": request_id,
+                "text": text,
+                "inbound_event_id": inbound,
+                "reply_event_id": item["event_id"],
+                "reply_text": item["text"],
+                "conversation_id": conversation,
+                "model_requests_with_nonce": [call["n"] for call in model_calls],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    print(f"evidence: {target}", file=sys.stderr)
+
+
+def cmd_sse(args: argparse.Namespace) -> None:
+    run = Run.from_args(args)
+    path = "/client/v1/stream" + ("?works=active" if args.active_works else "")
+    target = run.next_evidence("sse", "stream", ".txt")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    call = urllib.request.Request(
+        run.state["base_url"] + path,
+        headers={"Authorization": f"Bearer {run.secret('device_token')}"},
+    )
+    response = opener.open(call, timeout=args.seconds + 30)
+    out = target.open("w", encoding="utf-8")
+
+    def pump() -> None:
+        for line in response:
+            out.write(line.decode("utf-8", "replace"))
+            out.flush()
+
+    # The stream never ends by itself; read it in a daemon thread for N seconds.
+    threading.Thread(target=pump, daemon=True).start()
+    time.sleep(args.seconds)
+    out.flush()
+    run.note({"action": "sse", "path": path, "seconds": args.seconds, "evidence": str(target)})
+    print(target.read_text("utf-8"))
+    print(f"evidence: {target}", file=sys.stderr)
+
+
+def cmd_yuki(args: argparse.Namespace) -> None:
+    run = Run.from_args(args)
+    arguments = args.arguments[1:] if args.arguments[:1] == ["--"] else args.arguments
+    target = run.next_evidence("cli", "-".join(arguments[:3]) or "yuki")
+    process = run_yuki(run, arguments, target)
+    run.note(
+        {
+            "action": "yuki",
+            "command": arguments,
+            "exit_code": process.returncode,
+            "evidence": str(target),
+        }
+    )
+    sys.stdout.write(process.stdout)
+    sys.stderr.write(process.stderr)
+    print(f"evidence: {target}", file=sys.stderr)
+    raise SystemExit(process.returncode)
+
+
+def cmd_db(args: argparse.Namespace) -> None:
+    run = Run.from_args(args)
+    connection = sqlite3.connect(f"file:{run.state['database']}?mode=ro", uri=True)
+    connection.row_factory = sqlite3.Row
+    rows = [dict(row) for row in connection.execute(args.sql).fetchall()]
+    connection.close()
+    target = run.next_evidence("db", args.name)
+    target.write_text(
+        json.dumps({"sql": args.sql, "rows": rows}, ensure_ascii=False, indent=2, default=str),
+        "utf-8",
+    )
+    run.note({"action": "db", "sql": args.sql, "rows": len(rows), "evidence": str(target)})
+    print(json.dumps(rows, ensure_ascii=False, indent=2, default=str))
+    print(f"evidence: {target}", file=sys.stderr)
+
+
+def cmd_model_log(args: argparse.Namespace) -> None:
+    run = Run.from_args(args)
+    index = run.dir / "model-stub" / "requests.jsonl"
+    print(index.read_text("utf-8") if index.exists() else "(no model requests yet)")
+
+
+# ---------------------------------------------------------------- cleanup
+
+
+def stop(pid: int, match: str, seconds: float) -> str:
+    if not alive(pid):
+        return "already exited"
+    if match not in pid_command(pid):
+        return f"pid {pid} is no longer ours ({pid_command(pid)!r}); left alone"
+    os.kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline and alive(pid):
+        time.sleep(0.2)
+    if alive(pid):
+        os.kill(pid, signal.SIGKILL)
+        return "killed after SIGTERM timeout"
+    return "stopped"
+
+
+def cmd_cleanup(args: argparse.Namespace) -> None:
+    run = Run.from_args(args)
+    results = {}
+    for name in ("bot", "stub"):
+        info = run.state["processes"].get(name)
+        if info:
+            results[name] = stop(info["pid"], info["match"], 25 if name == "bot" else 5)
+    evidence = run.evidence
+    evidence.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(run.dir / "logs", evidence / "logs", dirs_exist_ok=True)
+    if (run.dir / "model-stub").exists():
+        shutil.copytree(run.dir / "model-stub", evidence / "model-stub", dirs_exist_ok=True)
+    (evidence / "state.json").write_text(json.dumps(run.state, indent=2), "utf-8")
+    port_free = not listening_pids(run.state["port"])
+    summary = {
+        "at": now(),
+        "processes": results,
+        "port_released": port_free,
+        "run_dir_removed": not args.keep_run_dir,
+    }
+    if not args.keep_run_dir:
+        if run.dir.parent.name != "verify-yuki" or run.dir.name != run.state["run_id"]:
+            fail(f"refusing to delete {run.dir}: not a verify-yuki/<run-id> directory")
+        shutil.rmtree(run.dir)
+    (evidence / "cleanup.json").write_text(json.dumps(summary, indent=2), "utf-8")
+    run.note({"action": "cleanup", **summary})
+    print(json.dumps(summary, indent=2))
+    print(f"evidence kept at {evidence}:")
+    for path in sorted(evidence.rglob("*")):
+        if path.is_file() and "requests/" not in str(path.relative_to(evidence)):
+            print("  " + str(path.relative_to(evidence)))
+
+
+def cmd_runs(args: argparse.Namespace) -> None:
+    if not RUN_ROOT.exists():
+        print("(no runs)")
+        return
+    for directory in sorted(RUN_ROOT.iterdir()):
+        state_file = directory / "state.json"
+        if not state_file.exists():
+            continue
+        state = json.loads(state_file.read_text("utf-8"))
+        bot = state["processes"].get("bot", {}).get("pid")
+        status = "running" if bot and alive(bot) else "stopped"
+        print(f"{directory}  {state['base_url']}  bot={status}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        prog="verify-yuki",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    def with_run(sub: argparse.ArgumentParser) -> argparse.ArgumentParser:
+        sub.add_argument("--run", help="run directory (default: $VERIFY_YUKI_RUN)")
+        return sub
+
+    launch = commands.add_parser("launch", help="start an isolated instance and pair a device")
+    launch.add_argument("--character-name", default="Yuki")
+    launch.add_argument("--person-name", default="Verify Owner")
+    launch.add_argument("--timeout", type=float, default=120)
+    launch.add_argument("--skip-sync", action="store_true", help="skip uv sync")
+    launch.set_defaults(func=cmd_launch)
+    with_run(commands.add_parser("doctor", help="read-only health check")).set_defaults(
+        func=cmd_doctor
+    )
+    http = with_run(commands.add_parser("http", help="call the instance as the paired device"))
+    http.add_argument("method")
+    http.add_argument("path", help="e.g. /client/v1/home")
+    http.add_argument("--data", help="JSON request body")
+    http.add_argument("--anon", action="store_true", help="send no Authorization header")
+    http.add_argument("--name", default="call", help="evidence file label")
+    http.add_argument("--get", help="print only this body field, e.g. data.code")
+    http.set_defaults(func=cmd_http)
+    state = with_run(commands.add_parser("state", help="print the run state or one key"))
+    state.add_argument("key", nargs="?", help="e.g. person_id, conversation_id, base_url")
+    state.set_defaults(func=cmd_state)
+    send = with_run(commands.add_parser("send", help="send an App message and await the reply"))
+    send.add_argument("text")
+    send.add_argument("--timeout", type=float, default=60)
+    send.set_defaults(func=cmd_send)
+    sse = with_run(commands.add_parser("sse", help="record /client/v1/stream for N seconds"))
+    sse.add_argument("--seconds", type=float, default=5)
+    sse.add_argument("--active-works", action="store_true")
+    sse.set_defaults(func=cmd_sse)
+    yuki = with_run(commands.add_parser("yuki", help="run the `yuki` CLI against this instance"))
+    yuki.add_argument("arguments", nargs=argparse.REMAINDER)
+    yuki.set_defaults(func=cmd_yuki)
+    db = with_run(commands.add_parser("db", help="read-only SQL against the run's SQLite"))
+    db.add_argument("sql")
+    db.add_argument("--name", default="query")
+    db.set_defaults(func=cmd_db)
+    with_run(commands.add_parser("model-log", help="print the stub's request index")).set_defaults(
+        func=cmd_model_log
+    )
+    cleanup = with_run(commands.add_parser("cleanup", help="stop our processes, keep evidence"))
+    cleanup.add_argument("--keep-run-dir", action="store_true")
+    cleanup.set_defaults(func=cmd_cleanup)
+    commands.add_parser("runs", help="list run directories and whether the bot is up").set_defaults(
+        func=cmd_runs
+    )
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()
