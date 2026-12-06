@@ -99,7 +99,7 @@ warn_unused_configs = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["nonebot.*", "nonebot_adapter_onebot.*"]
+module = ["nonebot.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

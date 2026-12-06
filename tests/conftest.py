@@ -187,7 +187,6 @@ def make_settings(database_url: str, **overrides: object) -> Settings:
         "database_url": database_url,
         "enabled_groups_csv": "2001,2002",
         "ignored_bot_users_csv": "7777",
-        "llm_provider": "fake",
         "llm_model": "fake-model",
         "model_profiles_file": Path("__test_model_profiles_not_present__.toml"),
         "global_llm_concurrency": 4,

@@ -33,7 +33,6 @@ if mode == "stock":
     main.configure_logging = lambda _level: None
 main.bootstrap(Settings.model_validate({
     "database_url": f"sqlite+aiosqlite:///{database}",
-    "llm_provider": "fake",
     "llm_model": "fake-model",
     "log_level": level,
     "onebot_access_token": "",
