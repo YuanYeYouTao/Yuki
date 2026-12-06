@@ -489,6 +489,117 @@ def test_public_plan_keeps_the_largest_fitting_complete_prefix():
     assert FrozenFragments.load(plan.public["items"]).messages() == messages[coverage:]
 
 
+def _public_plan(event_ids, current, fitting=None):
+    """Plan P over frozen fragments in their actual order (#767).
+
+    ``fitting`` is how many fragments the input budget admits; None is unknown.
+    """
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from yuki.domain.messages import ChatMessage, ChatRequest
+    from yuki.model_runtime.capacity import estimate_request_tokens
+    from yuki.services.context_compaction import (
+        PUBLIC_COMPACT_INSTRUCTION,
+        PublicCompactContext,
+        public_compact_plan,
+    )
+    from yuki.services.turn_transcript import TurnTranscript
+
+    fragments = FrozenFragments.load(
+        [
+            {
+                "kind": "model_input",
+                "event_ids": list(ids),
+                "message": {"role": "user", "content": f"events {ids} " * 16},
+            }
+            for ids in event_ids
+        ]
+    )
+    static = ChatMessage("system", "original static instructions")
+    messages = fragments.messages()
+    version = SimpleNamespace(
+        conversation_id="original", generation=1, prompt_source_revision=0, starts_after_event_id=0
+    )
+
+    async def adopt(*args):
+        raise AssertionError("Planning does not publish")
+
+    context = PublicCompactContext(
+        (static, *messages),
+        1,
+        fragments,
+        version,
+        "original",
+        None,
+        adopt,
+        current_event_id=current,
+    )
+    initial = (*context.messages, ChatMessage("user", "current trigger"))
+    request = ChatRequest(messages=initial)
+    budget = (
+        None
+        if fitting is None
+        else estimate_request_tokens(
+            replace(
+                request,
+                messages=(
+                    static,
+                    *messages[:fitting],
+                    ChatMessage("user", PUBLIC_COMPACT_INSTRUCTION),
+                ),
+            )
+        )
+    )
+    plan = public_compact_plan(
+        context,
+        TurnTranscript(initial),
+        request,
+        initial=initial,
+        input_budget=budget,
+        prepare=lambda value: value,
+    )
+    covered = len(plan.request.messages) - 2
+    retained = FrozenFragments.load(plan.public["items"])
+    return plan.public["coverage"], messages[:covered], retained, messages
+
+
+@pytest.mark.parametrize(
+    ("event_ids", "current", "fitting", "coverage", "covered"),
+    [
+        # A1/A2: the trigger is frozen after a neighbour that reached the ledger
+        # before assembly; P stops before the neighbour.
+        (((1, 2), (4,)), 3, None, 2, 1),
+        # A3: an earlier turn froze [.., 4, 3]; no cut between 4 and 3.
+        (((1, 2), (4,), (3,), (5,)), 6, 2, 2, 1),
+        (((1, 2), (4,), (3,), (5,)), 6, 3, 4, 3),
+        # A4: the trigger is the newest event: the largest fitting prefix, as before.
+        (((1,), (2,), (3,)), 4, None, 3, 3),
+        (((1,), (2,), (3,)), 4, 2, 2, 2),
+    ],
+    ids=["overtaken-trigger", "out-of-order-budget", "out-of-order-fit", "in-order", "in-order-2"],
+)
+def test_public_plan_never_covers_past_an_uncovered_event(
+    event_ids, current, fitting, coverage, covered
+):
+    actual, request_messages, retained, messages = _public_plan(event_ids, current, fitting)
+    assert actual == coverage
+    assert request_messages == messages[:covered]
+    assert retained.messages() == messages[covered:]
+    # The next history read starts after the coverage: nothing left out is at
+    # or below it, so nothing vanishes and nothing is read twice.
+    assert all(event_id > actual for event_id in retained.event_ids)
+    assert current > actual
+
+
+def test_public_plan_without_a_legal_cut_buys_nothing():
+    """A5: the only fitting fragment holds an event newer than the trigger."""
+    from yuki.runtime.work_repository import WorkCapacityError
+
+    with pytest.raises(WorkCapacityError):
+        _public_plan(((1, 3),), 2)
+
+
 async def test_status_does_not_report_source_invalidated_checkpoint(database, tmp_path):
     from sqlalchemy import update
     from tests.conftest import MemorySender, build_harness, make_settings
