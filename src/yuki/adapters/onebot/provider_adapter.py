@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Collection
-from typing import ClassVar, Final, override
+from typing import ClassVar, Final, cast, override
 
 from nonebot.adapters import Bot as BaseBot
 from nonebot.adapters.onebot.v11 import Adapter as OneBotV11Adapter
@@ -88,6 +88,12 @@ class ProviderOneBotAdapter(OneBotV11Adapter):
 
     @override
     async def _handle_ws(self, websocket: WebSocket) -> None:
+        # Refuse a socket without the access token before it can reserve the account,
+        # hold that reservation while closing, or learn whether the account is online.
+        refused = self._check_access_token(websocket.request)
+        if refused is not None:
+            await websocket.close(1008, cast(str, refused.content))
+            return
         self_id = websocket.request.headers.get("x-self-id")
         if not self_id:
             await super()._handle_ws(websocket)
