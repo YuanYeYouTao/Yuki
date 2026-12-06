@@ -51,10 +51,22 @@ class AppServer:
         settings_supported: bool = True,
         profile: str | None = None,
         cwd: str = "/user/project",
+        original: dict[str, Any] = ORIGINAL,
     ) -> None:
         self.cwd = cwd
         # 1-based thread/settings/update calls the owner rejects.
         self.settings_failures: set[int] = set()
+        # 1-based thread/settings/update calls on which the connection drops before the
+        # answer, mapped to whether the owner applied the settings first.
+        self.disconnects: dict[int, bool] = {}
+        # Methods the owner never answers (a connector dying while it waits):
+        # thread/settings/update is applied, thread/queue/add never reaches the queue.
+        self.silent: set[str] = set()
+        # The thread's settings as thread/resume reports them; they persist in the owner.
+        self.current = dict(original)
+        # A restarted owner has not loaded the thread until thread/resume.
+        self.loaded = True
+        self.listed: list[dict[str, Any]] = []
         self.calls: list[dict[str, Any]] = []
         self.answers: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self.socket: Any = None
@@ -81,11 +93,15 @@ class AppServer:
         item = {"id": f"user-{turn}", "type": "userMessage", "content": []}
         if client_id:
             item["clientId"] = client_id
+        self.listed.insert(0, {"id": turn, "status": "inProgress", "items": [item]})
         await self.notify("item/started", {"threadId": "thread", "turnId": turn, "item": item})
         return turn
 
     async def complete(self, turn: str) -> None:
         self.active = None
+        for listed in self.listed:
+            if listed["id"] == turn:
+                listed["status"] = "completed"
         await self.notify(
             "turn/completed",
             {"threadId": "thread", "turn": {"id": turn, "status": "completed", "items": []}},
@@ -101,6 +117,13 @@ class AppServer:
                 }
             )
         )
+
+    def apply(self, params: dict[str, Any]) -> None:
+        self.current["approvalPolicy"] = params["approvalPolicy"]
+        if "approvalsReviewer" in params:
+            self.current["approvalsReviewer"] = params["approvalsReviewer"]
+        if "sandboxPolicy" in params:
+            self.current["sandbox"] = params["sandboxPolicy"]
 
     async def handler(self, socket: Any) -> None:
         self.socket = socket
@@ -122,17 +145,24 @@ class AppServer:
             if method == "initialize":
                 result = {"userAgent": "fake-codex-0.169.0"}
             elif method == "thread/loaded/list":
-                result = {"data": ["thread"]}
+                result = {"data": ["thread"] if self.loaded else []}
             elif method in {"thread/resume", "thread/start"}:
-                result = {"thread": thread, "cwd": self.cwd, **ORIGINAL}
+                self.loaded = True
+                result = {"thread": thread, "cwd": self.cwd, **self.current}
                 if self.profile:
                     result["activePermissionProfile"] = {"id": self.profile}
             elif method == "thread/read":
                 result = {"thread": thread}
             elif method == "thread/turns/list":
-                result = {"data": []}
+                result = {"data": self.listed}
             elif method == "thread/settings/update":
-                if self.methods().count(method) in self.settings_failures:
+                count = self.methods().count(method)
+                if count in self.disconnects:
+                    if self.disconnects[count]:
+                        self.apply(params)
+                    await socket.close()
+                    return
+                if count in self.settings_failures:
                     await socket.send(
                         json.dumps(
                             {
@@ -152,7 +182,23 @@ class AppServer:
                         )
                     )
                     continue
+                if not self.loaded:
+                    # codex-cli 0.172.0 after an app-server restart, before thread/resume.
+                    await socket.send(
+                        json.dumps(
+                            {
+                                "id": value["id"],
+                                "error": {"code": -32600, "message": "thread not found: thread"},
+                            }
+                        )
+                    )
+                    continue
+                self.apply(params)
+                if method in self.silent:
+                    continue
             elif method == "thread/queue/add":
+                if method in self.silent:
+                    continue
                 queued = {
                     "id": f"queued-{len(self.queue) + 1}",
                     "clientUserMessageId": params["clientUserMessageId"],
