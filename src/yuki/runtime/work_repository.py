@@ -1209,6 +1209,19 @@ class WorkRepository:
                 )
             ).first()
             if changed is None:
+                # Still pending and unready here means its owner is no longer live
+                # (it settled first, or the generation moved): nothing can publish
+                # it, and the caller routes the message elsewhere. Settle it in
+                # this writer instead of leaving it for repair to retry forever.
+                await session.execute(
+                    update(inputs)
+                    .where(
+                        inputs.c.id == identity,
+                        inputs.c.state == "pending",
+                        inputs.c.ready.is_(False),
+                    )
+                    .values(state="cancelled", payload_json="{}")
+                )
                 # A wakeup may already carry a ready control signal, or a retry
                 # may arrive after the original input was staged/consumed.
                 # Acknowledge that durable input without replacing its payload.
