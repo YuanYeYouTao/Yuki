@@ -599,7 +599,8 @@ Executor 不在同一物理 attempt 前重复调用它。原 Work source guard �
 update 改写。版本已失效则按下述抢占处理，不接纳。只由 `send` 与 Work 控制
 （`get_tasks`、`manage_task`、`start_subtask`、`message_task`、`wait`）组成的批次、无工具的轮次和群聊不接纳；
 批次中有模型自己的 `manage_task` start 或 resume 时同样不接纳，让 resume 沿中性前台把用户消息交回原 Work 原链。
-接纳后新消息经 `preserve_active` 进入该 Work：同批尚未执行的副作用调用返回
+接纳后新消息经 `preserve_active` 进入该 Work（本进程该会话尚无输入版本时，例如重启后恢复的
+插件或 SDK Work 已绑定，第一条消息照常开出版本 1，没有可保留的旧版本）：同批尚未执行的副作用调用返回
 `new_input_before_execution`，下一次请求前接入新输入，收尾回复遇新输入重做，不另开 Main。
 版本核对与接纳提交之间到达的新输入已推进版本，但不取消已受保护的旧轮，它在旧轮结束后
 作为独立 Main 处理。插话只在激活期间进入同一执行：Work 处于 queued、waiting_external

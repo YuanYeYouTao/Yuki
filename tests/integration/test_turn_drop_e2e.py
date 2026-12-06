@@ -26,6 +26,18 @@ Failure cases written before the fix:
 - P3 the plugin turn is cancelled or loses its result while the user waits;
 - P4 SDK ``agent.run`` while a user Main of the same conversation runs stalls for
   the callback window instead of reporting ``conversation_activation_busy``.
+
+First input version while a Work is bound
+- V1 the conversation's first user message in this process arrives while a resumed
+  SDK Work is bound (right after a restart): the kept input version is 0, the turn
+  snapshot is refused (``coordinator_version must be positive``) and the user gets
+  no reply;
+- V2 the fix supersedes, cancels or loses the bound Work's own turn.
+
+Redelivered ``/ai new``
+- N1 a platform redelivery of an already answered ``/ai new`` cancels the running
+  stage of a later turn before deduplication, and that turn's user gets no reply;
+- N2 the redelivery opens another generation, buys a model request or replies.
 """
 
 from __future__ import annotations
@@ -380,3 +392,52 @@ async def test_sdk_agent_run_during_user_main_reports_busy_without_stalling(data
     assert elapsed < 2, facts
     assert facts["user_reason"] == "chat" and facts["replies"] == ["收到"], facts
     assert facts["requests_entered"] == 2, facts
+
+
+# --------------------------------------------------------------------------- V1/V2
+
+
+async def test_first_message_while_a_resumed_sdk_work_is_bound(database, tmp_path):
+    """No earlier exchange: the conversation has no input version in this process yet."""
+    user = _user_reply(3)
+
+    def respond(_request):
+        number = len(provider.requests)
+        if number == 1:
+            return _call("wait", {"for": [{"seconds": 1}]}, "sdk-wait")
+        if number == 2:
+            return _call("manage_task", {"action": "finish", "result": "resumed"}, "sdk-finish")
+        return user(number)
+
+    provider = ScriptedProvider(respond, pauses=(2,))
+    env, harness, chat, _ = await _private_scene(database, tmp_path, provider)
+    host, run_sdk = await _sdk(database, env, harness, chat)
+    first = await run_sdk("等一会再继续")
+    assert first.data["state"] == "waiting_external", first
+    repository = WorkRepository(database)
+    waits = WorkWaitRepository(repository)
+    wait = await waits.describe(first.data["work_id"])
+    assert await waits.deliver_due(now=wait["registered_at"] + 2) == 1
+    row = await repository.get(first.data["work_id"])
+
+    resumed = asyncio.create_task(
+        resume_plugin_work(lambda _: host, harness.ledger, row, json.loads(row["source_json"]))
+    )
+    try:
+        facts, _ = await _user_during_plugin_turn(
+            provider, harness, env, resumed, "first-input", pause=2
+        )
+    except ValueError as exc:  # the observed outcome is the fact under test
+        provider.release[2].set()
+        await asyncio.gather(resumed, return_exceptions=True)
+        facts = {"user_error": str(exc), "replies": _replies(env)}
+    else:
+        facts["sdk_work_state"] = (await repository.get(row["id"]))["state"]
+    RESULTS["V1_V2_first_input_while_bound"] = facts
+    assert facts == {
+        "user_queued_behind_plugin_turn": True,
+        "user_reason": "chat",
+        "replies": ["收到"],
+        "requests_entered": 4,
+        "sdk_work_state": "completed",
+    }
