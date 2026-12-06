@@ -28,11 +28,7 @@ from yuki.persistence.repositories import (
     EventLedgerRepository,
     EventRecord,
 )
-from yuki.runtime.trigger import (
-    ExternalEventTurnTrigger,
-    SandboxTaskTurnTrigger,
-    WorkResumeTrigger,
-)
+from yuki.runtime.trigger import ExternalEventTurnTrigger, WorkResumeTrigger
 from yuki.runtime.work_activation import current_work_control
 from yuki.services.turn_coordinator import HistorySourceChangedError
 from yuki.time.formatting import stored_utc
@@ -277,10 +273,7 @@ class ContextAssembler:
         content: str,
         runtime: RuntimeConfigSnapshot,
         external_event: EventRecord | None = None,
-        external_trigger: ExternalEventTurnTrigger
-        | SandboxTaskTurnTrigger
-        | WorkResumeTrigger
-        | None = None,
+        external_trigger: ExternalEventTurnTrigger | WorkResumeTrigger | None = None,
     ) -> AssembledContext:
         """Build one bounded snapshot without persisting model-only metadata."""
 
@@ -371,20 +364,20 @@ class ContextAssembler:
         self,
         *,
         event: EventRecord,
-        trigger: ExternalEventTurnTrigger | SandboxTaskTurnTrigger | WorkResumeTrigger,
+        trigger: ExternalEventTurnTrigger | WorkResumeTrigger,
         identity: ConversationScope,
         turn: ConversationTurnSnapshot,
         runtime: RuntimeConfigSnapshot,
     ) -> AssembledContext:
         """Use common chat history while keeping the execution trigger temporary."""
 
-        sandbox = isinstance(trigger, (SandboxTaskTurnTrigger, WorkResumeTrigger))
+        resume = isinstance(trigger, WorkResumeTrigger)
         if (
             event.id != trigger.source_event_id
             or event.canonical_conversation_id != turn.conversation_id
-            or (sandbox and (event.direction != "inbound" or event.event_kind != "message"))
+            or (resume and (event.direction != "inbound" or event.event_kind != "message"))
             or (
-                not sandbox
+                not resume
                 and (
                     event.source_plugin_id != trigger.plugin_id
                     or event.event_kind != "external_event"
@@ -417,7 +410,7 @@ class ContextAssembler:
     @staticmethod
     def _external_wakeup_message(
         event: EventRecord,
-        trigger: ExternalEventTurnTrigger | SandboxTaskTurnTrigger | WorkResumeTrigger,
+        trigger: ExternalEventTurnTrigger | WorkResumeTrigger,
     ) -> ChatMessage:
         payload: dict[str, object] = {
             "kind": "external_event_wakeup",
@@ -427,18 +420,14 @@ class ContextAssembler:
             "summary": event.content,
             "agent_intent": trigger.agent_intent,
         }
-        if isinstance(trigger, (SandboxTaskTurnTrigger, WorkResumeTrigger)):
+        if isinstance(trigger, WorkResumeTrigger):
             # This is a host execution trigger, not a new utterance. Original
             # user text is already in current history/goal/input sources.
             payload = {
-                "kind": "sandbox_completion"
-                if isinstance(trigger, SandboxTaskTurnTrigger)
-                else "work_resume",
+                "kind": "work_resume",
                 "source_event_id": event.id,
                 "agent_intent": trigger.agent_intent,
             }
-        if isinstance(trigger, SandboxTaskTurnTrigger):
-            payload["completion"] = trigger.completion_payload
         return ChatMessage(
             role="user",
             content=(

@@ -73,7 +73,6 @@ from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.origin import TurnOrigin as RuntimeTurnOrigin
 from yuki.runtime.trigger import (
     ExternalEventTurnTrigger,
-    SandboxTaskTurnTrigger,
     SelfInitiativeTrigger,
     WorkResumeTrigger,
 )
@@ -1434,7 +1433,7 @@ class ChatService:
         self,
         *,
         event: EventRecord,
-        trigger: ExternalEventTurnTrigger | SandboxTaskTurnTrigger | WorkResumeTrigger,
+        trigger: ExternalEventTurnTrigger | WorkResumeTrigger,
         identity: ConversationScope,
         runtime: RuntimeConfigSnapshot,
         turn_token: TurnToken,
@@ -1509,8 +1508,8 @@ class ChatService:
                 external_target_id=trigger.target_id,
             )
             if source_runtime is not None:
-                if not isinstance(trigger, (SandboxTaskTurnTrigger, WorkResumeTrigger)):
-                    raise ValueError("source runtime requires a sandbox completion")
+                if not isinstance(trigger, WorkResumeTrigger):
+                    raise ValueError("source runtime requires a work resume")
                 tool_runtime = replace(
                     source_runtime,
                     runtime_config=runtime,
