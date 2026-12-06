@@ -89,6 +89,11 @@ class Journal:
                 sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                 id TEXT NOT NULL UNIQUE, event TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS thread_settings (
+                source TEXT NOT NULL, thread TEXT NOT NULL,
+                settings TEXT NOT NULL, operation TEXT NOT NULL,
+                PRIMARY KEY (source, thread)
+            );
         """)
         existing = self.db.execute("SELECT namespace FROM installation").fetchone()
         owner = existing[0] if existing else namespace
@@ -341,6 +346,33 @@ class Journal:
         """A refusal never recorded as an operation (for example a reused ID)."""
         with self.db:
             self._write_receipt(self._reserve(), command, result, projected=False)
+
+    def thread_settings_changed(
+        self, source: str, thread: str, settings: dict[str, Any], operation: str
+    ) -> None:
+        """A native thread's own settings, before Yuki first changes them; the first kept."""
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO thread_settings VALUES (?, ?, ?, ?)",
+                (source, thread, encode(settings), operation),
+            )
+
+    def thread_settings_restored(self, source: str, thread: str) -> None:
+        with self.db:
+            self.db.execute(
+                "DELETE FROM thread_settings WHERE source=? AND thread=?", (source, thread)
+            )
+
+    def changed_thread_settings(self, source: str) -> dict[str, tuple[dict[str, Any], str]]:
+        """Threads of this native owner whose settings Yuki changed and has not put back:
+        their own settings and the operation that first changed them."""
+        return {
+            thread: (json.loads(settings), operation)
+            for thread, settings, operation in self.db.execute(
+                "SELECT thread, settings, operation FROM thread_settings WHERE source=?",
+                (source,),
+            )
+        }
 
     def operation(self, key: str) -> dict[str, Any]:
         row = self.db.execute("SELECT receipt FROM operations WHERE id=?", (key,)).fetchone()

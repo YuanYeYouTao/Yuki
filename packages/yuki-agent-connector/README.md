@@ -1,13 +1,13 @@
 # Yuki Agent Connector
 
-Connector **0.10.1 / wire protocol 5** connects an existing computer to Yuki through
+Connector **0.10.2 / wire protocol 5** connects an existing computer to Yuki through
 one outbound WSS connection. It provides native Codex, Claude SDK and ACP
 connections, and optional local Shell/file capabilities. It does not
 install the Bot, create another business task system or mirror native histories.
 
 Desktop includes this locked Python runtime for the Connector. No user Python
 installation is required. Independent CLI installations use Python 3.12:
-`uv tool install path/to/yuki_agent_connector-0.10.1-py3-none-any.whl`.
+`uv tool install path/to/yuki_agent_connector-0.10.2-py3-none-any.whl`.
 
 ## Installation and ownership
 
@@ -317,8 +317,8 @@ terminal without `cwd` starts in the session's cwd.
 A full scope (`write_paths` containing `/`,
 `network: true`, `commands: ["*"]`, 0.9.2) narrows nothing: Claude opens in
 permission mode `auto` with only SendMessage forced to ask, Codex gets
-`dangerFullAccess` + approvals `never` (restored after Yuki's turn like any
-scope), ACP keeps the agent's own mode; whatever the agent still asks is
+`dangerFullAccess` + approvals `never`, which widens the thread (restored
+after Yuki's turn like any scope), ACP keeps the agent's own mode; whatever the agent still asks is
 approved except questions and cross-session messages. A Claude process opened
 in auto mode accepts only full-scope inputs (`scope_conflict` otherwise).
 
@@ -346,7 +346,11 @@ Codex thread settings apply to the thread's next
 turns: a turn that starts before Yuki's queued input (for example the user's own)
 also runs with the narrowed settings until Yuki's turn ends or the item is
 cancelled; the receipt says so (`scope_race`) and carries the settings to restore
-(`thread_settings_before`), so a restarted connector still restores them. Codex
+(`thread_settings_before`). Since 0.10.2 (#781) the thread's own settings are
+journaled before the first change and kept until a restore succeeds: a connector
+that stops after the change, or whose restore failed, restores them when it
+reconnects to the owner or starts again (threads a running scoped operation still
+holds go back when it ends). Codex
 always lets a workspace-write turn write the thread's cwd, so a scope that does
 not cover it is refused (`scope_unsupported`). Owner answers are one-time only
 (`one_time_only` for session/policy-wide options). Codex requests of turns Yuki did not start reach
