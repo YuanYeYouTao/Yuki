@@ -306,7 +306,8 @@ DeepSeek Responses 与其他协议保留各自的声明方式。
 四种协议共用 `check_provider_response` 把 HTTP 拒绝分类，只读状态码与回复里的结构化
 `error.code`/`error.type`，不解析错误正文文字：
 
-- 5xx：本跳按传输重试规则有界重发，耗尽后为可重试的 provider 失败（504 另见下文）。
+- 5xx（504 除外）：本跳按传输重试规则有界重发，耗尽后为可重试的 provider 失败。
+- 504：网关超时时上游可能已受理并计费，结果未知，只发一次，见下文。
 - 401/403：`LLMAuthenticationError`，Work 不重试。
 - 429：限流 `LLMRateLimitError`，Work 按 2/10/30 秒重排，上游给出 `Retry-After`
   时不早于它；无正文、非 JSON 正文和 Gemini 的 `RESOURCE_EXHAUSTED`（按分钟/日的配额，
@@ -336,8 +337,9 @@ httpcore 读代理 CONNECT 回复时用的是读超时：代理接受 TCP 后一
 已发出请求后连接中途断开（`RemoteProtocolError`、`ReadError` 等）时，上游可能已受理并计费，
 结果未知。httpcore 在请求体写失败时会继续读回复，断开同样表现为 `RemoteProtocolError`，
 所以异常类型不能证明请求体没写完，不另分发送阶段。适配器把它们统一包装为
-`LLMUnavailableError`（原异常留在 `__cause__`），不新增重试：Responses 只重发连接失败、代理拒绝和超时，
-Chat Completions、Claude Messages、Gemini 沿用原有的全部传输错误有界重试。Runner 走现有传输
+`LLMUnavailableError`（原异常留在 `__cause__`），只发一次；读超时同样只发一次（`LLMTimeoutError`）。
+四种协议的本跳传输重试只重发确定未受理的失败：连接失败、连接超时、代理拒绝 CONNECT、
+本地连接池等待超时与 5xx（504 除外），重发一次可能已受理的请求就要多付一份（#763）。Runner 走现有传输
 失败路径：带原生服务端工具且已有物理派发时改为 `LLMNativeToolError`，journal 停在
 `dispatched`，不自动重放；普通请求与读超时相同，journal 存 `paired`，Work 进入可重试的
 provider 失败，沿原 Work 与累计预算继续。
@@ -353,8 +355,8 @@ provider 失败，沿原 Work 与累计预算继续。
 - 只在请求**确定未被上游受理**时切到下一跳：本跳每一次物理尝试都是连接失败、连接超时、
   代理拒绝 CONNECT、本地连接池等待超时，或上游明确返回 429、5xx（504 除外）、401/403
   且回复未报告非零用量；以及 0 次物理请求的密钥缺失。每跳先按自身 `max_retries` 做有界传输重试，耗尽后才切换。
-- 504 网关超时、读超时、读写中断、回复中途断开等结果未知的失败不切换（504 仍按现有传输
-  重试规则在本跳内重发），沿上文的传输失败与回执路径；
+- 504 网关超时、读超时、读写中断、回复中途断开等结果未知的失败不切换，也不在本跳内重发，
+  沿上文的传输失败与回执路径；
   400/404 等请求形状问题、空回答、截断、畸形工具调用、内容拒绝与容量超限也不切换。
   取消、被新 Turn 取代和后台让路不是 Provider 故障。于是一次逻辑请求最多只有一跳可能计费。
 - 只有不带 ProviderContinuation（`continuation`、消息或 `continuation_items` 里的私有项）的请求走链（新链首请求、结构化任务的每次调用、公共 compact）。

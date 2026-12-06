@@ -13,6 +13,7 @@ from yuki.llm.base import (
     LLMInvalidRequestError,
     LLMQuotaExhaustedError,
     LLMRateLimitError,
+    LLMUnavailableError,
     RetryableProviderError,
 )
 
@@ -46,7 +47,10 @@ def check_provider_response(response: httpx.Response) -> None:
     except ValueError:
         pass
     category = (
-        RetryableProviderError
+        # A gateway timeout may have reached the model and been billed: outcome unknown.
+        LLMUnavailableError
+        if response.status_code == 504
+        else RetryableProviderError
         if response.status_code >= 500
         else LLMAuthenticationError
         if response.status_code in {401, 403}
