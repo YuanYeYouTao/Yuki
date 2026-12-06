@@ -50,6 +50,8 @@ def bootstrap(settings: Settings | None = None) -> None:
 
     load_http_environment()
     app_settings = settings or Settings()
+    # Before nonebot.init: its own startup lines already pass Yuki's filter.
+    configure_logging(app_settings.log_level)
     nonebot.init(
         driver="~fastapi",
         host=app_settings.app_host,
@@ -57,7 +59,6 @@ def bootstrap(settings: Settings | None = None) -> None:
         log_level=app_settings.log_level,
         onebot_access_token=app_settings.onebot_access_token or None,
     )
-    configure_logging(app_settings.log_level)
     driver = nonebot.get_driver()
     if app_settings.onebot_access_token:
         driver.register_adapter(SnowLumaOneBotAdapter)

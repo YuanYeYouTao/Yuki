@@ -115,3 +115,58 @@ def test_bot_logs_keep_platform_events_out(tmp_path, level):
     assert "framework-warning-kept" in output
     for secret in (BODY, "4711", SENDER, GROUP, OPERATOR):
         assert secret not in output
+
+
+# Failure cases, written before the fix:
+# - at LOG_LEVEL=DEBUG, NoneBot's startup line "Loaded Config" prints the
+#   onebot_access_token Yuki hands to nonebot.init;
+# - the same line prints every key NoneBot reads from the working directory's .env
+#   (model and platform credentials);
+# - the fix hides NoneBot's other startup and DEBUG lines or its warnings.
+CONFIG_SCRIPT = """
+import sys
+import nonebot
+from yuki import main
+from yuki.config import Settings
+
+mode, database, token = sys.argv[1:4]
+if mode == "stock":
+    main.configure_logging = lambda _level: None
+main.bootstrap(Settings.model_validate({
+    "database_url": f"sqlite+aiosqlite:///{database}",
+    "llm_provider": "fake",
+    "llm_model": "fake-model",
+    "log_level": "DEBUG",
+    "onebot_access_token": token,
+}))
+nonebot.logger.debug("framework-debug-kept")
+nonebot.logger.warning("framework-warning-kept")
+"""
+TOKEN, DOTENV_SECRET = "onebot-secret-2468", "dotenv-secret-7351"
+
+
+@pytest.mark.parametrize("mode", ["stock", "yuki"])
+def test_debug_startup_keeps_credentials_out(tmp_path, mode):
+    (tmp_path / ".env").write_text(f"PLATFORM_FIXTURE_API_KEY={DOTENV_SECRET}\n")
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"LOG_LEVEL", "ONEBOT_ACCESS_TOKEN", "ENVIRONMENT"}
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", CONFIG_SCRIPT, mode, str(tmp_path / "yuki.db"), TOKEN],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    output = result.stdout + result.stderr
+    if mode == "stock":
+        # The control: NoneBot's own logging prints both credentials.
+        assert TOKEN in output and DOTENV_SECRET in output
+        return
+    assert "Current Env" in output and "framework-debug-kept" in output
+    assert "framework-warning-kept" in output
+    assert TOKEN not in output and DOTENV_SECRET not in output
