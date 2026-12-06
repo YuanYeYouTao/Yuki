@@ -5,13 +5,13 @@ import json
 import pytest
 from sqlalchemy import select
 from tests.integration.test_plugin_frozen_binding import write_plugin
+from tests.support.plugin_services import plugin_context
 
 from yuki import __version__
 from yuki.plugin_host.db_models import PluginInstallationModel
 from yuki.plugin_host.discovery import PluginDiscovery
 from yuki.plugin_host.event_bus import PluginEventBus
 from yuki.plugin_host.extension_registry import ExtensionRegistry
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
 from yuki.plugin_host.loader import PluginLoader
 from yuki.plugin_host.manager import PluginManager
 from yuki.plugin_host.repository import PluginInstallationRepository
@@ -29,10 +29,11 @@ async def test_historical_retired_permissions_keep_actual_approval_boundary(
 
     def context_factory(manifest, permissions):
         contexts.append(permissions)
-        return HostPluginContext(
+        return plugin_context(
+            database,
             plugin_id=manifest.id,
             approved_permissions=permissions,
-            services=PluginFacadeServices(approval_revision=manifest.manifest_hash),
+            approval_revision=manifest.manifest_hash,
         )
 
     manager = PluginManager(

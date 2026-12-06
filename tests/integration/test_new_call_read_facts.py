@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from tests.conftest import MemorySender, build_harness, make_settings
 from tests.integration.test_plugin_frozen_binding import write_plugin
+from tests.support.plugin_services import plugin_services
 
 from yuki import __version__
 from yuki.domain.conversations import ScopeType
@@ -22,7 +23,7 @@ from yuki.plugin_host.capability_adapter import PluginCapabilityAdapter
 from yuki.plugin_host.discovery import PluginDiscovery
 from yuki.plugin_host.event_bus import PluginEventBus
 from yuki.plugin_host.extension_registry import ExtensionKind, ExtensionRegistry
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
+from yuki.plugin_host.facades import HostPluginContext
 from yuki.plugin_host.loader import PluginLoader
 from yuki.plugin_host.manager import PluginManager
 from yuki.plugin_host.repository import PluginInstallationRepository
@@ -45,7 +46,12 @@ async def test_runner_does_not_reuse_a_different_read_call(database, tmp_path, s
         context = FixtureContext(
             plugin_id=manifest.id,
             approved_permissions=permissions,
-            services=PluginFacadeServices(approval_revision=manifest.manifest_hash),
+            services=plugin_services(
+                database,
+                plugin_id=manifest.id,
+                approved_permissions=permissions,
+                approval_revision=manifest.manifest_hash,
+            ),
         )
         context.calls = executed
         contexts[manifest.id] = context

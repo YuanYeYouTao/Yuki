@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import event
 from tests.support.event_seed import seed_scoped_event
+from tests.support.plugin_services import plugin_context
 from tests.support.social_history_cases import stored_private_entry
 from tests.support.social_identity_cases import social_env
 
@@ -16,8 +17,7 @@ from yuki.domain.conversations import ConversationScope
 from yuki.domain.messages import InboundMessage, SenderIdentity
 from yuki.identity.db_models import IdentityBindingModel, PresenceModel
 from yuki.persistence.models import ChatEventModel
-from yuki.persistence.repositories import EventLedgerRepository
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices, PluginInvocation
+from yuki.plugin_host.facades import PluginInvocation
 from yuki.runtime.origin import TurnOrigin
 from yuki.services.history_query import HistoryQuery
 from yuki.social.db_models import SocialOperationModel
@@ -63,10 +63,10 @@ async def test_plugin_history_has_no_old_caps_and_projects_real_asr_and_ids(data
             ),
         )
     ).event
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.history",
         approved_permissions=(PluginPermission.MESSAGE_HISTORY_READ,),
-        services=PluginFacadeServices(ledger=EventLedgerRepository(database)),
     )
     invocation = PluginInvocation(
         plugin_id=host.plugin_id,
@@ -113,10 +113,10 @@ async def test_plugin_history_has_no_old_caps_and_projects_real_asr_and_ids(data
     async with database.immediate_session() as writer:
         conversation = await writer.get(CanonicalConversationModel, env.context.conversation_id)
         conversation.starts_after_event_id = spoken.id
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.history",
         approved_permissions=(PluginPermission.MESSAGE_HISTORY_READ,),
-        services=PluginFacadeServices(ledger=EventLedgerRepository(database)),
     )
     try:
         with host.bind(invocation):
@@ -173,13 +173,13 @@ async def test_sdk_history_and_reply_use_actual_entry_delivery_facts(
     async with database.immediate_session() as session:
         (await session.get(IdentityBindingModel, entry.binding_id)).status = "disabled"
         (await session.get(PresenceModel, entry.scope.presence_id)).status = "disabled"
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.actual-history-platform",
         approved_permissions=(
             PluginPermission.MESSAGE_HISTORY_READ,
             PluginPermission.MESSAGE_REPLY_READ,
         ),
-        services=PluginFacadeServices(ledger=EventLedgerRepository(database)),
     )
     invocation = PluginInvocation(
         plugin_id=host.plugin_id,

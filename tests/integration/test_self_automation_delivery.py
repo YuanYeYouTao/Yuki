@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import func, select
 from tests.support.automation_unified_delivery_helpers import sent, setup_run
+from tests.support.plugin_services import plugin_context
 from tests.support.runtime_execution import make_work_resumer
 from tests.support.self_initiative_facts import read_self_initiative_facts
 from tests.support.service_dependencies import workspace_service
@@ -210,7 +211,6 @@ async def test_self_schedule_sdk_read_records_its_actual_call_and_original_sourc
 ):
     from yuki.memory.self_origin import resolve_self_origin
     from yuki.plugin_host import main_turn
-    from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
     from yuki.runtime.work_schema_v1 import effects
     from yuki_plugin_sdk.permissions import PluginPermission
 
@@ -227,15 +227,14 @@ async def test_self_schedule_sdk_read_records_its_actual_call_and_original_sourc
     case.chat._tools.sandbox_client = SimpleNamespace(
         execute=AsyncMock(return_value={"ready": True, "workspace": "/workspace"})
     )
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.scheduled-self-read",
         approved_permissions=(PluginPermission.AGENT_RUN,),
-        services=PluginFacadeServices(
-            approval_revision="same-approved-read",
-            ledger=case.harness.ledger,
-            agent_runner=case.chat.runtime.runner,
-            runtime_config=case.chat._runtime_config,
-        ),
+        approval_revision="same-approved-read",
+        ledger=case.harness.ledger,
+        agent_runner=case.chat.runtime.runner,
+        runtime_config=case.chat._runtime_config,
     )
     runtimes, sources = [], []
     original_backend = main_turn.MainAgentBackend

@@ -3,9 +3,9 @@
 import pytest
 from tests.integration.test_self_common_capabilities import runtime
 from tests.support.automation_unified_delivery_helpers import setup_run
+from tests.support.plugin_services import plugin_context
 
 from yuki.capabilities.invocation import ToolInvocationContext, current_invocation
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
 from yuki_plugin_sdk.permissions import PluginPermission
 
 
@@ -14,10 +14,12 @@ async def test_one_plugin_invocation_creates_two_tasks_and_replays_original_requ
     database, tmp_path, bound_tool_call
 ):
     case = await setup_run(database, tmp_path, principal="self")
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="schedule.identity",
         approved_permissions=(PluginPermission.AUTOMATION_MANAGE_SELF,),
-        services=PluginFacadeServices(ledger=case.chat._ledger, automation=case.service),
+        ledger=case.chat._ledger,
+        automation=case.service,
     )
     source = runtime(case.actor, case.env)
     first_task = dict(
@@ -51,13 +53,15 @@ async def test_one_plugin_invocation_creates_two_tasks_and_replays_original_requ
 
 async def test_plugin_max_runs_omission_null_and_name_match_host_contract(database, tmp_path):
     case = await setup_run(database, tmp_path, principal="self")
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="schedule.counts",
         approved_permissions=(
             PluginPermission.AUTOMATION_MANAGE_SELF,
             PluginPermission.AUTOMATION_READ,
         ),
-        services=PluginFacadeServices(ledger=case.chat._ledger, automation=case.service),
+        ledger=case.chat._ledger,
+        automation=case.service,
     )
     source = runtime(case.actor, case.env)
     task = {"goal": "PRIVATE_SDK_GOAL", "trigger": {"type": "after", "seconds": 60}}
@@ -95,10 +99,12 @@ async def test_old_sdk_original_key_replays_omitted_defaults_after_lean_publicat
     from yuki.persistence.models import AutomationRunModel, AutomationVersionModel
 
     case = await setup_run(database, tmp_path, principal="self")
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="schedule.upgrade",
         approved_permissions=(PluginPermission.AUTOMATION_MANAGE_SELF,),
-        services=PluginFacadeServices(ledger=case.chat._ledger, automation=case.service),
+        ledger=case.chat._ledger,
+        automation=case.service,
     )
     source = runtime(case.actor, case.env)
     submitted = {
@@ -193,10 +199,12 @@ async def test_sdk_original_timezone_default_survives_new_time_service(database,
     from yuki.time.service import TimeContextService
 
     case = await setup_run(database, tmp_path, principal="self")
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="schedule.defaults",
         approved_permissions=(PluginPermission.AUTOMATION_MANAGE_SELF,),
-        services=PluginFacadeServices(ledger=case.chat._ledger, automation=case.service),
+        ledger=case.chat._ledger,
+        automation=case.service,
     )
     source = runtime(case.actor, case.env)
     task = {"goal": "ORIGINAL_WALL_CLOCK_REQUEST", "trigger": trigger}

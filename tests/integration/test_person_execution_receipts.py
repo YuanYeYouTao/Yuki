@@ -14,6 +14,7 @@ from tests.support.automation_unified_delivery_helpers import setup_run
 from tests.support.canonical_identity import ensure_person
 from tests.support.client_identity import client_identity_service
 from tests.support.event_seed import seed_scoped_event
+from tests.support.plugin_services import plugin_context
 from tests.support.social_identity_cases import social_env
 
 from yuki.automation.models import RunStatus
@@ -26,9 +27,8 @@ from yuki.gateway.providers.telegram import TelegramAPIError
 from yuki.identity.db_models import CanonicalPersonModel, IdentityBindingModel, PresenceModel
 from yuki.persistence.models import ChatEventModel
 from yuki.persistence.people_repository import PeopleRepository
-from yuki.persistence.repositories import EventLedgerRepository
 from yuki.plugin_host.db_models import PluginMediaArtifactModel
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices, PluginInvocation
+from yuki.plugin_host.facades import PluginInvocation
 from yuki.plugin_host.media_artifacts import PluginMediaArtifactStore
 from yuki.plugin_host.repository import PluginInstallationRepository
 from yuki.runtime.origin import TurnOrigin
@@ -122,10 +122,12 @@ async def test_sdk_image_replay_does_not_read_expired_original_bytes(
         ttl_seconds=60,
         storage_mb=1,
     )
-    host = HostPluginContext(
+    host = plugin_context(
+        env.db,
         plugin_id=plugin,
         approved_permissions=(PluginPermission.MESSAGE_MEDIA_SEND,),
-        services=PluginFacadeServices(social=env.service, media_artifacts=media),
+        social=env.service,
+        media_artifacts=media,
     )
     source = await invocation(
         env.db, plugin, env.event, platform="telegram", space_id=env.context.space_id
@@ -195,10 +197,11 @@ async def test_sdk_sequence_uses_actual_aggregate_on_first_call_and_replay(
 
     monkeypatch.setattr(env.client, "call", call)
     plugin = "test.original-sequence"
-    host = HostPluginContext(
+    host = plugin_context(
+        env.db,
         plugin_id=plugin,
         approved_permissions=(PluginPermission.MESSAGE_GROUP_SEND,),
-        services=PluginFacadeServices(social=env.service),
+        social=env.service,
     )
     source = await invocation(
         env.db,
@@ -259,13 +262,11 @@ async def test_onebot_original_receipt_precedes_all_upstream_lifecycle_gates(
     async with database.immediate_session() as session:
         (await session.get(CanonicalPersonModel, event.author_person_id)).is_superuser = True
     plugin = "test.original-onebot"
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id=plugin,
         approved_permissions=(PluginPermission.ONEBOT_SEND, PluginPermission.ONEBOT_MUTATE),
-        services=PluginFacadeServices(
-            ledger=EventLedgerRepository(database),
-            social=env.service,
-        ),
+        social=env.service,
     )
     source = await invocation(
         database, plugin, event, platform="qq", space_id=env.space, gateway=Gateway()
@@ -347,10 +348,11 @@ async def test_onebot_group_send_uses_original_person_after_account_transfer(dat
             return await env.bot.call_api(action, **params)
 
     plugin = "test.original-transferred-account"
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id=plugin,
         approved_permissions=(PluginPermission.ONEBOT_SEND,),
-        services=PluginFacadeServices(ledger=EventLedgerRepository(database), social=env.service),
+        social=env.service,
     )
     source = await invocation(
         database, plugin, event, platform="qq", space_id=env.space, gateway=Gateway()
@@ -445,12 +447,11 @@ async def test_forget_during_dispatch_keeps_only_the_original_transport_fact(
             return await send_then_forget(action, params)
 
     if sdk:
-        host = HostPluginContext(
+        host = plugin_context(
+            database,
             plugin_id=plugin,
             approved_permissions=(PluginPermission.ONEBOT_SEND,),
-            services=PluginFacadeServices(
-                ledger=EventLedgerRepository(database), social=env.service
-            ),
+            social=env.service,
         )
         source = await invocation(database, plugin, event, platform="qq", gateway=Gateway())
         try:

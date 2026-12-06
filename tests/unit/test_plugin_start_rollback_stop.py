@@ -12,12 +12,12 @@ start failure is recorded.
 import logging
 
 import pytest
+from tests.support.plugin_services import plugin_context
 
 from yuki import __version__
 from yuki.plugin_host.discovery import PluginDiscovery
 from yuki.plugin_host.event_bus import PluginEventBus
 from yuki.plugin_host.extension_registry import ExtensionRegistry
-from yuki.plugin_host.facades import HostPluginContext
 from yuki.plugin_host.loader import PluginLoader
 from yuki.plugin_host.manager import PluginManager
 from yuki.plugin_host.repository import PluginInstallationRepository
@@ -78,8 +78,8 @@ class Fixture:
         loader=PluginLoader(),
         extensions=ExtensionRegistry(),
         event_bus=PluginEventBus(),
-        context_factory=lambda manifest, permissions: HostPluginContext(
-            plugin_id=manifest.id, approved_permissions=permissions
+        context_factory=lambda manifest, permissions: plugin_context(
+            database, plugin_id=manifest.id, approved_permissions=permissions
         ),
         stop_timeout_seconds=0.05,
     )

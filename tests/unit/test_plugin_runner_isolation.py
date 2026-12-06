@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.support.plugin_services import plugin_context
 
 from yuki import __version__
 from yuki.persistence.database import write_failure_committed, write_failure_phase
@@ -14,7 +15,6 @@ from yuki.plugin_host.db_models import PluginInstallationModel
 from yuki.plugin_host.discovery import PluginDiscovery
 from yuki.plugin_host.event_bus import PluginEventBus
 from yuki.plugin_host.extension_registry import ExtensionKind, ExtensionRegistry
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
 from yuki.plugin_host.loader import PluginLoader
 from yuki.plugin_host.manager import PluginManager
 from yuki.plugin_host.repository import PluginInstallationRepository, PluginStateRepository
@@ -103,8 +103,8 @@ class Fixture:
         loader=PluginLoader(),
         extensions=registry,
         event_bus=PluginEventBus(),
-        context_factory=lambda manifest, permissions: HostPluginContext(
-            plugin_id=manifest.id, approved_permissions=permissions
+        context_factory=lambda manifest, permissions: plugin_context(
+            database, plugin_id=manifest.id, approved_permissions=permissions
         ),
         failure_disable_threshold=1,
     )
@@ -200,13 +200,12 @@ class Fixture:
     contexts = {}
 
     def context(manifest, permissions):
-        value = HostPluginContext(
+        value = plugin_context(
+            database,
             plugin_id=manifest.id,
             approved_permissions=permissions,
-            services=PluginFacadeServices(
-                storage=BoundStorageFacade(
-                    repository=states, plugin_id=manifest.id, approved_permissions=permissions
-                )
+            storage=BoundStorageFacade(
+                repository=states, plugin_id=manifest.id, approved_permissions=permissions
             ),
         )
         contexts[manifest.id] = value

@@ -346,7 +346,7 @@ class ApplicationContainer:
             if source.get("owner") == "plugin_background":
                 await self.plugin_background_turns.resume_work(work, source)
             else:
-                await resume_plugin_work(self._plugin_contexts.get, self.ledger, work, source)
+                await resume_plugin_work(self._plugin_contexts.get, work, source)
 
         self.work_resumer = WorkResumer(
             works,
@@ -732,6 +732,7 @@ class ApplicationContainer:
             services=PluginFacadeServices(
                 social=self.social_service,
                 approval_revision=manifest.manifest_hash,
+                database=self.database,
                 ledger=self.ledger,
                 people=self.people,
                 groups=self.groups,

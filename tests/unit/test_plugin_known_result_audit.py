@@ -7,16 +7,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select, text
+from tests.support.plugin_services import plugin_context
 from tests.support.social_identity_cases import social_env
 
 from yuki.domain.messages import InboundMessage, SenderIdentity
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.persistence.models import ChatEventModel
-from yuki.persistence.repositories import EventLedgerRepository
 from yuki.plugin_host.audit import PluginAuditService
 from yuki.plugin_host.capability_adapter import PluginCapabilityAdapter
 from yuki.plugin_host.extension_registry import ExtensionKind, ExtensionRegistry
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices, PluginInvocation
+from yuki.plugin_host.facades import PluginInvocation
 from yuki.plugin_host.repository import PluginAuditRepository, PluginInstallationRepository
 from yuki.runtime.origin import TurnOrigin
 from yuki.services.agent_tools import ToolRuntime
@@ -179,13 +179,11 @@ async def onebot_call(database, tmp_path):
         inbound=inbound,
         gateway=gateway,
     )
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id=plugin,
         approved_permissions=(PluginPermission.ONEBOT_MUTATE,),
-        services=PluginFacadeServices(
-            ledger=EventLedgerRepository(database),
-            audit=PluginAuditService(PluginAuditRepository(database)),
-        ),
+        audit=PluginAuditService(PluginAuditRepository(database)),
     )
     yield SimpleNamespace(host=host, invocation=invocation, gateway=gateway, event=event)
     await host.close_host_resources()

@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from tests.conftest import build_harness, make_settings
+from tests.support.plugin_services import plugin_services
 
 from yuki import __version__
 from yuki.capabilities.invocation import direct_invocations
@@ -18,7 +19,7 @@ from yuki.plugin_host.capability_adapter import PluginCapabilityAdapter
 from yuki.plugin_host.discovery import PluginDiscovery
 from yuki.plugin_host.event_bus import PluginEventBus
 from yuki.plugin_host.extension_registry import ExtensionKind, ExtensionRegistry
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
+from yuki.plugin_host.facades import HostPluginContext
 from yuki.plugin_host.loader import PluginLoader
 from yuki.plugin_host.manager import PluginManager
 from yuki.plugin_host.repository import PluginInstallationRepository
@@ -89,7 +90,12 @@ async def run():
             context = AuditContext(
                 plugin_id=manifest.id,
                 approved_permissions=permissions,
-                services=PluginFacadeServices(approval_revision=manifest.manifest_hash),
+                services=plugin_services(
+                    db,
+                    plugin_id=manifest.id,
+                    approved_permissions=permissions,
+                    approval_revision=manifest.manifest_hash,
+                ),
             )
             context.calls = ctx.calls
             context.effect_file = ctx.effect_file

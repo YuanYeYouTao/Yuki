@@ -5,13 +5,12 @@ from contextvars import ContextVar
 
 from sqlalchemy import select
 from tests.integration.test_person_execution_receipts import invocation
+from tests.support.plugin_services import plugin_context
 from tests.support.social_identity_cases import social_env
 
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.persistence import scoped_event_uow
 from yuki.persistence.models import ChatEventModel
-from yuki.persistence.repositories import EventLedgerRepository
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
 from yuki_plugin_sdk.permissions import PluginPermission
 
 
@@ -33,10 +32,11 @@ async def test_onebot_terms_precede_writer_and_original_receipt_skips_preparatio
     source = await invocation(
         database, plugin, event, platform="qq", space_id=env.space, gateway=Gateway()
     )
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id=plugin,
         approved_permissions=(PluginPermission.ONEBOT_SEND, PluginPermission.ONEBOT_MUTATE),
-        services=PluginFacadeServices(ledger=EventLedgerRepository(database), social=env.service),
+        social=env.service,
     )
     writer_active = ContextVar("test_writer_active", default=False)
     original_writer, original_prepare = database.immediate_session, scoped_event_uow.prepare_terms
