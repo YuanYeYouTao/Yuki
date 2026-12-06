@@ -693,7 +693,8 @@ suspended/waiting/failed，App 输入拒绝终态），进入该状态时由 `pr
 failed 的 Work 仍可 resume，未归档的 completed 工作者仍可由父 Work 恢复，二者保留 refs；
 cancelled 工作者不能恢复或接收消息，同样释放。failed 的 Work 也可以 cancel（放弃恢复）：各入口都调用
 `manage_work`，failed → cancelled 后由同一个触发器释放 refs，GC 在宽限期后回收；只取消非终态后代，
-failed/completed 后代保持原状态，它们的 refs 随根 Work 的工作者归档释放；原失败码保留在
+failed/completed 后代保持原状态，它们的 refs 随根 Work 的工作者归档释放（根 completed 或 cancelled 满七天才归档；
+failed 根连同整棵树的 journal、效果、输入、媒体与 refs 保留到 resume 或放弃，与没有子任务的 failed 根一致）；原失败码保留在
 `runtime_work_recovery.failure_json`。`manage_task` 对非当前目标做 cancel/fail/resume 时，如果本次激活已经用
 `get_tasks(id)` 读到它是 failed，普通 Work、子任务、委派记录和中性前台 resume 都以读到的 revision 核对，期间被其他入口改动则返回
 `version_conflict`，不写入任何内容（委派记录的 cancel 在结束记录的写事务里核对，resume 在派发前的重开写事务里核对）；记录只在调用成功或重新读取时结束，冲突后不重新读取的重试仍会冲突；

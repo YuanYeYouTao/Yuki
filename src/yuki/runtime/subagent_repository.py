@@ -32,6 +32,8 @@ from yuki.runtime.work_wait_schema import waits
 from yuki.sandbox.resource_cleanup import ResourceCleanupPreparation
 
 _RESULT_STATES = {"completed", "failed", "cancelled", "suspended", "waiting_user"}
+# A failed root can still resume its tree; only these root states let the tree archive.
+_CLOSED_ROOT = ("completed", "cancelled")
 
 
 class SubagentRepository:
@@ -163,7 +165,7 @@ class SubagentRepository:
             )
 
     async def maintain(self) -> None:
-        """Repair a crash after settlement, then archive only expired root trees."""
+        """Repair a crash after settlement, then archive trees whose root closed 7 days ago."""
         after: tuple[str, int] | None = None
         while True:
             async with self.database.read_session() as session:
@@ -239,7 +241,7 @@ class SubagentRepository:
                     .where(
                         root.c.id == roots.c.id,
                         root.c.parent_work_id.is_(None),
-                        root.c.state.in_(TERMINAL),
+                        root.c.state.in_(_CLOSED_ROOT),
                         root.c.updated < cutoff,
                     )
                     .exists()
@@ -290,7 +292,7 @@ class SubagentRepository:
                         select(work.c.id)
                         .where(
                             work.c.id == tree.c.root_id,
-                            work.c.state.in_(TERMINAL),
+                            work.c.state.in_(_CLOSED_ROOT),
                             work.c.updated < cutoff,
                         )
                         .exists(),

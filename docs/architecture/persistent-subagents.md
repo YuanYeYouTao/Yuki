@@ -80,7 +80,7 @@ child 使用自己的 lease，在取得执行权后复用 root 的激活监督�
 
 工作者租约不占聊天会话锁；取消和会话 generation 变化使旧租约失效，迟到结果不得交付。
 恢复时读取原执行回执，未知执行结果先查询原 run_id，不能重跑。
-根任务未结束时保留子任务；终态归档按真实引用与保留期清理；仍暂停或等待的后代保留恢复资料，不能因父任务结束顺带归档。
+根任务未结束或仍为 failed（可 resume）时保留整棵树，与没有子任务的 failed 根一致；根 completed 或 cancelled（含放弃恢复的 failed → cancelled）满七天后，终态子任务按真实引用归档，整棵树归档时根的 journal、效果、输入、媒体与 protocol refs 一并释放；仍暂停或等待的后代保留恢复资料，不能因父任务结束顺带归档。
 归档 ID 明确返回已归档，不自动创建替代 Agent。
 
 子任务完成不强制附加正文；原目标资料与效果、产物交付查询保留，业务结束沿原决定提交。activation 结算后，父输入与完成回执只读取已提交 Work 行（completed 读 `sync_result`，failed 读原因），通知前崩溃由 maintain 按 notified_revision 收拢同一结果；管理端 cancel/fail 在写父通知的同一 writer 推进 notified_revision 与结果摘要，maintain 不再重发该版本。完成回执保存结果摘要，不再次复制完整 Work checkpoint。仅单项 `result` 查询按原
@@ -92,8 +92,8 @@ child Work ID、父子归属和通知 revision 读取对应 checkpoint；恢复�
 原子发布并清理已结束的 owner；纯通知不创建 execution lease，也不推进 fence 或取消代次。
 真正的执行收尾继续核其原 owner、fence、取消代次和 SQL 时刻期限。实际消费依赖变化时释放
 writer 后只重读当前仍合法的候选；其他页继续扫描，没有总通知数上限。忙碌或过时代际的节点只读退出。
-父输入仍用原 child/revision 唯一键；七天归档仍沿原 16 条页
-及真实资源引用收拢，不改变执行器容量与并发策略。
+父输入仍用原 child/revision 唯一键；七天归档只选根已 completed／cancelled 满七天的树，
+仍沿原 16 条页及真实资源引用收拢，不改变执行器容量与并发策略。
 
 默认全局两个工作者；子任务按现有调度器排队，不设固定入队或每根任务数量拒绝。
 目录按内部 ID 分页，
