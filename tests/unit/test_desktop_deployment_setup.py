@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from yuki.admin.config_files import ConfigFileService
 from yuki.deployment_setup import service
 from yuki.deployment_setup.desktop import DesktopConfiguration, configure
 from yuki.deployment_setup.service import EnvironmentDocument, SetupPaths
@@ -56,22 +57,33 @@ def test_desktop_setup_resumes_interrupted_first_commit(
         protocol="chat_completions", base_url="http://localhost:12345/v1", model="local"
     )
     write = service._atomic_write
+    replace_file = ConfigFileService._replace
 
     def interrupted(path: Path, content: bytes, *, private: bool) -> None:
         if path.name == interrupted_file:
             raise SystemExit("process interrupted")
         write(path, content, private=private)
 
+    def interrupted_model(path: Path, original: bytes | None, content: bytes) -> int:
+        if path.name == interrupted_file:
+            raise SystemExit("process interrupted")
+        return replace_file(path, original, content)
+
     monkeypatch.setattr(service, "_atomic_write", interrupted)
+    monkeypatch.setattr(ConfigFileService, "_replace", staticmethod(interrupted_model))
     with pytest.raises(SystemExit, match="process interrupted"):
         configure(paths, body)
     assert not paths.env.exists()
     policy_path = tmp_path / "config/control-operators.toml"
-    original_policy = policy_path.read_bytes()
+    # The model file is saved first; interrupted there, nothing else was written.
+    assert policy_path.exists() is (interrupted_file == ".env")
+    original_policy = policy_path.read_bytes() if policy_path.exists() else None
     original_profiles = paths.model_profiles.read_bytes() if paths.model_profiles.exists() else None
     monkeypatch.setattr(service, "_atomic_write", write)
+    monkeypatch.setattr(ConfigFileService, "_replace", staticmethod(replace_file))
     assert configure(paths, body)["configured"] is True
-    assert policy_path.read_bytes() == original_policy
+    if original_policy is not None:
+        assert policy_path.read_bytes() == original_policy
     if original_profiles is not None:
         assert paths.model_profiles.read_bytes() == original_profiles
     environment = EnvironmentDocument.load(paths).values()

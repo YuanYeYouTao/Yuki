@@ -126,6 +126,9 @@ Work 取消与续跑调用 `manage_work`，沿原 revision、执行身份、来�
 安装向导与模型保存共用搜索默认配置生成：官方 DeepSeek Chat / Responses 使用同密钥的独立
 Messages 搜索连接，Gemini 使用自身独立桥，Anthropic Messages 使用原生搜索。已有的显式
 关闭、搜索模式、后端和手选连接保留；自定义网关沿实际地址与凭据处理。详见[独立原生搜索](../deepseek-search-bridge.md)。
+安装向导（`yuki setup`、桌面端首配）写 `model_profiles.toml` 也只走这一个保存：以向导读取模型文件时的
+bundle revision 做比较交换，向导不编辑的 `semantic_observation` 段和服务端 headers 按磁盘原值保留。
+确认前文件已被其他入口修改时保存被拒绝，本次不写入任何配置文件，向导重新读取后再确认。
 密钥写入 `model_profiles.secrets.json`，可新增或更新已有别名；别名使用合法环境变量名称。
 模型文件与密钥 sidecar 共用一个 bundle revision；更新任一文件都会使旧 revision 失效。
 重启配置装配直接消费注册项声明的 Settings 字段；保存值复用这些字段的实际类型与取值约束，
