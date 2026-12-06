@@ -105,7 +105,7 @@ agent_sessions.close(session_id: UUID) -> AgentSession
 同来源及参数读取原 Work 与结果，恢复保原来源、执行 ID、回执和预算；不同来源不会共用结果。
 当前真实 Person 的权限在执行处核验，SELF 保自身主体。主调用不再接收工具名子集；
 现有插件领域批准在执行处核验，旧 Work 不因退役名称失配而重建或重买。已有 Work 上下文本身不禁用独立调用，
-同会话已占用的执行租约沿原执行层处理。
+同会话正在执行（会话锁或执行租约已占用）时立即报告 `conversation_activation_busy`。
 
 ## Web / HTTP / Vision / Media
 

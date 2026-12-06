@@ -41,6 +41,21 @@ class ConcurrencyManager:
         async with lock:
             yield
 
+    @asynccontextmanager
+    async def idle_conversation(self, conversation_key: str) -> AsyncIterator[bool]:
+        """Hold the conversation lock only if nobody holds it now; never queue for it.
+
+        Yields whether the lock is held, so a caller that may run inside the
+        current holder reports the busy scope instead of waiting on itself.
+        """
+
+        lock = await self._lock_for(conversation_key)
+        if lock.locked():
+            yield False
+            return
+        async with lock:
+            yield True
+
     async def run_llm(
         self,
         conversation_key: str,

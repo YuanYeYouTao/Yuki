@@ -412,6 +412,14 @@ async def _execute_plugin_main_turn(
                             "delivery_contract": "return_to_caller",
                         }
                     )
+                    # Hold the conversation lock across this root activation so an
+                    # ordinary Main queues for it instead of losing the Work lease.
+                    # A held lock is the same occupied scope the lease reports; the
+                    # caller may be that holder, so report it rather than wait.
+                    if not await activation.enter_async_context(
+                        contract.chat._concurrency.idle_conversation(invocation.conversation_key)
+                    ):
+                        raise WorkConflict("conversation_activation_busy")
                     owned = await activation.enter_async_context(
                         activate_work(
                             repository,
@@ -671,17 +679,22 @@ async def resume_plugin_work(
         contract = runner.main_contract
         if contract is None:
             raise PluginPermissionError("Yuki Main Agent services are unavailable")
-        async with activate_work(
-            WorkRepository(ledger._database),
-            work["conversation_id"],
-            work["generation"],
-            work["source_key"],
-            source,
-            validate,
-            work_id=work["id"],
-            bindings=contract.chat.runtime.bindings,
-            scope_key=invocation.conversation_key,
-        ) as control:
+        # Like every WorkScheduler resume, hold the conversation lock across the
+        # activation so an ordinary Main waits instead of losing the Work lease.
+        async with (
+            contract.chat._concurrency.conversation(invocation.conversation_key),
+            activate_work(
+                WorkRepository(ledger._database),
+                work["conversation_id"],
+                work["generation"],
+                work["source_key"],
+                source,
+                validate,
+                work_id=work["id"],
+                bindings=contract.chat.runtime.bindings,
+                scope_key=invocation.conversation_key,
+            ) as control,
+        ):
             if control.current is None or control.current["id"] != work["id"]:
                 raise WorkConflict("work_schedule_target_changed")
             await _execute_plugin_main_turn(

@@ -345,7 +345,10 @@ class ConversationTurnCoordinator:
         return cancelled
 
     async def cancel_running_before_boundary(self, conversation_key: str) -> bool:
-        """Cancel prior registered stages without advancing the already-admitted command token."""
+        """Cancel prior registered stages without advancing the input version.
+
+        ``/ai new`` advances the version only after its event is committed and new.
+        """
 
         current = asyncio.current_task()
         async with self._guard:

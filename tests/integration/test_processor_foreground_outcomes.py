@@ -78,7 +78,7 @@ async def test_repeated_delivery_of_admitted_direct_message_answers_once(databas
 
     outcome = {"first": first.reason, "again": again.reason, "requests": len(provider.requests)}
     (tmp_path / "outcome.json").write_text(json.dumps(outcome, ensure_ascii=False))
-    assert outcome == {"first": "chat", "again": "ordinary_already_admitted", "requests": 1}
+    assert outcome == {"first": "chat", "again": "duplicate_delivery", "requests": 1}
     assert not again.handled and again.sent_messages == 0
 
 
