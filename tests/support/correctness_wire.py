@@ -114,7 +114,16 @@ def body(kind, reply, index=0):
                 "id": f"m-{index}",
                 "role": "assistant",
                 "status": "completed",
-                "content": [{"type": "output_text", "text": reply.content, "annotations": []}],
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": reply.content,
+                        "annotations": [
+                            {"type": "url_citation", "url": cited.url, "title": cited.title}
+                            for cited in reply.citations
+                        ],
+                    }
+                ],
             }
         ]
     return {"id": f"resp-{index}", "status": "completed", "output": out}

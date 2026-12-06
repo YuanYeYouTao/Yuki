@@ -154,6 +154,9 @@ class WorkJournal:
                 reason="contract_changed",
                 record=None,
             )
+        if loaded.record["phase"] == "dispatched":
+            # The original sources still hold; the lost response stays unbought.
+            return replace(loaded, reason="lost_response", record=None)
         return JournalSnapshot("resume", loaded.record, loaded.previous_chain)
 
     async def _load(
@@ -175,10 +178,13 @@ class WorkJournal:
                 if used:
                     raise JournalUnavailable("work_journal_missing")
                 return JournalSnapshot("fresh")
-            if row["phase"] == "dispatched" and row["contract"] == contract:
-                if not await self.repository.has_pending_business_inputs(lease, work_id):
-                    raise JournalUnavailable("work_response_not_persisted")
-                return JournalSnapshot("lost_response", previous_chain=row["chain_id"])
+            # A dispatched response that never persisted is never bought again. New
+            # business input continues the Work on a new chain with its own material.
+            lost_response = row["phase"] == "dispatched" and row["contract"] == contract
+            if lost_response and not await self.repository.has_pending_business_inputs(
+                lease, work_id
+            ):
+                raise JournalUnavailable("work_response_not_persisted")
             source_changed = bool(
                 not lease.work_id and row["source_revision"] != source.prompt_source_revision
             )
@@ -254,7 +260,7 @@ class WorkJournal:
             retain_original = (
                 source_changed and retain_source and bool(payload["metadata"].get("source_guard"))
             )
-            if (contract_changed or source_changed) and not retain_original:
+            if (contract_changed or source_changed or lost_response) and not retain_original:
                 payload = None
             try:
                 refs = references(payload)
@@ -294,9 +300,9 @@ class WorkJournal:
                     if isinstance(progress, dict)
                     else None,
                 )
-            if contract_changed:
+            if contract_changed or lost_response:
                 return JournalSnapshot(
-                    "contract_changed",
+                    "lost_response" if lost_response else "contract_changed",
                     previous_chain=row["chain_id"],
                     portable_search=portable_search,
                     portable_search_truncated=bool(progress.get("portable_search_truncated", False))

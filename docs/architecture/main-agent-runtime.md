@@ -377,9 +377,12 @@ SDK 先沿原 durable 来源取得实际 Work 租约，再准备上下文和请�
 （见下文“根 Work 的精确协议恢复”），首个请求不另加 Work 材料与参与资料。子 Work 不装载公共观察
 边界，沿私有检查点追加。
 
-除上述已配对唤醒外，换新链只有三种情况：恢复合同哈希变化（INVARIANT 技术规则、固定工具声明与 manifest／Script API
+除上述已配对唤醒外，换新链只有四种情况：恢复合同哈希变化（INVARIANT 技术规则、固定工具声明与 manifest／Script API
 revision、web 设置、Profile revision）；来源守卫失败（根 Work 的原来源修订变化且原依赖无法再证明）；
-公共或执行压缩。新链保原 Work ID、预算和回执，`chain_links` 记录 from／to／reason；合同或来源变化时，
+公共或执行压缩；已派发的响应未持久化（journal 停在 `dispatched`）且有待处理的业务输入（`lost_response`，
+原请求不重购；没有新输入时仍报 `work_response_not_persisted`）。新链保原 Work ID、预算和回执，
+`chain_links` 记录 from／to／reason；合同变化与 `lost_response` 的新链带入原 Work 的私有执行检查点
+（`task_material`）与跨链搜索观察，来源守卫失败时二者都不带入。合同或来源变化时，
 旧链未配对的调用按原 effect key 只读对账，不重发。来源守卫与隐私清退仍按原依赖和隐私代次使旧来源失效，
 精确恢复不绕过它们。普通 unknown 仅约束原效果，不阻止续跑。
 本轮已经接纳的精确恢复继续使用其原 read set；下一次激活重新按原回执选择恢复方式。
