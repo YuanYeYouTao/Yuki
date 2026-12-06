@@ -103,14 +103,19 @@ def error_category(error: LLMError) -> ModelConnectionError:
     return "protocol"
 
 
+def _draft_key(profile: ModelProfile, api_key: SecretStr | None) -> dict[str, str]:
+    # The caller chose this address, so it receives only the key typed with it, never
+    # the saved, Settings or process value of the alias the draft names.
+    return {profile.api_key_env: "" if api_key is None else api_key.get_secret_value()}
+
+
 async def test_connection(files: ConfigFileService, source: ModelTestInput) -> ModelTestResult:
     started = perf_counter()
-    selected = (
-        source.profile_id if isinstance(source, SavedModelConnection) else source.draft_profile
-    )
-    profile, secrets = await files.model_connection(selected)
-    if isinstance(source, DraftModelTest) and source.api_key is not None:
-        secrets[profile.api_key_env] = source.api_key.get_secret_value()
+    if isinstance(source, SavedModelConnection):
+        profile, secrets = await files.model_connection(source.profile_id)
+    else:
+        profile = source.draft_profile
+        secrets = _draft_key(profile, source.api_key)
     pool = ModelClientPool(secret_overrides=secrets)
     try:
         provider = pool.get(profile.model_copy(update={"max_retries": 0}))
@@ -138,9 +143,9 @@ async def discover_models(
     files: ConfigFileService, source: ModelDiscoverInput
 ) -> ModelDiscoverResult:
     if isinstance(source, SavedModelConnection):
-        selected: ModelProfile | str = source.profile_id
+        profile, secrets = await files.model_connection(source.profile_id)
     else:
-        selected = ModelProfile(
+        profile = ModelProfile(
             id="discovery",
             model="discovery",
             max_retries=0,
@@ -148,9 +153,7 @@ async def discover_models(
             default_max_output_tokens=1,
             **source.draft_connection.model_dump(),
         )
-    profile, secrets = await files.model_connection(selected)
-    if isinstance(source, DraftModelDiscovery) and source.api_key is not None:
-        secrets[profile.api_key_env] = source.api_key.get_secret_value()
+        secrets = _draft_key(profile, source.api_key)
     pool = ModelClientPool(secret_overrides=secrets)
     try:
         return ModelDiscoverResult(models=await pool.get(profile).list_models())

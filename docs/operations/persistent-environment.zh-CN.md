@@ -129,7 +129,7 @@ Manager 只补装安装记录中尚未提供的软件包，不会因为补装另
 
 ### 状态与恢复
 
-execd token 与执行回执在 `yuki-sandbox-state` 的 `jobs.sqlite3`。状态卷丢失而环境仍在时，Manager 报 `manager_state_missing`，不生成新 token、不接管。Manager 恢复失败时退出并在日志写原因，由 `restart: unless-stopped` 重试；Bot 照常运行，终端类工具返回环境不可用。
+execd token 与执行回执在 `yuki-sandbox-state` 的 `jobs.sqlite3`。状态卷丢失而环境仍在时，Manager 报 `manager_state_missing`，不生成新 token、不接管。每次执行的 `spec.json` 与 `state` 目录在环境可写的 `/var/lib/yuki-runtime` 卷里；Manager 与其他运行文件一样经已校验的目录 FD 创建它们，不跟随任一级符号链接，`spec.json` 写临时文件后改名替换，不写穿环境放下的链接或硬链接。执行目录本身是符号链接时该执行在派发前记 `failed`。Manager 恢复失败时退出并在日志写原因，由 `restart: unless-stopped` 重试；Bot 照常运行，终端类工具返回环境不可用。
 
 ### 从宿主 Manager 迁移
 
@@ -148,7 +148,7 @@ execd token 与执行回执在 `yuki-sandbox-state` 的 `jobs.sqlite3`。状态�
 - 同一 CI 作业（runc 与 runsc 两路）由 `scripts/sandbox_snapshot_e2e.py` 在 `lite`、`headless` 与第三阶段 `desktop` 各自验证 `rc.local` 自启动、快照、还原、同键重试、轮换、容器丢失后重建、每日检查、Chromium 资料随 HOME 还原、闲置休眠与唤醒、会话自启随电脑还原；产物 `snapshots-<档位>.json` 与 `desktop/` 截图。
 - `tests/unit/test_environment_snapshots.py`、`tests/unit/test_computer_lifecycle.py`：任务书 §11 的快照、还原、恢复与生命周期决定（Docker 由模拟引擎应答）。
 - `tests/unit/test_sandbox_profiles.py`：状态卷丢失、项目归属、运行时检查、换档安装与失败、即时限额与需重建项。
-- `tests/unit/test_terminal_environment.py`：Manager SQLite、旧 APT 不重放、原 rootFS 选择、卷挂载、防火墙规则与后端选择，以及隔离原生 Supervisor 的 PTY、输入、文件、后台和显式超时。
+- `tests/unit/test_terminal_environment.py`：Manager SQLite、旧 APT 不重放、原 rootFS 选择、卷挂载、防火墙规则与后端选择，执行目录或 `spec.json` 被换成链接时 Manager 不写穿，以及隔离原生 Supervisor 的 PTY、输入、文件、后台和显式超时。
 - 有头桌面见 `tests/integration/test_computer_browser_e2e.py` 与 `tests/integration/test_computer_use_e2e.py`（CI `desktop-headed`）；`sandbox-compose` 的 `desktop` 阶段另经 Manager 核对 `COMPUTER_SCREENSHOT_*` 出图尺寸和 at-spi2-core、xclip 已补装（`computer-use.json`）。
 
 这些不冒充生产上线或供应商执行。

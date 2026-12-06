@@ -190,24 +190,18 @@ class ConfigFileService:
         async with self._lock:
             return await self._read_snapshot()
 
-    async def model_connection(
-        self, selected: ModelProfile | str
-    ) -> tuple[ModelProfile, dict[str, str]]:
+    async def model_connection(self, profile_id: str) -> tuple[ModelProfile, dict[str, str]]:
         """Read saved connection material for a one-shot check without changing the bundle."""
         async with self._lock:
             path = self._settings.model_profiles_file.absolute()
             try:
                 _, secrets = await asyncio.to_thread(read_model_secrets, path)
-                if isinstance(selected, str):
-                    content = await asyncio.to_thread(_read, path)
-                    if content is None:
-                        raise ConfigFileError("validation_error")
-                    catalog = self._catalog_from(content.decode("utf-8"))
-                    profile = catalog.profiles.get(selected)
-                    if profile is None:
-                        raise ConfigFileError("validation_error")
-                else:
-                    profile = selected
+                content = await asyncio.to_thread(_read, path)
+                if content is None:
+                    raise ConfigFileError("validation_error")
+                profile = self._catalog_from(content.decode("utf-8")).profiles.get(profile_id)
+                if profile is None:
+                    raise ConfigFileError("validation_error")
             except ValueError:
                 raise ConfigFileError("validation_error") from None
             return profile, {**model_secret_environment(self._settings), **secrets}
@@ -327,18 +321,6 @@ class ConfigFileService:
                 if self._connection_identity(saved, saved_keys) != self._loaded_connection_identity:
                     result["apply_mode"] = "restart"
                 result["matches_loaded"] = saved == self._catalog if self._catalog else None
-                result["resolved_profiles"] = {
-                    name: {
-                        "base_url": profile.base_url,
-                        "model": profile.model,
-                        "reasoning_effort": (
-                            profile.reasoning_effort.value
-                            if profile.reasoning_effort is not None
-                            else None
-                        ),
-                    }
-                    for name, profile in saved.profiles.items()
-                }
         except (UnicodeError, ValueError, ModelRuntimeConfigurationError):
             # Do not reflect parser errors containing input, headers, URLs or host paths.
             result["valid"] = False

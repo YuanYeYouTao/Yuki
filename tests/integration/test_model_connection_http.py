@@ -41,9 +41,23 @@ def profile(base, protocol="chat_completions"):
 @pytest.fixture
 async def model_http(admin, request):
     _, api, _, _, profiles = admin
-    state = {"calls": [], "behavior": "ok", "responses": []}
+    state = {"calls": [], "behavior": "ok", "responses": [], "foreign": []}
     app = FastAPI()
     attach_admin_api(app, lambda: api)
+
+    @app.api_route("/foreign/{path:path}", methods=["GET", "POST"], include_in_schema=False)
+    async def foreign(path: str, incoming: Request):
+        # An address the caller chose; it records every credential it is handed.
+        state["foreign"].append(
+            [incoming.headers.get(name) for name in ("authorization", "x-api-key")]
+        )
+        if incoming.method == "GET":
+            return {"data": []}
+        return {
+            "choices": [
+                {"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
+            ]
+        }
 
     @app.api_route(
         "/upstream/{protocol}/v1/{path:path}", methods=["GET", "POST"], include_in_schema=False
@@ -390,3 +404,83 @@ async def test_model_contract_validates_real_bundle_and_mutation_result(model_ht
     invalid = (await rig.client.get("/admin/v1/models")).json()
     assert invalid["data"]["valid"] is False
     jsonschema.validate(invalid, {**read_schema, "components": contract["components"]})
+
+
+def named(value, key):
+    if isinstance(value, dict):
+        for name, item in value.items():
+            if name == key:
+                yield item
+            yield from named(item, key)
+    elif isinstance(value, list):
+        for item in value:
+            yield from named(item, key)
+
+
+async def test_model_read_names_environment_indirections_without_their_values(
+    model_http, monkeypatch
+):
+    rig = model_http
+    monkeypatch.setenv("YUKI_TEST_PRIVATE_ENDPOINT", "https://operator:private@gateway.invalid/v1")
+    monkeypatch.setenv("YUKI_TEST_PRIVATE_EFFORT", "high")
+    current = (await rig.client.get("/admin/v1/models")).json()["data"]
+    document = current["document"]
+    # The operator token is a real process variable of this Bot.
+    indirect = {
+        "provider": "custom-test-service",
+        "protocol": "chat_completions",
+        "base_url_env": "YUKI_TEST_PRIVATE_ENDPOINT",
+        "model_env": "YUKI_TEST_OPERATOR_TOKEN",
+        "reasoning_effort_env": "YUKI_TEST_PRIVATE_EFFORT",
+        "api_key_env": "",
+        "timeout_seconds": 2.0,
+        "max_retries": 0,
+        "default_temperature": 0.7,
+        "default_max_output_tokens": 2048,
+        "capabilities": ["tools"],
+    }
+    document["profiles"]["indirect"] = indirect
+    applied = await rig.client.post(
+        "/admin/v1/models/apply", json=command(current["revision"], document=document)
+    )
+    assert applied.status_code == 200 and applied.json()["data"]["success"] is True
+    read = await rig.client.get("/admin/v1/models")
+    rig.state["responses"].append(read.json())
+    assert read.status_code == 200 and read.json()["data"]["valid"] is True
+    assert TOKEN not in read.text and "gateway.invalid" not in read.text
+    # Only the variable names are shown, wherever the profile appears.
+    assert list(named(read.json()["data"], "indirect")) == [indirect]
+
+
+@pytest.mark.parametrize("endpoint", ["test", "discover"])
+async def test_draft_probe_sends_only_the_key_typed_with_its_address(model_http, endpoint):
+    rig = model_http
+    current = (await rig.client.get("/admin/v1/models")).json()["data"]
+    document = current["document"]
+    saved = profile(rig.base)
+    document["profiles"]["probe"] = {key: value for key, value in saved.items() if key != "id"}
+    applied = await rig.client.post(
+        "/admin/v1/models/apply",
+        json=command(current["revision"], document=document, api_keys={"PROBE_KEY": SECRET}),
+    )
+    assert applied.status_code == 200 and applied.json()["data"]["success"] is True
+
+    def payload(alias, **typed):
+        draft = {**profile(rig.base), "base_url": f"{rig.base}/foreign/v1", "api_key_env": alias}
+        if endpoint == "test":
+            return {"draft_profile": draft, **typed}
+        fields = ("provider", "protocol", "base_url", "api_key_env", "timeout_seconds")
+        return {"draft_connection": {key: draft[key] for key in fields}, **typed}
+
+    # A saved connection's sidecar key, then a process variable of this Bot.
+    for alias in ("PROBE_KEY", "YUKI_TEST_OPERATOR_TOKEN"):
+        response = await rig.client.post(f"/admin/v1/models/{endpoint}", json=payload(alias))
+        rig.state["responses"].append(response.json())
+        assert response.status_code == 200
+        assert response.json()["data"]["error_category"] == "configuration"
+    assert rig.state["foreign"] == []
+    typed = await rig.client.post(
+        f"/admin/v1/models/{endpoint}", json=payload("PROBE_KEY", api_key="typed-with-address")
+    )
+    assert typed.status_code == 200 and typed.json()["data"]["error_category"] is None
+    assert rig.state["foreign"] == [["Bearer typed-with-address", None]]
