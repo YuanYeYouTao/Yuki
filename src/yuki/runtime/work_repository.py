@@ -608,7 +608,7 @@ class WorkRepository:
                 children.c.work_id != identity,
                 children.c.owner.is_not(None),
                 children.c.lease_until > (func.julianday("now") - 2440587.5) * 86400,
-                work.c.state.not_in(TERMINAL),
+                work.c.state == "running",
             )
             .exists(),
         )
@@ -844,6 +844,10 @@ class WorkRepository:
                 .where(waits.c.work_id == identity, waits.c.status == "active")
                 .values(status="cancelled", updated=time.time())
             )
+        if row["parent_work_id"] is not None and row["state"] != "running":
+            # This activation no longer executes, whatever state it keeps: an
+            # ancestor's completion deferred on it is decided again.
+            await self.resettle_deferred(session, row["parent_work_id"])
         if row["state"] in TERMINAL and row["parent_work_id"] is not None:
             # Worker notifications already belong to their original scheduler.
             # Plain business children use the same persistent parent inbox.

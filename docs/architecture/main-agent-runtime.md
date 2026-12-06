@@ -259,7 +259,7 @@ target/binding，省略 target 仍是当前源会话；明确指定其他人的�
 `manage_task(action=finish)` 可在同一次调用中携带真实内部 `result`。工作者沿 Main 同一完整声明与 revision，共用原结束入口，把 Agent 的结束决定写入 Work `checkpoint_json` 的
 `accepted_control`（complete/fail/need_input/wait 各一份，wait 与原 wait 绑定同事务；模型侧
 finish 记为 complete，只等 `{"message": true}` 的根任务 wait 记为 need_input 即 waiting_user）。普通结束、
-wait 与交接只登记决定，同一份原响应中仍获准的调用按原顺序收拢；不要求模型把控制放在最后，也不因普通结束提案裁剪工具。原批次和配对保存后，本次 activation 沿共同出口结束，不再请求后续模型。结算 writer 仅复核真实新授权输入及尚在执行的所属执行，等待期间保留结束决定（`waiting_external/work_owned_execution_pending`）；任一所属运行在 `sandbox_task_runs` 结束的同一 writer 把这样的祖先重新排队结算，不依赖结束是否另有通知；真正提交 completed 时才把 result 原子转存为 `sync_result`。caller 与子任务通知只读已提交行。fail/cancel 的 `text` 和 note 是可选资料，不作为结束审批。
+wait 与交接只登记决定，同一份原响应中仍获准的调用按原顺序收拢；不要求模型把控制放在最后，也不因普通结束提案裁剪工具。原批次和配对保存后，本次 activation 沿共同出口结束，不再请求后续模型。结算 writer 仅复核真实新授权输入及尚在执行的所属执行，等待期间保留结束决定（`waiting_external/work_owned_execution_pending`）；任一所属运行在 `sandbox_task_runs` 结束、或所属工作者离开 running（结束、等待或暂停）的同一 writer 把这样的祖先重新排队结算，不依赖结束是否另有通知；真正提交 completed 时才把 result 原子转存为 `sync_result`。caller 与子任务通知只读已提交行。fail/cancel 的 `text` 和 note 是可选资料，不作为结束审批。
 合法无工具 final（包括空正文）走同一结束路径；正文供内部结果，QQ 仍须显式发送。旧 unknown、暂停子目标、产物标签与辅助通知不否决业务完成，查询仍保存实际失败和未知事实。
 原 wait 绑定仍 active 时，普通结算保留其 accepted_control；无新业务或匹配信号的辅助
 激活沿原等待收拢，不重购模型或改原截止时间。原 wait 在结算前兑现时，writer 认同一
