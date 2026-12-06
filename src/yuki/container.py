@@ -556,7 +556,6 @@ class ApplicationContainer:
             memory_admin=self.memory_admin,
             memory_rebuild=self.memory_rebuild_service,
             preference_admin=admin.preferences,
-            config_admin=admin.config,
             vision_service=media.vision,
             automation_service=self.automation,
             automation_repository=self.automation_repository,

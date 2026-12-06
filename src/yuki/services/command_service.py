@@ -28,7 +28,6 @@ from yuki.persistence.repositories import PeopleRepository
 from yuki.plugin_host.command_adapter import PluginCommandAdapter
 from yuki.plugin_host.direct_command_router import DirectCommandMatch
 from yuki.runtime.work_repository import WorkRepository
-from yuki.services.admin.config_admin import ConfigAdminService
 from yuki.services.admin.memory_admin import MemoryAdminService
 from yuki.services.admin.preference_admin import PreferenceAdminService
 from yuki.services.automation_commands import AutomationCommandHandler
@@ -70,7 +69,6 @@ class CommandService:
         runtime_config: RuntimeConfigService,
         memory_admin: MemoryAdminService,
         preference_admin: PreferenceAdminService,
-        config_admin: ConfigAdminService,
         conversation_scopes: ConversationScopeRepository,
         admin_operations: AdminOperations,
         admin_queries: AdminQueries,
@@ -96,7 +94,7 @@ class CommandService:
             control=self._control,
         )
         self._config = ConfigCommandHandler(
-            config_admin=config_admin,
+            runtime_config=runtime_config,
             operations=admin_operations,
         )
         self._automations = AutomationCommandHandler(

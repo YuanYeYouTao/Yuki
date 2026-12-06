@@ -18,7 +18,6 @@ from yuki.memory.self_reflection.worker import SelfReflectionWorker
 from yuki.memory.service import MemoryFactService
 from yuki.persistence.database import Database
 from yuki.persistence.repositories import EventLedgerRepository
-from yuki.services.admin.config_admin import ConfigAdminService
 from yuki.services.admin.memory_admin import MemoryAdminService
 from yuki.services.admin.preference_admin import PreferenceAdminService
 
@@ -28,7 +27,6 @@ class AdminBundle:
     audit: AdminAuditService
     memories: MemoryAdminService
     preferences: PreferenceAdminService
-    config: ConfigAdminService
 
 
 class AdminModule:
@@ -81,10 +79,4 @@ class AdminModule:
             dream=self._memory_dream,
         )
         preferences = PreferenceAdminService(memory_mutations=memories)
-        config = ConfigAdminService(self._runtime_config)
-        return AdminBundle(
-            audit,
-            memories,
-            preferences,
-            config,
-        )
+        return AdminBundle(audit, memories, preferences)
