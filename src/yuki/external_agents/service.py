@@ -753,24 +753,6 @@ class ExternalAgentService:
         owned, execution, native_session, instance, session_id = await self._locate(
             args, actor, action
         )
-        if action in {"steer", "cancel"} and owned is None and execution is None:
-            raise ExternalAgentArgumentError(
-                "operation_id_or_execution_id_required",
-                "steer、cancel 的 target 用原 operation_id 或目录中的 execution_id。",
-            )
-        # A wait no operation received is answered on its session, and only with deny.
-        unowned_answer = (
-            action == "respond"
-            and owned is None
-            and execution is None
-            and native_session is not None
-            and isinstance(args.get("session_id"), str)
-        )
-        if action in {"detach", "respond"} and owned is None and not unowned_answer:
-            raise ExternalAgentArgumentError(
-                "operation_id_required",
-                "answer、detach 的 target 用原 operation_id；execution_id 不能替代。",
-            )
         original_control = owned is not None and action in CONTROLS
         try:
             connection = await self._connection(instance, original=original_control)
@@ -852,7 +834,8 @@ class ExternalAgentService:
                 ) from error
             async with self.database.read_session() as session:
                 event = await session.get(AgentEventModel, permission_key)
-                if unowned_answer:
+                if owned is None:
+                    # _locate admits it only as the deny-only answer on that wait's session.
                     assert native_session is not None
                     if unowned_wait(event, instance, native_session.native_id) is None:
                         raise ExternalAgentArgumentError(
@@ -867,7 +850,7 @@ class ExternalAgentService:
                             "无归属的等待只上传了元信息，只能用 deny 解除；"
                             "要允许，请在本机 Claude 中查看后处理。",
                         )
-                elif owned is None or event is None or event.operation_id != owned.id:
+                elif event is None or event.operation_id != owned.id:
                     raise ExternalAgentArgumentError(
                         "external_agent_question_not_found",
                         "reply_to 用这个子任务卡片或时间线中权限请求或提问的 permission_id。",
@@ -998,7 +981,7 @@ class ExternalAgentService:
         AgentInstanceModel,
         Any,
     ]:
-        """The native target one call names.
+        """The native target one call names, refused when this action cannot address it.
 
         Returns its original operation, explicit turn, native session and instance, plus
         the session identity its receipt keeps.
@@ -1047,6 +1030,24 @@ class ExternalAgentService:
                 "target 给目录中的 instance_id，或能定位实例的会话、执行或原操作 ID。",
             )
         instance = await self._instance(instance_id, actor, args.get("device_id"))
+        if action in {"steer", "cancel"} and owned is None and execution is None:
+            raise ExternalAgentArgumentError(
+                "operation_id_or_execution_id_required",
+                "steer、cancel 的 target 用原 operation_id 或目录中的 execution_id。",
+            )
+        # A wait no operation received is answered on its session, and only with deny.
+        unowned_answer = (
+            action == "respond"
+            and owned is None
+            and execution is None
+            and native_session is not None
+            and isinstance(args.get("session_id"), str)
+        )
+        if action in {"detach", "respond"} and owned is None and not unowned_answer:
+            raise ExternalAgentArgumentError(
+                "operation_id_required",
+                "answer、detach 的 target 用原 operation_id；execution_id 不能替代。",
+            )
         return owned, execution, native_session, instance, session_id
 
     @staticmethod
