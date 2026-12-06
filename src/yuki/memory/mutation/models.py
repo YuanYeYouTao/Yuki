@@ -67,15 +67,6 @@ class MemoryMutationRequestBasis(StrEnum):
     AGENT_INITIATED = "agent_initiated"
 
 
-SELF_MEMORY_CATEGORIES: tuple[str, ...] = (
-    "self_fact",
-    "self_preference",
-    "self_episode",
-    "self_reflection",
-    "self_principle",
-)
-
-
 class _MutationModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 

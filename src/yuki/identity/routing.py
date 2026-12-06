@@ -8,7 +8,6 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1591,9 +1590,6 @@ class RouteMonitor:
 
     def __init__(self, router: PresenceRouter) -> None:
         self._router = router
-        self.last_reconcile_id = str(uuid4())
 
     async def on_connection_change(self) -> tuple[int, int]:
-        result = await self._router.reconcile_all()
-        self.last_reconcile_id = str(uuid4())
-        return result
+        return await self._router.reconcile_all()

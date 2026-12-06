@@ -102,16 +102,6 @@ def parse_canonical_memory_partition(value: str) -> MemoryPartition:
     raise MemoryPartitionResolutionError("malformed_partition")
 
 
-def require_xor_scope_owner(
-    *,
-    group_id: str | None,
-    private_peer_user_id: str | None,
-) -> tuple[str | None, str | None]:
-    if bool(group_id) == bool(private_peer_user_id):
-        raise MemoryPartitionResolutionError("owner_shape")
-    return group_id, private_peer_user_id
-
-
 async def resolve_active_person_id(
     session: AsyncSession, user_id: str | None, *, platform: str = IDENTITY_PLATFORM
 ) -> str:

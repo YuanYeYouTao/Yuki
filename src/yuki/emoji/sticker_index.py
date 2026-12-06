@@ -530,10 +530,6 @@ class StickerIndex:
             print(json.dumps(error, ensure_ascii=False), file=sys.stderr)
         return {"files": files, "assets": assets, "errors": len(errors)}
 
-    def discard_cache(self, platform: str) -> None:
-        with self.cache_writer(platform):
-            self._unlink_cache(platform)
-
     def _cache_still_readable(self, platform: str) -> bool:
         try:
             return self._cache_readable(platform)

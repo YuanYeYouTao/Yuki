@@ -848,11 +848,6 @@ class ApplicationContainer:
             await database.close()
             raise
 
-    def onebot_connected(self) -> bool:
-        """App's always-local connection is not evidence of a live QQ gateway."""
-
-        return self.gateway_registry.has_any_active(platform="qq")
-
     def _register_lifecycle(self) -> None:
         self.lifecycle.register(
             "control_recovery",

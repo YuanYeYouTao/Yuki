@@ -240,13 +240,6 @@ class ConversationTurnCoordinator:
                 if state.version == token.version:
                     state.mutation_started = True
 
-    def can_retry_uncommitted(self, token: TurnToken | None) -> bool:
-        """A fresh chat attempt must not replay a turn that started a mutation."""
-        if token is None:
-            return False
-        state = self._states.get(token.conversation_key)
-        return state is not None and state.version == token.version and not state.mutation_started
-
     async def promote_observation(
         self, token: TurnToken, *, preserve_active: bool = False
     ) -> TurnToken | None:
@@ -273,20 +266,6 @@ class ConversationTurnCoordinator:
             return TurnToken(
                 token.conversation_key, state.version, TurnOrigin.USER_MESSAGE, token.created_at
             )
-
-    async def begin_background(self, conversation_key: str) -> TurnToken | None:
-        """Admit plugin background work only while the conversation is idle.
-
-        Unlike :meth:`notify_message`, this never cancels user work.  Once admitted,
-        the next real message advances the version and cooperatively interrupts the
-        background admission or generation stage.
-        """
-
-        async with self._guard:
-            state = self._states.setdefault(conversation_key, _TurnState())
-            if self._occupied(state):
-                return None
-            return self._background_token(conversation_key, state)
 
     @staticmethod
     def _background_token(

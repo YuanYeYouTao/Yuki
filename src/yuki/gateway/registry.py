@@ -251,14 +251,6 @@ class GatewayConnectionRegistry:
         with self._lock:
             return self._resolve_ids(self._live_ids_for_presence(presence), pin_key=presence)
 
-    def resolve_account(self, platform: str, external_account_id: str) -> ConnectionResolution:
-        """Exactly one live connection for a platform account, or fail-closed."""
-
-        account = _account_key(platform, external_account_id)
-        with self._lock:
-            presence = self._account_presence.get(account)
-            return self._resolve_ids(self._live_ids_for_account(account), pin_key=presence)
-
     def snapshot_presence(
         self,
         *,

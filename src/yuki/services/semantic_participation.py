@@ -467,30 +467,6 @@ class SemanticParticipationService:
 
         await observe_main_response(self, runtime, request_sequence, response, delta)
 
-    async def control_snapshot(self) -> dict[str, object]:
-        """Read current host state without ticking, saving or re-evaluating Jev."""
-        return {
-            "model_profile": self._model_active_digest[:12],
-            "model_config_error": self._model_config_error,
-            "observer_configured": self._observation_ready(),
-            "running": self._task is not None and not self._task.done(),
-            "scopes": [
-                {
-                    "conversation_id": item.scene.conversation_id,
-                    "generation": item.scene.generation,
-                    "updated_at": item.controller.state.now,
-                    "last_human_at": item.controller.state.last_human_at,
-                    "last_self_message_at": item.controller.state.last_self_message_at,
-                    "observations": len(item.controller.state.observations),
-                    "candidates": len(item.controller.state.candidates),
-                    "pending": item.controller.state.pending is not None,
-                    "feedback": len(item.controller.state.feedback),
-                }
-                for item in self._sessions.values()
-            ],
-            "retention": "current_snapshot",
-        }
-
     def control_model_parameters(self) -> AutonomyParameters:
         """Return the immutable profile actually in use; do not refresh or tick."""
         return self._model_parameters

@@ -26,25 +26,6 @@ from sqlalchemy.sql.selectable import ScalarSelect
 from yuki.identity.sql_constraints import uuid4_text36_sql
 from yuki.persistence.models import Base
 
-CANONICAL_IDENTITY_TABLES: tuple[str, ...] = (
-    "persons",
-    "accounts",
-    "account_assignments",
-    "spaces",
-    "space_bindings",
-    "account_space_profiles",
-    "account_name_observations",
-)
-CANONICAL_IDENTITY_CREATE_ORDER: tuple[str, ...] = (
-    "persons",
-    "accounts",
-    "spaces",
-    "space_bindings",
-    "account_assignments",
-    "account_space_profiles",
-    "account_name_observations",
-)
-
 
 def canonical_platform_sql(column: str) -> str:
     """Return the invariant for a non-empty lowercase platform token."""

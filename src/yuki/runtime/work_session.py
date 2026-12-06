@@ -63,9 +63,7 @@ class WorkSession:
         self.source_revision = 0
         self.source_guard: WorkSourceGuard | None = None
         self.pending: list[dict[str, Any]] = []
-        # Derived activation-local index into original durable readonly effects.
         # Only this response's exact reuse links live in its pending checkpoint.
-        self.readonly_result_keys: dict[tuple[str, str], str] = {}
         self.pending_readonly_keys: dict[str, str] = {}
         self.event_ids: list[int] = []
         self.source_keys: list[str] = []

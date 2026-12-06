@@ -27,8 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.adapters.onebot.sender import parse_onebot_send_receipt
 from yuki.admin.config_service import RuntimeConfigService
-from yuki.admin.control_resolution import ControlAccess
-from yuki.admin.models import ControlAuditRef, RuntimeConfigSnapshot
+from yuki.admin.models import RuntimeConfigSnapshot
 from yuki.automation.models import AutomationRecord
 from yuki.automation.service import AutomationService
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
@@ -805,12 +804,6 @@ class HostPluginContext:
             return False
         async with optional_session(ledger._database, session, write=False) as reader:
             return await person_is_superuser(reader, invocation.actor_person_id)
-
-    def _control_access(self) -> ControlAccess:
-        people = self._services.people
-        if people is None:
-            raise PluginPermissionError("control principal cannot be resolved")
-        return ControlAccess(people._database)
 
     async def _require_user_scope(
         self,
@@ -2925,21 +2918,6 @@ def _record_message(record: Any) -> CurrentMessage:
     )
 
 
-def _control_audit_ref(invocation: PluginInvocation) -> ControlAuditRef:
-    inbound = invocation.inbound
-    return ControlAuditRef(
-        user_id=invocation.actor_user_id,
-        trigger_message_id=(inbound.native_message_id or "") if inbound else "",
-        trigger_event_id=invocation.source_event_id,
-        canonical_conversation_id=invocation.conversation_id,
-        ingress_presence_id=invocation.presence_id,
-        conversation_key=invocation.conversation_key,
-        bot_user_id=invocation.bot_user_id,
-        decision_actor_type="plugin",
-        decision_actor_id=invocation.plugin_id,
-    )
-
-
 def _invocation_actor(invocation: PluginInvocation) -> ToolActor:
     if invocation.actor is not None:
         return invocation.actor
@@ -3203,13 +3181,6 @@ def _outbound_onebot_message(
     if not any(segment.get("type") != "reply" for segment in segments):
         raise ValueError("OneBot message is empty after sanitization")
     return cast(JsonValue, segments), "".join(texts), tuple(segments)
-
-
-def _validated_qq(value: str) -> str:
-    normalized = value.strip()
-    if _QQ_ID.fullmatch(normalized) is None:
-        raise ValueError("QQ or group id is invalid")
-    return normalized
 
 
 def _validated_music_provider(value: str) -> str:

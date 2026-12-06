@@ -134,20 +134,6 @@ class SandboxTaskRepository:
                 ),
             )
 
-    async def by_peer(self, peer_id: str) -> SandboxTaskRunModel | None:
-        async with self.database.read_session() as session:
-            return cast(
-                SandboxTaskRunModel | None,
-                await session.scalar(
-                    select(SandboxTaskRunModel)
-                    .where(
-                        func.json_extract(SandboxTaskRunModel.progress_json, "$.peer_id") == peer_id
-                    )
-                    .order_by(SandboxTaskRunModel.created_at)
-                    .limit(1)
-                ),
-            )
-
     async def peers(self) -> tuple[str, ...]:
         peer = func.json_extract(SandboxTaskRunModel.progress_json, "$.peer_id")
         async with self.database.read_session() as session:

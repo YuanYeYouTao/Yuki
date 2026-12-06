@@ -44,7 +44,6 @@ from yuki.workspace.store import WorkspaceError, WorkspaceStore
 
 LABEL = "io.yuki.sandbox=persistent-v1"
 PROJECT_LABEL = "io.yuki.sandbox.project"
-CONTAINER = "yuki-environment"
 # A package source: the check answers for package downloads as well as the web.
 NETWORK_CHECK_URL = "https://deb.debian.org/"
 # Docker volumes that outlive containers and Compose projects (created by the installer).

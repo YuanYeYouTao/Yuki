@@ -335,46 +335,6 @@ class ToolRuntime:
         elif self.initiative_run_id is not None or self.origin is TurnOrigin.SELF_INITIATIVE:
             raise InvalidTurnContextError("invalid turn principal")
 
-    def require_inbound(self) -> InboundMessage:
-        if self.inbound is None:
-            raise RuntimeError("tool requires a direct message actor")
-        return self.inbound
-
-    def conversation_scope(self) -> ConversationScope:
-        """Resolve the authenticated conversation without inventing a message actor."""
-
-        if self.read_scope is not None:
-            if self.effective_conversation_id is not None:
-                return replace(
-                    self.read_scope,
-                    key=f"conversation:{self.effective_conversation_id}",
-                    conversation_id=self.effective_conversation_id,
-                )
-            return self.read_scope
-        if self.inbound is not None:
-            return self.inbound.scope()
-        bot_user_id = (self.bot_user_id or "").strip()
-        target_id = (self.external_target_id or "").strip()
-        if not bot_user_id or not target_id:
-            raise RuntimeError("tool runtime conversation is unavailable")
-        platform = self.require_actor().platform
-        if self.effective_scope_type is ScopeType.GROUP:
-            group_id = (self.current_group_id or target_id).strip()
-            return ConversationScope.group(
-                bot_user_id,
-                group_id,
-                platform=platform,
-                presence_id=self.effective_presence_id,
-                conversation_id=self.effective_conversation_id,
-            )
-        return ConversationScope.private(
-            bot_user_id,
-            target_id,
-            platform=platform,
-            presence_id=self.effective_presence_id,
-            conversation_id=self.effective_conversation_id,
-        )
-
 
 @dataclass(frozen=True, slots=True)
 class _ToolFailure:

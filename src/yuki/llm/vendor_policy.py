@@ -29,26 +29,6 @@ class ChatWireOptions(BaseModel):
     tool_image_media_resolution: Literal["low", "medium", "high", "ultra_high"] | None = None
 
 
-# Vendor presets specify wire dialect, not claims about any particular model.
-CHAT_VENDORS = frozenset(
-    {
-        "openai",
-        "openai_compatible",
-        "deepseek",
-        "qwen",
-        "moonshot",
-        "zhipu",
-        "doubao",
-        "minimax",
-        "openrouter",
-        "siliconflow",
-        "together",
-        "groq",
-        "mistral",
-        "xai",
-        "azure_openai",
-    }
-)
 RESPONSES_VENDORS = frozenset({"openai", "openai_compatible", "deepseek"})
 
 

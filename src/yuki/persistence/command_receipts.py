@@ -41,8 +41,6 @@ from yuki.admin.authority.principal import ControlPrincipal
 from yuki.admin.authority.problems import Problem, ProblemCode
 from yuki.conversation.canonical_db_models import ControlCommandReceiptModel
 from yuki.domain.identity import PrincipalId, RequestId
-from yuki.memory.dream.models import DreamRun
-from yuki.memory.rebuild.models import MemoryRebuildRun
 from yuki.persistence.database import Database
 from yuki.persistence.models import AdminOperationEventModel
 from yuki.persistence.unit_of_work import next_updated_at
@@ -172,28 +170,6 @@ def _dream_status(value: str) -> OperationStatus:
         "rolled_back": OperationStatus.CANCELLED,
     }
     return mapping[value]
-
-
-def rebuild_operation(run: MemoryRebuildRun) -> OperationRef:
-    return run_operation(
-        OperationKind.REBUILD,
-        run.public_id,
-        run.status.value,
-        created_at=run.created_at,
-        updated_at=run.updated_at,
-        error_category=run.error_category,
-    )
-
-
-def dream_operation(run: DreamRun) -> OperationRef:
-    return run_operation(
-        OperationKind.DREAM,
-        run.public_id,
-        run.status.value,
-        created_at=run.created_at,
-        updated_at=run.updated_at,
-        error_category=run.error_category,
-    )
 
 
 def run_operation(

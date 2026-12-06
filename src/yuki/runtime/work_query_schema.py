@@ -17,11 +17,6 @@ SOURCE_SCOPE_FIELDS = (
 )
 
 INPUT_REPAIR_INDEX_NAME = "ix_runtime_work_inputs_abandoned"
-INPUT_REPAIR_INDEX_SQL = (
-    f"CREATE INDEX {INPUT_REPAIR_INDEX_NAME} ON runtime_work_inputs (id) "
-    "WHERE state = 'pending' AND ready IS 0"
-)
-
 Index(
     INPUT_REPAIR_INDEX_NAME,
     inputs.c.id,

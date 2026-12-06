@@ -39,7 +39,6 @@ from yuki.runtime.work_repository import (
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_wait_schema import waits
 
-RELATIONSHIPS = ("delegate", "observe", "takeover")
 OWNING = frozenset({"delegate", "takeover"})
 _REQUESTS = frozenset({"permission", "question"})
 _RUNNING_REASONS = frozenset({None, "native_executor", "native_followup", "native_request"})

@@ -147,10 +147,6 @@ class FrozenFragments:
         return self._tail.count if self._tail is not None else 0
 
     @property
-    def fragment_count(self) -> int:
-        return len(self)
-
-    @property
     def character_count(self) -> int:
         return self._tail.characters if self._tail is not None else 0
 

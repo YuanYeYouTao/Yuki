@@ -117,10 +117,6 @@ class PublicProblem(BaseModel):
     code: str
 
 
-class ProblemEnvelope(BaseModel):
-    problem: PublicProblem
-
-
 class ComputerControlView(BaseModel):
     holder: Literal["none", "agent", "human"]
     lease_id: str | None = None
@@ -218,7 +214,3 @@ class ComputerFiles(BaseModel):
     path: str
     items: list[ComputerFile]
     next_cursor: str | None
-
-
-class ComputerHint(BaseModel):
-    revision: int
