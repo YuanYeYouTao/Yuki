@@ -23,6 +23,7 @@ from .computer import computer_status
 from .config import Config, Instance
 from .desk import Desk
 from .drivers import Driver, DriverError, make_driver
+from .drivers.codex import CodexDriver
 from .files import FileTransfers
 from .journal import Journal, followup_id, receipted
 from .screen import Backend
@@ -308,6 +309,12 @@ class Connector:
                 and original[1] == source
             ):
                 self.operations.setdefault(command["id"], driver)
+        if isinstance(driver, CodexDriver):
+            # Before the operations: they re-hold their threads from these settings.
+            await driver.restore_settings(
+                self.journal.changed_thread_settings(source),
+                [item for item in observations if self.operations.get(item[0]["id"]) is driver],
+            )
         for command, _ in observations:
             owner = self.operations.get(command["id"])
             if owner is not driver:
@@ -339,6 +346,18 @@ class Connector:
                     identity = value["operation_id"]
                     self.detached_work.discard(identity)
                     self._release_operation(identity)
+                    return
+                if kind == "thread_settings":
+                    # Kept here, never sent: what a restarted connector puts back.
+                    assert driver is not None
+                    source = instance_source(driver.spec)
+                    before = value["payload"]["thread_settings_before"]
+                    if before is None:
+                        self.journal.thread_settings_restored(source, value["session_id"])
+                    else:
+                        self.journal.thread_settings_changed(
+                            source, value["session_id"], before, value["operation_id"]
+                        )
                     return
                 event = {
                     "type": "event",

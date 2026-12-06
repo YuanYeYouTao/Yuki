@@ -519,8 +519,9 @@ class CodexDriver:
         # Observe watches: metadata only, never an answerer (§4.3).
         self.observers: set[str] = set()
         self.scopes: dict[str, Scope] = {}
-        # Thread settings before Yuki first narrowed them; they stick to the thread
-        # and would leak into the user's own turns (§15 E6), so they are restored.
+        # Thread settings before Yuki first changed them; Yuki's settings stick to the
+        # thread and would apply to the user's own turns (§15 E6), so these come back.
+        # Journaled before the change, dropped once restored (#781).
         self.original_settings: dict[str, dict[str, Any]] = {}
         self.narrowed: dict[str, set[str]] = {}
         self.thread_cwd: dict[str, str] = {}
@@ -673,8 +674,10 @@ class CodexDriver:
             command["action"] == "watch" and command.get("observation_scope") == "session"
         )
         scope = command.get("arguments", {}).get("scope")
-        if scope is not None and result.get("thread_settings_before") is not None:
-            self._rescope(session, operation, scope, result["thread_settings_before"])
+        # A connector stopped before the receipt has only the journaled settings.
+        before = result.get("thread_settings_before") or self.original_settings.get(session)
+        if scope is not None and before is not None:
+            await self._rescope(session, operation, scope, before)
         try:
             if command["action"] == "watch":
                 if not session_scope and not execution:
@@ -745,6 +748,10 @@ class CodexDriver:
                     cursor = page.get("nextCursor")
                     if not cursor:
                         break
+                if state != "queued" and not execution and operation not in self.queue_operations:
+                    # Yuki's input is in no turn and not queued: it never reached Codex
+                    # (or left its queue), so nothing of Yuki's runs under the scope.
+                    self._unscope(operation)
             live = await self._loaded(session)
             if live:
                 await self.rpc.call("thread/resume", {"threadId": session, "excludeTurns": True})
@@ -801,16 +808,48 @@ class CodexDriver:
         self.background.add(task)
         task.add_done_callback(self.background.discard)
 
+    async def _record(self, thread: str, operation: str, before: dict[str, Any] | None) -> None:
+        """The connector journals the thread's own settings (None: they are back)."""
+        await self.emit(
+            "thread_settings",
+            {
+                "session_id": thread,
+                "operation_id": operation,
+                "payload": {"thread_settings_before": before},
+            },
+        )
+
+    async def restore_settings(
+        self,
+        changed: dict[str, tuple[dict[str, Any], str]],
+        observations: list[tuple[dict[str, Any], dict[str, Any]]],
+    ) -> None:
+        """On each (re)connection, before its operations recover: put back the journaled
+        threads that no scoped operation still holds; the held ones go back at its end."""
+        held = {
+            result.get("session_id") or command.get("session_id")
+            for command, result in observations
+            if command.get("arguments", {}).get("scope") is not None
+        }
+        for thread, (before, operation) in changed.items():
+            self.original_settings.setdefault(thread, before)
+            if thread not in held and thread not in self.narrowed:
+                await self._restore(thread, operation)
+
     async def _restore(self, thread: str, operation: str) -> None:
-        original = self.original_settings.pop(thread, None)
+        original = self.original_settings.get(thread)
         if original is None:
             return
         try:
+            if not await self._loaded(thread):
+                # A restarted owner (codex-cli 0.172.0) answers "thread not found" to a
+                # thread it has not loaded again; the settings Yuki set are still on it.
+                await self.rpc.call("thread/resume", {"threadId": thread, "excludeTurns": True})
             await self.rpc.call("thread/settings/update", restored_settings(thread, original))
         except DriverError as exc:
-            # Kept: the next scoped Yuki operation on this thread restores these at its end.
-            # Until then the thread stays narrowed (asks more, never less).
-            self.original_settings.setdefault(thread, original)
+            # Still journaled: tried again when the driver reconnects, when the connector
+            # starts again and when the next scoped operation on this thread ends. Until
+            # then the thread keeps Yuki's settings; a full scope's are wider than its own.
             await self.emit(
                 "progress",
                 {
@@ -823,6 +862,11 @@ class CodexDriver:
                     },
                 },
             )
+            return
+        if thread in self.narrowed:
+            return  # A scoped operation took the thread meanwhile; it restores at its end.
+        self.original_settings.pop(thread, None)
+        await self._record(thread, operation, None)
 
     def _unscope(self, operation: str) -> None:
         """A scoped operation ended: restore its thread once no scoped operation remains."""
@@ -834,11 +878,14 @@ class CodexDriver:
                 del self.narrowed[thread]
                 self._spawn(self._restore(thread, operation))
 
-    def _rescope(
+    async def _rescope(
         self, thread: str, operation: str, value: dict[str, Any], before: dict[str, Any]
     ) -> None:
-        """After a restart: the scope and the settings to restore, from the receipt."""
-        self.original_settings.setdefault(thread, before)
+        """After a restart: the scope and the settings to restore, from the journal."""
+        if thread not in self.original_settings:
+            self.original_settings[thread] = before
+            # A receipt written before 0.10.2 has no journaled settings beside it.
+            await self._record(thread, operation, before)
         cwd = str(before.get("cwd") or self.spec.cwd)
         scope = Scope.parse(value, cwd)
         assert scope is not None
@@ -851,8 +898,9 @@ class CodexDriver:
     ) -> None:
         """Set the scope as thread settings for Yuki's turn; never wider than asked.
 
-        A full scope is Codex's own full access; the thread's settings come back the
-        same way after Yuki's turn.
+        A full scope widens the thread to Codex's own full access (no sandbox, never
+        asks), any other scope narrows it. Either way the thread's own settings are
+        journaled first and come back after Yuki's turn.
         """
         cwd = str(resumed.get("cwd") or self.spec.cwd)
         scope = Scope.parse(value, cwd)
@@ -868,6 +916,8 @@ class CodexDriver:
         first = thread not in self.original_settings
         if first:
             self.original_settings[thread] = thread_settings(resumed)
+            # Before the change: a connector stopped from here on still restores them.
+            await self._record(thread, operation, self.original_settings[thread])
         settings: dict[str, Any] = (
             # Codex full access: no sandbox, never asks.
             {"approvalPolicy": "never", "sandboxPolicy": {"type": "dangerFullAccess"}}
@@ -889,10 +939,15 @@ class CodexDriver:
         try:
             await self.rpc.call("thread/settings/update", {"threadId": thread, **settings})
         except DriverError as exc:
-            if first:
-                self.original_settings.pop(thread, None)
             if exc.uncertain:
+                # The change may have taken effect.
+                if thread not in self.narrowed:
+                    self._spawn(self._restore(thread, operation))
                 raise
+            if first:
+                # Refused: the thread kept its own settings.
+                self.original_settings.pop(thread, None)
+                await self._record(thread, operation, None)
             # Input carries no policy of its own (thread/queue/add): without settings
             # that can be set and restored, the scope cannot be enforced.
             raise DriverError(
