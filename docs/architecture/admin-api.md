@@ -92,6 +92,8 @@ sidecar 密钥及注入客户端；健康检查不创建模型调用，也不返
 `POST /persons/{id}/merge {request_id,to_person}` 需 `identity.person.merge`；
 `POST /persons/{id}/rename {request_id,display_name}` 需 `identity.person.rename`。
 两者调用共同人物领域操作，当前查询解析最终人物，原请求按原 UUID/参数返回原回执。
+归并不授予或撤销超管资格：来源当前人物是超管而目标不是时返回 409 `superuser_merge_direction`，
+改为把目标并入来源，或先用 `admin person superuser grant`（需 `identity.person.superuser`）授予目标。
 归并和改名不创建 App、不切换入口、不重写 Conversation、原事件或已付输入。
 `GET /persons/{id}` 同时返回当前 `id`、原查询 `source_person_id`、主名和当前 `revision/enabled`，
 另以 `source_revision/source_enabled` 展示该原来源的真实状态。显式 `enable` 使用该来源的

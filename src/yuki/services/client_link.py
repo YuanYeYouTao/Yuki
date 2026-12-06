@@ -135,3 +135,11 @@ class ClientLinkCommands:
             return "当前连接尚未完成身份认证，无法绑定。"
         except ClientError:
             return "绑定码或当前身份不可用；码只可使用一次，过期后失效。"
+        except CanonicalIdentityError as exc:
+            if exc.category != "superuser_merge_direction":
+                raise
+            return (
+                "当前账号的身份有超管资格，绑定码所属身份没有，不能把超管身份并入对方。"
+                "请在超管一侧签发绑定码（私聊发送 /ai link 或在 App 中获取），"
+                "再用另一个账号发送 /ai link <绑定码>。"
+            )

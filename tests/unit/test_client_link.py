@@ -14,6 +14,7 @@ from tests.unit.test_canonical_ingress import _Bot, _message, _stack
 
 from yuki.client_api.db_models import ClientLinkCodeModel
 from yuki.domain.messages import MessageMention
+from yuki.identity.authority import person_is_superuser
 from yuki.identity.canonical_repository import find_identity_binding
 from yuki.identity.db_models import CanonicalPersonModel, IdentityBindingModel
 from yuki.identity.errors import CanonicalIdentityError
@@ -182,6 +183,112 @@ async def test_connection_cannot_prove_possession_on_another_platform(database):
         assert await find_identity_binding(session, "45454545", platform="telegram") is None
         assert await find_identity_binding(session, "45454545", platform="qq") is None
         assert await session.scalar(select(func.count(ChatEventModel.id))) == 0
+
+
+async def issued(handler, bot, account):
+    reply = await handler.execute(
+        bot, _message(message_id=f"issue-{account}", user_id=account, text="/ai link")
+    )
+    return reply.removeprefix("绑定码：").split("（", 1)[0]
+
+
+async def unused(session, person):
+    code = await session.scalar(
+        select(ClientLinkCodeModel).where(
+            ClientLinkCodeModel.person_id == person, ClientLinkCodeModel.issuer_source == "qq"
+        )
+    )
+    return code.used_at is None
+
+
+async def test_superuser_account_links_only_toward_the_superuser_person(database):
+    registry, bot, identities, other, _ = await stack(database)
+    handler = ClientLinkCommands(identities, registry)
+    async with database.read_session() as session:
+        owner = (await find_identity_binding(session, "9000")).person_id
+        assert await person_is_superuser(session, owner)
+    foreign = await issued(handler, bot, "1001")
+    refused = await handler.execute(
+        bot, _message(message_id="toward-other", user_id="9000", text=f"/ai link {foreign}")
+    )
+    assert "超管一侧" in refused and "不可用" not in refused
+    async with database.read_session() as session:
+        assert await current_person_id(session, owner) == owner
+        assert await person_is_superuser(session, owner)
+        assert not await person_is_superuser(session, other)
+        assert await unused(session, other)
+    own = await issued(handler, bot, "9000")
+    merged = await handler.execute(
+        bot, _message(message_id="toward-owner", user_id="1001", text=f"/ai link {own}")
+    )
+    assert "身份已合并" in merged
+    async with database.read_session() as session:
+        assert await current_person_id(session, other) == owner
+        assert await current_person_id(session, owner) == owner
+        assert await person_is_superuser(session, other)
+    # The issuing account is now inside the superuser's family, so this is no merge.
+    family = await issued(handler, bot, "1001")
+    bound = await handler.execute(
+        bot, _message(message_id="same-family", user_id="9000", text=f"/ai link {family}")
+    )
+    assert bound == "账号已绑定到目标身份。"
+    async with database.read_session() as session:
+        assert await current_person_id(session, owner) == owner
+        assert await session.scalar(select(func.count(ChatEventModel.id))) == 0
+
+
+async def test_superuser_account_still_merges_into_another_superuser(database):
+    registry, bot, identities, other, _ = await stack(database)
+    handler = ClientLinkCommands(identities, registry)
+    async with database.immediate_session() as session:
+        (await session.get(CanonicalPersonModel, other)).is_superuser = True
+        owner = (await find_identity_binding(session, "9000")).person_id
+    code = await issued(handler, bot, "1001")
+    merged = await handler.execute(
+        bot, _message(message_id="both-owners", user_id="9000", text=f"/ai link {code}")
+    )
+    assert "身份已合并" in merged
+    async with database.read_session() as session:
+        assert await current_person_id(session, owner) == other
+        assert await person_is_superuser(session, owner)
+
+
+@pytest.mark.parametrize("change", ["claimant_granted", "issuer_revoked"])
+async def test_superuser_change_after_preparation_is_rechecked_by_the_writer(
+    database, monkeypatch, change
+):
+    registry, bot, identities, other, _ = await stack(database)
+    handler = ClientLinkCommands(identities, registry)
+    account = "1002" if change == "claimant_granted" else "9000"
+    async with database.immediate_session() as session:
+        claimant = (await find_identity_binding(session, account)).person_id
+        if change == "issuer_revoked":
+            (await session.get(CanonicalPersonModel, other)).is_superuser = True
+    code = await issued(handler, bot, "1001")
+    changed, value = (claimant, True) if change == "claimant_granted" else (other, False)
+    original_writer = database.immediate_session
+    writers = 0
+
+    @asynccontextmanager
+    async def changed_after_preparation():
+        nonlocal writers
+        writers += 1
+        if writers == 1:
+            async with original_writer() as writer:
+                (await writer.get(CanonicalPersonModel, changed)).is_superuser = value
+        async with original_writer() as writer:
+            yield writer
+
+    monkeypatch.setattr(database, "immediate_session", changed_after_preparation)
+    reply = await handler.execute(
+        bot, _message(message_id="raced", user_id=account, text=f"/ai link {code}")
+    )
+    assert "超管一侧" in reply
+    async with database.read_session() as session:
+        assert await current_person_id(session, claimant) == claimant
+        assert await person_is_superuser(session, claimant)
+        assert not await person_is_superuser(session, other)
+        assert await unused(session, other)
 
 
 @pytest.mark.parametrize("committed", [True, None])

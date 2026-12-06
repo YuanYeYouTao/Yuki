@@ -50,7 +50,7 @@ Assignment 统一使用 active／disabled／ended。暂停保留归属，结束�
 撤权事实不会随归并复活；当前人物停用影响其全部入口，来源已停用也不误停目标正常入口。
 超级管理员资格持久化于当前 root Person 的 `is_superuser`，不再从 QQ Binding 或环境名单推导。
 账号转移不携带资格，账号停用/解绑不删除原人资格；Person 停用保资格并暂停使用。
-同人合并对两个当前 root 的未撤销资格取 OR，不改变来源 enabled；实际使用同时核原人物与最终人物启用，历史成员的旧 true 不作 fallback。设备凭据不成为 operator 凭据。
+同人合并不改写任何人物的 `is_superuser`，也不改变来源 enabled：来源当前 root 有资格而目标当前 root 没有时拒绝归并（`superuser_merge_direction`），此时改为把目标并入来源，或先显式授予目标；目标有资格时，并入的来源按最终人物取得当前资格。reader 准备时判定，writer 按两个 root 的原资格指纹复核，变化即重新准备。实际使用同时核原人物与最终人物启用，历史成员的旧 true 不作 fallback。设备凭据不成为 operator 凭据。
 原来源的停用可按其内部 Person ID 明确恢复：管理查询分别展示来源和当前人物的启用状态、revision；enable 只恢复该来源及其当前人物，不批量恢复其他成员，也不撤销设备、Binding 或执行自身的停用事实。
 
 人物名称是可空、可修改、允许重名的 `Person.display_name`，不参与身份或授权。

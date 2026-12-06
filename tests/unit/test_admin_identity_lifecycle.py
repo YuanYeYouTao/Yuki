@@ -53,6 +53,32 @@ async def test_role_revoke_original_grant_replay_and_person_restore(admin):
         assert (await shown(client, person))["enabled"] is enabled
 
 
+async def test_merge_only_moves_a_person_toward_the_superuser(admin):
+    client, *_ = admin
+    owner, other = await create(client, "Owner"), await create(client, "Other")
+    granted = await client.post(
+        f"/admin/v1/persons/{owner}/superuser/grant",
+        json=command((await shown(client, owner))["revision"]),
+    )
+    assert granted.status_code == 200, granted.text
+    refused = await client.post(
+        f"/admin/v1/persons/{owner}/merge",
+        json={"request_id": str(uuid4()), "to_person": other},
+    )
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["problem"]["code"] == "superuser_merge_direction"
+    assert (await shown(client, owner))["id"] == owner
+    assert (await shown(client, owner))["is_superuser"]
+    assert not (await shown(client, other))["is_superuser"]
+    merged = await client.post(
+        f"/admin/v1/persons/{other}/merge",
+        json={"request_id": str(uuid4()), "to_person": owner},
+    )
+    assert merged.status_code == 200, merged.text
+    current = await shown(client, other)
+    assert current["id"] == owner and current["is_superuser"]
+
+
 @pytest.mark.parametrize("root_disabled", [False, True])
 async def test_explicit_source_restore_preserves_other_revocations_and_original_receipts(
     admin, database, root_disabled

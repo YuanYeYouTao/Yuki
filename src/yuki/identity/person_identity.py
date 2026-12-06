@@ -174,7 +174,6 @@ class PersonMergePreparation:
     after_json: str
     source_name: str
     target_name: str
-    target_superuser: bool
 
 
 def _merge_config_selection(
@@ -221,7 +220,6 @@ async def prepare_person_merge(
             "{}",
             "",
             "",
-            False,
         )
     people = {
         person.id: person
@@ -230,6 +228,8 @@ async def prepare_person_merge(
         )
     }
     source, target = people[source_id], people[target_id]
+    if source.is_superuser and not target.is_superuser:
+        raise CanonicalIdentityError("superuser_merge_direction")
     members = tuple(
         await session.scalars(
             select(CanonicalPersonModel.id)
@@ -329,7 +329,6 @@ async def prepare_person_merge(
         ensure_ascii=False,
     )
     target_name = target.display_name or source.display_name
-    target_superuser = target.is_superuser or source.is_superuser
     configurations = []
     for model in (RuntimeConfigOverrideModel, PluginConfigValueModel):
         configuration_rows = sorted(
@@ -366,7 +365,6 @@ async def prepare_person_merge(
         after_json=after_json,
         source_name=source.display_name,
         target_name=target_name,
-        target_superuser=target_superuser,
     )
 
 
@@ -451,7 +449,7 @@ async def merge_persons(
     moment = now or datetime.now(UTC)
     operations = prepared.operations
     before_json, after_json = prepared.before_json, prepared.after_json
-    target_name, target_superuser = prepared.target_name, prepared.target_superuser
+    target_name = prepared.target_name
     for model, inherited, losing in operations:
         if inherited:
             changed = await session.execute(
@@ -492,7 +490,6 @@ async def merge_persons(
         .where(CanonicalPersonModel.id == target_id)
         .values(
             display_name=target_name,
-            is_superuser=target_superuser,
             revision=CanonicalPersonModel.revision + 1,
             updated_at=moment,
         )

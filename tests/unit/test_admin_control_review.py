@@ -41,6 +41,8 @@ async def test_role_replay_after_merge_never_revives_revoked_root(admin, databas
     url = f"/admin/v1/persons/{source}/superuser/grant"
     granted = await client.post(url, json=request)
     assert granted.status_code == 200, granted.text
+    target_grant = await client.post(f"/admin/v1/persons/{target}/superuser/grant", json=command(1))
+    assert target_grant.status_code == 200, target_grant.text
     merged = await client.post(
         f"/admin/v1/persons/{source}/merge",
         json={"request_id": str(uuid4()), "to_person": target},

@@ -147,6 +147,7 @@ async def test_purge_keeps_original_person_qualification_after_same_human_merge(
     try:
         async with database.immediate_session() as writer:
             target = await ensure_person(writer, "new-admin-entry")
+            (await writer.get(CanonicalPersonModel, target)).is_superuser = True
             await merge_persons(writer, actor.person_id, target)
             (await writer.get(CanonicalPersonModel, actor.person_id)).enabled = False
         with pytest.raises(PermissionError):
