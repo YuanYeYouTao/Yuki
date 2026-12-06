@@ -366,7 +366,7 @@ SDK 先沿原 durable 来源取得实际 Work 租约，再准备上下文和请�
 本次激活以当前公共组合（与同一时刻用户轮相同的公共历史，恢复时采用了已付公共压缩则为采用后的历史）
 为前缀，接本次运行资料与触发、Host 选中的必要媒体、上一轮尚未观察的工具轮（portable 证据，保原调用键、
 参数与结果）和一份 `work_current_material`（目标、要求、执行检查点、`context_note` 与回执摘要）；
-旧 opaque、签名、思考、创建时聊天和更早各轮工具往返不搬入新链，原件仍在 journal，回执可经
+旧 opaque、签名、思考、创建时聊天和更早各轮工具往返不搬入新链，当前 journal 不再持有它们（引用按差额释放），回执可经
 `get_tasks`、`run_id` 查。`chain_links` 记 `business_resume`。等待期间的新聊天已在组合中，同一激活
 后续请求的观察边界不再重复补入。越线时 P 的前缀匹配成立（#746），整理后仍高于触发值才轮到 E。
 准备阶段（`select_protocol_recovery`）与 `WorkSession.restore` 用同一条件：只有 Provider 暂停重放、
@@ -388,8 +388,12 @@ revision、web 设置、Profile revision）；来源守卫失败（根 Work 的�
 该轮本地验证、合并及上线证据见[实施交付记录](../operations/work-context-delivery-2026-10-03.md)。
 结果由调用方取得不代表 QQ 已发送；只有实际网关回执可以确认发送。
 
-Journal 保留 dispatched、response、paired 的独立持久边界。不可变媒体只批量插入缺少的 blob，
-按引用差额增删当前 Work 的 refs；其 pending/staged 输入尚未并入 transcript 时仍保留媒体引用。
+Journal 保留 dispatched、response、paired 的独立持久边界。保存只批量插入缺少的对象与 blob，
+按引用差额增删当前 Work 的 refs：manifest 的 `held` 列出它读取的协议对象（transcript 项、
+continuation、pending、metadata、模型观察；压缩未完成时另含压缩前链所持对象），上一版持有而
+新版不再持有的对象释放引用，GC 宽限期后回收，占用随当前链而非唤醒次数累计（#766）。媒体 blob、
+效果回执对象、pending/staged 输入媒体及离线割接保留的旧 journal 所读对象不按差额释放，保留到 Work
+结束、归档或隐私删除；`held` 出现前保存的 manifest 按其字段推出同一集合。
 其他 Work 的引用不被当前保存回收。恢复仍按原 call、response、预算和执行回执，不因减少媒体
 写放大而跳过请求意图、实际响应或成对工具结果的记录。
 

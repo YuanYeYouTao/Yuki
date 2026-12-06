@@ -120,6 +120,8 @@ writer 后只重读当前仍合法的候选；其他页继续扫描，没有总�
 
 恢复检查点保存协议 manifest；原协议项、图片、模型观察和压缩前链分别
 存放为不可变文件对象，按原 Work 持有引用，shared hash 在最后拥有者释放后才可清理。
+当前 journal 不再持有的协议对象（换链或压缩完成后的旧链、已替换的 metadata/pending）
+在下一次保存按引用差额释放；压缩前链只在压缩未完成时随 manifest 持有。
 对象单件默认 64 MiB，总登记容量默认 2 GiB，写新文件保留 64 MiB 空闲磁盘。
 启动配置为 `WORK_PROTOCOL_OBJECT_MAX_BYTES`、`WORK_PROTOCOL_TOTAL_MAX_BYTES`、
 `WORK_PROTOCOL_DISK_RESERVE_BYTES`；
