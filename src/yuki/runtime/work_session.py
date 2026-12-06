@@ -140,14 +140,14 @@ class WorkSession:
             )
         self.uses_recovery_transcript = False
         row = loaded.record if loaded else None
-        if loaded and loaded.reason in {"contract_changed", "source_changed"}:
+        if loaded and loaded.reason in {"contract_changed", "source_changed", "lost_response"}:
             self.progress["chain_links"] = [
                 {"from": loaded.previous_chain, "to": initial.chain_id, "reason": loaded.reason}
             ]
         self.transcript = initial
-        if loaded and loaded.reason == "contract_changed":
-            # New static contract, original task. A fresh wakeup is not a replacement
-            # for the task that owned the previous chain.
+        if loaded and loaded.reason in {"contract_changed", "lost_response"}:
+            # New static contract or unbought lost response, original task. A fresh
+            # wakeup is not a replacement for the task that owned the previous chain.
             if loaded.task_material is not None:
                 self.progress["task_material"] = deepcopy(loaded.task_material)
             if loaded.portable_search:

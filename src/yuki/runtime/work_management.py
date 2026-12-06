@@ -8,13 +8,12 @@ from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import func, literal, literal_column, select, update
-from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.conversation.autonomy_db_models import InitiativeRunModel
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.runtime.subagent_schema import children
-from yuki.runtime.work_repository import TERMINAL, encode_json
+from yuki.runtime.work_repository import TERMINAL, deliver_notices, encode_json
 from yuki.runtime.work_schema_v1 import inputs, journal, work
 from yuki.runtime.work_tree import descendant_work_ids
 from yuki.runtime.work_wait_schema import waits
@@ -239,42 +238,42 @@ async def manage_work(
             )
             if parent is not None:
                 # The mailbox stores actual stop evidence without granting new
-                # input authority or reviving a suspended/terminal parent.
+                # input authority or reviving a suspended/terminal parent. The
+                # child's result watermark moves with it, so maintenance does
+                # not publish this revision a second time.
                 await session.execute(
-                    insert(inputs)
+                    update(children)
+                    .where(children.c.work_id == identity)
                     .values(
-                        conversation_id=parent["conversation_id"],
-                        generation=parent["generation"],
-                        work_id=parent_id,
-                        source_key=f"worker-result:{identity}:{revision + 1}",
-                        kind="subagent",
-                        ready=True,
-                        payload_json=encode_json(
-                            {
-                                "text": encode_json(
-                                    {
-                                        "child_id": identity,
-                                        "state": state,
-                                        "reason": stopped_reason,
-                                    }
-                                )
-                            }
+                        notified_revision=revision + 1,
+                        result_json=encode_json(
+                            {"child_id": identity, "state": state, "text": stopped_reason}
                         ),
-                        created=now,
                     )
-                    .on_conflict_do_nothing(index_elements=[inputs.c.source_key])
                 )
-                active_wait = await session.scalar(
-                    select(waits.c.id)
-                    .where(waits.c.work_id == parent_id, waits.c.status == "active")
-                    .limit(1)
+                await deliver_notices(
+                    session,
+                    [
+                        {
+                            "conversation_id": parent["conversation_id"],
+                            "generation": parent["generation"],
+                            "work_id": parent_id,
+                            "source_key": f"worker-result:{identity}:{revision + 1}",
+                            "kind": "subagent",
+                            "payload_json": encode_json(
+                                {
+                                    "text": encode_json(
+                                        {
+                                            "child_id": identity,
+                                            "state": state,
+                                            "reason": stopped_reason,
+                                        }
+                                    )
+                                }
+                            ),
+                        }
+                    ],
                 )
-                if parent["state"] == "waiting_external" and active_wait is None:
-                    await session.execute(
-                        update(work)
-                        .where(work.c.id == parent_id)
-                        .values(state="queued", revision=work.c.revision + 1, updated=now)
-                    )
         return revision + 1, state
     source = {key: row[key] for key in CLASSIFICATION_KEYS}
     blocker = await resume_blocker(session, row, source, now)

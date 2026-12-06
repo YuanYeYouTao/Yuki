@@ -110,6 +110,12 @@ def timestamp(value: datetime) -> float:
     return value.replace(tzinfo=UTC).timestamp() if value.tzinfo is None else value.timestamp()
 
 
+# An idle scope (no new input, queued observation, candidate or pending proposal) advances on
+# new input or after this long. It stays well inside the 600 s event and Social receipt
+# windows, and the controller draws its intrinsic arrival over the real elapsed time.
+IDLE_ADVANCE_SECONDS = 60.0
+
+
 @dataclass(frozen=True)
 class Scene:
     conversation_id: str
@@ -149,6 +155,16 @@ class _Session:
     context: tuple[ConversationReadVersion, tuple[EventRecord, ...]] | None = None
     social_effects: tuple[tuple[tuple[Any, ...], ...], dict[str, Any]] | None = None
     pins: int = 0
+    idle_until: float = 0.0
+
+    def idle(self) -> bool:
+        state = self.controller.state
+        queue = self.observation.queue if self.observation is not None else None
+        return not (
+            state.pending
+            or state.candidates
+            or (queue is not None and (queue.pending or queue.in_flight is not None))
+        )
 
 
 class SemanticParticipationService:
@@ -166,7 +182,8 @@ class SemanticParticipationService:
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.database = database
-        # The timed SELF wake's slot clock and the last slot it admitted (self_wakeup).
+        # Idle scope due times and the timed SELF wake's slot clock; the last slot it
+        # admitted (self_wakeup).
         self._clock = clock
         self._timer_slot: str | None = None
         self.settings = settings
@@ -1551,15 +1568,18 @@ class SemanticParticipationService:
                 direct_by_scope[(scene.conversation_id, scene.generation)] = direct
             # Generation retirement owns this same lock through checkpoint commit. Acquire it
             # only for the synchronous pin batch, never while advancing a scope.
+            now = self._clock()
             async with self._session_lock:
                 for item in tuple(self._sessions.values()):
-                    retain(item)
+                    if item.idle_until <= now or not item.idle():
+                        retain(item)
             semaphore = asyncio.Semaphore(2)
 
             async def advance(item: _Session) -> None:
                 async with semaphore:
                     key = (item.scene.conversation_id, item.scene.generation)
                     await self._advance_scene(item, direct=direct_by_scope.get(key))
+                    item.idle_until = self._clock() + IDLE_ADVANCE_SECONDS
 
             results = await asyncio.gather(
                 *(advance(item) for item in pinned.values()), return_exceptions=True

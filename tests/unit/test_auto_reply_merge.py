@@ -222,7 +222,7 @@ async def test_open_floor_fragments_admit_one_turn_for_latest_source(
     key = harness.processor._observed_human_turns[latest].snapshot.scope_key
     version = coordinator._states[key].version
     resent = await harness.processor.handle(fragments[-1], sender)
-    assert resent.reason == "group_observed"
+    assert resent.reason == "duplicate_delivery"
     assert coordinator._states[key].version == version
 
     release.set()
@@ -585,7 +585,7 @@ async def test_wait_source_generation_change_during_asr_does_not_publish(databas
     service = _asr(harness.processor)
     transcript = service.prepare.return_value
 
-    async def reset(*_args):
+    async def reset(*_args, **_kwargs):
         async with database.immediate_session() as writer:
             await writer.execute(
                 update(CanonicalConversationModel)
@@ -647,7 +647,7 @@ async def test_failed_or_cancelled_wait_voice_does_not_publish_unprepared_input(
     entered, release = asyncio.Event(), asyncio.Event()
     service = _asr(harness.processor)
 
-    async def prepare(*_args):
+    async def prepare(*_args, **_kwargs):
         entered.set()
         if cancel:
             await release.wait()

@@ -257,13 +257,47 @@ class ProtocolStore:
                 await self.put(value) for value in progress.pop("model_observations")
             ]
             metadata["progress"] = progress
-        return {
+        pending_ref = await self.put(payload["pending"])
+        metadata_ref = await self.put(metadata)
+        manifest = {
             "format": "protocol_objects_v1",
             "transcript": transcript,
-            "pending_ref": await self.put(payload["pending"]),
-            "metadata_ref": await self.put(metadata),
+            "pending_ref": pending_ref,
+            "metadata_ref": metadata_ref,
             "file_media": payload.get("file_media", []),
         }
+        # Every protocol object this manifest reads besides media blobs, which keep
+        # their own retention. A later journal releases what it no longer holds.
+        manifest["held"] = sorted(await self._reads(manifest, progress))
+        return manifest
+
+    async def reads(self, manifest: dict[str, Any]) -> set[str]:
+        """The protocol objects ``manifest`` reads besides media blobs.
+
+        A manifest saved before ``held`` existed derives the same set from its fields.
+        """
+        if manifest.get("format") != "protocol_objects_v1":
+            return set()  # An inline journal reads no protocol object.
+        if "held" in manifest:
+            return set(manifest["held"])
+        metadata = await self.get(manifest["metadata_ref"])
+        return await self._reads(manifest, metadata.get("progress", {}))
+
+    async def _reads(self, manifest: dict[str, Any], progress: dict[str, Any]) -> set[str]:
+        transcript = manifest["transcript"]
+        found = {
+            *transcript["items"],
+            *progress.get("model_observation_refs", ()),
+            manifest["pending_ref"],
+            manifest["metadata_ref"],
+        }
+        if transcript["continuation"]:
+            found.add(transcript["continuation"])
+        previous = (progress.get("context_compaction") or {}).get("previous_protocol_ref")
+        if previous:
+            # An unfinished compaction can still restore the chain it replaces.
+            found |= {previous, *await self.reads(await self.get(previous))}
+        return found
 
     async def hydrate(self, manifest: dict[str, Any]) -> dict[str, Any]:
         if manifest.get("format") != "protocol_objects_v1":
@@ -390,6 +424,17 @@ class ProtocolStore:
             used = await session.scalar(select(usage.c.byte_size).where(usage.c.id == 1))
             if used is None or used > self.policy.total_max_bytes:
                 raise ValueError("work_protocol_storage_capacity")
+
+    @staticmethod
+    async def release_refs(session: AsyncSession, work_id: str, digests: tuple[str, ...]) -> None:
+        """Drop this Work's refs that its current journal no longer holds; GC collects the rest."""
+        for offset in range(0, len(digests), 256):
+            await session.execute(
+                delete(refs).where(
+                    refs.c.work_id == work_id,
+                    refs.c.sha256.in_(digests[offset : offset + 256]),
+                )
+            )
 
     def _orphan_candidates(self, cutoff: float) -> list[dict[str, Any]]:
         iterator = getattr(self.database, "_protocol_gc_iterator", None)

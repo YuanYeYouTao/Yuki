@@ -10,7 +10,7 @@ from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from yuki import __version__
 from yuki.admin.config_files import ConfigFileService
@@ -299,7 +299,7 @@ class ApplicationContainer:
         self.emoji_library = EmojiLibrary(
             workspace=self.workspace_service,
             preprocessor=media.image_preprocessor,
-            provider=media.provider,
+            vision=media.vision,
             vision_runtime=sticker_vision_runtime,
         )
         self.social_service = SocialService(
@@ -833,17 +833,8 @@ class ApplicationContainer:
         )
         try:
             await runtime_config.initialize()
-            # model_copy preserves cached domain projections computed during
-            # Settings validation. Rebuild so long-lived modules see overrides,
-            # and validate the combined configuration before creating clients.
-            try:
-                active_settings = Settings(
-                    _env_file=None,
-                    **{**settings.model_dump(), **await runtime_config.startup_settings_updates()},
-                )
-            except ValidationError:
-                # Validation errors can retain credential-bearing input mappings.
-                raise ValueError("activated runtime settings failed validation") from None
+            # Validate the combined configuration before creating clients.
+            active_settings = runtime_config.startup_settings()
 
             workspace_store = await _media_io(WorkspaceStore, active_settings.workspace_directory)
             return cls(

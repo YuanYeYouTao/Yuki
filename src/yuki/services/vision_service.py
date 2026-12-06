@@ -6,6 +6,8 @@ import asyncio
 import hashlib
 import logging
 import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 from pydantic import ValidationError
@@ -165,6 +167,12 @@ class VisionService:
             for attachment in selected
         )
 
+    @property
+    def max_download_bytes(self) -> int | None:
+        """Read cap for analyzed media, local originals included."""
+
+        return self._resolver.max_download_bytes
+
     async def analyze(
         self,
         message: InboundMessage,
@@ -176,6 +184,49 @@ class VisionService:
         conversation_key: str,
     ) -> VisualObservation:
         """Return one cached or newly generated structured visual observation."""
+
+        async with self._slot(conversation_key):
+            return await self._analyze(
+                message,
+                question=question,
+                runtime=runtime,
+                gateway=gateway,
+                source_event_id=source_event_id,
+                conversation_key=conversation_key,
+            )
+
+    async def analyze_prepared(
+        self,
+        message: InboundMessage,
+        prepare: Callable[[], Awaitable[PreparedVisualInput]],
+        instruction: str,
+        *,
+        runtime: VisionRuntimeConfig,
+    ) -> VisualObservation:
+        """Analyze media the caller reads and prepares from its own trusted source.
+
+        The read, decode and provider request run in this service's queue and pipeline
+        slots and count against the message sender's request limits.
+        """
+
+        async with self._slot(message.conversation_id or ""):
+            await self._allow(message, runtime)
+            prepared = await prepare()
+            try:
+                return await self._provider.analyze(
+                    (prepared,),
+                    instruction,
+                    options=VisionAnalysisOptions(
+                        thinking_enabled=runtime.thinking_enabled,
+                        thinking_budget=runtime.thinking_budget,
+                    ),
+                )
+            except VisionError as exc:
+                raise VisionProcessingError(exc.code, exc.detail) from exc
+
+    @asynccontextmanager
+    async def _slot(self, conversation_key: str) -> AsyncIterator[None]:
+        """Wait in the bounded queue for one global pipeline slot."""
 
         if self._closed:
             raise VisionProcessingError("closed", "视觉服务正在关闭")
@@ -223,14 +274,7 @@ class VisionService:
                 self._queued_analyses,
                 self._running_analyses,
             )
-            return await self._analyze(
-                message,
-                question=question,
-                runtime=runtime,
-                gateway=gateway,
-                source_event_id=source_event_id,
-                conversation_key=conversation_key,
-            )
+            yield
         finally:
             if acquired:
                 self._running_analyses -= 1
@@ -240,6 +284,17 @@ class VisionService:
             self._active_analyses -= 1
             if self._active_analyses == 0:
                 self._idle.set()
+
+    async def _allow(self, message: InboundMessage, runtime: VisionRuntimeConfig) -> None:
+        """Reserve one provider request within the sender's person and space limits."""
+
+        if not await self._rate_limiter.allow(
+            user_id=message.person_id or message.presence_id or "",
+            group_id=message.space_id,
+            per_user_per_minute=runtime.per_user_requests_per_minute,
+            per_group_per_minute=runtime.per_group_requests_per_minute,
+        ):
+            raise VisionProcessingError("rate_limited", "图片理解请求过于频繁，请稍后再试")
 
     async def _analyze(
         self,
@@ -379,14 +434,7 @@ class VisionService:
 
         if is_leader:
             try:
-                allowed = await self._rate_limiter.allow(
-                    user_id=message.person_id or message.presence_id or "",
-                    group_id=message.space_id,
-                    per_user_per_minute=runtime.per_user_requests_per_minute,
-                    per_group_per_minute=runtime.per_group_requests_per_minute,
-                )
-                if not allowed:
-                    raise VisionProcessingError("rate_limited", "图片理解请求过于频繁，请稍后再试")
+                await self._allow(message, runtime)
                 try:
                     observation = await self._provider.analyze(
                         tuple(prepared),

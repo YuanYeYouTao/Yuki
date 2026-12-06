@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from bisect import bisect_left
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
@@ -80,6 +81,8 @@ class PublicCompactContext:
     repository: PromptProjectionRepository
     adopt: Callable[[str, int, FrozenFragments], Awaitable[tuple[ChatMessage, ...]]]
     individual: tuple[EventFragment, ...] = ()
+    # The activation's trigger: frozen after the history, never in a P request.
+    current_event_id: int | None = None
 
 
 # Chain and diagnostic metadata change with a cold activation, not the model input.
@@ -343,21 +346,30 @@ def public_compact_plan(
     instruction = PUBLIC_COMPACT_INSTRUCTION + ("\n整理重点：" + focus if focus else "")
     fragments = tuple(context.fragments.iter_fragments())
     leading = context.messages[: len(context.messages) - len(fragments)]
-    boundary = 0
-    if input_budget is None:
-        boundary = len(fragments)
-    else:
+    # The next history read starts after the coverage, so a cut is legal only
+    # when every event left out has a larger ID than every event covered. The
+    # trigger is frozen after events that reached the ledger before assembly.
+    current = context.current_event_id
+    floor = sys.maxsize if current is None or current in context.fragments.event_ids else current
+    lowest = [floor] * (len(fragments) + 1)
+    for ordinal in range(len(fragments), 0, -1):
+        lowest[ordinal - 1] = min((lowest[ordinal], *fragments[ordinal - 1].event_ids))
+    if input_budget is not None:
         counter = RequestTokenCounter(
             prepare(replace(main_request, messages=(), continuation=None, continuation_items=()))
         )
         instruction_cost = message_token_cost(ChatMessage("user", instruction))
         for message in leading:
             counter.append(message)
-        for ordinal, fragment in enumerate(fragments, start=1):
+    boundary = coverage = highest = 0
+    for ordinal, fragment in enumerate(fragments, start=1):
+        if input_budget is not None:
             counter.append(fragment.message)
             if counter.estimate(instruction_cost) > input_budget:
                 break
-            boundary = ordinal
+        highest = max((highest, *fragment.event_ids))
+        if highest < lowest[ordinal]:
+            boundary, coverage = ordinal, highest
     if boundary:
         covered = fragments[:boundary]
         prefix = TurnTranscript((*leading, *(fragment.message for fragment in covered)))
@@ -398,9 +410,7 @@ def public_compact_plan(
                 "source_revision": context.version.prompt_source_revision,
                 "starts_after_event_id": context.version.starts_after_event_id,
                 "context_key": context.context_key,
-                "coverage": max(
-                    identity for fragment in covered for identity in fragment.event_ids
-                ),
+                "coverage": coverage,
                 "items": list(retained.items),
                 "static_count": context.static_count,
                 "public_count": len(context.messages),

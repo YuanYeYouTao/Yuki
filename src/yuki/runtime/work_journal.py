@@ -154,6 +154,9 @@ class WorkJournal:
                 reason="contract_changed",
                 record=None,
             )
+        if loaded.record["phase"] == "dispatched":
+            # The original sources still hold; the lost response stays unbought.
+            return replace(loaded, reason="lost_response", record=None)
         return JournalSnapshot("resume", loaded.record, loaded.previous_chain)
 
     async def _load(
@@ -175,10 +178,13 @@ class WorkJournal:
                 if used:
                     raise JournalUnavailable("work_journal_missing")
                 return JournalSnapshot("fresh")
-            if row["phase"] == "dispatched" and row["contract"] == contract:
-                if not await self.repository.has_pending_business_inputs(lease, work_id):
-                    raise JournalUnavailable("work_response_not_persisted")
-                return JournalSnapshot("lost_response", previous_chain=row["chain_id"])
+            # A dispatched response that never persisted is never bought again. New
+            # business input continues the Work on a new chain with its own material.
+            lost_response = row["phase"] == "dispatched" and row["contract"] == contract
+            if lost_response and not await self.repository.has_pending_business_inputs(
+                lease, work_id
+            ):
+                raise JournalUnavailable("work_response_not_persisted")
             source_changed = bool(
                 not lease.work_id and row["source_revision"] != source.prompt_source_revision
             )
@@ -254,7 +260,7 @@ class WorkJournal:
             retain_original = (
                 source_changed and retain_source and bool(payload["metadata"].get("source_guard"))
             )
-            if (contract_changed or source_changed) and not retain_original:
+            if (contract_changed or source_changed or lost_response) and not retain_original:
                 payload = None
             try:
                 refs = references(payload)
@@ -294,9 +300,9 @@ class WorkJournal:
                     if isinstance(progress, dict)
                     else None,
                 )
-            if contract_changed:
+            if contract_changed or lost_response:
                 return JournalSnapshot(
-                    "contract_changed",
+                    "lost_response" if lost_response else "contract_changed",
                     previous_chain=row["chain_id"],
                     portable_search=portable_search,
                     portable_search_truncated=bool(progress.get("portable_search_truncated", False))
@@ -358,15 +364,19 @@ class WorkJournal:
             if await self.objects.put_bytes(content) != digest:
                 raise ValueError("work_protocol_media_hash_mismatch")
         prepared["file_media"] = list(blobs)
-        payload = json.dumps(
-            await self.objects.manifest(
-                prepared, refresh_policy=False, item_digests=tuple(item_digests)
-            ),
-            ensure_ascii=False,
-            allow_nan=False,
+        manifest = await self.objects.manifest(
+            prepared, refresh_policy=False, item_digests=tuple(item_digests)
         )
+        payload = json.dumps(manifest, ensure_ascii=False, allow_nan=False)
         # Reference extraction and JSON parsing happen before the writer begins.
         async with self.repository.database.read_session() as reader:
+            retained, archived = (
+                await reader.execute(
+                    select(journal.c.payload_json, journal.c.archived_journal_json).where(
+                        journal.c.work_id == work_id
+                    )
+                )
+            ).first() or (None, None)
             input_media: set[str] = set()
             for value in await reader.scalars(
                 select(inputs.c.payload_json).where(
@@ -378,6 +388,16 @@ class WorkJournal:
             ):
                 input_media.update(references(json.loads(value)))
         prepared_media = tuple(sorted(input_media))
+        # The reference difference: objects the replaced journal read and this one
+        # does not. Media blobs keep their own owners, and the offline cutover's
+        # retired journal stays a read-only source with its objects.
+        released = (
+            await self.objects.reads(json.loads(retained)) - set(manifest["held"])
+            if retained is not None
+            else set()
+        )
+        if released and archived is not None:
+            released -= await self.objects.reads(json.loads(json.loads(archived)["payload_json"]))
         async with self.objects.publication(work_id) as prepared_objects:
             async with self.repository.database.immediate_session() as session:
                 await self.repository._assert_lease(session, lease)
@@ -432,6 +452,7 @@ class WorkJournal:
                 # Input append can race the prepare-reader. Keep active Work media
                 # refs until archive/privacy cleanup; a paired save is not ownership.
                 await self.objects.publish_refs(session, work_id, prepared_objects)
+                await self.objects.release_refs(session, work_id, tuple(sorted(released)))
                 values = dict(
                     work_id=work_id,
                     chain_id=transcript.chain_id,

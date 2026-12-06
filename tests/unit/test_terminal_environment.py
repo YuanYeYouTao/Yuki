@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import shlex
+import stat
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -214,6 +215,48 @@ async def test_new_terminal_uses_one_execd_path_and_no_implicit_lifetime(tmp_pat
         default = manager.prepare_spec(str(uuid4()), {"command": "sleep 99999"}, "terminal_exec")
         assert default["timeout_seconds"] == 0
         assert manager.get(result["run_id"])["status"] == "running"
+    finally:
+        await manager.close()
+
+
+def manager_files(directory):
+    return stat.S_IMODE(directory.stat().st_mode), {
+        path.name: (stat.S_IMODE(path.lstat().st_mode), path.is_file() and path.read_bytes())
+        for path in directory.iterdir()
+    }
+
+
+@pytest.mark.parametrize("planted", ["job_directory", "spec_symlink", "spec_hardlink"])
+async def test_launch_never_writes_through_links_the_environment_planted(tmp_path, planted):
+    manager = manager_at(tmp_path)
+    manager.execd = SimpleNamespace(request=AsyncMock(return_value={"session_id": "session"}))
+    manager.attach = AsyncMock()
+    # A Manager-side directory the environment cannot reach except through a link.
+    private = tmp_path / "manager-private"
+    private.mkdir(mode=0o700)
+    (private / "spec.json").write_text("manager-owned")
+    (private / "spec.json").chmod(0o600)
+    try:
+        result = await manager.submit("terminal_exec", {"command": "true"}, "planted-request")
+        job = manager.runtime_root / result["run_id"]
+        if planted == "job_directory":
+            job.symlink_to(private, target_is_directory=True)
+        else:
+            job.mkdir()
+            if planted == "spec_symlink":
+                (job / "spec.json").symlink_to(private / "spec.json")
+            else:
+                os.link(private / "spec.json", job / "spec.json")
+        before = manager_files(private)
+        if planted == "job_directory":
+            with pytest.raises(OSError):
+                await manager.launch(result["run_id"])
+            manager.execd.request.assert_not_awaited()
+        else:
+            await manager.launch(result["run_id"])
+            assert json.loads((job / "spec.json").read_text())["command"] == "true"
+            assert stat.S_IMODE((job / "state").lstat().st_mode) == 0o700
+        assert manager_files(private) == before
     finally:
         await manager.close()
 

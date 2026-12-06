@@ -175,7 +175,7 @@ Runtime 升级后，`agent.run` 返回 `state`、`work_id`、`pending`。
 Host 等待约 5 秒后可返回持久任务句柄，生成由 Host 继续持有。
 `await ctx.agent.result(work_id)` 可在原回调退出后查询本插件的任务；检查批准版本、权限和 generation。
 同一合法来源用同样参数读取原工作和已存结果，不再次执行；不同实际来源使用不同执行键。分段、恢复和重复查询不重置预算。
-独立调用隔离原 invocation/Work 的协议上下文；同会话已占用的租约仍由现有执行层报告冲突。新的后台目标通过通知 API 接纳。已经接纳的 SDK 工作由 Host 调度器恢复；
+独立调用隔离原 invocation/Work 的协议上下文；同会话正在执行（会话锁或执行租约已占用）时立即报告 `conversation_activation_busy`，不排队等待。新的后台目标通过通知 API 接纳。已经接纳的 SDK 工作由 Host 调度器恢复；
 普通 `agent_sessions` 保持独立。详见 [主入口执行合同](../architecture/main-agent-runtime.md)。
 
 已接纳 Work 的子目标沿原任务树派生，继承原调用者、批准和来源。SDK 与后台通知子目标由原 Host 入口继续；父 Work 或原 Job 已结束不妨碍尚保留的子目标执行，也不重开它们。结果与查询不提升原工具授权或重置预算。

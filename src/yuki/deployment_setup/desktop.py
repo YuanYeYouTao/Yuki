@@ -17,6 +17,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, SecretStr
 
 from yuki import __version__
+from yuki.admin.config_files import read_model_bundle
 from yuki.admin_api.client import admin_client, identity_mutation, mutate, read
 from yuki.config import Settings
 from yuki.deployment_setup.service import (
@@ -60,9 +61,10 @@ def configure(paths: SetupPaths, body: DesktopConfiguration) -> dict[str, object
         VISION_ENABLED="false",
     )
     operator = prepare_operator_configuration(paths, environment)
+    saved_profiles, model_revision = read_model_bundle(paths.model_profiles)
     profiles = (
-        paths.model_profiles.read_text("utf-8")
-        if paths.model_profiles.is_file()
+        saved_profiles.decode("utf-8")
+        if saved_profiles is not None
         else build_model_profiles(
             main_protocol=body.protocol,
             main_provider=body.provider,
@@ -76,18 +78,19 @@ def configure(paths: SetupPaths, body: DesktopConfiguration) -> dict[str, object
         environment,
         profiles,
         None,
-        write_model_profiles=not paths.model_profiles.is_file(),
+        write_model_profiles=saved_profiles is None,
         operator_policy=operator,
+        model_revision=model_revision,
     )
     source = paths.soul if paths.soul.exists() else paths.soul_template
-    validate_configuration(
+    settings = validate_configuration(
         paths,
         replace(configuration, environment={**environment, "SOUL_FILE": str(source.resolve())}),
     )
     for directory in ("data", "character", "config", "webui-config", "workspace", "plugins"):
         (paths.root / directory).mkdir(parents=True, exist_ok=True)
     initialize_soul(paths)
-    commit_configuration(paths, document, configuration)
+    commit_configuration(paths, document, configuration, settings)
     return {"configured": True, "version": __version__}
 
 

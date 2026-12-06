@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import tomlkit
 
 from yuki import __version__
-from yuki.admin.config_files import ConfigFileError
+from yuki.admin.config_files import ConfigFileError, read_model_bundle
 from yuki.admin.platform_files import empty_platform, load_platforms
 from yuki.config import Settings
 from yuki.deployment_setup.service import (
@@ -50,7 +50,6 @@ from yuki.deployment_setup.service import (
 from yuki.deployment_setup.terminal import BackRequested, QuitRequested, TerminalUI
 from yuki.http_environment import load_http_environment
 from yuki.llm.vendor_policy import supports_native_search
-from yuki.model_runtime.profiles import normalize_model_profile_document
 from yuki.model_runtime.provider_presets import PROVIDER_PRESETS, provider_presets
 from yuki.plugin_host.discovery import PluginDiscovery
 from yuki.web.models import WebMode
@@ -707,8 +706,12 @@ def _review_and_commit(
     initial: bool,
 ) -> int:
     draft.environment["SOUL_FILE"] = "character/SOUL.md"
-    write_model_profiles = initial or not paths.model_profiles.is_file()
-    if write_model_profiles:
+    try:
+        saved_profiles, model_revision = read_model_bundle(paths.model_profiles)
+    except ConfigFileError as exc:
+        raise SetupValidationError(f"无法读取模型配置（{exc.category}）") from exc
+    write_model_profiles = True
+    if initial or saved_profiles is None:
         profiles = build_model_profiles(
             main_protocol=draft.protocol,
             flash_enabled=draft.flash_enabled,
@@ -718,22 +721,18 @@ def _review_and_commit(
             search_backend=draft.environment.get("WEB_SEARCH_BACKEND", "model"),
         )
     else:
+        write_model_profiles = False
         try:
-            profiles = paths.model_profiles.read_text(encoding="utf-8")
-        except (OSError, UnicodeError) as exc:
+            profiles = saved_profiles.decode("utf-8")
+        except UnicodeError as exc:
             raise SetupValidationError(
                 "现有部署缺少模型档案，请返回区块选择并选择 basic 或 flash"
             ) from exc
         if "web" in sections and draft.environment.get("WEB_MODE") in {"native", "tavily"}:
+            # The model save completes the search configuration for the new web settings.
             document_payload = tomllib.loads(profiles)
             document_payload["search_backend"] = draft.environment["WEB_SEARCH_BACKEND"]
-            normalized = normalize_model_profile_document(
-                document_payload,
-                environment=draft.environment,
-                web_mode=WebMode(draft.environment["WEB_MODE"]),
-                search_backend=draft.environment["WEB_SEARCH_BACKEND"],
-            )
-            profiles = tomlkit.dumps(normalized)
+            profiles = tomlkit.dumps(document_payload)
             write_model_profiles = True
     platforms = prepare_platforms(paths, draft.platforms)
     operator_policy = prepare_operator_configuration(paths, draft.environment)
@@ -753,9 +752,10 @@ def _review_and_commit(
         pending_plugins=draft.pending_plugins,
         write_model_profiles=write_model_profiles,
         operator_policy=operator_policy,
+        model_revision=model_revision,
     )
     soul_source = paths.soul if paths.soul.exists() else paths.soul_template
-    validate_configuration(
+    settings = validate_configuration(
         paths,
         replace(
             configuration,
@@ -780,7 +780,7 @@ def _review_and_commit(
     for relative in _PERSISTENT_DIRECTORIES:
         (paths.root / relative).mkdir(parents=True, exist_ok=True)
     initialize_soul(paths)
-    backup = commit_configuration(paths, document, configuration)
+    backup = commit_configuration(paths, document, configuration, settings)
     if backup is not None:
         ui.info(f"原配置已备份到 {backup.relative_to(paths.root)}")
     save_platforms(paths, platforms)

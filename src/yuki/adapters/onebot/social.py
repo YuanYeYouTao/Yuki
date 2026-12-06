@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -23,6 +24,9 @@ from yuki.gateway.social import (
     TransportReceipt,
     TransportTarget,
 )
+
+# "@all" is a whole ASCII word: "@allen" stays text, while "@all今晚" still mentions everyone.
+_EVERYONE = re.compile(r"@(?:全体成员|all(?![A-Za-z0-9_]))")
 
 
 def _write_handoff(path: Path, content: bytes) -> None:
@@ -43,10 +47,10 @@ class OneBotSocialOperations:
         )
 
     def native_mention(self, text: str, offset: int) -> TransportMention | None:
-        for name in ("@全体成员", "@all"):
-            if text.startswith(name, offset):
-                return TransportMention("all", "全体成员", offset, offset + len(name), kind="all")
-        return None
+        match = _EVERYONE.match(text, offset)
+        if match is None:
+            return None
+        return TransportMention("all", "全体成员", offset, match.end(), kind="all")
 
     def __init__(self, transfer_root: Path | None = None, gateway_root: str = "") -> None:
         self._root = transfer_root.absolute() if transfer_root is not None else None

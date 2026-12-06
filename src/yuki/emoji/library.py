@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
 import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -18,15 +17,10 @@ from yuki.domain.messages import InboundMessage, MessageAttachment
 from yuki.emoji.media import extension, header_facts, inspect_content
 from yuki.emoji.models import EmojiAsset
 from yuki.services.image_preprocessor import ImagePreprocessor
-from yuki.services.media_resolver import _media_io
+from yuki.services.media_resolver import MediaResolutionError, _media_io, read_local_media
 from yuki.services.video_frames import sample_video
-from yuki.vision.base import VisionProvider
-from yuki.vision.models import (
-    DownloadedMedia,
-    PreparedFrame,
-    PreparedVisualInput,
-    VisionAnalysisOptions,
-)
+from yuki.services.vision_service import VisionService
+from yuki.vision.models import PreparedFrame, PreparedVisualInput
 from yuki.workspace.service import WorkspaceService
 from yuki.workspace.store import WorkspaceError
 
@@ -41,19 +35,6 @@ def _naming_facts(path: Path) -> dict[str, Any]:
     return facts
 
 
-def _read_original(path: Path, expected: str) -> bytes:
-    """Read one original after the winner is known, and reject a changed source."""
-    digest = hashlib.sha256()
-    chunks: list[bytes] = []
-    with path.open("rb") as stream:
-        while piece := stream.read(65536):
-            digest.update(piece)
-            chunks.append(piece)
-    if digest.hexdigest() != expected:
-        raise ValueError("attachment_source_changed")
-    return b"".join(chunks)
-
-
 def snapshot_identity(platform: str, digest: str) -> str:
     return str(uuid5(NAMESPACE_URL, f"yuki:sticker:{platform}:{digest}"))
 
@@ -64,11 +45,11 @@ class EmojiLibrary:
         workspace: WorkspaceService,
         *,
         preprocessor: ImagePreprocessor | None = None,
-        provider: VisionProvider | None = None,
+        vision: VisionService | None = None,
         vision_runtime: Callable[[], Awaitable[VisionRuntimeConfig]] | None = None,
     ) -> None:
         self.workspace = workspace
-        self.preprocessor, self.provider = preprocessor, provider
+        self.preprocessor, self.vision = preprocessor, vision
         self.vision_runtime = vision_runtime
         self._tasks: set[asyncio.Task[Any]] = set()
 
@@ -139,6 +120,7 @@ class EmojiLibrary:
                         if attachment.summary and attachment.summary.strip()
                         else (),
                         preview=attachment.preview,
+                        message=message,
                     )
                 )
             except (ConversationMediaError, OSError, ValueError, WorkspaceError) as exc:
@@ -157,7 +139,9 @@ class EmojiLibrary:
         is_sticker: bool = False,
         tags: tuple[str, ...] = (),
         preview: MessageAttachment | None = None,
+        message: InboundMessage | None = None,
     ) -> EmojiAsset:
+        """Catalog one cached original; a new one sent in ``message`` is described."""
         digest = sha256
         previous = await self._index("lookup", platform=platform, digest=digest)
         if previous["asset"] is not None:
@@ -189,15 +173,11 @@ class EmojiLibrary:
             is_sticker=is_sticker,
         )
         asset = EmojiAsset.model_validate(result["asset"])
-        if (
-            result["created"]
-            and self.provider is not None
-            and self.preprocessor is not None
-            and self.vision_runtime is not None
-        ):
+        if result["created"] and message is not None and self.vision is not None:
             self._submit(
                 self.describe(
                     asset,
+                    message=message,
                     source_path=cached_path,
                     expected_sha=digest,
                     preview=preview,
@@ -272,40 +252,39 @@ class EmojiLibrary:
         self,
         asset: EmojiAsset,
         *,
-        content: bytes | None = None,
+        message: InboundMessage,
+        source_path: Path,
+        expected_sha: str,
         preview: MessageAttachment | None = None,
-        source_path: Path | None = None,
-        expected_sha: str | None = None,
     ) -> EmojiAsset:
-        if self.provider is None or self.preprocessor is None or self.vision_runtime is None:
+        """Buy one optional description through VisionService's queue and sender limits."""
+        if self.vision is None or self.preprocessor is None or self.vision_runtime is None:
             return asset
+        vision, preprocessor = self.vision, self.preprocessor
         is_preview = asset.image_format == "TGS"
-        if is_preview:
-            if preview is None or preview.prepared_media is None:
-                return asset
-            preview_path, _ = await preview.prepared_media.source()
-            try:
-                content = await _media_io(preview_path.read_bytes)
-            except OSError:
-                return asset
-        elif content is None:
-            if source_path is None:
-                return asset
-            try:
-                content = await _media_io(_read_original, source_path, expected_sha or asset.sha256)
-            except (OSError, ValueError):
-                return asset
-        if content is None:
+        preview_media = preview.prepared_media if is_preview and preview is not None else None
+        if is_preview and preview_media is None:
             return asset
         runtime = await self.vision_runtime()
-        facts = await asyncio.to_thread(inspect_content, content) if is_preview else None
-        downloaded = DownloadedMedia(
-            content=content,
-            content_type=facts["mime_type"] if facts else asset.mime_type,
-            content_hash=facts["sha256"] if facts else asset.sha256,
-            byte_size=len(content),
-        )
-        if asset.mime_type.startswith("video/"):
+
+        async def prepare() -> PreparedVisualInput:
+            source = (
+                await preview_media.source()
+                if preview_media is not None
+                else (source_path, expected_sha)
+            )
+            media = await _media_io(read_local_media, source, vision.max_download_bytes)
+            facts = await asyncio.to_thread(inspect_content, media.content) if is_preview else None
+            downloaded = media.model_copy(
+                update={"content_type": facts["mime_type"] if facts else asset.mime_type}
+            )
+            if not asset.mime_type.startswith("video/"):
+                return await asyncio.to_thread(
+                    preprocessor.prepare,
+                    downloaded,
+                    source="current",
+                    max_frames=runtime.gif_max_frames,
+                )
             frames = await sample_video(
                 downloaded,
                 source="current",
@@ -337,14 +316,8 @@ class EmojiLibrary:
                     source="current",
                 )
 
-            prepared = await asyncio.to_thread(prepare_frames)
-        else:
-            prepared = await asyncio.to_thread(
-                self.preprocessor.prepare,
-                downloaded,
-                source="current",
-                max_frames=runtime.gif_max_frames,
-            )
+            return await asyncio.to_thread(prepare_frames)
+
         instruction = (
             "为共享表情图片建立检索资料：描述图片本身、图片文字、动作和表达含义，"
             "区分大笑、反讽、幸灾乐祸等。emotion_tags和usage_scenarios填写简短语义标签。"
@@ -352,14 +325,13 @@ class EmojiLibrary:
         )
         if is_preview:
             instruction += "本次输入为动画贴纸的静态平台预览，只描述可见画面，不推断未展示的动画。"
-        observation = await self.provider.analyze(
-            (prepared,),
-            instruction,
-            options=VisionAnalysisOptions(
-                thinking_enabled=runtime.thinking_enabled,
-                thinking_budget=runtime.thinking_budget,
-            ),
-        )
+        try:
+            observation = await vision.analyze_prepared(
+                message, prepare, instruction, runtime=runtime
+            )
+        except (OSError, MediaResolutionError):
+            # The original changed, is gone or exceeds the read cap: keep it undescribed.
+            return asset
         tags = tuple(
             dict.fromkeys(
                 tag

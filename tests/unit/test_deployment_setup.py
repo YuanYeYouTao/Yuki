@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import tomllib
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 
 import pytest
 import tomlkit
 
+from yuki.admin.config_files import read_model_bundle
 from yuki.deployment_setup.command import (
     _configure,
     _page_gateway,
@@ -365,33 +367,37 @@ async def test_generated_operator_uses_existing_authentication(database, tmp_pat
 
 
 def test_config_change_preserves_unknown_environment_and_backs_up_originals(tmp_path: Path) -> None:
-    paths = SetupPaths(tmp_path)
+    paths, configuration = _search_setup(
+        tmp_path,
+        build_model_profiles(main_protocol="gemini", flash_enabled=False),
+        WEB_MODE="disabled",
+    )
     original = (
         "# operator extension\n"
         "COMPOSE_PROFILES=external\n"
         "EXTENSION_TOKEN=private-extension\n"
         "NAPCAT_WEBUI_TOKEN=private-legacy\n"
     )
+    original_models = build_model_profiles(main_protocol="anthropic_messages", flash_enabled=False)
     paths.env.write_text(original, encoding="utf-8")
     paths.model_profiles.parent.mkdir()
-    paths.model_profiles.write_text("original-models\n", encoding="utf-8")
+    paths.model_profiles.write_text(original_models, encoding="utf-8")
     document = EnvironmentDocument.load(paths)
+    configuration = replace(
+        configuration, model_revision=read_model_bundle(paths.model_profiles)[1]
+    )
 
     backup = commit_configuration(
-        paths,
-        document,
-        SetupConfiguration(
-            environment={"COMPOSE_PROFILES": "snowluma,external"},
-            model_profiles="new-models\n",
-            pending_plugins=None,
-        ),
+        paths, document, configuration, validate_configuration(paths, configuration)
     )
 
     assert backup is not None
     assert (backup / ".env").read_text(encoding="utf-8") == original
     assert (backup / "webui-config/model_profiles.toml").read_text(encoding="utf-8") == (
-        "original-models\n"
+        original_models
     )
+    saved = tomllib.loads(paths.model_profiles.read_text(encoding="utf-8"))
+    assert saved["profiles"]["primary_agent"]["protocol"] == "gemini"
     environment = EnvironmentDocument.load(paths).values()
     assert environment["EXTENSION_TOKEN"] == "private-extension"
     assert environment["NAPCAT_WEBUI_TOKEN"] == "private-legacy"

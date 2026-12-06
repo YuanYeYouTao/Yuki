@@ -50,7 +50,7 @@ Assignment 统一使用 active／disabled／ended。暂停保留归属，结束�
 撤权事实不会随归并复活；当前人物停用影响其全部入口，来源已停用也不误停目标正常入口。
 超级管理员资格持久化于当前 root Person 的 `is_superuser`，不再从 QQ Binding 或环境名单推导。
 账号转移不携带资格，账号停用/解绑不删除原人资格；Person 停用保资格并暂停使用。
-同人合并对两个当前 root 的未撤销资格取 OR，不改变来源 enabled；实际使用同时核原人物与最终人物启用，历史成员的旧 true 不作 fallback。设备凭据不成为 operator 凭据。
+同人合并不改写任何人物的 `is_superuser`，也不改变来源 enabled：来源当前 root 有资格而目标当前 root 没有时拒绝归并（`superuser_merge_direction`），此时改为把目标并入来源，或先显式授予目标；目标有资格时，并入的来源按最终人物取得当前资格。reader 准备时判定，writer 按两个 root 的原资格指纹复核，变化即重新准备。实际使用同时核原人物与最终人物启用，历史成员的旧 true 不作 fallback。设备凭据不成为 operator 凭据。
 原来源的停用可按其内部 Person ID 明确恢复：管理查询分别展示来源和当前人物的启用状态、revision；enable 只恢复该来源及其当前人物，不批量恢复其他成员，也不撤销设备、Binding 或执行自身的停用事实。
 
 人物名称是可空、可修改、允许重名的 `Person.display_name`，不参与身份或授权。
@@ -93,7 +93,7 @@ writer 复核两个 root、完整相关配置成员、原行版本和旧名别�
 ## Conversation 与事件账本
 
 平台适配器先将原始消息投影为正文、附件、按位置保序的 mention 和 reply，再解析 Person、Space、
-Presence 与 canonical Conversation。新输入用完整 `ingress_key` 在原接收 Account、协议 chat/topic namespace 和 event_type 下去重；
+Presence 与 canonical Conversation。新输入用完整 `ingress_key` 在原接收 Account、协议 chat/topic namespace 和 event_type 下去重，去重先于推进输入版本，重投不抢占回答原事件的轮次；
 原账本信封资料存 `origin_key`，真实可引用消息号另存可空 `native_message_id`。内部来源和恢复只认
 原 event/operation/outbox/request ID。平台账号、原 Provider 和 Gateway 继续保留作出处，不承担业务所有权。
 
@@ -312,6 +312,9 @@ JSON 候选检查解码后的键和值，脱敏先解析再序列化，数字账
 - `0053` 增加沙箱任务记录，`0054` 增加提示投影，`0055` 增加语音转写，
   `0056` 增加持久工作运行时，`0057` 增加子 Agent。
 - secret 永不回读；日志与错误不输出 token、Cookie、完整外部 ID、消息正文或本地敏感路径。
+  NoneBot 为每个平台事件打的一行描述（发送者、群号与全文）在 `configure_logging` 里丢弃，
+  任何 `LOG_LEVEL` 都不输出；Compose 给 bot、manager 与 SnowLuma 的 json-file 容器日志设
+  10 MB × 5 份轮转。
 
 部署与数据升级分别见 [SnowLuma Provider 部署](../deployment/snowluma.md) 和
 [3.9.0 升级指南](../upgrade-3.9.0.md)。

@@ -3,13 +3,16 @@
 import asyncio
 import base64
 import io
+import json
 import shutil
 import wave
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from sqlalchemy import select
 from tests.conftest import make_settings
 from tests.integration import test_telegram_runtime as native
 from tests.integration.test_telegram_event_edits import media_reader  # noqa: F401
@@ -17,13 +20,19 @@ from tests.integration.test_telegram_runtime import telegram_env  # noqa: F401
 from tests.support.event_seed import seed_scoped_event
 from tests.support.social_identity_cases import social_env
 
+from yuki.asr.provider import ASRError
 from yuki.asr.service import ASRService
 from yuki.conversation.media_service import ConversationMediaService
 from yuki.domain.audio import parse_transcripts
 from yuki.domain.conversations import ConversationScope, ScopeType
 from yuki.domain.messages import AttachmentKind, InboundMessage, MessageAttachment, SenderIdentity
+from yuki.persistence.models import ChatEventModel
 from yuki.services.image_preprocessor import ImagePreprocessor
 from yuki.services.media_resolver import MediaResolver
+
+ARTIFACT_787 = (
+    Path(__file__).resolve().parents[2] / "test-results" / "asr-quoted-voice-reuse-e2e.json"
+)
 
 
 def wave_bytes(sample_count: int) -> bytes:
@@ -184,3 +193,111 @@ async def test_known_reply_audio_uses_edited_original_position_instead_of_old_pl
         assert '"kind":"audio"' in latest and '"source":"reply"' in latest
     finally:
         await asr.close()
+
+
+async def test_quoted_voice_reuses_the_original_events_stored_transcript(
+    telegram_env,  # noqa: F811
+    media_reader,  # noqa: F811
+    database,
+    monkeypatch,
+):
+    """#787: one paid transcription per voice, however often it is quoted.
+
+    Failure cases written before the change:
+
+    R1 a quoted voice whose original event already stored its own transcript is sent to
+       the ASR provider again (one more paid call per quote);
+    R2 the reused text does not reach the model, or is not stored on the replying event
+       as its ``reply`` part;
+    R3 the original's own ``reply`` parts (speech it quoted from a third event) are taken
+       as the original's voice;
+    R4 an original without a stored transcript (its transcription failed) is not
+       transcribed when quoted;
+    R5 the replying message's own voice is skipped or replaced by the original's.
+    """
+    env, reader = telegram_env, media_reader
+    env.model._responder = lambda _: "NO_REPLY"
+    reader.contents.update({"voice-x": b"x", "voice-a": b"a", "voice-f": b"f"})
+    calls: list[bytes] = []
+
+    async def transcribe(audio: bytes) -> str:
+        calls.append(audio)
+        if audio == b"f" and calls.count(b"f") == 1:
+            raise ASRError("timeout")
+        return {b"x": "原语音X", b"a": "A自己的语音", b"f": "第二次才识别的语音"}[audio]
+
+    async def unchanged(content: bytes, **_limits: object) -> bytes:
+        return content  # local normalization is not what this test counts
+
+    monkeypatch.setattr("yuki.asr.service.prepare_audio", unchanged)
+    asr = ASRService(
+        settings=make_settings(database.url, asr_enabled=True).asr,
+        provider=SimpleNamespace(transcribe=transcribe, close=AsyncMock()),
+        resolver=reader.service.resolver,
+    )
+    env.harness.processor._asr = asr
+    env.harness.processor._conversation_media = reader.service
+    monkeypatch.setattr(env.gateway.client, "resolve_media_file", reader.gateway.resolve_media_file)
+
+    def voice(identifier: int, file: str, *, quote: dict | None = None) -> dict:
+        update = native.update(identifier, text="")
+        update["message"]["voice"] = {"file_id": file, "mime_type": "audio/ogg"}
+        if quote is not None:
+            update["message"]["reply_to_message"] = dict(quote["message"])
+        return update
+
+    def quote(identifier: int, original: dict, text: str) -> dict:
+        update = native.update(identifier, text=text)
+        update["message"]["reply_to_message"] = dict(original["message"])
+        return update
+
+    async def receive(update: dict) -> None:
+        await env.gateway.receive(update)
+        await native.drain(env)
+        await asyncio.gather(*tuple(reader.service._pending))
+
+    async def stored(identifier: int) -> list[tuple[str, int, str]]:
+        async with database.read_session() as session:
+            value = await session.scalar(
+                select(ChatEventModel.audio_transcript).where(
+                    ChatEventModel.origin_key == f"42:{identifier}",
+                    ChatEventModel.direction == "inbound",
+                )
+            )
+        return [(item.source, item.segment_index, item.text) for item in parse_transcripts(value)]
+
+    x = voice(1, "voice-x")
+    a = voice(2, "voice-a", quote=x)  # A speaks and quotes X
+    f = voice(4, "voice-f")
+    try:
+        await receive(x)
+        await receive(a)
+        await receive(quote(3, a, "听一下A"))
+        await receive(f)  # its transcription times out: nothing is stored
+        await receive(quote(5, f, "这条呢"))
+        transcripts = {identifier: await stored(identifier) for identifier in (1, 2, 3, 4, 5)}
+        latest = "\n".join(message.content or "" for message in env.model.requests[-1].messages)
+    finally:
+        await asr.close()
+    ARTIFACT_787.parent.mkdir(parents=True, exist_ok=True)
+    ARTIFACT_787.write_text(
+        json.dumps(
+            {
+                "suite": "tests/integration/test_audio_shared_original.py",
+                "asr_provider_calls": [call.decode() for call in calls],
+                "stored_transcripts": {str(key): value for key, value in transcripts.items()},
+            },
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert transcripts[1] == [("current", 0, "原语音X")]
+    assert transcripts[2] == [("current", 0, "A自己的语音"), ("reply", 0, "原语音X")]
+    assert transcripts[3] == [("reply", 0, "A自己的语音")]
+    assert transcripts[4] == []
+    assert transcripts[5] == [("reply", 0, "第二次才识别的语音")]
+    assert "第二次才识别的语音" in latest
+    assert calls == [b"x", b"a", b"f", b"f"], calls

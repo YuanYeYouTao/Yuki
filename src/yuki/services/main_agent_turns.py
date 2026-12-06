@@ -552,6 +552,7 @@ class MainAgentTurnService:
                 repository,
                 adopt_compact,
                 prepared.context.history_event_fragments,
+                context.current_event_id,
             )
             return replace(
                 composition,

@@ -92,6 +92,8 @@ sidecar 密钥及注入客户端；健康检查不创建模型调用，也不返
 `POST /persons/{id}/merge {request_id,to_person}` 需 `identity.person.merge`；
 `POST /persons/{id}/rename {request_id,display_name}` 需 `identity.person.rename`。
 两者调用共同人物领域操作，当前查询解析最终人物，原请求按原 UUID/参数返回原回执。
+归并不授予或撤销超管资格：来源当前人物是超管而目标不是时返回 409 `superuser_merge_direction`，
+改为把目标并入来源，或先用 `admin person superuser grant`（需 `identity.person.superuser`）授予目标。
 归并和改名不创建 App、不切换入口、不重写 Conversation、原事件或已付输入。
 `GET /persons/{id}` 同时返回当前 `id`、原查询 `source_person_id`、主名和当前 `revision/enabled`，
 另以 `source_revision/source_enabled` 展示该原来源的真实状态。显式 `enable` 使用该来源的
@@ -126,13 +128,23 @@ Work 取消与续跑调用 `manage_work`，沿原 revision、执行身份、来�
 安装向导与模型保存共用搜索默认配置生成：官方 DeepSeek Chat / Responses 使用同密钥的独立
 Messages 搜索连接，Gemini 使用自身独立桥，Anthropic Messages 使用原生搜索。已有的显式
 关闭、搜索模式、后端和手选连接保留；自定义网关沿实际地址与凭据处理。详见[独立原生搜索](../deepseek-search-bridge.md)。
+安装向导（`yuki setup`、桌面端首配）写 `model_profiles.toml` 也只走这一个保存：以向导读取模型文件时的
+bundle revision 做比较交换，向导不编辑的 `semantic_observation` 段和服务端 headers 按磁盘原值保留。
+确认前文件已被其他入口修改时保存被拒绝，本次不写入任何配置文件，向导重新读取后再确认。
 密钥写入 `model_profiles.secrets.json`，可新增或更新已有别名；别名使用合法环境变量名称。
 模型文件与密钥 sidecar 共用一个 bundle revision；更新任一文件都会使旧 revision 失效。
-重启配置装配直接消费注册项声明的 Settings 字段；保存值复用这些字段的实际类型与取值约束。
-字段验证器由每个 ConfigRegistry 依据其当前 Settings 元数据在构造时派生一次，
-后续转换复用该实例的验证器；不同 registry 不共享全局缓存。
+重启配置装配直接消费注册项声明的 Settings 字段；保存值复用这些字段的实际类型与取值约束，
+即 Settings 与其所属领域模型（`settings_domains.py`）的声明都要通过，与同一个值写在环境里
+时的结果一致；注册项本身不另写上下限。字段验证器由每个 ConfigRegistry 依据这些元数据在构造时
+派生一次，后续转换复用该实例的验证器；不同 registry 不共享全局缓存。
+重启字段之间还有组合约束（例如开启识图需要完整的识图连接）。保存、撤销或回滚一个重启覆盖前，
+先把已存的全部重启覆盖连同这次改动叠到环境上，按下次启动的完整 Settings 校验，不通过就拒绝，
+不写入。这次校验在写事务内只读一次覆盖行并在内存里完成，不读 SOUL 文件。环境后来变化导致已存
+覆盖不再成立时，启动失败并在错误里点名出问题的覆盖键，不回显值。
 配置文件中的 `api_key_env` 必须引用该别名。聊天 Profile 与语义连接都可以引用它。
 读取模型时只返回配置与已配置状态，响应、审计和 TOML 不包含密钥值。
+`base_url_env`、`model_env`、`reasoning_effort_env` 只返回变量名，读取不返回它们解析出的地址、
+模型或思考强度；任何来自环境的值都不经管理读取或 `/ai admin model show` 回传。
 `matches_loaded` 只比较聊天目录。`semantic_matches_loaded` 只比较语义段；`semantic_providers` 是四个可选 provider 的目录，不写入 TOML。
 
 语义观察写在同一份 `model_profiles.toml` 的 `semantic_observation` 段，不进入聊天 Profile，保存时也不创建聊天客户端。`route` 选定一条已保存的连接。`jev` 和 `tencent_jev` 省略地址时分别补上各自的公开 System One 地址，写了地址就按所写的保存。`aliyun_decision` 和 `custom` 必须自己写地址。请求模型和响应修订都按提交原样保存；省略响应修订时与请求模型相同。程序不设默认模型版本。第五个 provider 名、缺少请求模型，或后两家缺少地址时，保存失败。
@@ -146,11 +158,14 @@ Bundle／原控制回执类型；不会启动 Bot 或读取凭据。
 `POST /models/test` 接受 `{profile_id}` 或 `{draft_profile, api_key?}`；后者使用完整 Profile
 字段（含临时 `id`），不接受 `headers`。它复用原协议适配器，发送一次无工具、最多 16 输出
 token 的真实请求，关闭该次重试，不写模型调用账本或 Work 预算。结果为
-`{ok, latency_seconds, error_category}`。草稿密钥只在本次调用内存中使用；省略时按所选密钥
-引用读取原环境／sidecar，不保存草稿，不将密钥、上游错误正文写入结果或审计。
+`{ok, latency_seconds, error_category}`。草稿的地址由调用方填写，所以只使用同一请求原样给出的
+`api_key`，只在本次调用内存中使用；省略时不读取任何已保存、Settings 或进程环境中的密钥，
+声明了 `api_key_env` 的草稿返回 `configuration` 且不发出请求。要用已保存的密钥就提交
+`{profile_id}`，它只把该连接自己的密钥发往该连接自己的地址。不保存草稿，不将密钥、上游错误
+正文写入结果或审计。
 
 `POST /models/discover` 接受 `{profile_id}` 或 `{draft_connection, api_key?}`。
-草稿连接字段为 `provider/protocol/base_url/api_key_env/timeout_seconds`。沿原认证与 Base URL
+草稿连接字段为 `provider/protocol/base_url/api_key_env/timeout_seconds`，密钥规则与草稿探测相同。沿原认证与 Base URL
 调用一次上游 `models` GET，读取该响应页，不跟随分页或重试；Chat／Responses／Messages 读取
 `data[].id`，Gemini 保留 `models[].name` 原值。返回 `{models:[{id,display_name?}], error_category}`，
 不从名字推断能力。404、405、501 表示 `unsupported`，用户仍可手工填模型 ID。

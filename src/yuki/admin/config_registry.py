@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from yuki.admin.config_specs_asr import asr_config_specs
 from yuki.admin.config_specs_future import future_config_specs
@@ -17,6 +17,11 @@ from yuki.admin.config_specs_social import social_config_specs
 from yuki.admin.config_specs_tooling import tooling_config_specs
 from yuki.admin.models import ConfigSpec, ConfigValue
 from yuki.config import Settings
+from yuki.settings_domains import DomainSettings
+
+# A field's constraints live where Settings and its owning domain declare them; an
+# override passes both, exactly as the same value in the environment does.
+_DECLARATIONS: tuple[type[BaseModel], ...] = (Settings, *DomainSettings.__subclasses__())
 
 
 def _registered_specs() -> tuple[ConfigSpec, ...]:
@@ -52,7 +57,11 @@ class ConfigRegistry:
                 aliases[normalized] = spec.key
         self._aliases = aliases
         self._adapters = {
-            name: TypeAdapter(Settings.model_fields[name].rebuild_annotation())
+            name: tuple(
+                TypeAdapter(model.model_fields[name].rebuild_annotation())
+                for model in _DECLARATIONS
+                if name in model.model_fields
+            )
             for name in {name for spec in selected for name in spec.settings_fields}
         }
 
@@ -144,18 +153,14 @@ class ConfigRegistry:
                     raise ValueError(f"必须是以下值之一：{', '.join(spec.choices)}")
                 converted = choice
 
-        if isinstance(converted, int | float) and not isinstance(converted, bool):
-            if isinstance(converted, float) and not math.isfinite(converted):
-                raise ValueError("必须是有限数字")
-            if spec.minimum is not None and converted < spec.minimum:
-                raise ValueError(f"不能小于 {spec.minimum:g}")
-            if spec.maximum is not None and converted > spec.maximum:
-                raise ValueError(f"不能大于 {spec.maximum:g}")
+        if isinstance(converted, float) and not math.isfinite(converted):
+            raise ValueError("必须是有限数字")
         for name in spec.settings_fields:
-            try:
-                self._adapters[name].validate_python(converted)
-            except ValidationError as exc:
-                raise ValueError(
-                    exc.errors(include_input=False, include_url=False)[0]["msg"]
-                ) from exc
+            for adapter in self._adapters[name]:
+                try:
+                    adapter.validate_python(converted)
+                except ValidationError as exc:
+                    raise ValueError(
+                        exc.errors(include_input=False, include_url=False)[0]["msg"]
+                    ) from exc
         return converted

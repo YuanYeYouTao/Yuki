@@ -29,7 +29,7 @@ Dream 模型以本簇的局部事实别名、正文、scope/visibility/kind、�
 
 维护只按事实的 valid_until 处理到期；不按来源、置信度、年龄或 scope 容量隐式遗忘。归因、强化、Activation、自动注入、synthetic quality/baseline/release-check 均已退休。统计或健康检查不证明模型实际使用或自然聊天质量。
 
-普通提取任务的失败沿原 job 重排，保留累计 attempts 和错误，不按固定三次转终态。
+普通提取任务按失败类别处理，不设次数阈值。传输、限流、鉴权等失败沿原 job 整批退避重排，保留累计 attempts 和错误。上游已回答但结果不可用（输出截断、结构不合法、安全或复述拦截）时，再买同一批只会得到同样结果：多条的批次在同次运行里对半拆开各自重提，单条以 `failed` 结束并记录类别（如 `StructuredTaskError:output_budget_exhausted`、`LLMInvalidResponseError`），不再自动重买；健康检查的 `failure_categories` 按类别计数，Rebuild 的选择项 `include_failed_live_jobs` 可显式纳入它们（#764）。
 无事实结果正常完成；历史失败记录不因本次策略调整改写。
 完成阶段的可信 SQLite BUSY 只重备原数据库收尾，不重新执行刚完成的提取。
 普通提取未新增通用的跨进程模型输出检查点，不能把该收尾修复当作所有已付输出都可恢复。

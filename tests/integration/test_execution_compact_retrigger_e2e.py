@@ -388,7 +388,9 @@ async def test_hard_capacity_the_retained_round_cannot_fit_keeps_capacity_failur
     if entry == "ordinary":
         assert facts["results"][0] == "capacity_failure"
     else:
-        (saved,) = facts["works"]
+        # The long part now arrives as limit-sized messages, so the next turn can compact
+        # past it and may start its own Work; R3 is about the first turn's Work.
+        saved = facts["works"][0]
         assert saved["state"] == "suspended"
         assert saved["reason"] == "model_request_capacity"
         assert saved["model_requests"] == len(first)

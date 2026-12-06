@@ -886,10 +886,7 @@ async def _cli_models(
 
     runtime_config = RuntimeConfigService(settings=settings, database=database)
     await runtime_config.initialize()
-    active = Settings(
-        _env_file=None,
-        **{**settings.model_dump(), **await runtime_config.startup_settings_updates()},
-    )
+    active = runtime_config.startup_settings()
     lifecycle = LifecycleRegistry()
     models = ModelRuntimeModule(
         active.model_runtime, database, lifecycle=lifecycle, web_settings=active.web

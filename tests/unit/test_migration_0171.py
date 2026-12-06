@@ -136,6 +136,8 @@ def test_upgrade_invalidates_windows_and_drops_selections(template, tmp_path, mo
         )
         assert "ix_chat_events_unreferenced_outbound" in plan, plan
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
+    # The schema guard knows only the current head.
+    command.upgrade(Config("alembic.ini"), "head")
     asyncio.run(require_canonical_schema(url))
 
     command.downgrade(Config("alembic.ini"), "0170")

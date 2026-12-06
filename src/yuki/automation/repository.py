@@ -955,15 +955,13 @@ class AutomationRepository:
             row = await active.get(AutomationModel, run.automation_id)
             assert row is not None
             row.last_run_at = timestamp
-            row.run_count += 1
+            # A blocked occurrence executed nothing, so it does not consume max_runs.
+            if status is not RunStatus.BLOCKED:
+                row.run_count += 1
             row.updated_at = timestamp
             if row.status in {AutomationStatus.CANCELLED.value, AutomationStatus.COMPLETED.value}:
                 return True
-            if (
-                status is not RunStatus.BLOCKED
-                and row.max_runs is not None
-                and row.run_count >= row.max_runs
-            ):
+            if row.max_runs is not None and row.run_count >= row.max_runs:
                 row.status = AutomationStatus.COMPLETED.value
                 row.next_run_at = None
                 return True
@@ -971,15 +969,14 @@ class AutomationRepository:
                 run.scheduled_for
             ):
                 row.next_run_at = next_scheduled
-                if row.status != AutomationStatus.PAUSED.value:
+                if row.next_run_at is None and status is RunStatus.SUCCEEDED:
+                    # Nothing is left to pause or resume once the last occurrence succeeded.
+                    row.status = AutomationStatus.COMPLETED.value
+                elif row.status != AutomationStatus.PAUSED.value:
                     if status is RunStatus.BLOCKED:
                         row.status = AutomationStatus.BLOCKED.value
                     elif row.next_run_at is None:
-                        row.status = (
-                            AutomationStatus.COMPLETED.value
-                            if status is RunStatus.SUCCEEDED
-                            else AutomationStatus.FAILED.value
-                        )
+                        row.status = AutomationStatus.FAILED.value
             return True
 
     async def run_history(

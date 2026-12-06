@@ -42,8 +42,6 @@ class CapabilityDescriptor:
     target_scopes: tuple[str, ...] = ()
     apply_mode: str | None = None
     value_type: str | None = None
-    minimum: float | None = None
-    maximum: float | None = None
     choices: tuple[str, ...] = ()
     search_terms: tuple[str, ...] = ()
 
@@ -61,8 +59,6 @@ class CapabilityDescriptor:
             "target_scopes": list(self.target_scopes),
             "apply_mode": self.apply_mode,
             "value_type": self.value_type,
-            "minimum": self.minimum,
-            "maximum": self.maximum,
             "choices": list(self.choices),
         }
 
@@ -643,8 +639,6 @@ class PermissionCatalogService:
             target_scopes=tuple(scope.value for scope in spec.allowed_scopes),
             apply_mode=spec.apply_mode.value,
             value_type=spec.value_type,
-            minimum=spec.minimum,
-            maximum=spec.maximum,
             choices=spec.choices,
             search_terms=spec.aliases,
         )

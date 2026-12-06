@@ -245,7 +245,8 @@ scene/include_memories/history_limit/context_profile 读取预设或 creator_pri
 竞争使某页没有成功领取项时仍扫描下一页；租约起点认实际取得 writer 后的时间。
 到点首次激活使用原版本保存的 hash；同一次发生重扫或重启不购买第二份模型/工具执行，
 不同日期保留不同 run、私有执行身份和效果。时间扫描只负责安排，WorkScheduler 负责
-实际 Work 的等待和恢复，暂停或取消未来安排不停止已经接纳的 Work。
+实际 Work 的等待和恢复，暂停或取消未来安排不停止已经接纳的 Work。暂停期间最后一次发生
+成功即 completed，resume 不重跑；预检受阻（blocked）的发生未执行，不计入 max_runs。
 
 定时入口不强制 Host accept，也不为工具、沙箱或环境增加先登记 Work 的门槛。
 真正需要持久工作时由 Main 用 `manage_task(action=start)` 接纳；已接纳工作按原 Work ID、私有
@@ -259,7 +260,7 @@ target/binding，省略 target 仍是当前源会话；明确指定其他人的�
 `manage_task(action=finish)` 可在同一次调用中携带真实内部 `result`。工作者沿 Main 同一完整声明与 revision，共用原结束入口，把 Agent 的结束决定写入 Work `checkpoint_json` 的
 `accepted_control`（complete/fail/need_input/wait 各一份，wait 与原 wait 绑定同事务；模型侧
 finish 记为 complete，只等 `{"message": true}` 的根任务 wait 记为 need_input 即 waiting_user）。普通结束、
-wait 与交接只登记决定，同一份原响应中仍获准的调用按原顺序收拢；不要求模型把控制放在最后，也不因普通结束提案裁剪工具。原批次和配对保存后，本次 activation 沿共同出口结束，不再请求后续模型。结算 writer 仅复核真实新授权输入及尚在执行的所属执行，等待期间保留结束决定（`waiting_external/work_owned_execution_pending`）；任一所属运行在 `sandbox_task_runs` 结束的同一 writer 把这样的祖先重新排队结算，不依赖结束是否另有通知；真正提交 completed 时才把 result 原子转存为 `sync_result`。caller 与子任务通知只读已提交行。fail/cancel 的 `text` 和 note 是可选资料，不作为结束审批。
+wait 与交接只登记决定，同一份原响应中仍获准的调用按原顺序收拢；不要求模型把控制放在最后，也不因普通结束提案裁剪工具。原批次和配对保存后，本次 activation 沿共同出口结束，不再请求后续模型。结算 writer 仅复核真实新授权输入及尚在执行的所属执行，等待期间保留结束决定（`waiting_external/work_owned_execution_pending`）；任一所属运行在 `sandbox_task_runs` 结束、或所属工作者离开 running（结束、等待或暂停）的同一 writer 把这样的祖先重新排队结算，不依赖结束是否另有通知；真正提交 completed 时才把 result 原子转存为 `sync_result`。caller 与子任务通知只读已提交行。fail/cancel 的 `text` 和 note 是可选资料，不作为结束审批。
 合法无工具 final（包括空正文）走同一结束路径；正文供内部结果，QQ 仍须显式发送。旧 unknown、暂停子目标、产物标签与辅助通知不否决业务完成，查询仍保存实际失败和未知事实。
 原 wait 绑定仍 active 时，普通结算保留其 accepted_control；无新业务或匹配信号的辅助
 激活沿原等待收拢，不重购模型或改原截止时间。原 wait 在结算前兑现时，writer 认同一
@@ -353,7 +354,7 @@ SDK 回调等待约 5 秒可返回 `work_id/state/pending`；等待不是模型�
 插件停止时取消进程内任务，保留已接纳工作和回执；失效授权不得继续执行或自行发送。
 SDK 主调用使用 Host 原 actor/source，不要求真人事件；SELF 保自身主体和原 run，定时来源保原到期执行。
 相同来源及参数读取原 Work 和保存结果；不同实际来源的独立调用隔离原协议上下文。
-SDK 先沿原 durable 来源取得实际 Work 租约，再准备上下文和请求；同 Conversation 已占用的执行租约仍沿原执行层报告冲突。
+SDK 先沿原 durable 来源取得实际 Work 租约，再准备上下文和请求；新根激活在会话锁空闲时持锁覆盖整次激活，同 Conversation 会话锁或执行租约已占用时立即报告 `conversation_activation_busy`，不排队等待（调用方可能正是持锁的 Main）。
 不同真实来源和 Conversation 的独立调用是独立根，不声称继承另一根的预算，也不重置原 Work。
 嵌套的独立 agent_sessions 保留自己的提示词和完整历史，不按固定 120000 字符截取历史或
 24000 字符截取结果；每次模型尝试仍计入发起工作的预算，完整请求沿原 Runner/执行器容量
@@ -366,7 +367,7 @@ SDK 先沿原 durable 来源取得实际 Work 租约，再准备上下文和请�
 本次激活以当前公共组合（与同一时刻用户轮相同的公共历史，恢复时采用了已付公共压缩则为采用后的历史）
 为前缀，接本次运行资料与触发、Host 选中的必要媒体、上一轮尚未观察的工具轮（portable 证据，保原调用键、
 参数与结果）和一份 `work_current_material`（目标、要求、执行检查点、`context_note` 与回执摘要）；
-旧 opaque、签名、思考、创建时聊天和更早各轮工具往返不搬入新链，原件仍在 journal，回执可经
+旧 opaque、签名、思考、创建时聊天和更早各轮工具往返不搬入新链，当前 journal 不再持有它们（引用按差额释放），回执可经
 `get_tasks`、`run_id` 查。`chain_links` 记 `business_resume`。等待期间的新聊天已在组合中，同一激活
 后续请求的观察边界不再重复补入。越线时 P 的前缀匹配成立（#746），整理后仍高于触发值才轮到 E。
 准备阶段（`select_protocol_recovery`）与 `WorkSession.restore` 用同一条件：只有 Provider 暂停重放、
@@ -377,9 +378,12 @@ SDK 先沿原 durable 来源取得实际 Work 租约，再准备上下文和请�
 （见下文“根 Work 的精确协议恢复”），首个请求不另加 Work 材料与参与资料。子 Work 不装载公共观察
 边界，沿私有检查点追加。
 
-除上述已配对唤醒外，换新链只有三种情况：恢复合同哈希变化（INVARIANT 技术规则、固定工具声明与 manifest／Script API
+除上述已配对唤醒外，换新链只有四种情况：恢复合同哈希变化（INVARIANT 技术规则、固定工具声明与 manifest／Script API
 revision、web 设置、Profile revision）；来源守卫失败（根 Work 的原来源修订变化且原依赖无法再证明）；
-公共或执行压缩。新链保原 Work ID、预算和回执，`chain_links` 记录 from／to／reason；合同或来源变化时，
+公共或执行压缩；已派发的响应未持久化（journal 停在 `dispatched`）且有待处理的业务输入（`lost_response`，
+原请求不重购；没有新输入时仍报 `work_response_not_persisted`）。新链保原 Work ID、预算和回执，
+`chain_links` 记录 from／to／reason；合同变化与 `lost_response` 的新链带入原 Work 的私有执行检查点
+（`task_material`）与跨链搜索观察，来源守卫失败时二者都不带入。合同或来源变化时，
 旧链未配对的调用按原 effect key 只读对账，不重发。来源守卫与隐私清退仍按原依赖和隐私代次使旧来源失效，
 精确恢复不绕过它们。普通 unknown 仅约束原效果，不阻止续跑。
 本轮已经接纳的精确恢复继续使用其原 read set；下一次激活重新按原回执选择恢复方式。
@@ -388,8 +392,12 @@ revision、web 设置、Profile revision）；来源守卫失败（根 Work 的�
 该轮本地验证、合并及上线证据见[实施交付记录](../operations/work-context-delivery-2026-10-03.md)。
 结果由调用方取得不代表 QQ 已发送；只有实际网关回执可以确认发送。
 
-Journal 保留 dispatched、response、paired 的独立持久边界。不可变媒体只批量插入缺少的 blob，
-按引用差额增删当前 Work 的 refs；其 pending/staged 输入尚未并入 transcript 时仍保留媒体引用。
+Journal 保留 dispatched、response、paired 的独立持久边界。保存只批量插入缺少的对象与 blob，
+按引用差额增删当前 Work 的 refs：manifest 的 `held` 列出它读取的协议对象（transcript 项、
+continuation、pending、metadata、模型观察；压缩未完成时另含压缩前链所持对象），上一版持有而
+新版不再持有的对象释放引用，GC 宽限期后回收，占用随当前链而非唤醒次数累计（#766）。媒体 blob、
+效果回执对象、pending/staged 输入媒体及离线割接保留的旧 journal 所读对象不按差额释放，保留到 Work
+结束、归档或隐私删除；`held` 出现前保存的 manifest 按其字段推出同一集合。
 其他 Work 的引用不被当前保存回收。恢复仍按原 call、response、预算和执行回执，不因减少媒体
 写放大而跳过请求意图、实际响应或成对工具结果的记录。
 
@@ -454,7 +462,8 @@ Compact 已公开同一投影后，业务接纳仍在原 writer 核验来源、�
 接纳后的派生参与反馈保存失败保留错误记录，不阻断业务请求；真实取消和接纳失败仍传播。
 关闭 Work 运行时仍核验原公共来源及已采用补充，不创建 Work 或空租约。新输入的
 ASR 使公共投影失效时，只有原来源核验仍有效才用原冻结字节追加新材料并重建投影
-epoch；模型原请求链不变。准备期间正文、附件或身份变化，不给旧载荷换新来源。
+epoch；模型原请求链不变。公共检查点不覆盖这条新输入，保留原摘要与覆盖点（只有覆盖范围内的来源
+变化才退役检查点，见[会话 Compact](conversation-compact.md)）。准备期间正文、附件或身份变化，不给旧载荷换新来源。
 已占用或过时代际的作用域领取、失效租约的续期和释放可只读拒绝；真实变更仍使用原
 writer 与执行时的 owner/fence/generation/期限条件，不以锁外读取代替 CAS。
 
@@ -599,6 +608,7 @@ update 改写。版本已失效则按下述抢占处理，不接纳。只由 `se
 静默，现在由 WorkScheduler 后台沿原 journal 继续。接纳后再 `manage_task(action=start)` 会得到
 `work_already_active_use_update`，有新输入时才另排独立 Work。
 
+输入版本只在入站事件首次入账后推进：同一入口回执的平台重投（飞书 WS、QQ 官方 resume 至少一次投递）或 App 重发返回 `duplicate_delivery`，不推进版本、不抢占或作废回答原事件的在途轮次，也不再执行命令。
 普通私聊的新用户输入可抢占尚未接纳 Work、尚未开始本地效果且尚未派发原生工具的旧轮。
 入口在 Coordinator guard 内捕获原 token 登记的 task，推进输入版本后只取消该原 task，
 并在 guard 外等待它真正退出；不得延迟按 conversation key 重新找当前请求来取消。
@@ -616,7 +626,7 @@ update 改写。版本已失效则按下述抢占处理，不接纳。只由 `se
 定时 claim 使用每次唯一所有者并续期，首次发生提交时核对原 owner、到期时间和版本。
 会话忙时不分配新 run；已开始的发生在会话锁内取得 Work 租约，同会话用户 Main 排队等待
 会话锁，不因租约忙被丢弃。发生只受 generation 约束，不受此后用户输入版本作废。
-WorkScheduler 按原 Work 恢复激活时同样持有会话锁。会话锁覆盖整次激活，而普通执行已不设
+WorkScheduler 按原 Work 恢复激活时同样持有会话锁；插件后台轮（取得 `background_turn` 后）、SDK `agent.run` 新根激活与插件 Work 恢复也在会话锁内持 Work 租约。会话锁覆盖整次激活，而普通执行已不设
 段上限：一次长的发生或恢复期间，同会话用户 Main 会一直排队到它结束（插话不进入定时发生
 的 Work 时尤其如此）。这是有意的取舍，不另设时长或次数上限；需要时用 `/ai stop` 或取消
 原 Work。原版本与绑定的 canonical 目标保存于既有版本表，新定义只用于
@@ -628,7 +638,9 @@ Main 的读取与内部执行不要求发送路由未暂停，也不按后来的
 实际发送沿共同 Social 路由与发送权限核验，暂停发送仍在发送处生效。
 
 Work、子任务与定时激活的租约由原 task 监督；失效后沿原 Work/run 事实收拢，不新建
-执行身份或清空检查点。只有明确 SQLite BUSY 且 Database 已确认没有提交的续租错误，才沿原租约期限重试；
+执行身份或清空检查点。心跳以发起上次确认续租的时刻加时长作期限下界；到达下界仍未确认续租
+（超时或 BUSY 重试）时结果未知，先读原租约行：仍有效就沿该行期限继续续租，原行已失效或到期
+才中断激活。只有明确 SQLite BUSY 且 Database 已确认没有提交的续租错误才重试；
 LOCKED 不当外部 writer 繁忙；心跳不重放模型、工具或计量。已有 Work 只由共同调度器
 恢复，不再周期扫描 running_runs、步骤游标或 pending_work_id。未接纳 Work 且丢失
 进程的原发生一次记录未知，不重新激活。
@@ -689,7 +701,8 @@ suspended/waiting/failed，App 输入拒绝终态），进入该状态时由 `pr
 failed 的 Work 仍可 resume，未归档的 completed 工作者仍可由父 Work 恢复，二者保留 refs；
 cancelled 工作者不能恢复或接收消息，同样释放。failed 的 Work 也可以 cancel（放弃恢复）：各入口都调用
 `manage_work`，failed → cancelled 后由同一个触发器释放 refs，GC 在宽限期后回收；只取消非终态后代，
-failed/completed 后代保持原状态，它们的 refs 随根 Work 的工作者归档释放；原失败码保留在
+failed/completed 后代保持原状态，它们的 refs 随根 Work 的工作者归档释放（根 completed 或 cancelled 满七天才归档；
+failed 根连同整棵树的 journal、效果、输入、媒体与 refs 保留到 resume 或放弃，与没有子任务的 failed 根一致）；原失败码保留在
 `runtime_work_recovery.failure_json`。`manage_task` 对非当前目标做 cancel/fail/resume 时，如果本次激活已经用
 `get_tasks(id)` 读到它是 failed，普通 Work、子任务、委派记录和中性前台 resume 都以读到的 revision 核对，期间被其他入口改动则返回
 `version_conflict`，不写入任何内容（委派记录的 cancel 在结束记录的写事务里核对，resume 在派发前的重开写事务里核对）；记录只在调用成功或重新读取时结束，冲突后不重新读取的重试仍会冲突；

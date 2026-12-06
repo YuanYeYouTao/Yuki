@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -90,7 +91,6 @@ class Settings(BaseSettings):
     app_host: str = "0.0.0.0"
     app_port: int = 8080
     log_level: str = "INFO"
-    log_message_content: bool = False
     workspace_directory: Path = Path("workspace")
     conversation_media_cache_directory: Path = Path("data/conversation-media-cache")
     social_transfer_directory: Path = Path("social-transfer")
@@ -114,8 +114,6 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = ""
     llm_model: str = ""
-    llm_timeout_seconds: float = 120.0
-    llm_max_retries: int = 2
     execution_trace_retention_days: int = Field(default=14, ge=1, le=365)
     execution_trace_max_payload_bytes: int = Field(
         default=16 * 1024 * 1024, ge=1024, le=64 * 1024 * 1024
@@ -290,9 +288,6 @@ class Settings(BaseSettings):
     plugin_http_max_response_bytes: int = 2_097_152
     plugin_http_timeout_seconds: float = 15.0
     plugin_ai_session_max_history_messages: int = 200
-    plugin_external_event_context_limit: int = 10
-    plugin_external_event_context_characters: int = 6000
-    plugin_external_event_summary_characters: int = 800
 
     web_enabled: bool = True
     web_mode: WebMode | None = None
@@ -424,6 +419,14 @@ class Settings(BaseSettings):
 
     def apply_soul_document(self, document: SoulDocument) -> None:
         self._soul_document = document
+
+    def check_updates(self, updates: Mapping[str, object]) -> None:
+        """Validate these settings with fields replaced, as a startup would, without file I/O.
+
+        Raises the ValidationError a startup with the same values raises; the SOUL file is
+        not read, so the check can run inside a SQLite writer.
+        """
+        _UpdateCheck(_env_file=None, **{**self.model_dump(), **updates})
 
     @property
     def soul(self) -> str:
@@ -584,3 +587,11 @@ class Settings(BaseSettings):
             and self.memory_embedding_base_url.strip()
             and self.memory_embedding_api_key.strip()
         )
+
+
+class _UpdateCheck(Settings):
+    """Settings validation that skips loading the SOUL file; never a running configuration."""
+
+    @model_validator(mode="after")
+    def _load_soul(self) -> Self:
+        return self

@@ -26,11 +26,19 @@ from PIL import Image
 from tests.support.service_dependencies import workspace_service
 from tests.support.workspace_snapshots import artifact_ids
 
-from yuki.domain.messages import AttachmentKind, MessageAttachment
+from yuki.domain.conversations import ScopeType
+from yuki.domain.messages import (
+    AttachmentKind,
+    InboundMessage,
+    MessageAttachment,
+    SenderIdentity,
+)
 from yuki.emoji.library import EmojiLibrary
 from yuki.emoji.sticker_index import StickerIndex
 from yuki.services.image_preprocessor import ImagePreprocessor
 from yuki.services.media_resolver import _media_io
+from yuki.services.vision_rate_limit import VisionRateLimiter
+from yuki.services.vision_service import VisionService
 from yuki.vision.fake import FakeVisionProvider
 from yuki.workspace.files import FileWorkspace
 from yuki.workspace.store import WorkspaceError, WorkspaceStore
@@ -115,11 +123,24 @@ def cached_sticker_source(value, content):
     }
 
 
+# The received message whose sender a new sticker's description is charged to.
+STICKER_MESSAGE = InboundMessage(
+    "sticker-message",
+    "sticker-message",
+    "message",
+    ScopeType.PRIVATE,
+    SenderIdentity("10001"),
+    text="",
+    person_id="sticker-sender",
+)
+
+
 async def seed_cached_sticker(value, content, **arguments):
     """Seed the real shared original; collection itself only copies its cache path."""
     return await value.store_cached(
         **cached_sticker_source(value, content),
         request_id=arguments.pop("request_id", f"test-sticker:{uuid4()}"),
+        message=arguments.pop("message", STICKER_MESSAGE),
         **arguments,
     )
 
@@ -435,9 +456,17 @@ async def test_bad_json_does_not_disable_other_assets(library):
     assert await value.select("broken_tag", platform="qq") is None
 
 
-def attach_caption_provider(value):
-    provider = FakeVisionProvider()
-    value.provider, value.preprocessor = provider, ImagePreprocessor()
+def attach_caption_provider(value, provider=None):
+    """Describe new stickers through a VisionService around ``provider``."""
+    provider = provider or FakeVisionProvider()
+    value.preprocessor = ImagePreprocessor()
+    value.vision = VisionService(
+        provider=provider,
+        resolver=SimpleNamespace(max_download_bytes=20_971_520),
+        preprocessor=value.preprocessor,
+        analyses=None,
+        rate_limiter=VisionRateLimiter(),
+    )
 
     async def runtime():
         return SimpleNamespace(
@@ -448,6 +477,8 @@ def attach_caption_provider(value):
             video_sample_interval_seconds=5,
             thinking_enabled=False,
             thinking_budget=1024,
+            per_user_requests_per_minute=60,
+            per_group_requests_per_minute=60,
         )
 
     value.vision_runtime = runtime
@@ -459,8 +490,12 @@ async def test_concurrent_first_create_has_one_optional_caption(library):
     provider = attach_caption_provider(value)
     source = cached_sticker_source(value, picture())
     first, second = await asyncio.gather(
-        value.store_cached(**source, request_id="first-collection", platform="qq"),
-        value.store_cached(**source, request_id="second-collection", platform="qq"),
+        value.store_cached(
+            **source, request_id="first-collection", platform="qq", message=STICKER_MESSAGE
+        ),
+        value.store_cached(
+            **source, request_id="second-collection", platform="qq", message=STICKER_MESSAGE
+        ),
     )
     await asyncio.gather(*tuple(value._tasks))
     assert first.id == second.id and len(provider.requests) == 1
@@ -481,8 +516,7 @@ async def test_close_cancels_optional_caption_without_retries(library):
         finally:
             cancelled.set()
 
-    attach_caption_provider(value)
-    value.provider = SimpleNamespace(analyze=analyze)
+    attach_caption_provider(value, SimpleNamespace(analyze=analyze))
     asset = await seed_cached_sticker(value, picture(), platform="qq")
     await entered.wait()
     await value.close()

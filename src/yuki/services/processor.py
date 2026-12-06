@@ -39,6 +39,7 @@ from yuki.conversation.ordinary_admission import (
 )
 from yuki.conversation.scope import ConversationTurnSnapshot, runtime_conversation_key
 from yuki.conversation.scope_repository import ConversationScopeRepository
+from yuki.domain.audio import parse_transcripts
 from yuki.domain.conversations import ConversationScope, ScopeType
 from yuki.domain.memory_config import MemoryConfigScope
 from yuki.domain.messages import (
@@ -741,41 +742,6 @@ class MessageProcessor:
         )
         direct_turn = decision.should_respond and not deferred_open
 
-        async def notify() -> TurnToken:
-            return await self._turn_coordinator.notify_message(
-                coordinator_key,
-                TurnOrigin.USER_MESSAGE,
-                observation=not direct_turn,
-                protect_from_observations=direct_turn,
-                preserve_active=(
-                    (
-                        decision.command is CommandName.COMPACT
-                        and self._chat.work_is_active(coordinator_key)
-                    )
-                    or (
-                        self._settings.runtime_work_enabled
-                        and decision.command is None
-                        and direct_match is None
-                        and self._chat.work_is_active(coordinator_key)
-                    )
-                ),
-                preempt_private=(
-                    message.scope_type is ScopeType.PRIVATE
-                    and direct_turn
-                    and decision.command is None
-                    and direct_match is None
-                    and not self._chat.work_is_active(coordinator_key)
-                ),
-            )
-
-        # A non-explicit keeper resend must not advance the version that a
-        # pending source of another real message is waiting on.
-        app_message = (
-            admitted.provider in LOCAL_CLIENT_PLATFORMS
-            and decision.command is None
-            and direct_match is None
-        )
-        turn_token = await notify() if direct_turn and not app_message else None
         has_media_input = any(
             item.kind.value in {"image", "video", "file"}
             for item in (*message.attachments, *message.reply_attachments)
@@ -851,10 +817,36 @@ class MessageProcessor:
             scope_state = appended.scope
         if on_committed is not None:
             on_committed(ScopedAppendResult(event=record, created=created, scope=scope_state))
-        if turn_token is None:
-            if not created:
-                return ProcessResult(False, reason="group_observed")
-            turn_token = await notify()
+        if not created:
+            # A platform redelivery (at-least-once transports) or an app keeper
+            # resend: the original delivery owns its turn. It must neither
+            # advance the input version nor preempt the turn that answers it.
+            return ProcessResult(False, reason="duplicate_delivery")
+        turn_token = await self._turn_coordinator.notify_message(
+            coordinator_key,
+            TurnOrigin.USER_MESSAGE,
+            observation=not direct_turn,
+            protect_from_observations=direct_turn,
+            preserve_active=(
+                (
+                    decision.command is CommandName.COMPACT
+                    and self._chat.work_is_active(coordinator_key)
+                )
+                or (
+                    self._settings.runtime_work_enabled
+                    and decision.command is None
+                    and direct_match is None
+                    and self._chat.work_is_active(coordinator_key)
+                )
+            ),
+            preempt_private=(
+                message.scope_type is ScopeType.PRIVATE
+                and direct_turn
+                and decision.command is None
+                and direct_match is None
+                and not self._chat.work_is_active(coordinator_key)
+            ),
+        )
         message = replace(
             message,
             source_event_id=record.id,
@@ -1643,8 +1635,20 @@ class MessageProcessor:
             if callable(getattr(sender, "resolve_media_file", None))
             else None
         )
+        # A quoted voice the original event already transcribed is not bought again.
+        quoted = (
+            await self._ledger.get_reply_event(
+                message.reply_to_event_id, conversation_id=record.canonical_conversation_id
+            )
+            if message.reply_to_event_id is not None and record.canonical_conversation_id
+            else None
+        )
         with turn_detail("attachment_preparation"):
-            audio = await self._asr.prepare(message, gateway)
+            audio = await self._asr.prepare(
+                message,
+                gateway,
+                quoted=parse_transcripts(quoted.audio_transcript) if quoted is not None else (),
+            )
         if turn_token is not None and not self._turn_coordinator.is_current(turn_token):
             raise TurnInterruptedError("audio_source_superseded")
         if audio.transcript:

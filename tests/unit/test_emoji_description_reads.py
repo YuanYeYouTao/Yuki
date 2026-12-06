@@ -6,9 +6,14 @@ import asyncio
 import hashlib
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
+from yuki.domain.conversations import ScopeType
+from yuki.domain.messages import InboundMessage, SenderIdentity
 from yuki.emoji.library import EmojiLibrary
 from yuki.emoji.models import EmojiAsset
+from yuki.services.vision_rate_limit import VisionRateLimiter
+from yuki.services.vision_service import VisionService
 
 
 def _asset(digest: str) -> EmojiAsset:
@@ -21,6 +26,25 @@ def _asset(digest: str) -> EmojiAsset:
         image_format="BIN",
         byte_size=4,
     )
+
+
+MESSAGE = InboundMessage(
+    "sticker", "sticker", "message", ScopeType.PRIVATE, SenderIdentity("10001"), text=""
+)
+
+
+def _vision(provider) -> VisionService:
+    return VisionService(
+        provider=provider,
+        resolver=SimpleNamespace(max_download_bytes=1024),
+        preprocessor=object(),
+        analyses=None,
+        rate_limiter=VisionRateLimiter(),
+    )
+
+
+async def _runtime():
+    return SimpleNamespace(per_user_requests_per_minute=60, per_group_requests_per_minute=60)
 
 
 class _Sandbox:
@@ -78,17 +102,17 @@ async def test_description_rejects_a_changed_original_and_keeps_the_asset(tmp_pa
             nonlocal analyzed
             analyzed = True
 
-    async def runtime():
-        raise AssertionError("vision was prepared after the source check failed")
-
     library = EmojiLibrary(
         _Workspace(digest),
         preprocessor=object(),
-        provider=Provider(),
-        vision_runtime=runtime,
+        vision=_vision(Provider()),
+        vision_runtime=_runtime,
     )
     asset = _asset(digest)
-    assert await library.describe(asset, source_path=path, expected_sha=digest) is asset
+    assert (
+        await library.describe(asset, message=MESSAGE, source_path=path, expected_sha=digest)
+        is asset
+    )
     assert analyzed is False
 
 
@@ -110,11 +134,11 @@ async def test_cancelled_description_waits_for_the_file_read(tmp_path):
     library = EmojiLibrary(
         _Workspace(digest),
         preprocessor=object(),
-        provider=object(),
-        vision_runtime=lambda: None,
+        vision=_vision(object()),
+        vision_runtime=_runtime,
     )
     task = asyncio.create_task(
-        library.describe(_asset(digest), source_path=path, expected_sha=digest)
+        library.describe(_asset(digest), message=MESSAGE, source_path=path, expected_sha=digest)
     )
     try:
         assert await asyncio.to_thread(started.wait, 2)

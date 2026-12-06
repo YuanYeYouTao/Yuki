@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from dataclasses import replace
 from typing import Any, cast
 from urllib.parse import quote
@@ -22,13 +23,16 @@ from yuki.gateway.social import (
 
 # Native text requests are limited to 150 KB, including JSON escaping.
 _TEXT_REQUEST_BYTES = 150_000
+# Feishu text turns any <at user_id=...> tag into a live mention, @all included. Only
+# resolved native mentions may write one; a tag inside plain text stays literal text.
+_AT_TAG = re.compile(r"<(?=\s*/?\s*at\b)", re.IGNORECASE)
 
 
 def _text_content(message: TransportMessage, app_id: str | None = None) -> str:
     pieces: list[str] = []
     cursor = 0
     for mention in message.mentions:
-        pieces.append(message.text[cursor : mention.text_start])
+        pieces.append(_AT_TAG.sub("&lt;", message.text[cursor : mention.text_start]))
         if mention.kind == "all":
             account = "all"
         else:
@@ -40,7 +44,7 @@ def _text_content(message: TransportMessage, app_id: str | None = None) -> str:
         label = html.escape(message.text[mention.text_start : mention.text_end])
         pieces.append(f'<at user_id="{html.escape(account, quote=True)}">{label}</at>')
         cursor = mention.text_end
-    pieces.append(message.text[cursor:])
+    pieces.append(_AT_TAG.sub("&lt;", message.text[cursor:]))
     return json.dumps({"text": "".join(pieces)}, ensure_ascii=False, separators=(",", ":"))
 
 
