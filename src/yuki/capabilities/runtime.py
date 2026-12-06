@@ -61,11 +61,6 @@ class TurnCapabilityRuntime:
     def callable_capability_ids(self) -> frozenset[str]:
         return self._authorized.requestable_ids
 
-    def validate_call(self, name: str, arguments_json: str) -> tuple[bool, str | None]:
-        """Boolean admission view retained for policy probes, without losing execution detail."""
-        result = self.validate_call_result(name, arguments_json)
-        return result.ok, result.error_category
-
     def validate_call_result(self, name: str, arguments_json: str) -> CapabilityValidationResult:
         if self._authorized.catalog.by_model_name(name) is None:
             return CapabilityValidationResult(False, UNDECLARED_TOOL, "tool is not declared")

@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import insert, select, update
 from tests.support.event_seed import seed_event
+from tests.support.rebuild_receipts import remaining_item_receipt_count
 from tests.unit.test_memory_rebuild import _admin, _service
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
@@ -178,20 +179,20 @@ async def test_page_and_affected_item_boundaries_keep_other_run_untouched(
         )
         == 1
     )
-    assert await repository.remaining_item_receipt_count(seed.public_id) == 128
+    assert await remaining_item_receipt_count(database, seed.public_id) == 128
     assert (
         await repository.complete_item_receipts(
             seed.public_id, include_failed_live_jobs=False, limit=128
         )
         == 128
     )
-    assert await repository.remaining_item_receipt_count(seed.public_id) == 0
+    assert await remaining_item_receipt_count(database, seed.public_id) == 0
     async with database.immediate_session():
         assert (
             await repository.complete_item_receipts(seed.public_id, include_failed_live_jobs=False)
             == 0
         )
-    assert await repository.remaining_item_receipt_count(other.public_id) == 1
+    assert await remaining_item_receipt_count(database, other.public_id) == 1
     async with database.read_session() as session:
         assert (
             await session.scalar(
@@ -402,7 +403,7 @@ async def test_sweep_without_commit_rows_keeps_run_active_until_last_page(
         # This public return counts proposals, while receipt-only work still
         # progresses and must not end the run before all pages are settled.
         assert await service.process_commit_once(run) == 0
-        assert await service.repository.remaining_item_receipt_count(seed.public_id) == max(
+        assert await remaining_item_receipt_count(database, seed.public_id) == max(
             0, 45 - (tick + 1) * 20
         )
         current = await service.repository.get_run(seed.public_id)

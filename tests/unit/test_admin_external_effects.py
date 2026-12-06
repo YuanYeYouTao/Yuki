@@ -88,7 +88,7 @@ async def test_prewrite_model_failure_is_failed_and_new_request_can_apply(admin,
     )
     assert applied.status_code == 200, applied.text
     assert applied.json()["data"]["success"]
-    assert api.commands.model.files.loaded_catalog.profiles["main"].model == "recovered-model"
+    assert api.commands.model.files._catalog.profiles["main"].model == "recovered-model"
 
 
 async def test_unknown_enable_does_not_block_new_explicit_stop(admin, monkeypatch):

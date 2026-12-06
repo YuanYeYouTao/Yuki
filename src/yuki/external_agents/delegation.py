@@ -1049,13 +1049,6 @@ async def _unowned_waits(
     return waits_found
 
 
-async def session_native_id(reader: AsyncSession, session_id: str | None) -> str | None:
-    if session_id is None:
-        return None
-    row = await reader.get(AgentSessionModel, session_id)
-    return row.native_id if row is not None else None
-
-
 def card_text(card: dict[str, Any]) -> str:
     return encode_card(card)
 

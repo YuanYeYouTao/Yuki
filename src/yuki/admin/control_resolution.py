@@ -15,7 +15,6 @@ from yuki.domain.identity import PersonId, PrincipalId, RequestId, SpaceId
 from yuki.identity.authority import person_is_superuser
 from yuki.identity.db_models import (
     CanonicalPersonModel,
-    CanonicalSpaceModel,
     IdentityBindingModel,
     SpaceBindingModel,
 )
@@ -175,13 +174,6 @@ class ControlAccess:
             person_id=PersonId.parse(person.id),
             storage_user_id=person.id,
         )
-
-    async def space_target(self, space_id: str) -> SpaceControlTarget:
-        async with self._database.read_session() as session:
-            space = await session.get(CanonicalSpaceModel, space_id)
-            if space is None:
-                raise ValueError("没有找到该 Space。")
-        return SpaceControlTarget(space_id=SpaceId.parse(space.id), storage_group_id=space.id)
 
     async def recovery_space_target(self, group_id: str, *, platform: str) -> SpaceControlTarget:
         """Native recovery may target a group before a Space is bound."""

@@ -9,6 +9,7 @@ from tests.support.compact_delivery_evidence import (
     compact_evidence as capture_compact_evidence,
 )
 from tests.support.event_seed import seed_scoped_event
+from tests.support.prompt_snapshot import load_prompt_snapshot
 from tests.support.social_identity_cases import social_env
 
 from yuki.conversation.frozen_fragments import FrozenFragments
@@ -77,7 +78,7 @@ async def test_public_compact_checkpoint_survives_projection_cache_eviction(
         )
         async with database.immediate_session() as session:
             await publication(session)
-        snapshot = await ConversationScopeRepository(database).load_prompt_snapshot(owner)
+        snapshot = await load_prompt_snapshot(ConversationScopeRepository(database), owner)
     owner_version, owner_events = await ledger.read_scope_context(owner, limit=100)
     assert await projections.invalidation_reason(owner_version.conversation_id) == "capacity"
     assert snapshot.checkpoint_text == "Paid public checkpoint"
@@ -649,7 +650,7 @@ async def test_status_does_not_report_source_invalidated_checkpoint(database, tm
             .where(ChatEventModel.id == coverage)
             .values(content="source corrected after checkpoint")
         )
-    effective = await ConversationScopeRepository(database).load_prompt_snapshot(scope)
+    effective = await load_prompt_snapshot(ConversationScopeRepository(database), scope)
     assert effective.checkpoint_text == ""
     sender = MemorySender()
     await harness.processor.handle(
@@ -741,7 +742,7 @@ async def test_paid_public_recovery_keeps_newer_checkpoint_after_cache_eviction(
     )
     async with database.immediate_session() as writer:
         await eviction(writer)
-    snapshot = await ConversationScopeRepository(database).load_prompt_snapshot(scope)
+    snapshot = await load_prompt_snapshot(ConversationScopeRepository(database), scope)
     assert snapshot.checkpoint_text == "Later adopted checkpoint"
     assert snapshot.effective_coverage == latest_coverage
     assert not snapshot.raw_events
@@ -766,7 +767,7 @@ async def test_paid_public_recovery_keeps_newer_checkpoint_after_cache_eviction(
     recovered_publication = await public_compact_publication(repository, recovered, summary)
     async with database.immediate_session() as writer:
         await recovered_publication(writer)
-    after = await ConversationScopeRepository(database).load_prompt_snapshot(scope)
+    after = await load_prompt_snapshot(ConversationScopeRepository(database), scope)
     print(
         {
             "checkpoint_before_cache_eviction": "Later adopted checkpoint",

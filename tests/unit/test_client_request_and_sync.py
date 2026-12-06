@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import func, select
 from tests.integration.test_client_continuation import live
 from tests.support.event_seed import seed_scoped_event
+from tests.support.person_forget import delete_person
 from tests.unit.test_admin_api import admin as admin_fixture
 from tests.unit.test_app_messages import app_env as app_fixture
 from tests.unit.test_app_messages import drain
@@ -142,7 +143,7 @@ async def test_unreadable_old_request_does_not_block_home_other_requests_or_watc
         try:
             old = await client.prepare_input(original.row["id"], "original accepted input")
             assert (await client.submit(old))["state"] == "accepted"
-            assert await env.harness.profiles.delete_person("1002")
+            assert await delete_person(env.harness.profiles, "1002")
             assert await original.repository.get(original.row["id"]) is None
             current = await client.prepare_message("a new independent request")
             await client.submit(current)

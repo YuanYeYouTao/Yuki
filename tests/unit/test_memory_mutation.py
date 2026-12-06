@@ -14,6 +14,7 @@ from tests.conftest import make_settings
 from tests.support.account_observations import apply_observations, profile_message
 from tests.support.canonical_identity import ensure_person, ensure_space
 from tests.support.event_seed import seed_event
+from tests.support.person_forget import delete_person
 from tests.support.service_dependencies import tool_dependencies
 
 from yuki.domain.conversations import ScopeType
@@ -1844,7 +1845,7 @@ async def test_historical_social_read_policy_is_consistent_without_evidence_expa
             user_id=people_ids["1001"], group_id=None
         ),
     )
-    assert await people.delete_person("1001")
+    assert await delete_person(people, "1001")
     forgotten = (
         await tools.execute(
             "search_memory",

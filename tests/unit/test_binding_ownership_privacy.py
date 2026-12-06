@@ -8,6 +8,7 @@ from sqlalchemy import select
 from tests.support.canonical_identity import ensure_person
 from tests.support.event_seed import seed_scoped_event
 from tests.support.memory_identity import transfer_account
+from tests.support.person_forget import delete_person
 from tests.support.person_merge import merge_persons
 from tests.support.social_identity_cases import social_env
 from tests.unit.test_client_identity import code_for
@@ -130,7 +131,7 @@ async def test_transfer_erases_only_selected_person_and_source_period(database, 
     work_before = await work.get(accepted["id"])
     people = PeopleRepository(database, memory_rebuilds=MemoryRebuildRepository(database))
     if forget_current:
-        assert await people.delete_person("1001")
+        assert await delete_person(people, "1001")
     else:
         assert await people.delete_person_id(old_person)
     assert await work.get(accepted["id"]) == work_before

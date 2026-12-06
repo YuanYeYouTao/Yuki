@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
+from tests.support.prompt_snapshot import load_prompt_snapshot
 
 from yuki.admin.config_service import RuntimeConfigService
 from yuki.config import Settings
@@ -185,7 +186,9 @@ def test_scope_snapshot_reads_selected_checkpoint_and_all_raw_suffix(tmp_path, m
         database = Database(url)
         try:
             repository = ConversationScopeRepository(database)
-            snapshot = await repository.load_prompt_snapshot(ConversationScope.private("test", "0"))
+            snapshot = await load_prompt_snapshot(
+                repository, ConversationScope.private("test", "0")
+            )
             assert snapshot.scope.id == identities[0]
             assert snapshot.checkpoint_text == "legacy checkpoint 0"
             assert snapshot.effective_coverage == 5
@@ -194,8 +197,8 @@ def test_scope_snapshot_reads_selected_checkpoint_and_all_raw_suffix(tmp_path, m
                 "original event 6",
                 "original event 8",
             )
-            prefix = await repository.load_prompt_snapshot(
-                ConversationScope.private("test", "0"), before_event_id=7
+            prefix = await load_prompt_snapshot(
+                repository, ConversationScope.private("test", "0"), before_event_id=7
             )
             assert tuple(row.id for row in prefix.raw_events) == (6,)
             settings = Settings(_env_file=None)
@@ -229,7 +232,7 @@ def test_scope_snapshot_reads_selected_checkpoint_and_all_raw_suffix(tmp_path, m
                 connection.execute(
                     "UPDATE chat_events SET audio_transcript='new source' WHERE id=6"
                 )
-            newer = await repository.load_prompt_snapshot(ConversationScope.private("test", "0"))
+            newer = await load_prompt_snapshot(repository, ConversationScope.private("test", "0"))
             assert newer.checkpoint_text == "legacy checkpoint 0"
             assert tuple(row.id for row in newer.raw_events) == (6, 8)
             # A covered event's change retires the checkpoint.
@@ -237,7 +240,7 @@ def test_scope_snapshot_reads_selected_checkpoint_and_all_raw_suffix(tmp_path, m
                 connection.execute(
                     "UPDATE chat_events SET audio_transcript='new source' WHERE id=4"
                 )
-            changed = await repository.load_prompt_snapshot(ConversationScope.private("test", "0"))
+            changed = await load_prompt_snapshot(repository, ConversationScope.private("test", "0"))
             assert changed.checkpoint_text == ""
             assert tuple(row.id for row in changed.raw_events) == (2, 4, 6, 8)
         finally:

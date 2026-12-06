@@ -343,9 +343,6 @@ class PersistentManager:
                 return int(line.split()[1]) * 1024
         return 0
 
-    def state_path(self, identity: str) -> Path:
-        return self.runtime_root / identifier(identity) / "state"
-
     def read_state_file(
         self, identity: str, name: str, *, offset: int = 0, limit: int = 32768
     ) -> bytes:

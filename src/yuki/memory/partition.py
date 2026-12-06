@@ -79,29 +79,6 @@ def format_canonical_memory_partition(
     return f"{PERSON_PREFIX}{person_id}" if person_id else f"{SPACE_PREFIX}{space_id}"
 
 
-def parse_canonical_memory_partition(value: str) -> MemoryPartition:
-    raw = str(value or "").strip()
-    if not raw:
-        raise MemoryPartitionResolutionError("missing_owner")
-    if raw.startswith(("private:", "group:", "bot:")):
-        raise MemoryPartitionResolutionError("legacy_or_conversation_key")
-    if is_uuid4(raw):
-        raise MemoryPartitionResolutionError("conversation_uuid")
-    if raw.startswith(PERSON_PREFIX):
-        person_id = raw[len(PERSON_PREFIX) :]
-        if not is_uuid4(person_id):
-            raise MemoryPartitionResolutionError("malformed_uuid")
-        return MemoryPartition(
-            value=f"{PERSON_PREFIX}{person_id}", person_id=person_id, space_id=None
-        )
-    if raw.startswith(SPACE_PREFIX):
-        space_id = raw[len(SPACE_PREFIX) :]
-        if not is_uuid4(space_id):
-            raise MemoryPartitionResolutionError("malformed_uuid")
-        return MemoryPartition(value=f"{SPACE_PREFIX}{space_id}", person_id=None, space_id=space_id)
-    raise MemoryPartitionResolutionError("malformed_partition")
-
-
 async def resolve_active_person_id(
     session: AsyncSession, user_id: str | None, *, platform: str = IDENTITY_PLATFORM
 ) -> str:

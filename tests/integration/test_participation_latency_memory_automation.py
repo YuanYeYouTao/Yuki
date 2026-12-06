@@ -20,6 +20,7 @@ from tests.integration.test_self_automation_delivery import (
     test_self_scheduled_work_memory_keeps_original_version_after_task_update as seed_child,
 )
 from tests.support.automation_unified_delivery_helpers import setup_run
+from tests.support.self_initiative_facts import read_self_initiative_facts
 from tests.unit import test_memory_mutation as memory_case
 from tests.unit import test_participation_legacy_runs as legacy_case
 from tests.unit.test_self_initiative_memory import _service
@@ -39,7 +40,7 @@ from yuki.memory.mutation.models import (
     MemoryMutationTarget,
     SelfMemoryVisibilityMode,
 )
-from yuki.memory.self_origin import read_self_initiative_facts, read_self_initiative_revisions
+from yuki.memory.self_origin import read_self_initiative_revisions
 from yuki.persistence.models import (
     ChatEventModel,
     MemoryEvidenceModel,

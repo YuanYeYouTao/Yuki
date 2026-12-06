@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import func, select
 from tests.support.automation_unified_delivery_helpers import sent, setup_run
 from tests.support.runtime_execution import make_work_resumer
+from tests.support.self_initiative_facts import read_self_initiative_facts
 from tests.support.service_dependencies import workspace_service
 from tests.support.work_runner_helpers import derive_business_child
 
@@ -17,7 +18,6 @@ from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
 from yuki.domain.tool_actor import ToolActor
 from yuki.memory.authorized_scope import AuthorizedMemoryScope
 from yuki.memory.models import MemoryScopeType
-from yuki.memory.self_origin import read_self_initiative_facts
 from yuki.persistence.models import (
     ChatEventModel,
     MemoryMutationReceiptModel,
@@ -390,6 +390,7 @@ async def test_self_scheduled_work_memory_keeps_original_version_after_task_upda
     mutations, facts, _, _ = _service(database, self_memory_enabled=True)
     case.chat._tools._memory_mutations = mutations
     case.chat._tool_receipts = ToolReceiptRepository(database)
+
     def parent_response(request):
         calls = (
             ToolCall(

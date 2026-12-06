@@ -588,34 +588,6 @@ class WorkWaitRepository:
         )
         return int(entry[0]) if entry else None
 
-    async def match_event(
-        self,
-        *,
-        event_id: int,
-        kind: str,
-        on_delivery: Callable[[AsyncSession, int], Awaitable[None]] | None = None,
-        prepare_source: Callable[[], Awaitable[bool]] | None = None,
-    ) -> int | None:
-        if kind not in {"conversation", "plugin_event"}:
-            raise ValueError("invalid_wait_event_kind")
-        async with self.repository.database.read_session() as reader:
-            conversation_id = await reader.scalar(
-                select(ChatEventModel.canonical_conversation_id).where(
-                    ChatEventModel.id == event_id
-                )
-            )
-            if conversation_id is None:
-                return None
-            prepared = await self.prepare_event_waits(reader, conversation_id)
-        return await self._match_prepared_event(
-            event_id=event_id,
-            kind=kind,
-            conversation_id=conversation_id,
-            prepared=prepared,
-            on_delivery=on_delivery,
-            prepare_source=prepare_source,
-        )
-
     async def _match_prepared_event(
         self,
         *,

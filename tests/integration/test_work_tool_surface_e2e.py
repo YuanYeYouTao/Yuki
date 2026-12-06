@@ -24,6 +24,7 @@ import pytest
 from sqlalchemy import select
 from tests.support.automation_unified_delivery_helpers import setup_run
 from tests.support.social_identity_cases import social_env
+from tests.support.work_waits import match_event
 
 from yuki.automation.models import AutomationStatus
 from yuki.capabilities.validation import JsonSchemaCapabilityValidator
@@ -261,7 +262,7 @@ async def test_wait_for_subtask_or_message_or_plugin_event(database, tmp_path, s
             native_message_id="next-human",
             content="新的消息",
         )
-        delivered = await waits.match_event(event_id=event_id, kind="conversation")
+        delivered = await match_event(waits, event_id=event_id, kind="conversation")
     else:
         event_id = await _event(
             database,
@@ -280,7 +281,7 @@ async def test_wait_for_subtask_or_message_or_plugin_event(database, tmp_path, s
             external_target_id="20001",
             external_resume_wait=True,
         )
-        delivered = await waits.match_event(event_id=event_id, kind="plugin_event")
+        delivered = await match_event(waits, event_id=event_id, kind="plugin_event")
     assert delivered
     observed = await waits.describe(control.current["id"])
     matched = [c["kind"] for c in observed["conditions"] if c.get("matched")]

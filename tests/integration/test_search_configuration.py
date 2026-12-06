@@ -129,7 +129,7 @@ async def test_admin_apply_persists_native_defaults_and_dispatches_original_prov
     web = WebModule(
         files._settings.web,
         lifecycle=LifecycleRegistry(),
-        catalog=files.loaded_catalog,
+        catalog=files._catalog,
         clients=models._pool,
     )
     provider = web.build().provider
@@ -156,7 +156,7 @@ async def test_admin_apply_persists_native_defaults_and_dispatches_original_prov
         assert applied.status_code == 200, applied.text
         assert applied.json()["data"]["effective_state"]["status"] == "applied"
         assert (await client.post("/admin/v1/models/apply", json=body)).json() == applied.json()
-        catalog = files.loaded_catalog
+        catalog = files._catalog
         assert catalog.profiles["main"].protocol is ModelProtocol(protocol)
         assert catalog.profiles["main"].model == "selected-model"
         restarted = load_model_profile_catalog(

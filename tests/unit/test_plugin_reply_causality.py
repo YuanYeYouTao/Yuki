@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 import pytest
+from tests.support.prompt_snapshot import load_prompt_snapshot
 
 from yuki.conversation.hydrate import ensure_canonical_conversation
 from yuki.domain.conversations import ConversationScope
@@ -140,8 +141,8 @@ async def test_raw_reply_names_its_cause_after_source_is_covered(
 
     from yuki.conversation.scope_repository import ConversationScopeRepository
 
-    snapshot = await ConversationScopeRepository(database).load_prompt_snapshot(
-        ConversationScope.private("8000", "1001")
+    snapshot = await load_prompt_snapshot(
+        ConversationScopeRepository(database), ConversationScope.private("8000", "1001")
     )
 
     assert len(snapshot.raw_events) == 1

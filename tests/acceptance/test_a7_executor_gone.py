@@ -166,7 +166,7 @@ async def test_a7_executor_gone_is_told_once_and_never_redispatched(tmp_path):
             sessions = [op["session_id"] for op in ops if op["session_id"]]
             if not sessions:
                 return None
-            from yuki.external_agents.delegation import session_native_id
+            from tests.acceptance.harness import session_native_id
 
             async with stack.database.read_session() as reader:
                 native = await session_native_id(reader, sessions[0])
@@ -200,7 +200,7 @@ async def test_a7_executor_gone_is_told_once_and_never_redispatched(tmp_path):
         await asyncio.sleep(5)  # the owner closes at the turn boundary
         ops = await stack.operations(record)
         session = next(op["session_id"] for op in ops if op["session_id"])
-        from yuki.external_agents.delegation import session_native_id
+        from tests.acceptance.harness import session_native_id
 
         async with stack.database.read_session() as reader:
             native = await session_native_id(reader, session)

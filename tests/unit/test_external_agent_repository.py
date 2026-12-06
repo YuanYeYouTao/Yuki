@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from sqlalchemy import func, select
+from tests.support.agent_executions import remember_execution
 from tests.support.client_identity import client_identity_service
 from tests.unit.test_external_agent_work import case as work_case
 
@@ -414,8 +415,8 @@ async def test_conflicting_device_reference_never_redirects_a_native_resource(na
     if action == "get":
         args["session_id"] = native.session
     elif action == "steer":
-        args["execution_id"] = await native.repository.remember_execution(
-            native.session, "native-turn"
+        args["execution_id"] = await remember_execution(
+            native.repository, native.session, "native-turn"
         )
     with pytest.raises(ValueError, match="external_agent_target_mismatch"):
         await native.service.execute(args, "conflicting-device", native.source)
@@ -670,7 +671,7 @@ async def test_dispatch_disconnect_keeps_original_operation_unknown_without_new_
     arguments = {
         "action": "steer",
         "instance_id": native.instance,
-        "execution_id": await native.repository.remember_execution(native.session, "native-turn"),
+        "execution_id": await remember_execution(native.repository, native.session, "native-turn"),
         "prompt": "keep going",
     }
     result = await native.service.execute(arguments, "uncertain-original", native.source)
@@ -887,7 +888,7 @@ async def test_revocation_during_intent_preparation_cannot_dispatch_on_an_old_co
         return await prepare_operation(**arguments)
 
     monkeypatch.setattr(native.service.repository, "prepare", blocked_prepare)
-    execution_id = await native.repository.remember_execution(native.session, "native-turn")
+    execution_id = await remember_execution(native.repository, native.session, "native-turn")
     execution = asyncio.create_task(
         native.service.execute(
             {"action": "steer", "execution_id": execution_id, "prompt": "continue"},

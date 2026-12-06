@@ -848,26 +848,6 @@ class MemoryRebuildRepository:
             limit=limit,
         )
 
-    async def remaining_item_receipt_count(self, public_id: str) -> int:
-        """Keep the run active until all bounded receipt pages have settled."""
-
-        async with self.database.read_session() as session:
-            return int(
-                await session.scalar(
-                    select(func.count())
-                    .select_from(MemoryRebuildItemModel)
-                    .join(
-                        MemoryRebuildRunModel,
-                        MemoryRebuildRunModel.id == MemoryRebuildItemModel.run_id,
-                    )
-                    .where(
-                        MemoryRebuildRunModel.public_id == public_id,
-                        MemoryRebuildItemModel.status.in_(READY_STATUSES),
-                    )
-                )
-                or 0
-            )
-
     async def reset_failed(
         self, public_id: str, *, session: AsyncSession | None = None
     ) -> MemoryRebuildRunStatus:

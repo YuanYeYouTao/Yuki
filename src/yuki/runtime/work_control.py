@@ -1579,11 +1579,6 @@ class WorkControl:
             state["recent_work"] = recent
         return state
 
-    async def available_work(self) -> list[dict[str, Any]]:
-        from yuki.runtime.work_queries import WorkQueries
-
-        return await WorkQueries(self.repository).available(self.lease, self.source)
-
     async def settle(self, *, pending_inputs: bool) -> None:
         from yuki.runtime.work_supervisor import settle
 

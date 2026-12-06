@@ -38,7 +38,7 @@ from tests.support.model_profiles import write_fake_profiles
 from yuki.client_api.http import attach_client_api
 from yuki.container import ApplicationContainer
 from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
-from yuki.external_agents.db_models import AgentEventModel, AgentOperationModel
+from yuki.external_agents.db_models import AgentEventModel, AgentOperationModel, AgentSessionModel
 from yuki.external_agents.http import attach_external_agent_api
 from yuki.identity.canonical_repository import (
     create_presence,
@@ -740,6 +740,13 @@ async def until(read: Callable[[], Awaitable[Any]], limit: float = 60, every: fl
             if value:
                 return value
             await asyncio.sleep(every)
+
+
+async def session_native_id(reader: Any, session_id: str | None) -> str | None:
+    if session_id is None:
+        return None
+    row = await reader.get(AgentSessionModel, session_id)
+    return row.native_id if row is not None else None
 
 
 def write_artifact(name: str, payload: dict[str, Any]) -> Path:

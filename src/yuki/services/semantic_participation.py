@@ -467,10 +467,6 @@ class SemanticParticipationService:
 
         await observe_main_response(self, runtime, request_sequence, response, delta)
 
-    def control_model_parameters(self) -> AutonomyParameters:
-        """Return the immutable profile actually in use; do not refresh or tick."""
-        return self._model_parameters
-
     async def health(self) -> dict[str, object]:
         return {
             "running": self._task is not None and not self._task.done(),

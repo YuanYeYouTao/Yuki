@@ -1008,7 +1008,7 @@ async def test_admin_snapshot_round_trips_fallbacks(admin):
     )
     assert applied.status_code == 200, applied.text
     files = api.commands.model.files
-    assert files.loaded_catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ("backup",)
+    assert files._catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ("backup",)
 
     # F18: Desktop reads the snapshot and saves it back unchanged.
     shown = (await client.get("/admin/v1/models")).json()["data"]
@@ -1017,7 +1017,7 @@ async def test_admin_snapshot_round_trips_fallbacks(admin):
         "/admin/v1/models/apply", json=command(shown["revision"], document=shown["document"])
     )
     assert saved.status_code == 200, saved.text
-    assert files.loaded_catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ("backup",)
+    assert files._catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ("backup",)
     assert "[fallbacks]" in files._settings.model_profiles_file.read_text(encoding="utf-8")
 
     # F19 through the management entry: an invalid chain is refused, the file is kept.
@@ -1027,7 +1027,7 @@ async def test_admin_snapshot_round_trips_fallbacks(admin):
         "/admin/v1/models/apply", json=command(latest["revision"], document=invalid)
     )
     assert refused.status_code == 422, refused.text
-    assert files.loaded_catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ("backup",)
+    assert files._catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ("backup",)
     # F28: an older client's document without the field keeps the chain; an explicit
     # empty mapping clears it.
     latest = (await client.get("/admin/v1/models")).json()["data"]
@@ -1036,14 +1036,14 @@ async def test_admin_snapshot_round_trips_fallbacks(admin):
         "/admin/v1/models/apply", json=command(latest["revision"], document=older)
     )
     assert kept.status_code == 200, kept.text
-    assert files.loaded_catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ("backup",)
+    assert files._catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ("backup",)
     latest = (await client.get("/admin/v1/models")).json()["data"]
     cleared = await client.post(
         "/admin/v1/models/apply",
         json=command(latest["revision"], document=dict(latest["document"], fallbacks={})),
     )
     assert cleared.status_code == 200, cleared.text
-    assert files.loaded_catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ()
+    assert files._catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ()
     assert "[fallbacks]" not in files._settings.model_profiles_file.read_text(encoding="utf-8")
     RESULTS["F18_admin_snapshot_round_trip"] = {
         "snapshot_fallbacks": shown["document"]["fallbacks"],
