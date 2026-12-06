@@ -238,7 +238,19 @@ async def manage_work(
             )
             if parent is not None:
                 # The mailbox stores actual stop evidence without granting new
-                # input authority or reviving a suspended/terminal parent.
+                # input authority or reviving a suspended/terminal parent. The
+                # child's result watermark moves with it, so maintenance does
+                # not publish this revision a second time.
+                await session.execute(
+                    update(children)
+                    .where(children.c.work_id == identity)
+                    .values(
+                        notified_revision=revision + 1,
+                        result_json=encode_json(
+                            {"child_id": identity, "state": state, "text": stopped_reason}
+                        ),
+                    )
+                )
                 await deliver_notices(
                     session,
                     [

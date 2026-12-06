@@ -83,7 +83,7 @@ child 使用自己的 lease，在取得执行权后复用 root 的激活监督�
 根任务未结束时保留子任务；终态归档按真实引用与保留期清理；仍暂停或等待的后代保留恢复资料，不能因父任务结束顺带归档。
 归档 ID 明确返回已归档，不自动创建替代 Agent。
 
-子任务完成不强制附加正文；原目标资料与效果、产物交付查询保留，业务结束沿原决定提交。activation 结算后，父输入与完成回执只读取已提交 Work 行（completed 读 `sync_result`，failed 读原因），通知前崩溃由 maintain 按 notified_revision 收拢同一结果。完成回执保存结果摘要，不再次复制完整 Work checkpoint。仅单项 `result` 查询按原
+子任务完成不强制附加正文；原目标资料与效果、产物交付查询保留，业务结束沿原决定提交。activation 结算后，父输入与完成回执只读取已提交 Work 行（completed 读 `sync_result`，failed 读原因），通知前崩溃由 maintain 按 notified_revision 收拢同一结果；管理端 cancel/fail 在写父通知的同一 writer 推进 notified_revision 与结果摘要，maintain 不再重发该版本。完成回执保存结果摘要，不再次复制完整 Work checkpoint。仅单项 `result` 查询按原
 child Work ID、父子归属和通知 revision 读取对应 checkpoint；恢复后的新版本不冒充
 旧结果。状态与列表查询不加载大笔记，旧已归档结果中已有的快照仍保留。
 
