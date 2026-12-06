@@ -112,11 +112,6 @@ class SoulResult(BaseModel):
     replay: bool | None = None
 
 
-class PublicProblem(BaseModel):
-    model_config = ConfigDict(extra="allow")
-    code: str
-
-
 class ComputerControlView(BaseModel):
     holder: Literal["none", "agent", "human"]
     lease_id: str | None = None
