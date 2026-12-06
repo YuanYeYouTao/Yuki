@@ -64,6 +64,16 @@ F32 a Chat Completions fallback is accepted for a head of another protocol: its 
     which (Responses) refuses that tool history (owner decision 2026-11-23: refuse at
     configuration time, no other follow state).
 
+Added for #763 (a resend of a possibly accepted request bills it twice), each protocol
+with ``max_retries=2``:
+
+F33 a read timeout, a reply cut mid-body or HTTP 504 (outcome unknown) is resent within
+    the hop: more than one physical request reaches the upstream;
+F34 a refused connection or HTTP 503 (certainly not accepted) is no longer resent up to
+    ``max_retries``;
+F35 the surfaced error category of an unknown outcome changes (read timeout stays
+    ``LLMTimeoutError``, a cut reply and 504 stay ``LLMUnavailableError``).
+
 F7 (empty answer, truncation, content rejection) is the same non-switch rule as the
 HTTP 400 case of F5; F22 (public compact) has no continuation and follows F2, an
 execution compact carries one and follows F8.
@@ -149,10 +159,17 @@ NON_TRIGGERS = (
     "http504",
     "read_timeout_then_refused",
 )
+PROTOCOLS = ("chat_completions", "responses", "anthropic_messages", "gemini")
+RETRY_CASES = ("read_timeout", "cut_reply", "http504", "http503", "refused")
 EXPECTED = (
     "F1_empty_chain_unchanged",
     *(f"F2_F4_switch[{name}]" for name in TRIGGERS),
     *(f"F5_F6_no_switch[{name}]" for name in NON_TRIGGERS),
+    *(
+        f"F33_F35_retry[{protocol}-{case}]"
+        for protocol in PROTOCOLS
+        for case in RETRY_CASES
+    ),
     "F8_F9_F10_work_follows_fallback",
     "F11_new_chain_starts_at_head",
     "F12_F14_hop_prechecks",
@@ -594,6 +611,66 @@ async def test_unknown_or_request_shaped_failure_never_switches(database, phases
         "cause": type(error.__cause__).__name__ if error.__cause__ else None,
         "head_requests": upstream.requests,
         "fallback_requests": fallback.requests,
+    }
+
+
+# --------------------------------------------------------------------------- F33-F35
+
+
+def _protocol_profile(url: str, protocol: str) -> ModelProfile:
+    provider = {"anthropic_messages": "anthropic", "gemini": "gemini"}.get(protocol, "openai")
+    extra: dict[str, Any] = {"thinking_enabled": False} if protocol == "anthropic_messages" else {}
+    return _profile(
+        "head",
+        url,
+        protocol=protocol,
+        provider=provider,
+        timeout_seconds=0.5,
+        max_retries=2,
+        **extra,
+    )
+
+
+@pytest.mark.parametrize("protocol", PROTOCOLS)
+@pytest.mark.parametrize("case", RETRY_CASES)
+async def test_transport_retry_resends_only_unaccepted_requests(database, case, protocol):
+    upstream = {
+        # Answers only after the read timeout; a resend would get (and pay for) a reply.
+        "read_timeout": _Upstream(("slow", 2.0), CHAT_REPLY),
+        "cut_reply": _Upstream("cut"),
+        "http504": _Upstream(504),
+        "http503": _Upstream(503),
+    }.get(case)
+    if upstream is None:
+        url = await _refused_url()
+        executor = _executor(database, _protocol_profile(url, protocol))
+        error, _response = await _outcome(executor)
+        await executor.close()
+    else:
+        async with upstream as url:
+            executor = _executor(database, _protocol_profile(url, protocol))
+            error, _response = await _outcome(executor)
+            await executor.close()
+    expected_requests = 3 if case in {"http503", "refused"} else 1
+    expected_error = {
+        "read_timeout": LLMTimeoutError,
+        "cut_reply": LLMUnavailableError,
+        "http504": LLMUnavailableError,
+        "http503": LLMUnavailableError,
+        "refused": LLMUnavailableError,
+    }[case]
+    (row,) = await _rows(database)
+    physical = {
+        "upstream_requests": upstream.requests if upstream is not None else None,
+        "physical_request_count": row["physical_request_count"],
+    }
+    assert type(error) is expected_error, (error, physical)
+    assert row["physical_request_count"] == expected_requests, physical
+    if upstream is not None:
+        assert upstream.requests == expected_requests, physical
+    RESULTS[f"F33_F35_retry[{protocol}-{case}]"] = {
+        "error": type(error).__name__,
+        **physical,
     }
 
 
