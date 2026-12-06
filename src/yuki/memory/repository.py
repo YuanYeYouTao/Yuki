@@ -1709,7 +1709,7 @@ class MemoryFactRepository:
 
 
 class MemoryJobRepository:
-    """Durable one-event extraction queue with bounded retries."""
+    """Durable one-event extraction queue; a failed job backs off or ends FAILED."""
 
     def __init__(
         self,
@@ -2277,7 +2277,8 @@ class MemoryJobRepository:
                     return
             raise
 
-    async def fail(self, job: MemoryJob, error_category: str) -> None:
+    async def fail(self, job: MemoryJob, error_category: str, *, retry: bool = True) -> None:
+        """Record one failed attempt: pending again after a backoff, or FAILED for good."""
         now = datetime.now(UTC)
         attempts = job.attempts + 1
         async with self._database.immediate_session() as session:
@@ -2286,7 +2287,7 @@ class MemoryJobRepository:
                 .where(*memory_job_claim_conditions(job))
                 .values(
                     attempts=attempts,
-                    status=MemoryJobStatus.PENDING.value,
+                    status=(MemoryJobStatus.PENDING if retry else MemoryJobStatus.FAILED).value,
                     next_attempt_at=now + timedelta(seconds=30 * attempts),
                     updated_at=now,
                     error_category=error_category[:64],

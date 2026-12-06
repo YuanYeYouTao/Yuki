@@ -71,7 +71,7 @@ class LLMEmptyResponseError(LLMError):
 
 
 class RetryableProviderError(LLMUnavailableError):
-    """Internal marker for an explicit HTTP 5xx response."""
+    """Internal marker for an explicit HTTP 5xx response other than 504."""
 
 
 class ProviderModel(TypedDict):

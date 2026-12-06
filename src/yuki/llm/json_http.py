@@ -47,14 +47,19 @@ from yuki.model_runtime.request_accounting import (
 from yuki.runtime.work_activation import current_work_control
 
 # The request never reached the provider (connect, proxy tunnel, local pool wait) or the
-# provider explicitly refused it. A read/write failure, a cut reply or a gateway timeout
-# (HTTP 504) may have been accepted and billed, so they are not here.
-NOT_ACCEPTED_ERRORS: tuple[type[BaseException], ...] = (
+# provider failed it with a 5xx other than 504. Only these are resent within a hop. A
+# read/write failure, a cut reply or a gateway timeout (HTTP 504) may have been accepted
+# and billed, so they are not here and are never resent.
+RETRY_ERRORS: tuple[type[Exception], ...] = (
     httpx.ConnectError,
     httpx.ConnectTimeout,
     httpx.ProxyError,
     httpx.PoolTimeout,
     RetryableProviderError,
+)
+# Not accepted also covers the provider's explicit refusals, which are sent only once.
+NOT_ACCEPTED_ERRORS: tuple[type[BaseException], ...] = (
+    *RETRY_ERRORS,
     LLMRateLimitError,
     LLMQuotaExhaustedError,
     LLMAuthenticationError,
@@ -98,7 +103,6 @@ def _tools_digest(tools: Any) -> str | None:
 class JSONHTTPProvider(LLMProvider):
     provider_name = "openai_compatible"
     protocol = "chat_completions"
-    transport_errors: tuple[type[httpx.TransportError], ...] = (httpx.TransportError,)
 
     def __init__(
         self,
@@ -290,12 +294,7 @@ class JSONHTTPProvider(LLMProvider):
                         exc.diagnostics = {**exc.diagnostics, "usage": usage}
                     raise
             except BaseException as exc:
-                if (
-                    attempts is not None
-                    and isinstance(exc, NOT_ACCEPTED_ERRORS)
-                    and getattr(exc, "diagnostics", {}).get("http_status") != 504
-                    and not billed
-                ):
+                if attempts is not None and isinstance(exc, NOT_ACCEPTED_ERRORS) and not billed:
                     attempts.not_accepted += 1
                 if finish is not None:
                     await finish("failed", None)
@@ -337,7 +336,6 @@ class JSONHTTPProvider(LLMProvider):
         started = time.perf_counter()
         # Provider-executed tools have no local receipt for uncertain transport outcomes.
         attempts = 1 if request.native_tools else self._max_retries + 1
-        retry_errors: tuple[type[Exception], ...] = (*self.transport_errors, RetryableProviderError)
         prepared = self._prepare(request)
 
         async def retry_sleep(seconds: float) -> None:
@@ -349,7 +347,7 @@ class JSONHTTPProvider(LLMProvider):
             async for attempt in AsyncRetrying(
                 stop=stop_after_attempt(attempts),
                 wait=wait_random_exponential(multiplier=0.25, max=2),
-                retry=retry_if_exception_type(retry_errors),
+                retry=retry_if_exception_type(RETRY_ERRORS),
                 reraise=True,
                 sleep=retry_sleep,
             ):
@@ -363,8 +361,8 @@ class JSONHTTPProvider(LLMProvider):
         except httpx.TimeoutException as exc:
             raise LLMTimeoutError("LLM request timed out") from exc
         except (httpx.TransportError, RetryableProviderError) as exc:
-            # Errors outside this adapter's retry set (a reply cut mid-body: the outcome is
-            # unknown) get the same transport category after their single attempt.
+            # Errors outside the retry set (a reply cut mid-body: the outcome is unknown)
+            # get the same transport category after their single attempt.
             raise LLMUnavailableError(
                 "LLM is temporarily unavailable",
                 diagnostics=getattr(exc, "diagnostics", {}),

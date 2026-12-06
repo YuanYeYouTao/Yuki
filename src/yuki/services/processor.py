@@ -39,6 +39,7 @@ from yuki.conversation.ordinary_admission import (
 )
 from yuki.conversation.scope import ConversationTurnSnapshot, runtime_conversation_key
 from yuki.conversation.scope_repository import ConversationScopeRepository
+from yuki.domain.audio import parse_transcripts
 from yuki.domain.conversations import ConversationScope, ScopeType
 from yuki.domain.memory_config import MemoryConfigScope
 from yuki.domain.messages import (
@@ -1634,8 +1635,20 @@ class MessageProcessor:
             if callable(getattr(sender, "resolve_media_file", None))
             else None
         )
+        # A quoted voice the original event already transcribed is not bought again.
+        quoted = (
+            await self._ledger.get_reply_event(
+                message.reply_to_event_id, conversation_id=record.canonical_conversation_id
+            )
+            if message.reply_to_event_id is not None and record.canonical_conversation_id
+            else None
+        )
         with turn_detail("attachment_preparation"):
-            audio = await self._asr.prepare(message, gateway)
+            audio = await self._asr.prepare(
+                message,
+                gateway,
+                quoted=parse_transcripts(quoted.audio_transcript) if quoted is not None else (),
+            )
         if turn_token is not None and not self._turn_coordinator.is_current(turn_token):
             raise TurnInterruptedError("audio_source_superseded")
         if audio.transcript:

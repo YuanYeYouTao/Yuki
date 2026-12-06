@@ -1033,7 +1033,7 @@ async def test_source_changed_during_asr_does_not_publish_old_transcript_or_ordi
     asr = _asr(harness.processor)
     original = asr.prepare.return_value
 
-    async def prepare(incoming, *_args):
+    async def prepare(incoming, *_args, **_kwargs):
         async with database.immediate_session() as writer:
             await writer.execute(
                 update(ChatEventModel)
