@@ -133,6 +133,8 @@ Messages 搜索连接，Gemini 使用自身独立桥，Anthropic Messages 使用
 后续转换复用该实例的验证器；不同 registry 不共享全局缓存。
 配置文件中的 `api_key_env` 必须引用该别名。聊天 Profile 与语义连接都可以引用它。
 读取模型时只返回配置与已配置状态，响应、审计和 TOML 不包含密钥值。
+`base_url_env`、`model_env`、`reasoning_effort_env` 只返回变量名，读取不返回它们解析出的地址、
+模型或思考强度；任何来自环境的值都不经管理读取或 `/ai admin model show` 回传。
 `matches_loaded` 只比较聊天目录。`semantic_matches_loaded` 只比较语义段；`semantic_providers` 是四个可选 provider 的目录，不写入 TOML。
 
 语义观察写在同一份 `model_profiles.toml` 的 `semantic_observation` 段，不进入聊天 Profile，保存时也不创建聊天客户端。`route` 选定一条已保存的连接。`jev` 和 `tencent_jev` 省略地址时分别补上各自的公开 System One 地址，写了地址就按所写的保存。`aliyun_decision` 和 `custom` 必须自己写地址。请求模型和响应修订都按提交原样保存；省略响应修订时与请求模型相同。程序不设默认模型版本。第五个 provider 名、缺少请求模型，或后两家缺少地址时，保存失败。
@@ -146,11 +148,14 @@ Bundle／原控制回执类型；不会启动 Bot 或读取凭据。
 `POST /models/test` 接受 `{profile_id}` 或 `{draft_profile, api_key?}`；后者使用完整 Profile
 字段（含临时 `id`），不接受 `headers`。它复用原协议适配器，发送一次无工具、最多 16 输出
 token 的真实请求，关闭该次重试，不写模型调用账本或 Work 预算。结果为
-`{ok, latency_seconds, error_category}`。草稿密钥只在本次调用内存中使用；省略时按所选密钥
-引用读取原环境／sidecar，不保存草稿，不将密钥、上游错误正文写入结果或审计。
+`{ok, latency_seconds, error_category}`。草稿的地址由调用方填写，所以只使用同一请求原样给出的
+`api_key`，只在本次调用内存中使用；省略时不读取任何已保存、Settings 或进程环境中的密钥，
+声明了 `api_key_env` 的草稿返回 `configuration` 且不发出请求。要用已保存的密钥就提交
+`{profile_id}`，它只把该连接自己的密钥发往该连接自己的地址。不保存草稿，不将密钥、上游错误
+正文写入结果或审计。
 
 `POST /models/discover` 接受 `{profile_id}` 或 `{draft_connection, api_key?}`。
-草稿连接字段为 `provider/protocol/base_url/api_key_env/timeout_seconds`。沿原认证与 Base URL
+草稿连接字段为 `provider/protocol/base_url/api_key_env/timeout_seconds`，密钥规则与草稿探测相同。沿原认证与 Base URL
 调用一次上游 `models` GET，读取该响应页，不跟随分页或重试；Chat／Responses／Messages 读取
 `data[].id`，Gemini 保留 `models[].name` 原值。返回 `{models:[{id,display_name?}], error_category}`，
 不从名字推断能力。404、405、501 表示 `unsupported`，用户仍可手工填模型 ID。

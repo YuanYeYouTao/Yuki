@@ -104,12 +104,6 @@ class SemanticProviderPreset(BaseModel):
     required: list[str]
 
 
-class ResolvedModelProfile(BaseModel):
-    base_url: str
-    model: str
-    reasoning_effort: ReasoningEffort | None
-
-
 class _ModelBundleMetadata(BaseModel):
     file_id: Literal["model_profiles"]
     exists: bool
@@ -134,7 +128,6 @@ class ValidModelBundle(_ModelBundleMetadata):
     saved_semantic_keys: list[str]
     connection_schemas: dict[str, dict[str, JsonValue]]
     saved_connection_keys: list[str]
-    resolved_profiles: dict[str, ResolvedModelProfile] | None = None
 
 
 class InvalidModelBundle(_ModelBundleMetadata):
@@ -150,7 +143,6 @@ class InvalidModelBundle(_ModelBundleMetadata):
     saved_semantic_keys: list[str] | None = None
     connection_schemas: dict[str, dict[str, JsonValue]] | None = None
     saved_connection_keys: list[str] | None = None
-    resolved_profiles: dict[str, ResolvedModelProfile] | None = None
 
 
 type ModelBundle = ValidModelBundle | InvalidModelBundle
