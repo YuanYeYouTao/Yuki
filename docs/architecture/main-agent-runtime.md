@@ -408,6 +408,9 @@ Work 发现首个 pending 输入尚未准备完时，立即按原 `WorkInputsPre
 媒体 blob/引用持久化；即使旧 activation 已退出或进程重启，也能恢复。准备完成与结算
 在同一 SQLite writer 边界串行核验首个输入：先准备或先结算均续原 Work 入队；后面的
 ready 输入不能越过未准备的首项。已准备或消费的输入重试只确认原记录，不覆盖内容或预算。
+原 Work 已先结算（终态）或 canonical generation 已变时，准备在同一 writer 拒绝发布并直接清退
+这条未发布输入（`cancelled`，不改原 Work、admission 或事件）；live 调用方另走新 Main，repair
+不再重试。Work 结算后、activation 释放租约前到达的同人消息会在内存绑定上暂存为这类输入。
 真人 live/repair 共用原 publisher，将 ready、ordinary admission 和原 Work 入队提交在同一事务。
 repair 在 reader 准备来源，只有原 prepare_owner 证明属于先前进程的未发布输入才可接手；
 不因当前准备超过固定秒数抢占。缺失或真实失效来源清退原未发布输入；清退与停放反序也由
