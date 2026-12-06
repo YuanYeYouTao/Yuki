@@ -16,6 +16,7 @@ from yuki.client_api.errors import ClientError
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.external_agents.db_models import (
     AgentEventModel,
+    AgentExecutionModel,
     AgentInstanceModel,
     AgentOperationModel,
     AgentSessionModel,
@@ -749,50 +750,9 @@ class ExternalAgentService:
                 "先用 manage_task(action=start) 登记工作，"
                 "再调用 prompt、queue 或 watch。本次未派发。",
             )
-        owned = await self._operation_target(args, actor)
-        if owned is not None and owned.action == "watch" and action != "detach":
-            # Observation only looks (D6): no input, no answer (not even deny), no control.
-            raise ExternalAgentArgumentError(
-                "observe_only",
-                "这是观察关系：只看不答，不发送输入、不回答或拒绝权限、不发原生控制；"
-                "等待需由用户在本机终端处理。停止观察用 detach。本次未派发。",
-            )
-        execution = (
-            await self.repository.native_execution(args["execution_id"], actor)
-            if isinstance(args.get("execution_id"), str)
-            else None
+        owned, execution, native_session, instance, session_id = await self._locate(
+            args, actor, action
         )
-        instance_id = owned.instance_id if owned is not None else args.get("instance_id")
-        session_id = owned.session_id if owned is not None else args.get("session_id")
-        if execution is not None:
-            if owned is not None and (
-                owned.session_id != execution.session_id
-                or (
-                    not session_observation(owned)
-                    and owned.native_execution_id != execution.native_id
-                )
-            ):
-                raise ValueError("external_agent_target_mismatch")
-            session_id = execution.session_id
-        native_session = (
-            await self.repository.native_session(session_id, actor)
-            if isinstance(session_id, str)
-            else None
-        )
-        if native_session is not None:
-            if instance_id is not None and instance_id != native_session.instance_id:
-                raise ValueError("external_agent_target_mismatch")
-            instance_id = native_session.instance_id
-        if args.get("instance_id") is not None and args["instance_id"] != instance_id:
-            raise ValueError("external_agent_target_mismatch")
-        if args.get("session_id") is not None and args["session_id"] != session_id:
-            raise ValueError("external_agent_target_mismatch")
-        if not isinstance(instance_id, str):
-            raise ExternalAgentArgumentError(
-                "instance_id_required",
-                "target 给目录中的 instance_id，或能定位实例的会话、执行或原操作 ID。",
-            )
-        instance = await self._instance(instance_id, actor, args.get("device_id"))
         if action in {"steer", "cancel"} and owned is None and execution is None:
             raise ExternalAgentArgumentError(
                 "operation_id_or_execution_id_required",
@@ -996,7 +956,7 @@ class ExternalAgentService:
         }
         operation, created = await self.repository.prepare(
             identity=request_id,
-            instance_id=instance_id,
+            instance_id=instance.id,
             actor=actor,
             action=action,
             arguments=args,
@@ -1048,6 +1008,66 @@ class ExternalAgentService:
                 self._dispatch(operation.id, connection, command),
             )
         return await self._view(operation)
+
+    async def _locate(
+        self, args: dict[str, Any], actor: str, action: str
+    ) -> tuple[
+        AgentOperationModel | None,
+        AgentExecutionModel | None,
+        AgentSessionModel | None,
+        AgentInstanceModel,
+        Any,
+    ]:
+        """The native target one call names.
+
+        Returns its original operation, explicit turn, native session and instance, plus
+        the session identity its receipt keeps.
+        """
+        owned = await self._operation_target(args, actor)
+        if owned is not None and owned.action == "watch" and action != "detach":
+            # Observation only looks (D6): no input, no answer (not even deny), no control.
+            raise ExternalAgentArgumentError(
+                "observe_only",
+                "这是观察关系：只看不答，不发送输入、不回答或拒绝权限、不发原生控制；"
+                "等待需由用户在本机终端处理。停止观察用 detach。本次未派发。",
+            )
+        execution = (
+            await self.repository.native_execution(args["execution_id"], actor)
+            if isinstance(args.get("execution_id"), str)
+            else None
+        )
+        instance_id = owned.instance_id if owned is not None else args.get("instance_id")
+        session_id = owned.session_id if owned is not None else args.get("session_id")
+        if execution is not None:
+            if owned is not None and (
+                owned.session_id != execution.session_id
+                or (
+                    not session_observation(owned)
+                    and owned.native_execution_id != execution.native_id
+                )
+            ):
+                raise ValueError("external_agent_target_mismatch")
+            session_id = execution.session_id
+        native_session = (
+            await self.repository.native_session(session_id, actor)
+            if isinstance(session_id, str)
+            else None
+        )
+        if native_session is not None:
+            if instance_id is not None and instance_id != native_session.instance_id:
+                raise ValueError("external_agent_target_mismatch")
+            instance_id = native_session.instance_id
+        if args.get("instance_id") is not None and args["instance_id"] != instance_id:
+            raise ValueError("external_agent_target_mismatch")
+        if args.get("session_id") is not None and args["session_id"] != session_id:
+            raise ValueError("external_agent_target_mismatch")
+        if not isinstance(instance_id, str):
+            raise ExternalAgentArgumentError(
+                "instance_id_required",
+                "target 给目录中的 instance_id，或能定位实例的会话、执行或原操作 ID。",
+            )
+        instance = await self._instance(instance_id, actor, args.get("device_id"))
+        return owned, execution, native_session, instance, session_id
 
     async def release(
         self,
