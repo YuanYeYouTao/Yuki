@@ -743,28 +743,22 @@ class ExternalAgentService:
                 "conversation_id": record["conversation_id"],
                 "generation": record["generation"],
             }
-        elif action in {"prompt", "queue", "watch"}:
-            if control is None or control.current is None:
-                raise ExternalAgentArgumentError(
-                    "accept_work_before_execution",
-                    "先用 manage_task(action=start) 登记工作，"
-                    "再调用 prompt、queue 或 watch。本次未派发。",
-                )
-            trusted = {
-                **trusted,
-                "work_id": control.current["id"],
-                "conversation_id": control.lease.conversation_id,
-                "generation": control.lease.generation,
-            }
         elif control is not None and control.current is not None:
-            # A control issued inside a Work reports back to that Work. It never owns a
-            # run, so it neither blocks the Work's completion nor gains the target.
+            # A submission inside a Work runs for it. A control only reports back to that
+            # Work: it never owns a run, so it neither blocks the Work's completion nor
+            # gains the target.
             trusted = {
                 **trusted,
                 "work_id": control.current["id"],
                 "conversation_id": control.lease.conversation_id,
                 "generation": control.lease.generation,
             }
+        elif action in _SUBMITTED:
+            raise ExternalAgentArgumentError(
+                "accept_work_before_execution",
+                "先用 manage_task(action=start) 登记工作，"
+                "再调用 prompt、queue 或 watch。本次未派发。",
+            )
         owned = await self._operation_target(args, actor)
         if owned is not None and owned.action == "watch" and action != "detach":
             # Observation only looks (D6): no input, no answer (not even deny), no control.
