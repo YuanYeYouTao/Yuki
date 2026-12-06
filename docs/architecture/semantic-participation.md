@@ -325,8 +325,8 @@ Host 在原推进边界刷新 scene/runtime，按 auto_reply 允许 conversation
 日常参与意图只有 semantic 消费，隐式接话只属于 auto_reply，两个现有开关各自停掉自己的准备工作（#565）：
 
 - semantic 关闭：系统消息不含【参与状态】，主响应尾段不进入自报；显式呼叫不做参与绑定，原 admission 不带 binding；
-  新群消息不标记后台待办；启动和发现不加载该 scope 控制器；已加载的控制器每 tick 只同步 binding owner/epoch，
-  不读历史、不同步效果、不观察、不推进或保存快照。重新开启后的首个 tick 按新 epoch 重置抽样，不把停用期间当作已流逝的机会；
+  新群消息不标记后台待办；启动和发现不加载该 scope 控制器；已加载的控制器每次推进只同步 binding owner/epoch，
+  不读历史、不同步效果、不观察、不推进或保存快照。重新开启后的首次推进按新 epoch 重置抽样，不把停用期间当作已流逝的机会；
   冷加载沿原 restore 不补抽。
 - auto_reply 关闭：非呼叫群消息照常入账并先交给原 Work/wait，然后不做隐式续接分类、不排队 group_open 或 legacy 评分。
 - 两者都不清空已保存的单元、hint、来源或反馈，不伪造 quiet 或完成，不取消已接纳 Work、不重置预算；
@@ -391,11 +391,20 @@ boundary 及续聊位置索引只保存派生键，随真实写入或整体替�
 实时来源、当前 Person family 和实际相关事实仍在原选择/提交边界核验，不增加调用阈值或状态清空流程。
 
 
-## 每两秒推进与窄快照
+## 推进节奏与窄快照
 
-Controller 仍按原时刻逐 tick 运行，保留 `sample_sequence`、原 scope/generation/epoch 哈希流、
-arrival/selection 两次独立取样和原浮点 decay/fold 次序。参数热更和冷恢复沿原参数解释原锚，
-停机不补抽。共享的 eligible groups 与 pressure 只活在同一次同步计算内。
+后台每约 2 秒一轮。有未处理新输入、排队或在途 Jev 观察、来源候选或待接纳 proposal 的 scope
+每轮推进；空闲 scope 只在新输入到来或距上次推进满 60 秒时推进（#786），其间不读库、不保存快照。
+6 个与 12 个空闲群的每轮主库 SQL 都从 20/群 + 3 降为固定 3 条
+（`tests/integration/test_participation_idle_wake_e2e.py`）。60 秒远小于 600 秒事件与 Social
+回执近窗，配置、binding、Yuki 自己的发送和来源变化都在下次推进时补上，不丢真实反馈。
+推进时 Controller 照常用实际经过时间做一次 arrival 取样（`1-exp(-λΔt)`），不补抽、不重放；
+无来源机会率按区间末端取值，冷场上升段（600 秒时标）因此略偏高，量级远小于机会率本身的
+不确定性。`skipped_seconds` 只是诊断计数，会随空闲间隔增长。
+
+推进保留 `sample_sequence`、原 scope/generation/epoch 哈希流、arrival/selection 两次独立取样
+和原浮点 decay/fold 次序。参数热更和冷恢复沿原参数解释原锚，停机不补抽。共享的 eligible
+groups 与 pressure 只活在同一次同步计算内。
 
 `ObservationSession.maintain` 保留到期、来源撤销及 quiet 清理；`ready/next_due` 只投影原
 3/12/20 秒与 75 秒有效期，不消费来源或推进 sequence。Host 在真实 ready 后才准备请求；
