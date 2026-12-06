@@ -11,7 +11,7 @@ import time
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import select, update
 from sqlalchemy.dialects.sqlite import insert
 
 from yuki.capabilities.media import MediaResultText, result_images
@@ -370,13 +370,9 @@ class WorkJournal:
         payload = json.dumps(manifest, ensure_ascii=False, allow_nan=False)
         # Reference extraction and JSON parsing happen before the writer begins.
         async with self.repository.database.read_session() as reader:
-            retained, archived = (
-                await reader.execute(
-                    select(journal.c.payload_json, journal.c.archived_journal_json).where(
-                        journal.c.work_id == work_id
-                    )
-                )
-            ).first() or (None, None)
+            retained = await reader.scalar(
+                select(journal.c.payload_json).where(journal.c.work_id == work_id)
+            )
             input_media: set[str] = set()
             for value in await reader.scalars(
                 select(inputs.c.payload_json).where(
@@ -389,15 +385,12 @@ class WorkJournal:
                 input_media.update(references(json.loads(value)))
         prepared_media = tuple(sorted(input_media))
         # The reference difference: objects the replaced journal read and this one
-        # does not. Media blobs keep their own owners, and the offline cutover's
-        # retired journal stays a read-only source with its objects.
+        # does not. Media blobs keep their own owners.
         released = (
             await self.objects.reads(json.loads(retained)) - set(manifest["held"])
             if retained is not None
             else set()
         )
-        if released and archived is not None:
-            released -= await self.objects.reads(json.loads(json.loads(archived)["payload_json"]))
         async with self.objects.publication(work_id) as prepared_objects:
             async with self.repository.database.immediate_session() as session:
                 await self.repository._assert_lease(session, lease)
@@ -470,49 +463,6 @@ class WorkJournal:
                         set_=values,
                     )
                 )
-
-    async def invalidate(self, lease: WorkLease, work_id: str) -> None:
-        async with self.repository.database.read_session() as reader:
-            archived = await reader.scalar(
-                select(journal.c.archived_journal_json).where(journal.c.work_id == work_id)
-            )
-        original = json.loads(archived) if archived is not None else None
-        async with self.repository.database.immediate_session() as session:
-            await self.repository._assert_lease(session, lease)
-            from yuki.runtime.protocol_schema import refs as protocol_refs
-
-            if original is not None:
-                # The offline cutover's retired contract remains a read-only
-                # source. The current manifest enters its normal new-chain path.
-                restored = await session.scalar(
-                    update(journal)
-                    .where(
-                        journal.c.work_id == work_id, journal.c.archived_journal_json == archived
-                    )
-                    .values(
-                        **{
-                            key: original[key]
-                            for key in (
-                                "chain_id",
-                                "contract",
-                                "source_revision",
-                                "phase",
-                                "payload_json",
-                                "updated",
-                            )
-                        }
-                    )
-                    .returning(journal.c.work_id)
-                )
-                if restored is None:
-                    raise WorkConflict("work_archive_changed")
-                return
-            await session.execute(delete(journal).where(journal.c.work_id == work_id))
-            await session.execute(delete(protocol_refs).where(protocol_refs.c.work_id == work_id))
-            await session.execute(delete(media_refs).where(media_refs.c.work_id == work_id))
-            await session.execute(
-                delete(media).where(media.c.sha256.not_in(select(media_refs.c.sha256)))
-            )
 
     async def recovered_inputs(self, lease: WorkLease, included: list[int], work_id: str) -> None:
         """The restored transcript contains staged inputs; consume without appending again."""

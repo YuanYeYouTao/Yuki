@@ -41,10 +41,21 @@ _CHECKPOINT_RETIREMENTS = {
 }
 
 # Migration 0171 dropped model_context_selections together with its source trigger.
+# Migration 0173 dropped the observation parent column: no update trigger walks it, and
+# deletion only releases artifact refs an observation written before 2026-10-13 may own.
 PROJECTION_TRIGGERS_CURRENT = {
     name: sql.replace("platform_message_id", "origin_key").replace(
         "BEGIN", "BEGIN" + _CHECKPOINT_RETIREMENTS.get(name, ""), 1
     )
     for name, sql in _TRIGGERS.items()
-    if name != "context_selection_source_changed"
+    if name not in {"context_selection_source_changed", "context_observation_update"}
 }
+for _name in ("context_observation_privacy", "context_observation_privacy_initial"):
+    PROJECTION_TRIGGERS_CURRENT[_name] = PROJECTION_TRIGGERS_CURRENT[_name].replace(
+        " parent_sources_json='[]',", "", 1
+    )
+PROJECTION_TRIGGERS_CURRENT["context_observation_delete"] = """CREATE TRIGGER
+    context_observation_delete AFTER DELETE ON model_context_observations
+    BEGIN
+        DELETE FROM tool_artifact_refs WHERE owner_kind='observation' AND owner_id=OLD.id;
+    END"""

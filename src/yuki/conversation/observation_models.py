@@ -40,6 +40,5 @@ class ContextObservationModel(Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     privacy_generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     payload_json: Mapped[str] = mapped_column(Text, nullable=False)
-    parent_sources_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     summary_view_key: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

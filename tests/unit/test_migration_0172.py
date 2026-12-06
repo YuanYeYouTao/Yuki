@@ -111,7 +111,6 @@ def test_upgrade_keeps_valid_checkpoints_and_retires_stale_ones(template, tmp_pa
             for table in protected
         } == protected
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
-    asyncio.run(require_canonical_schema(url))
 
     with closing(sqlite3.connect(path)) as connection, connection:
         connection.execute("UPDATE chat_events SET audio_transcript='new voice' WHERE id=6")
