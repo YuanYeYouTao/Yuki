@@ -983,17 +983,17 @@ class PersistentManager:
         )
 
     def prepare_spec(self, identity: str, args: dict[str, Any], kind: str) -> dict[str, Any]:
-        root = self.runtime_root / identifier(identity)
-        root.mkdir(mode=0o755, exist_ok=True)
-        root.chmod(0o755)
-        state = root / "state"
-        state.mkdir(mode=0o700, exist_ok=True)
-        if os.geteuid() == 0:
-            os.chown(
-                state,
-                0,
-                0,
-            )
+        # The environment writes this volume. Use checked FDs so a planted link never
+        # sends a Manager write, mode or owner change to a host path.
+        files = FileWorkspace(self.runtime_root)
+        job = identifier(identity)
+        with files.parent(f"{job}/state", mkdir=True) as (directory, state):
+            try:
+                os.mkdir(state, 0o700, dir_fd=directory)
+            except FileExistsError:
+                pass
+            if os.geteuid() == 0:
+                os.chown(state, 0, 0, dir_fd=directory, follow_symlinks=False)
         spec = {
             "cwd": args.get("cwd", "/workspace"),
             "command": args.get("command", ""),
@@ -1008,8 +1008,7 @@ class PersistentManager:
         if kind == "service":
             spec["timeout_seconds"] = 0
             spec["env"] = {}
-        (root / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
-        (root / "spec.json").chmod(0o444)
+        files.write(f"{job}/spec.json", json.dumps(spec).encode())
         return spec
 
     async def launch(self, identity: str) -> None:

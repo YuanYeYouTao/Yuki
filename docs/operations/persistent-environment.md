@@ -131,7 +131,7 @@ Yuki's own programs inside the environment (Supervisor, sticker index, desktop s
 
 ### State and recovery
 
-The execd token and execution receipts live in `jobs.sqlite3` in `yuki-sandbox-state`. If the state volume is lost while the environment still exists, Manager reports `manager_state_missing` and neither generates a new token nor takes over. If Manager recovery fails, it exits with the reason in its log and `restart: unless-stopped` retries; the Bot keeps running and terminal tools report the environment as unavailable.
+The execd token and execution receipts live in `jobs.sqlite3` in `yuki-sandbox-state`. If the state volume is lost while the environment still exists, Manager reports `manager_state_missing` and neither generates a new token nor takes over. Each run's `spec.json` and `state` directory live in the environment-writable `/var/lib/yuki-runtime` volume; like the other runtime files, Manager creates them through checked directory FDs that follow no symlink at any level, and writes `spec.json` to a temporary file renamed into place, so a link or hard link the environment planted is never written through. A run whose directory is a symlink is recorded `failed` before dispatch. If Manager recovery fails, it exits with the reason in its log and `restart: unless-stopped` retries; the Bot keeps running and terminal tools report the environment as unavailable.
 
 ### Migrating from the host Manager
 
@@ -148,7 +148,7 @@ Old intermediary snapshots are retired with the [offline script](../../scripts/r
 - `scripts/sandbox_compose_e2e.py` (CI `sandbox-compose`): installs `lite` with the real installer, calls Manager as the Bot's user, and verifies the terminal, public reachability with host and private networks unreachable, the `lite` browser being unavailable, Manager restart keeping the environment and original executions, and `down -v` keeping data; it then switches to `headless`, installs the browser on the original environment and opens a page. Artifact: `test-results/sandbox-compose/steps.json`.
 - In the same CI job (runc and runsc), `scripts/sandbox_snapshot_e2e.py` checks `rc.local`, snapshots, restore, retries, rotation, rebuild, the daily check, Chromium data restored with HOME, idle sleep and wake and her session's autostart on `lite`, `headless` and a third `desktop` stage; artifacts `snapshots-<profile>.json` and `desktop/` screenshots.
 - `tests/unit/test_sandbox_profiles.py`: lost state volume, project ownership, runtime checks, profile-change installation and failure, immediate limits and recreation-required items.
-- `tests/unit/test_terminal_environment.py`: Manager SQLite, legacy APT non-replay, original rootFS selection, volume mounts, firewall rules and backend selection, and isolated native Supervisor PTY/input/files/background work/explicit timeout.
+- `tests/unit/test_terminal_environment.py`: Manager SQLite, legacy APT non-replay, original rootFS selection, volume mounts, firewall rules and backend selection, no Manager write through a run directory or `spec.json` replaced by a link, and isolated native Supervisor PTY/input/files/background work/explicit timeout.
 - Headed desktop: see `tests/integration/test_computer_browser_e2e.py` (CI `desktop-headed`).
 
 These are not production rollout or vendor-execution acceptance.
