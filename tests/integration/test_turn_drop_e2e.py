@@ -63,7 +63,9 @@ from tests.integration.test_execution_continuity_e2e import (
 from tests.integration.test_self_common_capabilities import runtime, self_actor
 from tests.support.background_authority import approve_background_plugin
 
+from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.conversation.hydrate import require_primary_alias_for_conversation
+from yuki.persistence.models import ChatEventModel
 from yuki.plugin_host.background_turns import PluginBackgroundTurnWorker
 from yuki.plugin_host.db_models import PluginBackgroundTurnJobModel
 from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
@@ -440,4 +442,55 @@ async def test_first_message_while_a_resumed_sdk_work_is_bound(database, tmp_pat
         "replies": ["收到"],
         "requests_entered": 4,
         "sdk_work_state": "completed",
+    }
+
+
+# --------------------------------------------------------------------------- N1/N2
+
+
+async def test_redelivered_new_command_leaves_the_later_turn_alone(database, tmp_path):
+    user = _user_reply(1)
+    provider = ScriptedProvider(lambda _request: user(len(provider.requests)), pauses=(1,))
+    env, harness, _, _ = await _private_scene(database, tmp_path, provider)
+
+    async def generation():
+        async with database.read_session() as reader:
+            return await reader.scalar(
+                select(CanonicalConversationModel.generation)
+                .join(
+                    ChatEventModel,
+                    ChatEventModel.canonical_conversation_id == CanonicalConversationModel.id,
+                )
+                .where(ChatEventModel.native_message_id == "new-command")
+            )
+
+    new = _private(env, "/ai new", "new-command")
+    command = await harness.processor.handle(new, MemorySender())
+    opened = await generation()
+    later = asyncio.create_task(
+        harness.processor.handle(_private(env, "在吗", "after-new"), MemorySender())
+    )
+    await provider.wait(1)
+    redelivery_sender = MemorySender()
+    redelivered = await asyncio.wait_for(harness.processor.handle(new, redelivery_sender), 10)
+    provider.release[1].set()
+    answered = await asyncio.wait_for(later, 10)
+    facts = {
+        "command_reason": command.reason,
+        "redelivery_reason": redelivered.reason,
+        "redelivery_messages": len(redelivery_sender.messages),
+        "later_reason": answered.reason,
+        "replies": _replies(env),
+        "requests_entered": len(provider.entered),
+        "generation_unchanged_by_redelivery": await generation() == opened,
+    }
+    RESULTS["N1_N2_redelivered_new"] = facts
+    assert facts == {
+        "command_reason": "command_new",
+        "redelivery_reason": "duplicate_delivery",
+        "redelivery_messages": 0,
+        "later_reason": "chat",
+        "replies": ["收到"],
+        "requests_entered": 2,
+        "generation_unchanged_by_redelivery": True,
     }

@@ -779,6 +779,9 @@ class MessageProcessor:
         is_authorized_new = bool(
             decision.command is CommandName.NEW
             and (message.scope_type is ScopeType.PRIVATE or is_superuser)
+            # A redelivery belongs to the original boundary: it cancels no later turn and
+            # is deduplicated below like any other redelivery.
+            and not await self._canonical_uow.inbound_recorded(message, admitted)
         )
         profile = self._event_profile(message)
         if is_authorized_new:
