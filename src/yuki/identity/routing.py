@@ -126,12 +126,9 @@ class PresenceRouter:
         return self._registry.social(route.connection)
 
     async def _native_membership_probe(self, bot: object, group_id: str, user_id: str) -> bool:
+        # A probe without an answer (timeout, disconnect) raises: unknown is not "no".
         connection = self._registry.resolve_by_handle(bot)
-        try:
-            operations = self._registry.social(connection)
-            return await operations.is_member(bot, group_id, user_id)
-        except Exception:
-            return False
+        return await self._registry.social(connection).is_member(bot, group_id, user_id)
 
     async def _await_cas_hold(self) -> None:
         hold = self._cas_hold

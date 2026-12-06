@@ -3,7 +3,7 @@
 import asyncio
 
 import pytest
-from nonebot.adapters.onebot.v11 import Bot
+from nonebot.adapters.onebot.v11 import ActionFailed, Bot
 from nonebot.config import Config, Env
 from nonebot.drivers.fastapi import Driver
 from sqlalchemy import select
@@ -33,6 +33,13 @@ def stack(database, monkeypatch):
     monkeypatch.setattr(main, "configure_logging", lambda _: None)
     monkeypatch.setattr(main, "load_http_environment", lambda: None)
     monkeypatch.setattr("yuki.container._container", None)
+
+    async def not_a_member(_bot, _api, **_data):
+        # A connected SnowLuma answers the membership probe: these accounts are in
+        # none of the fixture's groups. Without an answer a probe stays unknown.
+        raise ActionFailed(status="failed", retcode=100)
+
+    monkeypatch.setattr(Bot, "call_api", not_a_member)
 
     async def fixture_schema(url):
         # The shared fixture creates the real current schema without Alembic.

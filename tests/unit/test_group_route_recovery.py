@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+from nonebot.adapters.onebot.v11 import ActionFailed
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.conftest import MemorySender, make_settings
@@ -49,7 +50,7 @@ class Bot:
     async def call_api(self, action: str, **kwargs: object) -> dict[str, object]:
         assert action == "get_group_member_info"
         if str(kwargs["group_id"]) not in self.groups:
-            raise RuntimeError("not a member")
+            raise ActionFailed(status="failed", retcode=100, msg="not a member")
         return {"user_id": int(self.self_id)}
 
 
