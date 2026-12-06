@@ -679,15 +679,6 @@ class AgentToolService:
                     invocation = current_invocation.get()
                     if runtime.tools_closed:
                         return self._result(error="permission_denied", detail="本轮未授权执行操作")
-                    if (
-                        name == "computer"
-                        and arguments["action"] in {"snapshot", "restore"}
-                        and not runtime.actor_is_superuser
-                    ):
-                        # The whole computer's restore points, like Desktop's commands.
-                        return self._result(
-                            error="permission_denied", detail="整机快照与还原仅限超级管理员"
-                        )
                     if invocation is None:
                         return self._result(error="sandbox_unavailable", detail="执行服务未连接")
                     from hashlib import sha256
@@ -725,7 +716,13 @@ class AgentToolService:
                     )
                     source["actor_person_id"] = runtime.actor_person_id
                     if name in {"computer", "browser"}:
-                        return await self._screen_action(name, arguments, request_id, source)
+                        return await self._screen_action(
+                            name,
+                            arguments,
+                            request_id,
+                            source,
+                            actor_is_superuser=runtime.actor_is_superuser,
+                        )
                     view: Callable[[dict[str, Any]], dict[str, Any]] | None
                     try:
                         from yuki.sandbox.client import MODEL_TOOL_RPC_METHODS
@@ -1798,7 +1795,13 @@ class AgentToolService:
         )
 
     async def _screen_action(
-        self, name: str, arguments: dict[str, Any], request_id: str, source: dict[str, Any]
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        request_id: str,
+        source: dict[str, Any],
+        *,
+        actor_is_superuser: bool,
     ) -> ToolExecutionResult:
         """``computer``/``browser``: business data plus the source-sized image, unscaled."""
         from yuki.capabilities.media import PreparedMediaData
@@ -1821,6 +1824,9 @@ class AgentToolService:
                 error="device_not_supported",
                 detail=message,
             )
+        if lifecycle and arguments["action"] in {"snapshot", "restore"} and not actor_is_superuser:
+            # The whole own computer's restore points, like Desktop's commands.
+            return self._result(error="permission_denied", detail="整机快照与还原仅限超级管理员")
         # Computer screenshots have their own limit, apart from chat images (vision_*):
         # the source produces this size and no Provider rescales it (task book §6.1).
         computer = self._runtime().computer
