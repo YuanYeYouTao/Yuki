@@ -245,7 +245,8 @@ scene/include_memories/history_limit/context_profile 读取预设或 creator_pri
 竞争使某页没有成功领取项时仍扫描下一页；租约起点认实际取得 writer 后的时间。
 到点首次激活使用原版本保存的 hash；同一次发生重扫或重启不购买第二份模型/工具执行，
 不同日期保留不同 run、私有执行身份和效果。时间扫描只负责安排，WorkScheduler 负责
-实际 Work 的等待和恢复，暂停或取消未来安排不停止已经接纳的 Work。
+实际 Work 的等待和恢复，暂停或取消未来安排不停止已经接纳的 Work。暂停期间最后一次发生
+成功即 completed，resume 不重跑；预检受阻（blocked）的发生未执行，不计入 max_runs。
 
 定时入口不强制 Host accept，也不为工具、沙箱或环境增加先登记 Work 的门槛。
 真正需要持久工作时由 Main 用 `manage_task(action=start)` 接纳；已接纳工作按原 Work ID、私有

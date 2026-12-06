@@ -78,7 +78,9 @@ class Observer:
         return _observation(snapshot, unknown=self.unknown)
 
 
-async def _event_and_route(database, ledger, *, group="2001", content="Yuki也来说说吧"):
+async def _event_and_route(
+    database, ledger, *, group="2001", content="Yuki也来说说吧", age_seconds=40
+):
     event, _ = await seed_event(
         ledger,
         bot_user_id="8000",
@@ -88,7 +90,7 @@ async def _event_and_route(database, ledger, *, group="2001", content="Yuki也�
         direction="inbound",
         content=content,
         group_id=group,
-        occurred_at=datetime.now(UTC) - timedelta(seconds=40),
+        occurred_at=datetime.now(UTC) - timedelta(seconds=age_seconds),
     )
     async with database.immediate_session() as db:
         conv = await db.get(CanonicalConversationModel, event.canonical_conversation_id)

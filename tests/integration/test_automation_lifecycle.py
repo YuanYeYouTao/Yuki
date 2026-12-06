@@ -599,10 +599,89 @@ async def test_schedule_management_preserves_already_accepted_work(database, tmp
     assert (await case.works.get(original["id"]))["state"] == "completed"
     run = (await case.repository.run_history(case.row.id))[0]
     assert run.id == first.id and run.status is RunStatus.SUCCEEDED
+    # The once arrangement has no future occurrence left to pause (#774).
     assert (await case.repository.get(case.row.id)).status.value == (
-        "paused" if action == "pause" else "cancelled"
+        "completed" if action == "pause" else "cancelled"
     )
     assert not sent(case.env)
+
+
+# #774 failure cases, listed before the fix:
+# 1. A once task paused while its only occurrence runs; the occurrence succeeds. The task must
+#    end completed with no next_run_at; resume changes nothing; a later due scan creates no
+#    second run and buys no second Main request.
+# 2. A recurring task paused while an occurrence runs keeps paused and its next occurrence
+#    time; resume must not move that time to "now".
+# 3. A max_runs=1 occurrence blocked by preflight executed nothing, so it must not consume the
+#    cap: after the cause is fixed and the task resumed, the next due occurrence runs Main
+#    once and only then completes the task.
+# 4. Occurrences that did execute (succeeded/failed/uncertain/cancelled) still consume the cap
+#    exactly once (test_terminal_occurrence_consumes_explicit_max_runs_once).
+@pytest.mark.parametrize("trigger", [None, {"type": "interval", "seconds": 600}])
+async def test_occurrence_finished_while_paused_keeps_real_remaining_schedule(
+    database, tmp_path, trigger
+):
+    case = await setup_run(database, tmp_path, mode="silent", trigger=trigger)
+    case.provider._responder = lambda _: calls(
+        ("accept", "manage_task", {"action": "start", "goal": "原始完整任务"}),
+        ("wait", "wait", {"for": [{"seconds": 0}]}),
+    )
+    case.clock.advance(2 if trigger is None else 601)
+    first = await case.dispatch()
+    assert first.status is RunStatus.RUNNING
+    key = case.env.context.conversation_id
+    assert await case.service.pause(case.row.id, actor=case.actor, conversation_key=key)
+    async with database.read_session() as reader:
+        work_id = (await reader.execute(select(work.c.id))).scalar_one()
+    case.provider._responder = lambda _: calls(
+        ("complete", "manage_task", {"action": "finish", "result": "原工作结束"})
+    )
+    waits = WorkWaitRepository(case.works)
+    binding = await waits.describe(work_id)
+    await waits.deliver_due(now=binding["registered_at"] + 1)
+    await WorkScheduler(case.works, resumer(case).resume, chat_admission_enabled=True).drain_once()
+    assert (await case.repository.run_history(case.row.id))[0].status is RunStatus.SUCCEEDED
+    paid = len(case.provider.requests)
+    current = await case.repository.get(case.row.id)
+    assert current.run_count == 1
+    if trigger is None:
+        assert current.status is AutomationStatus.COMPLETED and current.next_run_at is None
+        assert not await case.service.resume(case.row.id, actor=case.actor, conversation_key=key)
+    else:
+        assert current.status is AutomationStatus.PAUSED
+        assert current.next_run_at > first.scheduled_for
+        assert await case.service.resume(case.row.id, actor=case.actor, conversation_key=key)
+        resumed = await case.repository.get(case.row.id)
+        assert resumed.next_run_at == current.next_run_at
+    case.clock.advance(60)
+    await case.dispatch()
+    assert [run.id for run in await case.repository.run_history(case.row.id)] == [first.id]
+    assert len(case.provider.requests) == paid
+    assert not sent(case.env)
+
+
+async def test_blocked_occurrence_does_not_consume_max_runs(database, tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    case = await setup_run(database, tmp_path, mode="silent", max_runs=1)
+    original_get = case.worker._scopes.get
+    monkeypatch.setattr(case.worker._scopes, "get", AsyncMock(return_value=None))
+    case.clock.advance(2)
+    blocked = await case.dispatch()
+    assert blocked.status is RunStatus.BLOCKED and blocked.llm_calls == 0
+    current = await case.repository.get(case.row.id)
+    assert current.status is AutomationStatus.BLOCKED and current.run_count == 0
+    # The owner fixes the cause and resumes; the cap still has its one real execution.
+    monkeypatch.setattr(case.worker._scopes, "get", original_get)
+    key = case.env.context.conversation_id
+    assert await case.service.resume(case.row.id, actor=case.actor, conversation_key=key)
+    case.clock.advance(1)
+    run = await case.dispatch()
+    assert run.id != blocked.id and run.status is RunStatus.SUCCEEDED
+    assert len(case.provider.requests) == 1
+    current = await case.repository.get(case.row.id)
+    assert current.status is AutomationStatus.COMPLETED and current.run_count == 1
+    assert current.next_run_at is None
 
 
 @pytest.mark.parametrize("status", [RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.UNCERTAIN])
