@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -419,6 +420,14 @@ class Settings(BaseSettings):
     def apply_soul_document(self, document: SoulDocument) -> None:
         self._soul_document = document
 
+    def check_updates(self, updates: Mapping[str, object]) -> None:
+        """Validate these settings with fields replaced, as a startup would, without file I/O.
+
+        Raises the ValidationError a startup with the same values raises; the SOUL file is
+        not read, so the check can run inside a SQLite writer.
+        """
+        _UpdateCheck(_env_file=None, **{**self.model_dump(), **updates})
+
     @property
     def soul(self) -> str:
         return self._soul_document.content
@@ -578,3 +587,11 @@ class Settings(BaseSettings):
             and self.memory_embedding_base_url.strip()
             and self.memory_embedding_api_key.strip()
         )
+
+
+class _UpdateCheck(Settings):
+    """Settings validation that skips loading the SOUL file; never a running configuration."""
+
+    @model_validator(mode="after")
+    def _load_soul(self) -> Self:
+        return self

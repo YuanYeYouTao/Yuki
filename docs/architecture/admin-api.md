@@ -132,6 +132,10 @@ Messages 搜索连接，Gemini 使用自身独立桥，Anthropic Messages 使用
 即 Settings 与其所属领域模型（`settings_domains.py`）的声明都要通过，与同一个值写在环境里
 时的结果一致；注册项本身不另写上下限。字段验证器由每个 ConfigRegistry 依据这些元数据在构造时
 派生一次，后续转换复用该实例的验证器；不同 registry 不共享全局缓存。
+重启字段之间还有组合约束（例如开启识图需要完整的识图连接）。保存、撤销或回滚一个重启覆盖前，
+先把已存的全部重启覆盖连同这次改动叠到环境上，按下次启动的完整 Settings 校验，不通过就拒绝，
+不写入。这次校验在写事务内只读一次覆盖行并在内存里完成，不读 SOUL 文件。环境后来变化导致已存
+覆盖不再成立时，启动失败并在错误里点名出问题的覆盖键，不回显值。
 配置文件中的 `api_key_env` 必须引用该别名。聊天 Profile 与语义连接都可以引用它。
 读取模型时只返回配置与已配置状态，响应、审计和 TOML 不包含密钥值。
 `matches_loaded` 只比较聊天目录。`semantic_matches_loaded` 只比较语义段；`semantic_providers` 是四个可选 provider 的目录，不写入 TOML。
