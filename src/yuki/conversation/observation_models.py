@@ -21,6 +21,7 @@ class ContextObservationModel(Base):
             "created_at",
             "id",
         ),
+        Index("ix_context_observation_source_event", "source_event_id"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)

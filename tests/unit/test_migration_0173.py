@@ -1,4 +1,4 @@
-"""0173 drops dead schema (#813, #783).
+"""0173 drops dead schema and adds the missing lookup indexes (#813, #783, #784, #815).
 
 Failure cases written before the migration:
 
@@ -10,6 +10,9 @@ Failure cases written before the migration:
 * a surviving row changes: the Work journal, observations, Work, inputs, chat events;
 * deleting an observation no longer releases the ``observation`` artifact refs that
   rows written before 2026-10-13 may still own;
+* a new index is missing, or a foreign-key child lookup on ``chat_events`` still scans;
+* an unused ``chat_events`` index survives the upgrade, or downgrade does not bring it
+  back;
 * the head schema guard rejects the upgraded database, or a foreign key breaks;
 * downgrade does not restore the 0172 tables, indexes and triggers (equal up to
   whitespace, the two columns back), or the round trip cannot upgrade again.
@@ -37,6 +40,21 @@ DEAD = (
     "runtime_automation_budgets",
     "processed_events",
 )
+UNUSED_CHAT_EVENT_INDEXES = {
+    "ix_chat_events_sender_time",
+    "ix_chat_events_group_time",
+    "ix_chat_events_private_peer_time",
+    "ix_chat_events_bot_scope_private_id",
+}
+LOOKUPS = {
+    "runtime_work_inputs": ("event_id", "ix_runtime_work_inputs_event"),
+    "memory_tool_receipts": ("trigger_event_id", "ix_memory_tool_receipts_trigger_event"),
+    "memory_fact_relations": ("source_event_id", "ix_memory_fact_relations_source_event"),
+    "memory_fact_state_events": ("source_event_id", "ix_memory_fact_state_events_source_event"),
+    "model_context_observations": ("source_event_id", "ix_context_observation_source_event"),
+    "memory_rebuild_proposals": ("event_id", "ix_memory_rebuild_proposals_event"),
+    "external_agent_operations": ("instance_id", "ix_external_agent_operations_instance"),
+}
 OBSERVATION_COLUMNS = (
     "id,conversation_id,generation,actor_id,read_scope,source_key,source_work_id,"
     "source_event_id,version,privacy_generation,payload_json,summary_view_key,created_at"
@@ -138,7 +156,7 @@ def template(tmp_path_factory):
     return path
 
 
-def test_upgrade_drops_dead_schema_and_keeps_rows(template, tmp_path, monkeypatch):
+def test_upgrade_drops_dead_schema_keeps_rows_and_indexes_lookups(template, tmp_path, monkeypatch):
     path = tmp_path / "upgrade.db"
     shutil.copyfile(template, path)
     url = f"sqlite+aiosqlite:///{path}"
@@ -166,6 +184,7 @@ def test_upgrade_drops_dead_schema_and_keeps_rows(template, tmp_path, monkeypatc
     with closing(sqlite3.connect(path)) as connection, connection:
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master")}
         assert not tables & set(DEAD)
+        assert not tables & UNUSED_CHAT_EVENT_INDEXES
         assert "archived_journal_json" not in {
             row[0] for row in _columns(connection, "runtime_work_journal")
         }
@@ -187,6 +206,24 @@ def test_upgrade_drops_dead_schema_and_keeps_rows(template, tmp_path, monkeypatc
             ).fetchall()
             == observations
         )
+        for table, (column, index) in LOOKUPS.items():
+            plan = " ".join(
+                row[3]
+                for row in connection.execute(
+                    f"EXPLAIN QUERY PLAN SELECT 1 FROM {table} WHERE {column}=?", (1,)
+                )
+            )
+            assert f"USING COVERING INDEX {index}" in plan, plan
+        plan = " ".join(
+            row[3]
+            for row in connection.execute(
+                "EXPLAIN QUERY PLAN SELECT id FROM runtime_work WHERE conversation_id=? "
+                "AND generation=? AND runtime_work.state NOT IN "
+                "('completed', 'failed', 'cancelled') ORDER BY created",
+                ("c", 1),
+            )
+        )
+        assert "ix_runtime_work_open_scope" in plan and "TEMP B-TREE" not in plan, plan
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
     asyncio.run(require_canonical_schema(url))
 
@@ -209,6 +246,7 @@ def test_upgrade_drops_dead_schema_and_keeps_rows(template, tmp_path, monkeypatc
     command.downgrade(Config("alembic.ini"), "0172")
     with closing(sqlite3.connect(path)) as connection:
         restored = _schema(connection)
+        assert {("index", name) for name in UNUSED_CHAT_EVENT_INDEXES} <= set(restored)
         for table in ("runtime_work_journal", "model_context_observations"):
             assert _columns(connection, table) == before_columns[table]
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()

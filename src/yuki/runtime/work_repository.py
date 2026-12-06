@@ -38,6 +38,7 @@ from yuki.domain.messages import ChatImage
 from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.subagent_schema import children, media, media_refs
+from yuki.runtime.work_query_schema import OPEN_WORK
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_schema_v1 import (
     WORK_STATES,
@@ -503,8 +504,10 @@ class WorkRepository:
                         .where(
                             work.c.conversation_id == conversation_id,
                             work.c.generation == generation,
-                            work.c.state.not_in(TERMINAL),
-                            work.c.id.not_in(select(children.c.work_id)),
+                            OPEN_WORK,
+                            ~select(children.c.work_id)
+                            .where(children.c.work_id == work.c.id)
+                            .exists(),
                         )
                         .order_by(work.c.created)
                     )
@@ -1425,21 +1428,19 @@ class WorkRepository:
         await session.execute(
             update(scope).where(scope.c.conversation_id == conversation_id).values(**values)
         )
+        # Only the open Work this boundary cancels; finished workers keep their rows.
         await session.execute(
             update(children)
             .where(
                 children.c.work_id.in_(
-                    select(work.c.id).where(work.c.conversation_id == conversation_id)
+                    select(work.c.id).where(work.c.conversation_id == conversation_id, OPEN_WORK)
                 )
             )
             .values(owner=None, lease_until=0, cancel_epoch=children.c.cancel_epoch + 1)
         )
         await session.execute(
             update(work)
-            .where(
-                work.c.conversation_id == conversation_id,
-                work.c.state.not_in(TERMINAL),
-            )
+            .where(work.c.conversation_id == conversation_id, OPEN_WORK)
             .values(
                 state="cancelled",
                 reason="hard_boundary",

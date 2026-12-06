@@ -1,4 +1,4 @@
-"""Drop dead schema (#813, #783).
+"""Drop dead schema; index the lookups that scanned whole tables (#813, #783, #784, #815).
 
 Dead storage, with no reader or writer in the code:
 
@@ -16,10 +16,28 @@ Dead storage, with no reader or writer in the code:
   resetting the column; SQLite does not check trigger bodies when it drops a column,
   so they are rewritten first.
 
+New indexes:
+
+* the six foreign-key children of ``chat_events`` that had none, so deleting a
+  Person's events (``ON DELETE`` cascade and ``SET NULL``) seeks instead of scanning
+  each child table once per event;
+* ``ix_runtime_work_open_scope``: a Conversation generation's open Work in creation
+  order, partial on the non-terminal states, for the per-turn ``active``/``available``
+  reads and for ``cancel_in_session``. Queries spell the same literal term;
+* ``ix_external_agent_operations_instance`` for a device's operations on connect and
+  disconnect, and the instance cascade.
+
+Dropped ``chat_events`` indexes: ``ix_chat_events_sender_time``, ``ix_chat_events_group_time``,
+``ix_chat_events_private_peer_time`` and ``ix_chat_events_bot_scope_private_id``. Of the
+statements the test suites issue, only the frozen 0141 backfill, which runs before this
+revision, and one test assertion plan through them; the legacy privacy match on
+``sender_user_id`` sits inside ``coalesce(... OR ...)`` and cannot use an index. Every
+``chat_events`` write paid for them.
+
 Frozen SQL only; this migration imports no runtime module. Downgrade recreates the
 dropped tables empty, adds the two columns back (``parent_sources_json`` as ``[]``,
-``archived_journal_json`` as NULL; dropped values are not restored), and restores the 0172
-triggers.
+``archived_journal_json`` as NULL; dropped values are not restored), restores the 0172
+triggers, drops the new indexes and recreates the dropped ones.
 """
 
 from alembic import op
@@ -179,6 +197,30 @@ _DEAD_TABLES = (
     ),
 )
 
+_INDEXES = (
+    "CREATE INDEX ix_runtime_work_inputs_event ON runtime_work_inputs (event_id)",
+    "CREATE INDEX ix_memory_tool_receipts_trigger_event ON memory_tool_receipts (trigger_event_id)",
+    "CREATE INDEX ix_memory_fact_relations_source_event ON memory_fact_relations (source_event_id)",
+    "CREATE INDEX ix_memory_fact_state_events_source_event "
+    "ON memory_fact_state_events (source_event_id)",
+    "CREATE INDEX ix_context_observation_source_event "
+    "ON model_context_observations (source_event_id)",
+    "CREATE INDEX ix_memory_rebuild_proposals_event ON memory_rebuild_proposals (event_id)",
+    "CREATE INDEX ix_runtime_work_open_scope "
+    "ON runtime_work (conversation_id, generation, created, id) "
+    "WHERE state NOT IN ('completed', 'failed', 'cancelled')",
+    "CREATE INDEX ix_external_agent_operations_instance ON external_agent_operations (instance_id)",
+)
+
+_UNUSED_CHAT_EVENT_INDEXES = (
+    "CREATE INDEX ix_chat_events_group_time ON chat_events (group_id, occurred_at)",
+    "CREATE INDEX ix_chat_events_sender_time ON chat_events (sender_user_id, occurred_at)",
+    "CREATE INDEX ix_chat_events_private_peer_time ON chat_events "
+    "(private_peer_user_id, occurred_at)",
+    "CREATE INDEX ix_chat_events_bot_scope_private_id ON chat_events "
+    "(bot_user_id, scope_type, private_peer_user_id, id)",
+)
+
 _OBSERVATION_DELETE = """CREATE TRIGGER context_observation_delete
     AFTER DELETE ON model_context_observations
     BEGIN
@@ -254,9 +296,17 @@ def upgrade() -> None:
     op.execute(_OBSERVATION_DELETE)
     _replace_privacy(lambda sql: sql.replace(_INVALIDATED + _PARENT_RESET, _INVALIDATED, 1))
     op.execute("ALTER TABLE model_context_observations DROP COLUMN parent_sources_json")
+    for statement in _INDEXES:
+        op.execute(statement)
+    for statement in _UNUSED_CHAT_EVENT_INDEXES:
+        op.execute(f"DROP INDEX {statement.split()[2]}")
 
 
 def downgrade() -> None:
+    for statement in _UNUSED_CHAT_EVENT_INDEXES:
+        op.execute(statement)
+    for statement in _INDEXES:
+        op.execute(f"DROP INDEX {statement.split()[2]}")
     op.execute(
         "ALTER TABLE model_context_observations "
         "ADD COLUMN parent_sources_json TEXT DEFAULT '[]' NOT NULL"
