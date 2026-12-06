@@ -201,8 +201,8 @@ def _split_spanned_structure(message: TransportMessage, limit: int) -> tuple[Tra
 class OutboundMessageSplitter:
     """Split text deterministically; transport owns effects and receipts.
 
-    ``hard_max_messages`` caps how many messages chat lines are grouped into. No part
-    exceeds ``max_qq_message_chars``: longer text takes more messages instead.
+    ``hard_max_messages`` caps how many messages chat lines are grouped into. Parts split
+    at ``max_qq_message_chars`` are never joined back; longer text takes more messages.
     """
 
     @staticmethod
