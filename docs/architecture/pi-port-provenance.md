@@ -4,7 +4,8 @@
 对照的参考，不作为安装、运行或构建依赖。Yuki 的 Python 核心使用自有消息模型、固定
 执行边界、持久回执及预算机制。Monty 曾是 Code Mode 实际构建、加载和执行的第三方组件，
 已随 Code Mode 删除（#573）；下文 Monty 行与 P09、Notice 两节是当时的来源记录，所述
-`vendor/monty/`、构建脚本与根 `THIRD_PARTY_NOTICES.md` 已不在仓库。
+`vendor/monty/`、构建脚本与根 `THIRD_PARTY_NOTICES.md` 已不在仓库。文中 `pi-codemode-evidence/`
+下的证据文件也已删除，原文件见 git 提交 `10f2795f`。
 
 | 项目 | 固定 SHA | 关系 |
 | --- | --- | --- |
@@ -44,8 +45,7 @@ Pi SDK、pi-ai Provider、durable/chord、CLI/TUI/RPC 均不进入本交付。
 - 原领域回执是效果证据；Pi 事件与 nested calls 不承担持久真源。
 
 唯一模型循环与执行责任见[主 Agent 合同](main-agent-runtime.md)，工具声明、
-原调用与恢复见[Tool Kernel](tool-kernel.md)。历史差分样本和阶段导出保留在
-`pi-codemode-evidence/`；它们记录当时实现，不构成源码形状或测试数量门槛。
+原调用与恢复见[Tool Kernel](tool-kernel.md)。
 
 ## P09 固定分发与许可证据（2026-10-05）
 
