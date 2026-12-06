@@ -152,8 +152,6 @@ bundle revision 做比较交换，向导不编辑的 `semantic_observation` 段�
 模型快照包含只读 `provider_presets`、`task_requirements`、`profile_schema` 与
 `connection_schemas`；这些目录和 schema 不写回 TOML。`valid=true` 时 `document` 是可编辑的
 `ModelDocument`，`valid=false` 时只报告现有部分投影和解析状态，不能作为可保存文档。
-`admin_api.openapi.admin_openapi()` 可离线导出管理 OpenAPI，读取、保存及密钥更新返回真实
-Bundle／原控制回执类型；不会启动 Bot 或读取凭据。
 
 `POST /models/test` 接受 `{profile_id}` 或 `{draft_profile, api_key?}`；后者使用完整 Profile
 字段（含临时 `id`），不接受 `headers`。它复用原协议适配器，发送一次无工具、最多 16 输出
