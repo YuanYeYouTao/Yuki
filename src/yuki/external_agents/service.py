@@ -796,33 +796,13 @@ class ExternalAgentService:
                     "该 execution_id 对应多个原操作，target 改用 operation_id。",
                 )
             target = matches[0] if matches else None
-        # Only the declaration this live connection made for an available instance
-        # refuses early. Stored catalogs may be stale; controls of an original operation
-        # (selected by operation_id or by its execution) and undeclared instances still
-        # go to the device, which decides.
-        declared = connection.declared.get(instance.local_id)
-        if "scope" in args and "scope" not in (declared or frozenset()):
-            # A fixed scope is never dropped silently (D2): an older connector would
-            # run the delegation without it.
-            raise ExternalAgentArgumentError(
-                "connector_outdated",
-                "这台电脑的连接器不支持委派范围，请先在 Desktop 更新连接器。本次未派发。",
-            )
-        if (
-            action in _DECLARED
-            and not original_control
-            and not (action == "steer" and target is not None)
-            and instance.local_id in connection.instances
-            and declared
-            and action not in declared
-        ):
-            available = "、".join(
-                _TOOL_ACTION.get(item, item) for item in sorted(declared - {"list", "get"})
-            )
-            raise ExternalAgentArgumentError(
-                "unsupported_action",
-                f"该实例声明不支持 {action}；可用动作：{available}。本次未派发。",
-            )
+        self._require_declared(
+            args,
+            action,
+            instance,
+            connection,
+            exempt=original_control or (action == "steer" and target is not None),
+        )
         arguments = {
             key: value
             for key, value in args.items()
@@ -1068,6 +1048,43 @@ class ExternalAgentService:
             )
         instance = await self._instance(instance_id, actor, args.get("device_id"))
         return owned, execution, native_session, instance, session_id
+
+    @staticmethod
+    def _require_declared(
+        args: dict[str, Any],
+        action: str,
+        instance: AgentInstanceModel,
+        connection: DeviceConnection,
+        *,
+        exempt: bool,
+    ) -> None:
+        """Only the declaration this live connection made for an available instance
+        refuses early. Stored catalogs may be stale; controls of an original operation
+        (selected by operation_id or by its execution, ``exempt``) and undeclared
+        instances still go to the device, which decides.
+        """
+        declared = connection.declared.get(instance.local_id)
+        if "scope" in args and "scope" not in (declared or frozenset()):
+            # A fixed scope is never dropped silently (D2): an older connector would
+            # run the delegation without it.
+            raise ExternalAgentArgumentError(
+                "connector_outdated",
+                "这台电脑的连接器不支持委派范围，请先在 Desktop 更新连接器。本次未派发。",
+            )
+        if (
+            action in _DECLARED
+            and not exempt
+            and instance.local_id in connection.instances
+            and declared
+            and action not in declared
+        ):
+            available = "、".join(
+                _TOOL_ACTION.get(item, item) for item in sorted(declared - {"list", "get"})
+            )
+            raise ExternalAgentArgumentError(
+                "unsupported_action",
+                f"该实例声明不支持 {action}；可用动作：{available}。本次未派发。",
+            )
 
     async def release(
         self,
