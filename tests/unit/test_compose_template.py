@@ -77,3 +77,32 @@ def test_enabled_snowluma_reads_the_onebot_config_the_bot_writes(
     written = {volume["target"]: volume["source"] for volume in services["bot"]["volumes"]}
     read = {volume["target"]: volume["source"] for volume in services["snowluma"]["volumes"]}
     assert written["/app/snowluma-data"] in read.values()
+
+
+# Failure cases, written before the fix (#779): a long-running service writes Docker's
+# json-file log without a size cap or file count, so its log grows until the disk fills,
+# in the base deployment and with the local override alike.
+@pytest.mark.parametrize(
+    "files", [["docker-compose.yml"], ["docker-compose.yml", "docker-compose.local.yml"]]
+)
+def test_long_running_services_rotate_their_container_logs(
+    tmp_path: Path, compose_command: list[str], files: list[str]
+) -> None:
+    arguments = [argument for name in files for argument in ("--file", name)]
+    result = _render(
+        tmp_path,
+        compose_command,
+        *arguments,
+        "--profile",
+        "snowluma",
+        "config",
+        "--format",
+        "json",
+        env={"SNOWLUMA_IMAGE": "snowluma:owned"},
+    )
+    assert result.returncode == 0, result.stderr
+    services = json.loads(result.stdout)["services"]
+    for name in ("bot", "manager", "snowluma"):
+        logging = services[name]["logging"]
+        assert logging["driver"] == "json-file", name
+        assert set(logging["options"]) == {"max-size", "max-file"}, name

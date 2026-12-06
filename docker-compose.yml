@@ -1,10 +1,18 @@
 name: yuki
 
+# Docker's json-file log grows without bound unless capped; keep at most 5 × 10 MB.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   bot:
     image: ghcr.io/yuanyeyoutao/yuki:${YUKI_VERSION:?missing}
     init: true
     restart: unless-stopped
+    logging: *logging
     env_file:
       - path: .env
         required: false
@@ -73,6 +81,7 @@ services:
     init: true
     # Also after a host reboot; a Manager that refuses to start retries with Docker's backoff.
     restart: unless-stopped
+    logging: *logging
     entrypoint: ["python", "-m", "yuki.sandbox.manager"]
     user: "0:${YUKI_RUNTIME_GID:-10001}"
     network_mode: host
@@ -126,6 +135,7 @@ services:
         fi
         exec /root/start.sh
     restart: unless-stopped
+    logging: *logging
     init: true
     depends_on:
       bot:

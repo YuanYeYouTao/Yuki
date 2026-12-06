@@ -4,8 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from nonebot.log import default_filter, default_format, logger
+
+if TYPE_CHECKING:
+    from loguru import Record
 
 
 class JsonFormatter(logging.Formatter):
@@ -34,8 +40,15 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, ensure_ascii=False, default=str)
 
 
+def _framework_record(record: Record) -> bool:
+    # NoneBot's per-event line carries the sender, the group and the whole message body.
+    if record["function"] == "handle_event" and record["level"].name == "SUCCESS":
+        return False
+    return bool(default_filter(record))
+
+
 def configure_logging(level: str) -> None:
-    """Configure the root logger exactly once."""
+    """Configure the root logger and NoneBot's sink exactly once."""
 
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter())
@@ -43,3 +56,5 @@ def configure_logging(level: str) -> None:
     root.handlers.clear()
     root.addHandler(handler)
     root.setLevel(level.upper())
+    logger.remove()
+    logger.add(sys.stdout, level=0, diagnose=False, filter=_framework_record, format=default_format)
