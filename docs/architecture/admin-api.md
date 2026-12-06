@@ -128,9 +128,10 @@ Messages 搜索连接，Gemini 使用自身独立桥，Anthropic Messages 使用
 关闭、搜索模式、后端和手选连接保留；自定义网关沿实际地址与凭据处理。详见[独立原生搜索](../deepseek-search-bridge.md)。
 密钥写入 `model_profiles.secrets.json`，可新增或更新已有别名；别名使用合法环境变量名称。
 模型文件与密钥 sidecar 共用一个 bundle revision；更新任一文件都会使旧 revision 失效。
-重启配置装配直接消费注册项声明的 Settings 字段；保存值复用这些字段的实际类型与取值约束。
-字段验证器由每个 ConfigRegistry 依据其当前 Settings 元数据在构造时派生一次，
-后续转换复用该实例的验证器；不同 registry 不共享全局缓存。
+重启配置装配直接消费注册项声明的 Settings 字段；保存值复用这些字段的实际类型与取值约束，
+即 Settings 与其所属领域模型（`settings_domains.py`）的声明都要通过，与同一个值写在环境里
+时的结果一致；注册项本身不另写上下限。字段验证器由每个 ConfigRegistry 依据这些元数据在构造时
+派生一次，后续转换复用该实例的验证器；不同 registry 不共享全局缓存。
 配置文件中的 `api_key_env` 必须引用该别名。聊天 Profile 与语义连接都可以引用它。
 读取模型时只返回配置与已配置状态，响应、审计和 TOML 不包含密钥值。
 `matches_loaded` 只比较聊天目录。`semantic_matches_loaded` 只比较语义段；`semantic_providers` 是四个可选 provider 的目录，不写入 TOML。

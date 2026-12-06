@@ -41,14 +41,11 @@ class ConfigSpec:
     description: str
     aliases: tuple[str, ...]
     value_type: ConfigValueType
-    minimum: float | None
-    maximum: float | None
     choices: tuple[str, ...]
     allowed_scopes: tuple[ConfigScopeType, ...]
     apply_mode: ConfigApplyMode
     permission: str
     sensitive: bool
-    env_alias: str | None
     default_getter: Callable[[Settings], ConfigValue]
     settings_fields: tuple[str, ...] = ()
     category: str = ""

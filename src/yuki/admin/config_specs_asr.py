@@ -19,7 +19,6 @@ def asr_config_specs() -> tuple[ConfigSpec, ...]:
             category="asr",
             getter=_field("asr_protocol"),
             settings_fields=("asr_protocol",),
-            env_alias="ASR_PROTOCOL",
         ),
         *(
             _spec(
@@ -31,7 +30,6 @@ def asr_config_specs() -> tuple[ConfigSpec, ...]:
                 category="asr",
                 getter=_field("asr_" + name),
                 settings_fields=("asr_" + name,),
-                env_alias="ASR_" + name.upper(),
             )
             for name, display, description, kind in (
                 (
