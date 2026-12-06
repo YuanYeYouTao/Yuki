@@ -272,6 +272,9 @@ class PluginBackgroundTurnWorker:
                 preserve_budget=True,
             )
             return
+        # The conversation lock orders this turn with ordinary Mains: their input
+        # waits for the lock instead of losing the Work lease this turn holds.
+        await attempt.enter_async_context(self._chat._concurrency.conversation(conversation_key))
         runtime = await self._runtime_config.snapshot(
             user_id=context.person_id,
             group_id=context.space_id,

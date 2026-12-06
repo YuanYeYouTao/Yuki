@@ -21,7 +21,8 @@ Failure cases written before the fix:
 - P1 a group @ during a plugin background turn that already started an effect
   takes the free conversation lock, fails on the busy Work lease and is dropped
   as ``turn_interrupted`` with no model request;
-- P2 the same during an SDK ``agent.run`` root activation;
+- P2 the same during an SDK ``agent.run`` root activation, or while the
+  WorkScheduler resumes that SDK Work;
 - P3 the plugin turn is cancelled or loses its result while the user waits;
 - P4 SDK ``agent.run`` while a user Main of the same conversation runs stalls for
   the callback window instead of reporting ``conversation_activation_busy``.
@@ -54,7 +55,9 @@ from yuki.conversation.hydrate import require_primary_alias_for_conversation
 from yuki.plugin_host.background_turns import PluginBackgroundTurnWorker
 from yuki.plugin_host.db_models import PluginBackgroundTurnJobModel
 from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
-from yuki.runtime.work_repository import WorkConflict
+from yuki.plugin_host.main_turn import resume_plugin_work
+from yuki.runtime.work_repository import WorkConflict, WorkRepository
+from yuki.runtime.work_wait import WorkWaitRepository
 from yuki_plugin_sdk.models import NotificationTarget, PublishNotificationRequest
 from yuki_plugin_sdk.permissions import PluginPermission
 
@@ -278,7 +281,7 @@ async def _sdk(database, env, harness, chat):
         with host.invocation_scope(host.plugin_id, source):
             return await host.agent.run(instruction)
 
-    return run
+    return host, run
 
 
 async def test_group_mention_queues_behind_sdk_agent_run(database, tmp_path):
@@ -288,7 +291,7 @@ async def test_group_mention_queues_behind_sdk_agent_run(database, tmp_path):
     )
     box["provider"] = provider
     env, harness, chat, _ = await _private_scene(database, tmp_path, provider)
-    run_sdk = await _sdk(database, env, harness, chat)
+    _, run_sdk = await _sdk(database, env, harness, chat)
     # An earlier exchange: the conversation has a live input version, as in production.
     earlier = await harness.processor.handle(_group(env, "@Yuki 早", "earlier"), MemorySender())
     assert earlier.reason == "chat"
@@ -306,11 +309,50 @@ async def test_group_mention_queues_behind_sdk_agent_run(database, tmp_path):
     }
 
 
+async def test_group_mention_queues_behind_resumed_sdk_work(database, tmp_path):
+    user = _user_reply(4)
+
+    def respond(_request):
+        number = len(provider.requests)
+        if number == 2:
+            return _call("wait", {"for": [{"seconds": 1}]}, "sdk-wait")
+        if number == 3:
+            return _call("manage_task", {"action": "finish", "result": "resumed"}, "sdk-finish")
+        return user(number)
+
+    provider = ScriptedProvider(respond, pauses=(3,))
+    env, harness, chat, _ = await _private_scene(database, tmp_path, provider)
+    host, run_sdk = await _sdk(database, env, harness, chat)
+    earlier = await harness.processor.handle(_group(env, "@Yuki 早", "earlier"), MemorySender())
+    assert earlier.reason == "chat"
+    first = await run_sdk("等一会再继续")
+    assert first.data["state"] == "waiting_external", first
+    repository = WorkRepository(database)
+    waits = WorkWaitRepository(repository)
+    wait = await waits.describe(first.data["work_id"])
+    assert await waits.deliver_due(now=wait["registered_at"] + 2) == 1
+    row = await repository.get(first.data["work_id"])
+
+    resumed = asyncio.create_task(
+        resume_plugin_work(lambda _: host, harness.ledger, row, json.loads(row["source_json"]))
+    )
+    facts, _ = await _user_during_plugin_turn(provider, harness, env, resumed, "resume", pause=3)
+    facts["sdk_work_state"] = (await repository.get(row["id"]))["state"]
+    RESULTS["P2_P3_resumed_sdk_work"] = facts
+    assert facts == {
+        "user_queued_behind_plugin_turn": True,
+        "user_reason": "chat",
+        "replies": ["收到"],
+        "requests_entered": 5,
+        "sdk_work_state": "completed",
+    }
+
+
 async def test_sdk_agent_run_during_user_main_reports_busy_without_stalling(database, tmp_path):
     user_reply = _user_reply(1)
     provider = ScriptedProvider(lambda _request: user_reply(len(provider.requests)), pauses=(1,))
     env, harness, chat, _ = await _private_scene(database, tmp_path, provider)
-    run_sdk = await _sdk(database, env, harness, chat)
+    _, run_sdk = await _sdk(database, env, harness, chat)
     user = asyncio.create_task(
         harness.processor.handle(_group(env, "@Yuki 在吗", "user-before-sdk"), MemorySender())
     )
