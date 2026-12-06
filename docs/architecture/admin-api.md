@@ -128,11 +128,19 @@ Work 取消与续跑调用 `manage_work`，沿原 revision、执行身份、来�
 安装向导与模型保存共用搜索默认配置生成：官方 DeepSeek Chat / Responses 使用同密钥的独立
 Messages 搜索连接，Gemini 使用自身独立桥，Anthropic Messages 使用原生搜索。已有的显式
 关闭、搜索模式、后端和手选连接保留；自定义网关沿实际地址与凭据处理。详见[独立原生搜索](../deepseek-search-bridge.md)。
+安装向导（`yuki setup`、桌面端首配）写 `model_profiles.toml` 也只走这一个保存：以向导读取模型文件时的
+bundle revision 做比较交换，向导不编辑的 `semantic_observation` 段和服务端 headers 按磁盘原值保留。
+确认前文件已被其他入口修改时保存被拒绝，本次不写入任何配置文件，向导重新读取后再确认。
 密钥写入 `model_profiles.secrets.json`，可新增或更新已有别名；别名使用合法环境变量名称。
 模型文件与密钥 sidecar 共用一个 bundle revision；更新任一文件都会使旧 revision 失效。
-重启配置装配直接消费注册项声明的 Settings 字段；保存值复用这些字段的实际类型与取值约束。
-字段验证器由每个 ConfigRegistry 依据其当前 Settings 元数据在构造时派生一次，
-后续转换复用该实例的验证器；不同 registry 不共享全局缓存。
+重启配置装配直接消费注册项声明的 Settings 字段；保存值复用这些字段的实际类型与取值约束，
+即 Settings 与其所属领域模型（`settings_domains.py`）的声明都要通过，与同一个值写在环境里
+时的结果一致；注册项本身不另写上下限。字段验证器由每个 ConfigRegistry 依据这些元数据在构造时
+派生一次，后续转换复用该实例的验证器；不同 registry 不共享全局缓存。
+重启字段之间还有组合约束（例如开启识图需要完整的识图连接）。保存、撤销或回滚一个重启覆盖前，
+先把已存的全部重启覆盖连同这次改动叠到环境上，按下次启动的完整 Settings 校验，不通过就拒绝，
+不写入。这次校验在写事务内只读一次覆盖行并在内存里完成，不读 SOUL 文件。环境后来变化导致已存
+覆盖不再成立时，启动失败并在错误里点名出问题的覆盖键，不回显值。
 配置文件中的 `api_key_env` 必须引用该别名。聊天 Profile 与语义连接都可以引用它。
 读取模型时只返回配置与已配置状态，响应、审计和 TOML 不包含密钥值。
 `base_url_env`、`model_env`、`reasoning_effort_env` 只返回变量名，读取不返回它们解析出的地址、

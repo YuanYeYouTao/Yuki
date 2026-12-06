@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import time
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
+from pydantic import ValidationError
 from sqlalchemy import Select, and_, delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -601,6 +602,8 @@ class RuntimeConfigService:
         audit: AdminAuditService | None = None,
     ) -> None:
         self._settings = settings
+        # The environment alone: every startup applies the stored restart overrides to it.
+        self._environment = settings
         self._database = database
         self.registry = registry or ConfigRegistry()
         self._repository = repository or RuntimeConfigRepository(database)
@@ -626,15 +629,75 @@ class RuntimeConfigService:
     async def startup_settings_updates(self) -> dict[str, object]:
         """Map activated global restart overrides back to long-lived Settings fields."""
 
-        updates: dict[str, object] = {}
-        for spec in self.registry.list():
-            if spec.apply_mode is not ConfigApplyMode.RESTART_REQUIRED:
-                continue
-            effective = self._resolve(spec, (), user_id=None, group_id=None)
-            if effective.value is not None:
-                for field_name in spec.settings_fields:
-                    updates[field_name] = effective.value
-        return updates
+        return self._field_updates(self._activated())
+
+    def startup_settings(self) -> Settings:
+        """Apply the activated restart overrides to the environment, naming any that break it."""
+
+        overrides = self._activated()
+        try:
+            return Settings(
+                _env_file=None,
+                **{**self._environment.model_dump(), **self._field_updates(overrides)},
+            )
+        except ValidationError as exc:
+            reasons = _validation_reasons(exc)
+        culprits = [
+            key for key, value in sorted(overrides.items()) if self._startup_rejection({key: value})
+        ]
+        raise ValueError(
+            f"runtime config override {', '.join(culprits or sorted(overrides))} fails startup "
+            f"settings validation ({reasons}); fix the environment or delete that override"
+        )
+
+    def _activated(self) -> dict[str, ConfigValue]:
+        return {row.config_key: row.value for row in self._active_restart.values()}
+
+    def _field_updates(self, overrides: Mapping[str, ConfigValue]) -> dict[str, object]:
+        return {
+            field: value
+            for key, value in overrides.items()
+            for field in self.registry.get(key).settings_fields
+        }
+
+    def _startup_rejection(self, overrides: Mapping[str, ConfigValue]) -> str | None:
+        """Why a startup with these global restart overrides would fail, if it would."""
+
+        try:
+            self._environment.check_updates(self._field_updates(overrides))
+        except ValidationError as exc:
+            return _validation_reasons(exc)
+        return None
+
+    async def _check_next_startup(
+        self,
+        spec: ConfigSpec,
+        value: ConfigValue = None,
+        *,
+        remove: bool = False,
+        session: AsyncSession,
+    ) -> None:
+        """Refuse a restart override change that the next startup would reject.
+
+        Reads the stored restart overrides in the caller's writer (one indexed query) and
+        validates them in memory, with this change applied, on top of the environment.
+        """
+
+        if spec.apply_mode is not ConfigApplyMode.RESTART_REQUIRED:
+            return
+        restart_keys = tuple(
+            item.key
+            for item in self.registry.list()
+            if item.apply_mode is ConfigApplyMode.RESTART_REQUIRED
+        )
+        rows = await self._repository.list_all(keys=restart_keys, session=session)
+        overrides = {row.config_key: row.value for row in rows if self._valid_stored_record(row)}
+        overrides.pop(spec.key, None)
+        if not remove:
+            overrides[spec.key] = value
+        rejection = self._startup_rejection(overrides)
+        if rejection is not None:
+            raise ValueError(f"下次启动的配置无效：{rejection}")
 
     async def get_effective(
         self,
@@ -825,6 +888,7 @@ class RuntimeConfigService:
                         error_category="version_conflict",
                         detail="expected_version does not match the current override",
                     )
+                await self._check_next_startup(spec, converted, session=session)
             except ValueError as exc:
                 category = self._error_category(exc)
                 await self._audit.record(
@@ -983,6 +1047,29 @@ class RuntimeConfigService:
                     apply_mode=spec.apply_mode,
                     error_category="version_conflict",
                     detail="expected_version does not match the current override",
+                )
+            try:
+                await self._check_next_startup(spec, remove=True, session=session)
+            except ValueError as exc:
+                await self._audit.record(
+                    actor=actor,
+                    capability="runtime_config",
+                    operation="delete_override",
+                    target_type=f"config.{scope.value}",
+                    target_id=spec.key,
+                    success=False,
+                    error_category="validation_error",
+                    duration_seconds=time.perf_counter() - started,
+                    session=session,
+                )
+                return ConfigChangeResult(
+                    False,
+                    spec.key,
+                    scope,
+                    public_scope_id,
+                    apply_mode=spec.apply_mode,
+                    error_category="validation_error",
+                    detail=str(exc),
                 )
             audit = await self._repository.delete_with_audit(
                 spec=spec,
@@ -1322,6 +1409,7 @@ class RuntimeConfigService:
                 restore_value = _state_value(before_state, "value")
                 try:
                     converted = self.registry.convert(spec, restore_value)
+                    await self._check_next_startup(spec, converted, session=session)
                 except ValueError as exc:
                     await self._audit.record(
                         actor=actor,
@@ -1422,6 +1510,31 @@ class RuntimeConfigService:
                     apply_mode=spec.apply_mode,
                     error_category="rollback_conflict",
                     detail="当前覆盖已经不存在",
+                )
+            try:
+                await self._check_next_startup(spec, remove=True, session=session)
+            except ValueError as exc:
+                await self._audit.record(
+                    actor=actor,
+                    capability="runtime_config",
+                    operation="rollback",
+                    target_type=f"config.{scope.value}",
+                    target_id=spec.key,
+                    before=_override_state(current, public_scope_id=public_scope_id),
+                    after={"change_id": change_id},
+                    success=False,
+                    error_category="validation_error",
+                    duration_seconds=time.perf_counter() - started,
+                    session=session,
+                )
+                return ConfigChangeResult(
+                    False,
+                    spec.key,
+                    scope,
+                    public_scope_id,
+                    apply_mode=spec.apply_mode,
+                    error_category="validation_error",
+                    detail=str(exc),
                 )
             audit = await self._repository.delete_with_audit(
                 spec=spec,
@@ -1993,6 +2106,17 @@ class RuntimeConfigService:
                 "已保存，重启 Bot 后生效" if pending_restart else "已保存；有效值未变化，无需重启"
             )
         return "已保存"
+
+
+def _validation_reasons(exc: ValidationError) -> str:
+    """Settings validation messages without the rejected inputs, which may be credentials."""
+
+    return "; ".join(
+        ".".join(str(part) for part in error["loc"]) + ": " + error["msg"]
+        if error["loc"]
+        else error["msg"]
+        for error in exc.errors(include_input=False, include_url=False)
+    )
 
 
 def _conversation_policy(value: Callable[[str], ConfigValue]) -> ConversationRuntimeConfig:

@@ -98,6 +98,16 @@ def _read(path: Path) -> bytes | None:
         raise ConfigFileError("operation_unavailable") from exc
 
 
+def read_model_bundle(path: Path) -> tuple[bytes | None, int]:
+    """The model file and the bundle revision that a later ``save`` of it must name."""
+    content = _read(path)
+    try:
+        secrets, _ = read_model_secrets(path)
+    except ValueError as exc:
+        raise ConfigFileError("validation_error") from exc
+    return content, _bundle_revision(content, secrets)
+
+
 def _plain(value: Any) -> Any:
     if isinstance(value, Mapping):
         return {key: _plain(item) for key, item in value.items()}

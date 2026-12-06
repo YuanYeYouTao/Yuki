@@ -5,6 +5,7 @@ Responses models; leaking OpenAI fields into older/unknown models, Chat, proxies
 or other providers; overwriting an existing opt-out during setup or upgrade.
 """
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -99,7 +100,8 @@ async def test_setup_cache_default_reaches_http_without_changing_existing_profil
             **overrides,
         }
     )
-    assert configure(paths, body)["configured"] is True
+    # The setup entry point is synchronous and runs its own event loop, as the CLI does.
+    assert (await asyncio.to_thread(configure, paths, body))["configured"] is True
     if existing:
         assert paths.model_profiles.read_bytes() == original_profiles
     saved = {path: path.read_bytes() for path in (paths.env, paths.model_profiles, paths.soul)}

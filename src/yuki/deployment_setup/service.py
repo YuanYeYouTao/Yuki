@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -28,7 +29,7 @@ from pydantic import AliasChoices, AliasPath, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from yuki import __version__
-from yuki.admin.config_files import ConfigFileError
+from yuki.admin.config_files import ConfigFileError, ConfigFileService
 from yuki.admin.platform_files import (
     PlatformBundle,
     load_platforms,
@@ -128,6 +129,8 @@ class SetupConfiguration:
     pending_plugins: tuple[str, ...] | None
     write_model_profiles: bool = True
     operator_policy: str | None = None
+    # The model bundle revision read with ``model_profiles``; the save checks it.
+    model_revision: int = 0
 
 
 def prepare_operator_configuration(paths: SetupPaths, environment: dict[str, str]) -> str | None:
@@ -595,17 +598,21 @@ def commit_configuration(
     paths: SetupPaths,
     document: EnvironmentDocument,
     configuration: SetupConfiguration,
+    settings: Settings,
 ) -> Path | None:
+    """Write the confirmed configuration; ``settings`` is what it validated to.
+
+    The model file goes through the admin model save first: it checks the revision read
+    before confirmation and keeps what setup does not edit (the semantic observation
+    route, server-side headers). When that save refuses, nothing is written.
+    """
     existing_deployment = paths.env.is_file()
-    targets: dict[Path, bytes] = {
-        paths.env: document.merge(configuration.environment).encode("utf-8"),
-    }
+    model = (paths.model_profiles,) if configuration.write_model_profiles else ()
+    targets: dict[Path, bytes] = {}
     if configuration.operator_policy is not None:
         targets[paths.root / "config/control-operators.toml"] = (
             configuration.operator_policy.encode("utf-8")
         )
-    if configuration.write_model_profiles:
-        targets[paths.model_profiles] = configuration.model_profiles.encode("utf-8")
     if configuration.pending_plugins is not None:
         targets[paths.pending] = (
             json.dumps(
@@ -618,35 +625,41 @@ def commit_configuration(
             )
             + "\n"
         ).encode("utf-8")
-    previous = {path: path.read_bytes() if path.is_file() else None for path in targets}
+    targets[paths.env] = document.merge(configuration.environment).encode("utf-8")
+    previous = {path: path.read_bytes() if path.is_file() else None for path in (*model, *targets)}
+    backup = _create_backup(
+        paths, tuple(path for path, value in previous.items() if value is not None)
+    )
+    if model:
+        try:
+            _save_model_profiles(configuration, settings)
+        except SetupValidationError:
+            if backup is not None:
+                shutil.rmtree(backup)
+            raise
+    written = {**targets, **{path: path.read_bytes() for path in model}}
     restart_sensitive = {
         paths.env,
         paths.model_profiles,
         paths.root / "config/control-operators.toml",
     }
-    configuration_changed = any(
-        path in restart_sensitive and previous[path] != content for path, content in targets.items()
-    )
-    if existing_deployment and configuration_changed:
+    if existing_deployment and any(
+        path in restart_sensitive and previous[path] != content for path, content in written.items()
+    ):
         targets[paths.restart_required] = b"configuration-changed\n"
+        previous[paths.restart_required] = (
+            paths.restart_required.read_bytes() if paths.restart_required.is_file() else None
+        )
     # A first setup is runnable only after its policy and profiles are present.
     # Keep .env last so an interrupted first install can use the same setup again.
     targets[paths.env] = targets.pop(paths.env)
-    for path in targets:
-        previous.setdefault(path, path.read_bytes() if path.is_file() else None)
-    backup = _create_backup(
-        paths,
-        tuple(
-            path
-            for path, value in previous.items()
-            if value is not None and path != paths.restart_required
-        ),
-    )
     try:
         for path, content in targets.items():
             _atomic_write(path, content, private=path == paths.env)
     except OSError:
         for path, previous_content in previous.items():
+            if path in model and path.read_bytes() != written[path]:
+                continue  # A later model save is not this setup's to undo.
             if previous_content is None:
                 path.unlink(missing_ok=True)
             else:
@@ -658,6 +671,25 @@ def commit_configuration(
         raise
     _prune_backups(paths.backups, keep=5)
     return backup
+
+
+def _save_model_profiles(configuration: SetupConfiguration, settings: Settings) -> None:
+    submission = tomllib.loads(configuration.model_profiles)
+    # Setup edits neither: an omitted semantic section and the server-side headers
+    # stay as saved.
+    submission.pop("semantic_observation", None)
+    for profile in submission["profiles"].values():
+        profile.pop("headers", None)
+    try:
+        asyncio.run(
+            ConfigFileService(settings).save(configuration.model_revision, {"document": submission})
+        )
+    except ConfigFileError as exc:
+        if exc.category == "version_conflict":
+            raise SetupValidationError(
+                "模型配置已被其他入口修改，本次没有写入任何配置；确认时将按最新模型配置重新校验"
+            ) from exc
+        raise SetupValidationError(f"模型配置没有写入（{exc.category}）") from exc
 
 
 def selected_gateway_providers(environment: Mapping[str, str]) -> tuple[str, ...]:
