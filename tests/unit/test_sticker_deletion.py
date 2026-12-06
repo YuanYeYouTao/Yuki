@@ -17,13 +17,14 @@ from tests.unit.test_sticker_library import (
 
 from yuki.emoji.sticker_index import StickerIndex
 from yuki.services.media_resolver import _media_io
+from yuki.vision.fake import FakeVisionProvider
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="Index uses Linux flock")
 
 
 async def test_late_description_does_not_recreate_deleted_metadata(library):
     value, bridge = library
-    provider = attach_caption_provider(value)
+    provider = FakeVisionProvider()
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def analyze(*args, **kwargs):
@@ -31,7 +32,7 @@ async def test_late_description_does_not_recreate_deleted_metadata(library):
         await release.wait()
         return await provider.analyze(*args, **kwargs)
 
-    value.provider = SimpleNamespace(analyze=analyze)
+    attach_caption_provider(value, SimpleNamespace(analyze=analyze))
     asset = await seed_cached_sticker(value, picture(), platform="qq", is_sticker=True)
     await entered.wait()
     metadata = index_path(bridge, asset)

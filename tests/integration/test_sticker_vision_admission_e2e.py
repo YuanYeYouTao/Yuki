@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import random
@@ -187,6 +188,10 @@ async def test_sticker_descriptions_use_vision_limits(database, tmp_path, monkey
         "provider_calls": len(vision.requests),
         "provider_calls_later": len(vision.requests) - calls_after_settle,
         "provider_peak_concurrency": vision.peak,
+        "oversized_original_described": any(
+            inputs[0].media_hash == hashlib.sha256(large).hexdigest()
+            for inputs, _instruction in vision.requests
+        ),
     }
     ARTIFACT.parent.mkdir(parents=True, exist_ok=True)
     ARTIFACT.write_text(
@@ -203,3 +208,4 @@ async def test_sticker_descriptions_use_vision_limits(database, tmp_path, monkey
     assert facts["provider_calls"] == PER_SENDER, facts  # S1 + S3
     assert facts["provider_calls_later"] == 0, facts  # S4: no later purchase
     assert facts["provider_peak_concurrency"] == 1, facts  # S2
+    assert facts["oversized_original_described"] is False, facts  # S3

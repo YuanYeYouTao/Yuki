@@ -299,7 +299,7 @@ class ApplicationContainer:
         self.emoji_library = EmojiLibrary(
             workspace=self.workspace_service,
             preprocessor=media.image_preprocessor,
-            provider=media.provider,
+            vision=media.vision,
             vision_runtime=sticker_vision_runtime,
         )
         self.social_service = SocialService(
