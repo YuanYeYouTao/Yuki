@@ -283,6 +283,8 @@ async def test_newer_voice_transcript_keeps_the_paid_checkpoint(database, tmp_pa
             text("SELECT prompt_source_revision FROM canonical_conversations")
         )
     voice_checkpoint = await _checkpoint(database)
+    # Physical P requests the model received, through the voice turn.
+    compacts_through_voice = len(state["public_compacts"])
 
     # Control: a correction of an event the checkpoint covers retires it.
     seed = await _event(database, "seed")
@@ -309,6 +311,7 @@ async def test_newer_voice_transcript_keeps_the_paid_checkpoint(database, tmp_pa
             "checkpoint_after_voice": voice_checkpoint,
             "checkpoint_after_covered_correction": retired,
             "correction_turn_requests": [oracle(request) for request in corrected_requests],
+            "public_compacts_through_voice": compacts_through_voice,
             "public_compacts_total": len(state["public_compacts"]),
         },
     )
@@ -325,7 +328,7 @@ async def test_newer_voice_transcript_keeps_the_paid_checkpoint(database, tmp_pa
     assert "HISTORY_FACT" not in _body(voice_requests[0])
     assert VOICE_REQUIREMENT in _body(voice_requests[0])
     assert voice_checkpoint[:2] == (CHECKPOINT, coverage)
-    assert len(state["public_compacts"]) == 1
+    assert compacts_through_voice == 1
     # B3: the covered correction retires the checkpoint; the whole generation
     # is read again and the over-trigger request compacts it again.
     assert retired[:2] == (None, 0)
