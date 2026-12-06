@@ -63,6 +63,11 @@ SELF 的新资料由当前自省或 Main 的明确变更入口创建；普通提
 自省只消费本批新事件、工具回执、核心人格与必要衔接上下文，不回灌正式旧事实或旧 Episode。
 Dream 对已有正式记忆做去重、合并与重组，不接管历史 pending candidate，也不负责恢复失效事实。
 
+定时增量规划每个时段（`memory_dream_timezone` 下 `memory_dream_schedule_hour` 所在小时，
+如 `2026-12-06:05`）至多一次：该时段已有运行（不论完成、部分失败还是取消）就不再进入规划，
+有运行中的任务时推迟到它结束后的下一次轮询；这次检查是对 `memory_dream_runs` 的一次索引查询，
+在 embedding 对账与候选加载之前完成。规划期间另一写入方先占了该时段时，唯一约束冲突记
+`memory_dream_loop_failed error_category=IntegrityError`，不静默吞掉。
 增量规划每次运行至多 `memory_dream_max_clusters_per_run` 个簇（默认 24，与调用预算相同）；
 active / 争议且没有 checkpoint 或签名已变的事实数由 `DreamHealth.unreviewed_facts` 报告。
 增量规划跳过签名完全未变化的分区；有变化时仍保留该分区的未变化邻居。每个候选向量只归一化一次，
