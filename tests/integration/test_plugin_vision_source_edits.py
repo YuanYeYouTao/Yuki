@@ -66,12 +66,12 @@ async def plugin_vision(database, native_media_env):
             legacy_conversation_key=event.scope.key,
         )
         with context.bind(
-            PluginInvocation(
+            PluginInvocation.from_inbound(
+                inbound,
                 plugin_id="vision-source-test",
                 origin=TurnOrigin.USER_MESSAGE,
                 actor_user_id="42",
                 bot_user_id=env.gateway.client.self_id,
-                inbound=inbound,
                 runtime_config=runtime,
                 gateway=env.media_gateway,
             )

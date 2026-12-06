@@ -214,7 +214,15 @@ async def test_sdk_history_and_reply_use_actual_entry_delivery_facts(
                 platform=platform,
                 reply_to_event_id=row.id,
             )
-            with host.bind(replace(invocation, inbound=inbound)):
+            with host.bind(
+                PluginInvocation.from_inbound(
+                    inbound,
+                    plugin_id=host.plugin_id,
+                    origin=TurnOrigin.USER_MESSAGE,
+                    actor_user_id=entry.scope.private_peer_user_id,
+                    bot_user_id=entry.scope.bot_user_id,
+                )
+            ):
                 reply = await host.messages.get_reply()
             if platform == "acp" and status != "succeeded":
                 assert reply is None

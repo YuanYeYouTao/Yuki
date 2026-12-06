@@ -308,31 +308,71 @@ class PluginInvocation:
     # Host-only persisted callback key, never supplied through the public SDK.
     delivery_identity: str | None = None
 
+    @classmethod
+    def from_inbound(
+        cls,
+        inbound: InboundMessage,
+        *,
+        plugin_id: str,
+        origin: TurnOrigin,
+        actor_user_id: str,
+        bot_user_id: str,
+        actor: ToolActor | None = None,
+        execution_source: dict[str, Any] | None = None,
+        gateway: OneBotFacadeGateway | None = None,
+        runtime_config: RuntimeConfigSnapshot | None = None,
+        source_event_id: int | None = None,
+        legacy_conversation_key: str | None = None,
+    ) -> PluginInvocation:
+        """Take the identity the Host stamped on one real inbound event."""
+
+        return cls(
+            plugin_id=plugin_id,
+            origin=origin,
+            actor_user_id=actor_user_id,
+            bot_user_id=bot_user_id,
+            actor_person_id=inbound.person_id,
+            actor=actor,
+            execution_source=execution_source,
+            inbound=inbound,
+            gateway=gateway,
+            runtime_config=runtime_config,
+            source_event_id=inbound.source_event_id if source_event_id is None else source_event_id,
+            legacy_conversation_key=inbound.legacy_conversation_key or legacy_conversation_key,
+            person_id=inbound.person_id,
+            space_id=inbound.space_id,
+            conversation_id=inbound.conversation_id,
+            presence_id=inbound.presence_id,
+            platform=inbound.platform,
+        )
+
     def __post_init__(self) -> None:
         if not self.plugin_id or not self.bot_user_id:
             raise ValueError("plugin invocation identity fields cannot be empty")
-        if self.inbound is not None:
-            object.__setattr__(self, "platform", self.inbound.platform)
-            if self.inbound.sender.user_id != self.actor_user_id:
-                raise ValueError("plugin invocation actor must match the real inbound sender")
-            if self.inbound.bot_user_id and self.inbound.bot_user_id != self.bot_user_id:
-                raise ValueError("plugin invocation bot must match the real inbound event")
-        if self.inbound is not None:
-            anchor = self.inbound.source_event_id
-            if anchor is not None:
-                if self.source_event_id is not None and self.source_event_id != anchor:
-                    raise ValueError("plugin invocation event anchor mismatch")
-                object.__setattr__(self, "source_event_id", anchor)
-            projection = projection_from_inbound(self.inbound)
-            object.__setattr__(self, "actor_person_id", self.inbound.person_id)
-            object.__setattr__(self, "person_id", projection.person_id)
-            object.__setattr__(self, "space_id", projection.space_id)
-            object.__setattr__(self, "conversation_id", projection.conversation_id)
-            object.__setattr__(self, "presence_id", projection.presence_id)
-            if projection.conversation_key:
-                object.__setattr__(self, "legacy_conversation_key", projection.conversation_key)
-        elif self.actor is not None:
-            object.__setattr__(self, "platform", self.actor.platform)
+        inbound = self.inbound
+        if inbound is None:
+            if self.actor is not None and self.platform != self.actor.platform:
+                raise ValueError("plugin invocation platform must match its actor")
+            return
+        if inbound.sender.user_id != self.actor_user_id:
+            raise ValueError("plugin invocation actor must match the real inbound sender")
+        if inbound.bot_user_id and inbound.bot_user_id != self.bot_user_id:
+            raise ValueError("plugin invocation bot must match the real inbound event")
+        if inbound.source_event_id is not None and self.source_event_id != inbound.source_event_id:
+            raise ValueError("plugin invocation event anchor mismatch")
+        if (
+            self.platform != inbound.platform
+            or self.actor_person_id != inbound.person_id
+            or self.person_id != inbound.person_id
+            or self.space_id != inbound.space_id
+            or self.conversation_id != inbound.conversation_id
+            or self.presence_id != inbound.presence_id
+            or (
+                inbound.legacy_conversation_key
+                and self.legacy_conversation_key != inbound.legacy_conversation_key
+            )
+        ):
+            raise ValueError("plugin invocation identity must match the real inbound event")
 
     def scope(self) -> ConversationScope:
         if self.current_group_id is not None:
@@ -651,27 +691,46 @@ class HostPluginContext:
 
         inbound = runtime.inbound
         actor = runtime.require_actor()
-        invocation = PluginInvocation(
-            plugin_id=plugin_id,
-            origin=TurnOrigin(runtime.origin),
-            actor_user_id=actor.user_id,
-            actor_person_id=actor.person_id,
-            actor=actor,
-            execution_source=cast(dict[str, Any] | None, getattr(runtime, "sandbox_source", None)),
-            bot_user_id=actor.bot_user_id,
-            inbound=inbound,
-            legacy_conversation_key=getattr(runtime, "conversation_key", None),
-            person_id=getattr(runtime, "person_id", None),
-            space_id=getattr(runtime, "space_id", None),
-            conversation_id=actor.conversation_id,
-            presence_id=actor.presence_id,
-            source_event_id=actor.event_id,
-            runtime_config=cast(
-                RuntimeConfigSnapshot | None,
-                getattr(runtime, "runtime_config", None),
-            ),
+        execution_source = cast(dict[str, Any] | None, getattr(runtime, "sandbox_source", None))
+        runtime_config = cast(
+            RuntimeConfigSnapshot | None,
+            getattr(runtime, "runtime_config", None),
         )
-        return self.bind(invocation)
+        legacy_conversation_key = getattr(runtime, "conversation_key", None)
+        if inbound is not None:
+            return self.bind(
+                PluginInvocation.from_inbound(
+                    inbound,
+                    plugin_id=plugin_id,
+                    origin=TurnOrigin(runtime.origin),
+                    actor_user_id=actor.user_id,
+                    bot_user_id=actor.bot_user_id,
+                    actor=actor,
+                    execution_source=execution_source,
+                    runtime_config=runtime_config,
+                    source_event_id=actor.event_id,
+                    legacy_conversation_key=legacy_conversation_key,
+                )
+            )
+        return self.bind(
+            PluginInvocation(
+                plugin_id=plugin_id,
+                origin=TurnOrigin(runtime.origin),
+                actor_user_id=actor.user_id,
+                actor_person_id=actor.person_id,
+                actor=actor,
+                execution_source=execution_source,
+                bot_user_id=actor.bot_user_id,
+                legacy_conversation_key=legacy_conversation_key,
+                person_id=getattr(runtime, "person_id", None),
+                space_id=getattr(runtime, "space_id", None),
+                conversation_id=actor.conversation_id,
+                presence_id=actor.presence_id,
+                source_event_id=actor.event_id,
+                runtime_config=runtime_config,
+                platform=actor.platform,
+            )
+        )
 
     def _validate_binding(self, invocation: PluginInvocation) -> None:
         if invocation.plugin_id != self._plugin_id:

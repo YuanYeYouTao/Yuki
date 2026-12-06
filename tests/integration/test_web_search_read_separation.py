@@ -225,6 +225,7 @@ async def test_plugin_search_grant_does_not_grant_page_read_and_revocation_still
         source_event_id=case.actor.event_id,
         conversation_id=case.actor.conversation_id,
         runtime_config=await case.chat._runtime_config.snapshot(),
+        platform=case.actor.platform,
     )
     with host.bind(invocation):
         assert (await host.web.search("query")).ok

@@ -647,21 +647,36 @@ async def resume_plugin_work(
             request_id=actor.execution_id,
         )
         actor = cast(SelfTaskSource | AutomationTaskSource, recovered).actor(actor.execution_id)
-    invocation = PluginInvocation(
-        plugin_id=source["plugin_id"],
-        origin=TurnOrigin.PLUGIN_SESSION,
-        actor_user_id=actor.user_id if actor is not None else source["actor_user_id"],
-        bot_user_id=source["bot_user_id"],
-        actor_person_id=actor.person_id if actor is not None else source.get("actor_person_id"),
-        actor=actor,
-        execution_source=source.get("execution_source"),
-        inbound=inbound,
-        source_event_id=source.get("trigger_event_id"),
-        person_id=source.get("person_id"),
-        space_id=source.get("space_id"),
-        presence_id=source.get("presence_id"),
-        conversation_id=work["conversation_id"],
-        legacy_conversation_key=source["conversation_key"],
+    actor_user_id = actor.user_id if actor is not None else source["actor_user_id"]
+    invocation = (
+        PluginInvocation.from_inbound(
+            inbound,
+            plugin_id=source["plugin_id"],
+            origin=TurnOrigin.PLUGIN_SESSION,
+            actor_user_id=actor_user_id,
+            bot_user_id=source["bot_user_id"],
+            actor=actor,
+            execution_source=source.get("execution_source"),
+            source_event_id=source.get("trigger_event_id"),
+            legacy_conversation_key=source["conversation_key"],
+        )
+        if inbound is not None
+        else PluginInvocation(
+            plugin_id=source["plugin_id"],
+            origin=TurnOrigin.PLUGIN_SESSION,
+            actor_user_id=actor_user_id,
+            bot_user_id=source["bot_user_id"],
+            actor_person_id=actor.person_id if actor is not None else source.get("actor_person_id"),
+            actor=actor,
+            execution_source=source.get("execution_source"),
+            source_event_id=source.get("trigger_event_id"),
+            person_id=source.get("person_id"),
+            space_id=source.get("space_id"),
+            presence_id=source.get("presence_id"),
+            conversation_id=work["conversation_id"],
+            legacy_conversation_key=source["conversation_key"],
+            platform=actor.platform if actor is not None else "",
+        )
     )
     async with host.bind(invocation):
         runner, runtime = await _agent_dependencies(host, invocation)

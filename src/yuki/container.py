@@ -799,12 +799,12 @@ class ApplicationContainer:
         if context is None:
             raise RuntimeError("plugin is not running")
         return context.bind(
-            PluginInvocation(
+            PluginInvocation.from_inbound(
+                message,
                 plugin_id=plugin_id,
                 origin=origin,
                 actor_user_id=message.sender.user_id,
                 bot_user_id=message.bot_user_id or "unknown-bot",
-                inbound=message,
                 runtime_config=runtime,
             )
         )

@@ -171,12 +171,12 @@ async def onebot_call(database, tmp_path):
         space_id=scene.space,
         platform="qq",
     )
-    invocation = PluginInvocation(
+    invocation = PluginInvocation.from_inbound(
+        inbound,
         plugin_id=plugin,
         origin=TurnOrigin.USER_MESSAGE,
         actor_user_id=event.sender_user_id,
         bot_user_id=event.bot_user_id,
-        inbound=inbound,
         gateway=gateway,
     )
     host = plugin_context(

@@ -252,8 +252,12 @@ async def test_memory_search_rechecks_role_before_disclosing_awaited_result(
             conversation_id=event.canonical_conversation_id,
             presence_id=event.ingress_presence_id,
         )
-        invocation = PluginInvocation(
-            host.plugin_id, TurnOrigin.PLUGIN_SESSION, "9000", event.bot_user_id, inbound=incoming
+        invocation = PluginInvocation.from_inbound(
+            incoming,
+            plugin_id=host.plugin_id,
+            origin=TurnOrigin.PLUGIN_SESSION,
+            actor_user_id="9000",
+            bot_user_id=event.bot_user_id,
         )
         from yuki_plugin_sdk.errors import PluginPermissionError
 

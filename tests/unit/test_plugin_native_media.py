@@ -77,12 +77,12 @@ async def test_current_media_shares_native_platform_facts_without_byte_locators(
         approved_permissions=(PluginPermission.MEDIA_CURRENT_READ,),
     )
     with context.bind(
-        PluginInvocation(
+        PluginInvocation.from_inbound(
+            inbound,
             plugin_id="media-view",
             origin=TurnOrigin.USER_MESSAGE,
             actor_user_id="1001",
             bot_user_id="8000",
-            inbound=inbound,
         )
     ):
         current = await context.media.get_current()
