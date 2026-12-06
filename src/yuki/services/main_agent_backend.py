@@ -12,7 +12,6 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
 from yuki.capabilities import (
-    AuthorityContext,
     CapabilityDescriptor,
     CapabilityEffect,
     CapabilityPolicyContext,
@@ -203,16 +202,6 @@ class MainAgentBackend(AgentToolBackend):
         session = self._memory()
         memory_view = session.capability_view() if session is not None else None
         policy_context = CapabilityPolicyContext(
-            authority=AuthorityContext(
-                actor_user_id=self._runtime.actor_user_id,
-                is_superuser=self._runtime.actor_is_superuser,
-                principal_kind=(
-                    "self"
-                    if self._runtime.actor_context is not None
-                    and self._runtime.actor_context.principal_kind == "self"
-                    else "person"
-                ),
-            ),
             tools_closed=self._runtime.tools_closed,
             memory_view=memory_view,
             artifact_available=self._service._tool_artifacts is not None,

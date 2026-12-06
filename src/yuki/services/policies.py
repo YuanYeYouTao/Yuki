@@ -25,7 +25,6 @@ class CommandName(StrEnum):
     FORGETME = "forgetme"
     MEMORY = "memory"
     PREFERENCE = "preference"
-    CAPABILITIES = "capabilities"
     AUTOMATION = "automation"
     ADMIN = "admin"
     PLUGIN = "plugin"

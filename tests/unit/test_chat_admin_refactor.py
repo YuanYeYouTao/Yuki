@@ -17,17 +17,6 @@ from yuki.identity.db_models import CanonicalPersonModel
 from yuki.services.policies import CommandName
 
 
-def test_permission_directory_accepts_the_complete_search_text():
-    from yuki.admin.permission_catalog import PermissionCatalogService
-
-    report = PermissionCatalogService().report_for_message(
-        message("/ai capabilities"),
-        query="an ordinary complete directory search " * 4,
-        actor_is_superuser=True,
-    )
-    assert report.capabilities == ()
-
-
 def test_chat_renders_nested_original_receipt_as_json():
     from yuki.admin.authority.commands import ControlResult
     from yuki.services.commands.admin import render_result

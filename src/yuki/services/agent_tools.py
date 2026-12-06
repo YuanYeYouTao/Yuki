@@ -679,6 +679,15 @@ class AgentToolService:
                     invocation = current_invocation.get()
                     if runtime.tools_closed:
                         return self._result(error="permission_denied", detail="本轮未授权执行操作")
+                    if (
+                        name == "computer"
+                        and arguments["action"] in {"snapshot", "restore"}
+                        and not runtime.actor_is_superuser
+                    ):
+                        # The whole computer's restore points, like Desktop's commands.
+                        return self._result(
+                            error="permission_denied", detail="整机快照与还原仅限超级管理员"
+                        )
                     if invocation is None:
                         return self._result(error="sandbox_unavailable", detail="执行服务未连接")
                     from hashlib import sha256
