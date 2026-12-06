@@ -25,41 +25,50 @@ async def lease_heartbeat(
     interval: float,
     clock: Callable[[], float] = time.time,
 ) -> None:
-    """Retry only identified SQLITE_BUSY while the last confirmed lease is valid."""
+    """Renew until the original lease row shows it gone; retry only identified SQLITE_BUSY."""
     stage = "expiry"
-    try:
+
+    async def confirmed() -> float:
         deadline = await expiry()
         if deadline is None:
             raise WorkConflict("work_heartbeat_lease_obsolete")
+        if deadline <= clock():
+            raise WorkConflict("work_heartbeat_lease_expired")
+        return deadline
+
+    try:
+        deadline = await confirmed()
         while True:
             await asyncio.sleep(min(interval, max(0, deadline - clock())))
-            stage = "renew"
             delay = 0.05
             while True:
+                stage = "renew"
                 started = clock()
                 remaining = deadline - started
-                if remaining <= 0:
-                    raise WorkConflict("work_heartbeat_lease_expired")
-                try:
-                    async with asyncio.timeout(remaining):
-                        valid = await renew()
-                except OperationalError as exc:
-                    if not write_failure_retryable(exc):
-                        raise WorkConflict("work_heartbeat_renew_failed") from exc
-                    remaining = deadline - clock()
-                    if remaining <= 0:
-                        raise WorkConflict("work_heartbeat_lease_expired") from exc
-                    await asyncio.sleep(min(delay, remaining))
-                    delay = min(delay * 2, 0.5)
-                    continue
-                except TimeoutError as exc:
-                    raise WorkConflict("work_heartbeat_lease_expired") from exc
-                if not valid:
-                    raise WorkConflict("work_heartbeat_lease_obsolete")
-                # Renewal is executed after this sample, so this lower bound
-                # never invents extra lease time while SQLite waits for a writer.
-                deadline = started + seconds
-                break
+                if remaining > 0:
+                    try:
+                        async with asyncio.timeout(remaining):
+                            valid = await renew()
+                    except OperationalError as exc:
+                        if not write_failure_retryable(exc):
+                            raise WorkConflict("work_heartbeat_renew_failed") from exc
+                        await asyncio.sleep(min(delay, max(0, deadline - clock())))
+                        delay = min(delay * 2, 0.5)
+                        continue
+                    except TimeoutError:
+                        pass
+                    else:
+                        if not valid:
+                            raise WorkConflict("work_heartbeat_lease_obsolete")
+                        # Renewal is executed after this sample, so this lower bound
+                        # never invents extra lease time while SQLite waits for a writer.
+                        deadline = started + seconds
+                        break
+                # The bound passed without a confirmed renewal. That renewal may
+                # have committed, and the real deadline is later whenever a renewal
+                # waited for the writer, so the original lease row decides.
+                stage = "expiry"
+                deadline = await confirmed()
     except Exception as exc:
         original = exc.__cause__ or exc
         logger.warning(

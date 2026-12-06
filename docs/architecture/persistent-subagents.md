@@ -16,7 +16,7 @@ App 子任务保留 App 的工具合同，平台子任务保留平台入口的�
 通过资料包取得额外身份或授权。pending 沿原 run_id 等待，不重做已提交调用。
 
 用户要求继续聊天不表示取消后台工作。主 Yuki 发言使用 `send`；
-模型侧没有单独的回答动作。Agent 提交结束决定后，原 writer 只收拢真正活动的所属执行；没有活动执行的暂停/等待子目标保留自身状态，不否决父目标完成。fail/cancel 直接复用指定子树撤权，无需先逐一取消后代或等待远端全部确认。
+模型侧没有单独的回答动作。Agent 提交结束决定后，原 writer 只收拢真正活动的所属执行（仍在 running 的工作者、等待中的 sandbox 运行）；没有活动执行的暂停/等待子目标保留自身状态，不否决父目标完成。工作者离开 running 的同一 writer 重新排队延后完成的祖先，不依赖该状态是否另有通知。fail/cancel 直接复用指定子树撤权，无需先逐一取消后代或等待远端全部确认。
 
 只有 Database 确认未提交的 SQLite BUSY，才在同 activation 持有原响应时重备原纯数据库
 发布，沿原租约与取消退出；已 durable response/paired 按原 ID 恢复，未持久且进程退出的响应
@@ -71,7 +71,7 @@ child 使用自己的 lease，在取得执行权后复用 root 的激活监督�
 0057 引入工作者资料、独立租约、根预算和媒体表。0105 将原关系迁入共同 Work.parent_work_id，工作者表不再混用 root_id。预算根按祖先关系读取，普通派生目标与工作者共用原树查询和管理。
 父子通信复用持久输入日志：消息 ID、关联问题、消费状态一起保存，重复通知不重复消费。
 工作者向仍可接续的父任务提问，原批次收拢后进入 `waiting_parent`（存储状态为 `waiting_user`）；等待命令时进入 `waiting_external`，均释放执行名额。真实子问题属于父任务业务输入，可经原输入与 writer 接续尚未结算的结束决定或等待，既有 active wait 不遮住问题。
-普通进度和完成通知仍按辅助输入保存；父任务在 `waiting_external` 且没有 active wait 时可由普通完成通知入队，已有等待则沿原条件和 `any` / `all` 语义处理。通知不撤销已接纳结束决定、不复活终态，也不解除独立的 `suspended` 原因。结果保存、入队、模型观察和用户送达分别核对，入队不承诺再次请求模型。父任务回答或命令回执到达后续接原历史。
+普通进度和完成通知仍按辅助输入保存；唤醒规则只有一处（`deliver_notices`）：新存入的通知把没有 active wait 的 `waiting_external` 父任务入队，同一 source key 已存的重复通知不唤醒任何 Work，已有等待则沿原条件和 `any` / `all` 语义处理。通知不撤销已接纳结束决定、不复活终态，也不解除独立的 `suspended` 原因。结果保存、入队、模型观察和用户送达分别核对，入队不承诺再次请求模型。父任务回答或命令回执到达后续接原历史。
 已接纳的提问等待复用原 `accepted_control` 和调用键持久保存，后来的真实提问按原控制顺序接续子任务，不因分段或崩溃丢掉等待决定、重发问题。终态父返回 `waiting_parent=false` 不撤销子任务原完成决定；父的独立 `suspended` 原因也不自动解除，问题保留供显式 resume 消费。
 暂停或等待父任务的子任务可直接 `resume` 原目标，无需新增 instruction 或伪造补充消息。
 完成后同一 ID 可追加真实新要求，此时 `resume` 携带 instruction。
@@ -80,10 +80,10 @@ child 使用自己的 lease，在取得执行权后复用 root 的激活监督�
 
 工作者租约不占聊天会话锁；取消和会话 generation 变化使旧租约失效，迟到结果不得交付。
 恢复时读取原执行回执，未知执行结果先查询原 run_id，不能重跑。
-根任务未结束时保留子任务；终态归档按真实引用与保留期清理；仍暂停或等待的后代保留恢复资料，不能因父任务结束顺带归档。
+根任务未结束或仍为 failed（可 resume）时保留整棵树，与没有子任务的 failed 根一致；根 completed 或 cancelled（含放弃恢复的 failed → cancelled）满七天后，终态子任务按真实引用归档，整棵树归档时根的 journal、效果、输入、媒体与 protocol refs 一并释放；仍暂停或等待的后代保留恢复资料，不能因父任务结束顺带归档。
 归档 ID 明确返回已归档，不自动创建替代 Agent。
 
-子任务完成不强制附加正文；原目标资料与效果、产物交付查询保留，业务结束沿原决定提交。activation 结算后，父输入与完成回执只读取已提交 Work 行（completed 读 `sync_result`，failed 读原因），通知前崩溃由 maintain 按 notified_revision 收拢同一结果。完成回执保存结果摘要，不再次复制完整 Work checkpoint。仅单项 `result` 查询按原
+子任务完成不强制附加正文；原目标资料与效果、产物交付查询保留，业务结束沿原决定提交。activation 结算后，父输入与完成回执只读取已提交 Work 行（completed 读 `sync_result`，failed 读原因），通知前崩溃由 maintain 按 notified_revision 收拢同一结果；管理端 cancel/fail 在写父通知的同一 writer 推进 notified_revision 与结果摘要，maintain 不再重发该版本。完成回执保存结果摘要，不再次复制完整 Work checkpoint。仅单项 `result` 查询按原
 child Work ID、父子归属和通知 revision 读取对应 checkpoint；恢复后的新版本不冒充
 旧结果。状态与列表查询不加载大笔记，旧已归档结果中已有的快照仍保留。
 
@@ -92,8 +92,8 @@ child Work ID、父子归属和通知 revision 读取对应 checkpoint；恢复�
 原子发布并清理已结束的 owner；纯通知不创建 execution lease，也不推进 fence 或取消代次。
 真正的执行收尾继续核其原 owner、fence、取消代次和 SQL 时刻期限。实际消费依赖变化时释放
 writer 后只重读当前仍合法的候选；其他页继续扫描，没有总通知数上限。忙碌或过时代际的节点只读退出。
-父输入仍用原 child/revision 唯一键；七天归档仍沿原 16 条页
-及真实资源引用收拢，不改变执行器容量与并发策略。
+父输入仍用原 child/revision 唯一键；七天归档只选根已 completed／cancelled 满七天的树，
+仍沿原 16 条页及真实资源引用收拢，不改变执行器容量与并发策略。
 
 默认全局两个工作者；子任务按现有调度器排队，不设固定入队或每根任务数量拒绝。
 目录按内部 ID 分页，
@@ -120,6 +120,8 @@ writer 后只重读当前仍合法的候选；其他页继续扫描，没有总�
 
 恢复检查点保存协议 manifest；原协议项、图片、模型观察和压缩前链分别
 存放为不可变文件对象，按原 Work 持有引用，shared hash 在最后拥有者释放后才可清理。
+当前 journal 不再持有的协议对象（换链或压缩完成后的旧链、已替换的 metadata/pending）
+在下一次保存按引用差额释放；压缩前链只在压缩未完成时随 manifest 持有。
 对象单件默认 64 MiB，总登记容量默认 2 GiB，写新文件保留 64 MiB 空闲磁盘。
 启动配置为 `WORK_PROTOCOL_OBJECT_MAX_BYTES`、`WORK_PROTOCOL_TOTAL_MAX_BYTES`、
 `WORK_PROTOCOL_DISK_RESERVE_BYTES`；
