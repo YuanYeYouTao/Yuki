@@ -35,6 +35,7 @@ from yuki.external_agents.repository import (
 from yuki.external_agents.transport import DeviceConnection, DeviceConnections, DeviceOffline
 from yuki.persistence.database import Database
 from yuki.runtime.work_activation import current_work_control
+from yuki.runtime.work_control import WorkControl
 from yuki.runtime.work_repository import TERMINAL
 from yuki.runtime.work_schema_v1 import work
 from yuki.sandbox.db_models import SandboxTaskRunModel
@@ -856,44 +857,8 @@ class ExternalAgentService:
             lease=control.lease if control is not None and trusted.get("work_id") else None,
         )
         if created:
-            if control is not None:
-                try:
-                    await control.validate()
-                    if not await control.repository.valid(control.lease):
-                        raise ValueError("external_agent_source_obsolete")
-                except Exception as error:
-                    # No native RPC was sent. Preserve that fact before the source exits.
-                    await self.repository.response(
-                        operation.id,
-                        {
-                            "error": "source_changed_before_dispatch",
-                            "error_type": type(error).__name__,
-                            "executed": False,
-                            "admitted": False,
-                            "pending": False,
-                        },
-                    )
-                    raise
-            try:
-                # A queued writer may outlive the authenticated socket snapshot.
-                connection = await self._connection(instance, original=original_control)
-            except (DeviceOffline, ClientError):
-                operation = await self.repository.response(
-                    operation.id,
-                    {
-                        "error": "device_authorization_or_connection_changed",
-                        "executed": False,
-                        "admitted": False,
-                        "pending": False,
-                    },
-                )
-                return await self._view(operation)
-            # The activation never waits on the device: writing, the answer and what it
-            # settles belong to this service; the receipt and inputs carry the outcome.
-            self._background(
-                self._dispatches,
-                operation.id,
-                self._dispatch(operation.id, connection, command),
+            operation = await self._submit(
+                operation, command, instance, control, original=original_control
             )
         return await self._view(operation)
 
@@ -1163,6 +1128,56 @@ class ExternalAgentService:
                 "unsupported_action",
                 f"该实例声明不支持 {action}；可用动作：{available}。本次未派发。",
             )
+
+    async def _submit(
+        self,
+        operation: AgentOperationModel,
+        command: dict[str, Any],
+        instance: AgentInstanceModel,
+        control: WorkControl | None,
+        *,
+        original: bool,
+    ) -> AgentOperationModel:
+        """Recheck the source, then send a newly prepared operation in the background."""
+        if control is not None:
+            try:
+                await control.validate()
+                if not await control.repository.valid(control.lease):
+                    raise ValueError("external_agent_source_obsolete")
+            except Exception as error:
+                # No native RPC was sent. Preserve that fact before the source exits.
+                await self.repository.response(
+                    operation.id,
+                    {
+                        "error": "source_changed_before_dispatch",
+                        "error_type": type(error).__name__,
+                        "executed": False,
+                        "admitted": False,
+                        "pending": False,
+                    },
+                )
+                raise
+        try:
+            # A queued writer may outlive the authenticated socket snapshot.
+            connection = await self._connection(instance, original=original)
+        except (DeviceOffline, ClientError):
+            return await self.repository.response(
+                operation.id,
+                {
+                    "error": "device_authorization_or_connection_changed",
+                    "executed": False,
+                    "admitted": False,
+                    "pending": False,
+                },
+            )
+        # The activation never waits on the device: writing, the answer and what it
+        # settles belong to this service; the receipt and inputs carry the outcome.
+        self._background(
+            self._dispatches,
+            operation.id,
+            self._dispatch(operation.id, connection, command),
+        )
+        return operation
 
     async def release(
         self,
