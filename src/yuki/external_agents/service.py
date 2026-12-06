@@ -7,6 +7,7 @@ import json
 import logging
 from collections.abc import Coroutine
 from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import Any
 from uuid import uuid4
 
@@ -56,6 +57,29 @@ _RELEASED = {
     "released_without_device": True,
 }
 _TOOL_ACTION = {"respond": "answer"}
+# Arguments that select the target; the command names its native target itself.
+_TARGET_KEYS = frozenset(
+    {
+        "action",
+        "instance_id",
+        "device_id",
+        "session_id",
+        "execution_id",
+        "run_id",
+        "operation_id",
+        "request_id",
+        "permission_id",
+    }
+)
+# The native target one call names: its original operation, explicit turn, native
+# session and instance, and the session identity its receipt keeps.
+_Located = tuple[
+    AgentOperationModel | None,
+    AgentExecutionModel | None,
+    AgentSessionModel | None,
+    AgentInstanceModel,
+    Any,
+]
 RELEASE_REASON = "已交还给用户，Yuki 不再拥有该会话，无人可答，按交还拒绝"
 
 logger = logging.getLogger(__name__)
@@ -684,7 +708,7 @@ class ExternalAgentService:
         operation; the activation's lease (when there is one) still guards the write.
         """
         action = args.get("action")
-        if action not in {"list", "get", *_SUBMITTED, *CONTROLS}:
+        if action not in {"list", "get", *self._commands}:
             raise ValueError("invalid_external_agent_action")
         control = current_work_control.get()
         trusted = {**(source or {}), **(control.source if control is not None else {})}
@@ -750,9 +774,8 @@ class ExternalAgentService:
                 "先用 manage_task(action=start) 登记工作，"
                 "再调用 prompt、queue 或 watch。本次未派发。",
             )
-        owned, execution, native_session, instance, session_id = await self._locate(
-            args, actor, action
-        )
+        located = await self._locate(args, actor, action)
+        owned, execution, native_session, instance, session_id = located
         original_control = owned is not None and action in CONTROLS
         try:
             connection = await self._connection(instance, original=original_control)
@@ -785,22 +808,7 @@ class ExternalAgentService:
             connection,
             exempt=original_control or (action == "steer" and target is not None),
         )
-        arguments = {
-            key: value
-            for key, value in args.items()
-            if key
-            not in {
-                "action",
-                "instance_id",
-                "device_id",
-                "session_id",
-                "execution_id",
-                "run_id",
-                "operation_id",
-                "request_id",
-                "permission_id",
-            }
-        }
+        arguments = {key: value for key, value in args.items() if key not in _TARGET_KEYS}
         native_execution = (
             json.loads(owned.result_json or "{}").get("execution_id")
             if owned is not None and session_observation(owned)
@@ -810,11 +818,6 @@ class ExternalAgentService:
         )
         if execution is not None:
             native_execution = execution.native_id
-        if action in {"prompt", "queue"}:
-            # New input starts or joins whatever turn the native owner decides. A selected
-            # operation or execution only locates the session; its turn is never pre-bound
-            # to this new operation, which would claim another operation's (or Work's) turn.
-            native_execution = None
         if target is not None:
             arguments["operation_id"] = target.id
             if target.action == "followup":
@@ -822,87 +825,9 @@ class ExternalAgentService:
                 arguments["owner_operation_id"] = json.loads(target.command_json)[
                     "owner_operation_id"
                 ]
-        if action == "steer":
-            arguments["expected_execution_id"] = native_execution
-        if action == "respond":
-            try:
-                permission_key = int(args["permission_id"])
-            except (KeyError, ValueError, TypeError) as error:
-                raise ExternalAgentArgumentError(
-                    "permission_id_required",
-                    "reply_to 用卡片或时间线里的 permission_id，不用 Agent 自己的请求 ID。",
-                ) from error
-            async with self.database.read_session() as session:
-                event = await session.get(AgentEventModel, permission_key)
-                if owned is None:
-                    # _locate admits it only as the deny-only answer on that wait's session.
-                    assert native_session is not None
-                    if unowned_wait(event, instance, native_session.native_id) is None:
-                        raise ExternalAgentArgumentError(
-                            "external_agent_question_not_found",
-                            "用该会话 pending_unowned_requests 中的 permission_id。",
-                        )
-                    if args.get("option_id") != "deny" or "response" in args:
-                        # Its content never left the computer; allowing it blind would
-                        # approve an unseen command.
-                        raise ExternalAgentArgumentError(
-                            "deny_only",
-                            "无归属的等待只上传了元信息，只能用 deny 解除；"
-                            "要允许，请在本机 Claude 中查看后处理。",
-                        )
-                elif event is None or event.operation_id != owned.id:
-                    raise ExternalAgentArgumentError(
-                        "external_agent_question_not_found",
-                        "reply_to 用这个子任务卡片或时间线中权限请求或提问的 permission_id。",
-                    )
-                assert event is not None
-                event_data = json.loads(event.payload_json)
-                if event.kind not in {"permission", "question"}:
-                    raise ExternalAgentArgumentError(
-                        "external_agent_question_not_found",
-                        "reply_to 必须是这个子任务的权限请求或提问的 permission_id。",
-                    )
-                native_question = event_data["payload"]["native_request_id"]
-                if owned is not None:
-                    earlier = await session.scalar(
-                        select(AgentOperationModel.id).where(
-                            AgentOperationModel.instance_id == owned.instance_id,
-                            AgentOperationModel.action == "respond",
-                            AgentOperationModel.id != request_id,
-                            # Codex request ids are integers; compare their text form.
-                            cast(
-                                func.json_extract(
-                                    AgentOperationModel.command_json,
-                                    "$.arguments.native_request_id",
-                                ),
-                                String,
-                            )
-                            == str(native_question),
-                            func.json_extract(
-                                AgentOperationModel.command_json, "$.arguments.operation_id"
-                            )
-                            == owned.id,
-                            answer_taken(),
-                        )
-                    )
-                    if earlier is not None:
-                        # The native request is consumed once: the first answer wins.
-                        raise ExternalAgentArgumentError(
-                            "request_already_answered",
-                            "这个请求已经有人回答（先答者生效），本次未派发；"
-                            "结果见该子任务的时间线。",
-                        )
-                question_execution = event_data.get("execution_id")
-                if execution is not None and execution.native_id != question_execution:
-                    raise ValueError("external_agent_target_mismatch")
-                native_execution = question_execution
-            arguments["permission_id"] = native_question
-            arguments["native_request_id"] = native_question
-            arguments["connection_id"] = event_data["payload"].get("connection_id")
-        if action == "cancel" and target is not None:
-            queued = json.loads(target.result_json or "{}").get("queued_submission_id")
-            if queued is not None:
-                arguments["queued_submission_id"] = queued
+        native_execution = await self._commands[action](
+            self, args, request_id, arguments, native_execution, target, located
+        )
         command = {
             "type": "command",
             "id": request_id,
@@ -972,15 +897,167 @@ class ExternalAgentService:
             )
         return await self._view(operation)
 
-    async def _locate(
-        self, args: dict[str, Any], actor: str, action: str
-    ) -> tuple[
-        AgentOperationModel | None,
-        AgentExecutionModel | None,
-        AgentSessionModel | None,
-        AgentInstanceModel,
-        Any,
-    ]:
+    # Each native action's command handler adds the arguments that action carries and
+    # returns the native turn the command is bound to. They run after the shared target,
+    # connection and declaration checks, so every action keeps the same check order.
+
+    async def _new_input(
+        self,
+        args: dict[str, Any],
+        request_id: str,
+        arguments: dict[str, Any],
+        native_execution: Any,
+        target: AgentOperationModel | None,
+        located: _Located,
+    ) -> Any:
+        """prompt, queue: new input starts or joins whatever turn the native owner decides.
+
+        A selected operation or execution only locates the session; its turn is never
+        pre-bound to this new operation, which would claim another operation's (or
+        Work's) turn.
+        """
+        return None
+
+    async def _same_turn(
+        self,
+        args: dict[str, Any],
+        request_id: str,
+        arguments: dict[str, Any],
+        native_execution: Any,
+        target: AgentOperationModel | None,
+        located: _Located,
+    ) -> Any:
+        """watch, detach: the turn the target names, if any."""
+        return native_execution
+
+    async def _steer(
+        self,
+        args: dict[str, Any],
+        request_id: str,
+        arguments: dict[str, Any],
+        native_execution: Any,
+        target: AgentOperationModel | None,
+        located: _Located,
+    ) -> Any:
+        arguments["expected_execution_id"] = native_execution
+        return native_execution
+
+    async def _cancel(
+        self,
+        args: dict[str, Any],
+        request_id: str,
+        arguments: dict[str, Any],
+        native_execution: Any,
+        target: AgentOperationModel | None,
+        located: _Located,
+    ) -> Any:
+        if target is not None:
+            queued = json.loads(target.result_json or "{}").get("queued_submission_id")
+            if queued is not None:
+                arguments["queued_submission_id"] = queued
+        return native_execution
+
+    async def _respond(
+        self,
+        args: dict[str, Any],
+        request_id: str,
+        arguments: dict[str, Any],
+        native_execution: Any,
+        target: AgentOperationModel | None,
+        located: _Located,
+    ) -> Any:
+        """The native wait one answer resolves; the answer is bound to that wait's turn.
+
+        Without an original operation it is the deny-only answer to a wait no operation
+        received, which ``_locate`` admitted on that wait's session.
+        """
+        owned, execution, native_session, instance, _ = located
+        try:
+            permission_key = int(args["permission_id"])
+        except (KeyError, ValueError, TypeError) as error:
+            raise ExternalAgentArgumentError(
+                "permission_id_required",
+                "reply_to 用卡片或时间线里的 permission_id，不用 Agent 自己的请求 ID。",
+            ) from error
+        async with self.database.read_session() as session:
+            event = await session.get(AgentEventModel, permission_key)
+            if owned is None:
+                assert native_session is not None
+                if unowned_wait(event, instance, native_session.native_id) is None:
+                    raise ExternalAgentArgumentError(
+                        "external_agent_question_not_found",
+                        "用该会话 pending_unowned_requests 中的 permission_id。",
+                    )
+                if args.get("option_id") != "deny" or "response" in args:
+                    # Its content never left the computer; allowing it blind would
+                    # approve an unseen command.
+                    raise ExternalAgentArgumentError(
+                        "deny_only",
+                        "无归属的等待只上传了元信息，只能用 deny 解除；"
+                        "要允许，请在本机 Claude 中查看后处理。",
+                    )
+            elif event is None or event.operation_id != owned.id:
+                raise ExternalAgentArgumentError(
+                    "external_agent_question_not_found",
+                    "reply_to 用这个子任务卡片或时间线中权限请求或提问的 permission_id。",
+                )
+            assert event is not None
+            event_data = json.loads(event.payload_json)
+            if event.kind not in {"permission", "question"}:
+                raise ExternalAgentArgumentError(
+                    "external_agent_question_not_found",
+                    "reply_to 必须是这个子任务的权限请求或提问的 permission_id。",
+                )
+            native_question = event_data["payload"]["native_request_id"]
+            if owned is not None:
+                earlier = await session.scalar(
+                    select(AgentOperationModel.id).where(
+                        AgentOperationModel.instance_id == owned.instance_id,
+                        AgentOperationModel.action == "respond",
+                        AgentOperationModel.id != request_id,
+                        # Codex request ids are integers; compare their text form.
+                        cast(
+                            func.json_extract(
+                                AgentOperationModel.command_json,
+                                "$.arguments.native_request_id",
+                            ),
+                            String,
+                        )
+                        == str(native_question),
+                        func.json_extract(
+                            AgentOperationModel.command_json, "$.arguments.operation_id"
+                        )
+                        == owned.id,
+                        answer_taken(),
+                    )
+                )
+                if earlier is not None:
+                    # The native request is consumed once: the first answer wins.
+                    raise ExternalAgentArgumentError(
+                        "request_already_answered",
+                        "这个请求已经有人回答（先答者生效），本次未派发；结果见该子任务的时间线。",
+                    )
+            question_execution = event_data.get("execution_id")
+            if execution is not None and execution.native_id != question_execution:
+                raise ValueError("external_agent_target_mismatch")
+        arguments["permission_id"] = native_question
+        arguments["native_request_id"] = native_question
+        arguments["connection_id"] = event_data["payload"].get("connection_id")
+        return question_execution
+
+    _commands = MappingProxyType(
+        {
+            "prompt": _new_input,
+            "queue": _new_input,
+            "watch": _same_turn,
+            "steer": _steer,
+            "respond": _respond,
+            "cancel": _cancel,
+            "detach": _same_turn,
+        }
+    )
+
+    async def _locate(self, args: dict[str, Any], actor: str, action: str) -> _Located:
         """The native target one call names, refused when this action cannot address it.
 
         Returns its original operation, explicit turn, native session and instance, plus
