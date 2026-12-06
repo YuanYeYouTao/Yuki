@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from yuki.config import Settings
+from yuki.llm.base import LLMInvalidResponseError
 from yuki.memory.claim_processor import MemoryClaimProcessor, MemoryProcessingContext
 from yuki.memory.enums import (
     MemoryRebuildJobOutcome,
@@ -24,6 +25,7 @@ from yuki.memory.service import MemoryFactService
 from yuki.memory.subjects import SubjectResolutionContext
 from yuki.memory.validation import MemoryClaimValidator
 from yuki.model_runtime.executor import ModelExecutor
+from yuki.model_runtime.structured import StructuredTaskError
 from yuki.persistence.people_repository import PeopleRepository
 from yuki.persistence.repositories import EventLedgerRepository
 from yuki.runtime.observability import (
@@ -35,6 +37,10 @@ from yuki.runtime.origin import TurnOrigin
 from yuki.services.concurrency import ConcurrencyManager
 
 logger = logging.getLogger(__name__)
+
+# The provider answered and the answer is unusable: truncated, schema-invalid, or blocked
+# (safety, recitation). Buying the same batch again buys the same answer.
+_DETERMINISTIC_FAILURES = (StructuredTaskError, LLMInvalidResponseError)
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,9 +201,18 @@ class MemoryWorker:
                 len(jobs),
                 type(exc).__name__,
             )
-            for job in jobs:
-                await self._fail_job(job, exc)
-            return 0
+            if not isinstance(exc, _DETERMINISTIC_FAILURES):
+                for job in jobs:
+                    await self._fail_job(job, exc)
+                return 0
+            if len(jobs) == 1:
+                await self._fail_job(jobs[0], exc, retry=False)
+                return 0
+            # Halves fit a truncated output, and a bad event stops holding its neighbours.
+            middle = len(jobs) // 2
+            return await self._process_jobs(jobs[:middle], batch_id) + await self._process_jobs(
+                jobs[middle:], batch_id
+            )
 
         known_event_ids = {job.event_id for job in jobs}
         subject_contexts = dict(extracted.subject_contexts)
@@ -341,9 +356,12 @@ class MemoryWorker:
             ),
         )
 
-    async def _fail_job(self, job: MemoryJob, exc: Exception) -> None:
+    async def _fail_job(self, job: MemoryJob, exc: Exception, *, retry: bool = True) -> None:
+        category = type(exc).__name__
+        if isinstance(exc, StructuredTaskError):
+            category += ":" + exc.reason_code
         try:
-            await self._jobs.fail(job, type(exc).__name__)
+            await self._jobs.fail(job, category, retry=retry)
         except asyncio.CancelledError:
             raise
         except MemoryJobClaimLost:
