@@ -32,36 +32,19 @@ class EvidenceObservation:
         self.runtime_turn_id = correlation.turn_id if correlation is not None else None
 
     def emit(self, phase: str, **fields: str | int | bool) -> None:
-        try:
-            logger.info(
-                "agent_evidence %s",
-                json.dumps(
-                    {
-                        "correlation_id": self.correlation_id,
-                        "runtime_turn_id": self.runtime_turn_id,
-                        "origin": self.origin,
-                        "phase": phase,
-                        **fields,
-                    },
-                    sort_keys=True,
-                ),
-            )
-        except Exception:
-            # Broken telemetry must not convert a valid read into a failed tool.
-            try:
-                logging.getLogger(__name__).handle(
-                    logging.LogRecord(
-                        __name__,
-                        logging.WARNING,
-                        __file__,
-                        0,
-                        "evidence_observation_failed",
-                        (),
-                        None,
-                    )
-                )
-            except Exception:
-                pass  # Even the diagnostic handler can be unavailable.
+        logger.info(
+            "agent_evidence %s",
+            json.dumps(
+                {
+                    "correlation_id": self.correlation_id,
+                    "runtime_turn_id": self.runtime_turn_id,
+                    "origin": self.origin,
+                    "phase": phase,
+                    **fields,
+                },
+                sort_keys=True,
+            ),
+        )
 
     def request(
         self,
