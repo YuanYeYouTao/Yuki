@@ -93,7 +93,7 @@ writer 复核两个 root、完整相关配置成员、原行版本和旧名别�
 ## Conversation 与事件账本
 
 平台适配器先将原始消息投影为正文、附件、按位置保序的 mention 和 reply，再解析 Person、Space、
-Presence 与 canonical Conversation。新输入用完整 `ingress_key` 在原接收 Account、协议 chat/topic namespace 和 event_type 下去重；
+Presence 与 canonical Conversation。新输入用完整 `ingress_key` 在原接收 Account、协议 chat/topic namespace 和 event_type 下去重，去重先于推进输入版本，重投不抢占回答原事件的轮次；
 原账本信封资料存 `origin_key`，真实可引用消息号另存可空 `native_message_id`。内部来源和恢复只认
 原 event/operation/outbox/request ID。平台账号、原 Provider 和 Gateway 继续保留作出处，不承担业务所有权。
 

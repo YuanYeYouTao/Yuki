@@ -599,6 +599,7 @@ update 改写。版本已失效则按下述抢占处理，不接纳。只由 `se
 静默，现在由 WorkScheduler 后台沿原 journal 继续。接纳后再 `manage_task(action=start)` 会得到
 `work_already_active_use_update`，有新输入时才另排独立 Work。
 
+输入版本只在入站事件首次入账后推进：同一入口回执的平台重投（飞书 WS、QQ 官方 resume 至少一次投递）或 App 重发返回 `duplicate_delivery`，不推进版本、不抢占或作废回答原事件的在途轮次，也不再执行命令。
 普通私聊的新用户输入可抢占尚未接纳 Work、尚未开始本地效果且尚未派发原生工具的旧轮。
 入口在 Coordinator guard 内捕获原 token 登记的 task，推进输入版本后只取消该原 task，
 并在 guard 外等待它真正退出；不得延迟按 conversation key 重新找当前请求来取消。

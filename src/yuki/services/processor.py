@@ -741,41 +741,6 @@ class MessageProcessor:
         )
         direct_turn = decision.should_respond and not deferred_open
 
-        async def notify() -> TurnToken:
-            return await self._turn_coordinator.notify_message(
-                coordinator_key,
-                TurnOrigin.USER_MESSAGE,
-                observation=not direct_turn,
-                protect_from_observations=direct_turn,
-                preserve_active=(
-                    (
-                        decision.command is CommandName.COMPACT
-                        and self._chat.work_is_active(coordinator_key)
-                    )
-                    or (
-                        self._settings.runtime_work_enabled
-                        and decision.command is None
-                        and direct_match is None
-                        and self._chat.work_is_active(coordinator_key)
-                    )
-                ),
-                preempt_private=(
-                    message.scope_type is ScopeType.PRIVATE
-                    and direct_turn
-                    and decision.command is None
-                    and direct_match is None
-                    and not self._chat.work_is_active(coordinator_key)
-                ),
-            )
-
-        # A non-explicit keeper resend must not advance the version that a
-        # pending source of another real message is waiting on.
-        app_message = (
-            admitted.provider in LOCAL_CLIENT_PLATFORMS
-            and decision.command is None
-            and direct_match is None
-        )
-        turn_token = await notify() if direct_turn and not app_message else None
         has_media_input = any(
             item.kind.value in {"image", "video", "file"}
             for item in (*message.attachments, *message.reply_attachments)
@@ -851,10 +816,36 @@ class MessageProcessor:
             scope_state = appended.scope
         if on_committed is not None:
             on_committed(ScopedAppendResult(event=record, created=created, scope=scope_state))
-        if turn_token is None:
-            if not created:
-                return ProcessResult(False, reason="group_observed")
-            turn_token = await notify()
+        if not created:
+            # A platform redelivery (at-least-once transports) or an app keeper
+            # resend: the original delivery owns its turn. It must neither
+            # advance the input version nor preempt the turn that answers it.
+            return ProcessResult(False, reason="duplicate_delivery")
+        turn_token = await self._turn_coordinator.notify_message(
+            coordinator_key,
+            TurnOrigin.USER_MESSAGE,
+            observation=not direct_turn,
+            protect_from_observations=direct_turn,
+            preserve_active=(
+                (
+                    decision.command is CommandName.COMPACT
+                    and self._chat.work_is_active(coordinator_key)
+                )
+                or (
+                    self._settings.runtime_work_enabled
+                    and decision.command is None
+                    and direct_match is None
+                    and self._chat.work_is_active(coordinator_key)
+                )
+            ),
+            preempt_private=(
+                message.scope_type is ScopeType.PRIVATE
+                and direct_turn
+                and decision.command is None
+                and direct_match is None
+                and not self._chat.work_is_active(coordinator_key)
+            ),
+        )
         message = replace(
             message,
             source_event_id=record.id,

@@ -222,7 +222,7 @@ async def test_open_floor_fragments_admit_one_turn_for_latest_source(
     key = harness.processor._observed_human_turns[latest].snapshot.scope_key
     version = coordinator._states[key].version
     resent = await harness.processor.handle(fragments[-1], sender)
-    assert resent.reason == "group_observed"
+    assert resent.reason == "duplicate_delivery"
     assert coordinator._states[key].version == version
 
     release.set()
