@@ -742,6 +742,24 @@ class DreamRepository:
             )
         return self._run(row) if row is not None else None
 
+    async def slot_unavailable(self, scheduled_slot: str) -> bool:
+        """A running run defers the slot; a run already holding it, whatever its status,
+        uses it up, as ``uq_memory_dream_runs_scheduled_slot`` says."""
+        async with self.database.read_session() as session:
+            return (
+                await session.scalar(
+                    select(MemoryDreamRunModel.id)
+                    .where(
+                        or_(
+                            MemoryDreamRunModel.status == DreamRunStatus.RUNNING.value,
+                            MemoryDreamRunModel.scheduled_slot == scheduled_slot,
+                        )
+                    )
+                    .limit(1)
+                )
+                is not None
+            )
+
     async def claim_next_cluster(self, run_public_id: str) -> DreamCluster | None:
         now = datetime.now(UTC)
         async with self.database.immediate_session() as session:

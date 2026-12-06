@@ -8,7 +8,6 @@ from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
 
 from yuki.config import Settings
 from yuki.memory.dream.db_models import (
@@ -164,13 +163,10 @@ class DreamWorker:
         local = datetime.now(UTC).astimezone(self._timezone)
         if local.hour != self._settings.memory_dream_schedule_hour:
             return
-        if await self._repository.active_run() is not None:
-            return
         slot = f"{local.date().isoformat()}:{local.hour:02d}"
-        try:
-            await self._service.plan_incremental(scheduled_slot=slot)
-        except IntegrityError:
+        if await self._repository.slot_unavailable(slot):
             return
+        await self._service.plan_incremental(scheduled_slot=slot)
 
     async def _drain_active(self) -> None:
         run = await self._repository.active_run()
