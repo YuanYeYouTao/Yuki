@@ -209,3 +209,52 @@ async def test_admin_apply_persists_native_defaults_and_dispatches_original_prov
         await provider.close()
         for offline in http_clients:
             await offline.aclose()
+
+
+# Failure cases, written before the fix:
+# - a DeepSeek connection whose base_url_env value carries userinfo gets a derived
+#   search connection whose base_url repeats it: saved to model_profiles.toml and
+#   returned by GET /admin/v1/models;
+# - the same for a query string;
+# - the plain endpoint loses its derived search connection (the test above).
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://operator:gw-pass-9182@deepseek.example/v1",
+        "https://deepseek.example/v1?key=gw-query-9182",
+    ],
+)
+async def test_deepseek_search_default_never_copies_endpoint_credentials(admin, endpoint):
+    client, api, _, _, profiles_path = admin
+    files = api.commands.model.files
+    files._settings = type(files._settings).model_validate(
+        {
+            **files._settings.model_dump(),
+            "web_mode": WebMode.NATIVE,
+            "web_search_backend": "model",
+            "llm_base_url": endpoint,
+            "tavily_api_key": "",
+        }
+    )
+    current = (await client.get("/admin/v1/models")).json()["data"]
+    document = current["document"]
+    document["profiles"]["main"].update(
+        provider="deepseek",
+        protocol="chat_completions",
+        base_url_env="LLM_BASE_URL",
+        api_key_env="TEST_NATIVE_SEARCH_KEY",
+        model="selected-model",
+        thinking_enabled=False,
+    )
+    document["profiles"]["main"].pop("base_url", None)
+    document["profiles"]["main"].pop("reasoning_effort", None)
+    body = command(
+        current["revision"], document=document, api_keys={"TEST_NATIVE_SEARCH_KEY": "synthetic"}
+    )
+    applied = await client.post("/admin/v1/models/apply", json=body)
+    assert applied.status_code == 200, applied.text
+    read = (await client.get("/admin/v1/models")).text
+    saved = profiles_path.read_text()
+    for secret in ("gw-pass-9182", "gw-query-9182"):
+        assert secret not in saved, saved
+        assert secret not in read and secret not in applied.text, read
