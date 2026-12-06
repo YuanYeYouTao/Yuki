@@ -26,6 +26,7 @@ from yuki.identity.canonical_repository import (
     forget_person_by_id,
 )
 from yuki.identity.db_models import CanonicalPersonModel
+from yuki.identity.errors import CanonicalIdentityError
 from yuki.memory.models import MemoryFactCreate
 from yuki.memory.mutation.models import MemoryMutationOperation, MemoryMutationRequest
 from yuki.memory.mutation.service import MemoryMutationRejected
@@ -108,7 +109,12 @@ async def test_transfer_and_binding_disable_never_move_qualification(database):
 
 async def test_merge_preserves_paused_qualification_without_reviving_old_source(database):
     source = await person(database, privileged=True, enabled=False)
-    target = await person(database)
+    unprivileged = await person(database)
+    with pytest.raises(CanonicalIdentityError) as refused:
+        async with database.immediate_session() as session:
+            await merge_persons(session, source, unprivileged, now=NOW)
+    assert refused.value.category == "superuser_merge_direction"
+    target = await person(database, privileged=True)
     async with database.immediate_session() as session:
         await merge_persons(session, source, target, now=NOW)
     assert await qualified(database, target)

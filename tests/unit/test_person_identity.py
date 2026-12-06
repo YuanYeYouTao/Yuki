@@ -353,7 +353,7 @@ async def test_disable_source_does_not_revoke_target_but_disable_root_blocks_eve
 async def test_root_disable_rejects_original_actor_but_keeps_person_qualification(database):
     a, b, _, _ = await _owners(database)
     async with database.immediate_session() as session:
-        (await session.get(CanonicalPersonModel, a)).is_superuser = True
+        (await session.get(CanonicalPersonModel, b)).is_superuser = True
     await merge(database, a, b)
     access = ControlAccess(database)
     assert "superuser" in (await access.principal_for_person(b)).roles
