@@ -58,8 +58,45 @@ def note(text_value, refs=()):
     }
 
 
-def source(env, identity, key, payload, parents=()):
+def source(env, identity, key, payload):
     return ContextObservationModel(
+        id=identity,
+        conversation_id=env.context.conversation_id,
+        generation=1,
+        actor_id=env.person,
+        read_scope="main",
+        source_key=key,
+        version=1,
+        privacy_generation=0,
+        payload_json=encode(payload),
+        summary_view_key=VIEW if key.startswith("snapshot:") else None,
+        created_at=datetime.now(UTC),
+    )
+
+
+_SeedBase = declarative_base()
+
+
+class ObservationBefore0173(_SeedBase):
+    """The observation columns the 0107/0109 fixtures write, with the parent edges 0173 dropped."""
+
+    __tablename__ = "model_context_observations"
+    id = Column(String(36), primary_key=True)
+    conversation_id = Column(String(36), nullable=False)
+    generation = Column(Integer, nullable=False)
+    actor_id = Column(String(128), nullable=False)
+    read_scope = Column(Text, nullable=False)
+    source_key = Column(String(256), nullable=False)
+    version = Column(Integer, nullable=False)
+    privacy_generation = Column(Integer, nullable=False)
+    payload_json = Column(Text, nullable=False)
+    parent_sources_json = Column(Text, nullable=False)
+    summary_view_key = Column(String(64))
+    created_at = Column(DateTime(timezone=True), nullable=False)
+
+
+def source_0107(env, identity, key, payload, parents=()):
+    return ObservationBefore0173(
         id=identity,
         conversation_id=env.context.conversation_id,
         generation=1,
@@ -73,9 +110,6 @@ def source(env, identity, key, payload, parents=()):
         summary_view_key=VIEW if parents or key.startswith("snapshot:") else None,
         created_at=datetime.now(UTC),
     )
-
-
-_SeedBase = declarative_base()
 
 
 class SelectionBefore0112(_SeedBase):
@@ -187,7 +221,7 @@ async def seed_0107(url, tmp_path, protection, malformed=False, outdated_config=
                         }
                     ],
                 }
-                writer.add(source(env, identity, "snapshot:" + identity, payload))
+                writer.add(source_0107(env, identity, "snapshot:" + identity, payload))
                 dynamic = HEADER + encode([{"id": "runtime.time", "data": index}])
                 if malformed and index == 0:
                     dynamic = HEADER + "{}"
@@ -198,7 +232,7 @@ async def seed_0107(url, tmp_path, protection, malformed=False, outdated_config=
                 await writer.flush()
                 originals.append((row.id, row.payload_json))
             writer.add(
-                source(
+                source_0107(
                     env,
                     summary,
                     "scope-summary:old-auto",
@@ -236,10 +270,12 @@ async def seed_0107(url, tmp_path, protection, malformed=False, outdated_config=
             if protection == "mixed":
                 real_note, mixed = str(uuid4()), str(uuid4())
                 writer.add(
-                    source(env, real_note, "work-note:real:1", note("real task fact", ("goal",)))
+                    source_0107(
+                        env, real_note, "work-note:real:1", note("real task fact", ("goal",))
+                    )
                 )
                 writer.add(
-                    source(
+                    source_0107(
                         env,
                         mixed,
                         "scope-summary:mixed",
@@ -324,7 +360,9 @@ async def seed_0107(url, tmp_path, protection, malformed=False, outdated_config=
                         text("INSERT INTO runtime_protocol_refs(work_id,sha256) VALUES (:id,:sha)"),
                         {"id": work_id, "sha": "e" * 64},
                     )
-            writer.add(source(env, useful_note, "work-note:kept:1", json.loads(useful_payload)))
+            writer.add(
+                source_0107(env, useful_note, "work-note:kept:1", json.loads(useful_payload))
+            )
             await writer.flush()
             writer.add(
                 selected_0109(env, useful_note, "[Observation; derived notes]\n" + useful_payload)
@@ -579,8 +617,12 @@ def test_installed_cli_upgrades_copy_without_repository_pythonpath(tmp_path, mon
     copied = runtime / "copied.db"
     with sqlite3.connect(original) as before, sqlite3.connect(copied) as after:
         before.backup(after)
-        # Columns a later migration drops on purpose (0165: unused last_injected_at).
-        dropped = {"memory_facts": {"last_injected_at"}}
+        # Columns a later migration drops on purpose (0165: unused last_injected_at;
+        # 0173: the always-empty observation parents).
+        dropped = {
+            "memory_facts": {"last_injected_at"},
+            "model_context_observations": {"parent_sources_json"},
+        }
         original_columns = {
             table: [
                 row[1]
@@ -687,7 +729,10 @@ def test_installed_cli_upgrades_copy_without_repository_pythonpath(tmp_path, mon
     assert json.loads(repeated.stdout)["newly_reset"] == 0
     with sqlite3.connect(original) as before:
         for table, rows in original_rows.items():
-            assert before.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() == rows
+            columns = ",".join(original_columns[table])
+            assert (
+                before.execute(f"SELECT {columns} FROM {table} ORDER BY rowid").fetchall() == rows
+            )
 
 
 def test_0112_removes_reader_cache_and_timezones_without_changing_private_rows(
@@ -933,9 +978,7 @@ _TRIGGER_OPERATIONS = (
     ("context_observation_privacy", "privacy_update", None, 0, 0),
     ("context_observation_privacy_initial", "privacy_insert", None, 0, 0),
     ("context_observation_delete", "observation_delete", None, 0, 0),
-    ("context_observation_update", "observation_payload", None, 0, 0),
     ("prompt_projection_event_update", "event_move", "source_changed", 1, 1),
-    ("context_observation_update", "observation_move", None, 0, 0),
 )
 
 
@@ -993,13 +1036,7 @@ async def test_current_trigger_sql_keeps_material_and_source_boundaries(
         "privacy_update": "UPDATE execution_trace_state SET privacy_generation=1 WHERE id=1",
         "privacy_insert": "INSERT INTO execution_trace_state(id,privacy_generation) VALUES(1,1)",
         "observation_delete": "DELETE FROM model_context_observations WHERE id=:source",
-        "observation_payload": (
-            "UPDATE model_context_observations SET payload_json=:payload WHERE id=:source"
-        ),
         "event_move": "UPDATE chat_events SET canonical_conversation_id=:other WHERE id=:event",
-        "observation_move": (
-            "UPDATE model_context_observations SET conversation_id=:other WHERE id=:source"
-        ),
     }
     async with database.immediate_session() as writer:
         await writer.execute(
@@ -1010,7 +1047,6 @@ async def test_current_trigger_sql_keeps_material_and_source_boundaries(
                 "space": moved_space,
                 "source": identities[0],
                 "other": other.canonical_conversation_id,
-                "payload": encode({"kind": "dynamic_snapshot", "contributions": {}}),
             },
         )
     async with database.read_session() as reader:

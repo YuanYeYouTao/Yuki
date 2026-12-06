@@ -29,7 +29,6 @@ from yuki.memory.extraction import MemoryClaim
 from yuki.memory.partition import (
     MemoryPartitionResolutionError,
     format_canonical_memory_partition,
-    parse_canonical_memory_partition,
     resolve_memory_partition_for_event,
 )
 from yuki.memory.read_scope import MemoryReadScopeResolver
@@ -117,26 +116,11 @@ def _event(*, message_id: str, peer: str | None = None, group: str | None = None
     )
 
 
-def test_format_and_parse_only_accept_canonical_owner_ids() -> None:
+def test_format_only_accepts_canonical_owner_ids() -> None:
     person_id = str(uuid4())
     space_id = str(uuid4())
     assert format_canonical_memory_partition(person_id=person_id) == f"person:{person_id}"
     assert format_canonical_memory_partition(space_id=space_id) == f"space:{space_id}"
-    assert parse_canonical_memory_partition(f"person:{person_id}").person_id == person_id
-    assert parse_canonical_memory_partition(f"space:{space_id}").space_id == space_id
-
-    cases = (
-        ("private:1001", "legacy_or_conversation_key"),
-        ("group:2001", "legacy_or_conversation_key"),
-        ("bot:8000:private:1001", "legacy_or_conversation_key"),
-        (person_id, "conversation_uuid"),
-        ("person:not-a-uuid", "malformed_uuid"),
-        ("", "missing_owner"),
-    )
-    for raw, reason in cases:
-        with pytest.raises(MemoryPartitionResolutionError) as exc:
-            parse_canonical_memory_partition(raw)
-        assert exc.value.reason == reason
     for owners in ({}, {"person_id": person_id, "space_id": space_id}):
         with pytest.raises(MemoryPartitionResolutionError) as exc:
             format_canonical_memory_partition(**owners)
@@ -410,17 +394,12 @@ async def test_normalized_claim_names_resolve_complete_exact_candidates_without_
             database,
             profile_message(user_id=user_id, nickname="同名", group_id="2001", group_card=""),
         )
-    assert await people.find_group_members_by_exact_name("alpha", "2001") == ()
-    assert await people.find_group_members_by_exact_name("Ａ-lpHa", "2001") == ("62060",)
     exact = await people.find_group_members_by_normalized_names(
         ("alpha", "A lp-ha", "同名"), "2001"
     )
     assert tuple(item.user_id for item in exact["alpha"]) == ("62060",)
     assert exact["alpha"] == exact["A lp-ha"]
     assert len(exact["同名"]) == len(repeated)
-    fuzzy = await people.search_group_member_names("同名", "2001", limit=len(repeated))
-    assert tuple(item.user_id for item in fuzzy) == repeated
-    assert all(item.exact for item in fuzzy)
     message = await _canonical_message(
         database,
         inbound("declarations", message_id="claims", group_id="2001", nickname="event nickname"),

@@ -4,7 +4,7 @@
 
 状态：**调查与任务书，产品代码尚未修改。** 作者同意后，M01 已于 2026-11-07 20:42 UTC 在本机生产执行：`compose.local.json` 设 `CODE_MODE_ENABLED=false`（原件备份为 `compose.local.json.bak-codemode-20261107`），只重建 bot 容器；当时无进行中的 Work。重启后 `/healthz` 报告 `main_agent_manifest.mode=direct`、`model_tool_count=29`，OneBot 已重连。尚未用真实对话验证被隐藏工具可直接调用。M02 及之后的删除另行记录。
 
-Issue：#573。关联：[普通执行连续性与插话接续任务书](Yuki-普通执行连续性与插话接续任务书-2026-11-07.md)、[服务器文件传到本人电脑任务书](Yuki-服务器文件传到本人电脑任务书-2026-11-07.md)、[Tool Kernel](tool-kernel.md)、[Code Mode 运维](../operations/pi-codemode-operations.md)。
+Issue：#573。关联：[普通执行连续性与插话接续任务书](Yuki-普通执行连续性与插话接续任务书-2026-11-07.md)、[服务器文件传到本人电脑任务书](Yuki-服务器文件传到本人电脑任务书-2026-11-07.md)、[Tool Kernel](tool-kernel.md)、Code Mode 运维（`docs/operations/pi-codemode-operations.md`）。
 
 ## 1. 基线与方法
 

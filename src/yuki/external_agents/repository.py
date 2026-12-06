@@ -453,15 +453,6 @@ class AgentRepository:
             await self.authorize(session, resource.instance_id, actor)
             return row
 
-    async def remember_execution(self, session_id: str, native_id: str) -> str:
-        identity = execution_key(session_id, native_id)
-        async with self.database.read_session() as session:
-            if await session.get(AgentExecutionModel, identity) is not None:
-                return identity
-        async with self.database.immediate_session() as session:
-            await self._execution(session, session_id, native_id)
-        return identity
-
     async def remember_executions(
         self, session_id: str, native_ids: list[str], actor: str
     ) -> dict[str, str]:

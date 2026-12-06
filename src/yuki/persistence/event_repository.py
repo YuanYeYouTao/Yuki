@@ -887,15 +887,6 @@ class EventLedgerRepository:
             reply_sender_user_id=reply_sender,
         )
 
-    async def memory_job_status(self, event_id: int) -> str | None:
-        async with self._database.read_session() as session:
-            return cast(
-                str | None,
-                await session.scalar(
-                    select(MemoryJobModel.status).where(MemoryJobModel.event_id == event_id)
-                ),
-            )
-
     async def set_visual_summary(self, event_id: int, summary: str) -> bool:
         """Attach one compact derived observation to its immutable source event."""
 

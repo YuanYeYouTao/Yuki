@@ -1239,15 +1239,6 @@ class SelfReflectionRepository:
                 return None
             return int(run.proposal_count), int(run.committed_count)
 
-    async def result_counts(self, run_id: int) -> tuple[int, int]:
-        """Read durable counts after recovering a partially committed batch."""
-
-        async with self._database.read_session() as session:
-            run = await session.get(MemorySelfReflectionRunModel, run_id)
-            if run is None:
-                return 0, 0
-            return int(run.proposal_count), int(run.committed_count)
-
     async def fail(self, run_id: int, error_category: str) -> None:
         async with self._database.immediate_session() as session:
             await session.execute(

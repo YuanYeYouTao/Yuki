@@ -145,7 +145,7 @@ async def test_a5_live_terminal_session_is_refused_and_fork_leaves_it_unchanged(
         after = digest(transcript(native))
         fork_native = None
         if forked_ops and forked_ops[0]["session_id"]:
-            from yuki.external_agents.delegation import session_native_id
+            from tests.acceptance.harness import session_native_id
 
             async with stack.database.read_session() as reader:
                 fork_native = await session_native_id(reader, forked_ops[0]["session_id"])

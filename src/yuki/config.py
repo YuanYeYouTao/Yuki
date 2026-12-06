@@ -110,7 +110,6 @@ class Settings(BaseSettings):
     _character_revision: int = PrivateAttr(default=-1)
     _soul_document: SoulDocument = PrivateAttr(default=SoulDocument("", ""))
 
-    llm_provider: str = "openai"
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = ""
     llm_model: str = ""

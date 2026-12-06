@@ -7,6 +7,7 @@ import httpx
 from sqlalchemy import select, update
 from tests.conftest import MemorySender
 from tests.support.event_seed import seed_scoped_event
+from tests.support.prompt_snapshot import load_prompt_snapshot
 from tests.unit.test_history_dispatch_ownership import _scene
 
 from yuki.conversation.frozen_fragments import FrozenFragments
@@ -116,7 +117,7 @@ async def test_real_foreground_delta_preserves_full_render_bytes_and_dispatch(
             nonlocal production
             production = False
             context = kwargs["context"]
-            raw = await chat._conversation_scopes.load_prompt_snapshot(message.scope())
+            raw = await load_prompt_snapshot(chat._conversation_scopes, message.scope())
             previous = context.projection_snapshot
             frozen = previous.fragments if previous else FrozenFragments.load([])
             # The old algorithm renders the entire authorized tail before
@@ -179,7 +180,7 @@ async def test_real_foreground_delta_preserves_full_render_bytes_and_dispatch(
         )
         assert snapshot.raw_events == ()
         assert (
-            len((await chat._conversation_scopes.load_prompt_snapshot(message.scope())).raw_events)
+            len((await load_prompt_snapshot(chat._conversation_scopes, message.scope())).raw_events)
             == len(costs[0][0]) + 2
         )
         assert captured[-1][0].history_fragments == ()
@@ -258,7 +259,7 @@ async def test_concurrent_admission_cannot_remove_an_older_candidates_captured_h
             content=f"未接纳洞{number}",
         )
     scopes = chat._conversation_scopes
-    raw = await scopes.load_prompt_snapshot(message.scope())
+    raw = await load_prompt_snapshot(scopes, message.scope())
     repository = scopes.projections
     renderer = ChatEventPromptRenderer(self_name="Yuki")
     first, *holes = raw.raw_events

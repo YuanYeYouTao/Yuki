@@ -7,9 +7,8 @@ refactor:
 - ``origin``: :class:`~yuki.runtime.origin.TurnOrigin` (moved here from
   ``automation.models``, which keeps a compatibility re-export).
 - ``trigger``: host-built non-message turn triggers (SELF initiative,
-  external event, sandbox completion, work resume).
+  external event, work resume).
 - ``keys``: strongly typed coordination / memory partition keys.
-- ``delivery``: the ``DeliveryStatus`` vocabulary.
 - ``observability``: ambient ``runtime_turn_id`` correlation plus the
   content-free observation row contract.
 - ``contracts``: cross-domain pure data (memory capability view, memory

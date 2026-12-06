@@ -270,7 +270,7 @@ async def test_privacy_erases_compact_body_without_authorising_repurchase(databa
         assert len(rows) == 3
         assert all(row.payload_json == '{"phase":"invalidated"}' for row in rows)
         assert all(row.actor_id == row.read_scope == "" for row in rows)
-        assert all(row.parent_sources_json == "[]" and row.summary_view_key is None for row in rows)
+        assert all(row.summary_view_key is None for row in rows)
     recovered = TurnExecution(runner, initial, runtime, None)
     with pytest.raises(WorkConflict, match="context_compaction_source_changed"):
         await recovered.restore_compact_receipt()

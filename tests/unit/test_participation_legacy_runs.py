@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import update
 from tests.support.event_seed import seed_event
+from tests.support.self_initiative_facts import read_self_initiative_facts
 from tests.support.self_initiative_memory_quality_helpers import reflection_fact
 from tests.support.semantic_participation_host_helpers import (
     _event_and_route,
@@ -24,7 +25,6 @@ from yuki_participation.snapshot import freeze
 from yuki.conversation.autonomy_binding import InitiativeSource, InitiativeSourceKind
 from yuki.conversation.initiative_sources import memory_revision
 from yuki.domain.conversations import ScopeType
-from yuki.memory.self_origin import read_self_initiative_facts
 from yuki.persistence.models import MemoryEvidenceModel, MemoryFactModel
 from yuki.runtime.work_schema_v1 import work
 from yuki.services.participation_feedback import (

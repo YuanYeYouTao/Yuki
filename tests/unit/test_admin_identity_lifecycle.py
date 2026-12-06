@@ -314,7 +314,7 @@ async def test_existing_key_rotates_and_doctor_keeps_diagnostics(admin):
         assert saved.status_code == 200, saved.text
         assert value not in saved.text
     assert (
-        models._pool.api_key_for(api.commands.model.files.loaded_catalog.profiles["main"])
+        models._pool.api_key_for(api.commands.model.files._catalog.profiles["main"])
         == "synthetic-second"
     )
     await plugin_action(client, "approve", permissions=["tool.register"])

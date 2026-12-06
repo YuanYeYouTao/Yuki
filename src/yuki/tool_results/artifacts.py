@@ -59,8 +59,6 @@ class ToolArtifactRepository:
         self._max_media_frames = max_media_frames
         self._storage_lock = asyncio.Lock()
         self._orphan_iterator: Iterator[Path] | None = None
-        # One application-owned store is also used for durable Work receipts.
-        database.work_result_store = self
 
     @staticmethod
     def _protected() -> Any:

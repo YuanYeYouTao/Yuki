@@ -1580,17 +1580,6 @@ class MemoryFactRepository:
     def _unmatched_identity() -> tuple[Any, ...]:
         return (MemoryFactModel.id == -1,)
 
-    async def _person_subject_conditions(
-        self,
-        session: AsyncSession,
-        user_id: str,
-    ) -> tuple[Any, ...]:
-        try:
-            person_id = await resolve_active_person_id(session, user_id)
-        except MemoryPartitionResolutionError:
-            return self._unmatched_identity()
-        return (person_family_condition(MemoryFactModel.canonical_subject_person_id, person_id),)
-
     async def _query_identity_conditions(
         self,
         session: AsyncSession,

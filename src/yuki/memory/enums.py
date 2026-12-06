@@ -199,19 +199,6 @@ class MemoryContextMode(StrEnum):
     OVERVIEW = "overview"
 
 
-class MemoryAccessMode(StrEnum):
-    """Historical metrics bucket for one turn's memory participation.
-
-    Business paths must inspect ``MemoryTurnContract`` / session state.
-    This enum remains only so existing ``memory_access_*`` counters stay stable.
-    """
-
-    NONE = "none"
-    AUTOMATIC = "automatic"
-    TOOL = "tool"
-    MUTATION = "mutation"
-
-
 class MemoryRecallPurpose(StrEnum):
     """Semantic reason for recalling long-term memory."""
 

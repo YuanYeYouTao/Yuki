@@ -116,7 +116,7 @@ async def test_compilable_schemas_execute_once_through_real_catalog_and_original
     runtime = _runtime(_entry(descriptor))
     assert runtime.descriptor("schema_probe").input_schema == schema
     assert "schema_probe" in runtime.callable_capability_ids()
-    assert runtime.validate_call("schema_probe", json.dumps(payload)) == (True, None)
+    assert runtime.validate_call_result("schema_probe", json.dumps(payload)).ok
     _, work, tool_runtime = await active_work(database, tmp_path)
     chat = build_harness(database, make_settings(database.url)).processor._chat
     config = await chat._runtime_config.snapshot()

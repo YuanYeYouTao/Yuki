@@ -339,7 +339,7 @@ async def test_model_apply_uses_original_atomic_hot_reload_and_secret_store(admi
     applied = await client.post("/admin/v1/models/apply", json=body)
     assert applied.status_code == 200, applied.text
     assert applied.json()["data"]["effective_state"]["status"] == "applied"
-    assert api.commands.model.files.loaded_catalog.profiles["main"].model == "changed-fake-model"
+    assert api.commands.model.files._catalog.profiles["main"].model == "changed-fake-model"
     assert (await client.post("/admin/v1/models/apply", json=body)).json() == applied.json()
     secret = "synthetic-model-key-private"
     saved = await client.post(
@@ -352,9 +352,7 @@ async def test_model_apply_uses_original_atomic_hot_reload_and_secret_store(admi
     assert secret not in saved.text
     assert secret not in (await client.get("/admin/v1/models")).text
     assert secret not in profiles.read_text()
-    assert (
-        models._pool.api_key_for(api.commands.model.files.loaded_catalog.profiles["main"]) == secret
-    )
+    assert models._pool.api_key_for(api.commands.model.files._catalog.profiles["main"]) == secret
 
 
 async def test_trace_metadata_and_content_have_separate_permissions(admin, database):

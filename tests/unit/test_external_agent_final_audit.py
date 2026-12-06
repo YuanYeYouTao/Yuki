@@ -5,6 +5,7 @@ import json
 import pytest
 from sqlalchemy import event as sql_events
 from sqlalchemy import func, select
+from tests.support.agent_executions import remember_execution
 from tests.unit.test_external_agent_repository import (
     connect,
     event,
@@ -86,8 +87,8 @@ async def test_get_internal_execution_reads_its_original_turn_without_creating_w
     database, native
 ):
     commands = []
-    original_execution = await native.repository.remember_execution(
-        native.session, "old-native-turn"
+    original_execution = await remember_execution(
+        native.repository, native.session, "old-native-turn"
     )
 
     class Socket:

@@ -99,10 +99,6 @@ class GatewayProviderCatalog:
         self._providers = registered
 
     @property
-    def provider_ids(self) -> tuple[str, ...]:
-        return tuple(sorted(self._providers))
-
-    @property
     def platforms(self) -> tuple[str, ...]:
         return tuple(sorted({provider.platform for provider in self._providers.values()}))
 

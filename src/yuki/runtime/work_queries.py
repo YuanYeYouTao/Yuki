@@ -16,6 +16,7 @@ from yuki.identity.person_identity import person_root_id, same_person_condition
 from yuki.runtime.effect_outcomes import historical_evidence
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_query_schema import (
+    OPEN_WORK,
     SOURCE_SCOPE_FIELDS,
     source_scope_column,
     work_statuses,
@@ -263,7 +264,7 @@ class WorkQueries:
                 .exists()
                 .label("has_wait")
             )
-            .where(work.c.state.not_in(("completed", "failed", "cancelled")))
+            .where(OPEN_WORK)
             .order_by(work.c.created, work.c.id)
             .limit(PROMPT_AVAILABLE_LIMIT)
         )

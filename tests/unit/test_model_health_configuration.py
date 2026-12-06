@@ -46,7 +46,6 @@ async def test_flat_values_can_be_empty_when_the_actual_profile_is_configured(
     settings = make_settings(
         database.url,
         model_profiles_file=path,
-        llm_provider="openai",
         llm_base_url="",
         llm_model="",
         llm_api_key="",

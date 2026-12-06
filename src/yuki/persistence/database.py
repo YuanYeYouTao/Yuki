@@ -117,7 +117,6 @@ class Database:
         self.subagents_enabled = False
         self.sandbox_client: SandboxClient | None = None
         self.external_agents: ExternalAgentService | None = None
-        self.work_result_store: Any = None
         self.protocol_storage_policy: Callable[[], Awaitable[WorkStorageRuntimeConfig]] | None = (
             None
         )

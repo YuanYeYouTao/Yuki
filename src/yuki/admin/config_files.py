@@ -183,10 +183,6 @@ class ConfigFileService:
             return loaded is INVALID
         return bool(loaded == section)
 
-    @property
-    def loaded_catalog(self) -> ModelProfileCatalog | None:
-        return self._catalog
-
     def _catalog_from(self, content: str) -> ModelProfileCatalog:
         settings = self._settings
         return parse_model_profile_catalog(

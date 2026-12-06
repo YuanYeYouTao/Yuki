@@ -113,7 +113,6 @@ async def _insert_legacy(database, context, actor_id, execution_id, states):
                     version=1,
                     privacy_generation=payload["privacy_generation"],
                     payload_json=json.dumps(payload, ensure_ascii=False),
-                    parent_sources_json="[]",
                     created_at=created + timedelta(microseconds=offset),
                 )
             )

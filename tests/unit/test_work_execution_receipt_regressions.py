@@ -11,6 +11,7 @@ from uuid import UUID
 
 import pytest
 from sqlalchemy import select
+from tests.support.sandbox_state import state_path
 from tests.support.work_effect_results_helpers import execute, owned_session
 from tests.support.work_session import invoke_tool
 
@@ -313,13 +314,13 @@ async def test_manager_restores_dispatched_run_without_replaying_request(
                     "INSERT INTO environment_jobs VALUES (?,?,?,?,?)",
                     (OWNED, kind, None, "original-container", 1),
                 )
-            manager.state_path(OWNED).mkdir(parents=True)
+            state_path(manager, OWNED).mkdir(parents=True)
         await launch(session, store, tool_name=kind)
         budget = await control.repository.get(control.current["id"])
         if kind == "terminal_exec":
             with pytest.raises(TimeoutError, match="handshake lost"):
                 await manager.launch(OWNED)
-        state = manager.state_path(OWNED)
+        state = state_path(manager, OWNED)
         if already_started:
             (state / "started").touch()
             (state / "status.json").write_text(json.dumps({"status": "running", "heartbeat": 0}))
@@ -455,7 +456,7 @@ async def test_manager_restores_dispatched_run_without_replaying_request(
         assert not executions.exists() if already_started else executions.read_text() == "once"
     finally:
         if process is not None and process.returncode is None:
-            (manager.state_path(OWNED) / "cancel").touch()
+            (state_path(manager, OWNED) / "cancel").touch()
             async with asyncio.timeout(10):
                 await process.wait()
         await manager.close()

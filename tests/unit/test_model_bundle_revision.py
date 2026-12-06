@@ -37,7 +37,7 @@ async def test_secret_rotation_invalidates_previous_bundle_revision(admin):
         json=command(before["revision"], name="BUNDLE_TEST_KEY", value="fixture-second"),
     )
     assert stale.status_code == 409, stale.text
-    profile = api.commands.model.files.loaded_catalog.profiles["main"]
+    profile = api.commands.model.files._catalog.profiles["main"]
     assert models._pool.api_key_for(profile) == "fixture-first"
     assert "fixture-first" not in str(after)
 
@@ -80,4 +80,4 @@ async def test_failed_document_write_restores_our_secret_without_switching_live_
     assert failed.status_code != 200
     assert path.read_bytes() == old_document
     assert not secret_path.exists()
-    assert models._pool.api_key_for(files.loaded_catalog.profiles["main"]) != "fixture-unused"
+    assert models._pool.api_key_for(files._catalog.profiles["main"]) != "fixture-unused"

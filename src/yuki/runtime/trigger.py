@@ -1,7 +1,7 @@
 """Host-built triggers for turns that are not caused by a live inbound message.
 
 Each shape carries only trusted host facts (SELF initiative, plugin external
-event, sandbox completion, work resume); synthetic inbound messages are
+event, work resume); synthetic inbound messages are
 forbidden by construction.
 """
 
@@ -97,23 +97,6 @@ class ExternalEventTurnTrigger:
             )
         if not self.target_id:
             raise InvalidTurnTriggerError("external event trigger requires a target id")
-
-
-@dataclass(frozen=True, slots=True)
-class SandboxTaskTurnTrigger:
-    """A real backend completion, with authority retained by its original source."""
-
-    source_event_id: int
-    target_type: str
-    target_id: str
-    completion_payload: str = ""
-    agent_intent: str = "Continue the original task using the completed sandbox results."
-    origin: TurnOrigin = field(default=TurnOrigin.SYSTEM_TASK, init=False)
-    plugin_id: None = field(default=None, init=False)
-
-    def __post_init__(self) -> None:
-        if self.source_event_id <= 0 or self.target_type not in _TARGET_TYPES or not self.target_id:
-            raise InvalidTurnTriggerError("invalid sandbox completion trigger")
 
 
 @dataclass(frozen=True, slots=True)

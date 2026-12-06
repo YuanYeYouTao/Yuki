@@ -51,14 +51,6 @@ class Float32VectorCodec:
         )
 
     @staticmethod
-    def dot(left: EmbeddingVector, right: EmbeddingVector) -> float:
-        if left.dimensions != right.dimensions:
-            raise ValueError("embedding vector dimensions differ")
-        left_norm = Float32VectorCodec.normalize(left)
-        right_norm = Float32VectorCodec.normalize(right)
-        return Float32VectorCodec.dot_normalized(left_norm, right_norm)
-
-    @staticmethod
     def dot_normalized(left: EmbeddingVector, right: EmbeddingVector) -> float:
         """Score vectors already normalized by this codec in the current scan."""
         if left.dimensions != right.dimensions:

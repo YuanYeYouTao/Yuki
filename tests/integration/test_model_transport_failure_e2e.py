@@ -449,7 +449,7 @@ async def test_admin_snapshot_round_trips_connect_timeout(admin):
         "/admin/v1/models/apply", json=command(current["revision"], document=document)
     )
     assert applied.status_code == 200, applied.text
-    loaded = api.commands.model.files.loaded_catalog.profiles["main"]
+    loaded = api.commands.model.files._catalog.profiles["main"]
     assert loaded.connect_timeout_seconds == 7.5
 
     # T7: Desktop reads the snapshot and saves it back unchanged.
@@ -462,7 +462,7 @@ async def test_admin_snapshot_round_trips_connect_timeout(admin):
     assert saved.status_code == 200, saved.text
     path = api.commands.model.files._settings.model_profiles_file
     assert "connect_timeout_seconds = 7.5" in path.read_text(encoding="utf-8")
-    assert api.commands.model.files.loaded_catalog.profiles["main"].connect_timeout_seconds == 7.5
+    assert api.commands.model.files._catalog.profiles["main"].connect_timeout_seconds == 7.5
     RESULTS["S6_admin_snapshot_round_trip"] = {
         "snapshot_value": shown["document"]["profiles"]["main"]["connect_timeout_seconds"],
         "kept_after_desktop_save": True,

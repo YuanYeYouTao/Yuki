@@ -47,7 +47,7 @@ from yuki.memory.service import MemoryFactService
 from yuki.model_runtime.executor import ModelExecutor
 from yuki.model_runtime.models import ModelTask
 from yuki.model_runtime.request_accounting import before_provider_request
-from yuki.model_runtime.structured import StructuredTaskError, StructuredTaskRunner
+from yuki.model_runtime.structured import StructuredTaskRunner
 from yuki.services.concurrency import ConcurrencyManager
 
 logger = logging.getLogger(__name__)
@@ -925,22 +925,6 @@ class DreamService:
 
         result = await self._run_model(instruction, payload, before_dispatch=count)
         return result, calls
-
-    @staticmethod
-    def _quality_reason(error: StructuredTaskError | ValueError) -> str:
-        if isinstance(error, StructuredTaskError):
-            return error.reason_code
-        if isinstance(error, DreamQualityError):
-            return error.code
-        return "dream_quality_validation_failed"
-
-    @staticmethod
-    def _quality_detail(error: StructuredTaskError | ValueError) -> str:
-        if isinstance(error, StructuredTaskError):
-            return error.detail
-        if isinstance(error, DreamQualityError):
-            return error.detail
-        return str(error)
 
     def _instruction(self, *, self_memory: bool, payload: DreamInput) -> str:
         instruction = _INSTRUCTION

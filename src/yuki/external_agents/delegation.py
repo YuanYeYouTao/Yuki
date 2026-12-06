@@ -39,7 +39,6 @@ from yuki.runtime.work_repository import (
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_wait_schema import waits
 
-RELATIONSHIPS = ("delegate", "observe", "takeover")
 OWNING = frozenset({"delegate", "takeover"})
 _REQUESTS = frozenset({"permission", "question"})
 _RUNNING_REASONS = frozenset({None, "native_executor", "native_followup", "native_request"})
@@ -1048,13 +1047,6 @@ async def _unowned_waits(
             elif (resolved := resolution_key(payload)) is not None:
                 waits_found.pop(resolved, None)
     return waits_found
-
-
-async def session_native_id(reader: AsyncSession, session_id: str | None) -> str | None:
-    if session_id is None:
-        return None
-    row = await reader.get(AgentSessionModel, session_id)
-    return row.native_id if row is not None else None
 
 
 def card_text(card: dict[str, Any]) -> str:

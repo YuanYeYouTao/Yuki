@@ -17,11 +17,6 @@ SOURCE_SCOPE_FIELDS = (
 )
 
 INPUT_REPAIR_INDEX_NAME = "ix_runtime_work_inputs_abandoned"
-INPUT_REPAIR_INDEX_SQL = (
-    f"CREATE INDEX {INPUT_REPAIR_INDEX_NAME} ON runtime_work_inputs (id) "
-    "WHERE state = 'pending' AND ready IS 0"
-)
-
 Index(
     INPUT_REPAIR_INDEX_NAME,
     inputs.c.id,
@@ -63,6 +58,21 @@ Index(
     work.c.id,
     sqlite_where=text("(state IN ('queued', 'running')) = 1"),
 )
+
+# A Conversation generation's open Work in creation order. Queries spell this exact
+# literal: SQLite matches a partial index term by term, never through bound parameters.
+OPEN_WORK = text("runtime_work.state NOT IN ('completed', 'failed', 'cancelled')")
+Index(
+    "ix_runtime_work_open_scope",
+    work.c.conversation_id,
+    work.c.generation,
+    work.c.created,
+    work.c.id,
+    sqlite_where=text("state NOT IN ('completed', 'failed', 'cancelled')"),
+)
+
+# Deleting a chat event finds the Work inputs it anchors (ON DELETE SET NULL).
+Index("ix_runtime_work_inputs_event", inputs.c.event_id)
 
 Index(
     "ix_runtime_work_query_state_updated",

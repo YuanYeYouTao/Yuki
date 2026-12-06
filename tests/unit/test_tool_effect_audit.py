@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import delete, func, select, update
 from tests.conftest import build_harness, make_settings
 from tests.support.canonical_identity import ensure_person, ensure_space
+from tests.support.person_forget import delete_person
 from tests.support.social_identity_cases import social_env
 from tests.support.work_session import WorkSession, invoke_tool
 from tests.unit.test_self_initiative_memory import record, seed
@@ -242,7 +243,7 @@ async def test_deferred_audit_cannot_refill_person_erased_before_accepted(
         if state == "accepted":
             # The audit is registered; privacy erasure in another Conversation
             # cannot authorize this old result, nor erase this Work's receipt.
-            assert await PeopleRepository(database).delete_person("10002")
+            assert await delete_person(PeopleRepository(database), "10002")
         await original(key, state, receipt)
 
     monkeypatch.setattr(work.control.repository, "record_effect", erased_before_accepted)

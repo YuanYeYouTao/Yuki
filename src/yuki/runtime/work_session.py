@@ -9,7 +9,7 @@ from collections.abc import Set
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, select, true
+from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -63,9 +63,7 @@ class WorkSession:
         self.source_revision = 0
         self.source_guard: WorkSourceGuard | None = None
         self.pending: list[dict[str, Any]] = []
-        # Derived activation-local index into original durable readonly effects.
         # Only this response's exact reuse links live in its pending checkpoint.
-        self.readonly_result_keys: dict[tuple[str, str], str] = {}
         self.pending_readonly_keys: dict[str, str] = {}
         self.event_ids: list[int] = []
         self.source_keys: list[str] = []
@@ -540,23 +538,16 @@ class WorkSession:
         # Read all uncovered original requirements in indexed pages. A page is
         # not a limit on the number of requirements allowed in an active Work.
         task_inputs: list[dict[str, Any]] = []
-        retained_input_ids = {item["input_id"] for item in material.get("recent_inputs", [])}
-        cursor = int(material.get("covered_input_id", 0))
+        cursor = 0
         while page := await self.task_inputs(after_id=cursor):
             task_inputs.extend(
-                item
-                for item in page
-                if item.get("event_id") not in self.public_event_ids
-                and item["input_id"] not in retained_input_ids
+                item for item in page if item.get("event_id") not in self.public_event_ids
             )
             cursor = page[-1]["input_id"]
         note = await visible_context_note(self.control)
         original_request = await self._original_request()
-        original_ref = f"event:{original_request['event_id']}" if original_request else None
         needs_original = bool(
-            original_request
-            and original_request["event_id"] not in self.public_event_ids
-            and material.get("original_request_ref") != original_ref
+            original_request and original_request["event_id"] not in self.public_event_ids
         )
         self.transcript.append(
             ChatMessage(
@@ -584,9 +575,7 @@ class WorkSession:
                 ),
             )
         )
-        media_ids = {
-            item["input_id"] for item in [*task_inputs, *material.get("recent_inputs", [])]
-        }
+        media_ids = {item["input_id"] for item in task_inputs}
         if media_ids:
             async with self.control.repository.database.read_session() as reader:
                 rows = (
@@ -670,21 +659,11 @@ class WorkSession:
             "privacy_generation": privacy,
         }
 
-    async def task_inputs(
-        self,
-        *,
-        recent: bool = False,
-        after_id: int | None = None,
-        through_id: int | None = None,
-    ) -> list[dict[str, Any]]:
-        """Read a bounded delta, while the immutable input ledger retains all originals."""
+    async def task_inputs(self, *, after_id: int) -> list[dict[str, Any]]:
+        """Read one indexed page, while the immutable input ledger retains all originals."""
         if self.control.current is None:
             return []
         result: list[dict[str, Any]] = []
-        watermark = self.progress.get("task_material", {}).get("covered_input_id", 0)
-        if after_id is not None:
-            watermark = after_id
-        limit = 2 if recent else 16
         async with self.control.repository.database.read_session() as reader:
             rows = (
                 (
@@ -696,18 +675,17 @@ class WorkSession:
                             inputs.c.generation == self.control.lease.generation,
                             inputs.c.state.in_(("staged", "consumed")),
                             inputs.c.kind == "message",
-                            inputs.c.id > (0 if recent else watermark),
-                            inputs.c.id <= through_id if through_id is not None else true(),
+                            inputs.c.id > after_id,
                             func.json_extract(inputs.c.payload_json, "$.signal").is_(None),
                         )
-                        .order_by(inputs.c.id.desc() if recent else inputs.c.id)
-                        .limit(limit)
+                        .order_by(inputs.c.id)
+                        .limit(16)
                     )
                 )
                 .mappings()
                 .all()
             )
-        for row in reversed(rows) if recent else rows:
+        for row in rows:
             payload = json.loads(row["payload_json"])
             item = {
                 "input_id": row["id"],

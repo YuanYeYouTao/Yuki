@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from tests.support.sandbox_state import state_path
 
 from yuki.sandbox.persistent import PersistentManager
 from yuki.workspace.store import WorkspaceStore
@@ -389,7 +390,7 @@ async def test_recovery_observes_legacy_package_intent_without_new_dispatch(
             "INSERT INTO environment_jobs VALUES (?,?,?,?,?)",
             (identity, "environment_packages", None, "old-container:old-start", 0),
         )
-    state = manager.state_path(identity)
+    state = state_path(manager, identity)
     state.mkdir(parents=True)
     if native != "not_started":
         (state / "started").touch()

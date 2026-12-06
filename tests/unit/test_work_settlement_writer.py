@@ -7,8 +7,10 @@ from sqlalchemy import func, select
 from tests.support.runtime_work_helpers import _persisted_tool_receipt
 from tests.support.social_identity_cases import social_env
 from tests.support.work_runner_helpers import derive_business_child
+from tests.support.work_waits import match_event
 
 from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_queries import WorkQueries
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_wait import WorkWaitRepository, normalize_conditions
@@ -681,8 +683,9 @@ async def test_retained_work_and_pending_inputs_do_not_block_new_intents(databas
     target = created[-1]
     control.current = None
     control.source_key = "resume-known-original"
-    assert len(await control.available_work()) == 16
-    assert target["id"] not in {row["work_id"] for row in await control.available_work()}
+    available = await WorkQueries(control.repository).available(control.lease, control.source)
+    assert len(available) == 16
+    assert target["id"] not in {row["work_id"] for row in available}
     resumed = json.loads(
         await control.execute(
             "manage_task", {"action": "resume", "id": target["id"]}, "resume-last"
@@ -698,7 +701,6 @@ async def test_retained_work_and_pending_inputs_do_not_block_new_intents(databas
         goal="different owner's task",
         initial_state="queued",
     )
-    from yuki.runtime.work_queries import WorkQueries
 
     # The global read directory is still readable, but doesn't grant mutation authority.
     assert await WorkQueries(repository).get(lease, source, foreign["id"]) is not None
@@ -1328,8 +1330,8 @@ async def test_late_conversation_delivery_keeps_its_id_and_all_readable_signal_r
         await writer.flush()
         early_id = early.id
     assert late_id < early_id
-    assert await wait.match_event(event_id=early_id, kind="plugin_event") == 0
-    selected = await wait.match_event(event_id=late_id, kind="conversation")
+    assert await match_event(wait, event_id=early_id, kind="plugin_event") == 0
+    selected = await match_event(wait, event_id=late_id, kind="conversation")
     assert selected > 0
     pending = await repository.pending(lease, work_id=control.current["id"])
     assert pending[0]["event_id"] == late_id
@@ -1440,7 +1442,7 @@ async def test_conversation_wait_reprepares_changed_conditions_before_its_only_d
             yield writer
 
     monkeypatch.setattr(database, "immediate_session", changed_before_admission)
-    assert await waiter.match_event(event_id=source.id, kind="conversation") is None
+    assert await match_event(waiter, event_id=source.id, kind="conversation") is None
     assert interleaved
     async with database.read_session() as reader:
         assert (

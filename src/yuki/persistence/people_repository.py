@@ -9,8 +9,6 @@ import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from difflib import SequenceMatcher
-from heapq import nsmallest
 from typing import Any
 
 from sqlalchemy import (
@@ -50,8 +48,6 @@ from yuki.domain.conversations import ConversationScope, ScopeType
 from yuki.domain.profiles import UserProfileSnapshot
 from yuki.execution_trace.db_models import ExecutionTraceEntryModel, ExecutionTraceStateModel
 from yuki.identity.canonical_repository import (
-    external_id,
-    find_identity_binding,
     forget_person_by_id,
     trip,
 )
@@ -62,7 +58,6 @@ from yuki.identity.person_state import (
     load_canonical_aliases,
     load_canonical_group,
     load_canonical_group_member_name_projections,
-    load_canonical_group_members_by_exact_name,
     load_canonical_members_in_group,
     load_canonical_membership_count,
     load_canonical_person_enabled,
@@ -391,69 +386,6 @@ def _privacy_mentions(
     return or_(false(), *conditions)
 
 
-def _score_group_member_identities(
-    identities: dict[str, tuple[str, str, set[str]]],
-    query: str,
-    *,
-    limit: int,
-    minimum_score: float,
-) -> tuple[GroupMemberNameMatch, ...]:
-    matches: list[GroupMemberNameMatch] = []
-    normalized_labels: dict[str, str] = {}
-    scores: dict[str, float] = {}
-    for user_id, (nickname, group_card, aliases) in identities.items():
-        labels = tuple(dict.fromkeys((group_card, nickname, *sorted(aliases))))
-        best_alias = ""
-        best_score = 0.0
-        best_exact = False
-        for label in labels:
-            if label not in normalized_labels:
-                normalized_labels[label] = normalize_person_name(label)
-            candidate = normalized_labels[label]
-            if not candidate:
-                continue
-            exact = candidate == query
-            if candidate not in scores:
-                if exact:
-                    score = 1.0
-                elif query in candidate or candidate in query:
-                    score = 0.75 + 0.25 * (
-                        min(len(query), len(candidate)) / max(len(query), len(candidate))
-                    )
-                else:
-                    score = SequenceMatcher(None, query, candidate).ratio()
-                scores[candidate] = score
-            score = scores[candidate]
-            if score > best_score or (
-                score == best_score and label.casefold() < best_alias.casefold()
-            ):
-                best_alias = label
-                best_score = score
-                best_exact = exact
-        if best_alias and best_score >= minimum_score:
-            matches.append(
-                GroupMemberNameMatch(
-                    user_id=user_id,
-                    nickname=nickname,
-                    group_card=group_card,
-                    matched_alias=best_alias,
-                    score=best_score,
-                    exact=best_exact,
-                )
-            )
-    return tuple(
-        nsmallest(
-            limit,
-            matches,
-            key=lambda item: (
-                -item.score,
-                item.display_name.casefold(),
-                item.user_id,
-            ),
-        )
-    )
-
-
 class PeopleRepository:
     """Keep one global person and exact per-group memberships."""
 
@@ -666,51 +598,6 @@ class PeopleRepository:
             session, unique_ids, group_id, person_ids=person_ids
         )
 
-    async def find_group_members_by_exact_name(
-        self,
-        name: str,
-        group_id: str,
-    ) -> tuple[str, ...]:
-        """Resolve an exact nickname, group card, or in-scope alias inside one group."""
-
-        normalized = name.strip()
-        if not normalized:
-            return ()
-        async with self._database.read_session() as session:
-            return await load_canonical_group_members_by_exact_name(session, normalized, group_id)
-
-    async def search_group_member_names(
-        self,
-        name: str,
-        group_id: str,
-        *,
-        limit: int = 5,
-        minimum_score: float = 0.35,
-        platform: str = "qq",
-        space_id: str | None = None,
-    ) -> tuple[GroupMemberNameMatch, ...]:
-        """Return deterministic current-group identity candidates for a model-supplied name."""
-
-        query = normalize_person_name(name)
-        if not query or limit <= 0:
-            return ()
-        async with self._database.read_session() as session:
-            projections = await load_canonical_group_member_name_projections(
-                session, group_id, platform=platform, space_id=space_id
-            )
-            projected = {
-                item.user_id: (item.nickname, item.group_card, set(item.aliases))
-                for item in projections
-            }
-            matches = _score_group_member_identities(
-                projected,
-                query,
-                limit=limit,
-                minimum_score=minimum_score,
-            )
-            people = {item.user_id: item.person_id for item in projections}
-            return tuple(replace(item, person_id=people[item.user_id]) for item in matches)
-
     async def find_group_members_by_normalized_names(
         self,
         names: tuple[str, ...],
@@ -787,15 +674,6 @@ class PeopleRepository:
             async with self._database.read_session() as owned_session:
                 return await self.get_enabled(user_id, session=owned_session)
         return await load_canonical_person_enabled(session, user_id)
-
-    async def delete_person(self, user_id: str, *, marker: str = "[已删除用户]") -> bool:
-        """Resolve the authenticated current account once, then erase by Person ID."""
-        async with self._database.read_session() as reader:
-            binding = await find_identity_binding(reader, external_id(user_id))
-            if binding is None:
-                return False
-            person_id = binding.person_id
-        return await self.delete_person_id(person_id, marker=marker)
 
     async def delete_person_id(
         self,

@@ -44,7 +44,6 @@ from yuki.workspace.store import WorkspaceError, WorkspaceStore
 
 LABEL = "io.yuki.sandbox=persistent-v1"
 PROJECT_LABEL = "io.yuki.sandbox.project"
-CONTAINER = "yuki-environment"
 # A package source: the check answers for package downloads as well as the web.
 NETWORK_CHECK_URL = "https://deb.debian.org/"
 # Docker volumes that outlive containers and Compose projects (created by the installer).
@@ -343,9 +342,6 @@ class PersistentManager:
             if line.startswith("MemAvailable:"):
                 return int(line.split()[1]) * 1024
         return 0
-
-    def state_path(self, identity: str) -> Path:
-        return self.runtime_root / identifier(identity) / "state"
 
     def read_state_file(
         self, identity: str, name: str, *, offset: int = 0, limit: int = 32768

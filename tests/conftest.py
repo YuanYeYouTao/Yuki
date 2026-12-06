@@ -187,7 +187,6 @@ def make_settings(database_url: str, **overrides: object) -> Settings:
         "database_url": database_url,
         "enabled_groups_csv": "2001,2002",
         "ignored_bot_users_csv": "7777",
-        "llm_provider": "fake",
         "llm_model": "fake-model",
         "model_profiles_file": Path("__test_model_profiles_not_present__.toml"),
         "global_llm_concurrency": 4,
@@ -493,19 +492,13 @@ def build_harness(
 
 
 @pytest.fixture(autouse=True)
-def _identity_write_settings_isolation() -> Iterator[None]:
+def _identity_write_settings_isolation() -> None:
     from yuki.identity.write_settings import (
         IdentityWriteSettings,
         configure_identity_write_settings,
-        reset_identity_write_settings,
     )
 
-    reset_identity_write_settings()
     configure_identity_write_settings(IdentityWriteSettings())
-    try:
-        yield
-    finally:
-        reset_identity_write_settings()
 
 
 async def _seed_database(db: Database) -> None:
@@ -578,12 +571,10 @@ async def _database_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     from yuki.identity.write_settings import (
         IdentityWriteSettings,
         configure_identity_write_settings,
-        reset_identity_write_settings,
     )
 
     path = tmp_path_factory.mktemp("database-template") / "template.db"
     db = Database(f"sqlite+aiosqlite:///{path.as_posix()}")
-    reset_identity_write_settings()
     configure_identity_write_settings(IdentityWriteSettings())
     try:
         await db.create_schema()
@@ -592,7 +583,6 @@ async def _database_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
             await connection.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
     finally:
         await db.close()
-        reset_identity_write_settings()
     path.chmod(0o444)
     return path
 
@@ -602,18 +592,15 @@ async def database(tmp_path: Path, _database_template: Path) -> Database:
     from yuki.identity.write_settings import (
         IdentityWriteSettings,
         configure_identity_write_settings,
-        reset_identity_write_settings,
     )
 
     path = tmp_path / "test.db"
     await asyncio.to_thread(shutil.copyfile, _database_template, path)
     db = Database(f"sqlite+aiosqlite:///{path.as_posix()}")
-    reset_identity_write_settings()
     configure_identity_write_settings(IdentityWriteSettings())
     try:
         yield db
     finally:
         while _OPEN_ORDINARY_INPUTS:
             await _OPEN_ORDINARY_INPUTS.pop().close()
-        reset_identity_write_settings()
         await db.close()

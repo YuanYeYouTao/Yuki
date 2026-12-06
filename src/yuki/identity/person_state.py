@@ -644,21 +644,6 @@ async def load_canonical_group_member_name_projections(
     )
 
 
-async def load_canonical_group_members_by_exact_name(
-    session: AsyncSession,
-    name: str,
-    group_id: str,
-) -> tuple[str, ...]:
-    normalized = name.strip()
-    if not normalized:
-        return ()
-    result = []
-    for projection in await load_canonical_group_member_name_projections(session, group_id):
-        if normalized in {projection.nickname, projection.group_card, *projection.aliases}:
-            result.append(projection.user_id)
-    return tuple(sorted(result))
-
-
 async def load_canonical_group(
     session: AsyncSession,
     space_id: str,

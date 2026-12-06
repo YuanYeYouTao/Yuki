@@ -23,13 +23,11 @@ from yuki.memory.partition import (
     MemoryPartitionResolutionError,
     format_canonical_memory_partition,
 )
-from yuki.memory.projections import project_memory_fact_rows
 from yuki.persistence.models import MemoryEvidenceModel as e
 from yuki.persistence.models import MemoryFactModel as f
 from yuki.persistence.unit_of_work import optional_session
 
 if TYPE_CHECKING:
-    from yuki.memory.models import MemoryFact
     from yuki.persistence.database import Database
 
 
@@ -386,43 +384,3 @@ async def read_self_initiative_revisions(
             )
         )
         return {row.id: memory_revision(row) for row in rows}
-
-
-async def read_self_initiative_facts(
-    database: Database,
-    *,
-    canonical_conversation_id: str,
-    fact_ids: tuple[int, ...],
-    session: AsyncSession | None = None,
-) -> tuple[MemoryFact, ...]:
-    """Read exact saved Memory sources under their original SELF visibility.
-
-    This reader verifies existing run/admission dependencies. It never scans for
-    new initiative candidates or grants private Person access from a target.
-    """
-    from yuki.memory.repository import readable_evidence_count_expression
-
-    if not fact_ids:
-        return ()
-    now = datetime.now(UTC)
-    async with optional_session(database, session, write=False) as session:
-        conversation = await session.get(CanonicalConversationModel, canonical_conversation_id)
-        if (
-            conversation is None
-            or conversation.kind != "space"
-            or not conversation.space_id
-            or conversation.person_id is not None
-        ):
-            return ()
-        space_id = conversation.space_id
-        rows = (
-            await session.execute(
-                select(f, readable_evidence_count_expression())
-                .where(
-                    f.id.in_(fact_ids),
-                    self_initiative_fact_condition(space_id, now),
-                )
-                .order_by(f.id)
-            )
-        ).all()
-        return await project_memory_fact_rows(session, ((fact, count) for fact, count in rows))

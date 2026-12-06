@@ -51,6 +51,7 @@ class AgentOperationModel(Base):
     __table_args__ = (
         Index("ix_external_agent_operations_session", "session_id", "action"),
         Index("ix_external_agent_operations_work", "work_id"),
+        Index("ix_external_agent_operations_instance", "instance_id"),
     )
 
     id: Mapped[str] = mapped_column(String(256), primary_key=True)

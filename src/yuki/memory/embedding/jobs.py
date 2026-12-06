@@ -480,9 +480,6 @@ class MemoryEmbeddingJobRepository:
                 )
         return len(vectors)
 
-    async def skip(self, job: MemoryEmbeddingJob) -> None:
-        await self.skip_many((job,))
-
     async def skip_many(self, jobs: tuple[MemoryEmbeddingJob, ...]) -> None:
         for offset in range(0, len(jobs), 128):
             async with self._database.immediate_session() as writer:

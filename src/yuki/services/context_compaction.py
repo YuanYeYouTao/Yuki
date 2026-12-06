@@ -249,7 +249,6 @@ class CompactReceipt:
                 version=1,
                 privacy_generation=payload["privacy_generation"],
                 payload_json=encoded,
-                parent_sources_json="[]",
                 created_at=datetime.now(UTC),
             )
             result = await writer.execute(

@@ -174,12 +174,9 @@ async def test_preferences_for_tg_person_do_not_require_a_qq_binding(database):
 
 
 async def test_canonical_control_does_not_accept_external_ids_as_targets(database):
-    outsider, operator, space, _qq_space = await identities(database)
+    outsider, operator, _space, _qq_space = await identities(database)
     access = ControlAccess(database)
     assert "superuser" not in (await access.principal_for_person(outsider)).roles
     assert "superuser" in (await access.principal_for_person(operator)).roles
-    assert (await access.space_target(space)).space_id.text == space
     with pytest.raises(ValueError):
         await access.person_target("9000")
-    with pytest.raises(ValueError):
-        await access.space_target("2001")

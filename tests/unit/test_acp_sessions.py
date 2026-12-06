@@ -10,6 +10,7 @@ from sqlalchemy import func, select, text
 from tests.support.client_identity import client_identity_service
 from tests.support.event_seed import seed_scoped_event
 from tests.support.person_merge import merge_persons
+from tests.support.prompt_snapshot import load_prompt_snapshot
 from tests.unit.test_admin_api import admin as admin_fixture
 from tests.unit.test_app_messages import app_env as app_fixture
 from tests.unit.test_client_works import owner
@@ -105,7 +106,7 @@ async def test_acp_threads_keep_events_and_generation_separate_from_app(database
         assert event.event.canonical_conversation_id == principal.conversation_id
     repository = ConversationScopeRepository(database)
     for index, scope in enumerate(scopes):
-        snapshot = await repository.load_prompt_snapshot(scope)
+        snapshot = await load_prompt_snapshot(repository, scope)
         assert [event.content for event in snapshot.raw_events] == [f"original session {index}"]
     async with database.immediate_session() as session:
         await bump_canonical_generation(

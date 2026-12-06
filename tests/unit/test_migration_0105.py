@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import Column, Integer, MetaData, Table, select, text
+from sqlalchemy import select, text
 from tests.support.legacy_conversation_seed import (
     frozen_social_env,
     seed_legacy_person,
@@ -32,17 +32,6 @@ from yuki.runtime.work_recovery_schema import invocations
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects, journal, work
 from yuki.runtime.work_tree import budget_root_id
-
-# Historical 0087 schema belongs to this upgrade fixture, not live runtime metadata.
-automation_budgets = Table(
-    "runtime_automation_budgets",
-    MetaData(),
-    Column("run_id", Integer, primary_key=True),
-    Column("models", Integer, nullable=False),
-    Column("tools", Integer, nullable=False),
-    Column("model_limit", Integer),
-    Column("tool_limit", Integer),
-)
 
 
 @pytest.mark.parametrize("target_revision", ["0107", "head"])
@@ -465,16 +454,6 @@ def test_0105_upgrade_keeps_missing_original_version_and_new_admission_freezes_c
                 assert await reader.scalar(select(invocations.c.payload_json)) == cursor
                 assert await reader.scalar(select(effects.c.receipt_json)) == receipt
                 assert await reader.scalar(select(effects.c.state)) == "unknown"
-                old_budget = dict(
-                    (await reader.execute(select(automation_budgets))).mappings().one()
-                )
-                assert old_budget == {
-                    "run_id": 1,
-                    "models": 2,
-                    "tools": 3,
-                    "model_limit": 8,
-                    "tool_limit": 12,
-                }
                 assert not list(await reader.execute(text("PRAGMA foreign_key_check")))
             assert await repository.get_for_run(1) is None
             current = await repository.get(1)
@@ -493,23 +472,6 @@ def test_0105_upgrade_keeps_missing_original_version_and_new_admission_freezes_c
                     await reader.scalar(text("SELECT version_id FROM automation_runs WHERE id=1"))
                     is None
                 )
-                assert (
-                    dict(
-                        (
-                            await reader.execute(
-                                select(automation_budgets).where(automation_budgets.c.run_id == 1)
-                            )
-                        )
-                        .mappings()
-                        .one()
-                    )
-                    == old_budget
-                )
-                assert not (
-                    await reader.execute(
-                        select(automation_budgets).where(automation_budgets.c.run_id == admitted.id)
-                    )
-                ).first()
             async with database.read_session() as reader:
                 audits = list(
                     await reader.scalars(

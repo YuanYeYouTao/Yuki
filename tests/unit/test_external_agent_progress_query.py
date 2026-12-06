@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+from tests.support.agent_executions import remember_execution
 from tests.unit.test_external_agent_repository import event, prepare
 from tests.unit.test_external_agent_repository import native as native
 from tests.unit.test_external_agent_work import case as case
@@ -32,7 +33,7 @@ async def test_session_watch_with_old_execution_reads_that_turn_and_keeps_page_i
         operation.id,
         {"status": "running", "pending": True, "session_id": "native-thread", "execution_id": "B"},
     )
-    old = await native.repository.remember_execution(native.session, "A")
+    old = await remember_execution(native.repository, native.session, "A")
     calls = []
 
     async def request(command):
@@ -68,7 +69,7 @@ async def test_session_watch_with_old_execution_reads_that_turn_and_keeps_page_i
 
 
 async def test_explicit_execution_missing_in_native_read_stays_unconfirmed(native, monkeypatch):
-    old = await native.repository.remember_execution(native.session, "A")
+    old = await remember_execution(native.repository, native.session, "A")
 
     async def request(_):
         return {"session_id": "native-thread", "execution_id": None, "status": "completed"}

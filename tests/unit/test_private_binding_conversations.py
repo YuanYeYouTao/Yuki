@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import select
 from tests.support.event_seed import seed_scoped_event
+from tests.support.prompt_snapshot import load_prompt_snapshot
 
 from yuki.conversation.canonical_db_models import (
     CanonicalConversationModel,
@@ -88,7 +89,7 @@ async def test_four_bindings_keep_identity_but_separate_prompts_and_generation(d
         async with database.read_session() as reader:
             conversation = await reader.get(CanonicalConversationModel, state.id)
             assert conversation.identity_binding_id == bindings[index]
-        snapshot = await repository.load_prompt_snapshot(scope)
+        snapshot = await load_prompt_snapshot(repository, scope)
         assert [row.content for row in snapshot.raw_events] == [f"private-{index}"]
     assert len({event.canonical_conversation_id for event in events}) == 4
     work = WorkRepository(database)
@@ -160,7 +161,7 @@ async def test_old_transport_alias_never_redirects_new_binding_reads_or_writes(d
         assert [
             row.id
             for row in (
-                await repository.load_prompt_snapshot(second, expected_turn=turn)
+                await load_prompt_snapshot(repository, second, expected_turn=turn)
             ).raw_events
         ] == expected
     async with database.read_session() as session:

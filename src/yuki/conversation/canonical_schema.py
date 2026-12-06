@@ -173,4 +173,3 @@ C3_TRIGGER_SQL: tuple[str, ...] = (
     *SPACE_ACTIVE_ROUTE_TRIGGERS,
     *PARENT_ROUTE_GUARD_TRIGGERS,
 )
-C3_TRIGGER_NAMES: tuple[str, ...] = tuple(sql.split()[2] for sql in C3_TRIGGER_SQL)

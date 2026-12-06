@@ -13,6 +13,7 @@ from tests.support.canonical_identity import ensure_person
 from tests.support.canonical_identity import ensure_presence as ensure_v2_presence
 from tests.support.canonical_identity import ensure_space as ensure_v2_space
 from tests.support.gateway import builtin_registry
+from tests.support.prompt_snapshot import load_prompt_snapshot
 from tests.support.user_profiles_helpers import observe_members
 
 from yuki.domain.conversations import ScopeType
@@ -32,6 +33,7 @@ from yuki.identity.write_settings import (
 )
 from yuki.persistence.database import Database
 from yuki.persistence.models import ChatEventModel
+from yuki.persistence.people_repository import PeopleRepository
 
 _NOW = datetime(2026, 8, 24, tzinfo=UTC)
 
@@ -121,6 +123,11 @@ async def _stack(
 
 async def _true(*_args: object, **_kwargs: object) -> bool:
     return True
+
+
+async def _members_named(people: PeopleRepository, name: str) -> tuple[str, ...]:
+    found = await people.find_group_members_by_normalized_names((name,), "2001")
+    return tuple(sorted(item.user_id for item in found[name]))
 
 
 @pytest.mark.asyncio
@@ -460,7 +467,7 @@ async def test_retired_provider_provenance_remains_readable_without_recreating_e
     assert read is not None
     assert read.canonical_conversation_id == admitted.conversation_id
     assert read.ingress_presence_id == presence
-    snapshot = await ConversationScopeRepository(database).load_prompt_snapshot(read.scope)
+    snapshot = await load_prompt_snapshot(ConversationScopeRepository(database), read.scope)
     assert appended.event.id in {event.id for event in snapshot.raw_events}
     duplicate = await uow.append_inbound(admitted.message, admitted)
     assert not duplicate.created
@@ -1187,7 +1194,7 @@ async def test_profile_batch_preserves_accounts_names_and_known_empty_group_card
     assert await people.members_in_group(accounts, "2001") == {"61021", "61022", "61023"}
     card_only = await people.get(user_id="61021", group_id="2001", include_nickname=False)
     assert card_only is not None and card_only.nickname == card_only.group_card == ""
-    assert await people.find_group_members_by_exact_name("card-61021", "2001") == ("61021",)
+    assert await _members_named(people, "card-61021") == ("61021",)
     async with database.read_session() as session:
         binding = await session.scalar(
             select(IdentityBindingModel).where(IdentityBindingModel.external_account_id == "61021")
@@ -1242,9 +1249,9 @@ async def test_profile_batch_preserves_accounts_names_and_known_empty_group_card
     assert fallback["61021"].nickname == ""
     assert fallback["61029"].nickname == "alternate display"
     assert (await people.get(person_id=person_id)).nickname == "name-61021"
-    assert not await people.find_group_members_by_exact_name("cross-platform fallback", "2001")
-    assert not await people.find_group_members_by_exact_name("disabled fallback", "2001")
-    assert not await people.find_group_members_by_exact_name("foreign scoped nickname", "2001")
+    assert not await _members_named(people, "cross-platform fallback")
+    assert not await _members_named(people, "disabled fallback")
+    assert not await _members_named(people, "foreign scoped nickname")
 
     # New observed aliases stay searchable without replacing the Person name.
     async with database.immediate_session() as session:
@@ -1262,6 +1269,4 @@ async def test_profile_batch_preserves_accounts_names_and_known_empty_group_card
             )
     tied = await people.get_many(("61021", "61029"), group_id="2001")
     assert tied["61021"].nickname == "" and tied["61029"].nickname == "alternate display"
-    assert await people.find_group_members_by_exact_name("tied later nickname", "2001") == (
-        "61021",
-    )
+    assert await _members_named(people, "tied later nickname") == ("61021",)
