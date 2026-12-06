@@ -22,6 +22,7 @@ answer path stay as they were.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -30,6 +31,7 @@ from typing import Any
 
 import pytest
 from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosed
 
 from yuki_agent_connector.config import Instance
 from yuki_agent_connector.drivers import DriverError
@@ -126,6 +128,11 @@ class AppServer:
             self.current["sandbox"] = params["sandboxPolicy"]
 
     async def handler(self, socket: Any) -> None:
+        # A killed client drops its connection without a close frame, as to Codex.
+        with contextlib.suppress(ConnectionClosed):
+            await self._serve(socket)
+
+    async def _serve(self, socket: Any) -> None:
         self.socket = socket
         async for raw in socket:
             value = json.loads(raw)
