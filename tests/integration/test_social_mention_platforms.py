@@ -268,3 +268,40 @@ async def test_exact_account_from_other_platform_remains_literal_with_resolution
         assert len(sent) == 1 and "tg://user" not in sent[0]["text"]
     finally:
         await target.transport.aclose()
+
+
+# Failure cases, written before the fix (#760):
+# - a name that merely starts with "all" (@allen, @all_hands, @all2) becomes a real @全体;
+# - a whole-word @all, at the start, end, or directly before CJK text, stops being @全体;
+# - @全体成员 stops being @全体;
+# - the literal text around or instead of the mention is lost or altered.
+@pytest.mark.parametrize(
+    ("text", "everyone"),
+    [
+        ("thanks @allen", False),
+        ("@all_hands 已结束", False),
+        ("@all2 的结果", False),
+        ("@all 今晚开会", True),
+        ("@all今晚开会", True),
+        ("今晚开会 @all", True),
+        ("@全体成员 今晚开会", True),
+    ],
+)
+async def test_qq_everyone_mention_needs_the_whole_word(database, tmp_path, text, everyone):
+    env = await social_env(database, tmp_path)
+    env.bot.calls.clear()
+    result = await invoke(env, {"text": text})
+    assert result["status"] == "succeeded"
+    (message,) = [
+        params["message"] for action, params in env.bot.calls if action == "send_group_msg"
+    ]
+    mentions = [part for part in message if part["type"] == "at"]
+    shown = "".join(
+        part["data"]["text"] if part["type"] == "text" else "@全体成员" for part in message
+    )
+    if everyone:
+        assert mentions == [{"type": "at", "data": {"qq": "all"}}]
+        assert shown == text.replace("@all", "@全体成员")
+    else:
+        assert mentions == []
+        assert shown == text

@@ -13,7 +13,7 @@ def planner_plugin_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "reply.hard_max_messages",
             "回复消息硬上限",
-            "单轮实际发送 QQ 消息数的绝对上限。",
+            "按行分条时一次发送最多合成的消息数；超过单条字符上限的长文仍按长度继续分条。",
             aliases=("单轮发送硬上限", "单轮消息上限"),
             value_type="integer",
             minimum=1,

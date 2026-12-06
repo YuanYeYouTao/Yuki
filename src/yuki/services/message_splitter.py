@@ -199,7 +199,11 @@ def _split_spanned_structure(message: TransportMessage, limit: int) -> tuple[Tra
 
 
 class OutboundMessageSplitter:
-    """Split text deterministically; transport owns effects and receipts."""
+    """Split text deterministically; transport owns effects and receipts.
+
+    ``hard_max_messages`` caps how many messages chat lines are grouped into. Parts split
+    at ``max_qq_message_chars`` are never joined back; longer text takes more messages.
+    """
 
     @staticmethod
     def render_message(
@@ -262,8 +266,6 @@ class OutboundMessageSplitter:
         chunks = tuple(
             part for section in sections for part in _split_spanned_structure(section, limit)
         )
-        if len(chunks) > hard_max:
-            chunks = (*chunks[: hard_max - 1], _join_messages(chunks[hard_max - 1 :]))
         return tuple(
             replace(part, reply_reference=message.reply_reference if index == 0 else None)
             for index, part in enumerate(chunks)
@@ -284,16 +286,13 @@ class OutboundMessageSplitter:
             messages = OutboundMessageSplitter._split_chat_line_sections(
                 text, max_messages=hard_max
             )
-        chunks = tuple(
+        return tuple(
             chunk
             for message in messages
             for chunk in OutboundMessageSplitter._split_preserving_structure(
                 message, limit=runtime.reply.max_qq_message_chars
             )
         )
-        if len(chunks) <= hard_max:
-            return chunks
-        return (*chunks[: hard_max - 1], "\n".join(chunks[hard_max - 1 :]))
 
     @staticmethod
     def _split_chat_line_sections(text: str, *, max_messages: int) -> tuple[str, ...]:

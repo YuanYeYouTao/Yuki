@@ -23,7 +23,8 @@ Yuki Desktop 在本机或经 SSH 启用 SnowLuma 时运行的就是这一条命�
 
 写入由 Bot 镜像里的 `yuki setup snowluma --deployment-root <目录> --image <镜像>` 完成，与交互
 `yuki setup` 聊天平台页选择 SnowLuma 写入同样的值。同一个 QQ 只能有一条活动连接，Adapter 与 Registry
-会拒绝重复连接，新连接不会挤掉旧连接。
+会拒绝重复连接，新连接不会挤掉旧连接。Adapter 先核 `ONEBOT_ACCESS_TOKEN` 再占用账号，没有正确
+token 的连接直接因 token 被拒，不占用账号，也不会因账号已在线而得到不同的拒绝结果。
 
 Desktop 的「QQ 登入」只在 Bot 环境显式配置了 `SNOWLUMA_VNC_HOST` 时出现。SnowLuma 部署在别处时，
 不运行上面的脚本，在 `.env` 写它的 VNC 地址 `SNOWLUMA_VNC_HOST` 与 `SNOWLUMA_VNC_PORT`（默认 5900），

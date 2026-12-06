@@ -312,6 +312,9 @@ JSON 候选检查解码后的键和值，脱敏先解析再序列化，数字账
 - `0053` 增加沙箱任务记录，`0054` 增加提示投影，`0055` 增加语音转写，
   `0056` 增加持久工作运行时，`0057` 增加子 Agent。
 - secret 永不回读；日志与错误不输出 token、Cookie、完整外部 ID、消息正文或本地敏感路径。
+  NoneBot 为每个平台事件打的一行描述（发送者、群号与全文）在 `configure_logging` 里丢弃，
+  任何 `LOG_LEVEL` 都不输出；Compose 给 bot、manager 与 SnowLuma 的 json-file 容器日志设
+  10 MB × 5 份轮转。
 
 部署与数据升级分别见 [SnowLuma Provider 部署](../deployment/snowluma.md) 和
 [3.9.0 升级指南](../upgrade-3.9.0.md)。

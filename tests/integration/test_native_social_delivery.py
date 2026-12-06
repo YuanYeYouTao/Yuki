@@ -993,15 +993,15 @@ async def test_two_original_executors_cannot_mix_changed_tail_layouts(native_env
     env = native_env
     args = {"text": "原" * 2500}
 
-    def context(hard_max):
+    def context(limit):
         return replace(
             env.context,
             runtime_snapshot=replace(
                 env.context.runtime_snapshot,
                 reply=replace(
                     env.context.runtime_snapshot.reply,
-                    max_qq_message_chars=1000,
-                    hard_max_messages=hard_max,
+                    max_qq_message_chars=limit,
+                    hard_max_messages=8,
                 ),
             ),
         )
@@ -1032,11 +1032,12 @@ async def test_two_original_executors_cannot_mix_changed_tail_layouts(native_env
 
     monkeypatch.setattr(env.service.receipts, "prepare", hold_first_receipt)
     monkeypatch.setattr(env.service.receipts, "prepare_sequence", hold_second_plan)
-    old = asyncio.create_task(env.service.execute("send", args, context(3)))
+    # 2500 chars: the original plan is 1000 + 1000 + 500, today's would be 1250 + 1250.
+    old = asyncio.create_task(env.service.execute("send", args, context(1000)))
     new = None
     try:
         await asyncio.wait_for(old_wait.wait(), 2)
-        new = asyncio.create_task(env.service.execute("send", args, context(2)))
+        new = asyncio.create_task(env.service.execute("send", args, context(1250)))
         await asyncio.wait_for(new_wait.wait(), 2)
         old_release.set()
         await asyncio.wait_for(old, 3)

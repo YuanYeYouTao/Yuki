@@ -1,7 +1,9 @@
 """Native Feishu HTTP → real SQLite/Processor/Main/Social without live traffic."""
 
 import asyncio
+import html
 import json
+import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -22,7 +24,7 @@ from yuki.gateway.providers.feishu_ingress import FeishuGateway
 from yuki.gateway.registry import GatewayConnectionRegistry
 from yuki.identity.canonical_repository import create_presence
 from yuki.identity.canonical_uow import CanonicalIngressUnitOfWork
-from yuki.identity.db_models import CanonicalPersonModel, IdentityBindingModel
+from yuki.identity.db_models import AccountModel, CanonicalPersonModel, IdentityBindingModel
 from yuki.identity.ingress import CanonicalIngressResolver
 from yuki.identity.routing import PresenceRouter
 from yuki.llm.fake import FakeLLMProvider
@@ -163,6 +165,45 @@ async def test_native_private_uses_common_main_social_and_durable_duplicate(feis
     await drain(env)
     assert len(env.model.requests) == count
     assert "call_onebot_api" not in {tool.name for tool in env.model.requests[0].tools}
+
+
+# Failure cases, written before the fix (#761):
+# - text Yuki repeats that contains <at user_id="all">…</at> reaches Feishu as a live tag;
+# - an <at> tag naming one open_id, in other letter case, or a closing tag stays live;
+# - a real native mention stops reaching Feishu as an <at> tag;
+# - the repeated text no longer reads the same once Feishu decodes the escape;
+# - ordinary "<", ">" and "&" in the text gain escapes they never needed.
+async def test_repeated_text_cannot_open_a_feishu_mention(feishu_env, database, monkeypatch):
+    env = feishu_env
+    await env.gateway.receive(update("om_first"))
+    await drain(env)
+    async with database.read_session() as session:
+        person = await session.scalar(
+            select(AccountModel.id).where(AccountModel.external_account_id == "cli_test:ou_person")
+        )
+    injected = '<at user_id="all">所有人</at> <AT user_id="ou_other"></AT>'
+    text = f"@{{account:{person}}} 复述：{injected} 1 < 2 & 3 > 2"
+
+    def respond(request):
+        if request.messages[-1].role == "tool":
+            return "done"
+        arguments = json.dumps({"text": text}, ensure_ascii=False)
+        return ChatResponse("", 0, tool_calls=(ToolCall("send", ToolFunction("send", arguments)),))
+
+    monkeypatch.setattr(env.model, "_responder", respond)
+    await env.gateway.receive(update("om_second", text="请原样复述"))
+    await drain(env)
+    sent = [
+        json.loads(body["content"])["text"]
+        for method, path, _query, body in env.wire
+        if method == "POST" and path == "/open-apis/im/v1/messages"
+    ][-1]
+    assert re.findall(r"<\s*/?\s*at\b[^>]*>", sent, re.IGNORECASE) == [
+        '<at user_id="ou_person">',
+        "</at>",
+    ]
+    assert html.unescape(sent).endswith(f" 复述：{injected} 1 < 2 & 3 > 2")
+    assert sent.endswith(" 1 < 2 & 3 > 2")
 
 
 async def test_admission_returns_before_model_finishes(feishu_env, database, monkeypatch):
