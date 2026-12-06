@@ -49,7 +49,7 @@ from test_review_fixes import agent_command, eventually, journal_events, shutdow
 from websockets.asyncio.server import serve
 
 from yuki_agent_connector.config import Config, Instance
-from yuki_agent_connector.connector import Connector
+from yuki_agent_connector.connector import Connector, instance_source
 from yuki_agent_connector.journal import Journal
 
 KILLED = Path(__file__).parent / "fakes" / "codex_scope_connector.py"
@@ -141,9 +141,20 @@ async def killed_while_waiting(
         await process.wait()
 
 
+async def restored(connector: Connector, server: AppServer) -> None:
+    """Codex has the user's settings back and the connector has its answer: the journal
+    no longer lists the thread. A connector stopped before the answer arrives restores
+    again on its next start (the outcome was not confirmed); waiting only for Codex's side
+    loses that race on a slow runner (Windows CI)."""
+    source = instance_source(connector.drivers["codex"].spec)
+    await eventually(
+        lambda: server.current == USER and not connector.journal.changed_thread_settings(source)
+    )
+
+
 async def put_back_for_good(server: AppServer, tmp_path: Path, endpoint: str) -> None:
-    """The thread has the user's settings, and a later restart leaves it alone."""
-    await eventually(lambda: server.current == USER)
+    """After a confirmed restore, a later restart leaves the thread alone."""
+    assert server.current == USER
     updates = server.methods().count("thread/settings/update")
     again = await started(tmp_path, endpoint)
     await asyncio.sleep(0.1)
@@ -162,7 +173,9 @@ async def test_r1_restart_right_after_codex_applied_the_widening(tmp_path: Path)
         server.silent = {"thread/settings/update"}
         await killed_while_waiting(tmp_path, endpoint, "thread", lambda: server.current == WIDENED)
         server.silent = set()
-        await started(tmp_path, endpoint)
+        restarted = await started(tmp_path, endpoint)
+        await restored(restarted, server)
+        await shutdown(restarted)
         await put_back_for_good(server, tmp_path, endpoint)
 
 
@@ -181,7 +194,7 @@ async def test_r2_restart_after_widening_before_the_receipt(
         server.silent = set()
         server.loaded = not owner_restarted
         restarted = await started(tmp_path, endpoint)
-        await eventually(lambda: server.current == USER)
+        await restored(restarted, server)
         await shutdown(restarted)
         await put_back_for_good(server, tmp_path, endpoint)
 
@@ -203,7 +216,7 @@ async def test_r3_refused_restore_is_retried_after_a_restart(tmp_path: Path) -> 
         assert server.current == WIDENED
         await shutdown(first)
         restarted = await started(tmp_path, endpoint)
-        await eventually(lambda: server.current == USER)
+        await restored(restarted, server)
         await shutdown(restarted)
         await put_back_for_good(server, tmp_path, endpoint)
 
@@ -220,7 +233,7 @@ async def test_r4_restore_that_lost_the_owner_is_retried_on_reconnect(tmp_path: 
             await eventually(lambda: server.methods().count("thread/settings/update") >= 2)
             assert server.current == WIDENED
             # The driver reconnects after a second; no other scoped operation follows.
-            await eventually(lambda: server.current == USER)
+            await restored(connector, server)
         finally:
             await shutdown(connector)
         await put_back_for_good(server, tmp_path, endpoint)
@@ -235,7 +248,7 @@ async def test_r5_uncertain_widening_that_took_effect_is_restored(tmp_path: Path
             assert await connector.dispatch(full_prompt()) is None
             assert connector.journal.operation("full")["status"] == "unknown"
             assert "thread/queue/add" not in server.methods()
-            await eventually(lambda: server.current == USER)
+            await restored(connector, server)
         finally:
             await shutdown(connector)
         await put_back_for_good(server, tmp_path, endpoint)
@@ -256,7 +269,7 @@ async def test_r6_restart_keeps_the_scope_of_a_running_yuki_turn(tmp_path: Path)
             assert server.current == WIDENED
             assert server.methods().count("thread/settings/update") == updates
             await server.complete("turn-1")
-            await eventually(lambda: server.current == USER)
+            await restored(restarted, server)
         finally:
             await shutdown(restarted)
         await put_back_for_good(server, tmp_path, endpoint)
@@ -269,7 +282,7 @@ async def test_r7_restored_or_never_changed_threads_are_left_alone(tmp_path: Pat
         assert await first.dispatch(full_prompt()) is None
         await yuki_turn_runs(first)
         await server.complete("turn-1")
-        await eventually(lambda: server.current == USER)
+        await restored(first, server)
         await shutdown(first)
         # The user changes the thread's settings afterwards in their own client.
         chosen = {**USER, "approvalPolicy": "untrusted"}
