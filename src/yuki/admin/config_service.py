@@ -818,7 +818,6 @@ class RuntimeConfigService:
             trigger_message_id=trigger_message_id,
             conversation_key=conversation_key,
         )
-        raw_scope = scope_type
         spec: ConfigSpec | None = None
         try:
             spec = self.registry.get(key)
@@ -830,19 +829,6 @@ class RuntimeConfigService:
             converted = self.registry.convert(spec, value)
         except (KeyError, PermissionError, ValueError) as exc:
             category = self._error_category(exc)
-            await self._audit.record(
-                actor=actor,
-                capability="runtime_config",
-                operation="set_override",
-                target_type=f"config.{raw_scope[:16]}",
-                target_id=spec.key if spec is not None else key[:128],
-                before=None,
-                after={"attempted": "[REDACTED]"},
-                success=False,
-                error_category=category,
-                duration_seconds=time.perf_counter() - started,
-                session=session,
-            )
             return ConfigChangeResult(
                 success=False,
                 key=spec.key if spec is not None else key,
@@ -891,19 +877,6 @@ class RuntimeConfigService:
                 await self._check_next_startup(spec, converted, session=session)
             except ValueError as exc:
                 category = self._error_category(exc)
-                await self._audit.record(
-                    actor=actor,
-                    capability="runtime_config",
-                    operation="set_override",
-                    target_type=f"config.{scope.value}",
-                    target_id=spec.key,
-                    before=None,
-                    after={"attempted": converted},
-                    success=False,
-                    error_category=category,
-                    duration_seconds=time.perf_counter() - started,
-                    session=session,
-                )
                 return ConfigChangeResult(
                     success=False,
                     key=spec.key,
@@ -980,17 +953,6 @@ class RuntimeConfigService:
             )
         except (KeyError, PermissionError, ValueError) as exc:
             category = self._error_category(exc)
-            await self._audit.record(
-                actor=actor,
-                capability="runtime_config",
-                operation="delete_override",
-                target_type=f"config.{scope_type[:16]}",
-                target_id=spec.key if spec is not None else key[:128],
-                success=False,
-                error_category=category,
-                duration_seconds=time.perf_counter() - started,
-                session=session,
-            )
             return ConfigChangeResult(
                 False,
                 spec.key if spec else key,
@@ -1018,17 +980,6 @@ class RuntimeConfigService:
                 session=session,
             )
             if before is None:
-                await self._audit.record(
-                    actor=actor,
-                    capability="runtime_config",
-                    operation="delete_override",
-                    target_type=f"config.{scope.value}",
-                    target_id=spec.key,
-                    success=False,
-                    error_category="not_found",
-                    duration_seconds=time.perf_counter() - started,
-                    session=session,
-                )
                 return ConfigChangeResult(
                     False,
                     spec.key,
@@ -1051,17 +1002,6 @@ class RuntimeConfigService:
             try:
                 await self._check_next_startup(spec, remove=True, session=session)
             except ValueError as exc:
-                await self._audit.record(
-                    actor=actor,
-                    capability="runtime_config",
-                    operation="delete_override",
-                    target_type=f"config.{scope.value}",
-                    target_id=spec.key,
-                    success=False,
-                    error_category="validation_error",
-                    duration_seconds=time.perf_counter() - started,
-                    session=session,
-                )
                 return ConfigChangeResult(
                     False,
                     spec.key,
@@ -1270,17 +1210,6 @@ class RuntimeConfigService:
             or original.operation not in {"set_override", "delete_override"}
             or not original.success
         ):
-            await self._audit.record(
-                actor=actor,
-                capability="runtime_config",
-                operation="rollback",
-                target_type="config",
-                target_id=str(change_id),
-                success=False,
-                error_category="not_rollbackable",
-                duration_seconds=time.perf_counter() - started,
-                session=session,
-            )
             return ConfigChangeResult(
                 False,
                 "",
@@ -1290,17 +1219,6 @@ class RuntimeConfigService:
                 detail="该变更不存在或不属于可恢复的配置修改",
             )
         if not await self._same_config_actor(original, actor, session=session):
-            await self._audit.record(
-                actor=actor,
-                capability="runtime_config",
-                operation="rollback",
-                target_type=original.target_type,
-                target_id=original.target_id,
-                success=False,
-                error_category="permission_denied",
-                duration_seconds=time.perf_counter() - started,
-                session=session,
-            )
             return ConfigChangeResult(
                 False,
                 original.target_id,
@@ -1320,19 +1238,6 @@ class RuntimeConfigService:
             self._validate_write(spec, scope.value, scope_id)
         except (KeyError, PermissionError, ValueError) as exc:
             category = self._error_category(exc)
-            await self._audit.record(
-                actor=actor,
-                capability="runtime_config",
-                operation="rollback",
-                target_type=original.target_type,
-                target_id=original.target_id,
-                before=original.after,
-                after={"change_id": change_id},
-                success=False,
-                error_category=category,
-                duration_seconds=time.perf_counter() - started,
-                session=session,
-            )
             return ConfigChangeResult(
                 False,
                 original.target_id,
@@ -1377,23 +1282,6 @@ class RuntimeConfigService:
                 original_scope_id=scope_id,
                 prepared=prepared,
             ):
-                await self._audit.record(
-                    actor=actor,
-                    capability="runtime_config",
-                    operation="rollback",
-                    target_type=f"config.{scope.value}",
-                    target_id=spec.key,
-                    before=(
-                        _override_state(current, public_scope_id=public_scope_id)
-                        if current
-                        else None
-                    ),
-                    after={"change_id": change_id},
-                    success=False,
-                    error_category="rollback_conflict",
-                    duration_seconds=time.perf_counter() - started,
-                    session=session,
-                )
                 return ConfigChangeResult(
                     False,
                     spec.key,
@@ -1411,23 +1299,6 @@ class RuntimeConfigService:
                     converted = self.registry.convert(spec, restore_value)
                     await self._check_next_startup(spec, converted, session=session)
                 except ValueError as exc:
-                    await self._audit.record(
-                        actor=actor,
-                        capability="runtime_config",
-                        operation="rollback",
-                        target_type=f"config.{scope.value}",
-                        target_id=spec.key,
-                        before=(
-                            _override_state(current, public_scope_id=public_scope_id)
-                            if current
-                            else None
-                        ),
-                        after={"change_id": change_id},
-                        success=False,
-                        error_category="validation_error",
-                        duration_seconds=time.perf_counter() - started,
-                        session=session,
-                    )
                     return ConfigChangeResult(
                         False,
                         spec.key,
@@ -1489,19 +1360,6 @@ class RuntimeConfigService:
                     ),
                 )
             if current is None:
-                await self._audit.record(
-                    actor=actor,
-                    capability="runtime_config",
-                    operation="rollback",
-                    target_type=f"config.{scope.value}",
-                    target_id=spec.key,
-                    before=None,
-                    after={"change_id": change_id},
-                    success=False,
-                    error_category="rollback_conflict",
-                    duration_seconds=time.perf_counter() - started,
-                    session=session,
-                )
                 return ConfigChangeResult(
                     False,
                     spec.key,
@@ -1514,19 +1372,6 @@ class RuntimeConfigService:
             try:
                 await self._check_next_startup(spec, remove=True, session=session)
             except ValueError as exc:
-                await self._audit.record(
-                    actor=actor,
-                    capability="runtime_config",
-                    operation="rollback",
-                    target_type=f"config.{scope.value}",
-                    target_id=spec.key,
-                    before=_override_state(current, public_scope_id=public_scope_id),
-                    after={"change_id": change_id},
-                    success=False,
-                    error_category="validation_error",
-                    duration_seconds=time.perf_counter() - started,
-                    session=session,
-                )
                 return ConfigChangeResult(
                     False,
                     spec.key,
