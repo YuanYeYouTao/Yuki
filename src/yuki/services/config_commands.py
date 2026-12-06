@@ -1,4 +1,4 @@
-"""Commands for capability discovery and reviewed runtime configuration."""
+"""Commands for reviewed runtime configuration."""
 
 from __future__ import annotations
 
@@ -13,9 +13,7 @@ from yuki.admin.models import (
     ConfigChangeResult,
     EffectiveConfigValue,
 )
-from yuki.admin.permission_catalog import PermissionCatalogService
 from yuki.domain.identity import PersonId
-from yuki.domain.messages import InboundMessage
 from yuki.services.admin.config_admin import ConfigAdminService
 from yuki.services.commands.help import ADMIN_ACTIONS
 
@@ -30,19 +28,10 @@ class ConfigCommandHandler:
         self,
         *,
         config_admin: ConfigAdminService,
-        permission_catalog: PermissionCatalogService,
         operations: AdminOperations,
     ) -> None:
         self._operations = operations
         self._config_admin = config_admin
-        self._permission_catalog = permission_catalog
-
-    def capabilities(self, message: InboundMessage, argument: str, *, is_superuser: bool) -> str:
-        category = argument.strip() or None
-        report = self._permission_catalog.report_for_message(
-            message, category=category, actor_is_superuser=is_superuser
-        )
-        return report.render_text()
 
     async def config(self, actor: AdminActor, argument: str, *, principal: ControlPrincipal) -> str:
         parts = argument.split()

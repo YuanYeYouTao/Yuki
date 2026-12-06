@@ -98,7 +98,9 @@ class ConversationTurnCoordinator:
         current = asyncio.current_task()
         async with self._guard:
             state = self._states.setdefault(conversation_key, _TurnState())
-            if preserve_active:
+            # Version 0 is "no input yet in this process": nothing to keep, so even a
+            # message for an already bound Work (resumed after a restart) opens version 1.
+            if preserve_active and state.version:
                 return TurnToken(conversation_key, state.version, state.origin)
             if observation and state.protected_version == state.version:
                 return TurnToken(conversation_key, state.version, state.origin)

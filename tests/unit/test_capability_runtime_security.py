@@ -13,7 +13,6 @@ from yuki.capabilities.catalog import (
     UnifiedToolCatalogEntry,
 )
 from yuki.capabilities.models import (
-    AuthorityContext,
     CapabilityDescriptor,
     CapabilityEffect,
     CapabilityIdempotency,
@@ -36,7 +35,6 @@ def _descriptor(
     effect: CapabilityEffect = CapabilityEffect.READ_STATE,
     risk: CapabilityRisk = CapabilityRisk.READ,
     schema: dict[str, object] | None = None,
-    permissions: frozenset[str] = frozenset(),
     revision: str = "1",
 ) -> CapabilityDescriptor:
     return CapabilityDescriptor(
@@ -55,7 +53,6 @@ def _descriptor(
         effect=effect,
         risk=risk,
         trust_source=CapabilityTrustSource.CORE,
-        required_permissions=permissions,
         uses_external_data=False,
         cancellable=True,
         idempotency=CapabilityIdempotency.IDEMPOTENT,
@@ -257,8 +254,5 @@ def _runtime(
     return TurnCapabilityRuntime(
         registry=snapshot,
         schemas=validator.freeze(),
-        policy_context=CapabilityPolicyContext(
-            authority=AuthorityContext(actor_user_id="1001", is_superuser=False),
-            memory_view=memory_view,
-        ),
+        policy_context=CapabilityPolicyContext(memory_view=memory_view),
     )

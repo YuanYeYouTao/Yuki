@@ -53,7 +53,6 @@ class ChatToolCapabilityProvider:
         if metadata is None:
             return None
         namespace, effect, risk = metadata
-        permissions = frozenset({"superuser"}) if namespace.startswith("qq.") else frozenset()
         aliases = tool.aliases
         use_when = tool.use_when
         tags = tool.tags
@@ -69,7 +68,6 @@ class ChatToolCapabilityProvider:
             effect=effect,
             risk=risk,
             trust_source=self._source,
-            required_permissions=permissions,
             uses_external_data=effect is CapabilityEffect.EXTERNAL_READ,
             cancellable=effect in {CapabilityEffect.READ_STATE, CapabilityEffect.EXTERNAL_READ},
             idempotency=(

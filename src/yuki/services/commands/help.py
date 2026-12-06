@@ -1,7 +1,7 @@
 """User-facing syntax owned by the finite chat command groups."""
 
 SELF_HELP = """Yuki 命令：
-/ai help | ping | status | whoami | capabilities [类别]
+/ai help | ping | status | whoami
 /ai new | compact [重点] | stop（当前会话；群内 new/compact 需要管理员资格）
 /ai link [code]（私聊配对或关联本人账号）
 /ai forgetme（删除本人数据）

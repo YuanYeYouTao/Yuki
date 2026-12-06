@@ -1864,18 +1864,47 @@ class PersistentManager:
 
     def prune_logs(self) -> None:
         # Active jobs each retain <= 8 MiB. Reclaim only completed output, never receipts/files.
+        # The environment writes this volume: walk it through checked FDs, never a link, and
+        # pass over anything that is not a real run state directory.
+        files = FileWorkspace(self.runtime_root)
+        root = files.root_fd()
+        try:
+            with os.scandir(root) as entries:
+                runs = [entry.name for entry in entries if entry.is_dir(follow_symlinks=False)]
+        finally:
+            os.close(root)
         logs = []
-        for entry in self.runtime_root.glob("*/state/output-*.log"):
-            if not entry.is_symlink() and entry.is_file():
-                info = entry.stat()
-                logs.append((info.st_mtime, info.st_size, entry))
-        total = sum(size for _, size, _ in logs)
+        for run in runs:
+            try:
+                with files.parent(f"{run}/state") as (parent, name):
+                    state = os.open(
+                        name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent
+                    )
+            except (OSError, WorkspaceError):
+                continue
+            try:
+                with os.scandir(state) as entries:
+                    for entry in entries:
+                        if (
+                            entry.name.startswith("output-")
+                            and entry.name.endswith(".log")
+                            and entry.is_file(follow_symlinks=False)
+                        ):
+                            info = entry.stat(follow_symlinks=False)
+                            logs.append((info.st_mtime, info.st_size, run, entry.name))
+            finally:
+                os.close(state)
+        total = sum(size for _, size, _, _ in logs)
         active = {row["id"] for row in self.active()}
-        for modified, size, path in sorted(logs):
+        for modified, size, run, name in sorted(logs):
             if total <= LOG_BUDGET - 96 * 1024**2 and modified > time.time() - 7 * 86400:
                 break
-            if path.parent.parent.name not in active:
-                path.unlink(missing_ok=True)
+            if run not in active:
+                try:
+                    with files.parent(f"{run}/state/{name}") as (state, leaf):
+                        os.unlink(leaf, dir_fd=state)
+                except (OSError, WorkspaceError):
+                    continue  # Changed since the scan; the next round looks again.
                 total -= size
         for row in self.db.execute(
             "SELECT jobs.id FROM jobs JOIN environment_jobs USING(id) "

@@ -627,6 +627,20 @@ class CanonicalIngressUnitOfWork:
                     raise
                 continue
 
+    async def inbound_recorded(self, message: InboundMessage, admitted: IngressPreAdmit) -> bool:
+        """Read whether this delivery's ingress receipt already exists (a redelivery)."""
+        if admitted.presence_id is None:
+            raise CanonicalIdentityError("unclassified")
+        async with self._database.read_session() as session:
+            receipt = await _load_receipt(
+                session,
+                scope=admitted.message.scope(bot_user_id=admitted.handle_external_account_id),
+                presence_id=admitted.presence_id,
+                event_type=message.event_type[:64],
+                ingress_key=message.ingress_key,
+            )
+        return receipt is not None
+
     async def append_new_generation(
         self,
         message: InboundMessage,

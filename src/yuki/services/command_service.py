@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING
 from yuki.admin.config_service import RuntimeConfigService
 from yuki.admin.control_resolution import ControlAccess
 from yuki.admin.models import AdminActor
-from yuki.admin.permission_catalog import PermissionCatalogService
 from yuki.automation.repository import AutomationRepository
 from yuki.automation.service import AutomationService
 from yuki.automation.worker import AutomationWorker
@@ -72,7 +71,6 @@ class CommandService:
         memory_admin: MemoryAdminService,
         preference_admin: PreferenceAdminService,
         config_admin: ConfigAdminService,
-        permission_catalog: PermissionCatalogService,
         conversation_scopes: ConversationScopeRepository,
         admin_operations: AdminOperations,
         admin_queries: AdminQueries,
@@ -99,7 +97,6 @@ class CommandService:
         )
         self._config = ConfigCommandHandler(
             config_admin=config_admin,
-            permission_catalog=permission_catalog,
             operations=admin_operations,
         )
         self._automations = AutomationCommandHandler(
@@ -204,8 +201,6 @@ class CommandService:
             text = await self._profiles.memory(actor=actor, argument=argument)
         elif command is CommandName.PREFERENCE:
             text = await self._profiles.preference(actor=actor, argument=argument)
-        elif command is CommandName.CAPABILITIES:
-            text = self._config.capabilities(message, argument, is_superuser=is_superuser)
         elif command is CommandName.AUTOMATION:
             text = await self._automations.execute(
                 message=message, identity=identity, argument=argument

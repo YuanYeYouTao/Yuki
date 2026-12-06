@@ -129,7 +129,7 @@ Manager 只补装安装记录中尚未提供的软件包，不会因为补装另
 
 ### 状态与恢复
 
-execd token 与执行回执在 `yuki-sandbox-state` 的 `jobs.sqlite3`。状态卷丢失而环境仍在时，Manager 报 `manager_state_missing`，不生成新 token、不接管。每次执行的 `spec.json` 与 `state` 目录在环境可写的 `/var/lib/yuki-runtime` 卷里；Manager 与其他运行文件一样经已校验的目录 FD 创建它们，不跟随任一级符号链接，`spec.json` 写临时文件后改名替换，不写穿环境放下的链接或硬链接。执行目录本身是符号链接时该执行在派发前记 `failed`。Manager 恢复失败时退出并在日志写原因，由 `restart: unless-stopped` 重试；Bot 照常运行，终端类工具返回环境不可用。
+execd token 与执行回执在 `yuki-sandbox-state` 的 `jobs.sqlite3`。状态卷丢失而环境仍在时，Manager 报 `manager_state_missing`，不生成新 token、不接管。每次执行的 `spec.json` 与 `state` 目录在环境可写的 `/var/lib/yuki-runtime` 卷里；Manager 与其他运行文件一样经已校验的目录 FD 创建它们，不跟随任一级符号链接，`spec.json` 写临时文件后改名替换，不写穿环境放下的链接或硬链接。执行目录本身是符号链接时该执行在派发前记 `failed`。回收已完成执行的 `output-*.log` 同样经已校验的目录 FD 遍历，执行目录或 `state` 是链接或不是目录时跳过，不会对卷外文件 stat 或删除。Manager 恢复失败时退出并在日志写原因，由 `restart: unless-stopped` 重试；Bot 照常运行，终端类工具返回环境不可用。
 
 ### 从宿主 Manager 迁移
 

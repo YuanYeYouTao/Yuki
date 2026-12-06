@@ -26,6 +26,18 @@ Failure cases written before the fix:
 - P3 the plugin turn is cancelled or loses its result while the user waits;
 - P4 SDK ``agent.run`` while a user Main of the same conversation runs stalls for
   the callback window instead of reporting ``conversation_activation_busy``.
+
+First input version while a Work is bound
+- V1 the conversation's first user message in this process arrives while a resumed
+  SDK Work is bound (right after a restart): the kept input version is 0, the turn
+  snapshot is refused (``coordinator_version must be positive``) and the user gets
+  no reply;
+- V2 the fix supersedes, cancels or loses the bound Work's own turn.
+
+Redelivered ``/ai new``
+- N1 a platform redelivery of an already answered ``/ai new`` cancels the running
+  stage of a later turn before deduplication, and that turn's user gets no reply;
+- N2 the redelivery opens another generation, buys a model request or replies.
 """
 
 from __future__ import annotations
@@ -51,7 +63,9 @@ from tests.integration.test_execution_continuity_e2e import (
 from tests.integration.test_self_common_capabilities import runtime, self_actor
 from tests.support.background_authority import approve_background_plugin
 
+from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.conversation.hydrate import require_primary_alias_for_conversation
+from yuki.persistence.models import ChatEventModel
 from yuki.plugin_host.background_turns import PluginBackgroundTurnWorker
 from yuki.plugin_host.db_models import PluginBackgroundTurnJobModel
 from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
@@ -380,3 +394,103 @@ async def test_sdk_agent_run_during_user_main_reports_busy_without_stalling(data
     assert elapsed < 2, facts
     assert facts["user_reason"] == "chat" and facts["replies"] == ["收到"], facts
     assert facts["requests_entered"] == 2, facts
+
+
+# --------------------------------------------------------------------------- V1/V2
+
+
+async def test_first_message_while_a_resumed_sdk_work_is_bound(database, tmp_path):
+    """No earlier exchange: the conversation has no input version in this process yet."""
+    user = _user_reply(3)
+
+    def respond(_request):
+        number = len(provider.requests)
+        if number == 1:
+            return _call("wait", {"for": [{"seconds": 1}]}, "sdk-wait")
+        if number == 2:
+            return _call("manage_task", {"action": "finish", "result": "resumed"}, "sdk-finish")
+        return user(number)
+
+    provider = ScriptedProvider(respond, pauses=(2,))
+    env, harness, chat, _ = await _private_scene(database, tmp_path, provider)
+    host, run_sdk = await _sdk(database, env, harness, chat)
+    first = await run_sdk("等一会再继续")
+    assert first.data["state"] == "waiting_external", first
+    repository = WorkRepository(database)
+    waits = WorkWaitRepository(repository)
+    wait = await waits.describe(first.data["work_id"])
+    assert await waits.deliver_due(now=wait["registered_at"] + 2) == 1
+    row = await repository.get(first.data["work_id"])
+
+    resumed = asyncio.create_task(
+        resume_plugin_work(lambda _: host, harness.ledger, row, json.loads(row["source_json"]))
+    )
+    try:
+        facts, _ = await _user_during_plugin_turn(
+            provider, harness, env, resumed, "first-input", pause=2
+        )
+    except ValueError as exc:  # the observed outcome is the fact under test
+        provider.release[2].set()
+        await asyncio.gather(resumed, return_exceptions=True)
+        facts = {"user_error": str(exc), "replies": _replies(env)}
+    else:
+        facts["sdk_work_state"] = (await repository.get(row["id"]))["state"]
+    RESULTS["V1_V2_first_input_while_bound"] = facts
+    assert facts == {
+        "user_queued_behind_plugin_turn": True,
+        "user_reason": "chat",
+        "replies": ["收到"],
+        "requests_entered": 4,
+        "sdk_work_state": "completed",
+    }
+
+
+# --------------------------------------------------------------------------- N1/N2
+
+
+async def test_redelivered_new_command_leaves_the_later_turn_alone(database, tmp_path):
+    user = _user_reply(1)
+    provider = ScriptedProvider(lambda _request: user(len(provider.requests)), pauses=(1,))
+    env, harness, _, _ = await _private_scene(database, tmp_path, provider)
+
+    async def generation():
+        async with database.read_session() as reader:
+            return await reader.scalar(
+                select(CanonicalConversationModel.generation)
+                .join(
+                    ChatEventModel,
+                    ChatEventModel.canonical_conversation_id == CanonicalConversationModel.id,
+                )
+                .where(ChatEventModel.native_message_id == "new-command")
+            )
+
+    new = _private(env, "/ai new", "new-command")
+    command = await harness.processor.handle(new, MemorySender())
+    opened = await generation()
+    later = asyncio.create_task(
+        harness.processor.handle(_private(env, "在吗", "after-new"), MemorySender())
+    )
+    await provider.wait(1)
+    redelivery_sender = MemorySender()
+    redelivered = await asyncio.wait_for(harness.processor.handle(new, redelivery_sender), 10)
+    provider.release[1].set()
+    answered = await asyncio.wait_for(later, 10)
+    facts = {
+        "command_reason": command.reason,
+        "redelivery_reason": redelivered.reason,
+        "redelivery_messages": len(redelivery_sender.messages),
+        "later_reason": answered.reason,
+        "replies": _replies(env),
+        "requests_entered": len(provider.entered),
+        "generation_unchanged_by_redelivery": await generation() == opened,
+    }
+    RESULTS["N1_N2_redelivered_new"] = facts
+    assert facts == {
+        "command_reason": "command_new",
+        "redelivery_reason": "duplicate_delivery",
+        "redelivery_messages": 0,
+        "later_reason": "chat",
+        "replies": ["收到"],
+        "requests_entered": 2,
+        "generation_unchanged_by_redelivery": True,
+    }

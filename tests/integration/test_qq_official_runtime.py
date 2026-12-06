@@ -18,6 +18,9 @@ Failure cases written before the implementation:
 from __future__ import annotations
 
 import asyncio
+import html
+import json
+import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -223,3 +226,46 @@ async def test_quote_links_to_the_original_event(qq_env, database):
     first, *_rest, quoted = [row for row in await events(database) if row.direction == "inbound"]
     assert quoted.native_message_id == "C2C-2"
     assert quoted.reply_to_message_id == "C2C-1" and quoted.reply_to_event_id == first.id
+
+
+# Failure cases, written before the fix (same class as #761):
+# - group text Yuki repeats that contains <qqbot-at-everyone /> reaches the Markdown
+#   message as a live @everyone;
+# - a <qqbot-at-user id="…" /> naming any member, in other letter case or with spaces,
+#   stays a live mention; another <qqbot-…> tag (a command button) stays live;
+# - the real native mention stops reaching QQ as its tag;
+# - ordinary "<", ">" and "&" in the text gain escapes they never needed.
+async def test_repeated_text_cannot_open_a_qq_markdown_tag(qq_env, database, monkeypatch):
+    env = qq_env
+    await env.gateway.receive("GROUP_AT_MESSAGE_CREATE", group(text=" 在吗"))
+    await drain(env)
+    async with database.read_session() as session:
+        member = await session.scalar(
+            select(AccountModel.id).where(
+                AccountModel.platform == "qq_official",
+                AccountModel.external_account_id == "MEMBER-1",
+            )
+        )
+    injected = (
+        '<qqbot-at-everyone /> < QQBOT-AT-USER id="OTHER-M" /> '
+        '<qqbot-cmd-input text="/ai new" show="点我" />'
+    )
+    text = f"@{{account:{member}}} 复述：{injected} 1 < 2 & 3 > 2"
+
+    def respond(request):
+        if request.messages[-1].role == "tool":
+            return "done"
+        arguments = json.dumps({"text": text}, ensure_ascii=False)
+        return ChatResponse("", 0, tool_calls=(ToolCall("send", ToolFunction("send", arguments)),))
+
+    monkeypatch.setattr(env.model, "_responder", respond)
+    await env.gateway.receive("GROUP_AT_MESSAGE_CREATE", group("G-2", " 请原样复述"))
+    await drain(env)
+    body = env.platform.messages()[-1].body
+    content = body["markdown"]["content"]
+    assert body["msg_type"] == 2
+    assert re.findall(r"<\s*/?\s*qqbot-[^>]*>", content, re.IGNORECASE) == [
+        '<qqbot-at-user id="MEMBER-1" />'
+    ], content
+    assert html.unescape(content).endswith(f" 复述：{injected} 1 < 2 & 3 > 2"), content
+    assert content.endswith(" 1 < 2 & 3 > 2"), content

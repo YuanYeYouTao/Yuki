@@ -298,7 +298,6 @@ def build_harness(
     from yuki.admin.config_files import ConfigFileService
     from yuki.admin.control_resolution import ControlAccess
     from yuki.admin.operations import AdminOperations
-    from yuki.admin.permission_catalog import PermissionCatalogService
     from yuki.admin.queries import AdminQueries
     from yuki.application.modules.automation import AutomationModule
     from yuki.gateway.platforms import PlatformGateways
@@ -416,7 +415,6 @@ def build_harness(
         memory_admin=memory_admin,
         preference_admin=PreferenceAdminService(memory_mutations=memory_admin),
         config_admin=ConfigAdminService(runtime_config),
-        permission_catalog=PermissionCatalogService(config_registry=runtime_config.registry),
         vision_service=vision,
         automation_service=automation.service,
         automation_repository=automation.repository,

@@ -16,7 +16,6 @@ from yuki import __version__
 from yuki.admin.config_files import ConfigFileService
 from yuki.admin.config_service import RuntimeConfigService
 from yuki.admin.models import RuntimeConfigSnapshot, VisionRuntimeConfig
-from yuki.admin.permission_catalog import PermissionCatalogService
 from yuki.admin.platform_files import PlatformConfig
 from yuki.application.lifecycle import LifecycleRegistry
 from yuki.application.modules import (
@@ -184,9 +183,6 @@ class ApplicationContainer:
             retention_seconds=settings.tooling_result_artifact_retention_seconds,
             max_media_bytes=settings.vision_max_prepared_bytes,
             max_media_frames=settings.vision_max_frames_per_turn,
-        )
-        self.permission_catalog = PermissionCatalogService(
-            config_registry=self.runtime_config.registry,
         )
         self.conversation_scopes = persistence.conversation_scopes
         self.scoped_events = persistence.scoped_events
@@ -561,7 +557,6 @@ class ApplicationContainer:
             memory_rebuild=self.memory_rebuild_service,
             preference_admin=admin.preferences,
             config_admin=admin.config,
-            permission_catalog=self.permission_catalog,
             vision_service=media.vision,
             automation_service=self.automation,
             automation_repository=self.automation_repository,
