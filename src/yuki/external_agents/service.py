@@ -683,17 +683,7 @@ class ExternalAgentService:
         operation; the activation's lease (when there is one) still guards the write.
         """
         action = args.get("action")
-        if action not in {
-            "list",
-            "get",
-            "watch",
-            "prompt",
-            "steer",
-            "queue",
-            "respond",
-            "cancel",
-            "detach",
-        }:
+        if action not in {"list", "get", *_SUBMITTED, *CONTROLS}:
             raise ValueError("invalid_external_agent_action")
         control = current_work_control.get()
         trusted = {**(source or {}), **(control.source if control is not None else {})}
@@ -821,7 +811,7 @@ class ExternalAgentService:
                 "operation_id_required",
                 "answer、detach 的 target 用原 operation_id；execution_id 不能替代。",
             )
-        original_control = owned is not None and action in {"detach", "cancel", "steer", "respond"}
+        original_control = owned is not None and action in CONTROLS
         try:
             connection = await self._connection(instance, original=original_control)
         except DeviceOffline:
