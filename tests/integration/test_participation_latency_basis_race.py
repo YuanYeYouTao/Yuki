@@ -25,6 +25,7 @@ from yuki.conversation.initiative_sources import memory_revision, source_revisio
 from yuki.conversation.ordinary_admission import OrdinaryAdmissionConflict
 from yuki.persistence.models import ChatEventModel, MemoryEvidenceModel, MemoryFactModel
 from yuki.services.participation_feedback import admission_unit_binding
+from yuki.services.participation_scope import sources_current
 
 
 @pytest.mark.parametrize(
@@ -351,7 +352,8 @@ async def test_continuation_current_keeps_valid_original_basis_after_reselection
                 assert fresh is not None and fresh[0].basis != binding.basis
                 assert all(
                     (
-                        await host._sources_current(
+                        await sources_current(
+                            host.database,
                             item,
                             tuple(
                                 SourceRef(event_id=key, revision=revision)
@@ -542,7 +544,7 @@ async def test_writer_rechecks_legacy_memory_basis_after_preparation(
         restored = await host._session(item.scene)
         await host._hydrate(restored)
         await host._validate_boundaries(restored)
-        assert (await host._sources_current(restored, (memory,)))[memory]
+        assert (await sources_current(host.database, restored, (memory,)))[memory]
         focus = await _event_and_route(
             database, host.ledger, group=source.group_id, content="synthetic later continuation"
         )

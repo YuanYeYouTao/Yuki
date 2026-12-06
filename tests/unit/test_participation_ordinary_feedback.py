@@ -200,14 +200,14 @@ async def test_confirmed_ordinary_group_send_binds_original_unit_and_replays_onc
             # must retain that effect/run identity rather than invent another.
             for run_ref, effect in _logical_social_effects([receipt]).values():
                 item.controller.observe_committed_effect(run_ref, effect)
-        await sync_scope_effects(host, item)  # Receipt precedes public hydration.
+        await sync_scope_effects(host.database, item)  # Receipt precedes public hydration.
         first = ParticipationCheckpoint.model_validate(
             item.controller.state.host_checkpoint["participation_v1"]
         )
         assert len(first.expressions) == len(item.controller.state.effects) == 1
         assert next(iter(first.expressions.values())).anchor is None
         await host._hydrate(item)
-        await sync_scope_effects(host, item)
+        await sync_scope_effects(host.database, item)
         state = item.controller.state
         checkpoint = ParticipationCheckpoint.model_validate(
             state.host_checkpoint["participation_v1"]
@@ -222,7 +222,7 @@ async def test_confirmed_ordinary_group_send_binds_original_unit_and_replays_onc
         assert not state.proposals and not state.feedback
         snapshot = item.controller.state.model_copy(deep=True)
         item.controller = Controller.restore(snapshot, state.now)
-        await sync_scope_effects(host, item)
+        await sync_scope_effects(host.database, item)
         assert item.controller.state.effects == state.effects
         assert json.loads(item.controller.state.model_dump_json())["host_checkpoint"][
             "participation_v1"
@@ -319,7 +319,7 @@ async def test_invalid_or_unbound_ordinary_send_cannot_invent_unit_mapping(
                     else delete(ChatEventModel).where(ChatEventModel.id == own.id)
                 )
         await host._hydrate(item)
-        await sync_scope_effects(host, item)
+        await sync_scope_effects(host.database, item)
         checkpoint = ParticipationCheckpoint.model_validate(
             item.controller.state.host_checkpoint.get("participation_v1", {})
         )

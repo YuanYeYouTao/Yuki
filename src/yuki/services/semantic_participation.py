@@ -13,8 +13,7 @@ import logging
 import os
 import time
 import tomllib
-from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -27,13 +26,12 @@ from yuki_participation.models import (
     Feedback,
     HostUnitOption,
     Proposal,
-    Scope,
     ScopedEvent,
     SourceRef,
 )
 from yuki_participation.observer import JevObserver, SemanticConnection
 from yuki_participation.session import ObservationSession
-from yuki_participation.snapshot import Layout, freeze, thaw
+from yuki_participation.snapshot import freeze, thaw
 
 from yuki.admin.config_service import RuntimeConfigService
 from yuki.admin.models import ConversationRuntimeConfig, RuntimeConfigSnapshot
@@ -52,8 +50,6 @@ from yuki.conversation.canonical_db_models import (
     SpaceBindingIngestRouteModel,
 )
 from yuki.conversation.initiative_sources import (
-    EVENT_IDENTITY_REVISION_FIELDS,
-    EVENT_TEXT_REVISION_FIELDS,
     source_revision,
 )
 from yuki.conversation.ordinary_admission import (
@@ -63,7 +59,6 @@ from yuki.conversation.ordinary_admission import (
 )
 from yuki.conversation.scope import ConversationTurnSnapshot
 from yuki.conversation.self_initiative import validate_self_initiative
-from yuki.domain.conversations import ConversationScope
 from yuki.domain.memory_config import MemoryConfigScope
 from yuki.domain.messages import InboundMessage, mention_snapshots
 from yuki.execution_trace.recorder import TraceRecorder, trace_span
@@ -83,16 +78,29 @@ from yuki.model_runtime.semantic_observation import (
     runtime_connection,
 )
 from yuki.persistence.database import Database
-from yuki.persistence.event_repository import ConversationReadVersion, EventLedgerRepository
+from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.persistence.models import ChatEventModel
 from yuki.persistence.repository_helpers import keeper_event_clause
 from yuki.persistence.repository_records import EventRecord
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_source import SelfWorkSource, parse_work_source
-from yuki.services.participation_identity import actor_identity as prepare_actor_identity
+from yuki.services.participation_feedback import (
+    admission_continuation,
+    admission_unit_binding,
+    replay,
+    scope_social_rows,
+    settle_runs,
+    sync_scope_effects,
+)
 from yuki.services.participation_parameters import (
     DEFAULT_AUTONOMY_PARAMETERS,
     AutonomyParameters,
+)
+from yuki.services.participation_scope import (
+    Scene,
+    ScopeSession,
+    actor_identity,
+    sources_current,
 )
 from yuki.services.participation_snapshot import AsyncSnapshotStore
 from yuki.services.self_wakeup import TIMER_NOTE, timer_wakeup
@@ -115,57 +123,6 @@ def timestamp(value: datetime) -> float:
 # new input or after this long. It stays well inside the 600 s event and Social receipt
 # windows, and the controller draws its intrinsic arrival over the real elapsed time.
 IDLE_ADVANCE_SECONDS = 60.0
-
-
-@dataclass(frozen=True)
-class Scene:
-    conversation_id: str
-    generation: int
-    space_id: str
-    presence_id: str
-    group_id: str
-    bot_user_id: str
-    enabled: bool
-    autonomous_enabled: bool
-    platform: str
-    thread_id: str | None = None
-
-    @property
-    def scope(self) -> Scope:
-        return Scope(conversation_id=self.conversation_id, generation=self.generation)
-
-    @property
-    def identity(self) -> ConversationScope:
-        return ConversationScope.group(
-            self.bot_user_id,
-            self.group_id,
-            platform=self.platform,
-            presence_id=self.presence_id,
-            conversation_id=self.conversation_id,
-            thread_id=self.thread_id,
-        )
-
-
-@dataclass
-class _Session:
-    scene: Scene
-    controller: Controller
-    observation: ObservationSession | None
-    revision: int
-    layout: Layout | None = None
-    context: tuple[ConversationReadVersion, tuple[EventRecord, ...]] | None = None
-    social_effects: tuple[tuple[tuple[Any, ...], ...], dict[str, Any]] | None = None
-    pins: int = 0
-    idle_until: float = 0.0
-
-    def idle(self) -> bool:
-        state = self.controller.state
-        queue = self.observation.queue if self.observation is not None else None
-        return not (
-            state.pending
-            or state.candidates
-            or (queue is not None and (queue.pending or queue.in_flight is not None))
-        )
 
 
 class SemanticParticipationService:
@@ -200,7 +157,7 @@ class SemanticParticipationService:
         self._observer: JevObserver | None = None
         self._loaded_semantic: Any = UNLOADED
         self._traces = traces
-        self._sessions: dict[tuple[str, int], _Session] = {}
+        self._sessions: dict[tuple[str, int], ScopeSession] = {}
         self._dirty: dict[str, dict[int, bool]] = {}
         self._task: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
@@ -560,7 +517,7 @@ class SemanticParticipationService:
             )
 
     @staticmethod
-    def _held(item: _Session) -> bool:
+    def _held(item: ScopeSession) -> bool:
         return item.pins > 0 or (
             item.observation is not None and item.observation.queue.in_flight is not None
         )
@@ -585,11 +542,11 @@ class SemanticParticipationService:
                     await self._save(item)
                     self._sessions.pop(key)
 
-    async def _session(self, scene: Scene) -> _Session:
+    async def _session(self, scene: Scene) -> ScopeSession:
         async with self._session_lock:
             return await self._load_session(scene)
 
-    async def _load_session(self, scene: Scene) -> _Session:
+    async def _load_session(self, scene: Scene) -> ScopeSession:
         key = (scene.conversation_id, scene.generation)
         if key in self._sessions:
             item = self._sessions[key]
@@ -619,7 +576,7 @@ class SemanticParticipationService:
             if self._observer
             else None
         )
-        item = _Session(
+        item = ScopeSession(
             scene,
             controller,
             observation,
@@ -628,7 +585,7 @@ class SemanticParticipationService:
         self._sessions[key] = item
         return item
 
-    async def _save(self, item: _Session) -> None:
+    async def _save(self, item: ScopeSession) -> None:
         async with self._save_lock:
             if self._store is None:
                 return
@@ -676,7 +633,7 @@ class SemanticParticipationService:
 
     async def _binding(
         self,
-        item: _Session,
+        item: ScopeSession,
         *,
         runtime: RuntimeConfigSnapshot | ConversationRuntimeConfig | None = None,
     ) -> AutonomyBinding:
@@ -709,7 +666,7 @@ class SemanticParticipationService:
     def _event(
         self,
         row: EventRecord,
-        item: _Session,
+        item: ScopeSession,
         *,
         actor_identity: Callable[[str], str] = original_actor,
     ) -> ScopedEvent | None:
@@ -832,7 +789,7 @@ class SemanticParticipationService:
 
     async def _hydrate(
         self,
-        item: _Session,
+        item: ScopeSession,
         direct: dict[int, bool] | None = None,
         *,
         runtime: RuntimeConfigSnapshot | ConversationRuntimeConfig | None = None,
@@ -846,8 +803,8 @@ class SemanticParticipationService:
         ):
             return None
         item.context = (version, rows)
-        identity = await prepare_actor_identity(
-            self, item, (row.author_person_id for row in rows if row.author_person_id)
+        identity = await actor_identity(
+            self.database, item, (row.author_person_id for row in rows if row.author_person_id)
         )
         if not item.controller.state.human_activity_initialized:
             # Old snapshots only retain detailed events for about ten minutes.
@@ -929,11 +886,6 @@ class SemanticParticipationService:
                 item.scene.conversation_id, item.scene.generation, admission_ids
             )
         )
-        from yuki.services.participation_feedback import (
-            admission_continuation,
-            admission_unit_binding,
-        )
-
         if runtime is None:
             runtime = await self.runtime_config.snapshot(
                 group_id=item.scene.space_id if item.scene.enabled else None
@@ -982,7 +934,8 @@ class SemanticParticipationService:
                         and timestamp(row.occurred_at) >= now - 600
                     ):
                         self._event(row, item, actor_identity=identity)
-                basis_valid = await self._sources_current(
+                basis_valid = await sources_current(
+                    self.database,
                     item,
                     tuple(ref for unit in units.values() if unit is not None for ref in unit.basis),
                     session=session,
@@ -1028,83 +981,7 @@ class SemanticParticipationService:
                 item.observation.request_observation(event.ref, actor_identity=identity)
         return runtime
 
-    async def _source_current(self, item: _Session, ref: SourceRef) -> bool:
-        return (await self._sources_current(item, (ref,)))[ref]
-
-    async def _sources_current(
-        self,
-        item: _Session,
-        refs: tuple[SourceRef, ...],
-        *,
-        session: AsyncSession | None = None,
-        source_revisions: Mapping[int, str] | None = None,
-    ) -> dict[SourceRef, bool]:
-        """Verify sources; shared digests belong only to the supplied read snapshot."""
-        if not refs:
-            return {}
-        if session is None:
-            async with self.database.read_session() as owned:
-                await owned.execute(text("BEGIN"))
-                return await self._sources_current(item, refs, session=owned)
-        identities: dict[str, set[int]] = {"event": set(), "memory": set()}
-        for ref in refs:
-            kind, _, identity = ref.event_id.partition(":")
-            if kind in identities and identity.isdecimal():
-                identities[kind].add(int(identity))
-        digests: dict[str, str] = {}
-        conversation = await session.get(CanonicalConversationModel, item.scene.conversation_id)
-        current_generation = (
-            conversation is not None and conversation.generation == item.scene.generation
-        )
-        event_ids = tuple(identities["event"])
-        for start in range(0, len(event_ids) if current_generation else 0, 128):
-            rows = await session.execute(
-                select(
-                    ChatEventModel.id,
-                    *(
-                        getattr(ChatEventModel, name)
-                        for name in (*EVENT_TEXT_REVISION_FIELDS, *EVENT_IDENTITY_REVISION_FIELDS)
-                    ),
-                    ChatEventModel.segments_json,
-                ).where(
-                    ChatEventModel.id.in_(event_ids[start : start + 128]),
-                    ChatEventModel.canonical_conversation_id == item.scene.conversation_id,
-                    ChatEventModel.id > (conversation.starts_after_event_id if conversation else 0),
-                    keeper_event_clause(),
-                )
-            )
-            for row in rows:
-                revision = source_revisions.get(row.id) if source_revisions is not None else None
-                if revision is None:
-                    revision = str(source_revision(row))
-                digests[f"event:{row.id}"] = revision
-        fact_ids = tuple(identities["memory"])
-        for start in range(0, len(fact_ids) if current_generation else 0, 32):
-            revisions = await read_self_initiative_revisions(
-                self.database,
-                canonical_conversation_id=item.scene.conversation_id,
-                fact_ids=fact_ids[start : start + 32],
-                session=session,
-            )
-            digests.update(
-                {f"memory:{fact_id}": revision for fact_id, revision in revisions.items()}
-            )
-        versions = cast(
-            dict[str, Any], item.controller.state.host_checkpoint.get("source_versions", {})
-        )
-        valid = {
-            ref: ref.event_id in digests
-            and versions.get(ref.event_id) == [ref.revision, digests[ref.event_id]]
-            for ref in refs
-        }
-        invalid = tuple(ref for ref, current in valid.items() if not current)
-        if invalid:
-            current_identity = await prepare_actor_identity(self, item, session=session)
-            for ref in invalid:
-                item.controller.observe_source_change(ref, actor_identity=current_identity)
-        return valid
-
-    async def _validate_boundaries(self, item: _Session) -> None:
+    async def _validate_boundaries(self, item: ScopeSession) -> None:
         """Recheck the actual sources behind retained discussion and stop facts."""
         refs: set[SourceRef] = set()
         for boundary in tuple(item.controller.state.boundaries.values()):
@@ -1112,9 +989,11 @@ class SemanticParticipationService:
             if boundary.released_by is not None:
                 refs.add(boundary.released_by)
         refs.update(item.controller.participation_source_refs())
-        await self._sources_current(item, tuple(refs))
+        await sources_current(self.database, item, tuple(refs))
 
-    async def _admit(self, item: _Session, binding: AutonomyBinding, proposal: Proposal) -> None:
+    async def _admit(
+        self, item: ScopeSession, binding: AutonomyBinding, proposal: Proposal
+    ) -> None:
         async with trace_span(
             "participation_decision",
             {
@@ -1152,7 +1031,7 @@ class SemanticParticipationService:
         )
 
     async def _admit_proposal(
-        self, item: _Session, binding: AutonomyBinding, proposal: Proposal
+        self, item: ScopeSession, binding: AutonomyBinding, proposal: Proposal
     ) -> dict[str, object]:
         now = time.time()
         valid = (
@@ -1187,7 +1066,7 @@ class SemanticParticipationService:
         except ValueError:
             frozen_sources = {}
             valid = False
-        source_valid = await self._sources_current(item, tuple(refs))
+        source_valid = await sources_current(self.database, item, tuple(refs))
         valid = all(source_valid.values()) and valid
         try:
             valid = valid and all(
@@ -1278,7 +1157,7 @@ class SemanticParticipationService:
         }
 
     @staticmethod
-    def _source(item: _Session, ref: SourceRef) -> InitiativeSource:
+    def _source(item: ScopeSession, ref: SourceRef) -> InitiativeSource:
         kind, _, identity = ref.event_id.partition(":")
         version = cast(
             dict[str, Any], item.controller.state.host_checkpoint.get("source_versions", {})
@@ -1298,9 +1177,7 @@ class SemanticParticipationService:
             item = await self._session(scene)
             item.pins += 1
             try:
-                from yuki.services.participation_feedback import sync_scope_effects
-
-                await sync_scope_effects(self, item)
+                await sync_scope_effects(self.database, item)
                 await self._hydrate(item)
                 await self._validate_boundaries(item)
                 binding = await self._binding(item)
@@ -1320,9 +1197,7 @@ class SemanticParticipationService:
             item = await self._session(scene)
             item.pins += 1
             try:
-                from yuki.services.participation_feedback import sync_scope_effects
-
-                await sync_scope_effects(self, item)
+                await sync_scope_effects(self.database, item)
                 await self._hydrate(item)
                 await self._validate_boundaries(item)
                 binding = await self._binding(item)
@@ -1331,7 +1206,7 @@ class SemanticParticipationService:
                     binding.effective_owner is not AutonomyOwner.LEGACY
                     or event is None
                     or not item.controller.legacy_source_allowed(event)
-                    or not await self._source_current(item, event.ref)
+                    or not (await sources_current(self.database, item, (event.ref,)))[event.ref]
                 ):
                     return False
                 result = await self.repository.accept_host_proposal(
@@ -1485,14 +1360,38 @@ class SemanticParticipationService:
         finally:
             await self.work.release(lease)
 
-    async def _reconcile_outbox(self) -> None:
-        from yuki.services.participation_feedback import reconcile_page
+    async def reconcile(self, runs: Sequence[AcceptedInitiative | str]) -> None:
+        """Settle live work; only newly recorded feedback updates short-lived participation."""
+        if not runs:
+            return
+        committed, failures = await settle_runs(
+            self.database, self.repository, runs, live=self._sessions, dispatch=self._dispatch
+        )
+        async with self._session_lock:
+            items = {}
+            for fact in committed:
+                key = (fact.run.conversation_id, fact.run.generation)
+                item = self._sessions.get(key)
+                if item is not None:
+                    try:
+                        replay(item, fact)
+                    except Exception as exc:
+                        failures.append(exc)
+                    items[key] = item
+            for item in items.values():
+                try:
+                    await self._save(item)
+                except Exception as exc:
+                    failures.append(exc)
+        if failures:
+            raise failures[0]
 
+    async def _reconcile_outbox(self) -> None:
         # Only live admissions need lifecycle reconciliation. Recent sends are
         # projected separately from their original Social receipts.
         active = await self.repository.list_active()
         try:
-            await reconcile_page(self, active)
+            await self.reconcile(active)
         except Exception as exc:
             logger.warning("participation_reconcile_failed category=%s", type(exc).__name__)
 
@@ -1519,10 +1418,10 @@ class SemanticParticipationService:
                     and (await self._policy(scene)).semantic_participation_enabled
                 ):
                     await self._session(scene)
-        pinned: dict[tuple[str, int], _Session] = {}
+        pinned: dict[tuple[str, int], ScopeSession] = {}
         direct_by_scope = {}
 
-        def retain(item: _Session) -> None:
+        def retain(item: ScopeSession) -> None:
             key = (item.scene.conversation_id, item.scene.generation)
             if key not in pinned:
                 item.pins += 1
@@ -1547,7 +1446,7 @@ class SemanticParticipationService:
                         retain(item)
             semaphore = asyncio.Semaphore(2)
 
-            async def advance(item: _Session) -> None:
+            async def advance(item: ScopeSession) -> None:
                 async with semaphore:
                     key = (item.scene.conversation_id, item.scene.generation)
                     await self._advance_scene(item, direct=direct_by_scope.get(key))
@@ -1571,7 +1470,7 @@ class SemanticParticipationService:
                 item.pins -= 1
 
     async def _advance_scene(
-        self, item: _Session, *, direct: dict[int, bool] | None = None
+        self, item: ScopeSession, *, direct: dict[int, bool] | None = None
     ) -> None:
         scene = await self._scene(item.scene.conversation_id)
         if scene is None or scene.generation != item.scene.generation:
@@ -1584,16 +1483,14 @@ class SemanticParticipationService:
             self._dirty.pop(scene.conversation_id, None)
             await self._binding(item, runtime=policy)
             return
-        from yuki.services.participation_feedback import _scope_social_rows, sync_scope_effects
-
-        rows = await _scope_social_rows(self, scene.conversation_id)
-        await sync_scope_effects(self, item, rows=rows)
+        rows = await scope_social_rows(self.database, scene.conversation_id)
+        await sync_scope_effects(self.database, item, rows=rows)
         runtime = await self._hydrate(item, direct, runtime=policy)
         if runtime is None:
             return
         # Hydration creates real SourceRefs; bind late anchors with the same
         # bounded receipt window, while rechecking current sources and generation.
-        await sync_scope_effects(self, item, rows=rows, apply_committed=False)
+        await sync_scope_effects(self.database, item, rows=rows, apply_committed=False)
         if direct is not None:
             dirty_pending = self._dirty.get(scene.conversation_id, {})
             for event_id, flag in direct.items():
@@ -1612,7 +1509,7 @@ class SemanticParticipationService:
             identity: Callable[[str], str] = original_actor
             item.observation.queue.discard_unavailable(now, item.controller.state.events)
             if item.observation.queue.pending:
-                identity = await prepare_actor_identity(self, item)
+                identity = await actor_identity(self.database, item)
             now = time.time()
             if item.observation.ready(now):
                 await item.observation.evaluate_due(now, actor_identity=identity)
@@ -1634,15 +1531,16 @@ class SemanticParticipationService:
         )
         from yuki.services.participation_ordinary import invitation_unit, promote_invitations
 
-        identity = await prepare_actor_identity(
-            self,
+        identity = await actor_identity(
+            self.database,
             item,
             (candidate.event.author for candidate in item.controller.state.candidates.values()),
         )
 
         if current_scene.enabled and binding.external_enabled and policy.auto_reply_enabled:
             await promote_invitations(self, item)
-        await self._sources_current(
+        await sources_current(
+            self.database,
             item,
             tuple(candidate.event.ref for candidate in item.controller.state.candidates.values()),
         )

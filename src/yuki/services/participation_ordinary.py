@@ -65,12 +65,13 @@ from yuki.services.participation_feedback import (
     admission_unit_binding,
     sync_scope_effects,
 )
-from yuki.services.participation_identity import actor_identity
+from yuki.services.participation_scope import actor_identity, sources_current
 from yuki.time.formatting import stored_utc
 
 if TYPE_CHECKING:
     from yuki.admin.models import RuntimeConfigSnapshot
-    from yuki.services.semantic_participation import Scene, SemanticParticipationService, _Session
+    from yuki.services.participation_scope import Scene, ScopeSession
+    from yuki.services.semantic_participation import SemanticParticipationService
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +83,7 @@ async def event_scope(
     *,
     record: EventRecord | None = None,
     runtime: RuntimeConfigSnapshot | None = None,
-) -> AsyncIterator[tuple[EventRecord, _Session, ScopedEvent, Callable[[str], str]] | None]:
+) -> AsyncIterator[tuple[EventRecord, ScopeSession, ScopedEvent, Callable[[str], str]] | None]:
     # These immutable reads do not own a Controller. Another conversation can
     # prepare its input while the existing application lock is occupied.
     row = record if record is not None else await service.ledger.get_event(event_id)
@@ -120,18 +121,18 @@ async def hydrated_scope(
     row: EventRecord,
     scene: Scene,
     runtime: RuntimeConfigSnapshot,
-) -> AsyncIterator[tuple[EventRecord, _Session, ScopedEvent, Callable[[str], str]] | None]:
+) -> AsyncIterator[tuple[EventRecord, ScopeSession, ScopedEvent, Callable[[str], str]] | None]:
     """Recover an owner under the existing application/session locks."""
     item = await service._session(scene)
     item.pins += 1
     try:
-        await sync_scope_effects(service, item)
+        await sync_scope_effects(service.database, item)
         if await service._hydrate(item, runtime=runtime) is None:
             yield None
             return
         await service._validate_boundaries(item)
         identity = await actor_identity(
-            service, item, (row.author_person_id,) if row.author_person_id else ()
+            service.database, item, (row.author_person_id,) if row.author_person_id else ()
         )
         event = service._event(row, item, actor_identity=identity)
         if event is None or event.kind != "human":
@@ -147,7 +148,8 @@ async def hydrated_scope(
 async def admitted_scope(
     service: SemanticParticipationService, conversation_id: str, generation: int, event_id: int
 ) -> AsyncIterator[
-    tuple[OrdinaryAdmission, _Session, ScopedEvent, UnitBinding, Callable[[str], str] | None] | None
+    tuple[OrdinaryAdmission, ScopeSession, ScopedEvent, UnitBinding, Callable[[str], str] | None]
+    | None
 ]:
     """Apply feedback to its real admitted owner; hydrate only on cold recovery."""
     async with service._lock:
@@ -190,12 +192,14 @@ async def admitted_scope(
 
 async def observe_admitted_input(
     service: SemanticParticipationService,
-    item: _Session,
+    item: ScopeSession,
     admission: OrdinaryAdmission,
     event: ScopedEvent,
 ) -> UnitBinding | None:
     unit = admission_unit_binding(admission)
-    if unit is None or not all((await service._sources_current(item, unit.basis)).values()):
+    if unit is None or not all(
+        (await sources_current(service.database, item, unit.basis)).values()
+    ):
         return None
     # The admission may have committed while its derived feedback failed. Both
     # input feedback and the later hint recover that exact input idempotently.
@@ -207,7 +211,7 @@ async def observe_admitted_input(
 
 
 def invitation_unit(
-    item: _Session,
+    item: ScopeSession,
     event: ScopedEvent,
     *,
     actor_identity: Callable[[str], str] = original_actor,
@@ -245,7 +249,7 @@ def invitation_unit(
 
 def host_binding(
     row: EventRecord,
-    item: _Session,
+    item: ScopeSession,
     unit: ParticipationUnit,
     basis: tuple[SourceRef, ...],
 ) -> OrdinaryParticipationBinding:
@@ -260,7 +264,7 @@ def host_binding(
     )
 
 
-def invitation_basis(item: _Session, event: ScopedEvent) -> tuple[SourceRef, ...]:
+def invitation_basis(item: ScopeSession, event: ScopedEvent) -> tuple[SourceRef, ...]:
     observation = item.controller.state.observations.get(event.ref.event_id)
     if observation is None:
         return (event.ref,)
@@ -271,7 +275,7 @@ ImplicitReason = Literal["semantic_invitation", "continuation"]
 
 
 def _continuation_basis(
-    item: _Session, matched: UnitParticipation, event: ScopedEvent
+    item: ScopeSession, matched: UnitParticipation, event: ScopedEvent
 ) -> tuple[SourceRef, ...]:
     # A logical current unit may represent another original Person. A new input
     # still belongs to its own original actor's existing unit and source proof.
@@ -296,18 +300,18 @@ async def binding_for_event(
         matched = view.matched_unit
         if matched is not None:
             basis = _continuation_basis(item, matched, event)
-            if all((await service._sources_current(item, basis)).values()):
+            if all((await sources_current(service.database, item, basis)).values()):
                 return host_binding(row, item, matched.unit, basis)
             return None
         invited = invitation_unit(item, event, actor_identity=identity)
         if invited is not None:
             basis = invitation_basis(item, event)
-            if all((await service._sources_current(item, basis)).values()):
+            if all((await sources_current(service.database, item, basis)).values()):
                 return host_binding(row, item, invited, basis)
             return None
         # A direct real input can establish its own unit. This is Host admission,
         # never an observed semantic interpretation of an unscored focus.
-        if not await service._source_current(item, event.ref):
+        if not (await sources_current(service.database, item, (event.ref,)))[event.ref]:
             return None
         return host_binding(
             row, item, ParticipationUnit(thread=event.thread, target=event.author), (event.ref,)
@@ -327,8 +331,10 @@ async def continuation_for_event(
             return None
         row, item, event, identity = found
         if invalid_refs:
-            await service._sources_current(item, invalid_refs)
-        if source_basis and not all((await service._sources_current(item, source_basis)).values()):
+            await sources_current(service.database, item, invalid_refs)
+        if source_basis and not all(
+            (await sources_current(service.database, item, source_basis)).values()
+        ):
             return None
         view = item.controller.participation_view(event, time.time(), actor_identity=identity)
         if not view.source_valid:
@@ -336,12 +342,12 @@ async def continuation_for_event(
         invited = invitation_unit(item, event, actor_identity=identity)
         if invited is not None:
             basis = invitation_basis(item, event)
-            if all((await service._sources_current(item, basis)).values()):
+            if all((await sources_current(service.database, item, basis)).values()):
                 return host_binding(row, item, invited, basis), "semantic_invitation"
         matched = view.matched_unit
         if matched is not None:
             basis = _continuation_basis(item, matched, event)
-            if all((await service._sources_current(item, basis)).values()):
+            if all((await sources_current(service.database, item, basis)).values()):
                 return host_binding(row, item, matched.unit, basis), "continuation"
         return None
 
@@ -875,7 +881,7 @@ async def runtime_context(
     item = service._sessions.get((admission.conversation_id, admission.generation))
     if item is None:
         return None
-    identity = await actor_identity(service, item, (admission.actor_person_id,))
+    identity = await actor_identity(service.database, item, (admission.actor_person_id,))
     binding = admission.binding
     reports: list[dict[str, Any]] = []
     for report in item.controller.participation_context_reports(
@@ -956,7 +962,7 @@ async def observe_main_response(
             return
         admission, item, event, unit, identity = found
         if identity is None:
-            identity = await actor_identity(service, item, (event.author,))
+            identity = await actor_identity(service.database, item, (event.author,))
         # Dispatch ordering is source time, not the arrival time of a late response.
         report = SelfReport(
             run_ref=admission.activation_id,
@@ -997,20 +1003,23 @@ async def observe_main_response(
             await service._save(item)
 
 
-async def promote_invitations(service: SemanticParticipationService, item: _Session) -> None:
+async def promote_invitations(service: SemanticParticipationService, item: ScopeSession) -> None:
     callback = service._promote
     conversation = item.scene.conversation_id
     if conversation in service._promotions:
         return
     identity = await actor_identity(
-        service,
+        service.database,
         item,
         (candidate.event.author for candidate in item.controller.state.candidates.values()),
     )
     for candidate in tuple(item.controller.state.candidates.values()):
         event = candidate.event
         unit = invitation_unit(item, event, actor_identity=identity)
-        if unit is None or not await service._source_current(item, event.ref):
+        if (
+            unit is None
+            or not (await sources_current(service.database, item, (event.ref,)))[event.ref]
+        ):
             continue
         key, _, event_identity = event.ref.event_id.partition(":")
         if key != "event" or not event_identity.isdecimal():
@@ -1026,7 +1035,7 @@ async def promote_invitations(service: SemanticParticipationService, item: _Sess
         if row is None:
             continue
         basis = invitation_basis(item, event)
-        if not all((await service._sources_current(item, basis)).values()):
+        if not all((await sources_current(service.database, item, basis)).values()):
             continue
         binding = host_binding(row, item, unit, basis)
 

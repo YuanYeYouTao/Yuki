@@ -20,6 +20,7 @@ from yuki.domain.conversations import ScopeType
 from yuki.llm.fake import FakeLLMProvider
 from yuki.persistence.models import ChatEventModel
 from yuki.services.participation_feedback import sync_scope_effects
+from yuki.services.participation_scope import sources_current
 from yuki.social.db_models import SocialOperationModel
 
 
@@ -106,7 +107,7 @@ async def test_65_actual_mention_admissions_keep_original_live_receipt(
                             event_id=own.id,
                         )
                     )
-                await sync_scope_effects(host, item)
+                await sync_scope_effects(host.database, item)
 
         assert item is not None and receipt_id is not None
         await host._hydrate(item)
@@ -162,7 +163,7 @@ async def test_65_actual_mention_admissions_keep_original_live_receipt(
                 .where(ChatEventModel.id == first_id)
                 .values(suppression_status="duplicate", utterance_fingerprint="f" * 64)
             )
-        assert not (await host._sources_current(reopened, (first_ref,)))[first_ref]
+        assert not (await sources_current(host.database, reopened, (first_ref,)))[first_ref]
         assert (await host.ordinary.get(first_id)).activation_id == first_activation
         async with database.read_session() as reader:
             receipt = await reader.get(SocialOperationModel, receipt_id)

@@ -286,7 +286,7 @@ async def test_active_old_and_inactive_new_anchors_preserve_frozen_projection_af
     host, item, original, old_self, _receipt = await ordinary_expression(database, tmp_path)
     try:
         await host._hydrate(item)
-        await sync_scope_effects(host, item)
+        await sync_scope_effects(host.database, item)
         old_anchor = item.controller.state.events[f"event:{old_self.id}"].ref
         assert any(
             old_anchor in unit.anchors for unit in item.controller.participating_units(time.time())

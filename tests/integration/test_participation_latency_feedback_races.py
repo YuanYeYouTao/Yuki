@@ -60,7 +60,7 @@ async def test_two_receipts_recheck_sources_after_hydration(
 
         # Receipt reconciliation can establish expressions before outbound
         # hydration but must not fabricate the corresponding public anchors.
-        await sync_scope_effects(host, item)
+        await sync_scope_effects(host.database, item)
         before = ParticipationCheckpoint.model_validate(
             item.controller.state.host_checkpoint["participation_v1"]
         )
@@ -103,7 +103,7 @@ async def test_two_receipts_recheck_sources_after_hydration(
                     )
 
         await host._hydrate(item)
-        await sync_scope_effects(host, item)
+        await sync_scope_effects(host.database, item)
         after = ParticipationCheckpoint.model_validate(
             item.controller.state.host_checkpoint["participation_v1"]
         )

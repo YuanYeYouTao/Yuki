@@ -20,7 +20,6 @@ from yuki.plugin_host.db_models import PluginNotificationOutboxModel
 from yuki.runtime.work_journal import WorkJournal
 from yuki.runtime.work_repository import WorkConflict
 from yuki.runtime.work_schema_v1 import inputs, journal
-from yuki.services.participation_feedback import reconcile_page
 from yuki.services.turn_transcript import TurnTranscript
 from yuki.social.db_models import SocialOperationModel
 
@@ -178,10 +177,10 @@ async def test_feedback_reprepares_changed_selected_receipt_without_publishing_s
             yield writer
 
     monkeypatch.setattr(database, "immediate_session", intervening_writer)
-    await reconcile_page(service, (run,))
+    await service.reconcile((run,))
     assert (await service.repository.get_run(run.run_id)).feedback_sequence == 0
     assert not item.controller.state.effects
-    await reconcile_page(service, (run,))
+    await service.reconcile((run,))
     assert (await service.repository.get_run(run.run_id)).feedback_sequence == 1
     assert len(item.controller.state.effects) == 3
     assert await service.work.get(task["id"]) == {**task, "state": "completed", "model_requests": 2}
@@ -204,10 +203,10 @@ async def test_feedback_late_send_cannot_commit_a_stale_no_reply(database, monke
             yield writer
 
     monkeypatch.setattr(database, "immediate_session", late_receipt)
-    await reconcile_page(service, (run,))
+    await service.reconcile((run,))
     assert (await service.repository.get_run(run.run_id)).feedback_sequence == 0
     assert not item.controller.state.effects
-    await reconcile_page(service, (run,))
+    await service.reconcile((run,))
     settled = await service.repository.get_run(run.run_id)
     assert settled.feedback_sequence == 1 and settled.state == "completed"
     assert item.controller.state.feedback[run.run_id].outcome == "completed"
