@@ -63,15 +63,18 @@ class ProjectionCapacityError(ValueError):
 
 
 def current_checkpoint_query(conversation_id: str) -> Select[tuple[PromptProjectionModel]]:
-    """A checkpoint survives eviction of its recyclable raw chunks."""
+    """A checkpoint survives eviction of its recyclable raw chunks.
+
+    The Conversation-wide source revision also moves for events the checkpoint
+    never covered (a new voice message's transcript). The event and owner
+    triggers retire the summary when a covered source changes instead.
+    """
     return (
         select(PromptProjectionModel)
         .join(CanonicalConversationModel)
         .where(
             PromptProjectionModel.view_key == conversation_id,
             PromptProjectionModel.generation == CanonicalConversationModel.generation,
-            PromptProjectionModel.source_revision
-            == CanonicalConversationModel.prompt_source_revision,
             PromptProjectionModel.starts_after_event_id
             == CanonicalConversationModel.starts_after_event_id,
             PromptProjectionModel.selected_summary_text.is_not(None),

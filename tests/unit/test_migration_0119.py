@@ -224,9 +224,18 @@ def test_scope_snapshot_reads_selected_checkpoint_and_all_raw_suffix(tmp_path, m
                 in "".join(message.content or "" for message in assembled.history_messages)
                 for event_id in (6, 8)
             )
+            # A newer event's transcript only changes the raw suffix (#768).
             with sqlite3.connect(path) as connection:
                 connection.execute(
                     "UPDATE chat_events SET audio_transcript='new source' WHERE id=6"
+                )
+            newer = await repository.load_prompt_snapshot(ConversationScope.private("test", "0"))
+            assert newer.checkpoint_text == "legacy checkpoint 0"
+            assert tuple(row.id for row in newer.raw_events) == (6, 8)
+            # A covered event's change retires the checkpoint.
+            with sqlite3.connect(path) as connection:
+                connection.execute(
+                    "UPDATE chat_events SET audio_transcript='new source' WHERE id=4"
                 )
             changed = await repository.load_prompt_snapshot(ConversationScope.private("test", "0"))
             assert changed.checkpoint_text == ""
