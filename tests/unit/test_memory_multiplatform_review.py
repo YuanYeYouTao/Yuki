@@ -18,7 +18,6 @@ from yuki.identity.canonical_repository import (
 )
 from yuki.llm.fake import FakeLLMProvider
 from yuki.memory.dream.db_models import MemoryDreamClusterPreviewModel
-from yuki.memory.dream.models import DreamOutput
 from yuki.memory.dream.service import DreamBudgetExhausted
 from yuki.memory.rebuild.models import MemoryRebuildSelection
 from yuki.memory.rebuild.repository import MemoryRebuildRepository
@@ -192,8 +191,7 @@ async def test_paid_dream_preview_survives_account_transfer_without_another_call
     assert (await dreams.get_run(run.public_id)).model_calls == int(budget_spent)
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-async def test_changed_dream_source_cannot_reuse_paid_preview_at_request_limit(database, legacy):
+async def test_changed_dream_source_cannot_reuse_paid_preview_at_request_limit(database):
     provider = AccountingProvider(
         lambda _: '{"actions":[{"operation":"keep","source_refs":["memory_1","memory_2"]}]}'
     )
@@ -202,24 +200,6 @@ async def test_changed_dream_source_cannot_reuse_paid_preview_at_request_limit(d
     )
     preview = await service.preview_cluster(run.public_id, cluster.id)
     preview_id = preview.preview_public_id
-    if legacy:
-        _, _, legacy_fingerprint = await service._input(
-            rows,
-            legacy_owners={
-                "subject_user_id": rows[0].subject_user_id,
-                "group_id": rows[0].group_id,
-                "visibility_user_id": None,
-                "visibility_group_id": None,
-            },
-        )
-        preview_id = await dreams.save_preview(
-            cluster_id=cluster.id,
-            source_fingerprint=legacy_fingerprint,
-            proposal=DreamOutput(actions=preview.actions),
-            model_calls=1,
-            source_characters=sum(len(row.content) for row in rows),
-            output_characters=0,
-        )
     assert await dreams.reserve_model_call(
         run_public_id=run.public_id, cluster_id=cluster.id, maximum=1
     )

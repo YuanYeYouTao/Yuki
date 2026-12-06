@@ -28,6 +28,7 @@ from yuki.identity.db_models import (
 from yuki.llm.fake import FakeLLMProvider
 from yuki.memory.claim_processor import MemoryClaimProcessor
 from yuki.memory.dream.db_models import (
+    MemoryDreamClusterPreviewModel,
     MemoryDreamOperationModel,
     MemoryDreamOperationResultModel,
 )
@@ -470,7 +471,16 @@ async def test_dream_worker_recovers_disabled_owner_same_run_and_preserves_actua
     cluster_id = before.clusters[0].id
     assert before_run.model_calls == 1 and before.clusters[0].model_calls == 1
     assert before.clusters[0].status.value == "processing" and not before.operations
-    assert len(await dreams.ready_preview_fingerprints(cluster_id)) == 1
+    async with database.read_session() as reader:
+        ready = await reader.scalar(
+            select(func.count())
+            .select_from(MemoryDreamClusterPreviewModel)
+            .where(
+                MemoryDreamClusterPreviewModel.cluster_id == cluster_id,
+                MemoryDreamClusterPreviewModel.status == "ready",
+            )
+        )
+    assert ready == 1
     assert (await facts.get_fact(source.id)).status is MemoryStatus.ACTIVE
     monkeypatch.setattr(facts, "requested_target_owners", resolver)
     worker = DreamWorker(
