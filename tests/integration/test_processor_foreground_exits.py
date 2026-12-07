@@ -33,16 +33,34 @@ Observed open-group message offered to its original Work first:
 - an overlong input was staged: the overlong reply is sent, input discarded;
 - the Work accepts the input: queued, input kept.
 
+Any other failure between staging and hand-off, written before its fix (2026-12-06):
+
+- the ASR failure reply is delivered but recording it fails;
+- reading the admission that staging may have published fails.
+
+Both errors propagate and the staged input is discarded. Before the fix it stayed
+pending and unready, so its running Work parked in ``work_input_preparing`` with
+nothing left to prepare or discard the input until a process restart.
+
 Each case writes its observed outcome to ``outcome.json`` under its tmp path.
 """
 
+import asyncio
 import json
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy.exc import OperationalError
 from tests.conftest import MemorySender, build_harness, make_settings
+from tests.integration.test_execution_continuity_e2e import (
+    ScriptedProvider,
+    _call,
+    _private_scene,
+    _rows,
+)
+from tests.integration.test_execution_continuity_e2e import _private as _person_private
 from tests.unit.test_auto_reply_merge import _open_group_scene, _voice
 
 from yuki.asr.service import AudioInput
@@ -51,6 +69,7 @@ from yuki.domain.conversations import ScopeType
 from yuki.domain.messages import InboundMessage, SenderIdentity
 from yuki.llm.fake import FakeLLMProvider
 from yuki.plugin_host.direct_command_router import DirectCommandMatch
+from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.services.turn_coordinator import TurnInterruptedError, TurnSupersededError
 
 STAGED = 7
@@ -381,3 +400,92 @@ async def test_observed_group_input_offered_to_original_work(database, monkeypat
     if "discarded" not in expected:
         outcome.pop("discarded")
     assert outcome == expected
+
+
+def _storage_failure() -> OperationalError:
+    return OperationalError("INSERT", {}, Exception("disk I/O error"))
+
+
+def _reply_recording_fails(processor, monkeypatch):
+    _staged_voice_fails(processor, monkeypatch)
+    monkeypatch.setattr(
+        processor._chat, "record_confirmed_outbound", AsyncMock(side_effect=_storage_failure())
+    )
+
+
+def _admission_read_fails(processor, monkeypatch):
+    _stage(processor, monkeypatch, STAGED)
+    reads = 0
+
+    async def get(event_id, **_):
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            return None
+        raise _storage_failure()
+
+    monkeypatch.setattr(processor.ordinary_admissions, "get", get)
+
+
+FAILURES_AFTER_STAGING = {
+    "asr_reply_recording_fails": ("voice", _reply_recording_fails),
+    "admission_read_fails": ("text", _admission_read_fails),
+}
+
+
+@pytest.mark.parametrize("case", list(FAILURES_AFTER_STAGING))
+async def test_failure_after_staging_discards_the_staged_input(
+    database, monkeypatch, tmp_path, case
+):
+    kind, setup = FAILURES_AFTER_STAGING[case]
+    provider = FakeLLMProvider(lambda _: "收到")
+    processor = build_harness(database, make_settings(database.url), provider).processor
+    discard = AsyncMock()
+    monkeypatch.setattr(processor._chat, "discard_work_input", discard)
+    setup(processor, monkeypatch)
+    message = _voice(_private(case)) if kind == "voice" else _private(case)
+
+    outcome = await _outcome(
+        tmp_path, lambda: processor.handle(message, MemorySender()), discard, None, provider
+    )
+
+    assert outcome == {"raised": "OperationalError", "discarded": [STAGED], "requests": 0}
+
+
+async def test_failed_asr_reply_does_not_strand_the_running_work(database, tmp_path, monkeypatch):
+    def respond(request):
+        if len(provider.entered) == 1:
+            return _call("set_short_note", {"slot": 1, "text": "draft"}, "draft")
+        return "完成"
+
+    provider = ScriptedProvider(respond, pauses=(2,))
+    env, harness, chat, _ = await _private_scene(database, tmp_path, provider)
+    processor = harness.processor
+    processor._asr = SimpleNamespace(prepare=AsyncMock(return_value=AudioInput(error="no_speech")))
+    record = chat.record_confirmed_outbound
+
+    async def record_outbound(inbound, outbound, receipt):
+        if inbound.native_message_id == "strand-voice":
+            raise _storage_failure()
+        return await record(inbound, outbound, receipt)
+
+    monkeypatch.setattr(chat, "record_confirmed_outbound", record_outbound)
+    first = asyncio.create_task(
+        processor.handle(_person_private(env, "整理一下草稿", "strand-1"), MemorySender())
+    )
+    await provider.wait(2)
+    with pytest.raises(OperationalError):
+        await processor.handle(_voice(_person_private(env, "", "strand-voice")), MemorySender())
+    provider.release[2].set()
+    await asyncio.wait_for(first, 10)
+
+    works = await _rows(database, work)
+    staged = await _rows(database, inputs, inputs.c.kind == "message")
+    outcome = {
+        "works": [[row["state"], row["reason"]] for row in works],
+        "inputs": [[row["state"], bool(row["ready"])] for row in staged],
+        "requests": len(provider.requests),
+    }
+    (tmp_path / "outcome.json").write_text(json.dumps(outcome, ensure_ascii=False))
+    assert outcome["inputs"] == [["cancelled", False]], outcome
+    assert [state for state, _reason in outcome["works"]] == ["completed"], outcome

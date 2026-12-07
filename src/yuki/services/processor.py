@@ -1345,19 +1345,23 @@ class MessageProcessor:
             if audio is not None and _audio_failed(
                 audio, decision.content or message.text, has_media_input
             ):
-                sent = await self._send_text(
-                    message, sender, audio.failure_message, turn_snapshot=turn_snapshot
-                )
-                await self._chat.discard_work_input(work_input_id)
+                try:
+                    sent = await self._send_text(
+                        message, sender, audio.failure_message, turn_snapshot=turn_snapshot
+                    )
+                finally:
+                    await self._chat.discard_work_input(work_input_id)
                 return ProcessResult(True, int(sent), "asr_" + audio.error)
             if is_overlong and (not defer_new_main or input_only or prepared is None):
-                sent = await self._send_text(
-                    message,
-                    sender,
-                    f"消息过长，请控制在 {self._settings.max_input_characters} 个字符以内。",
-                    turn_snapshot=turn_snapshot,
-                )
-                await self._chat.discard_work_input(work_input_id)
+                try:
+                    sent = await self._send_text(
+                        message,
+                        sender,
+                        f"消息过长，请控制在 {self._settings.max_input_characters} 个字符以内。",
+                        turn_snapshot=turn_snapshot,
+                    )
+                finally:
+                    await self._chat.discard_work_input(work_input_id)
                 return ProcessResult(True, int(sent), "input_too_long")
             if work_input_id == 0:
                 if defer_new_main:
@@ -1366,7 +1370,11 @@ class MessageProcessor:
             if defer_new_main and work_input_id is None:
                 return ProcessResult(False, reason="ordinary_deferred")
             assert prepared is not None
-            accepted = await self.ordinary_admissions.get(record.id)
+            try:
+                accepted = await self.ordinary_admissions.get(record.id)
+            except BaseException:
+                await self._chat.discard_work_input(work_input_id)
+                raise
             if accepted is not None:
                 if accepted.activation_id != prepared.admission.activation_id:
                     return ProcessResult(False, reason="ordinary_already_admitted")
