@@ -16,6 +16,7 @@ from yuki_participation.models import Scope, SourceRef
 from yuki_participation.session import ObservationSession
 from yuki_participation.snapshot import Layout
 
+from yuki.conversation.autonomy_binding import InitiativeSource, InitiativeSourceKind
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.conversation.initiative_sources import (
     EVENT_IDENTITY_REVISION_FIELDS,
@@ -196,3 +197,15 @@ async def sources_current(
         for ref in invalid:
             item.controller.observe_source_change(ref, actor_identity=current_identity)
     return valid
+
+
+def frozen_source(item: ScopeSession, ref: SourceRef) -> InitiativeSource:
+    """The source version this controller observed, as an initiative source."""
+    kind, _, identity = ref.event_id.partition(":")
+    version = cast(
+        dict[str, Any], item.controller.state.host_checkpoint.get("source_versions", {})
+    ).get(ref.event_id)
+    if version is None or version[0] != ref.revision:
+        raise ValueError("initiative_source_changed")
+    digest = version[1]
+    return InitiativeSource(InitiativeSourceKind(kind), identity, digest)

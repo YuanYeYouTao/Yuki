@@ -326,8 +326,6 @@ async def test_continuation_current_ends_when_basis_stays_invalid(database, tmp_
 async def test_continuation_current_keeps_valid_original_basis_after_reselection(
     database, tmp_path, monkeypatch, latency_evidence
 ):
-    from yuki.services import participation_ordinary
-
     host, item, prior, original, _ = await _relationship(database, tmp_path)
     try:
         focus = await _event_and_route(database, host.ledger, content="synthetic original focus")
@@ -339,12 +337,12 @@ async def test_continuation_current_keeps_valid_original_basis_after_reselection
             other, item.scene.generation, 2, direct_binding, reason="mention"
         )
         assert await host.ordinary.commit(direct)
-        prepare = participation_ordinary.prepare_continuation
-        matches = participation_ordinary.continuation_matches
+        prepare = host.prepare_continuation
+        matches = host.continuation_matches
         changed, conflicts = [], []
 
-        async def inject_accepted_input(service, current):
-            result = await prepare(service, current)
+        async def inject_accepted_input(current):
+            result = await prepare(current)
             if not changed:
                 changed.append(True)
                 await host.on_ordinary_admitted(direct_binding, direct.admission)
@@ -371,8 +369,8 @@ async def test_continuation_current_keeps_valid_original_basis_after_reselection
                 conflicts.append(str(error))
                 raise
 
-        monkeypatch.setattr(participation_ordinary, "prepare_continuation", inject_accepted_input)
-        monkeypatch.setattr(participation_ordinary, "continuation_matches", capture_conflict)
+        monkeypatch.setattr(host, "prepare_continuation", inject_accepted_input)
+        monkeypatch.setattr(host, "continuation_matches", capture_conflict)
         assert await asyncio.wait_for(host.continuation_current(binding), timeout=5)
         assert changed and conflicts == ["ordinary_participation_preparation_changed"]
         assert (await host.ordinary.get(prior.id)).activation_id == original.admission.activation_id

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Awaitable, Callable, Container, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 from pydantic import ValidationError
 from sqlalchemy import func, literal, or_, select, text
@@ -18,21 +19,16 @@ from yuki_participation.self_report import SelfReport
 
 from yuki.conversation.autonomy_binding import AcceptedInitiative, AutonomyOwner
 from yuki.conversation.autonomy_db_models import InitiativeFeedbackModel, InitiativeRunModel
+from yuki.conversation.autonomy_repository import AutonomyRepository
 from yuki.conversation.ordinary_admission import OrdinaryAdmission, OrdinaryAdmissionRepository
 from yuki.execution_trace.db_models import ExecutionTraceStateModel
+from yuki.persistence.database import Database
 from yuki.persistence.models import ChatEventModel, MemoryToolReceiptModel
 from yuki.runtime.work_schema_v1 import journal, work
 from yuki.runtime.work_tree import ancestors, rooted_tree
-from yuki.services.participation_scope import sources_current
+from yuki.services.participation_scope import ScopeSession, sources_current
 from yuki.social.db_models import SocialOperationModel
 from yuki.time.formatting import stored_utc
-
-if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Container, Sequence
-
-    from yuki.conversation.autonomy_repository import AutonomyRepository
-    from yuki.persistence.database import Database
-    from yuki.services.participation_scope import ScopeSession
 
 _ACTIVE = {"accepted", "running"}
 _SEND_ACTIONS = {"send_message", "send_file_caption"}

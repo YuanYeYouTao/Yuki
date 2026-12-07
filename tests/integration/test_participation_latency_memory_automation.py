@@ -50,7 +50,6 @@ from yuki.persistence.models import (
 from yuki.runtime.work_schema_v1 import work
 from yuki.services import (
     participation_feedback,
-    participation_ordinary,
     participation_scope,
     semantic_participation,
 )
@@ -461,7 +460,7 @@ async def test_memory_revision_entries_keep_visibility_without_count_projection(
             revision_reads.append((stage.get(), result, statements))
         return result
 
-    for module in (semantic_participation, participation_ordinary, participation_feedback):
+    for module in (semantic_participation, participation_feedback):
         monkeypatch.setattr(module, "sources_current", trace_source_check)
     monkeypatch.setattr(service, "_dispatch", trace_dispatch)
     for module in (semantic_participation, participation_scope):
