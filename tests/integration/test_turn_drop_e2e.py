@@ -423,7 +423,7 @@ async def test_first_message_while_a_resumed_sdk_work_is_bound(database, tmp_pat
     row = await repository.get(first.data["work_id"])
 
     resumed = asyncio.create_task(
-        resume_plugin_work(lambda _: host, row, json.loads(row["source_json"]))
+        resume_plugin_work(lambda _: host, row, parse_work_source(row["source_json"]))
     )
     try:
         facts, _ = await _user_during_plugin_turn(
