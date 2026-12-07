@@ -40,7 +40,13 @@ from yuki.plugin_host.db_models import (
     PluginInstallationModel,
 )
 from yuki.runtime.subagent_schema import children
-from yuki.runtime.work_repository import WorkConflict, WorkLease, WorkRepository, encode_json
+from yuki.runtime.work_repository import (
+    WorkConflict,
+    WorkLease,
+    WorkRepository,
+    encode_json,
+    wake_unwaited,
+)
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_source import WorkSource
 from yuki.runtime.work_wait_schema import waits
@@ -418,7 +424,11 @@ class WorkWaitRepository:
     async def signal_external_action(
         self, session: AsyncSession, work_id: str, run_id: str, *, prepared: PreparedWaitAction
     ) -> None:
-        """An original callback interrupts completion waits without satisfying their conditions."""
+        """An original callback interrupts completion waits without satisfying their conditions.
+
+        With no active wait (``prepared`` is current in this writer) the callback is a
+        fact no wait owns, and the common wake rule decides.
+        """
         owner = (
             (await session.execute(select(work.c.state).where(work.c.id == work_id)))
             .mappings()
@@ -433,21 +443,11 @@ class WorkWaitRepository:
         }:
             return
         binding = prepared.binding
-        if binding is not None:
-            conditions = prepared.conditions
-            if any(c["kind"] == "owned_run" and c["run_id"] == run_id for c in conditions):
-                await self._deliver(session, binding, conditions, "requires_action", time.time())
-        elif owner["state"] == "waiting_external":
-            await session.execute(
-                update(work)
-                .where(work.c.id == work_id, work.c.state == "waiting_external")
-                .values(
-                    state="queued",
-                    reason="external_agent_requires_action",
-                    revision=work.c.revision + 1,
-                    updated=time.time(),
-                )
-            )
+        conditions = prepared.conditions
+        if binding is None:
+            await wake_unwaited(session, [work_id], reason="external_agent_requires_action")
+        elif any(c["kind"] == "owned_run" and c["run_id"] == run_id for c in conditions):
+            await self._deliver(session, binding, conditions, "requires_action", time.time())
 
     @staticmethod
     async def _deliver(

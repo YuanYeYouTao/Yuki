@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -94,11 +94,9 @@ def encode_json(value: Any) -> str:
 
 
 async def deliver_notices(session: AsyncSession, notices: Sequence[dict[str, Any]]) -> None:
-    """Store auxiliary notices; each newly stored one wakes a Work nothing else will wake.
+    """Store auxiliary notices (results, completions, progress: not business input).
 
-    The one wake rule for results, completions and progress, which are not business
-    input: a ``waiting_external`` Work without an active wait is queued. An active
-    wait keeps its own conditions, other states keep their owners, and a notice
+    Each Work that receives a newly stored notice goes to ``wake_unwaited``; a notice
     already stored under the same source key wakes nothing.
     """
     if not notices:
@@ -112,18 +110,36 @@ async def deliver_notices(session: AsyncSession, notices: Sequence[dict[str, Any
             [{**notice, "ready": True, "created": now} for notice in notices],
         )
     )
-    if delivered:
-        await session.execute(
-            update(work)
-            .where(
-                work.c.id.in_(delivered),
-                work.c.state == "waiting_external",
-                ~select(waits.c.id)
-                .where(waits.c.work_id == work.c.id, waits.c.status == "active")
-                .exists(),
-            )
-            .values(state="queued", revision=work.c.revision + 1, updated=now)
+    await wake_unwaited(session, delivered)
+
+
+async def wake_unwaited(
+    session: AsyncSession, work_ids: Collection[str], *, reason: str | None = None
+) -> None:
+    """The one wake rule for a fact that is not business input and that no wait owns.
+
+    A ``waiting_external`` Work without an active wait is queued, taking ``reason``
+    when one is given. An active wait keeps its own conditions; other states keep
+    their owners.
+    """
+    if not work_ids:
+        return
+    await session.execute(
+        update(work)
+        .where(
+            work.c.id.in_(work_ids),
+            work.c.state == "waiting_external",
+            ~select(waits.c.id)
+            .where(waits.c.work_id == work.c.id, waits.c.status == "active")
+            .exists(),
         )
+        .values(
+            state="queued",
+            revision=work.c.revision + 1,
+            updated=time.time(),
+            **({} if reason is None else {"reason": reason}),
+        )
+    )
 
 
 class WorkRepository:
