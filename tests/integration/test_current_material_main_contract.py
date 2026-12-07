@@ -15,6 +15,7 @@ from tests.support.automation_claims import collect_due
 from tests.support.automation_runtime_helpers import FakeClock
 from tests.support.event_seed import seed_scoped_event
 from tests.support.model_profiles import write_fake_profiles
+from tests.support.plugin_services import plugin_context
 from tests.support.projection import projection_record
 from tests.support.runtime_execution import make_child_executor
 from tests.support.social_identity_cases import social_env
@@ -39,7 +40,6 @@ from yuki.model_runtime.models import (
 from yuki.model_runtime.pool import ModelClientPool, create_model_provider
 from yuki.model_runtime.profiles import ModelProfileCatalog
 from yuki.persistence.models import ChatEventModel
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.protocol_store import ProtocolStore
 from yuki.runtime.subagent_repository import SubagentRepository
@@ -883,16 +883,15 @@ async def test_sdk_history_grant_uses_common_conversation_without_scope_fork(
         occurred_at=datetime(2026, 10, 12, 23, 11, 12, tzinfo=UTC),
     )
     event = added.event
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.common-history",
         approved_permissions=(PluginPermission.AGENT_RUN,)
         + ((PluginPermission.MESSAGE_HISTORY_READ,) if read_history else ()),
-        services=PluginFacadeServices(
-            approval_revision="actual-offline-grant",
-            ledger=harness.ledger,
-            agent_runner=chat.runtime.runner,
-            runtime_config=chat._runtime_config,
-        ),
+        approval_revision="actual-offline-grant",
+        ledger=harness.ledger,
+        agent_runner=chat.runtime.runner,
+        runtime_config=chat._runtime_config,
     )
     provider._responder = lambda request: _tool(
         "manage_task", {"action": "finish", "result": "SDK original result"}, "complete-sdk"

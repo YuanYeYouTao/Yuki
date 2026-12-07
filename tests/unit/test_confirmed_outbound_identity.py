@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import event, select, update
 from tests.integration.test_person_execution_receipts import invocation
+from tests.support.plugin_services import plugin_context
 from tests.support.social_identity_cases import social_env
 
 from yuki.conversation.canonical_db_models import (
@@ -29,7 +30,6 @@ from yuki.identity.db_models import (
 from yuki.identity.errors import CanonicalIdentityError
 from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.persistence.models import ChatEventModel
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
 from yuki.plugin_host.media_artifacts import PluginMediaArtifactStore
 from yuki.plugin_host.notification_delivery import (
     NotificationDeliveryReceipt,
@@ -192,10 +192,11 @@ async def test_onebot_private_ack_keeps_the_binding_prepared_before_transfer(dat
                 )
             return {"message_id": "original-native-private-ack"}
 
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.prepared-onebot-entry",
         approved_permissions=(PluginPermission.ONEBOT_SEND,),
-        services=PluginFacadeServices(ledger=EventLedgerRepository(database), social=env.service),
+        social=env.service,
     )
     original = await invocation(
         database,
@@ -249,10 +250,11 @@ async def test_onebot_cross_group_ack_keeps_prepared_entry_when_paused(database,
                     (await writer.get(SpaceBindingModel, binding_id)).status = "disabled"
             return {"message_id": "original-native-group-ack"}
 
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.prepared-onebot-group",
         approved_permissions=(PluginPermission.ONEBOT_SEND,),
-        services=PluginFacadeServices(ledger=EventLedgerRepository(database), social=env.service),
+        social=env.service,
     )
     original = await invocation(
         database,

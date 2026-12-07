@@ -22,8 +22,8 @@ from yuki.identity.canonical_repository import (
 )
 from yuki.identity.db_models import CanonicalPersonModel, CanonicalSpaceModel, PresenceModel
 from yuki.identity.person_identity import current_person_id
+from yuki.persistence.database import Database
 from yuki.persistence.models import ChatEventModel
-from yuki.persistence.repositories import EventLedgerRepository
 from yuki.social.models import OperationStatus, SocialError, SocialReceipt, SocialTarget
 from yuki.social.repository import SocialOperationRepository, payload_hash
 
@@ -45,7 +45,7 @@ class DirectDeliveryScope:
 
 
 async def prepare_delivery(
-    ledger: EventLedgerRepository,
+    database: Database,
     *,
     source_conversation_id: str,
     source_event_id: int | None,
@@ -62,7 +62,7 @@ async def prepare_delivery(
 ) -> tuple[SocialOperationRepository, SocialReceipt, str]:
     """Resolve existing identity before the short durable claim transaction."""
 
-    repository = SocialOperationRepository(ledger._database)
+    repository = SocialOperationRepository(database)
     payload = {
         "onebot_action": action,
         "params": params,
@@ -78,7 +78,7 @@ async def prepare_delivery(
         ):
             raise SocialError("idempotency_conflict")
         return repository, prior, prior.presence_id or ""
-    async with ledger._database.read_session() as session:
+    async with database.read_session() as session:
         target, presence_id, binding_id = await validate_delivery_source(
             session,
             source_conversation_id=source_conversation_id,

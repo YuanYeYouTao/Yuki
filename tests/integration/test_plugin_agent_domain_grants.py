@@ -8,11 +8,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select, update
+from tests.support.plugin_services import plugin_context
 from tests.unit.test_history_dispatch_ownership import _scene, _tool
 
 from yuki.llm.fake import FakeLLMProvider
 from yuki.persistence.models import ChatEventModel
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
+from yuki.plugin_host.facades import HostPluginContext
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_schema_v1 import work
 from yuki.services.agent_tools import ToolRuntime
@@ -47,15 +48,14 @@ async def source_host(database, tmp_path, provider, permissions):
         inbound=recovered.inbound(event, legacy_conversation_key="bot:80001:group:20001"),
         runtime_config=await chat._runtime_config.snapshot(),
     )
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.main-domain-grants",
         approved_permissions=(PluginPermission.AGENT_RUN, *permissions),
-        services=PluginFacadeServices(
-            approval_revision="one-real-approved-manifest",
-            ledger=harness.ledger,
-            agent_runner=chat.runtime.runner,
-            runtime_config=chat._runtime_config,
-        ),
+        approval_revision="one-real-approved-manifest",
+        ledger=harness.ledger,
+        agent_runner=chat.runtime.runner,
+        runtime_config=chat._runtime_config,
     )
     return env, harness, chat, source, host
 
@@ -345,15 +345,14 @@ async def test_self_main_memory_write_and_delete_keep_existing_sdk_approvals(
     permissions = {PluginPermission.AGENT_RUN, PluginPermission.GROUP_MEMBERS_READ}
     if write_approved:
         permissions.add(PluginPermission.MEMORY_WRITE)
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.main-memory-grants",
         approved_permissions=permissions,
-        services=PluginFacadeServices(
-            approval_revision="original-memory-approval",
-            ledger=harness.ledger,
-            agent_runner=chat.runtime.runner,
-            runtime_config=chat._runtime_config,
-        ),
+        approval_revision="original-memory-approval",
+        ledger=harness.ledger,
+        agent_runner=chat.runtime.runner,
+        runtime_config=chat._runtime_config,
     )
     replies = []
     created = None

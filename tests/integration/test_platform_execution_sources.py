@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import select
 from tests.conftest import make_settings
 from tests.integration.test_telegram_runtime import telegram_env as telegram_env
+from tests.support.plugin_services import plugin_context
 from tests.support.runtime_execution import make_child_executor
 from tests.unit.test_app_messages import app_env as app_env
 from tests.unit.test_app_messages import drain
@@ -20,7 +21,6 @@ from yuki.automation.tools import AutomationToolService
 from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
 from yuki.identity.db_models import CanonicalPersonModel, PresenceModel
 from yuki.persistence.models import AutomationModel
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.work_repository import WorkRepository
 from yuki.services.main_agent_contract import MainAgentContract
@@ -111,21 +111,20 @@ async def test_app_plugin_main_uses_real_person_without_qq_reinterpretation(
 ):
     env = app_env
     chat, source = await app_source(env, database, monkeypatch)
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.app-original-source",
         approved_permissions=(
             PluginPermission.AGENT_RUN,
             PluginPermission.PERSON_CURRENT_READ,
             PluginPermission.GROUP_CURRENT_READ,
         ),
-        services=PluginFacadeServices(
-            approval_revision="approved",
-            ledger=chat._ledger,
-            people=env.harness.profiles,
-            groups=env.harness.groups,
-            agent_runner=chat.runtime.runner,
-            runtime_config=chat._runtime_config,
-        ),
+        approval_revision="approved",
+        ledger=chat._ledger,
+        people=env.harness.profiles,
+        groups=env.harness.groups,
+        agent_runner=chat.runtime.runner,
+        runtime_config=chat._runtime_config,
     )
     before = len(env.provider.requests)
     try:
@@ -366,10 +365,12 @@ async def test_local_sdk_send_does_not_call_a_native_transport(app_env, database
             raise AssertionError("local ledger publication has no native send")
 
     monkeypatch.setattr(env.social.router, "operations", lambda _: Transport())
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.explicit-calls",
         approved_permissions=(PluginPermission.MESSAGE_PRIVATE_SEND,),
-        services=PluginFacadeServices(ledger=chat._ledger, social=env.social),
+        ledger=chat._ledger,
+        social=env.social,
     )
     try:
         with host.invocation_scope(host.plugin_id, source):
@@ -427,7 +428,8 @@ async def test_telegram_sdk_current_profiles_use_original_person_and_space(
             source_type="automatic",
         )
     )
-    host = HostPluginContext(
+    host = plugin_context(
+        env.harness.database,
         plugin_id="test.tg-profiles",
         approved_permissions=(
             PluginPermission.PERSON_CURRENT_READ,
@@ -439,14 +441,12 @@ async def test_telegram_sdk_current_profiles_use_original_person_and_space(
             PluginPermission.MEMORY_GROUP_READ,
             PluginPermission.MEMORY_SEARCH,
         ),
-        services=PluginFacadeServices(
-            people=env.harness.profiles,
-            groups=env.harness.groups,
-            ledger=chat._ledger,
-            memories=facts,
-            memory_context=chat._memory_context,
-            runtime_config=chat._runtime_config,
-        ),
+        people=env.harness.profiles,
+        groups=env.harness.groups,
+        ledger=chat._ledger,
+        memories=facts,
+        memory_context=chat._memory_context,
+        runtime_config=chat._runtime_config,
     )
     try:
         with host.invocation_scope(host.plugin_id, runtime):
@@ -730,10 +730,12 @@ async def test_app_sdk_admin_grants_an_explicit_telegram_topic(
             await session.get(CanonicalPersonModel, source.require_actor().person_id)
         ).is_superuser = True
     repository = await install(database)
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="native-notification",
         approved_permissions=(PluginPermission.NOTIFICATION_PUBLISH,),
-        services=PluginFacadeServices(ledger=chat._ledger, notifications=repository),
+        ledger=chat._ledger,
+        notifications=repository,
     )
     target = NotificationTarget(
         target_type="group", target_id=conversation.space_id, conversation_id=conversation.id

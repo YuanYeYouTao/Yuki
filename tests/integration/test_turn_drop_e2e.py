@@ -62,13 +62,13 @@ from tests.integration.test_execution_continuity_e2e import (
 )
 from tests.integration.test_self_common_capabilities import runtime, self_actor
 from tests.support.background_authority import approve_background_plugin
+from tests.support.plugin_services import plugin_context
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.conversation.hydrate import require_primary_alias_for_conversation
 from yuki.persistence.models import ChatEventModel
 from yuki.plugin_host.background_turns import PluginBackgroundTurnWorker
 from yuki.plugin_host.db_models import PluginBackgroundTurnJobModel
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
 from yuki.plugin_host.main_turn import resume_plugin_work
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_wait import WorkWaitRepository
@@ -273,14 +273,13 @@ async def test_group_mention_queues_behind_plugin_background_turn(database, tmp_
 
 
 async def _sdk(database, env, harness, chat):
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.turn-drop-sdk",
         approved_permissions=(PluginPermission.AGENT_RUN,),
-        services=PluginFacadeServices(
-            ledger=harness.ledger,
-            agent_runner=chat.runtime.runner,
-            runtime_config=chat._runtime_config,
-        ),
+        ledger=harness.ledger,
+        agent_runner=chat.runtime.runner,
+        runtime_config=chat._runtime_config,
     )
     actor = await self_actor(database, env)
     async with database.read_session() as reader:
@@ -348,7 +347,7 @@ async def test_group_mention_queues_behind_resumed_sdk_work(database, tmp_path):
     row = await repository.get(first.data["work_id"])
 
     resumed = asyncio.create_task(
-        resume_plugin_work(lambda _: host, harness.ledger, row, json.loads(row["source_json"]))
+        resume_plugin_work(lambda _: host, row, json.loads(row["source_json"]))
     )
     facts, _ = await _user_during_plugin_turn(provider, harness, env, resumed, "resume", pause=3)
     facts["sdk_work_state"] = (await repository.get(row["id"]))["state"]
@@ -423,7 +422,7 @@ async def test_first_message_while_a_resumed_sdk_work_is_bound(database, tmp_pat
     row = await repository.get(first.data["work_id"])
 
     resumed = asyncio.create_task(
-        resume_plugin_work(lambda _: host, harness.ledger, row, json.loads(row["source_json"]))
+        resume_plugin_work(lambda _: host, row, json.loads(row["source_json"]))
     )
     try:
         facts, _ = await _user_during_plugin_turn(

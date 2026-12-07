@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 from tests.support.automation_unified_delivery_helpers import sent, setup_run
+from tests.support.plugin_services import plugin_context
 from tests.unit.test_app_messages import admin as admin
 from tests.unit.test_app_messages import app_env as app_env
 from tests.unit.test_app_messages import drain
@@ -25,7 +26,7 @@ from yuki.persistence.models import (
 )
 from yuki.persistence.people_repository import PeopleRepository
 from yuki.persistence.web_repository import WebSearchSourceRepository
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices, PluginInvocation
+from yuki.plugin_host.facades import PluginInvocation
 from yuki.tool_results.artifacts import ToolArtifactRepository
 from yuki.web.base import WebSearchError
 from yuki.web.models import WebMode, WebSearchResponse, WebSearchSource
@@ -208,10 +209,11 @@ async def test_plugin_search_grant_does_not_grant_page_read_and_revocation_still
         search=AsyncMock(return_value=WebSearchResponse("query", (source,), None, 0)),
         extract=AsyncMock(return_value=source),
     )
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.web-separation",
         approved_permissions=(PluginPermission.WEB_SEARCH,),
-        services=PluginFacadeServices(web_provider=web),
+        web_provider=web,
     )
     invocation = PluginInvocation(
         plugin_id=host.plugin_id,
@@ -223,6 +225,7 @@ async def test_plugin_search_grant_does_not_grant_page_read_and_revocation_still
         source_event_id=case.actor.event_id,
         conversation_id=case.actor.conversation_id,
         runtime_config=await case.chat._runtime_config.snapshot(),
+        platform=case.actor.platform,
     )
     with host.bind(invocation):
         assert (await host.web.search("query")).ok
@@ -230,10 +233,11 @@ async def test_plugin_search_grant_does_not_grant_page_read_and_revocation_still
             await host.web.read(source.url)
     web.search.assert_awaited_once()
     web.extract.assert_not_awaited()
-    reader = HostPluginContext(
+    reader = plugin_context(
+        database,
         plugin_id=host.plugin_id,
         approved_permissions=(PluginPermission.WEB_READ,),
-        services=PluginFacadeServices(web_provider=web),
+        web_provider=web,
     )
     with reader.bind(invocation):
         assert (await reader.web.read(source.url)).ok

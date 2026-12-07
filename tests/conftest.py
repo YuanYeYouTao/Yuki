@@ -318,7 +318,6 @@ def build_harness(
     from yuki.plugin_host.manager import PluginManager
     from yuki.plugin_host.repository import PluginInstallationRepository
     from yuki.runtime.work_repository import WorkRepository
-    from yuki.services.admin.config_admin import ConfigAdminService
     from yuki.services.admin.memory_admin import MemoryAdminService
     from yuki.services.admin.preference_admin import PreferenceAdminService
     from yuki.time.service import TimeContextService
@@ -413,7 +412,6 @@ def build_harness(
         runtime_config=runtime_config,
         memory_admin=memory_admin,
         preference_admin=PreferenceAdminService(memory_mutations=memory_admin),
-        config_admin=ConfigAdminService(runtime_config),
         vision_service=vision,
         automation_service=automation.service,
         automation_repository=automation.repository,

@@ -11,6 +11,7 @@ from tests.conftest import make_settings
 from tests.support.canonical_identity import ensure_person
 from tests.support.client_identity import client_identity_service
 from tests.support.person_merge import merge_persons
+from tests.support.plugin_services import plugin_context
 from tests.unit.test_memory_mutation import _context, _event, _service
 
 from yuki.admin.audit import AdminAuditService
@@ -34,7 +35,7 @@ from yuki.memory.subjects import ResolvedSubject
 from yuki.persistence.models import MemoryFactModel, MemoryMutationReceiptModel
 from yuki.plugin_host.capability_adapter import PluginCapabilityAdapter
 from yuki.plugin_host.extension_registry import ExtensionRegistry
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices, PluginInvocation
+from yuki.plugin_host.facades import PluginInvocation
 from yuki.plugin_host.repository import PluginInstallationRepository
 from yuki.runtime.origin import TurnOrigin
 from yuki.services.admin.memory_admin import MemoryAdminService
@@ -229,15 +230,14 @@ async def test_memory_search_rechecks_role_before_disclosing_awaited_result(
         with pytest.raises(PermissionError):
             await admin.search_person(actor, "1002", "private memory", person_id=target)
     else:
-        host = HostPluginContext(
+        host = plugin_context(
+            database,
             plugin_id="authority.memory",
             approved_permissions=(PluginPermission.MEMORY_SEARCH,),
-            services=PluginFacadeServices(
-                ledger=ledger,
-                memories=facts,
-                memory_context=admin._memory_context,
-                runtime_config=admin._runtime_config,
-            ),
+            ledger=ledger,
+            memories=facts,
+            memory_context=admin._memory_context,
+            runtime_config=admin._runtime_config,
         )
         incoming = InboundMessage(
             "original-private-search",
@@ -252,8 +252,12 @@ async def test_memory_search_rechecks_role_before_disclosing_awaited_result(
             conversation_id=event.canonical_conversation_id,
             presence_id=event.ingress_presence_id,
         )
-        invocation = PluginInvocation(
-            host.plugin_id, TurnOrigin.PLUGIN_SESSION, "9000", event.bot_user_id, inbound=incoming
+        invocation = PluginInvocation.from_inbound(
+            incoming,
+            plugin_id=host.plugin_id,
+            origin=TurnOrigin.PLUGIN_SESSION,
+            actor_user_id="9000",
+            bot_user_id=event.bot_user_id,
         )
         from yuki_plugin_sdk.errors import PluginPermissionError
 

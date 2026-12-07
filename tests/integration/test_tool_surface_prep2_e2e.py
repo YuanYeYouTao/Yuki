@@ -32,6 +32,7 @@ import pytest
 from sqlalchemy import select
 from tests.conftest import make_settings
 from tests.support.agent_backend import StubAgentBackend
+from tests.support.plugin_services import plugin_context
 from tests.support.work_runner_helpers import case, run, tool
 from tests.unit.test_history_dispatch_ownership import _scene, _tool
 
@@ -40,7 +41,6 @@ from yuki.domain.messages import ChatImage, ChatResponse, ChatTool
 from yuki.llm.fake import FakeLLMProvider
 from yuki.model_runtime.models import ModelCapability
 from yuki.persistence.models import ChatEventModel
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects
 from yuki.services.agent_tools import ToolRuntime
@@ -294,16 +294,15 @@ async def _plugin_host(database, tmp_path, provider, permissions):
         inbound=recovered.inbound(event, legacy_conversation_key="bot:80001:group:20001"),
         runtime_config=await chat._runtime_config.snapshot(),
     )
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.prep2",
         approved_permissions=(PluginPermission.AGENT_RUN, *permissions),
-        services=PluginFacadeServices(
-            approval_revision="prep2-approved-manifest",
-            ledger=harness.ledger,
-            social=env.service,
-            agent_runner=chat.runtime.runner,
-            runtime_config=chat._runtime_config,
-        ),
+        approval_revision="prep2-approved-manifest",
+        ledger=harness.ledger,
+        social=env.service,
+        agent_runner=chat.runtime.runner,
+        runtime_config=chat._runtime_config,
     )
     return env, harness, chat, source, host
 

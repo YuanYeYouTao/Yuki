@@ -6,11 +6,12 @@ from dataclasses import replace
 import pytest
 from sqlalchemy import select, update
 from tests.integration.test_self_common_capabilities import runtime, self_actor
+from tests.support.plugin_services import plugin_context, plugin_services
 from tests.support.runtime_execution import make_child_executor
 from tests.unit.test_history_dispatch_ownership import _scene, _tool
 
 from yuki.llm.fake import FakeLLMProvider
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
+from yuki.plugin_host.facades import HostPluginContext
 from yuki.runtime.work_budget_schema import budgets
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import work
@@ -26,7 +27,10 @@ async def test_sdk_child_recovers_original_self_source_and_current_plugin_grant(
     provider = FakeLLMProvider()
     env, harness, chat, _state, _message = await _scene(database, tmp_path, provider)
     database.subagents_enabled = True
-    services = PluginFacadeServices(
+    services = plugin_services(
+        database,
+        plugin_id="test.sdk-children",
+        approved_permissions=(PluginPermission.AGENT_RUN,),
         approval_revision="original-approval",
         ledger=harness.ledger,
         agent_runner=chat.runtime.runner,
@@ -158,15 +162,14 @@ async def test_sdk_message_child_keeps_original_plugin_origin_and_delegation(dat
         inbound=recovered.inbound(event, legacy_conversation_key="bot:80001:group:20001"),
         runtime_config=await chat._runtime_config.snapshot(),
     )
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.message-sdk",
         approved_permissions=(PluginPermission.AGENT_RUN, PluginPermission.MESSAGE_HISTORY_READ),
-        services=PluginFacadeServices(
-            approval_revision="original-approval",
-            ledger=harness.ledger,
-            agent_runner=chat.runtime.runner,
-            runtime_config=chat._runtime_config,
-        ),
+        approval_revision="original-approval",
+        ledger=harness.ledger,
+        agent_runner=chat.runtime.runner,
+        runtime_config=chat._runtime_config,
     )
     results = []
 

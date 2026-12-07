@@ -21,7 +21,7 @@ from yuki.identity.db_models import CanonicalPersonModel, PresenceModel
 from yuki.identity.person_identity import current_person_id
 from yuki.llm.base import LLMInvalidRequestError
 from yuki.memory.enums import MemoryScopeType
-from yuki.persistence.event_repository import EventLedgerRepository
+from yuki.persistence.database import Database
 from yuki.runtime.activation_outcome import ContextBoundaryChanged
 from yuki.runtime.context_preparation import prepare_context
 from yuki.runtime.origin import TurnOrigin
@@ -61,14 +61,14 @@ async def close_plugin_main_tasks(plugin_id: str) -> None:
 
 
 async def _original_plugin_work(
-    ledger: EventLedgerRepository,
+    database: Database,
     conversation_id: str | None,
     plugin_id: str,
     execution_id: str | None,
 ) -> dict[str, Any] | None:
     """Resolve the original durable invocation, independent of retired tool names."""
 
-    async with ledger._database.read_session() as session:
+    async with database.read_session() as session:
         originals = (
             (
                 await session.execute(
@@ -158,48 +158,41 @@ async def run_plugin_main_turn(
     try:
         return await asyncio.wait_for(asyncio.shield(task), timeout=CALLBACK_WAIT_SECONDS)
     except TimeoutError:
-        ledger = host._services.ledger
-        if ledger is not None:
-            row = await _original_plugin_work(
-                ledger, runtime.canonical_conversation_id, host.plugin_id, execution_id
+        database = host._services.database
+        row = await _original_plugin_work(
+            database, runtime.canonical_conversation_id, host.plugin_id, execution_id
+        )
+        if row is not None:
+            return AgentRunResult(
+                text="",
+                tool_calls_used=0,
+                model_requests=0,
+                work_id=row["id"],
+                work_state=row["state"],
+                suppress_delivery=True,
             )
-            if row is not None:
-                return AgentRunResult(
-                    text="",
-                    tool_calls_used=0,
-                    model_requests=0,
-                    work_id=row["id"],
-                    work_state=row["state"],
-                    suppress_delivery=True,
-                )
         # No durable owner exists yet. Stop preparation instead of leaving an
         # unqueryable activation behind a timed-out plugin callback.
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-        if ledger is not None:
-            row = await _original_plugin_work(
-                ledger, runtime.canonical_conversation_id, host.plugin_id, execution_id
+        row = await _original_plugin_work(
+            database, runtime.canonical_conversation_id, host.plugin_id, execution_id
+        )
+        if row is not None:  # Admission raced with cancellation; keep its original ID.
+            return AgentRunResult(
+                text="",
+                tool_calls_used=0,
+                model_requests=0,
+                work_id=row["id"],
+                work_state=row["state"],
+                suppress_delivery=True,
             )
-            if row is not None:  # Admission raced with cancellation; keep its original ID.
-                return AgentRunResult(
-                    text="",
-                    tool_calls_used=0,
-                    model_requests=0,
-                    work_id=row["id"],
-                    work_state=row["state"],
-                    suppress_delivery=True,
-                )
         raise PluginPermissionError(
             "plugin main Agent preparation timed out; no work accepted"
         ) from None
     except asyncio.CancelledError:
-        ledger = host._services.ledger
-        row = (
-            await _original_plugin_work(
-                ledger, runtime.canonical_conversation_id, host.plugin_id, execution_id
-            )
-            if ledger is not None
-            else None
+        row = await _original_plugin_work(
+            host._services.database, runtime.canonical_conversation_id, host.plugin_id, execution_id
         )
         if row is None:
             task.cancel()
@@ -223,11 +216,11 @@ async def _execute_plugin_main_turn(
 ) -> AgentRunResult:
     """Keep SDK reads/effects narrow; never synthesize a user or transport target."""
 
-    runner = host._services.agent_runner
-    contract = runner.main_contract if runner is not None else None
+    contract = host._services.agent_runner.main_contract
     ledger = host._services.ledger
+    database = host._services.database
     inbound = invocation.inbound
-    if contract is None or ledger is None:
+    if contract is None:
         raise PluginPermissionError("Yuki Main Agent services are unavailable")
     with contract.chat.runtime.executions.track():
         from yuki.plugin_host.facades import _invocation_actor
@@ -278,7 +271,7 @@ async def _execute_plugin_main_turn(
             if host._require(permission) is not invocation:
                 raise LLMInvalidRequestError("plugin invocation changed before model request")
 
-            async with ledger._database.read_session() as session:
+            async with database.read_session() as session:
                 person = (
                     await session.get(CanonicalPersonModel, actor.person_id)
                     if actor.person_id is not None
@@ -323,7 +316,7 @@ async def _execute_plugin_main_turn(
                     raise PluginPermissionError("plugin event source changed")
             elif execution_source is not None:
                 recovered = await recover_execution_source(
-                    ledger._database,
+                    database,
                     cast(str, version.conversation_id),
                     execution_source,
                     request_id=actor.execution_id,
@@ -347,7 +340,7 @@ async def _execute_plugin_main_turn(
         previous = None
         if control is None:
             previous = await _original_plugin_work(
-                ledger, version.conversation_id, host.plugin_id, runtime.execution_id
+                database, version.conversation_id, host.plugin_id, runtime.execution_id
             )
         result = await main.read_result(
             replace(
@@ -388,7 +381,7 @@ async def _execute_plugin_main_turn(
             "bot_user_id": invocation.bot_user_id,
             "actor_is_superuser": runtime.actor_is_superuser,
         }
-        repository = WorkRepository(ledger._database)
+        repository = WorkRepository(database)
         boundary = (
             json.loads(previous["source_json"])["execution_boundary"]
             if previous is not None
@@ -575,7 +568,6 @@ async def _execute_plugin_main_turn(
 
 async def resume_plugin_work(
     lookup_host: Callable[[str], HostPluginContext | None],
-    ledger: EventLedgerRepository,
     work: dict[str, Any],
     source: dict[str, Any],
 ) -> None:
@@ -589,13 +581,14 @@ async def resume_plugin_work(
     if source.get("approval_revision") != host._services.approval_revision:
         raise PluginPermissionError("plugin approved version changed")
     permission = PluginPermission(source["permission"])
+    database = host._services.database
     inbound = None
     if source.get("trigger_event_id") is not None:
-        event = await ledger.get_event(source["trigger_event_id"])
+        event = await host._services.ledger.get_event(source["trigger_event_id"])
         if event is None or event.canonical_conversation_id != work["conversation_id"]:
             raise PluginPermissionError("plugin work source is unavailable")
 
-        async with ledger._database.read_session() as session:
+        async with database.read_session() as session:
             presence = await session.get(PresenceModel, event.ingress_presence_id)
         if presence is None:
             raise PluginPermissionError("plugin work source is unavailable")
@@ -648,27 +641,42 @@ async def resume_plugin_work(
     )
     if actor is not None and source.get("execution_source") is not None:
         recovered = await recover_execution_source(
-            ledger._database,
+            database,
             work["conversation_id"],
             source["execution_source"],
             request_id=actor.execution_id,
         )
         actor = cast(SelfTaskSource | AutomationTaskSource, recovered).actor(actor.execution_id)
-    invocation = PluginInvocation(
-        plugin_id=source["plugin_id"],
-        origin=TurnOrigin.PLUGIN_SESSION,
-        actor_user_id=actor.user_id if actor is not None else source["actor_user_id"],
-        bot_user_id=source["bot_user_id"],
-        actor_person_id=actor.person_id if actor is not None else source.get("actor_person_id"),
-        actor=actor,
-        execution_source=source.get("execution_source"),
-        inbound=inbound,
-        source_event_id=source.get("trigger_event_id"),
-        person_id=source.get("person_id"),
-        space_id=source.get("space_id"),
-        presence_id=source.get("presence_id"),
-        conversation_id=work["conversation_id"],
-        legacy_conversation_key=source["conversation_key"],
+    actor_user_id = actor.user_id if actor is not None else source["actor_user_id"]
+    invocation = (
+        PluginInvocation.from_inbound(
+            inbound,
+            plugin_id=source["plugin_id"],
+            origin=TurnOrigin.PLUGIN_SESSION,
+            actor_user_id=actor_user_id,
+            bot_user_id=source["bot_user_id"],
+            actor=actor,
+            execution_source=source.get("execution_source"),
+            source_event_id=source.get("trigger_event_id"),
+            legacy_conversation_key=source["conversation_key"],
+        )
+        if inbound is not None
+        else PluginInvocation(
+            plugin_id=source["plugin_id"],
+            origin=TurnOrigin.PLUGIN_SESSION,
+            actor_user_id=actor_user_id,
+            bot_user_id=source["bot_user_id"],
+            actor_person_id=actor.person_id if actor is not None else source.get("actor_person_id"),
+            actor=actor,
+            execution_source=source.get("execution_source"),
+            source_event_id=source.get("trigger_event_id"),
+            person_id=source.get("person_id"),
+            space_id=source.get("space_id"),
+            presence_id=source.get("presence_id"),
+            conversation_id=work["conversation_id"],
+            legacy_conversation_key=source["conversation_key"],
+            platform=actor.platform if actor is not None else "",
+        )
     )
     async with host.bind(invocation):
         runner, runtime = await _agent_dependencies(host, invocation)
@@ -684,7 +692,7 @@ async def resume_plugin_work(
         async with (
             contract.chat._concurrency.conversation(invocation.conversation_key),
             activate_work(
-                WorkRepository(ledger._database),
+                WorkRepository(database),
                 work["conversation_id"],
                 work["generation"],
                 work["source_key"],

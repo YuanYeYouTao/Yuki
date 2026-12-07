@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from tests.support.plugin_services import plugin_context
 
 from yuki import __version__
 from yuki.plugin_host.config import BoundConfigFacade
@@ -13,7 +14,6 @@ from yuki.plugin_host.configuration_service import (
 from yuki.plugin_host.discovery import PluginDiscovery
 from yuki.plugin_host.event_bus import PluginEventBus
 from yuki.plugin_host.extension_registry import ExtensionKind, ExtensionRegistry
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
 from yuki.plugin_host.loader import PluginLoader
 from yuki.plugin_host.manager import PluginManagementRejected, PluginManager
 from yuki.plugin_host.repository import PluginConfigRepository, PluginInstallationRepository
@@ -79,19 +79,18 @@ def manager_for(database, root):
     configs = PluginConfigRepository(database)
 
     def context(manifest, permissions):
-        return HostPluginContext(
+        return plugin_context(
+            database,
             plugin_id=manifest.id,
             approved_permissions=permissions,
-            services=PluginFacadeServices(
-                approval_revision=manifest.manifest_hash,
-                config_factory=lambda person, space: BoundConfigFacade(
-                    repository=configs,
-                    plugin_id=manifest.id,
-                    approved_permissions=permissions,
-                    schema=manager.configuration_schema(manifest.id),
-                    current_user_id=person,
-                    current_group_id=space,
-                ),
+            approval_revision=manifest.manifest_hash,
+            config_factory=lambda person, space: BoundConfigFacade(
+                repository=configs,
+                plugin_id=manifest.id,
+                approved_permissions=permissions,
+                schema=manager.configuration_schema(manifest.id),
+                current_user_id=person,
+                current_group_id=space,
             ),
         )
 

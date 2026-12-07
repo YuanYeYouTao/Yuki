@@ -346,7 +346,7 @@ class ApplicationContainer:
             if source.get("owner") == "plugin_background":
                 await self.plugin_background_turns.resume_work(work, source)
             else:
-                await resume_plugin_work(self._plugin_contexts.get, self.ledger, work, source)
+                await resume_plugin_work(self._plugin_contexts.get, work, source)
 
         self.work_resumer = WorkResumer(
             works,
@@ -556,7 +556,6 @@ class ApplicationContainer:
             memory_admin=self.memory_admin,
             memory_rebuild=self.memory_rebuild_service,
             preference_admin=admin.preferences,
-            config_admin=admin.config,
             vision_service=media.vision,
             automation_service=self.automation,
             automation_repository=self.automation_repository,
@@ -733,6 +732,7 @@ class ApplicationContainer:
             services=PluginFacadeServices(
                 social=self.social_service,
                 approval_revision=manifest.manifest_hash,
+                database=self.database,
                 ledger=self.ledger,
                 people=self.people,
                 groups=self.groups,
@@ -799,12 +799,12 @@ class ApplicationContainer:
         if context is None:
             raise RuntimeError("plugin is not running")
         return context.bind(
-            PluginInvocation(
+            PluginInvocation.from_inbound(
+                message,
                 plugin_id=plugin_id,
                 origin=origin,
                 actor_user_id=message.sender.user_id,
                 bot_user_id=message.bot_user_id or "unknown-bot",
-                inbound=message,
                 runtime_config=runtime,
             )
         )

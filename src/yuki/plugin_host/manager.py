@@ -705,8 +705,12 @@ class PluginManager:
                     try:
                         async with asyncio.timeout(self._stop_timeout):
                             await loaded.instance.stop()
-                    except (Exception, asyncio.CancelledError):
-                        pass
+                    except (Exception, asyncio.CancelledError) as exc:
+                        logger.warning(
+                            "plugin_start_rollback_stop_failed plugin_id=%s error_category=%s",
+                            plugin_id,
+                            "stop_timeout" if isinstance(exc, TimeoutError) else type(exc).__name__,
+                        )
             finally:
                 try:
                     managed_context = managed.context if managed is not None else context
