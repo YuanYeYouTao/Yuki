@@ -109,9 +109,6 @@ class EventLedgerRepository:
         self._memory_eligibility = MemoryEventEligibilityPolicy()
         self._writer = ScopedEventLedgerUnitOfWork(database)
 
-    def set_scoped_writer(self, writer: ScopedEventLedgerUnitOfWork) -> None:
-        self._writer = writer
-
     async def maximum_event_id(self, *, session: AsyncSession | None = None) -> int:
         async with optional_session(self._database, session, write=False) as active:
             return int(await active.scalar(select(func.max(ChatEventModel.id))) or 0)

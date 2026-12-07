@@ -223,7 +223,6 @@ def build_harness(
     )
     scoped_events = ScopedEventLedgerUnitOfWork(database)
     ledger = EventLedgerRepository(database)
-    ledger.set_scoped_writer(scoped_events)
     conversation_scopes = ConversationScopeRepository(database)
     memories = MemoryFactService(MemoryFactRepository(database))
     vision = (
