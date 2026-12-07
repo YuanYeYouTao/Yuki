@@ -366,29 +366,23 @@ class MemoryMutationService:
                 raise ValueError("an explicit memory must remain the dream anchor")
 
         requested, applied = self._dream_receipt_operations(operation_type)
-        fingerprint_payload = {
-            "operation_id": dream_operation_id,
-            "operation": operation_type.value,
-            "sources": [item.id for item in sources],
-            "anchor": anchor.id if anchor else None,
-            "content": content,
-            "recompose_outputs": [
-                {
-                    "sources": [item.id for item in output.source_facts],
-                    "content": output.content,
-                    "importance": output.importance,
-                }
-                for output in recompose_outputs
-            ],
-        }
-        fingerprint = hashlib.sha256(
-            json.dumps(
-                fingerprint_payload,
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode()
-        ).hexdigest()
+        fingerprint = _fingerprint(
+            {
+                "operation_id": dream_operation_id,
+                "operation": operation_type.value,
+                "sources": [item.id for item in sources],
+                "anchor": anchor.id if anchor else None,
+                "content": content,
+                "recompose_outputs": [
+                    {
+                        "sources": [item.id for item in output.source_facts],
+                        "content": output.content,
+                        "importance": output.importance,
+                    }
+                    for output in recompose_outputs
+                ],
+            }
+        )
         existing = await self._receipts.find(
             idempotency_key=fingerprint,
             session=session,
@@ -698,7 +692,7 @@ class MemoryMutationService:
         added_relation_ids = tuple(
             sorted(session.info["memory_added_relation_ids"][before_relation_offset:])
         )
-        finalized = await self._receipts.finalize(
+        await self._receipts.finalize(
             receipt.id,
             applied_operation=applied if changed else MemoryMutationAppliedOperation.NOOP,
             old_fact_id=sources[0].id,
@@ -707,7 +701,6 @@ class MemoryMutationService:
             reason_code=reason_code,
             session=session,
         )
-        _ = finalized
         return DreamMutationResult(
             operation_id=dream_operation_id,
             output_fact_ids=output_fact_ids,
