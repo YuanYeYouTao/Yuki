@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from yuki.conversation.projections import current_checkpoint_query
 from yuki.conversation.scope import ConversationTurnSnapshot
@@ -21,7 +21,6 @@ async def load_prompt_snapshot(
     expected_turn: ConversationTurnSnapshot | None = None,
 ) -> ConversationPromptSnapshot:
     async with repository._database.read_session() as session:
-        await session.execute(text("BEGIN"))
         conversation, state = await repository._prompt_scope(session, scope, expected_turn)
         checkpoint = await session.scalar(current_checkpoint_query(conversation.id))
         coverage = (

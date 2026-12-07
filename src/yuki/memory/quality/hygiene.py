@@ -184,7 +184,6 @@ class MemoryProvenanceHygiene:
 
     async def _invalidate_page(self, fact_ids: tuple[int, ...]) -> int:
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             valid = await facts_with_valid_event_evidence(session, fact_ids)
             placeholders = ",".join(f":fact_{index}" for index in range(len(fact_ids)))
             params = {f"fact_{index}": value for index, value in enumerate(fact_ids)}

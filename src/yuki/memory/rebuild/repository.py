@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import exists, func, select, text, update
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -174,7 +174,6 @@ class MemoryRebuildRepository:
         async with self.database.read_session() as reader:
             # Both absence probes must describe one WAL snapshot. An empty
             # rebuild subsystem has no restart effects and needs no writer.
-            await reader.execute(text("BEGIN"))
             run = await reader.scalar(
                 select(MemoryRebuildRunModel.id)
                 .where(MemoryRebuildRunModel.status.in_(EXECUTING_STATUSES))
@@ -1022,8 +1021,6 @@ class MemoryRebuildRepository:
         person_id: str | None = None,
     ) -> PreparedRebuildForget:
         async with optional_session(self.database, session, write=False) as reader:
-            if session is None:
-                await reader.execute(text("BEGIN"))
             return await prepare_forget(reader, aliases, ownership, person_id=person_id)
 
     async def forget_people(

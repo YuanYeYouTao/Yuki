@@ -5,7 +5,7 @@ import json
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.integration.test_acp_runtime_integration import acp_runtime as acp_runtime
 from tests.integration.test_acp_runtime_integration import new_session, selected, settled
@@ -290,10 +290,8 @@ async def test_results_use_a_new_snapshot_after_the_original_activation_exits(
     projection = env.app.client_api.prompts.projection
 
     async def finish_after_snapshot(*args, **kwargs):
-        # sqlite3 legacy SELECTs do not open a read transaction by themselves.
         # Exercise an actual retained WAL snapshot before the send can commit.
         reader = args[0]
-        await reader.execute(text("BEGIN"))
         assert await reader.scalar(select(work.c.state).where(work.c.id == work_id)) == "running"
         release.set()
         await asyncio.gather(*owners)

@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from pydantic import ValidationError
-from sqlalchemy import func, literal, or_, select, text
+from sqlalchemy import func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, load_only
 from yuki_participation.models import Effect, Feedback, Scope, SourceRef
@@ -80,7 +80,6 @@ async def _ordinary_bindings(
     if not turns:
         return prepared
     async with database.read_session() as session:
-        await session.execute(text("BEGIN"))
         admissions: list[OrdinaryAdmission] = []
         ids = tuple(turns)
         for start in range(0, len(ids), 128):
@@ -206,7 +205,6 @@ def _logical_social_effects(
 
 async def scope_social_rows(database: Database, conversation_id: str) -> list[SocialOperationModel]:
     async with database.read_session() as session:
-        await session.execute(text("BEGIN"))
         rows = list(
             await session.scalars(
                 select(SocialOperationModel)
@@ -307,7 +305,6 @@ async def sync_scope_effects(
     valid_anchors: dict[SourceRef, bool] = {}
     if output_ids and ordinary:
         async with database.read_session() as session:
-            await session.execute(text("BEGIN"))
             for start in range(0, len(output_ids), 128):
                 valid_outputs.update(
                     await session.scalars(
@@ -750,7 +747,6 @@ async def _commit_pending(
     # Hot producers cannot monopolize a tick; remaining refs stay in factual tables.
     for _ in range(4):
         async with database.read_session() as session:
-            await session.execute(text("BEGIN"))
             facts = await _read_facts(repository, (run_id,), session, live=live)
         if not facts:
             return None
@@ -801,7 +797,6 @@ async def _commit_pending(
                 prepared=feedback,
             )
     async with database.read_session() as session:
-        await session.execute(text("BEGIN"))
         facts = await _read_facts(repository, (run_id,), session, live=live)
         return facts[0] if facts else None
 
@@ -820,7 +815,6 @@ async def settle_runs(
     # Bound parameters and snapshot lifetime even for the active outbox's 128 entries.
     for start in range(0, len(runs), 16):
         async with database.read_session() as session:
-            await session.execute(text("BEGIN"))
             facts.extend(
                 await _read_facts(
                     repository,

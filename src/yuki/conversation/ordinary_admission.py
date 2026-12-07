@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from uuid import uuid4
 
-from sqlalchemy import and_, case, false, func, or_, select, text
+from sqlalchemy import and_, case, false, func, or_, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -279,10 +279,7 @@ class OrdinaryAdmissionRepository:
             query = query.where(a.conversation_id == conversation_id)
         if generation is not None:
             query = query.where(a.generation == generation)
-        owned = session is None
         async with optional_session(self.database, session, write=False) as active:
-            if owned:
-                await active.execute(text("BEGIN"))
             rows = (await active.execute(query)).all()
             return tuple(
                 (row, event)

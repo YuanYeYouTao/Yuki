@@ -19,7 +19,7 @@ from typing import Any, cast
 from uuid import uuid4
 from weakref import WeakKeyDictionary, WeakSet, WeakValueDictionary
 
-from sqlalchemy import and_, func, or_, select, text, tuple_, update
+from sqlalchemy import and_, func, or_, select, tuple_, update
 
 from yuki.admin.models import VisionRuntimeConfig
 from yuki.capabilities.media import PreparedMediaData
@@ -507,7 +507,6 @@ class ConversationMediaService:
         )
         model = ConversationMediaItemModel
         async with self.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             rows = (
                 await session.scalars(
                     select(model)

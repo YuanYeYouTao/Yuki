@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.conversation.observations import validate_observations
@@ -212,11 +212,9 @@ class WorkSourceGuard:
         work_session = control.session if control is not None else None
         version = self.version
         cross_ids: set[int] = set()
-        # aiosqlite's legacy transaction mode does not BEGIN for SELECT. Establish
-        # one real read snapshot, without reserving the writer during scans/hashing.
+        # One read snapshot, without reserving the writer during scans/hashing.
         with model_detail("source_guard_read"):
             async with source_database.read_session() as session:
-                await session.execute(text("BEGIN"))
                 source = await session.get(CanonicalConversationModel, version.conversation_id)
                 if source is None or (source.generation, source.starts_after_event_id) != (
                     version.generation,
@@ -385,7 +383,6 @@ class WorkSourceGuard:
         cross_values: dict[int, tuple[Any, ...]] = {}
         with model_detail("source_guard_final_read"):
             async with source_database.read_session() as session:
-                await session.execute(text("BEGIN"))
                 if control is not None:
                     await control.repository._assert_lease_readonly(session, control.lease)
                 current = await session.get(CanonicalConversationModel, version.conversation_id)

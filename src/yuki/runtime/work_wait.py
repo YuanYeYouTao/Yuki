@@ -23,7 +23,6 @@ from sqlalchemy import (
     func,
     literal,
     select,
-    text,
     tuple_,
     update,
     values,
@@ -745,7 +744,6 @@ class WorkWaitRepository:
     ) -> WorkInputMatch | None:
         """Prepare quoted/personal replies and conversation waits in one read view."""
         async with self.repository.database.read_session() as observer:
-            await observer.execute(text("BEGIN"))
             source = (
                 await observer.execute(
                     select(

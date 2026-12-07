@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import ValidationError
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -999,7 +999,6 @@ class SocialService:
         self, parent: SocialReceipt, context: SocialContext
     ) -> dict[str, Any]:
         async with self.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             result = await self.receipts.delivery_facts(
                 session,
                 parent.operation_id,

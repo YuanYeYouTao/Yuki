@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from sqlalchemy import and_, func, or_, select, text, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -934,7 +934,6 @@ class AgentRepository:
         )
         while True:
             async with self.database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 sources = (await reader.execute(source_query)).all()
                 work_ids = {work_id for _, work_id in sources if work_id is not None}
                 prepared_waits = {
@@ -1300,7 +1299,6 @@ class AgentRepository:
         event_id = f"transport:{connection_id}:device_offline"
         while True:
             async with self.database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 operations = list(await reader.scalars(query))
                 prepared = {
                     cast(str, row.work_id): await waits.prepare_external_action(

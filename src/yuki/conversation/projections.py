@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from sqlalchemy import Select, func, select, text, update
+from sqlalchemy import Select, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
@@ -182,7 +182,6 @@ class PromptProjectionRepository:
     ) -> ProjectionSnapshot | None:
         if session is None:
             async with self.database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 return await self.read(view_key, session=reader)
         row = await session.scalar(
             select(PromptProjectionModel)
@@ -263,7 +262,6 @@ class PromptProjectionRepository:
 
     async def read_checkpoint(self, conversation_id: str) -> ProjectionSnapshot | None:
         async with self.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             row = await session.scalar(current_checkpoint_query(conversation_id))
             return await self.read_row(session, row) if row else None
 
@@ -326,7 +324,6 @@ class PromptProjectionRepository:
 
         with model_detail("projection_sources_read"):
             async with self.database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 prepared_privacy = await privacy_generation(reader)
                 owner = await reader.get(CanonicalConversationModel, conversation_id)
                 if owner is None or (

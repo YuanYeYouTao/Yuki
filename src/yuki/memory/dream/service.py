@@ -12,7 +12,6 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.config import Settings
@@ -192,7 +191,6 @@ class DreamService:
     async def rollback_operation(self, public_id: str) -> bool:
         mutation_id = str(uuid.uuid4())
         async with self._facts.repository.database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             prepared = await self._mutations.prepare_dream_rollback(public_id, session=reader)
         if prepared is None:
             return False
@@ -350,7 +348,6 @@ class DreamService:
         operation_public_ids = tuple(str(uuid.uuid4()) for _ in output.actions)
         mutation_ids = tuple(str(uuid.uuid4()) for _ in output.actions)
         async with self._facts.repository.database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             prepared = await self._facts.prepare_write(
                 tuple(fact.id for fact in ref_map.values()),
                 targets=tuple(ref_map.values()),
@@ -684,7 +681,6 @@ class DreamService:
     ) -> tuple[DreamInput, dict[str, MemoryFact], str]:
         if session is None:
             async with self._facts.repository.database.read_session() as owned:
-                await owned.execute(text("BEGIN"))
                 return await self._input(facts, session=owned)
         await self._facts.repository.prepare_evidence_rows(
             tuple(fact.id for fact in facts), session=session

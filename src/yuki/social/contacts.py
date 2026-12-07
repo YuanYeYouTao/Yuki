@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import or_, select, text, true
+from sqlalchemy import or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
@@ -142,7 +142,6 @@ async def read_contacts(
     request = ContactsQuery.model_validate(arguments)
     source = HistorySource(platform=request.platform) if request.platform else None
     async with service.database.read_session() as session:
-        await session.execute(text("BEGIN"))
         has_more = False
         if request.target is not None:
             kind, raw = await contact_subject(session, request.target)

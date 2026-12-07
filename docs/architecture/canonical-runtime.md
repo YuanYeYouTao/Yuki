@@ -284,8 +284,9 @@ operator CLI → Admin API ────────────────┘
 ## 数据库与安全边界
 
 主库通过同一个 Database 的 `immediate_session()` 准入 writer，FIFO 等待发生在连接 checkout
-和 `BEGIN IMMEDIATE` 之前。`read_session()` 不自动 flush、提交或接纳写者；多次查询需要同一
-WAL 快照时显式 `BEGIN`。组合操作传入当前 session，由最外层持有提交，内层不另开 owner。
+和 `BEGIN IMMEDIATE` 之前。`read_session()` 自己发 `BEGIN`，同一 reader 的多次查询读同一
+WAL 快照；它不自动 flush、提交或接纳写者，调用方不再手写 `BEGIN`。等待模型、网络或文件 I/O 前
+先关闭 reader。组合操作传入当前 session，由最外层持有提交，内层不另开 owner。
 已有身份、Conversation 和别名的入站接纳保持纯读，只有缺失的目标才进入短写并复核不存在条件。
 首次消息入账的正文、分词、账号观察和 transient 事件在准入前准备，writer 重绑当前行后，
 原 receipt、事件、媒体索引、FTS 和水位一次提交。重复原 receipt 保纯读回放。

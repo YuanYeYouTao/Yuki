@@ -194,7 +194,6 @@ async def test_invalid_legacy_json_rolls_back_entire_privacy_transaction(databas
 @pytest.mark.parametrize("change", ["event", "audit", "redaction"])
 async def test_prepared_forget_rejects_actual_new_sources_before_dml(database, change):
     from sqlalchemy import event as sql_event
-    from sqlalchemy import text
 
     from yuki.identity.canonical_repository import find_identity_binding
     from yuki.persistence.people_repository import PrivacyPreparationChanged
@@ -212,7 +211,6 @@ async def test_prepared_forget_rejects_actual_new_sources_before_dml(database, c
         segments=({"type": "at", "data": {"qq": "1001"}},),
     )
     async with database.read_session() as reader:
-        await reader.execute(text("BEGIN"))
         person = (await find_identity_binding(reader, "1001")).person_id
         prepared = await repository.prepare_person_forget(person, session=reader)
     if change == "event":

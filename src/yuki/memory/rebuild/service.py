@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 from weakref import WeakSet
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -773,7 +773,6 @@ class MemoryRebuildService:
                 )
 
                 async with self.repository.database.read_session() as reader:
-                    await reader.execute(text("BEGIN"))
                     evidence_preparation = await self.processor._facts.prepare_write(
                         (),
                         targets=(validated.fact,),

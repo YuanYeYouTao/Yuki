@@ -12,7 +12,6 @@ from functools import partial
 from typing import Any, cast
 from uuid import uuid4
 
-from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -306,7 +305,6 @@ class CanonicalIngressUnitOfWork:
             return _event_record(row, segments=tuple(segments))
 
         async with self._database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             existing = await _existing_claimed_event(
                 reader,
                 scope=scope,
@@ -331,7 +329,6 @@ class CanonicalIngressUnitOfWork:
         if prepared_terms is None:
             prepared_terms = await asyncio.to_thread(prepare_terms, message.text)
         async with self._database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             return await self._prepare_inbound(
                 reader,
                 message,
@@ -593,7 +590,6 @@ class CanonicalIngressUnitOfWork:
             return await append(session)
         while True:
             async with self._database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 existing = await _existing_claimed_event(
                     reader,
                     scope=scope,

@@ -20,12 +20,10 @@ from yuki.persistence.people_repository import PeopleRepository
 
 
 async def merge_people(database, source, target):
-    from sqlalchemy import text
 
     from yuki.identity.person_identity import merge_persons, prepare_person_merge
 
     async with database.read_session() as reader:
-        await reader.execute(text("BEGIN"))
         prepared = await prepare_person_merge(reader, source, target)
     async with database.immediate_session() as writer:
         return await merge_persons(writer, source, target, prepared=prepared)

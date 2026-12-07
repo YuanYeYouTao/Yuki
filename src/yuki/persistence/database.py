@@ -172,7 +172,11 @@ class Database:
 
     @asynccontextmanager
     async def read_session(self) -> AsyncIterator[AsyncSession]:
-        """Own a reader without auto-commit; caller-owned sessions keep their mode."""
+        """Own one read snapshot without auto-commit; caller-owned sessions keep their mode.
+
+        pysqlite's legacy mode never begins for SELECT, so the reader begins
+        explicitly: every statement reads the snapshot of its first SELECT.
+        """
         session = self._sessions(autoflush=False)
         connection: AsyncConnection | None = None
         driver: SQLiteConnection | None = None
@@ -188,6 +192,7 @@ class Database:
                 driver = owned_driver
             if cancellation is not None:
                 raise cancellation
+            await session.execute(text("BEGIN"))
             yield session
         except BaseException as original:
             failure = original

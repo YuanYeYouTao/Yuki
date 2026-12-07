@@ -19,7 +19,8 @@ from yuki.runtime.work_source import parse_work_source
 
 def assert_read_only(statements):
     assert statements
-    assert all(sql.lstrip().upper().startswith("SELECT") for sql, _ in statements)
+    # A reader begins its own deferred snapshot; nothing else may run.
+    assert all(sql == "BEGIN" or sql.lstrip().upper().startswith("SELECT") for sql, _ in statements)
 
 
 async def test_busy_and_obsolete_acquire_do_not_queue_behind_an_unrelated_writer(

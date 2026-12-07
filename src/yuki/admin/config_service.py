@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from pydantic import ValidationError
-from sqlalchemy import Select, and_, delete, func, or_, select, text
+from sqlalchemy import Select, and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.admin.audit import AdminAuditService, AuditSubject, add_audit_event, event_from_model
@@ -198,10 +198,7 @@ class RuntimeConfigRepository:
         conditions: list[Any] = [
             RuntimeConfigOverrideModel.scope_type == ConfigScopeType.GLOBAL.value
         ]
-        owned = session is None
         async with optional_session(self._database, session, write=False) as session:
-            if owned:
-                await session.execute(text("BEGIN"))
             person_id = None
             for owner_id, model, kind, column in (
                 (
@@ -304,7 +301,6 @@ class RuntimeConfigRepository:
     ) -> tuple[tuple[RuntimeConfigOverrideRecord, ...], str | None, str | None]:
         """Resolve owners and their overrides once in this preparation's read view."""
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             return await self._read_relevant(session, user_id=user_id, group_id=group_id, keys=keys)
 
     async def _read_relevant(
@@ -1083,7 +1079,6 @@ class RuntimeConfigService:
 
     async def prepare_rollback(self, change_id: int) -> ConfigRollbackPreparation:
         async with self._database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             original = await self._audit.get(change_id, session=reader)
             values = (
                 await reader.execute(

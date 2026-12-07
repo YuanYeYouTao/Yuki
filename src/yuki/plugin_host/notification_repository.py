@@ -278,7 +278,6 @@ class PluginNotificationRepository:
         presence_id: str | None = None,
     ) -> BackgroundTargetGrantView:
         async with self._database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             await _grant_owners(reader, created_by_user_id=created_by_user_id, target=target)
             prepared_conversation = await _target_conversation(reader, target)
             prepared_presence = await _grant_presence(reader, prepared_conversation, presence_id)
@@ -1394,7 +1393,6 @@ class PluginNotificationRepository:
         category: str | None = None
         result: QueuedCanonicalContext | None = None
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             stored = await session.get(PluginBackgroundTurnJobModel, job.id)
             if work_id is not None:
                 if stored is None or stored.work_id is None:

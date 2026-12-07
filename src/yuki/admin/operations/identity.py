@@ -6,7 +6,6 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.admin.authority.command_types import (
@@ -129,7 +128,6 @@ class IdentityOperations:
 
         while True:
             async with self.database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 prepared = await self.people.prepare_person_forget(
                     person_id, session=reader, closed_resources=external
                 )
@@ -196,7 +194,6 @@ class IdentityOperations:
 
         while True:
             async with self.database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 previous = await self.identities.replay(
                     reader, principal.principal_id.text, request_id, bound
                 )

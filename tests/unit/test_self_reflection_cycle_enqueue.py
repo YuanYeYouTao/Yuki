@@ -44,7 +44,7 @@ async def test_existing_cycle_skips_snapshot_and_writer(database, monkeypatch, t
         with capture_sql(database) as statements:
             assert await asyncio.wait_for(repository.enqueue(**arguments), 0.5) == original
         assert statements and all(
-            sql.lstrip().upper().startswith("SELECT") for sql, _ in statements
+            sql == "BEGIN" or sql.lstrip().upper().startswith("SELECT") for sql, _ in statements
         )
 
     snapshot.assert_awaited_once()
@@ -85,7 +85,7 @@ async def test_existing_manual_cycle_still_validates_real_source(
                     0.5,
                 )
         assert statements and all(
-            sql.lstrip().upper().startswith("SELECT") for sql, _ in statements
+            sql == "BEGIN" or sql.lstrip().upper().startswith("SELECT") for sql, _ in statements
         )
 
     snapshot.assert_awaited_once()

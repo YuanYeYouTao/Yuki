@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import and_, func, literal_column, or_, select, text, tuple_, union
+from sqlalchemy import and_, func, literal_column, or_, select, tuple_, union
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.admin.authority.json_types import JsonValue
@@ -596,7 +596,6 @@ class ClientWorks:
 
     async def get(self, principal: ClientPrincipal, identity: str) -> dict[str, Any]:
         async with self.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             principal = await self.identity.require_principal(session, principal)
             row = await personal_work(session, principal.person_id, identity)
             result = (await self.public_many(session, [row]))[0]
@@ -618,7 +617,6 @@ class ClientWorks:
         ):
             raise ClientError("validation_error")
         async with self.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             current = await self.identity.require_principal(session, principal)
             query = root_work_query(current.person_id, group)
             if origin != "all":
@@ -659,7 +657,6 @@ class ClientWorks:
         if limit < 1:
             raise ClientError("validation_error")
         async with self.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             current = await self.identity.require_principal(session, principal)
             row = await personal_work(session, current.person_id, identity)
             # An opaque presentation ID is not a capability. Resource ACL remains above.

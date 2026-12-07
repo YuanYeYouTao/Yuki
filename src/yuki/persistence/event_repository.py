@@ -320,7 +320,6 @@ class EventLedgerRepository:
     ) -> tuple[ConversationReadVersion, tuple[EventRecord, ...]]:
         """Read the current generation, retaining its version for dispatch validation."""
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             version = await _read_version(session, scope)
             if version.conversation_id is None:
                 return version, ()
@@ -372,7 +371,6 @@ class EventLedgerRepository:
     ) -> tuple[ConversationReadVersion, tuple[EventRecord, ...]]:
         """Earliest new chat events and their generation from one read snapshot."""
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             version = await _read_version(session, scope)
             if version.conversation_id is None:
                 return version, ()
@@ -434,7 +432,6 @@ class EventLedgerRepository:
         """Return the bounded scope prefix preceding one ledger event id."""
 
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             version = await _read_version(session, scope)
             if version.conversation_id is None:
                 return ()
@@ -472,7 +469,6 @@ class EventLedgerRepository:
         A changed version returns no bodies so the caller can reject its plan.
         """
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             version = await _read_version(
                 session, expected.scope, conversation_id=expected.conversation_id
             )
@@ -617,8 +613,6 @@ class EventLedgerRepository:
             )
         async with optional_session(self._database, session, write=False) as active:
             with active.no_autoflush:
-                if session is None:
-                    await active.execute(text("BEGIN"))
                 connection = await active.connection()
                 raw = await connection.get_raw_connection()
                 driver = cast(SQLiteConnection, raw.driver_connection)
@@ -768,8 +762,6 @@ class EventLedgerRepository:
             raise ValueError("context counts must be nonnegative")
         async with optional_session(self._database, session, write=False) as active:
             with active.no_autoflush:
-                if session is None:
-                    await active.execute(text("BEGIN"))
                 conditions = self._history_conditions(conversation_id, event_kind, predicates)
                 connection = await active.connection()
                 raw = await connection.get_raw_connection()

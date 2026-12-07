@@ -212,7 +212,7 @@ async def test_original_plugin_session_accepts_current_same_human_but_not_foreig
 async def test_merge_preparation_tracks_conflict_members_and_only_discarded_values(
     database, change
 ):
-    from sqlalchemy import event, text, update
+    from sqlalchemy import event, update
 
     from yuki.identity.person_identity import (
         PersonMergePreparationChanged,
@@ -243,7 +243,6 @@ async def test_merge_preparation_tracks_conflict_members_and_only_discarded_valu
             value="old target value",
         )
     async with database.read_session() as reader:
-        await reader.execute(text("BEGIN"))
         prepared = await prepare_person_merge(reader, source, target)
     if change == "new_target":
         await repository.compare_and_set(

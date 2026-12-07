@@ -22,7 +22,6 @@ from sqlalchemy import (
     func,
     or_,
     select,
-    text,
     true,
     update,
 )
@@ -688,7 +687,6 @@ class PeopleRepository:
 
         while True:
             async with self._database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 prepared = await self.prepare_person_forget(
                     person_id, marker=marker, session=reader, closed_resources=external
                 )
@@ -709,7 +707,6 @@ class PeopleRepository:
         if client is None:
             return None
         async with self._database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             prepared = await self.prepare_person_forget(person_id, session=reader, marker=marker)
         if prepared is None or not prepared.resource_cleanup.has_external_resources:
             return None

@@ -7,7 +7,7 @@ import logging
 from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from yuki.capabilities.invocation import current_invocation
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
@@ -57,7 +57,6 @@ async def read_history(
     invocation = current_invocation.get()
     runtime = runtime if runtime is not None else invocation.runtime if invocation else None
     async with database.read_session() as session:
-        await session.execute(text("BEGIN"))
         operation = None
         anchor = None
         original_event_id = None
