@@ -38,6 +38,7 @@ from yuki.runtime.work_source import (
     MessageWorkSource,
     PluginBackgroundWorkSource,
     PluginInvocationWorkSource,
+    ReleasedWorkSource,
     RetiredEntrypointWorkSource,
     SelfWorkSource,
     WorkSource,
@@ -549,8 +550,9 @@ async def recover_execution_source(
             )
         case MessageWorkSource():
             return await recover_source(database, conversation_id, source, request_id=request_id)
-        case RetiredEntrypointWorkSource():
-            # Suspended by migration 0060: it names no owner the Host could revalidate.
+        case RetiredEntrypointWorkSource() | ReleasedWorkSource():
+            # Suspended by migration 0060, or released by the worker archive: it names no
+            # owner the Host could revalidate.
             raise ValueError(
                 "automation_task_source_changed"
                 if source.origin == "scheduled_automation"

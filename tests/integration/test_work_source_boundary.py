@@ -181,6 +181,8 @@ STORED = {
     "delegation_record": {**SELF, "work_id": "record", "parent_work_id": None},
     "retired_plugin_session": {"origin": "plugin_session", "generation": 1, "trigger_id": 5},
     "retired_automation": {"origin": "scheduled_automation", "generation": 1, "step_id": "s"},
+    # What the seven-day worker archive writes when it releases the worker's source.
+    "archived_worker": {},
 }
 
 
@@ -236,9 +238,7 @@ async def test_stored_source_that_is_not_a_known_authority_fails_at_the_boundary
 
 
 @pytest.mark.parametrize("case", sorted(STORED))
-async def test_every_stored_shape_parses_and_encodes_to_its_stored_bytes(
-    database, tmp_path, case
-):
+async def test_every_stored_shape_parses_and_encodes_to_its_stored_bytes(database, tmp_path, case):
     from yuki.runtime.work_source import parse_work_source
 
     env = await social_env(database, tmp_path)
