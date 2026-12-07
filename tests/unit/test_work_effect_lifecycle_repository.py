@@ -108,7 +108,7 @@ async def test_terminal_child_late_execution_receipt_settles_without_reviving_ch
     async def validate():
         assert await repo.valid(lease)
 
-    control = WorkControl(repo, lease, "lifecycle", {}, validate)
+    control = WorkControl(repo, lease, "lifecycle", message_source(), validate)
     control.current = await repo.get(identity)
     await control.reconcile_completed_children()
     assert (
