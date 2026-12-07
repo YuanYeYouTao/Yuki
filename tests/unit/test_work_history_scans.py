@@ -6,7 +6,10 @@ Failure cases written before the changes:
   generation, stays open; a finished Work, its worker row or a consumed input is rewritten;
   an open worker keeps its owner or lease; a pending or staged input of an older generation
   stays pending; the Work update walks every finished Work of the Conversation instead of
-  the open-Work index.
+  the open-Work index;
+* privacy purge: a blob only the purged Conversation's Work referenced survives; a blob
+  another Conversation's Work still references is deleted; the purge reads the whole media
+  table instead of the purged Work's references.
 
 Plans come from the statements the real calls issue, explained on the same database.
 """
@@ -15,10 +18,12 @@ import sqlite3
 from contextlib import closing, contextmanager
 
 from sqlalchemy import event, insert, select, update
+from tests.support.canonical_identity import ensure_space
 from tests.support.social_identity_cases import social_env
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
-from yuki.runtime.subagent_schema import children
+from yuki.conversation.hydrate import ensure_canonical_conversation
+from yuki.runtime.subagent_schema import children, media, media_refs
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import inputs, work
 
@@ -162,3 +167,51 @@ async def test_hard_boundary_rewrites_only_the_open_work_it_cancels(database, tm
     }
     plan = _plan(database, statements, "UPDATE runtime_work SET")
     assert any("ix_runtime_work_open_scope" in step for step in plan), plan
+
+
+async def test_privacy_purge_deletes_only_media_its_work_last_referenced(database, tmp_path):
+    env = await social_env(database, tmp_path)
+    purged = env.context.conversation_id
+    async with database.immediate_session() as writer:
+        space = await ensure_space(writer, "20002")
+        kept = (
+            await ensure_canonical_conversation(
+                writer, kind="space", primary_scope_key="bot:80001:group:20002", space_id=space
+            )
+        ).conversation_id
+        await writer.execute(
+            insert(work),
+            [
+                _work("purged-1", purged, 1, "completed"),
+                _work("purged-2", purged, 1, "running"),
+                _work("kept", kept, 1, "running"),
+            ],
+        )
+        blobs = ("only-purged", "both-purged", "shared", "only-kept")
+        await writer.execute(
+            insert(media), [dict(sha256=name.ljust(64, "0"), content=b"pixels") for name in blobs]
+        )
+        await writer.execute(
+            insert(media_refs),
+            [
+                dict(work_id=owner, sha256=name.ljust(64, "0"))
+                for owner, name in (
+                    ("purged-1", "only-purged"),
+                    ("purged-1", "both-purged"),
+                    ("purged-2", "both-purged"),
+                    ("purged-2", "shared"),
+                    ("kept", "shared"),
+                    ("kept", "only-kept"),
+                )
+            ],
+        )
+
+    with _issued(database) as statements:
+        async with database.immediate_session() as session:
+            await WorkRepository.purge_scope(session, purged)
+
+    async with database.read_session() as reader:
+        remaining = set(await reader.scalars(select(media.c.sha256)))
+    assert remaining == {"shared".ljust(64, "0"), "only-kept".ljust(64, "0")}
+    plan = _plan(database, statements, "DELETE FROM runtime_work_media ")
+    assert not any(step.startswith("SCAN runtime_work_media") for step in plan), plan

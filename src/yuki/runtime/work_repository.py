@@ -1533,9 +1533,21 @@ class WorkRepository:
             .where(work.c.conversation_id == conversation_id)
             .values(parent_work_id=None)
         )
+        # Deleting the Work cascades its media references; only blobs they held can
+        # become unreferenced here.
+        held = list(
+            await session.scalars(
+                select(media_refs.c.sha256).where(media_refs.c.work_id.in_(identities)).distinct()
+            )
+        )
         await session.execute(delete(work).where(work.c.conversation_id == conversation_id))
         await session.execute(
-            delete(media).where(media.c.sha256.not_in(select(media_refs.c.sha256)))
+            delete(media).where(
+                media.c.sha256.in_(
+                    select(func.json_each(json.dumps(held)).table_valued("value").c.value)
+                ),
+                media.c.sha256.not_in(select(media_refs.c.sha256)),
+            )
         )
         await session.execute(delete(scope).where(scope.c.conversation_id == conversation_id))
 
