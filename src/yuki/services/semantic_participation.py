@@ -1955,7 +1955,14 @@ class SemanticParticipationService:
                         raise result
                     logger.warning("participation_scope_failed category=%s", type(result).__name__)
             try:
-                await timer_wakeup(self)
+                self._timer_slot = await timer_wakeup(
+                    self.database,
+                    self.runtime_config,
+                    self.repository,
+                    self._dispatch,
+                    now=self._clock(),
+                    done=self._timer_slot,
+                )
             except Exception as exc:
                 logger.warning("self_timer_wakeup_failed category=%s", type(exc).__name__)
             await self._reconcile_outbox()
