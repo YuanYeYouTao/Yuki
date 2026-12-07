@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuki_participation.controller import Controller, original_actor
 from yuki_participation.models import (
     CandidateKind,
+    EventMention,
     Feedback,
     HostUnitOption,
     Proposal,
@@ -120,6 +121,7 @@ from yuki.services.participation_scope import (
 )
 from yuki.services.participation_snapshot import AsyncSnapshotStore
 from yuki.services.participation_trace import TracedSemanticObserver
+from yuki.services.policies import calls_by_name
 from yuki.services.self_wakeup import TIMER_NOTE, timer_wakeup
 
 logger = logging.getLogger(__name__)
@@ -1271,6 +1273,8 @@ class SemanticParticipationService:
                             label="已有参与边界的讨论",
                         )
                     )
+        # The rule reads the same validated spans the observer receives.
+        mentions = tuple(EventMention.model_validate(m) for m in mention_snapshots(row.segments))
         return ScopedEvent(
             scope=scene.scope,
             ref=ref,
@@ -1279,18 +1283,23 @@ class SemanticParticipationService:
             author=author,
             target=target,
             text=row.perceived_content,
-            mentions=mention_snapshots(row.segments),
+            mentions=mentions,
             at=timestamp(row.occurred_at),
             source_order=row.id,
             kind="human" if row.author_is_human() else "self",
             unit_ambiguous=row.author_is_human() and len(options) > 1,
             unit_options=tuple(options) if len(options) > 1 else (),
-            # Observation order only; a standalone name call is already a direct
-            # input (policies.calls_by_name), like a native @.
+            # Observation order only, by the same rule that makes a standalone name
+            # call a direct input: the current text outside native mention spans.
             observation_priority=row.author_is_human()
-            and any(
-                alias.casefold() in row.perceived_content.casefold()
-                for alias in self.settings.character_identity.aliases
+            and calls_by_name(
+                row.content,
+                (
+                    (mention.text_start, mention.text_end)
+                    for mention in mentions
+                    if mention.text_start is not None and mention.text_end is not None
+                ),
+                self.settings.character_identity.aliases,
             ),
         )
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -121,17 +122,19 @@ def _latin(character: str) -> bool:
     return character.isascii() and character.isalnum()
 
 
-def calls_by_name(message: InboundMessage, names: tuple[str, ...]) -> bool:
-    """Whether the current text calls one of the role's names outside native mentions.
+def calls_by_name(
+    text: str, mention_spans: Iterable[tuple[int, int]], names: Iterable[str]
+) -> bool:
+    """Whether the current message text calls one of the role's names outside native mentions.
 
     A Latin name edge may not touch another ASCII letter or digit; CJK names have no
     word separators. A native mention's text is its target's display name, not a call.
     """
 
-    text = list(message.text)
-    for mention in message.mentions:
-        text[mention.text_start : mention.text_end] = " " * (mention.text_end - mention.text_start)
-    folded = "".join(text).casefold()
+    masked = list(text)
+    for start, end in mention_spans:
+        masked[start:end] = " " * (end - start)
+    folded = "".join(masked).casefold()
     for name in names:
         name = name.strip().casefold()
         if name and re.search(
@@ -184,7 +187,11 @@ def evaluate_message(
         reason = "group_triggered"
     elif replies_to_bot(message, yuki_account_ids=yuki_account_ids):
         reason = "group_reply_to_bot"
-    elif calls_by_name(message, settings.character_identity.aliases):
+    elif calls_by_name(
+        message.text,
+        ((mention.text_start, mention.text_end) for mention in message.mentions),
+        settings.character_identity.aliases,
+    ):
         reason = "group_name_call"
     else:
         reason = ""
