@@ -6,7 +6,7 @@ import asyncio
 import logging
 import sqlite3
 import time
-from collections.abc import AsyncIterator, Awaitable, Iterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -111,10 +111,6 @@ class Database:
 
     def __init__(self, url: str) -> None:
         self.url = url
-        self._protocol_store_path: Path | None = None
-        self._protocol_storage_lock: asyncio.Lock | None = None
-        self._protocol_gc_iterator: Iterator[Path] | None = None
-        self._protocol_gc_lock: asyncio.Lock | None = None
         self._writer = asyncio.Lock()
         self._writer_failure: BaseException | None = None
         self._closed = False
