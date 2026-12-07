@@ -81,7 +81,7 @@ def bot_output(tmp_path, mode, level):
     environment = {
         key: value
         for key, value in os.environ.items()
-        if key not in {"LOG_LEVEL", "ONEBOT_ACCESS_TOKEN", "ENVIRONMENT"}
+        if key not in {"LOG_LEVEL", "ONEBOT_ACCESS_TOKEN", "ENVIRONMENT", "CI"}
     }
     result = subprocess.run(
         [
@@ -150,7 +150,7 @@ def test_debug_startup_keeps_credentials_out(tmp_path, mode):
     environment = {
         key: value
         for key, value in os.environ.items()
-        if key not in {"LOG_LEVEL", "ONEBOT_ACCESS_TOKEN", "ENVIRONMENT"}
+        if key not in {"LOG_LEVEL", "ONEBOT_ACCESS_TOKEN", "ENVIRONMENT", "CI"}
     }
     result = subprocess.run(
         [sys.executable, "-c", CONFIG_SCRIPT, mode, str(tmp_path / "yuki.db"), TOKEN],
