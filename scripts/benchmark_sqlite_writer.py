@@ -47,6 +47,15 @@ def reader(database):
     return database.read_session() if hasattr(database, "read_session") else database.sessions()
 
 
+async def begin_snapshot(session) -> None:
+    # Readers begin their own snapshot since #814; older checkouts still need BEGIN.
+    raw = await (await session.connection()).get_raw_connection()
+    if not raw.driver_connection.in_transaction:
+        from sqlalchemy import text
+
+        await session.execute(text("BEGIN"))
+
+
 def cpu_affinity(cores: int | None) -> dict[str, object]:
     """Set an optional real process limit, retaining the OS's allowed CPU set."""
     if os.name == "nt":
@@ -295,7 +304,7 @@ async def prepare_memory_load(database, args):
 
 
 async def prepare_people_load(database, args):
-    from sqlalchemy import insert, select, text, update
+    from sqlalchemy import insert, select, update
     from tests.support.canonical_identity import ensure_person, ensure_space
     from tests.unit.test_memory_mutation import _event, _service
 
@@ -412,7 +421,7 @@ async def prepare_people_load(database, args):
             assert await PeopleRepository(database).delete_person_id(family[0], *forget_args)
         elif prepared_api:
             async with reader(database) as session:
-                await session.execute(text("BEGIN"))
+                await begin_snapshot(session)
                 prepared = await person_identity.prepare_person_merge(session, family[0], target)
             async with database.immediate_session() as writer:
                 assert await merge(writer, family[0], target, prepared=prepared) == target
