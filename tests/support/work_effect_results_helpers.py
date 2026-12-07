@@ -2,6 +2,7 @@
 
 from tests.support.social_identity_cases import social_env
 from tests.support.work_session import WorkSession, invoke_tool
+from tests.support.work_sources import message_source
 
 from yuki.capabilities.results import ToolResultBudgeter
 from yuki.domain.messages import ChatMessage, ToolCall, ToolFunction
@@ -20,9 +21,9 @@ async def owned_session(database, tmp_path):
     async def valid():
         assert await repo.valid(lease)
 
-    control = WorkControl(repo, lease, "result-test", {}, valid)
+    control = WorkControl(repo, lease, "result-test", message_source(), valid)
     control.current = await repo.accept(
-        lease, source_key="result-test", source={}, goal="execute once"
+        lease, source_key="result-test", source=control.source, goal="execute once"
     )
     session = WorkSession(control, "result-test")
     task = ChatMessage("user", "execute once")

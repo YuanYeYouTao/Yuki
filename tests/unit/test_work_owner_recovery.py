@@ -32,6 +32,7 @@ from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_scheduler import WorkScheduler
 from yuki.runtime.work_schema_v1 import effects, inputs, journal, scope, work
+from yuki.runtime.work_source import parse_work_source
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.services.rate_limit import SlidingWindowRateLimiter
 from yuki.services.turn_transcript import TurnTranscript
@@ -187,7 +188,11 @@ async def test_expired_original_work_recovers_from_original_dispatch_facts(
             assert await repository.valid(lease)
 
         control = WorkControl(
-            repository, lease, original["source_key"], json.loads(original["source_json"]), validate
+            repository,
+            lease,
+            original["source_key"],
+            parse_work_source(original["source_json"]),
+            validate,
         )
         control.current = original
         async with database.read_session() as reader:
@@ -283,7 +288,7 @@ async def test_expired_original_work_recovers_from_original_dispatch_facts(
             repository,
             owner,
             original["source_key"],
-            json.loads(original["source_json"]),
+            parse_work_source(original["source_json"]),
             validate_owner,
         )
         with pytest.raises(WorkRecoveryDeferred) as interrupted:
@@ -315,7 +320,7 @@ async def test_expired_original_work_recovers_from_original_dispatch_facts(
         assert result.success
     if deferred is not None:
         await scheduler._resume.__self__._recover_preparation_failure(
-            original, json.loads(original["source_json"]), deferred
+            original, parse_work_source(original["source_json"]), deferred
         )
     else:
         await scheduler.drain_once()
@@ -561,7 +566,9 @@ async def test_wait_accepts_derived_source_metadata_but_fences_other_principal(d
     )
     registered = await waits.register(
         lease,
-        source={**control.source, "work_id": control.current["id"], "derived": True},
+        source=control.source.model_copy(
+            update={"work_id": control.current["id"], "derived": True}
+        ),
         call_key="derived-source",
         **args,
     )
@@ -569,7 +576,7 @@ async def test_wait_accepts_derived_source_metadata_but_fences_other_principal(d
     with pytest.raises(WorkConflict, match="wait_work_source_changed"):
         await waits.register(
             lease,
-            source={**control.source, "actor_person_id": "different-person"},
+            source=control.source.model_copy(update={"actor_person_id": "different-person"}),
             call_key="changed-owner",
             **args,
         )
@@ -624,21 +631,21 @@ async def test_message_recovery_uses_original_event_account_and_canonical_owner(
     await retry_due_now(database)
     async with database.read_session() as reader:
         original = dict((await reader.execute(select(work))).mappings().one())
-    source = json.loads(original["source_json"])
+    source = parse_work_source(original["source_json"])
     recovered = await recover_source(
         database,
         original["conversation_id"],
-        {**source, "actor_user_id": "old-derived-account"},
+        source.model_copy(update={"actor_user_id": "old-derived-account"}),
         request_id=original["id"],
     )
     assert recovered.actor_user_id == message.sender.user_id
-    assert recovered.actor_person_id == source["actor_person_id"]
-    assert recovered.event_id == source["trigger_event_id"]
+    assert recovered.actor_person_id == source.actor_person_id
+    assert recovered.event_id == source.trigger_event_id
     with pytest.raises(ValueError, match="task_source_identity_unavailable"):
         await recover_source(
             database,
             original["conversation_id"],
-            {**source, "actor_person_id": "different-owner"},
+            source.model_copy(update={"actor_person_id": "different-owner"}),
             request_id=original["id"],
         )
 

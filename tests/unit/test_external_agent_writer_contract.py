@@ -15,9 +15,9 @@ case = work_case
 
 
 async def owned(case):
-    env = await register_device(case.db, case.source["actor_person_id"])
+    env = await register_device(case.db, case.source.actor_person_id)
     env.source = {
-        **case.source,
+        **case.source.as_json(),
         "work_id": case.control.current["id"],
         "conversation_id": case.control.lease.conversation_id,
     }

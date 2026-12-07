@@ -17,6 +17,7 @@ from tests.support.legacy_conversation_seed import (
 )
 from tests.support.social_identity_cases import social_env
 from tests.support.work_runner_helpers import derive_business_child
+from tests.support.work_sources import message_source
 
 from yuki.automation.repository import AutomationRepository
 from yuki.persistence.database import Database
@@ -268,7 +269,7 @@ def test_fresh_and_0104_upgrade_preserve_work_identity_source_receipts_and_budge
                 repository = WorkRepository(database)
                 lease = await repository.acquire(env.context.conversation_id, 1)
                 parent = await repository.accept(
-                    lease, source_key="new-root", source={}, goal="new work"
+                    lease, source_key="new-root", source=message_source(), goal="new work"
                 )
                 derived = await derive_business_child(
                     repository, lease, parent["id"], "new-derived", "new subgoal"

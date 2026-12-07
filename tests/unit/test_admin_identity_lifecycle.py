@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
+from tests.support.work_sources import message_source
 from tests.unit.test_admin_api import admin as admin_fixture
 from tests.unit.test_admin_api import command, plugin_action
 
@@ -281,7 +282,7 @@ async def test_work_discovery_supplies_actual_revision_for_cancel(admin, databas
     row = await repository.accept(
         lease,
         source_key=f"operator-read:{uuid4()}",
-        source={"origin": "message", "owner": person},
+        source=message_source(actor_person_id=person),
         goal="A real accepted work",
     )
     await repository.release(lease)

@@ -141,12 +141,12 @@ async def test_native_control_original_result_without_run(
     case, action, response, expected_status, finished
 ):
     control = case.control
-    native = await register_device(case.db, case.source["actor_person_id"])
+    native = await register_device(case.db, case.source.actor_person_id)
     native.session = (
         await native.repository.remember_sessions(native.instance, native.actor, ["thread"])
     )["thread"]
     native.source = {
-        **case.source,
+        **case.source.as_json(),
         "work_id": control.current["id"],
         "conversation_id": control.lease.conversation_id,
     }
@@ -180,12 +180,12 @@ async def test_native_control_original_result_without_run(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mismatch", ["work_id", "action", "actor_person_id", "missing"])
 async def test_native_control_does_not_borrow_another_receipt(case, mismatch):
-    native = await register_device(case.db, case.source["actor_person_id"])
+    native = await register_device(case.db, case.source.actor_person_id)
     native.session = (
         await native.repository.remember_sessions(native.instance, native.actor, ["thread"])
     )["thread"]
     native.source = {
-        **case.source,
+        **case.source.as_json(),
         "work_id": case.control.current["id"],
         "conversation_id": case.control.lease.conversation_id,
     }
@@ -200,11 +200,11 @@ async def test_native_control_does_not_borrow_another_receipt(case, mismatch):
         )
         async with case.db.immediate_session() as writer:
             if mismatch == "actor_person_id":
-                source = {**case.source, "actor_person_id": "different-person"}
+                source = case.source.model_copy(update={"actor_person_id": "different-person"})
                 await writer.execute(
                     update(work)
                     .where(work.c.id == case.control.current["id"])
-                    .values(source_json=json.dumps(source))
+                    .values(source_json=source.encode())
                 )
             else:
                 await writer.execute(

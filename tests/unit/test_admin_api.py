@@ -16,6 +16,7 @@ from tests.integration.test_plugin_frozen_binding import write_plugin
 from tests.support.canonical_ingress import fixture_ingress
 from tests.support.client_identity import client_identity_service
 from tests.support.model_profiles import write_fake_profiles
+from tests.support.work_sources import message_source
 from tests.unit.test_admin_operator_access import operator_file
 
 from yuki import __version__
@@ -583,7 +584,7 @@ async def test_work_management_keeps_original_work_and_replays_one_revision(
     row = await repository.accept(
         lease,
         source_key="management-fixture",
-        source={"origin": "user_message"},
+        source=message_source(),
         goal="retain original execution",
     )
     if action == "resume":

@@ -180,7 +180,7 @@ async def test_device_profile_and_native_ids_never_merge_across_resources(databa
     ids = {native.session, second["native-thread"], third["native-thread"]}
     assert len(ids) == 3
     assert native.instance != same_person.instance != foreign.instance
-    own = await native.service.execute({"action": "list"}, "read-directory", native.source)
+    own = await native.service.execute({"action": "list"}, "read-directory", native.actor)
     assert {row["id"] for row in own["instances"]} == {native.instance, same_person.instance}
     with pytest.raises(ValueError, match="external_agent_not_found"):
         await native.repository.native_session(third["native-thread"], native.actor)
@@ -197,7 +197,7 @@ async def test_original_operation_key_preserves_unknown_and_rejects_changed_inte
     with pytest.raises(ValueError, match="external_agent_request_conflict"):
         await prepare(native, arguments={"action": "steer", "text": "different instruction"})
     view = await native.service.execute(
-        {"action": "get", "operation_id": original.id}, "read-original", native.source
+        {"action": "get", "operation_id": original.id}, "read-original", native.actor
     )
     assert view["status"] == "unknown" and view["uncertain"] and view["pending"]
     assert view["admitted"] is False
@@ -389,11 +389,11 @@ async def test_original_journal_query_distinguishes_missing_from_confirmed_failu
     connection = DeviceConnection(native.device["device_id"], Socket())
     await connect(native, connection)
     await native.service.execute(
-        {"action": "get", "operation_id": original.id}, "reconcile-original", native.source
+        {"action": "get", "operation_id": original.id}, "reconcile-original", native.actor
     )
     await native.service.drain()
     result = await native.service.execute(
-        {"action": "get", "operation_id": original.id}, "reconcile-again", native.source
+        {"action": "get", "operation_id": original.id}, "reconcile-again", native.actor
     )
     assert result["status"] == ("unknown" if missing else "failed")
     assert result["pending"] is missing and result["uncertain"] is missing
@@ -418,7 +418,7 @@ async def test_conflicting_device_reference_never_redirects_a_native_resource(na
             native.session, "native-turn"
         )
     with pytest.raises(ValueError, match="external_agent_target_mismatch"):
-        await native.service.execute(args, "conflicting-device", native.source)
+        await native.service.execute(args, "conflicting-device", native.actor)
 
 
 async def test_connector_cannot_mix_another_credential_with_its_original_device_namespace(native):
@@ -449,12 +449,12 @@ async def test_revoke_blocks_native_access_but_preserves_original_receipts(datab
         ).revoked_at = datetime.now(UTC)
     assert (await native.repository.operation(operation.id, native.actor)).id == operation.id
     view = await native.service.execute(
-        {"action": "get", "operation_id": operation.id}, "read-old-receipt", native.source
+        {"action": "get", "operation_id": operation.id}, "read-old-receipt", native.actor
     )
     assert view["status"] == "completed" and not view["pending"]
     with pytest.raises(ClientError, match="unauthenticated"):
         await native.service.execute(
-            {"action": "get", "session_id": native.session}, "new-native-read", native.source
+            {"action": "get", "session_id": native.session}, "new-native-read", native.actor
         )
     assert (await native.service.catalog(native.actor))["devices"] == []
 
@@ -542,7 +542,7 @@ async def test_permission_uses_internal_event_id_and_resolves_exact_native_quest
                 "decision": "allow",
             },
             "bad-native-id",
-            native.source,
+            native.actor,
         )
     assert commands == []
     result = await native.service.execute(
@@ -553,7 +553,7 @@ async def test_permission_uses_internal_event_id_and_resolves_exact_native_quest
             "decision": "allow",
         },
         "answer-original-question",
-        native.source,
+        native.actor,
     )
     await native.service.drain()
     assert commands[0]["arguments"]["permission_id"] == "native-question"
@@ -564,7 +564,7 @@ async def test_permission_uses_internal_event_id_and_resolves_exact_native_quest
         [receipt(commands[0], {"pending": False, "status": "responded"})],
     )
     answered = await native.service.execute(
-        {"action": "get", "operation_id": result["operation_id"]}, "read-answer", native.source
+        {"action": "get", "operation_id": result["operation_id"]}, "read-answer", native.actor
     )
     assert answered["status"] == "responded" and answered["pending"] is False
     replay = await native.service.execute(
@@ -575,7 +575,7 @@ async def test_permission_uses_internal_event_id_and_resolves_exact_native_quest
             "decision": "allow",
         },
         "answer-original-question",
-        native.source,
+        native.actor,
     )
     assert replay["operation_id"] == result["operation_id"] and len(commands) == 1
     other, _ = await prepare(native, identity="another-original-operation")
@@ -588,15 +588,15 @@ async def test_permission_uses_internal_event_id_and_resolves_exact_native_quest
                 "decision": "allow",
             },
             "cross-operation-question",
-            native.source,
+            native.actor,
         )
     assert len(commands) == 1
 
 
 async def test_work_feedback_and_native_execution_keep_distinct_original_ids(database, case):
-    env = await register_device(database, case.source["actor_person_id"])
+    env = await register_device(database, case.source.actor_person_id)
     env.source = {
-        **case.source,
+        **case.source.as_json(),
         "work_id": case.control.current["id"],
         "conversation_id": case.control.lease.conversation_id,
     }
@@ -637,7 +637,10 @@ async def test_work_feedback_and_native_execution_keep_distinct_original_ids(dat
     )
     await env.repository.receive_events(env.device["device_id"], [terminal, terminal])
     view = await env.service.execute(
-        {"action": "get", "operation_id": operation.id}, "read-final", env.source
+        {"action": "get", "operation_id": operation.id},
+        "read-final",
+        env.actor,
+        provenance=env.source,
     )
     assert view["run_id"] == operation.run_id
     assert view["execution_id"] == execution_key(env.session, "native-turn")
@@ -673,11 +676,11 @@ async def test_dispatch_disconnect_keeps_original_operation_unknown_without_new_
         "execution_id": await native.repository.remember_execution(native.session, "native-turn"),
         "prompt": "keep going",
     }
-    result = await native.service.execute(arguments, "uncertain-original", native.source)
+    result = await native.service.execute(arguments, "uncertain-original", native.actor)
     await native.service.drain()
     assert result["pending"] and result["uncertain"] and result["status"] == "unknown"
     assert result["admitted"] is False
-    replay = await native.service.execute(arguments, "uncertain-original", native.source)
+    replay = await native.service.execute(arguments, "uncertain-original", native.actor)
     assert replay["operation_id"] == result["operation_id"]
     assert len(commands) == 1
     async with database.read_session() as session:
@@ -722,10 +725,10 @@ async def test_removed_profile_is_unavailable_while_its_original_receipt_remains
     assert removed_instance not in instances or not instances[removed_instance]["online"]
     with pytest.raises(DeviceOffline, match="instance_unavailable"):
         await native.service.execute(
-            {"action": "get", "session_id": removed_session}, "new-removed-read", native.source
+            {"action": "get", "session_id": removed_session}, "new-removed-read", native.actor
         )
     original = await native.service.execute(
-        {"action": "get", "operation_id": operation.id}, "read-removed-receipt", native.source
+        {"action": "get", "operation_id": operation.id}, "read-removed-receipt", native.actor
     )
     assert original["status"] == "completed" and not original["pending"]
 
@@ -734,7 +737,7 @@ async def test_removed_profile_is_unavailable_while_its_original_receipt_remains
 async def test_detach_settles_only_supervision_and_does_not_cancel_native(
     database, case, detach_succeeds
 ):
-    env = await register_device(database, case.source["actor_person_id"])
+    env = await register_device(database, case.source.actor_person_id)
     env.service = ExternalAgentService(database, case.tasks)
     env.session = (
         await env.repository.remember_sessions(env.instance, env.actor, ["native-thread"])
@@ -773,16 +776,15 @@ async def test_detach_settles_only_supervision_and_does_not_cancel_native(
     receipts = []
     connection = DeviceConnection(env.device["device_id"], Socket())
     await connect(env, connection)
-    source = {"actor_person_id": env.actor}
     watching = await env.service.execute(
-        {"action": "watch", "session_id": env.session}, "observe-existing", source
+        {"action": "watch", "session_id": env.session}, "observe-existing", env.actor
     )
     assert watching["ownership"] == "observe" and watching["pending"]
     await env.service.drain()
     await env.service.receive_events(env.device["device_id"], receipts)
     receipts.clear()
     await env.service.execute(
-        {"action": "detach", "operation_id": watching["operation_id"]}, "end-supervision", source
+        {"action": "detach", "operation_id": watching["operation_id"]}, "end-supervision", env.actor
     )
     await env.service.drain()
     await env.service.receive_events(env.device["device_id"], receipts)
@@ -800,9 +802,9 @@ async def test_detach_settles_only_supervision_and_does_not_cancel_native(
 
 
 async def test_late_admission_and_terminal_replay_cannot_undo_original_completion(database, case):
-    env = await register_device(database, case.source["actor_person_id"])
+    env = await register_device(database, case.source.actor_person_id)
     env.source = {
-        **case.source,
+        **case.source.as_json(),
         "work_id": case.control.current["id"],
         "conversation_id": case.control.lease.conversation_id,
     }
@@ -892,7 +894,7 @@ async def test_revocation_during_intent_preparation_cannot_dispatch_on_an_old_co
         native.service.execute(
             {"action": "steer", "execution_id": execution_id, "prompt": "continue"},
             "revoked-before-dispatch",
-            native.source,
+            native.actor,
         )
     )
     await preparing.wait()

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Mapping
 from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any
@@ -699,11 +699,18 @@ class ExternalAgentService:
         self,
         args: dict[str, Any],
         request_id: str,
-        source: dict[str, Any] | None,
+        actor: str | None,
         *,
+        provenance: Mapping[str, Any] | None = None,
         owner_work_id: str | None = None,
     ) -> dict[str, Any]:
         """Register one native action. ``owner_work_id`` is set only by trusted callers.
+
+        ``actor`` is the person the caller acts for. Inside an activation the person the
+        Work recorded acts instead; ``actor`` stands in only when the Work recorded none
+        (SELF records none and its callers name none). ``provenance`` is how the caller
+        came to act (an answer's channel, a tool's sandbox facts); the operation records
+        it under the Work's own source and never authorizes with it.
 
         A delegation, observation or Desktop answer names the record that owns the
         operation; the activation's lease (when there is one) still guards the write.
@@ -712,10 +719,15 @@ class ExternalAgentService:
         if action not in {"list", "get", *self._commands}:
             raise ValueError("invalid_external_agent_action")
         control = current_work_control.get()
-        trusted = {**(source or {}), **(control.source if control is not None else {})}
-        actor = trusted.get("actor_person_id")
-        if not isinstance(actor, str) or not actor:
+        if control is not None and control.source.actor_person_id is not None:
+            actor = control.source.actor_person_id
+        if not actor:
             raise ValueError("external_agent_person_source_required")
+        recorded = {
+            **(provenance or {}),
+            **(control.source.as_json() if control is not None else {}),
+            "actor_person_id": actor,
+        }
         if action == "list":
             return await self._list(args, request_id, actor)
         if action == "get":
@@ -753,8 +765,8 @@ class ExternalAgentService:
                         "本次未派发。",
                     )
                 raise ValueError("external_agent_source_obsolete")
-            trusted = {
-                **trusted,
+            recorded = {
+                **recorded,
                 "work_id": owner_work_id,
                 "conversation_id": record["conversation_id"],
                 "generation": record["generation"],
@@ -763,8 +775,8 @@ class ExternalAgentService:
             # A submission inside a Work runs for it. A control only reports back to that
             # Work: it never owns a run, so it neither blocks the Work's completion nor
             # gains the target.
-            trusted = {
-                **trusted,
+            recorded = {
+                **recorded,
                 "work_id": control.current["id"],
                 "conversation_id": control.lease.conversation_id,
                 "generation": control.lease.generation,
@@ -789,7 +801,7 @@ class ExternalAgentService:
                 and json.loads(owned.result_json or "{}").get("pending") is not False
             ):
                 # An explicit end of the Work relationship cannot wait for the device.
-                return await self._release(owned, instance, args, request_id, actor, trusted)
+                return await self._release(owned, instance, args, request_id, actor, recorded)
             return {"error": "device_offline", "executed": False, "pending": False}
         target = owned
         if target is None and execution is not None and action in {"cancel", "steer"}:
@@ -850,11 +862,11 @@ class ExternalAgentService:
             action=action,
             arguments=args,
             command=command,
-            source=trusted,
+            source=recorded,
             # A fork's receipt names its new native session; the original is only its source.
             session_id=None if args.get("fork") else session_id,
             native_execution_id=native_execution,
-            lease=control.lease if control is not None and trusted.get("work_id") else None,
+            lease=control.lease if control is not None and recorded.get("work_id") else None,
         )
         if created:
             operation = await self._submit(
@@ -1182,7 +1194,7 @@ class ExternalAgentService:
     async def release(
         self,
         work_id: str,
-        source: dict[str, Any],
+        actor: str | None,
         *,
         request_id: str,
         close_owner: bool,
@@ -1216,7 +1228,7 @@ class ExternalAgentService:
                 await self.execute(
                     arguments,
                     f"{request_id}:{operation.id}"[:256],
-                    source,
+                    actor,
                     owner_work_id=work_id,
                 )
             )

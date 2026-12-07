@@ -7,15 +7,18 @@ from sqlalchemy import select, update
 from tests.support.automation_unified_delivery_helpers import setup_run
 from tests.support.runtime_execution import make_child_executor
 from tests.support.subagents_helpers import stack
+from tests.support.work_sources import message_source
 from tests.unit.test_plugin_native_media import environment
 
 from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
 from yuki.persistence.models import ChatEventModel
+from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_tools import manage_subtask, message_task, start_subtask
 from yuki.runtime.work_control import WorkControl
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects, inputs, work
+from yuki.runtime.work_source import PluginBackgroundWorkSource, parse_work_source
 from yuki.tool_results.artifacts import ToolArtifactRepository
 from yuki_plugin_sdk.results import ToolResult
 
@@ -25,18 +28,17 @@ async def _message_child(database, tmp_path, *, privileged=False):
     case = await setup_run(database, tmp_path, mode="silent", privileged=privileged)
     async with database.read_session() as reader:
         event = await reader.scalar(select(ChatEventModel))
-    source = {
-        "origin": "user_message",
-        "trigger_event_id": event.id,
-        "actor_person_id": case.env.person,
-        "actor_user_id": "10001",
-        "presence_id": case.env.presence,
-        "bot_user_id": "80001",
-        "conversation_id": case.env.context.conversation_id,
-        "generation": 1,
-    }
+    source = message_source(
+        trigger_event_id=event.id,
+        actor_person_id=case.env.person,
+        actor_user_id="10001",
+        presence_id=case.env.presence,
+        bot_user_id="80001",
+        conversation_id=case.env.context.conversation_id,
+        generation=1,
+    )
     repository = WorkRepository(database)
-    lease = await repository.acquire(source["conversation_id"], 1)
+    lease = await repository.acquire(source.conversation_id, 1)
     parent = await repository.accept(
         lease, source_key="original-message", source=source, goal="check"
     )
@@ -217,7 +219,7 @@ async def test_nested_subagent_parent_message_control_and_cancel_follow_real_tre
         repository,
         child_lease,
         child_row["source_key"],
-        json.loads(child_row["source_json"]),
+        parse_work_source(child_row["source_json"]),
         validate_child,
         current=child_row,
     )
@@ -237,7 +239,7 @@ async def test_nested_subagent_parent_message_control_and_cancel_follow_real_tre
         repository,
         grand_lease,
         grand_row["source_key"],
-        json.loads(grand_row["source_json"]),
+        parse_work_source(grand_row["source_json"]),
         validate_grandchild,
         current=grand_row,
     )
@@ -280,16 +282,16 @@ async def test_plugin_background_child_reuses_original_job_authority_after_resta
         presence = await ensure_presence(writer, "8000")
     repository = WorkRepository(database)
     lease = await repository.acquire(conversation, 1)
-    source = {
-        "owner": "plugin_background",
-        "origin": "plugin_background",
-        "plugin_id": job.plugin_id,
-        "trigger_event_id": event_id,
-        "generation": 1,
-        "conversation_id": conversation,
-        "presence_id": presence,
-        "bot_user_id": "8000",
-    }
+    source = PluginBackgroundWorkSource(
+        owner="plugin_background",
+        origin=TurnOrigin.PLUGIN_BACKGROUND,
+        plugin_id=job.plugin_id,
+        trigger_event_id=event_id,
+        generation=1,
+        conversation_id=conversation,
+        presence_id=presence,
+        bot_user_id="8000",
+    )
     root = await repository.accept(
         lease, source_key="original-plugin-event", source=source, goal="check"
     )
@@ -305,7 +307,7 @@ async def test_plugin_background_child_reuses_original_job_authority_after_resta
         lease, root["id"], "plugin-child", {"goal": "check original external event"}
     )
     await repository.release(lease)
-    child_source = json.loads((await repository.get(child))["source_json"])
+    child_source = parse_work_source((await repository.get(child))["source_json"])
     await database.engine.dispose()
     recovered = await recover_execution_source(
         database, conversation, child_source, request_id=child

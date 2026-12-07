@@ -15,6 +15,7 @@ from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_repository import TERMINAL, deliver_notices, encode_json
 from yuki.runtime.work_schema_v1 import inputs, journal, work
+from yuki.runtime.work_source import source_variant
 from yuki.runtime.work_tree import descendant_work_ids
 from yuki.runtime.work_wait_schema import waits
 
@@ -86,18 +87,10 @@ async def resume_blocker(
         if source is None:
             return "state_mismatch"
         # Each queued Work stays with its original scheduler or run/step owner.
-        supported = source.get("owner") in {
-            "plugin_invocation",
-            "plugin_background",
-            "automation",
-        } or source.get("origin") in {
-            "user_message",
-            "autonomous_group",
-            "self_initiative",
-        }
-        if not supported:
+        variant = source_variant(source)
+        if variant is None or variant == "retired":
             return "operation_unavailable"
-        if source.get("origin") == "self_initiative":
+        if source["origin"] == "self_initiative":
             # Continue the retained Work through its original run and scene;
             # run settlement does not erase the Work's recovery authority.
             original_run = await session.scalar(

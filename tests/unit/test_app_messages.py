@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from sqlalchemy import func, select
 from tests.conftest import build_harness, make_settings
 from tests.support.service_dependencies import social_service, workspace_service
+from tests.support.work_sources import message_source
 from tests.unit.test_admin_api import admin as admin_fixture
 from tests.unit.test_client_api import bearer, pair, person_and_code
 
@@ -387,8 +388,7 @@ async def test_app_source_recovers_original_platform_and_memory_owner(app_env, d
             select(MemoryJobModel).where(MemoryJobModel.event_id == event.id)
         )
         assert job is not None and job.canonical_person_id == person
-        source = dict(
-            origin="user_message",
+        source = message_source(
             generation=1,
             trigger_event_id=event.id,
             actor_person_id=person,

@@ -19,6 +19,7 @@ from yuki.runtime.work_control import WorkControl
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects, journal, scope, work
+from yuki.runtime.work_source import parse_work_source
 from yuki.services.main_agent_turns import MainAgentTurnService
 from yuki.services.turn_transcript import TurnTranscript
 
@@ -144,7 +145,11 @@ async def test_merge_cold_work_keeps_lost_paid_response_unknown_without_repurcha
         assert await repository.valid(lease)
 
     control = WorkControl(
-        repository, lease, original["source_key"], json.loads(original["source_json"]), validate
+        repository,
+        lease,
+        original["source_key"],
+        parse_work_source(original["source_json"]),
+        validate,
     )
     control.current = original
     session = WorkSession(control, contract)

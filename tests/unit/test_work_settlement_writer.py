@@ -7,10 +7,12 @@ from sqlalchemy import func, select
 from tests.support.runtime_work_helpers import _persisted_tool_receipt
 from tests.support.social_identity_cases import social_env
 from tests.support.work_runner_helpers import derive_business_child
+from tests.support.work_sources import message_source
 
 from yuki.runtime.work_control import WorkControl
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import inputs, work
+from yuki.runtime.work_source import parse_work_source
 from yuki.runtime.work_wait import WorkWaitRepository, normalize_conditions
 
 
@@ -28,12 +30,11 @@ async def _running_work(database, tmp_path, *, interactive=False, goal="answer")
         repository,
         lease,
         "settlement-writer",
-        {
-            "actor_person_id": env.person,
-            "principal_kind": "person",
-            "origin": "user_message",
+        message_source(
+            actor_person_id=env.person,
+            principal_kind="person",
             **({} if interactive else {"delivery_contract": "return_to_caller"}),
-        },
+        ),
         validate,
     )
     accepted = json.loads(
@@ -352,7 +353,7 @@ async def test_private_note_keeps_original_work_without_public_publication(datab
         access_from_source(
             lease.conversation_id,
             lease.generation,
-            {**control.source, "read_scope": json.dumps({"memory": []})},
+            control.source.model_copy(update={"read_scope": json.dumps({"memory": []})}),
         )
     )
     note = {"version": 2, "facts": [{"text": "", "refs": ["goal", "goal"]}], "future": True}
@@ -560,7 +561,7 @@ async def test_existing_timer_can_resolve_all_conditions_without_delay_policy(
             repository,
             lease,
             row["source_key"],
-            json.loads(row["source_json"]),
+            parse_work_source(row["source_json"]),
             validate,
             current=row,
         )
@@ -615,7 +616,7 @@ async def test_existing_timer_can_resolve_all_conditions_without_delay_policy(
             repository,
             lease,
             resumed["source_key"],
-            json.loads(resumed["source_json"]),
+            parse_work_source(resumed["source_json"]),
             validate,
             current=await repository.get(resumed["id"]),
         )
@@ -694,7 +695,7 @@ async def test_retained_work_and_pending_inputs_do_not_block_new_intents(databas
     foreign = await repository.accept(
         lease,
         source_key="foreign-source",
-        source={**source, "actor_person_id": "foreign-person"},
+        source=source.model_copy(update={"actor_person_id": "foreign-person"}),
         goal="different owner's task",
         initial_state="queued",
     )
@@ -891,7 +892,7 @@ async def test_abandoned_batch_repairs_original_inputs_and_advances_work_once(da
                 canonical_event_id=str(uuid4()),
                 canonical_conversation_id=lease.conversation_id,
                 author_kind="person",
-                author_person_id=control.source["actor_person_id"],
+                author_person_id=control.source.actor_person_id,
                 ingress_presence_id=presence.id,
                 suppression_status="keeper",
             )

@@ -11,6 +11,7 @@ from sqlalchemy import select
 from tests.conftest import build_harness, make_settings
 from tests.support.event_seed import seed_scoped_event
 from tests.support.service_dependencies import social_service
+from tests.support.work_sources import message_source
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
@@ -353,15 +354,14 @@ async def test_forget_qq_same_number_preserves_telegram_conversation_and_work(
         work = await repository.accept(
             lease,
             source_key=f"event:{event.id}",
-            source={
-                "origin": "user_message",
-                "principal_kind": "person",
-                "actor_person_id": person,
-                "trigger_event_id": event.id,
-                "conversation_id": original_id,
-                "presence_id": env.gateway.presence_id,
-                "generation": generation,
-            },
+            source=message_source(
+                principal_kind="person",
+                actor_person_id=person,
+                trigger_event_id=event.id,
+                conversation_id=original_id,
+                presence_id=env.gateway.presence_id,
+                generation=generation,
+            ),
             goal="original TG work",
         )
     finally:

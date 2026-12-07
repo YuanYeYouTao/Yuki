@@ -56,7 +56,7 @@ async def test_receipt_settles_before_ack_and_a_replay_changes_nothing(bridge):
                     "prompt": "settle by receipt",
                 },
                 operation_id,
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
             assert await receipt(bridge, operation_id) is None
@@ -97,7 +97,7 @@ async def test_a_device_never_settles_an_operation_it_does_not_hold(bridge):
                     "prompt": "held",
                 },
                 operation_id,
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
             forged = {
@@ -133,7 +133,7 @@ async def test_source_cleanup_registers_its_control_and_its_receipt_settles_the_
                     "prompt": "to be cleaned",
                 },
                 target,
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
             computer.results.pop(target, None)

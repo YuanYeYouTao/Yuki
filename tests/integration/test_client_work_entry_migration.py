@@ -6,6 +6,7 @@ from uuid import uuid4
 from sqlalchemy import select
 from tests.integration.test_telegram_runtime import telegram_env as telegram_env
 from tests.support.event_seed import seed_scoped_event
+from tests.support.work_sources import message_source
 from tests.unit.test_admin_api import admin as admin
 from tests.unit.test_app_messages import app_env as app_env
 from tests.unit.test_client_works import owner as client_owner
@@ -75,13 +76,13 @@ async def test_work_card_keeps_original_space_binding_after_telegram_group_migra
             lease,
             source_key=str(uuid4()),
             goal="Original accepted goal",
-            source={
-                "actor_person_id": principal.person_id,
-                "principal_kind": "person",
-                "trigger_event_id": original.id,
-                "presence_id": original.ingress_presence_id,
-                "conversation_id": original.canonical_conversation_id,
-            },
+            source=message_source(
+                actor_person_id=principal.person_id,
+                principal_kind="person",
+                trigger_event_id=original.id,
+                presence_id=original.ingress_presence_id,
+                conversation_id=original.canonical_conversation_id,
+            ),
         )
     finally:
         await repository.release(lease)

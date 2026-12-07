@@ -209,7 +209,7 @@ async def test_silent_claude_cli_never_holds_the_work_on_any_connector_version(
                 result = await bridge.service.execute(
                     {"action": "prompt", "instance_id": instance["id"], "prompt": "work"},
                     operation,
-                    bridge.source,
+                    bridge.actor,
                 )
             assert result["operation_id"] == operation and result["pending"] is True
 
@@ -236,7 +236,7 @@ async def test_silent_claude_cli_never_holds_the_work_on_any_connector_version(
             }
             if REPLAYS_INPUT:
                 appended = str(uuid4())
-                await bridge.service.execute(queued, appended, bridge.source)
+                await bridge.service.execute(queued, appended, bridge.actor)
 
                 async def written_again():
                     return bool(wire.queued)
@@ -245,7 +245,7 @@ async def test_silent_claude_cli_never_holds_the_work_on_any_connector_version(
             else:
                 # 0.7.0 declares no queue for Claude: refused before any device round trip.
                 with pytest.raises(ExternalAgentArgumentError, match="unsupported_action"):
-                    await bridge.service.execute(queued, str(uuid4()), bridge.source)
+                    await bridge.service.execute(queued, str(uuid4()), bridge.actor)
         native_session = json.loads(row.result_json)["session_id"]
         await wire.incoming.put(
             {
@@ -294,7 +294,7 @@ async def test_silent_claude_cli_never_holds_the_work_on_any_connector_version(
 
         async def listed():
             view = await bridge.service.execute(
-                {"action": "get", "session_id": session_id}, str(uuid4()), bridge.source
+                {"action": "get", "session_id": session_id}, str(uuid4()), bridge.actor
             )
             return view if view["pending_unowned_requests"] else None
 
@@ -302,7 +302,7 @@ async def test_silent_claude_cli_never_holds_the_work_on_any_connector_version(
             # 0.7.0 never surfaces a wait nobody owns; nothing new reaches the server.
             await asyncio.sleep(0.5)
             view = await bridge.service.execute(
-                {"action": "get", "session_id": session_id}, str(uuid4()), bridge.source
+                {"action": "get", "session_id": session_id}, str(uuid4()), bridge.actor
             )
             assert view["pending_unowned_requests"] == []
             record(
@@ -324,7 +324,7 @@ async def test_silent_claude_cli_never_holds_the_work_on_any_connector_version(
                 "option_id": "deny",
             },
             str(uuid4()),
-            bridge.source,
+            bridge.actor,
         )
 
         async def denied():

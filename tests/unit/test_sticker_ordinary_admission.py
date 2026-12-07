@@ -9,6 +9,7 @@ from sqlalchemy import func, select, update
 from tests.support.agent_backend import StubAgentBackend
 from tests.support.social_identity_cases import social_env
 from tests.support.sticker_delivery import make_delivery, settle
+from tests.support.work_sources import message_source
 
 from yuki.capabilities.coordinator import ToolInvocationCoordinator
 from yuki.domain.messages import ChatMessage, ToolCall, ToolFunction
@@ -34,7 +35,7 @@ async def activation(env):
         )
     lease = await repository.acquire(env.context.conversation_id, 1)
     assert lease.cancel_epoch == 11
-    source = {"origin": "user_message", "actor_person_id": env.person, "principal_kind": "person"}
+    source = message_source(actor_person_id=env.person, principal_kind="person")
 
     async def validate():
         assert await repository.valid(lease)

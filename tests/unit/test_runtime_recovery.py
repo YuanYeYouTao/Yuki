@@ -10,6 +10,7 @@ from tests.conftest import build_harness, make_settings
 from tests.support.runtime_wire import install_wire
 from tests.support.social_identity_cases import social_env
 from tests.support.work_session import WorkSession, invoke_tool
+from tests.support.work_sources import message_source
 
 from yuki.capabilities.results import ToolExecutionResult, ToolResultBudgeter
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
@@ -42,9 +43,11 @@ async def setup(database, tmp_path):
     async def validate():
         assert await repo.valid(lease)
 
-    control = WorkControl(repo, lease, "delivery-test", {"trigger_event_id": 1}, validate)
+    control = WorkControl(
+        repo, lease, "delivery-test", message_source(trigger_event_id=1), validate
+    )
     control.current = await repo.accept(
-        lease, source_key="delivery-test", source={}, goal="deliver"
+        lease, source_key="delivery-test", source=message_source(), goal="deliver"
     )
     control.session = WorkSession(control, "contract")
     await control.session.restore(TurnTranscript((ChatMessage("user", "deliver"),)))

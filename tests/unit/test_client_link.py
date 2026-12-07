@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import func, select
 from tests.conftest import MemorySender, build_harness, make_settings
 from tests.support.client_identity import client_identity_service
+from tests.support.work_sources import message_source
 from tests.unit.test_canonical_ingress import _Bot, _message, _stack
 
 from yuki.client_api.db_models import ClientLinkCodeModel
@@ -121,14 +122,13 @@ async def test_authenticated_merge_preserves_old_source_and_reused_code_writes_n
     resolver._router._registry = registry
     incoming = await resolver.pre_admit(bot, _message(message_id="old-message", user_id="1002"))
     original = (await uow.append_inbound(incoming.message, incoming)).event
-    source = {
-        "origin": "user_message",
-        "generation": 1,
-        "trigger_event_id": original.id,
-        "actor_person_id": original.author_person_id,
-        "presence_id": original.ingress_presence_id,
-        "bot_user_id": "8000",
-    }
+    source = message_source(
+        generation=1,
+        trigger_event_id=original.id,
+        actor_person_id=original.author_person_id,
+        presence_id=original.ingress_presence_id,
+        bot_user_id="8000",
+    )
     assert await recover_source(
         database, original.canonical_conversation_id, source, request_id="old-work"
     )

@@ -153,6 +153,7 @@ from yuki.persistence.scoped_event_uow import prepare_append
 from yuki.plugin_host.main_turn import close_plugin_main_tasks
 from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
+from yuki.runtime.work_source import PluginInvocationWorkSource, WorkSource, parse_work_source
 from yuki.social.confirmed_content import content_sources_retained
 from yuki.social.service import SocialContext
 from yuki_plugin_sdk.results import PluginResult
@@ -262,7 +263,9 @@ def _agent_result(
     return projected
 
 
-def _owned_work_result(row: Mapping[str, Any], source: Mapping[str, Any]) -> _HostWorkResult:
+def _owned_work_result(
+    row: Mapping[str, Any], source: PluginInvocationWorkSource
+) -> _HostWorkResult:
     checkpoint = json.loads(row["checkpoint_json"])
     result = _agent_result(
         AgentRunResult(
@@ -272,7 +275,7 @@ def _owned_work_result(row: Mapping[str, Any], source: Mapping[str, Any]) -> _Ho
             work_id=row["id"],
             work_state=row["state"],
         ),
-        source.get("allowed_tools", ()),
+        source.allowed_tools or (),
         reason=checkpoint.get("reason", row.get("reason")),
     )
     # These are query displays, not new dispatches by this callback.
@@ -295,7 +298,7 @@ class PluginInvocation:
     bot_user_id: str
     actor_person_id: str | None = None
     actor: ToolActor | None = field(default=None, repr=False)
-    execution_source: dict[str, Any] | None = field(default=None, repr=False)
+    execution_source: WorkSource | None = field(default=None, repr=False)
     inbound: InboundMessage | None = field(default=None, repr=False)
     gateway: OneBotFacadeGateway | None = field(default=None, repr=False)
     runtime_config: RuntimeConfigSnapshot | None = field(default=None, repr=False)
@@ -653,7 +656,7 @@ class HostPluginContext:
             actor_user_id=actor.user_id,
             actor_person_id=actor.person_id,
             actor=actor,
-            execution_source=cast(dict[str, Any] | None, getattr(runtime, "sandbox_source", None)),
+            execution_source=cast(WorkSource | None, getattr(runtime, "sandbox_source", None)),
             bot_user_id=actor.bot_user_id,
             inbound=inbound,
             legacy_conversation_key=getattr(runtime, "conversation_key", None),
@@ -1462,15 +1465,15 @@ class _AgentFacade:
         row = await WorkRepository(ledger._database).get(work_id)
         if row is None:
             return PluginResult(ok=False, error_code="work_not_found_or_archived")
-        source = json.loads(row["source_json"])
+        source = parse_work_source(row["source_json"])
         if (
-            source.get("owner") != "plugin_invocation"
-            or source.get("plugin_id") != self._host.plugin_id
+            not isinstance(source, PluginInvocationWorkSource)
+            or source.plugin_id != self._host.plugin_id
         ):
             raise PluginPermissionError("plugin does not own this work")
-        if source.get("approval_revision") != self._host._services.approval_revision:
+        if source.approval_revision != self._host._services.approval_revision:
             raise PluginPermissionError("plugin approved version changed")
-        permission = PluginPermission(source["permission"])
+        permission = PluginPermission(source.permission)
         self._host._require(permission, require_invocation=False)
 
         async with ledger._database.read_session() as session:
@@ -1484,7 +1487,7 @@ class _AgentFacade:
                     work_id=work_id,
                     work_state="cancelled",
                 ),
-                source.get("allowed_tools", ()),
+                source.allowed_tools or (),
             )
         checkpoint = json.loads(row["checkpoint_json"])
         if checkpoint.get("archived"):

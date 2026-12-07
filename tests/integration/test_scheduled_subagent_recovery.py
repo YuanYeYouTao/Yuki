@@ -19,6 +19,7 @@ from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_scheduler import SubagentScheduler
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_source import parse_work_source
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.services.execution_sources import recover_execution_source
 from yuki.tool_results.artifacts import ToolArtifactRepository
@@ -138,25 +139,25 @@ async def test_scheduled_child_runs_without_a_fabricated_message_or_initiative(
         and not json.loads(row["source_json"]).get("worker")
     )
     child = next(row for row in rows if json.loads(row["source_json"]).get("worker"))
-    source = json.loads(child["source_json"])
+    source = parse_work_source(child["source_json"])
     assert child["parent_work_id"] == parent["id"]
-    assert source == {
+    assert source.as_json() == {
         **json.loads(parent["source_json"]),
         "work_id": child["id"],
         "parent_work_id": parent["id"],
         "worker": True,
     }
-    assert source["automation_run_id"] == case.run.id
-    assert source["origin"] == "scheduled_automation" and not source.get("trigger_event_id")
-    assert not source.get("initiative_run_id")
+    assert source.automation_run_id == case.run.id
+    assert source.origin == "scheduled_automation" and not source.trigger_event_id
+    assert not source.initiative_run_id
     if principal == "person":
-        assert source["actor_person_id"] == case.env.person
+        assert source.actor_person_id == case.env.person
         await case.env.router.cas_takeover_person(case.env.person)
     async with database.immediate_session() as session:
         session.add(
             SpaceBindingModel(
                 id=str(uuid4()),
-                space_id=source["space_id"],
+                space_id=source.space_id,
                 platform="qq",
                 external_space_id="other-projection",
                 status="active",
@@ -181,13 +182,13 @@ async def test_scheduled_child_runs_without_a_fabricated_message_or_initiative(
         recovered = await recover_execution_source(
             database,
             child["conversation_id"],
-            {**source, "actor_user_id": "old-derived-account"},
+            source.model_copy(update={"actor_user_id": "old-derived-account"}),
             request_id=child["id"],
         )
-        assert recovered.actor_person_id == source["actor_person_id"]
+        assert recovered.actor_person_id == source.actor_person_id
         assert recovered.actor_user_id == "old-derived-account"
     for changed in (
-        {"generation": source["generation"] + 1},
+        {"generation": source.generation + 1},
         {"automation_run_id": case.run.id + 1},
         {"actor_person_id": "other-canonical-owner"},
         {"parent_execution_id": "other-execution"},
@@ -196,15 +197,15 @@ async def test_scheduled_child_runs_without_a_fabricated_message_or_initiative(
             await recover_execution_source(
                 database,
                 child["conversation_id"],
-                {**source, **changed},
+                source.model_copy(update=changed),
                 request_id=child["id"],
             )
     async with database.immediate_session() as session:
         await session.execute(
             update(SpaceBindingModel)
             .where(
-                SpaceBindingModel.space_id == source["space_id"],
-                SpaceBindingModel.external_space_id == source["current_group_id"],
+                SpaceBindingModel.space_id == source.space_id,
+                SpaceBindingModel.external_space_id == source.current_group_id,
             )
             .values(status="disabled")
         )
@@ -214,14 +215,14 @@ async def test_scheduled_child_runs_without_a_fabricated_message_or_initiative(
         source,
         request_id=child["id"],
     )
-    assert recovered.generation == source["generation"]
-    assert recovered.presence_id == source["presence_id"]
+    assert recovered.generation == source.generation
+    assert recovered.presence_id == source.presence_id
     async with database.immediate_session() as session:
         await session.execute(
             update(SpaceBindingModel)
             .where(
-                SpaceBindingModel.space_id == source["space_id"],
-                SpaceBindingModel.external_space_id == source["current_group_id"],
+                SpaceBindingModel.space_id == source.space_id,
+                SpaceBindingModel.external_space_id == source.current_group_id,
             )
             .values(status="active")
         )
@@ -265,7 +266,7 @@ async def test_scheduled_child_runs_without_a_fabricated_message_or_initiative(
     assert completed["state"] == "completed" and completed["model_requests"] == 3
     assert completed["goal"] == UPDATED_GOAL
     assert json.loads(completed["checkpoint_json"])["sync_result"].startswith("Worker verified")
-    assert json.loads(completed["source_json"]) == source
+    assert json.loads(completed["source_json"]) == source.as_json()
     await WorkWaitRepository(repository).deliver_due()
     from tests.support.runtime_execution import make_work_resumer
 
@@ -288,7 +289,7 @@ async def test_scheduled_child_runs_without_a_fabricated_message_or_initiative(
     result = (await case.repository.run_history(case.row.id))[0]
     assert result.status is RunStatus.SUCCEEDED
     assert (await repository.get(parent["id"]))["state"] == "completed"
-    assert case.run.id == source["automation_run_id"]
+    assert case.run.id == source.automation_run_id
     original_parent = await repository.get(parent["id"])
     lease = await repository.acquire(parent["conversation_id"], parent["generation"])
     workers = SubagentRepository(repository)
@@ -298,7 +299,7 @@ async def test_scheduled_child_runs_without_a_fabricated_message_or_initiative(
     assert await executor.run(child["id"]) is None
     continued = await repository.get(child["id"])
     assert continued["state"] == "completed" and continued["model_requests"] == 4
-    assert json.loads(continued["source_json"]) == source
+    assert json.loads(continued["source_json"]) == source.as_json()
     unchanged_parent = await repository.get(parent["id"])
     assert unchanged_parent["state"] == "completed"
     assert unchanged_parent["model_requests"] == original_parent["model_requests"]
@@ -351,10 +352,10 @@ async def test_self_child_runs_and_continues_after_parent_and_original_initiativ
         database, tmp_path / "artifacts", retention_seconds=60, max_artifact_bytes=100000
     )
     repository = WorkRepository(database)
-    lease = await repository.acquire(source["conversation_id"], source["generation"])
+    lease = await repository.acquire(source.conversation_id, source.generation)
     parent = await repository.accept(
         lease,
-        source_key=f"initiative:{source['initiative_run_id']}",
+        source_key=f"initiative:{source.initiative_run_id}",
         source=source,
         goal="inspect the original SELF scene",
     )
@@ -368,7 +369,7 @@ async def test_self_child_runs_and_continues_after_parent_and_original_initiativ
     )
     current = await repository.get(parent["id"])
     await repository.transition(lease, parent["id"], current["revision"], "completed")
-    await admissions.record_feedback(source["initiative_run_id"], sequence=1, outcome="no_reply")
+    await admissions.record_feedback(source.initiative_run_id, sequence=1, outcome="no_reply")
     await repository.release(lease)
     executor = make_child_executor(
         repository,
@@ -387,9 +388,9 @@ async def test_self_child_runs_and_continues_after_parent_and_original_initiativ
             .one()
         )
     assert nested["state"] == "queued"
-    nested_source = json.loads(nested["source_json"])
-    assert nested_source["worker"] is True and nested_source["work_id"] == nested["id"]
-    assert nested_source["initiative_run_id"] == source["initiative_run_id"]
+    nested_source = parse_work_source(nested["source_json"])
+    assert nested_source.worker is True and nested_source.work_id == nested["id"]
+    assert nested_source.initiative_run_id == source.initiative_run_id
     assert await executor.run(nested["id"]) is None
     assert (await repository.get(nested["id"]))["state"] == "completed"
     assert (await repository.get(nested["id"]))["model_requests"] == 1
@@ -398,7 +399,7 @@ async def test_self_child_runs_and_continues_after_parent_and_original_initiativ
     assert {"manage_task", "start_subtask", "send"} <= worker_tools
     assert provider.requests[0].tools == await chat.runtime.runner.main_contract.definitions()
     assert provider.requests[0].messages[0] == chat._prompt_composer.static_messages()[0]
-    lease = await repository.acquire(source["conversation_id"], source["generation"])
+    lease = await repository.acquire(source.conversation_id, source.generation)
     await workers.resume(lease, parent["id"], identity, key="continue-self-child")
     await repository.release(lease)
     assert await executor.run(identity) is None
@@ -409,9 +410,7 @@ async def test_self_child_runs_and_continues_after_parent_and_original_initiativ
     assert (await repository.get(parent["id"]))["model_requests"] == 0
     assert len(provider.requests) == 4
     async with database.read_session() as session:
-        assert (
-            await session.get(InitiativeRunModel, source["initiative_run_id"])
-        ).state == "no_reply"
+        assert (await session.get(InitiativeRunModel, source.initiative_run_id)).state == "no_reply"
         budget = (
             (await session.execute(select(budgets).where(budgets.c.root_id == parent["id"])))
             .mappings()
@@ -438,9 +437,9 @@ async def test_expired_worker_does_not_repurchase_response_lost_with_process(dat
 
     source, _admissions, _binding = await self_source(database)
     repository = WorkRepository(database)
-    lease = await repository.acquire(source["conversation_id"], source["generation"])
+    lease = await repository.acquire(source.conversation_id, source.generation)
     root = await repository.accept(
-        lease, source_key=f"initiative:{source['initiative_run_id']}", source=source, goal="inspect"
+        lease, source_key=f"initiative:{source.initiative_run_id}", source=source, goal="inspect"
     )
     database.subagents_enabled = True
     workers = SubagentRepository(repository)
@@ -558,9 +557,9 @@ async def test_actual_worker_tool_continues_after_nested_result_arrives(
     repository = WorkRepository(database)
     database.subagents_enabled = True
     workers = SubagentRepository(repository)
-    lease = await repository.acquire(source["conversation_id"], source["generation"])
+    lease = await repository.acquire(source.conversation_id, source.generation)
     root = await repository.accept(
-        lease, source_key=f"initiative:{source['initiative_run_id']}", source=source, goal="inspect"
+        lease, source_key=f"initiative:{source.initiative_run_id}", source=source, goal="inspect"
     )
     identity = await workers.start(lease, root["id"], "actual-reader", {"goal": "check facts"})
     nested = await workers.start(lease, identity, "nested-fact", {"goal": "supply checked fact"})

@@ -2,6 +2,7 @@
 
 from sqlalchemy import select, update
 from tests.support.semantic_participation_host_helpers import _event_and_route, _host, _item
+from tests.support.work_sources import message_source
 
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.services.participation_snapshot import AsyncSnapshotStore
@@ -21,12 +22,11 @@ async def test_restart_recovers_only_committed_direct_work(database, tmp_path):
     accepted = await host.work.accept(
         lease,
         source_key=f"event:{item.scene.conversation_id}:{handled.id}",
-        source={
-            "trigger_event_id": handled.id,
-            "conversation_id": item.scene.conversation_id,
-            "generation": item.scene.generation,
-            "origin": "user_message",
-        },
+        source=message_source(
+            trigger_event_id=handled.id,
+            conversation_id=item.scene.conversation_id,
+            generation=item.scene.generation,
+        ),
         goal="处理已接纳的消息",
     )
     await host.work.release(lease)
@@ -76,7 +76,7 @@ async def test_dispatch_binding_changed_after_validation_records_terminal_feedba
 
     source, admissions, _ = await self_source(database)
     host, _ = await _host(database, tmp_path, observer=False)
-    run = await admissions.get_run(source["initiative_run_id"])
+    run = await admissions.get_run(source.initiative_run_id)
     original = semantic_participation.validate_self_initiative
 
     async def binding_changed(*args, **kwargs):

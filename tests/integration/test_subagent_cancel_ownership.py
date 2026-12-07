@@ -52,7 +52,7 @@ async def test_native_retirement_is_not_duplicated_by_shell_cancel_scan(bridge, 
                     "prompt": "Native protocol fixture, no model",
                 },
                 operation_id,
-                bridge.source,
+                bridge.actor,
             )
             # The prompt is written by the service after registration; this test is
             # about retiring an actually dispatched native prompt once the Work stops. Its

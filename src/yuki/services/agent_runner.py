@@ -50,6 +50,7 @@ from yuki.runtime.execution_receipts import ExecutionReceipts, current_receipts
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_control import READ_ONLY_CONTROLS, WORK_CONTROL_NAMES, WorkControl
 from yuki.runtime.work_repository import WorkCapacityError
+from yuki.runtime.work_source import WorkSource
 from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.context_boundary import ContextBoundaryReader
 from yuki.services.invocation_service import BatchPlan, InvocationService
@@ -128,7 +129,9 @@ class AgentRuntime:
     source_event_id: int | None = None
     fixed_tools: tuple[ChatTool, ...] | None = None
     manifest_revision: str = ""
-    invocation_source: dict[str, Any] | None = None
+    invocation_source: WorkSource | None = None
+    # The owning plugin Job attempt and its bound Work; Host-only, never persisted.
+    plugin_turn: dict[str, Any] | None = None
     invocation_goal: str | None = None
     visible_event_ids: Set[int] = frozenset()
     auxiliary_requests: list[int] | None = None

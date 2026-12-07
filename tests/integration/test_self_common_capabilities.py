@@ -10,6 +10,7 @@ import pytest
 from tests.support.event_seed import seed_scoped_event
 from tests.support.semantic_participation_host_helpers import _event_and_route, _host, _item
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 from tests.unit.test_plugin_native_media import environment
 from yuki_participation.models import CandidateKind, Proposal
 
@@ -19,6 +20,7 @@ from yuki.domain.conversations import ScopeType
 from yuki.domain.tool_actor import ToolActor
 from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
 from yuki.runtime.origin import TurnOrigin
+from yuki.runtime.work_source import parse_work_source
 from yuki.services.agent_tools import ToolRuntime
 from yuki.social.service import SocialContext
 from yuki_plugin_sdk.models import TurnOrigin as SdkTurnOrigin
@@ -338,7 +340,12 @@ async def test_self_sdk_main_isolates_existing_work_and_reports_actual_scope_lea
         pass
 
     async with activate_work(
-        repository, private.event.canonical_conversation_id, 1, "independent-caller", {}, validate
+        repository,
+        private.event.canonical_conversation_id,
+        1,
+        "independent-caller",
+        message_source(),
+        validate,
     ) as outer:
         with host.invocation_scope(host.plugin_id, source):
             result = await host.agent.run("合法独立来源")
@@ -346,7 +353,7 @@ async def test_self_sdk_main_isolates_existing_work_and_reports_actual_scope_lea
         assert current_work_control.get() is outer and outer.current is None
         assert preparations == [result.data["work_id"]]
     async with activate_work(
-        repository, actor.conversation_id, 1, actor.source_key, {}, validate
+        repository, actor.conversation_id, 1, actor.source_key, message_source(), validate
     ) as occupied:
         with host.invocation_scope(host.plugin_id, source):
             with pytest.raises(WorkConflict, match="conversation_activation_busy"):
@@ -390,7 +397,7 @@ async def test_self_sdk_main_resume_keeps_original_actor_source_and_work(databas
     assert first.ok and first.data["state"] == "waiting_external"
     repository = WorkRepository(database)
     row = await repository.get(first.data["work_id"])
-    saved = json.loads(row["source_json"])
+    saved = parse_work_source(row["source_json"])
     waits = WorkWaitRepository(repository)
     wait = await waits.describe(row["id"])
     assert await waits.deliver_due(now=wait["registered_at"] + 2) == 1

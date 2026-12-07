@@ -16,6 +16,7 @@ from yuki.runtime.work_budget_schema import budgets
 from yuki.runtime.work_control import WorkControl
 from yuki.runtime.work_repository import WorkConflict
 from yuki.runtime.work_schema_v1 import inputs, work
+from yuki.runtime.work_source import MessageWorkSource, parse_work_source
 from yuki.runtime.work_wait import WorkWaitRepository
 
 
@@ -46,7 +47,7 @@ async def worker_case(database, tmp_path, calls, *, close_parent=False, wait_par
         probe.repository,
         lease,
         row["source_key"],
-        json.loads(row["source_json"]),
+        parse_work_source(row["source_json"]),
         validate,
         current=row,
     )
@@ -71,16 +72,17 @@ async def test_child_source_and_message_body_are_encoded_before_writer(
     database, tmp_path, monkeypatch
 ):
     import yuki.runtime.subagent_repository as child_module
-    import yuki.runtime.work_repository as work_module
 
-    original_child_encode, original_work_encode = child_module.encode_json, work_module.encode_json
+    original_child_encode, original_source_encode = (
+        child_module.encode_json,
+        MessageWorkSource.encode,
+    )
     prepared = []
 
     def check_source(value):
-        if isinstance(value, dict) and "principal_kind" in value:
-            assert not database._writer.locked()
-            prepared.append("source")
-        return original_work_encode(value)
+        assert not database._writer.locked()
+        prepared.append("source")
+        return original_source_encode(value)
 
     def check_child(value):
         if isinstance(value, dict) and ("principal_kind" in value or "text" in value):
@@ -88,7 +90,7 @@ async def test_child_source_and_message_body_are_encoded_before_writer(
             prepared.append("child")
         return original_child_encode(value)
 
-    monkeypatch.setattr(work_module, "encode_json", check_source)
+    monkeypatch.setattr(MessageWorkSource, "encode", check_source)
     monkeypatch.setattr(child_module, "encode_json", check_child)
     probe, parent, workers, identity = await worker_case(database, tmp_path, ())
     body = "original child question " * 1000
@@ -177,7 +179,7 @@ async def test_worker_admission_switch_covers_both_routes_and_keeps_accepted_chi
         probe.repository,
         lease,
         row["source_key"],
-        json.loads(row["source_json"]),
+        parse_work_source(row["source_json"]),
         validate,
         current=row,
     )
@@ -484,7 +486,7 @@ async def test_foreground_subagent_tools_retain_real_actor_scope(database, tmp_p
     await probe.repository.release(probe.control.lease)
     before = await probe.repository.get(identity)
     parent.current = None
-    parent.source = {**parent.source, "actor_person_id": "different-actual-person"}
+    parent.source = parent.source.model_copy(update={"actor_person_id": "different-actual-person"})
     if action == "get":
         # The directory row is visible; private progress and the child result are not.
         result = json.loads(await parent.execute("get_tasks", {"id": identity}, "get"))

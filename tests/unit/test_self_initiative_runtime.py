@@ -33,6 +33,7 @@ from yuki.runtime.work_activation import activate_work, current_work_control
 from yuki.runtime.work_control import WorkControl
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_schema_v1 import effects, inputs
+from yuki.runtime.work_source import SelfWorkSource, parse_work_source
 from yuki.services.execution_sources import recover_execution_source, recover_self_source
 from yuki.services.turn_transcript import TurnTranscript
 
@@ -60,7 +61,7 @@ async def self_source(database):
         support_refs=("observation:1",),
     )
     assert result.run is not None
-    source = dict(
+    source = SelfWorkSource(
         principal_kind="self",
         initiative_run_id=result.run.run_id,
         origin="self_initiative",
@@ -166,34 +167,35 @@ def test_snapshot_and_authority_require_exactly_one_real_principal():
 async def test_memory_origin_recovers_without_any_chat_event_and_survives_master_off(database):
     source, admissions, binding = await self_source(database)
     before = await recover_self_source(
-        database, source["conversation_id"], source, request_id="execution"
+        database, source.conversation_id, source, request_id="execution"
     )
     assert before.actor_person_id is None and before.event_id is None
-    assert before.actor_user_id == "" and before.trigger().run_id == source["initiative_run_id"]
+    assert before.actor_user_id == "" and before.trigger().run_id == source.initiative_run_id
     async with database.read_session() as db:
         assert not list(await db.scalars(select(ChatEventModel.id)))
     await admissions.transition(binding, master_enabled=False, external_enabled=True)
     assert (
         await recover_execution_source(
-            database, source["conversation_id"], source, request_id="execution"
+            database, source.conversation_id, source, request_id="execution"
         )
         == before
     )
     for changed in ({"actor_user_id": "1001"}, {"group_id": "2002"}, {"trigger_event_id": 1}):
         with pytest.raises(ValueError):
             await recover_self_source(
-                database, source["conversation_id"], {**source, **changed}, request_id="execution"
+                database,
+                source.conversation_id,
+                parse_work_source(json.dumps(source.as_json() | changed)),
+                request_id="execution",
             )
     async with database.immediate_session() as db:
         await db.execute(
             update(CanonicalConversationModel)
-            .where(CanonicalConversationModel.id == source["conversation_id"])
+            .where(CanonicalConversationModel.id == source.conversation_id)
             .values(generation=2)
         )
     with pytest.raises(ValueError, match="self_task_source_changed"):
-        await recover_self_source(
-            database, source["conversation_id"], source, request_id="execution"
-        )
+        await recover_self_source(database, source.conversation_id, source, request_id="execution")
 
 
 async def test_self_recovery_revalidates_presence_after_initiative_settles(database):
@@ -201,22 +203,20 @@ async def test_self_recovery_revalidates_presence_after_initiative_settles(datab
     async with database.immediate_session() as db:
         await db.execute(
             update(PresenceModel)
-            .where(PresenceModel.id == source["presence_id"])
+            .where(PresenceModel.id == source.presence_id)
             .values(status="disabled")
         )
     with pytest.raises(ValueError, match="task_presence_disabled"):
-        await recover_self_source(database, source["conversation_id"], source, request_id="w")
-    await admissions.record_feedback(source["initiative_run_id"], sequence=1, outcome="no_reply")
+        await recover_self_source(database, source.conversation_id, source, request_id="w")
+    await admissions.record_feedback(source.initiative_run_id, sequence=1, outcome="no_reply")
     async with database.immediate_session() as db:
         await db.execute(
             update(PresenceModel)
-            .where(PresenceModel.id == source["presence_id"])
+            .where(PresenceModel.id == source.presence_id)
             .values(status="active")
         )
-    recovered = await recover_self_source(
-        database, source["conversation_id"], source, request_id="w"
-    )
-    assert recovered.run_id == source["initiative_run_id"]
+    recovered = await recover_self_source(database, source.conversation_id, source, request_id="w")
+    assert recovered.run_id == source.initiative_run_id
     assert recovered.actor_user_id == "" and recovered.event_id is None
 
 
@@ -227,10 +227,10 @@ async def test_self_work_restart_retains_id_budget_prefix_pending_receipt_and_de
 ):
     source, _, _ = await self_source(database)
     repo = WorkRepository(database)
-    key = f"initiative:{source['initiative_run_id']}"
-    lease = await repo.acquire(source["conversation_id"], 1)
-    item = await repo.accept(lease, source_key=key, source=source, goal=source["instruction"])
-    repeated = await repo.accept(lease, source_key=key, source=source, goal=source["instruction"])
+    key = f"initiative:{source.initiative_run_id}"
+    lease = await repo.acquire(source.conversation_id, 1)
+    item = await repo.accept(lease, source_key=key, source=source, goal=source.instruction)
+    repeated = await repo.accept(lease, source_key=key, source=source, goal=source.instruction)
     assert repeated["id"] == item["id"]
     with pytest.raises(WorkConflict, match="invalid_self_work_admission"):
         await repo.accept(lease, source_key="other-boundary", source=source, goal="other")
@@ -259,8 +259,8 @@ async def test_self_work_restart_retains_id_budget_prefix_pending_receipt_and_de
     control.current = await repo.checkpoint(lease, item["id"], {}, models=24, tools=3)
     await repo.release(lease)
 
-    next_lease = await WorkRepository(database).acquire(source["conversation_id"], 1)
-    resumed = WorkControl(repo, next_lease, key, dict(source), validate)
+    next_lease = await WorkRepository(database).acquire(source.conversation_id, 1)
+    resumed = WorkControl(repo, next_lease, key, source, validate)
     resumed.current = await repo.get(item["id"])
     resumed.current_message = ChatMessage("user", "MUST NOT replace or append original brief")
     second = WorkSession(resumed, "fixed-contract")
@@ -277,7 +277,7 @@ async def test_self_work_restart_retains_id_budget_prefix_pending_receipt_and_de
     third = WorkSession(resumed, "fixed-contract")
     await third.restore(TurnTranscript(()))
     assert third.uses_recovery_transcript
-    await repo.cancel(source["conversation_id"])
+    await repo.cancel(source.conversation_id)
     assert not await repo.valid(next_lease)
     with pytest.raises(WorkConflict):
         await third.save("paired")
@@ -288,16 +288,18 @@ async def test_self_owned_sandbox_completion_routes_once_to_original_work(databa
 
     source, _, _ = await self_source(database)
     repo = WorkRepository(database)
-    lease = await repo.acquire(source["conversation_id"], 1)
+    lease = await repo.acquire(source.conversation_id, 1)
     item = await repo.accept(
-        lease, source_key=f"initiative:{source['initiative_run_id']}", source=source, goal="render"
+        lease, source_key=f"initiative:{source.initiative_run_id}", source=source, goal="render"
     )
     tasks = SandboxTaskRepository(database)
     control = WorkControl(repo, lease, item["source_key"], source, AsyncMock())
     control.current = item
     token = current_work_control.set(control)
     try:
-        await tasks.prepare("command", {"command": "render"}, {**source, "work_id": item["id"]})
+        await tasks.prepare(
+            "command", {"command": "render"}, source.with_work(item["id"]).as_json()
+        )
     finally:
         current_work_control.reset(token)
     run_id = "d890684c-1436-41b8-a44f-273315a99545"
@@ -316,7 +318,7 @@ async def test_self_owned_sandbox_completion_routes_once_to_original_work(databa
         records = (await db.execute(select(inputs).where(inputs.c.work_id == item["id"]))).all()
         assert len(records) == 1
     assert (await repo.get(item["id"]))["state"] == "queued"
-    await repo.cancel(source["conversation_id"])
+    await repo.cancel(source.conversation_id)
     await repo.route_child_completion("command")
     assert (await repo.get(item["id"]))["state"] == "cancelled"
 
@@ -324,10 +326,10 @@ async def test_self_owned_sandbox_completion_routes_once_to_original_work(databa
 async def test_self_child_preserves_run_without_adopting_person(database):
     source, _, _ = await self_source(database)
     repo = WorkRepository(database)
-    lease = await repo.acquire(source["conversation_id"], 1)
+    lease = await repo.acquire(source.conversation_id, 1)
     item = await repo.accept(
         lease,
-        source_key=f"initiative:{source['initiative_run_id']}",
+        source_key=f"initiative:{source.initiative_run_id}",
         source=source,
         goal="inspect",
     )
@@ -342,16 +344,16 @@ async def test_self_child_preserves_run_without_adopting_person(database):
         },
     )
     child = await repo.get(child_id)
-    child_source = json.loads(child["source_json"])
+    child_source = parse_work_source(child["source_json"])
     recovered = await recover_execution_source(
-        database, source["conversation_id"], child_source, request_id=child_id
+        database, source.conversation_id, child_source, request_id=child_id
     )
-    assert recovered.run_id == source["initiative_run_id"]
+    assert recovered.run_id == source.initiative_run_id
     assert recovered.actor_user_id == "" and recovered.event_id is None
     child_lease = await children.acquire(child_id)
     assert child_lease is not None
     await repo.checkpoint(child_lease, child_id, {}, models=24, tools=2)
-    await repo.cancel(source["conversation_id"])
+    await repo.cancel(source.conversation_id)
     assert not await repo.valid(child_lease)
     with pytest.raises(WorkConflict):
         await children.finish(child_lease)
@@ -363,16 +365,16 @@ async def test_self_child_preserves_run_without_adopting_person(database):
 async def test_activate_self_work_rejects_other_initiative_source(database):
     source, _, _ = await self_source(database)
     repo = WorkRepository(database)
-    lease = await repo.acquire(source["conversation_id"], 1)
-    key = f"initiative:{source['initiative_run_id']}"
+    lease = await repo.acquire(source.conversation_id, 1)
+    key = f"initiative:{source.initiative_run_id}"
     item = await repo.accept(lease, source_key=key, source=source, goal="inspect")
     await repo.release(lease)
     async with activate_work(
         repo,
-        source["conversation_id"],
+        source.conversation_id,
         1,
         key,
-        {**source, "initiative_run_id": "other"},
+        source.model_copy(update={"initiative_run_id": "other"}),
         AsyncMock(),
         work_id=item["id"],
     ) as control:
@@ -385,11 +387,11 @@ async def test_scheduler_resumes_self_without_reading_a_person_event_or_sending_
 
     source, _, _ = await self_source(database)
     repo = WorkRepository(database)
-    lease = await repo.acquire(source["conversation_id"], 1)
+    lease = await repo.acquire(source.conversation_id, 1)
     item = await repo.accept(
         lease,
         initial_state="queued",
-        source_key=f"initiative:{source['initiative_run_id']}",
+        source_key=f"initiative:{source.initiative_run_id}",
         source=source,
         goal="inspect",
     )
@@ -400,7 +402,7 @@ async def test_scheduler_resumes_self_without_reading_a_person_event_or_sending_
         yield SimpleNamespace(version=1)
 
     async def generate(**kwargs):
-        assert kwargs["trigger"].run_id == source["initiative_run_id"]
+        assert kwargs["trigger"].run_id == source.initiative_run_id
         assert kwargs["turn_snapshot"].trigger_event_id is None
         runtime = kwargs["source_runtime"]
         assert runtime.inbound is None and runtime.actor_context.principal_kind == "self"
@@ -425,7 +427,7 @@ async def test_scheduler_resumes_self_without_reading_a_person_event_or_sending_
         conversation_scopes=SimpleNamespace(
             get=AsyncMock(
                 return_value=SimpleNamespace(
-                    id=source["conversation_id"],
+                    id=source.conversation_id,
                     generation=1,
                     runtime_scope_key="bot:8000:group:2001",
                 )
@@ -457,7 +459,7 @@ async def test_scheduler_resumes_self_without_reading_a_person_event_or_sending_
     )
     await resumer.resume(item)
     chat.generate_self_initiative.assert_awaited_once()
-    app.runtime_config.snapshot.assert_awaited_once_with(group_id=source["space_id"])
+    app.runtime_config.snapshot.assert_awaited_once_with(group_id=source.space_id)
     bot.call_api.assert_not_awaited()
     assert (await repo.get(item["id"]))["state"] == "completed"
 
@@ -480,9 +482,9 @@ async def test_self_worker_runs_with_one_model_slot_without_synthetic_inbound(da
 
     source, _, _ = await self_source(database)
     repo = WorkRepository(database)
-    lease = await repo.acquire(source["conversation_id"], 1)
+    lease = await repo.acquire(source.conversation_id, 1)
     item = await repo.accept(
-        lease, source_key=f"initiative:{source['initiative_run_id']}", source=source, goal="inspect"
+        lease, source_key=f"initiative:{source.initiative_run_id}", source=source, goal="inspect"
     )
     database.subagents_enabled = True
     children = SubagentRepository(repo)
@@ -515,7 +517,7 @@ async def test_self_worker_runs_with_one_model_slot_without_synthetic_inbound(da
         assert runtime.actor_user_id == "" and runtime.origin is TurnOrigin.SELF_INITIATIVE
         inner = backend._runtime
         assert inner.inbound is None and inner.trigger_event_id is None
-        assert inner.require_actor().initiative_run_id == source["initiative_run_id"]
+        assert inner.require_actor().initiative_run_id == source.initiative_run_id
         await runtime.before_model_request()
         assert runtime.work_control.current["model_requests"] == 0
         await runtime.work_control.reserve_request()

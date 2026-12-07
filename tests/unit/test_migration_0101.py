@@ -8,6 +8,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import text
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 
 from yuki.runtime.work_repository import WorkRepository
 
@@ -23,7 +24,7 @@ async def _seed(database, tmp_path):
     env = await social_env(database, tmp_path)
     repository = WorkRepository(database)
     lease = await repository.acquire(env.context.conversation_id, 1)
-    item = await repository.accept(lease, source_key="legacy", source={}, goal="g")
+    item = await repository.accept(lease, source_key="legacy", source=message_source(), goal="g")
     rows = {
         "ok": {"result": json.dumps({"ok": True, "data": {"status": "succeeded"}})},
         "pending": {"result": json.dumps({"ok": True, "data": {"run_id": "r", "pending": True}})},

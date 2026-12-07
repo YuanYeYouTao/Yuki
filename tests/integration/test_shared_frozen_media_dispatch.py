@@ -14,6 +14,7 @@ from tests.integration.test_telegram_runtime import telegram_env as telegram_env
 from tests.support.event_seed import seed_scoped_event
 from tests.support.model_executor import InjectedModelExecutor
 from tests.support.service_dependencies import workspace_service
+from tests.support.work_sources import message_source
 
 from yuki.domain.conversations import ConversationScope
 from yuki.domain.messages import ChatMessage, ChatRequest
@@ -111,7 +112,11 @@ async def test_archived_work_pixels_survive_raw_cache_expiry(attachment_tools, d
         assert await repository.valid(lease)
 
     control = WorkControl(
-        repository, lease, "selected-image-work", {"trigger_event_id": case.source.id}, validate
+        repository,
+        lease,
+        "selected-image-work",
+        message_source(trigger_event_id=case.source.id),
+        validate,
     )
     control.current = await repository.accept(
         lease, source_key=control.source_key, source=control.source, goal="continue from this image"

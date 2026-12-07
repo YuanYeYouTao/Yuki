@@ -10,6 +10,7 @@ import pytest_asyncio
 from sqlalchemy import event, select, update
 from tests.support.semantic_participation_host_helpers import _event_and_route
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 
 from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.runtime.subagent_repository import SubagentRepository
@@ -26,7 +27,9 @@ async def owned(database, tmp_path):
     repo = WorkRepository(database)
     lease = await repo.acquire(env.context.conversation_id, 1)
     assert lease
-    row = await repo.accept(lease, source_key="lifecycle", source={}, goal="preserve originals")
+    row = await repo.accept(
+        lease, source_key="lifecycle", source=message_source(), goal="preserve originals"
+    )
     return repo, lease, row["id"]
 
 

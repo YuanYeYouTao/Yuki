@@ -21,6 +21,7 @@ from tests.support.memory_identity import transfer_account
 from tests.support.person_merge import merge_persons
 from tests.support.social_identity_cases import Bot, social_env
 from tests.support.sticker_delivery import make_delivery, settle
+from tests.support.work_sources import message_source
 
 from yuki.conversation.autonomy_repository import AutonomyRepository
 from yuki.conversation.canonical_db_models import (
@@ -643,7 +644,7 @@ async def test_native_telegram_parts_and_work_projection_use_original_delivery_v
     )
     repository = WorkRepository(database)
     lease = await repository.acquire(env.context.conversation_id, 1)
-    source = {"origin": "user_message", "actor_user_id": "10001"}
+    source = message_source(actor_user_id="10001")
     accepted = await repository.accept(
         lease, source_key="native-parts", source=source, goal="send sticker"
     )

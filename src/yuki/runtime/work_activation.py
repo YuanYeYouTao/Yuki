@@ -17,6 +17,7 @@ from yuki.runtime.activation_outcome import WorkActivationHandled, WorkRecoveryD
 from yuki.runtime.lease_heartbeat import supervise_lease
 from yuki.runtime.work_control import WorkControl
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
+from yuki.runtime.work_source import WorkSource, parse_work_source
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +30,7 @@ current_work_control: ContextVar[WorkControl | None] = ContextVar(
 def _select_work_candidate(
     candidates: list[dict[str, Any]],
     source_key: str,
-    source: dict[str, Any],
+    source: WorkSource,
     *,
     work_id: str | None = None,
 ) -> dict[str, Any] | None:
@@ -42,19 +43,7 @@ def _select_work_candidate(
             # Explicit execution wakeups retain their ID; later messages cannot
             # select the owner that already handed its source to another Work.
             continue
-        previous = json.loads(candidate["source_json"])
-        if all(
-            previous.get(key) == source.get(key)
-            for key in (
-                "actor_person_id",
-                "origin",
-                "plugin_id",
-                "delegation_id",
-                "execution_boundary",
-                "principal_kind",
-                "initiative_run_id",
-            )
-        ):
+        if parse_work_source(candidate["source_json"]).scope() == source.scope():
             return candidate
     return None
 
@@ -64,7 +53,7 @@ async def work_candidate_available(
     conversation_id: str,
     generation: int,
     source_key: str,
-    source: dict[str, Any],
+    source: WorkSource,
 ) -> bool:
     """Read-only preparation hint; activation must reload under its own lease."""
     return (
@@ -81,7 +70,7 @@ async def activate_work(
     conversation_id: str,
     generation: int,
     source_key: str,
-    source: dict[str, Any],
+    source: WorkSource,
     validate: Callable[[], Awaitable[None]],
     resolve_child: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None,
     *,

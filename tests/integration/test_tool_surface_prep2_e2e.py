@@ -33,6 +33,7 @@ from sqlalchemy import select
 from tests.conftest import make_settings
 from tests.support.agent_backend import StubAgentBackend
 from tests.support.work_runner_helpers import case, run, tool
+from tests.support.work_sources import message_source
 from tests.unit.test_history_dispatch_ownership import _scene, _tool
 
 from yuki.capabilities.results import ToolExecutionResult, ToolResultBudgeter
@@ -43,6 +44,7 @@ from yuki.persistence.models import ChatEventModel
 from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects
+from yuki.runtime.work_source import SelfWorkSource
 from yuki.services.agent_tools import ToolRuntime
 from yuki.services.execution_sources import recover_source
 from yuki.web.models import WebMode, WebSearchResponse, WebSearchSource
@@ -280,14 +282,13 @@ async def _plugin_host(database, tmp_path, provider, permissions):
     recovered = await recover_source(
         database,
         env.context.conversation_id,
-        {
-            "origin": "user_message",
-            "generation": 1,
-            "trigger_event_id": event.id,
-            "actor_person_id": env.person,
-            "presence_id": env.presence,
-            "bot_user_id": "80001",
-        },
+        message_source(
+            generation=1,
+            trigger_event_id=event.id,
+            actor_person_id=env.person,
+            presence_id=env.presence,
+            bot_user_id="80001",
+        ),
         request_id="prep2-plugin-source",
     )
     source = ToolRuntime(
@@ -425,23 +426,23 @@ async def test_main_self_quote_is_verified_against_the_real_result(
     chat._tool_receipts = ToolReceiptRepository(database)
     chat.runtime.runner.main_contract = MainAgentContract(chat, ShortState(env.store))
     owner = WorkRepository(database)
-    source = {
-        "origin": "self_initiative",
-        "principal_kind": "self",
-        "actor_user_id": "",
-        "initiative_run_id": actor.initiative_run_id,
-        "conversation_id": actor.conversation_id,
-        "generation": 1,
-        "space_id": env.space,
-        "presence_id": env.presence,
-        "bot_user_id": "80001",
-        "group_id": "20001",
-        "instruction": "记录实际工具经历，然后静默结束",
-        "delivery_contract": "return_to_caller",
-    }
+    source = SelfWorkSource(
+        origin="self_initiative",
+        principal_kind="self",
+        actor_user_id="",
+        initiative_run_id=actor.initiative_run_id,
+        conversation_id=actor.conversation_id,
+        generation=1,
+        space_id=env.space,
+        presence_id=env.presence,
+        bot_user_id="80001",
+        group_id="20001",
+        instruction="记录实际工具经历，然后静默结束",
+        delivery_contract="return_to_caller",
+    )
     lease = await owner.acquire(actor.conversation_id, 1)
     item = await owner.accept(
-        lease, source_key=actor.source_key, source=source, goal=source["instruction"]
+        lease, source_key=actor.source_key, source=source, goal=source.instruction
     )
     recovered = await recover_self_source(
         database, actor.conversation_id, source, request_id=item["id"]
@@ -489,7 +490,7 @@ async def test_main_self_quote_is_verified_against_the_real_result(
                     scope_type=ScopeType.GROUP,
                     external_target_id="20001",
                     space_id=env.space,
-                    sandbox_source={**source, "work_id": item["id"]},
+                    sandbox_source=source.with_work(item["id"]),
                 ),
             )
     async with database.read_session() as session:

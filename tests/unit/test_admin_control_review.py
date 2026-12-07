@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import event, select
+from tests.support.work_sources import message_source
 from tests.unit.test_admin_api import TOKEN, command
 from tests.unit.test_admin_api import admin as admin_fixture
 from tests.unit.test_admin_operator_access import operator_file
@@ -286,7 +287,7 @@ async def test_work_discovery_detail_and_cancel_use_original_revision_and_budget
     original = await repository.accept(
         lease,
         source_key="admin-review-original-work",
-        source={"origin": "user_message", "principal_kind": "person"},
+        source=message_source(principal_kind="person"),
         goal="original managed task",
     )
     listed = (await client.get("/admin/v1/works", params={"state": "running", "limit": 1})).json()[

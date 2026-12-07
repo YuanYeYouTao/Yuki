@@ -18,6 +18,7 @@ from tests.support.model_profiles import write_fake_profiles
 from tests.support.projection import projection_record
 from tests.support.runtime_execution import make_child_executor
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 
 from yuki.automation.models import RunStatus
 from yuki.container import ApplicationContainer
@@ -44,10 +45,12 @@ from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.protocol_store import ProtocolStore
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.trigger import SelfInitiativeTrigger
+from yuki.runtime.work_activation import activate_work
 from yuki.runtime.work_budget_schema import budgets
 from yuki.runtime.work_journal import WorkJournal, decode_transcript
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects, journal, work
+from yuki.runtime.work_source import SelfWorkSource
 from yuki.sandbox.environment_tools import SANDBOX_TOOLS
 from yuki.workspace.tools import WORKSPACE_TOOLS
 from yuki_plugin_sdk.permissions import PluginPermission
@@ -406,23 +409,47 @@ async def test_current_deployment_three_entries_share_full_contract_and_fresh_ma
             async def validate():
                 assert app.turn_coordinator.is_current(token)
 
-            await app.chat.generate_self_initiative(
-                trigger=SelfInitiativeTrigger(
-                    run_id=actor.initiative_run_id,
-                    conversation_id=scope.id,
-                    generation=scope.generation,
-                    space_id=env.space,
-                    presence_id=env.presence,
-                    group_id="20001",
-                    bot_user_id="80001",
-                    instruction=actor.instruction,
-                ),
-                runtime=config,
-                turn_token=token,
-                turn_snapshot=snapshot,
-                before_model_request=validate,
-                source_runtime=source,
+            # Production runs SELF under the control work_resume activates with the
+            # persisted SelfWorkSource the participation admission wrote.
+            self_source = SelfWorkSource(
+                origin="self_initiative",
+                principal_kind="self",
+                initiative_run_id=actor.initiative_run_id,
+                conversation_id=scope.id,
+                generation=scope.generation,
+                space_id=env.space,
+                presence_id=env.presence,
+                bot_user_id="80001",
+                actor_user_id="",
+                instruction=actor.instruction,
+                delivery_contract="return_to_caller",
+                group_id="20001",
             )
+            async with activate_work(
+                WorkRepository(database),
+                scope.id,
+                scope.generation,
+                f"initiative:{actor.initiative_run_id}",
+                self_source,
+                validate,
+            ):
+                await app.chat.generate_self_initiative(
+                    trigger=SelfInitiativeTrigger(
+                        run_id=actor.initiative_run_id,
+                        conversation_id=scope.id,
+                        generation=scope.generation,
+                        space_id=env.space,
+                        presence_id=env.presence,
+                        group_id="20001",
+                        bot_user_id="80001",
+                        instruction=actor.instruction,
+                    ),
+                    runtime=config,
+                    turn_token=token,
+                    turn_snapshot=snapshot,
+                    before_model_request=validate,
+                    source_runtime=source,
+                )
             assert len(wire) == 2 and "SELF_CURRENT_STATE" in _text(wire[1])
             assert "CHAT_CURRENT_STATE" not in _text(wire[1])
             assert actor.instruction in _text(wire[1])
@@ -492,17 +519,16 @@ async def test_current_deployment_three_entries_share_full_contract_and_fresh_ma
             repository = WorkRepository(database)
             lease = await repository.acquire(scope.id, scope.generation)
             assert lease is not None
-            parent_source = {
-                "origin": TurnOrigin.USER_MESSAGE.value,
-                "conversation_id": scope.id,
-                "generation": scope.generation,
-                "trigger_event_id": current.id,
-                "actor_person_id": current.author_person_id,
-                "actor_user_id": current.sender_user_id,
-                "presence_id": current.ingress_presence_id,
-                "bot_user_id": current.bot_user_id,
-                "principal_kind": "person",
-            }
+            parent_source = message_source(
+                conversation_id=scope.id,
+                generation=scope.generation,
+                trigger_event_id=current.id,
+                actor_person_id=current.author_person_id,
+                actor_user_id=current.sender_user_id,
+                presence_id=current.ingress_presence_id,
+                bot_user_id=current.bot_user_id,
+                principal_kind="person",
+            )
             try:
                 parent = await repository.accept(
                     lease,

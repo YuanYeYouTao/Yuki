@@ -28,6 +28,15 @@ from yuki.runtime.work_control import WorkControl
 from yuki.runtime.work_journal import JournalUnavailable
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_schema_v1 import journal
+from yuki.runtime.work_source import (
+    AutomationWorkSource,
+    MessageWorkSource,
+    PluginBackgroundWorkSource,
+    PluginInvocationWorkSource,
+    SelfWorkSource,
+    WorkSource,
+    parse_work_source,
+)
 from yuki.sandbox.task_repository import SandboxTaskRepository
 from yuki.services.agent_tools import ToolRuntime
 from yuki.services.concurrency import ConcurrencyManager
@@ -55,7 +64,10 @@ class WorkResumeDependencies:
     active_bindings: ActiveWorkBindings
     generate_wakeup: Callable[..., Awaitable[Any]]
     generate_self: Callable[..., Awaitable[Any]]
-    resume_plugin: Callable[[dict[str, Any], dict[str, Any]], Awaitable[None]]
+    resume_plugin: Callable[
+        [dict[str, Any], PluginInvocationWorkSource | PluginBackgroundWorkSource],
+        Awaitable[None],
+    ]
     generate_origin: Callable[..., Awaitable[Any]]
 
 
@@ -77,7 +89,7 @@ class WorkResumer:
         """Run one selected Work; return this run's error category, None on success."""
         if item["state"] not in {"queued", "running"}:
             return None
-        source = json.loads(item["source_json"])
+        source = parse_work_source(item["source_json"])
         try:
             if item["state"] == "running":
                 # Scheduler selected an expired/absent owner. The lost process
@@ -86,14 +98,15 @@ class WorkResumer:
                     item, source, WorkConflict("work_activation_interrupted"), orphan=True
                 )
                 return None
-            if source.get("owner") in {"plugin_invocation", "plugin_background"}:
-                await self.services.resume_plugin(item, source)
-            elif source.get("owner") == "automation":
-                await self._resume_automation(item, source)
-            elif source.get("origin") == "self_initiative":
-                return await self._resume_self(item, source)
-            elif source.get("origin") in {"user_message", "autonomous_group"}:
-                return await self._resume(item, source)
+            match source:
+                case PluginInvocationWorkSource() | PluginBackgroundWorkSource():
+                    await self.services.resume_plugin(item, source)
+                case AutomationWorkSource():
+                    await self._resume_automation(item, source)
+                case SelfWorkSource():
+                    return await self._resume_self(item, source)
+                case MessageWorkSource():
+                    return await self._resume(item, source)
             return None
         except WorkConflict as exc:
             if write_failure_phase(exc) is not None and write_failure_committed(exc) is not False:
@@ -113,7 +126,7 @@ class WorkResumer:
     async def _recover_preparation_failure(
         self,
         item: dict[str, Any],
-        source: dict[str, Any],
+        source: WorkSource,
         exc: Exception,
         *,
         orphan: bool = False,
@@ -186,7 +199,7 @@ class WorkResumer:
     async def _scene(
         self,
         item: dict[str, Any],
-        source: dict[str, Any],
+        source: WorkSource,
         recovered: MessageTaskSource | SelfTaskSource | AutomationTaskSource,
     ) -> AsyncIterator[_ResumeScene | None]:
         identity = (
@@ -254,7 +267,7 @@ class WorkResumer:
 
         return child
 
-    async def _resume_automation(self, item: dict[str, Any], source: dict[str, Any]) -> None:
+    async def _resume_automation(self, item: dict[str, Any], source: AutomationWorkSource) -> None:
         recovered = await recover_automation_source(
             self.repository.database,
             item["conversation_id"],
@@ -302,14 +315,14 @@ class WorkResumer:
                         external_target_id=recovered.external_target_id,
                         person_id=recovered.actor_person_id,
                         space_id=recovered.target_space_id,
-                        sandbox_source={**source, "work_id": item["id"]},
+                        sandbox_source=source.with_work(item["id"]),
                         activation_context=recovered.activation_context,
                     ),
                 )
 
         await AutomationRepository(self.repository.database).settle_work_occurrences()
 
-    async def _resume_self(self, item: dict[str, Any], source: dict[str, Any]) -> str | None:
+    async def _resume_self(self, item: dict[str, Any], source: SelfWorkSource) -> str | None:
         """Resume the original SELF Work through the same Main Agent entry point."""
         recovered = await recover_self_source(
             self.repository.database, item["conversation_id"], source, request_id=item["id"]
@@ -357,7 +370,7 @@ class WorkResumer:
                         scope_type=scene.identity.scope_type,
                         external_target_id=recovered.external_target_id,
                         space_id=recovered.target_space_id,
-                        sandbox_source={**source, "work_id": item["id"]},
+                        sandbox_source=source.with_work(item["id"]),
                     ),
                 )
                 return (
@@ -366,7 +379,7 @@ class WorkResumer:
                     else None
                 )
 
-    async def _resume(self, item: dict[str, Any], source: dict[str, Any]) -> str | None:
+    async def _resume(self, item: dict[str, Any], source: MessageWorkSource) -> str | None:
         recovered = await recover_source(
             self.repository.database, item["conversation_id"], source, request_id=item["id"]
         )
@@ -429,7 +442,7 @@ class WorkResumer:
                         conversation_id=recovered.conversation_id,
                         person_id=recovered.actor_person_id,
                         space_id=recovered.target_space_id,
-                        sandbox_source={**source, "work_id": item["id"]},
+                        sandbox_source=source.with_work(item["id"]),
                     ),
                 )
                 category = (

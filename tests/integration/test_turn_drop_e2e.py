@@ -57,6 +57,7 @@ from yuki.plugin_host.db_models import PluginBackgroundTurnJobModel
 from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
 from yuki.plugin_host.main_turn import resume_plugin_work
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
+from yuki.runtime.work_source import parse_work_source
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki_plugin_sdk.models import NotificationTarget, PublishNotificationRequest
 from yuki_plugin_sdk.permissions import PluginPermission
@@ -334,7 +335,9 @@ async def test_group_mention_queues_behind_resumed_sdk_work(database, tmp_path):
     row = await repository.get(first.data["work_id"])
 
     resumed = asyncio.create_task(
-        resume_plugin_work(lambda _: host, harness.ledger, row, json.loads(row["source_json"]))
+        resume_plugin_work(
+            lambda _: host, harness.ledger, row, parse_work_source(row["source_json"])
+        )
     )
     facts, _ = await _user_during_plugin_turn(provider, harness, env, resumed, "resume", pause=3)
     facts["sdk_work_state"] = (await repository.get(row["id"]))["state"]

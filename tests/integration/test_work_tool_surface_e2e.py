@@ -24,6 +24,7 @@ import pytest
 from sqlalchemy import select
 from tests.support.automation_unified_delivery_helpers import setup_run
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 
 from yuki.automation.models import AutomationStatus
 from yuki.capabilities.validation import JsonSchemaCapabilityValidator
@@ -68,7 +69,7 @@ async def _running_work(database, tmp_path):
         repository,
         lease,
         "work-tool-surface",
-        {"actor_person_id": env.person, "principal_kind": "person", "origin": "user_message"},
+        message_source(actor_person_id=env.person, principal_kind="person"),
         validate,
     )
     started = json.loads(

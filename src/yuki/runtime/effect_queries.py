@@ -13,6 +13,7 @@ from yuki.capabilities.results import ToolExecutionResult
 from yuki.persistence.database import Database
 from yuki.runtime.work_recovery_schema import deliveries
 from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_source import parse_work_source
 
 
 class RuntimeEffectQueries:
@@ -71,8 +72,8 @@ class RuntimeEffectQueries:
             )
             if source_json is None:
                 return None
-            actor = json.loads(source_json).get("actor_person_id")
-            if not isinstance(actor, str):
+            actor = parse_work_source(source_json).actor_person_id
+            if actor is None:
                 return None
             original = await AgentRepository(self._database).work_operation(
                 hashlib.sha256(operation_key.encode()).hexdigest(),

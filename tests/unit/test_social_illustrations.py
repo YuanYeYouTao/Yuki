@@ -20,6 +20,7 @@ from tests.support.service_dependencies import workspace_service
 from tests.support.social_identity_cases import add_second_account, social_env
 from tests.support.sticker_delivery import DirectoryBridge, make_delivery, settle
 from tests.support.work_runner_helpers import case, run, tool
+from tests.support.work_sources import message_source
 from tests.support.workspace_snapshots import snapshot_bytes
 from tests.unit.test_sticker_library import seed_cached_sticker
 
@@ -396,7 +397,7 @@ async def test_claimed_unknown_media_is_never_resent_after_restart(database, tmp
 async def accept_work(env):
     repository = WorkRepository(env.db)
     lease = await repository.acquire(env.context.conversation_id, 1)
-    source = {"origin": "user_message", "actor_user_id": "10001"}
+    source = message_source(actor_user_id="10001")
     accepted = await repository.accept(
         lease, source_key="illustration-test", source=source, goal="send text and picture"
     )
@@ -457,7 +458,7 @@ async def test_later_main_failure_does_not_revoke_an_accepted_illustration(datab
         repository,
         lease,
         "illustration-test",
-        {"origin": "user_message", "actor_user_id": "10001"},
+        message_source(actor_user_id="10001"),
         lambda: None,
     )
     control.current = accepted
@@ -490,7 +491,7 @@ async def test_worker_failure_that_revokes_child_epoch_stops_its_pending_image(d
     delivery, _ = make_delivery(env)
     repository = WorkRepository(database)
     lease = await repository.acquire(env.context.conversation_id, 1)
-    source = {"origin": "user_message", "actor_user_id": "10001"}
+    source = message_source(actor_user_id="10001")
     parent = await repository.accept(lease, source_key="parent", source=source, goal="delegate")
     database.subagents_enabled = True
     workers = SubagentRepository(repository)

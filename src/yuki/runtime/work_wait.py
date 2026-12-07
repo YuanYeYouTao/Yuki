@@ -43,6 +43,7 @@ from yuki.plugin_host.db_models import (
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_repository import WorkConflict, WorkLease, WorkRepository, encode_json
 from yuki.runtime.work_schema_v1 import inputs, work
+from yuki.runtime.work_source import WorkSource
 from yuki.runtime.work_wait_schema import waits
 
 
@@ -150,7 +151,7 @@ class WorkWaitRepository:
         lease: WorkLease,
         *,
         work_id: str,
-        source: dict[str, Any],
+        source: WorkSource,
         call_key: str,
         mode: str,
         conditions: list[dict[str, Any]],
@@ -165,13 +166,9 @@ class WorkWaitRepository:
             {"mode": mode, "conditions": conditions, "deadline_at": deadline_at}
         )
         deadline = _timestamp(deadline_at) if deadline_at is not None else None
-        principal_kind = source.get("principal_kind", "person")
-        principal_id = "self" if principal_kind == "self" else source.get("actor_person_id")
-        if (
-            principal_kind not in {"person", "self"}
-            or not isinstance(principal_id, str)
-            or not principal_id
-        ):
+        principal_kind = source.principal_kind or "person"
+        principal_id = "self" if principal_kind == "self" else source.actor_person_id
+        if not principal_id:
             raise ValueError("wait_principal_unavailable")
         async with self.repository.database.immediate_session() as session:
             await self.repository._assert_lease(session, lease)

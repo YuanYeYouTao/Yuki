@@ -78,6 +78,7 @@ from yuki.runtime.trigger import (
     WorkResumeTrigger,
 )
 from yuki.runtime.work_activation import current_work_control
+from yuki.runtime.work_source import MessageWorkSource, PluginBackgroundWorkSource, WorkSource
 from yuki.services.agent_runner import (
     AgentRunner,
     AgentRunResult,
@@ -610,12 +611,11 @@ class ChatService:
             return matched
         from yuki.identity.person_identity import same_person_id
 
-        if not inbound.person_id or not control.source.get("actor_person_id"):
+        actor = control.source.actor_person_id
+        if not inbound.person_id or not actor:
             return matched
         async with self._ledger._database.read_session() as session:
-            if not await same_person_id(
-                session, control.source["actor_person_id"], inbound.person_id
-            ):
+            if not await same_person_id(session, actor, inbound.person_id):
                 return matched
         from yuki.runtime.work_repository import WorkCapacityError
 
@@ -759,18 +759,18 @@ class ChatService:
                     work_source_key = (
                         f"event:{inbound.conversation_id}:{turn_snapshot.trigger_event_id}"
                     )
-                    work_source = {
-                        "actor_user_id": inbound.sender.user_id,
-                        "actor_person_id": inbound.person_id,
-                        "principal_kind": "person",
-                        "origin": turn_origin.value,
-                        "trigger_event_id": turn_snapshot.trigger_event_id,
-                        "bot_user_id": inbound.bot_user_id,
-                        "generation": turn_snapshot.generation,
-                        "conversation_id": inbound.conversation_id,
-                        "actor_is_superuser": await self._person_is_superuser(inbound.person_id),
-                        "presence_id": inbound.presence_id,
-                    }
+                    work_source = MessageWorkSource(
+                        actor_user_id=inbound.sender.user_id,
+                        actor_person_id=inbound.person_id,
+                        principal_kind="person",
+                        origin=TurnOrigin.USER_MESSAGE,
+                        trigger_event_id=turn_snapshot.trigger_event_id,
+                        bot_user_id=inbound.bot_user_id,
+                        generation=turn_snapshot.generation,
+                        conversation_id=inbound.conversation_id,
+                        actor_is_superuser=await self._person_is_superuser(inbound.person_id),
+                        presence_id=inbound.presence_id,
+                    )
 
                     async def validate_work() -> None:
                         if not await self.validate_turn_snapshot(turn_snapshot):
@@ -1162,11 +1162,11 @@ class ChatService:
             trigger_id = (
                 source_event_id
                 if source_event_id is not None
-                else active.source.get("trigger_event_id")
+                else active.source.trigger_event_id
                 if active is not None
                 else None
             )
-            if isinstance(trigger_id, int):
+            if trigger_id is not None:
                 version = replace(
                     version,
                     visible_event_ids=tuple(sorted({*version.visible_event_ids, trigger_id})),
@@ -1232,7 +1232,8 @@ class ChatService:
         runtime: ToolRuntime,
         *,
         invocation_goal: str | None = None,
-        invocation_source: dict[str, Any] | None = None,
+        invocation_source: WorkSource | None = None,
+        plugin_turn: dict[str, Any] | None = None,
     ) -> _CompletedAgentRun:
         config = runtime.runtime_config
         if config is None:
@@ -1247,8 +1248,7 @@ class ChatService:
         backend = MainAgentBackend(self, runtime)
         active_control = current_work_control.get()
         if active_control is not None and (
-            active_control.source.get("actor_person_id")
-            or active_control.source.get("principal_kind") == "self"
+            active_control.source.actor_person_id or active_control.source.principal_kind == "self"
         ):
             from yuki.tool_results.access import access_from_runtime
 
@@ -1285,6 +1285,7 @@ class ChatService:
                 before_model_request=before_model_request,
                 invocation_goal=invocation_goal,
                 invocation_source=invocation_source,
+                plugin_turn=plugin_turn,
             ),
             backend,
         )
@@ -1524,17 +1525,16 @@ class ChatService:
                     selection_query=tool_runtime.selection_query,
                 )
             external_source = (
-                {
-                    "owner": "plugin_background",
-                    "plugin_id": trigger.plugin_id,
-                    "trigger_event_id": event.id,
-                    "conversation_id": conversation_id,
-                    "generation": turn_snapshot.generation,
-                    "presence_id": presence_id,
-                    "space_id": space_id,
-                    "bot_user_id": event.bot_user_id,
-                    **({"_plugin_turn": plugin_turn} if plugin_turn is not None else {}),
-                }
+                PluginBackgroundWorkSource(
+                    owner="plugin_background",
+                    plugin_id=trigger.plugin_id,
+                    trigger_event_id=event.id,
+                    conversation_id=conversation_id,
+                    generation=turn_snapshot.generation,
+                    presence_id=presence_id,
+                    space_id=space_id,
+                    bot_user_id=event.bot_user_id,
+                )
                 if isinstance(trigger, ExternalEventTurnTrigger)
                 else None
             )
@@ -1546,6 +1546,7 @@ class ChatService:
                 if isinstance(trigger, ExternalEventTurnTrigger)
                 else None,
                 invocation_source=external_source,
+                plugin_turn=plugin_turn,
             )
             result = completed.result
             try:

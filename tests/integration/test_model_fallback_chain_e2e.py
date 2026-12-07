@@ -84,6 +84,7 @@ from sqlalchemy import select
 from tests.conftest import build_harness, make_settings
 from tests.support.agent_backend import StubAgentBackend
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 from tests.unit.test_admin_api import admin as admin_fixture
 from tests.unit.test_admin_api import command
 
@@ -610,7 +611,7 @@ async def test_work_chain_follows_the_answering_fallback(database, tmp_path, pha
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "fallback-chain", {}, validate)
+    control = WorkControl(repository, lease, "fallback-chain", message_source(), validate)
     control.current = await repository.accept(
         lease, source_key="fallback-chain", source=control.source, goal="read fixture"
     )
@@ -836,7 +837,7 @@ async def test_fallback_hop_cannot_exceed_the_work_budget(database, tmp_path):
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "budget", {}, validate)
+    control = WorkControl(repository, lease, "budget", message_source(), validate)
     control.current = await repository.accept(
         lease, source_key="budget", source=control.source, goal="one request only"
     )

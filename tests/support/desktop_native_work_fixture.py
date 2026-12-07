@@ -48,7 +48,7 @@ class DesktopNativeWorkScenario:
         if self.marker is None or control is None:
             return None
         async with self.container.database.read_session() as reader:
-            original = await reader.get(ChatEventModel, control.source.get("trigger_event_id"))
+            original = await reader.get(ChatEventModel, control.source.trigger_event_id)
             if original is None:
                 return None
             # A reply can join the running Work before its accepted wait settles.

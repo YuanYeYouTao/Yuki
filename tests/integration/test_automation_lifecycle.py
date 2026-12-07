@@ -15,6 +15,7 @@ from tests.support.automation_unified_delivery_helpers import sent, setup_run
 from tests.support.canonical_identity import ensure_presence, ensure_space
 from tests.support.runtime_execution import make_work_resumer
 from tests.support.social_identity_cases import Bot
+from tests.support.work_sources import message_source
 
 from yuki.automation.models import AutomationStatus, RunStatus
 from yuki.conversation.canonical_db_models import PersonActiveRouteModel, SpaceActiveRouteModel
@@ -31,6 +32,7 @@ from yuki.runtime.work_control import WorkControl
 from yuki.runtime.work_recovery_schema import invocations
 from yuki.runtime.work_scheduler import WorkScheduler
 from yuki.runtime.work_schema_v1 import effects, journal, work
+from yuki.runtime.work_source import AutomationWorkSource, parse_work_source
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.services.agent_tools import ToolRuntime
 from yuki.services.execution_sources import recover_automation_source
@@ -217,7 +219,7 @@ async def test_self_next_occurrence_uses_current_generation_without_reopening_ol
     generate = case.worker._generate
 
     async def capture(**kwargs):
-        sources.append(dict(kwargs["source_runtime"].sandbox_source))
+        sources.append(kwargs["source_runtime"].sandbox_source.as_json())
         return await generate(**kwargs)
 
     case.worker._generate = capture
@@ -238,7 +240,7 @@ async def test_self_next_occurrence_uses_current_generation_without_reopening_ol
         await recover_automation_source(
             database,
             original["conversation_id"],
-            json.loads(original["source_json"]),
+            parse_work_source(original["source_json"]),
             request_id=original["id"],
         )
     await case.repository.settle_work_occurrences()
@@ -326,25 +328,25 @@ async def test_original_run_settles_only_its_saved_pending_work(database, tmp_pa
     state = await case.chat._conversation_scopes.get(identity)
     for step in raw["steps"]:
         execution_id = f"automation:{run.id}:{step['id']}:{saved_hash}"
-        source = {
-            "owner": "automation",
-            "origin": "scheduled_automation",
-            "automation_id": claimed.id,
-            "automation_run_id": run.id,
-            "step_id": step["id"],
-            "script_hash": saved_hash,
-            "parent_execution_id": execution_id,
-            "conversation_id": state.id,
-            "generation": state.generation,
-            "principal_kind": "person",
-            "actor_person_id": case.env.person,
-            "actor_user_id": "10001",
-            "presence_id": case.env.presence,
-            "space_id": case.env.space,
-            "bot_user_id": "80001",
-            "current_group_id": "20001",
-            "instruction": step["arguments"]["instruction"],
-        }
+        source = AutomationWorkSource(
+            owner="automation",
+            origin="scheduled_automation",
+            automation_id=claimed.id,
+            automation_run_id=run.id,
+            step_id=step["id"],
+            script_hash=saved_hash,
+            parent_execution_id=execution_id,
+            conversation_id=state.id,
+            generation=state.generation,
+            principal_kind="person",
+            actor_person_id=case.env.person,
+            actor_user_id="10001",
+            presence_id=case.env.presence,
+            space_id=case.env.space,
+            bot_user_id="80001",
+            current_group_id="20001",
+            instruction=step["arguments"]["instruction"],
+        )
         recovered = await recover_automation_source(
             database, state.id, source, request_id=execution_id
         )
@@ -352,7 +354,7 @@ async def test_original_run_settles_only_its_saved_pending_work(database, tmp_pa
         async def validate(source=source, execution_id=execution_id):
             await recover_automation_source(database, state.id, source, request_id=execution_id)
 
-        operations = [("manage_task", {"action": "start", "goal": source["instruction"]})]
+        operations = [("manage_task", {"action": "start", "goal": source.instruction})]
         if step["id"] == "sent":
             operations.extend(
                 (
@@ -390,7 +392,7 @@ async def test_original_run_settles_only_its_saved_pending_work(database, tmp_pa
         ) as token:
             async with bind_work_activation(control):
                 await case.chat.generate_origin_turn(
-                    content=source["instruction"],
+                    content=source.instruction,
                     identity=identity,
                     runtime=await case.chat._runtime_config.snapshot(
                         user_id=case.env.person, group_id=case.env.space
@@ -1081,7 +1083,9 @@ async def test_terminal_work_survives_maintenance_before_late_occurrence_settlem
     original = await case.works.accept(
         lease,
         source_key=f"automation:{run.id}:{original_hash}",
-        source={"owner": "automation", "automation_run_id": run.id},
+        source=AutomationWorkSource(
+            owner="automation", origin="scheduled_automation", automation_run_id=run.id
+        ),
         goal="retain the original occurrence result",
     )
     await case.works.checkpoint(lease, original["id"], {"sync_result": "original result"}, models=1)
@@ -1090,7 +1094,10 @@ async def test_terminal_work_survives_maintenance_before_late_occurrence_settlem
     original = await case.works.get(original["id"])
     for index in range(130):
         newer = await case.works.accept(
-            lease, source_key=f"later-receipt:{index}", source={}, goal="another completed work"
+            lease,
+            source_key=f"later-receipt:{index}",
+            source=message_source(),
+            goal="another completed work",
         )
         await case.works.transition(lease, newer["id"], newer["revision"], "completed")
     await case.works.release(lease)

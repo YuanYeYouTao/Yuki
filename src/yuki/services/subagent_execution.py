@@ -34,6 +34,7 @@ from yuki.runtime.work_activation import bind_work_activation
 from yuki.runtime.work_control import WorkControl
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_source import PluginInvocationWorkSource, parse_work_source
 from yuki.sandbox.client import SandboxClient
 from yuki.sandbox.db_models import SandboxTaskRunModel
 from yuki.sandbox.task_repository import SandboxTaskRepository
@@ -122,12 +123,16 @@ class SubagentExecution:
             if lease is None:
                 return None
             memory = None
+            row = await self.repository.get(identity)
+            assert row is not None
+            source = parse_work_source(row["source_json"])
 
             async def validate_lease() -> None:
                 if not await self.repository.valid(lease):
                     raise WorkConflict("worker_lease_obsolete")
 
-            control = WorkControl(self.repository, lease, "recovery", {}, validate_lease)
+            control = WorkControl(self.repository, lease, row["source_key"], source, validate_lease)
+            control.current = row
             bindings = ExitStack()
             error_category: str | None = None
 
@@ -142,12 +147,6 @@ class SubagentExecution:
                     bindings=self.services.active_bindings,
                     scope_key=f"worker:{identity}",
                 ):
-                    row = await self.repository.get(identity)
-                    assert row is not None
-                    control.current = row
-                    source = json.loads(row["source_json"])
-                    control.source_key = row["source_key"]
-                    control.source = source
                     recovered = await recover_execution_source(
                         self.repository.database,
                         row["conversation_id"],
@@ -235,11 +234,11 @@ class SubagentExecution:
                             actor_is_superuser = await person_is_superuser(
                                 session, recovered.actor_person_id
                             )
-                    delegated = source.get("owner") == "plugin_invocation"
+                    delegated = source if isinstance(source, PluginInvocationWorkSource) else None
                     host: Any = None
                     memory_scopes = None
-                    if delegated:
-                        host = self.services.lookup_plugin_host(source["plugin_id"])
+                    if delegated is not None:
+                        host = self.services.lookup_plugin_host(delegated.plugin_id)
                         memory_scopes = (
                             (MemoryScopeType.PERSON, MemoryScopeType.PERSON_GROUP)
                             if PluginPermission.MEMORY_PERSON_READ in host._approved_permissions
@@ -260,13 +259,14 @@ class SubagentExecution:
                         ),
                         runtime_config=config,
                         origin=TurnOrigin.PLUGIN_SESSION
-                        if delegated and inbound is not None
+                        if delegated is not None and inbound is not None
                         else TurnOrigin(recovered.origin),
                         execution_id=identity,
-                        sandbox_source={
-                            **(source.get("execution_source") or source),
-                            "work_id": identity,
-                        },
+                        sandbox_source=(
+                            delegated.execution_source
+                            if delegated is not None and delegated.execution_source is not None
+                            else source
+                        ).with_work(identity),
                         memory_session=memory,
                         conversation_id=recovered.conversation_id,
                         person_id=recovered.actor_person_id,
@@ -292,27 +292,27 @@ class SubagentExecution:
                             conversation_id=recovered.conversation_id,
                         ),
                         read_target_id=(recovered.target_space_id or recovered.actor_person_id)
-                        if delegated
+                        if delegated is not None
                         else None,
                         target_presence_id=recovered.presence_id,
                         before_model_request=validate,
-                        context_plugin_id=source.get("plugin_id") if delegated else None,
+                        context_plugin_id=delegated.plugin_id if delegated is not None else None,
                         memory_allowed_scopes=memory_scopes,
                         context_read_contract=hashlib.sha256(
                             json.dumps(
                                 [
-                                    source["permission"],
-                                    source["context_profile"],
+                                    delegated.permission,
+                                    delegated.context_profile,
                                     *(
-                                        [source["allowed_tools"]]
-                                        if "allowed_tools" in source
+                                        [delegated.allowed_tools]
+                                        if "allowed_tools" in delegated.model_fields_set
                                         else []
                                     ),
                                 ],
                                 separators=(",", ":"),
                             ).encode()
                         ).hexdigest()
-                        if delegated
+                        if delegated is not None
                         else None,
                         activation_context=recovered.activation_context
                         if isinstance(recovered, AutomationTaskSource)
@@ -344,7 +344,7 @@ class SubagentExecution:
                                     if PluginPermission.WEB_SEARCH in host._approved_permissions
                                     else frozenset()
                                 )
-                                if delegated
+                                if delegated is not None
                                 else self.services.web_capabilities(config),
                             ),
                             before_model_request=validate,

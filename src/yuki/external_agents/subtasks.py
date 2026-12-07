@@ -27,6 +27,7 @@ from yuki.external_agents.delegation import (
 from yuki.external_agents.errors import ExternalAgentArgumentError
 from yuki.runtime.work_repository import TERMINAL
 from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_source import parse_work_source
 from yuki.runtime.work_tree import ancestors
 from yuki.runtime.work_wait_schema import waits
 
@@ -66,8 +67,8 @@ def _dispatched(result: dict[str, Any]) -> dict[str, Any]:
 
 def _actor(control: Any) -> str:
     # SELF carries no Person (``""``): it has no devices or agents of its own.
-    actor = control.source.get("actor_person_id")
-    if not isinstance(actor, str) or not actor:
+    actor: str | None = control.source.actor_person_id
+    if not actor:
         raise ValueError("external_agent_person_source_required")
     return actor
 
@@ -119,10 +120,10 @@ async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[s
             parent_source = await reader.scalar(
                 select(work.c.source_json).where(work.c.id == control.current["id"])
             )
-        source = json.loads(parent_source)
+        source = parse_work_source(parent_source)
         parent_id: str | None = control.current["id"]
     else:
-        source = dict(control.source)
+        source = control.source
         parent_id = None
     delegations = Delegations(control.repository.database)
     try:
@@ -157,7 +158,10 @@ async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[s
                 native[name] = args[name]
     try:
         result = await service.execute(
-            native, _request_id(identity, key, "start"), control.source, owner_work_id=identity
+            native,
+            _request_id(identity, key, "start"),
+            control.source.actor_person_id,
+            owner_work_id=identity,
         )
     except Exception as error:
         await _end_unstarted(control, identity, error)
@@ -263,15 +267,18 @@ async def message_external(
         else:
             native["option_id"] = str(answer)
         payload = json.loads(event.payload_json).get("payload") or {}
-        source = {
-            **control.source,
+        answer = {
             "answered_via": "yuki",
             "answer_reason": text,
             "answer_request": {"kind": event.kind, "tool": payload.get("tool")},
         }
         result = _dispatched(
             await service.execute(
-                native, _request_id(identity, key, "answer"), source, owner_work_id=identity
+                native,
+                _request_id(identity, key, "answer"),
+                control.source.actor_person_id,
+                provenance=answer,
+                owner_work_id=identity,
             )
         )
         return {
@@ -298,7 +305,10 @@ async def message_external(
         native["session_id"] = latest.session_id
     result = _dispatched(
         await service.execute(
-            native, _request_id(identity, key, mode), control.source, owner_work_id=identity
+            native,
+            _request_id(identity, key, mode),
+            control.source.actor_person_id,
+            owner_work_id=identity,
         )
     )
     return {
@@ -329,7 +339,9 @@ async def _deny_unowned(
     else:
         native["option_id"] = str(answer)
     result = _dispatched(
-        await service.execute(native, _request_id(identity, key, "deny"), control.source)
+        await service.execute(
+            native, _request_id(identity, key, "deny"), control.source.actor_person_id
+        )
     )
     return {
         "id": identity,
@@ -444,7 +456,7 @@ async def manage_external(
             native["scope"] = executor["scope"]
         try:
             result = await service.execute(
-                native, request_id, control.source, owner_work_id=identity
+                native, request_id, control.source.actor_person_id, owner_work_id=identity
             )
         except Exception:
             if reopened:
@@ -466,7 +478,7 @@ async def manage_external(
         # releasing connector closes Yuki's own native process at the turn boundary.
         await service.release(
             identity,
-            control.source,
+            control.source.actor_person_id,
             request_id=_request_id(identity, key, action),
             close_owner=action == "release" and not observe,
         )
@@ -598,8 +610,8 @@ async def authorize_record(control: Any, identity: str) -> None:
 
     async with control.repository.database.read_session() as reader:
         source_json = await reader.scalar(select(work.c.source_json).where(work.c.id == identity))
-        actor = json.loads(source_json).get("actor_person_id") if source_json else None
-        if not isinstance(actor, str) or not await same_person_id(reader, actor, _actor(control)):
+        actor = parse_work_source(source_json).actor_person_id if source_json else None
+        if not actor or not await same_person_id(reader, actor, _actor(control)):
             raise ValueError("subtask_not_owned")
 
 
@@ -624,12 +636,12 @@ async def browse(control: Any, agents: dict[str, Any], args: dict[str, Any]) -> 
             wire["include_history"] = True
         if "cursor" in args:
             wire["native_cursor"] = args["cursor"]
-        return agent_view(await service.execute(wire, request_id, {"actor_person_id": actor}))
+        return agent_view(await service.execute(wire, request_id, actor))
     if "agent" in agents:
         wire = {"action": "list", "instance_id": agents["agent"]}
         if "cursor" in args:
             wire["native_cursor"] = args["cursor"]
-        return agent_view(await service.execute(wire, request_id, {"actor_person_id": actor}))
+        return agent_view(await service.execute(wire, request_id, actor))
     catalog = await service.catalog(actor, agents.get("device"))
     running = await _running_records(control, actor)
     for device in catalog["devices"]:

@@ -564,7 +564,7 @@ async def test_cleanup_control_refused_before_writing_is_written_on_a_new_connec
                     "prompt": "cleanup",
                 },
                 target,
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
             original = bridge.service.repository.dispatchable
@@ -598,12 +598,12 @@ async def test_another_person_cannot_manage_a_record(bridge):
             identity, _operation = await _delegate(bridge, control, instance, session_id)
             async with bridge.database.immediate_session() as writer:
                 stranger = await ensure_person(writer, "30003")
-            owner = control.source["actor_person_id"]
-            control.source["actor_person_id"] = stranger
+            owner = control.source
+            control.source = owner.model_copy(update={"actor_person_id": stranger})
             refused = await control.tool_outcome(
                 "message_task", {"id": identity, "text": "inject"}, "stranger-message"
             )
-            control.source["actor_person_id"] = owner
+            control.source = owner
             assert not refused.ok and refused.error_code == "subtask_not_owned"
             assert not any(item["action"] == "queue" for item in computer.commands)
     finally:

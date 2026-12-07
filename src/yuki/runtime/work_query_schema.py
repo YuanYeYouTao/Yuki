@@ -5,16 +5,7 @@ from typing import Any
 from sqlalchemy import Index, func, literal_column, text
 
 from yuki.runtime.work_schema_v1 import WORK_STATES, inputs, work
-
-SOURCE_SCOPE_FIELDS = (
-    "actor_person_id",
-    "origin",
-    "plugin_id",
-    "delegation_id",
-    "execution_boundary",
-    "principal_kind",
-    "initiative_run_id",
-)
+from yuki.runtime.work_source import SOURCE_SCOPE_FIELDS
 
 INPUT_REPAIR_INDEX_NAME = "ix_runtime_work_inputs_abandoned"
 INPUT_REPAIR_INDEX_SQL = (

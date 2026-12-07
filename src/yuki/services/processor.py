@@ -509,7 +509,7 @@ class MessageProcessor:
         input_only = bool(
             control is not None
             and control.current is not None
-            and control.source.get("actor_user_id") == observed.message.sender.user_id
+            and control.source.actor_user_id == observed.message.sender.user_id
         )
         if defer_new_main:
             token: TurnToken | None = observed.token

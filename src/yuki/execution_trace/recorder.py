@@ -191,8 +191,8 @@ class TraceRecorder:
                 activation_id = control.lease.owner
                 generation = control.lease.generation
                 work_id = str(control.current["id"]) if control.current else None
-                candidate = control.source.get("trigger_event_id")
-                if type(candidate) is int and candidate > 0:
+                candidate = control.source.trigger_event_id
+                if candidate is not None and candidate > 0:
                     source_event_id = candidate
             # No await between admission, bounded independent copy and submit.
             # The consumer never reads the producer's scope/control/ContextVars.

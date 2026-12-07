@@ -42,6 +42,7 @@ from yuki.runtime.work_control import WorkControl
 from yuki.runtime.work_journal import decode_transcript
 from yuki.runtime.work_repository import WorkConflict
 from yuki.runtime.work_schema_v1 import effects
+from yuki.runtime.work_source import parse_work_source
 from yuki.runtime.work_source_guard import WorkSourceGuard
 from yuki.services.context_assembler import ContextAssembler
 from yuki.services.main_agent_contract import MainAgentContract
@@ -62,7 +63,11 @@ async def as_child(control, original):
     lease = await children.acquire(identity)
     record = await control.repository.get(identity)
     child = WorkControl(
-        control.repository, lease, "child-source", json.loads(record["source_json"]), AsyncMock()
+        control.repository,
+        lease,
+        "child-source",
+        parse_work_source(record["source_json"]),
+        AsyncMock(),
     )
     child.current = record
     child.session = WorkSession(child, "fixed-contract")

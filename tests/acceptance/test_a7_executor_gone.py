@@ -247,7 +247,7 @@ async def test_a7_executor_gone_is_told_once_and_never_redispatched(tmp_path):
                     "prompt": "one more",
                 },
                 f"a7-after-revoke-{uuid4()}",
-                {"actor_person_id": stack.state["owner"]},
+                stack.state["owner"],
                 owner_work_id=record,
             )
         except Exception as error:

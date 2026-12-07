@@ -206,7 +206,7 @@ async def test_auxiliary_session_header_keeps_original_body(database, tmp_path, 
                                 instruction="读取所提供的原资料并返回结果。",
                                 structured_input={
                                     "work_id": control.current["id"],
-                                    "source_event_id": control.source["trigger_event_id"],
+                                    "source_event_id": control.source.trigger_event_id,
                                 },
                                 output_model=_StructuredResult,
                                 mode=StructuredOutputMode.TEXT_JSON,

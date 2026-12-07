@@ -47,6 +47,7 @@ from yuki.runtime.work_schema_v1 import (
     scope,
     work,
 )
+from yuki.runtime.work_source import AutomationWorkSource, SelfWorkSource, WorkSource
 from yuki.runtime.work_wait_schema import waits
 
 TERMINAL = frozenset({"completed", "failed", "cancelled"})
@@ -303,14 +304,14 @@ class WorkRepository:
         lease: WorkLease,
         *,
         source_key: str,
-        source: dict[str, Any],
+        source: WorkSource,
         goal: str,
         parent_work_id: str | None = None,
         identity: str | None = None,
         handoff_from: str | None = None,
         initial_state: str = "running",
     ) -> dict[str, Any]:
-        source_json = encode_json(source)
+        source_json = source.encode()
         async with self.database.immediate_session() as session:
             return await self.accept_in_session(
                 session,
@@ -331,7 +332,7 @@ class WorkRepository:
         lease: WorkLease,
         *,
         source_key: str,
-        source: dict[str, Any],
+        source: WorkSource,
         prepared_source_json: str,
         goal: str,
         parent_work_id: str | None = None,
@@ -370,53 +371,48 @@ class WorkRepository:
             )
             if parent is None or (lease.work_id is not None and lease.work_id != parent_work_id):
                 raise WorkConflict("work_parent_source_invalid")
-        elif source.get("origin") == "self_initiative" or (
-            source.get("origin") == "scheduled_automation"
-            and source.get("principal_kind") == "self"
+        elif source.origin == "self_initiative" or (
+            source.origin == "scheduled_automation" and source.principal_kind == "self"
         ):
-            if (
-                source.get("origin") == "scheduled_automation"
-                and source.get("principal_kind") == "self"
-            ):
+            if source.origin == "scheduled_automation":
                 from yuki.persistence.models import AutomationModel, AutomationRunModel
 
-                run = await session.get(AutomationRunModel, source.get("automation_run_id"))
+                run = (
+                    await session.get(AutomationRunModel, source.automation_run_id)
+                    if isinstance(source, AutomationWorkSource)
+                    else None
+                )
                 owner = await session.get(AutomationModel, run.automation_id) if run else None
                 if (
-                    run is None
+                    not isinstance(source, AutomationWorkSource)
+                    or run is None
                     or owner is None
                     or owner.creator_kind != "self"
                     or run.status != "running"
-                    or source.get("automation_id") != owner.id
-                    or source.get("conversation_id") != lease.conversation_id
-                    or source.get("generation") != lease.generation
-                    or source.get("actor_user_id")
-                    or source.get("actor_person_id")
-                    or source.get("trigger_event_id") is not None
+                    or source.automation_id != owner.id
+                    or source.conversation_id != lease.conversation_id
+                    or source.generation != lease.generation
+                    or source.actor_user_id
+                    or source.actor_person_id
+                    or source.trigger_event_id is not None
                 ):
                     raise WorkConflict("invalid_self_automation_work_admission")
             else:
                 from yuki.conversation.autonomy_db_models import InitiativeRunModel
 
-                initiative_run = await session.get(
-                    InitiativeRunModel, source.get("initiative_run_id")
-                )
+                # SelfWorkSource itself carries no Person, account or trigger event.
+                initiative_run = await session.get(InitiativeRunModel, source.initiative_run_id)
                 if (
-                    initiative_run is None
+                    not isinstance(source, SelfWorkSource)
+                    or initiative_run is None
                     or initiative_run.state not in {"accepted", "running"}
-                    or source.get("principal_kind") != "self"
-                    or source.get("origin") != "self_initiative"
                     or source_key != f"initiative:{initiative_run.id}"
                     or initiative_run.conversation_id != lease.conversation_id
                     or initiative_run.generation != lease.generation
-                    or source.get("conversation_id") != initiative_run.conversation_id
-                    or source.get("generation") != initiative_run.generation
-                    or source.get("presence_id") != initiative_run.presence_id
-                    or source.get("space_id") != initiative_run.space_id
-                    or source.get("actor_user_id")
-                    or source.get("person_id")
-                    or source.get("actor_person_id")
-                    or source.get("trigger_event_id") is not None
+                    or source.conversation_id != initiative_run.conversation_id
+                    or source.generation != initiative_run.generation
+                    or source.presence_id != initiative_run.presence_id
+                    or source.space_id != initiative_run.space_id
                 ):
                     raise WorkConflict("invalid_self_work_admission")
         await session.execute(
