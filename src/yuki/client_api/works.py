@@ -7,7 +7,7 @@ import json
 import logging
 import math
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from sqlalchemy import and_, func, literal_column, or_, select, tuple_, union
@@ -62,6 +62,9 @@ from yuki.runtime.work_repository import TERMINAL, WorkLease, WorkRepository, en
 from yuki.runtime.work_schema_v1 import effects, inputs, work
 from yuki.runtime.work_source import parse_work_source
 from yuki.social.db_models import SocialOperationModel
+
+if TYPE_CHECKING:
+    from yuki.external_agents.service import ExternalAgentService
 
 logger = logging.getLogger(__name__)
 
@@ -207,9 +210,11 @@ class ClientWorks:
         identity: ClientIdentityService,
         gateway: AppGateway | Mapping[str, AppGateway],
         *,
+        external_agents: ExternalAgentService | None,
         computer: Any = None,
     ) -> None:
         self.identity = identity
+        self.external_agents = external_agents
         self.gateways = dict(gateway) if isinstance(gateway, Mapping) else {"app": gateway}
         self.database = identity.database
         self.repository = WorkRepository(self.database)
@@ -522,7 +527,7 @@ class ClientWorks:
         The answer is the same original respond registration Yuki would make; the
         connector consumes a native request once, so whoever answers first wins.
         """
-        service = self.database.external_agents
+        service = self.external_agents
         if service is None:
             raise ClientError("unavailable")
         async with self.database.read_session() as session:

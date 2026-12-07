@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import func, select, text
 from tests.support.client_identity import client_identity_service
 from tests.support.event_seed import seed_scoped_event
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.support.person_merge import merge_persons
 from tests.support.prompt_snapshot import load_prompt_snapshot
 from tests.unit.test_admin_api import admin as admin_fixture
@@ -202,7 +203,7 @@ async def test_forget_removes_all_acp_scopes_before_their_conversations(database
             device["token"], conversation_id=entry["session_id"]
         )
         await identity.issue_for_device(principal, request_id)
-    assert await PeopleRepository(database).delete_person_id(base.person_id)
+    assert await PeopleRepository(database).delete_person_id(base.person_id, NO_NATIVE_TASKS)
     async with database.read_session() as session:
         assert not list(
             await session.scalars(

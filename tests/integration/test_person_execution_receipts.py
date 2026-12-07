@@ -14,6 +14,7 @@ from tests.support.automation_unified_delivery_helpers import setup_run
 from tests.support.canonical_identity import ensure_person
 from tests.support.client_identity import client_identity_service
 from tests.support.event_seed import seed_scoped_event
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.support.plugin_services import plugin_context
 from tests.support.social_identity_cases import social_env
 
@@ -435,7 +436,7 @@ async def test_forget_during_dispatch_keeps_only_the_original_transport_fact(
 
     async def send_then_forget(action, params):
         physical.append((action, params))
-        assert await PeopleRepository(database).delete_person_id(env.person)
+        assert await PeopleRepository(database).delete_person_id(env.person, NO_NATIVE_TASKS)
         if not confirmed:
             raise TimeoutError("unconfirmed response")
         return {"message_id": "real-confirmation"}

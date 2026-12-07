@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import select, update
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.unit.test_admin_api import admin as admin
 from tests.unit.test_client_works import app_env as app_env
 from tests.unit.test_client_works import bearer, guard_for, owner, seeded
@@ -48,7 +49,7 @@ async def test_forget_accountless_unrelated_person_does_not_change_plain_work_so
                 id=unrelated, enabled=True, is_superuser=False, created_at=now, updated_at=now
             )
         )
-    assert await PeopleRepository(database).delete_person_id(unrelated)
+    assert await PeopleRepository(database).delete_person_id(unrelated, NO_NATIVE_TASKS)
     assert await guard.check(control)
     assert await WorkSourceGuard.restore(original).check(control)
     assert guard.snapshot() == original

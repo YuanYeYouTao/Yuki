@@ -253,7 +253,9 @@ async def test_scheduled_child_runs_without_a_fabricated_message_or_initiative(
     monkeypatch.setattr(executor.children, "maintain", maintenance)
     monkeypatch.setattr(executor, "cancel_commands", cancellation)
     monkeypatch.setattr(executor, "run", observed_worker)
-    scheduler = SubagentScheduler(repository, executor.children, executor, admission_enabled=True)
+    scheduler = SubagentScheduler(
+        repository, executor.children, executor, admission_enabled=True, external_agents=None
+    )
     await scheduler.start()
     try:
         await asyncio.wait_for(

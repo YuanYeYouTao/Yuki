@@ -560,7 +560,7 @@ async def test_self_worker_runs_with_one_model_slot_without_synthetic_inbound(da
         ),
     )
     scheduler = SubagentScheduler(
-        repo, children, executor, admission_enabled=True, max_concurrency=1
+        repo, children, executor, admission_enabled=True, external_agents=None, max_concurrency=1
     )
     try:
         await scheduler.start()
@@ -608,6 +608,7 @@ async def test_worker_recovery_starts_when_new_chat_and_child_admission_are_off(
         SubagentRepository(repo),
         executor,
         admission_enabled=False,
+        external_agents=None,
     )
     try:
         await scheduler.start()

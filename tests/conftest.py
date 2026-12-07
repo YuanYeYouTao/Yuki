@@ -379,6 +379,7 @@ def build_harness(
         platforms=PlatformGateways(settings.platforms_file, {}),
         providers=builtin_provider_catalog(),
         registry=GatewayConnectionRegistry(providers=builtin_provider_catalog()),
+        external_agents=dependencies["external_agent_service"],
     )
 
     async def health():
@@ -423,6 +424,7 @@ def build_harness(
             direct_commands=plugin_direct_commands,
         ),
         model_invocations=ModelInvocationRepository(database),
+        external_agents=dependencies["external_agent_service"],
     )
     ingress = fixture_ingress(database)
     processor = MessageProcessor(

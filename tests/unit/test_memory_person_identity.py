@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import select
 from tests.support.account_observations import apply_observations, profile_message
 from tests.support.event_seed import seed_event, seed_scoped_event
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.unit.test_dream_owner_projection import _scene
 from tests.unit.test_memory_rebuild import _admin, _service
 
@@ -86,7 +87,7 @@ async def test_forget_whole_family_preserves_original_social_receipt_and_other_p
         )
     await merge_people(database, env.person, target)
     await merge_people(database, unbound, target)
-    assert await PeopleRepository(database).delete_person_id(env.person)
+    assert await PeopleRepository(database).delete_person_id(env.person, NO_NATIVE_TASKS)
     async with database.read_session() as reader:
         assert all(
             [
@@ -175,7 +176,9 @@ async def test_forget_cleans_sandbox_and_detaches_other_authors_event_references
             },
         }
     )
-    assert await PeopleRepository(database).delete_person_id(origin.author_person_id)
+    assert await PeopleRepository(database).delete_person_id(
+        origin.author_person_id, NO_NATIVE_TASKS
+    )
     assert await tasks.get(request_id) is None
     async with database.read_session() as reader:
         assert await reader.get(SandboxTaskContinuationModel, request_id) is None
@@ -634,7 +637,7 @@ async def test_forget_target_only_keeps_other_group_self_experience_and_tool_rec
         self_reflection_result=(batch.run_id, "episode", 0),
     )
     assert result.ok, result.reason_code
-    assert await PeopleRepository(database).delete_person_id(target)
+    assert await PeopleRepository(database).delete_person_id(target, NO_NATIVE_TASKS)
     async with database.read_session() as reader:
         run = await reader.get(InitiativeRunModel, run_id)
         assert run is not None and run.target_person_id is None and run.state == "no_reply"
@@ -710,7 +713,9 @@ async def test_forget_removes_initiative_receipts_with_actually_erased_source(
             select(MemoryToolReceiptModel).where(MemoryToolReceiptModel.initiative_run_id == run_id)
         )
         receipt_id = receipt.id
-    assert await PeopleRepository(database).delete_person_id(erased.author_person_id)
+    assert await PeopleRepository(database).delete_person_id(
+        erased.author_person_id, NO_NATIVE_TASKS
+    )
     async with database.read_session() as reader:
         assert await reader.get(InitiativeRunModel, run_id) is None
         assert await reader.get(InitiativeFeedbackModel, (run_id, 1)) is None

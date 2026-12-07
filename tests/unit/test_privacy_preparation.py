@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select, update
 from tests.support.event_seed import seed_event
-from tests.support.person_forget import delete_person
+from tests.support.person_forget import NO_NATIVE_TASKS, delete_person
 from tests.unit.test_rebuild_privacy_preparation import _selection
 from tests.unit.test_rebuild_receipt_finalization import _seed
 
@@ -102,11 +102,13 @@ async def test_forget_preserves_unknown_commit_instead_of_repreparing_as_source_
 
     monkeypatch.setattr(database, "immediate_session", lose_ack)
     with pytest.raises(PrivacyPreparationChanged) as caught:
-        await repository.delete_person_id(person_id)
+        await repository.delete_person_id(person_id, NO_NATIVE_TASKS)
     assert caught.value is failure
     assert write_failure_phase(failure) == "commit"
     assert write_failure_committed(failure) is None
-    prepare.assert_awaited_once()
+    # One read finds the native tasks to retire, one prepares the erase; a third would
+    # be the re-preparation this unknown commit must not cause.
+    assert prepare.await_count == 2
     async with database.read_session() as reader:
         assert await reader.get(CanonicalPersonModel, person_id) is None
 

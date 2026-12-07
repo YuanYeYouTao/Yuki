@@ -27,7 +27,7 @@ async def runtime_health(app: ApplicationContainer) -> list[dict[str, Any]]:
         ("gateway", None, app.gateway_registry.has_any_active()),
         (
             "subagents",
-            app.database.subagents_enabled,
+            app.settings.subagents_enabled,
             app.subagent_scheduler.task is not None and not app.subagent_scheduler.task.done(),
         ),
     ):
@@ -158,6 +158,7 @@ def build_admin_api(app: ApplicationContainer) -> AdminApi:
             platforms=app.platform_gateways,
             providers=app.gateway_providers,
             registry=app.gateway_registry,
+            external_agents=app.external_agents,
         ),
         app.client_identity,
         AdminQueries(app.database, app.plugin_manager, files, lambda: runtime_health(app)),

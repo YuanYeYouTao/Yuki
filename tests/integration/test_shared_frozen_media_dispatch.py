@@ -13,6 +13,7 @@ from tests.integration.test_telegram_runtime import drain, update
 from tests.integration.test_telegram_runtime import telegram_env as telegram_env
 from tests.support.event_seed import seed_scoped_event
 from tests.support.model_executor import InjectedModelExecutor
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.support.service_dependencies import workspace_service
 from tests.support.work_sources import message_source
 
@@ -168,7 +169,9 @@ async def test_archived_work_pixels_survive_raw_cache_expiry(attachment_tools, d
 async def test_real_person_forget_still_revokes_selected_pixels(attachment_tools, database):
     case = attachment_tools
     result = await selected(case)
-    assert await PeopleRepository(database).delete_person_id(case.source.author_person_id)
+    assert await PeopleRepository(database).delete_person_id(
+        case.source.author_person_id, NO_NATIVE_TASKS
+    )
     transcript = TurnTranscript((ChatMessage("user", "selected image", images=result.images),))
     provider = FakeLLMProvider(lambda _: "must not be called")
     with pytest.raises(WorkspaceError, match="attachment_not_found"):

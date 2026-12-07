@@ -3,20 +3,29 @@
 import asyncio
 import logging
 from contextlib import suppress
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from yuki.sandbox.client import SandboxClient
 from yuki.sandbox.task_repository import SandboxTaskRepository
 
+if TYPE_CHECKING:
+    from yuki.external_agents.service import ExternalAgentService
+
 
 class CompletionReceiver:
     def __init__(
-        self, client: SandboxClient, tasks: SandboxTaskRepository, *, poll_seconds: float = 2
+        self,
+        client: SandboxClient,
+        tasks: SandboxTaskRepository,
+        *,
+        external_agents: "ExternalAgentService",
+        poll_seconds: float = 2,
     ) -> None:
         if poll_seconds <= 0:
             raise ValueError("invalid_completion_poll_interval")
         self.client = client
         self.tasks = tasks
+        self.external_agents = external_agents
         self._poll_seconds = poll_seconds
         self._worker: asyncio.Task[None] | None = None
         self._last_error: str | None = None
@@ -59,9 +68,7 @@ class CompletionReceiver:
             await asyncio.sleep(delay)
 
     async def drain_once(self) -> int:
-        external = self.tasks.database.external_agents
-        if external is not None:
-            await external.reconcile()
+        await self.external_agents.reconcile()
         failure: Exception | None = None
         try:
             await self.drain_peer_events()

@@ -38,6 +38,7 @@ from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_control import WorkControl
 from yuki.runtime.work_repository import TERMINAL
 from yuki.runtime.work_schema_v1 import work
+from yuki.sandbox.client import SandboxClient
 from yuki.sandbox.db_models import SandboxTaskRunModel
 from yuki.sandbox.task_repository import SandboxTaskRepository
 
@@ -128,9 +129,16 @@ def unowned_wait(
 
 
 class ExternalAgentService:
-    def __init__(self, database: Database, tasks: SandboxTaskRepository) -> None:
+    def __init__(
+        self,
+        database: Database,
+        tasks: SandboxTaskRepository,
+        *,
+        sandbox_client: SandboxClient | None = None,
+    ) -> None:
         self.database = database
         self.tasks = tasks
+        self.sandbox_client = sandbox_client
         self.repository = AgentRepository(database)
         self.identity = ConnectorIdentityService(database)
         self.connections = DeviceConnections()
@@ -1691,7 +1699,7 @@ class ExternalAgentService:
         return results
 
     async def _retire_legacy(self, task: Any, operation_id: str, *, purge: bool) -> dict[str, Any]:
-        client = self.database.sandbox_client
+        client = self.sandbox_client
         if client is None:
             if purge:
                 raise ValueError("external_agent_cleanup_unconfirmed")

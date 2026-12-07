@@ -93,9 +93,9 @@ async def test_multiple_pages_repair_once_and_keep_committed_work_unchanged(
         subagent_repository, "json", type("Json", (), {"loads": staticmethod(decode)})
     )
     monkeypatch.setattr(database, "immediate_session", observed_writer)
-    await workers.maintain()
+    await workers.maintain(None)
     first_commits = commits
-    await workers.maintain()
+    await workers.maintain(None)
     async with database.read_session() as reader:
         notifications = list(
             await reader.scalars(
@@ -157,7 +157,7 @@ async def test_changed_revision_is_reprepared_and_terminal_parent_is_not_revived
             yield writer
 
     monkeypatch.setattr(database, "immediate_session", before_writer)
-    await workers.maintain()
+    await workers.maintain(None)
     assert (await repo.get(parent["id"]))["state"] == "completed"
     async with database.read_session() as reader:
         keys = list(
@@ -219,7 +219,7 @@ async def test_result_leaf_is_the_actual_cas_dependency(database, tmp_path, monk
 
     monkeypatch.setattr(subagent_repository, "_prepare_result", prepare_result)
     monkeypatch.setattr(database, "immediate_session", before_writer)
-    await workers.maintain()
+    await workers.maintain(None)
     async with database.read_session() as reader:
         result = json.loads(
             await reader.scalar(
@@ -269,7 +269,7 @@ async def test_json_leaf_types_keep_original_result_rendering(database, tmp_path
                     reason="row fallback",
                 )
             )
-    await workers.maintain()
+    await workers.maintain(None)
     async with database.read_session() as reader:
         for row, (state, value) in zip(originals, cases, strict=True):
             result = json.loads(
@@ -308,7 +308,7 @@ async def test_parent_wait_keeps_its_original_subscription(database, tmp_path, a
                     updated=time.time(),
                 )
             )
-    await workers.maintain()
+    await workers.maintain(None)
     assert (await repo.get(parent["id"]))["state"] == (
         "waiting_external" if active_wait else "queued"
     )
@@ -342,7 +342,7 @@ async def test_busy_child_does_not_take_a_maintenance_writer(database, tmp_path,
         yield
 
     monkeypatch.setattr(database, "immediate_session", unexpected_writer)
-    await workers.maintain()
+    await workers.maintain(None)
     monkeypatch.setattr(database, "immediate_session", immediate)
     async with database.read_session() as reader:
         row = (
@@ -375,7 +375,7 @@ async def test_real_terminal_checkpoint_rejects_both_child_and_scope_owners(
     else:
         with pytest.raises(WorkConflict, match="work_activation_obsolete"):
             await workers.finish(child_lease)
-        await workers.maintain()
+        await workers.maintain(None)
     await repo.release(child_lease)
     await repo.release(parent_lease)
 
@@ -410,7 +410,7 @@ async def test_terminal_resume_between_read_and_publish_never_posts_the_old_resu
     if public_finish:
         await workers.finish(lease)
     else:
-        await workers.maintain()
+        await workers.maintain(None)
     current = await repo.get(identity)
     assert current["state"] == "queued" and current["revision"] == originals[0]["revision"] + 1
     async with database.read_session() as reader:
@@ -448,7 +448,7 @@ async def test_real_archive_respects_the_child_lease_and_does_not_republish_clea
         nonlocal archived
         if not archived:
             archived = True
-            await workers.maintain()
+            await workers.maintain(None)
         async with immediate() as writer:
             yield writer
 
@@ -456,7 +456,7 @@ async def test_real_archive_respects_the_child_lease_and_does_not_republish_clea
     if public_finish:
         await workers.finish(lease)
     else:
-        await workers.maintain()
+        await workers.maintain(None)
     async with database.read_session() as reader:
         receipt = (
             (await reader.execute(select(children).where(children.c.work_id == identity)))
@@ -484,7 +484,7 @@ async def test_expired_execution_is_not_reauthorized_by_result_maintenance(datab
             .where(children.c.work_id == identity)
             .values(lease_until=time.time() - 1)
         )
-    await workers.maintain()
+    await workers.maintain(None)
     async with database.read_session() as reader:
         current = (
             (await reader.execute(select(children).where(children.c.work_id == identity)))
@@ -523,7 +523,7 @@ async def test_new_execution_between_read_and_write_remains_busy_and_is_not_poll
             yield writer
 
     monkeypatch.setattr(database, "immediate_session", execute_before_writer)
-    await asyncio.wait_for(workers.maintain(), 5)
+    await asyncio.wait_for(workers.maintain(None), 5)
     assert await repo.valid(active)
     current = await repo.get(identity)
     assert current["state"] == "running" and current["revision"] == 8
@@ -567,7 +567,7 @@ async def test_generation_change_between_read_and_write_does_not_post_or_loop(
             yield writer
 
     monkeypatch.setattr(database, "immediate_session", reset_before_writer)
-    await asyncio.wait_for(workers.maintain(), 5)
+    await asyncio.wait_for(workers.maintain(None), 5)
     async with database.read_session() as reader:
         assert not list(
             await reader.scalars(select(inputs.c.id).where(inputs.c.kind == "subagent"))

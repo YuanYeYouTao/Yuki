@@ -441,7 +441,7 @@ async def test_resume_refused_before_registration_keeps_state_and_parent(
         assert after["reason"] == before["reason"]
         assert after["revision"] > before["revision"]
         mail = [item["source_key"] for item in await _mail(bridge, parent)]
-        await SubagentRepository(WorkRepository(bridge.database)).maintain()
+        await SubagentRepository(WorkRepository(bridge.database)).maintain(None)
         assert [item["source_key"] for item in await _mail(bridge, parent)] == mail
     finally:
         await computer.close()

@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import select
 from tests.conftest import build_harness, make_settings
 from tests.support.event_seed import seed_scoped_event
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.support.service_dependencies import social_service
 from tests.support.work_sources import message_source
 
@@ -367,7 +368,7 @@ async def test_forget_qq_same_number_preserves_telegram_conversation_and_work(
     finally:
         await repository.release(lease)
     assert qq_person != person
-    assert await PeopleRepository(database).delete_person_id(qq_person)
+    assert await PeopleRepository(database).delete_person_id(qq_person, NO_NATIVE_TASKS)
     async with database.read_session() as session:
         kept = await session.get(ChatEventModel, event.id)
         after = await session.get(CanonicalConversationModel, original_id)

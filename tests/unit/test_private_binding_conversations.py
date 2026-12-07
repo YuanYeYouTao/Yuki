@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import select
 from tests.support.event_seed import seed_scoped_event
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.support.prompt_snapshot import load_prompt_snapshot
 from tests.support.work_sources import message_source
 
@@ -216,7 +217,7 @@ async def test_person_erasure_removes_all_private_binding_conversations(database
     async with database.immediate_session() as session:
         binding = await session.get(IdentityBindingModel, bindings[1])
         binding.status = "disabled"
-    assert await PeopleRepository(database).delete_person_id(person)
+    assert await PeopleRepository(database).delete_person_id(person, NO_NATIVE_TASKS)
     assert await work.get(accepted["id"]) is None
     async with database.read_session() as session:
         assert not list(

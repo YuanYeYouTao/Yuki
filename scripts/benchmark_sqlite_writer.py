@@ -400,10 +400,16 @@ async def prepare_people_load(database, args):
         )
     merge = person_identity.merge_persons
     prepared_api = "prepared" in inspect.signature(merge).parameters
+    forget_args: tuple[object, ...] = ()
+    if "retirement" in inspect.signature(PeopleRepository.delete_person_id).parameters:
+        # The seeded family owns no native task; meeting one fails the run.
+        from tests.support.person_forget import NO_NATIVE_TASKS
+
+        forget_args = (NO_NATIVE_TASKS,)
 
     async def run():
         if args.scenario == "forget":
-            assert await PeopleRepository(database).delete_person_id(family[0])
+            assert await PeopleRepository(database).delete_person_id(family[0], *forget_args)
         elif prepared_api:
             async with reader(database) as session:
                 await session.execute(text("BEGIN"))

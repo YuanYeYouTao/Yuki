@@ -36,7 +36,7 @@ async def test_work_completed_during_preparation_keeps_receipt_without_accepting
     monkeypatch.setattr(canonical_uow, "_prepare_observation", paused_prepare)
     request_id = str(uuid4())
     submitted = asyncio.create_task(
-        ClientWorks(env.identity, env.gateway).submit(
+        ClientWorks(env.identity, env.gateway, external_agents=None).submit(
             principal, original.row["id"], request_id, "new input"
         )
     )

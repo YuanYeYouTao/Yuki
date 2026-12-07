@@ -75,6 +75,7 @@ import pytest
 from sqlalchemy import func, select, update
 from tests.conftest import MemorySender, build_harness, make_settings
 from tests.integration.test_web_search_read_separation import _web_fixture
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.support.social_identity_cases import social_env
 
 from yuki.admin.models import WatchdogRuntimeConfig, WorkStorageRuntimeConfig
@@ -1148,7 +1149,9 @@ async def test_forgetting_a_notified_person_removes_the_watchdog_rows(database, 
     scene = await _scene(database, tmp_path)
     scene.loops = {"runtime_work": {"running": False, "errors": {}}}
     assert await scene.tick() == ["finished"]
-    assert await PeopleRepository(database).delete_person_id(scene.env.person) is True
+    assert (
+        await PeopleRepository(database).delete_person_id(scene.env.person, NO_NATIVE_TASKS) is True
+    )
     assert await scene.rows(proactive_turns) == []
     assert await scene.rows(watchdog_issues) == []
     RESULTS["S19_forget"] = "notified person forgotten; turns and issues removed"

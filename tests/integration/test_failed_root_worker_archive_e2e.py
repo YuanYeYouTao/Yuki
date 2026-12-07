@@ -157,7 +157,7 @@ async def _tree(env, database, label: str, *, worker: bool = True) -> dict[str, 
         await child_control.recover_failure(LLMInvalidRequestError("worker request rejected"))
         # The failure retired the worker's lease; the next maintenance tick delivers
         # its result to the root's mailbox, as the scheduler does.
-        await workers.maintain()
+        await workers.maintain(None)
         assert (await repo.get(child))["state"] == "failed"
     return {
         "repo": repo,
@@ -243,7 +243,7 @@ async def test_failed_root_with_a_worker_keeps_its_recovery_material_and_resumes
     assert all(before["root"].values()) and before["alone"] == {**before["root"], "inputs": 0}
     assert before["worker"]["journal"] and before["worker"]["protocol_refs"]
 
-    await with_worker["workers"].maintain()
+    await with_worker["workers"].maintain(None)
 
     after = {
         "root": await _owned(database, with_worker["root"]),
@@ -276,7 +276,7 @@ async def test_closed_root_still_archives_its_tree_after_seven_days(database, tm
     root, worker = tree["root"], tree["worker"]
     # The worker failed long ago; the root closed just now.
     await _age(database, worker)
-    await tree["workers"].maintain()
+    await tree["workers"].maintain(None)
     recent = {
         "root": await _owned(database, root),
         "worker_archived": await _archived(database, worker),
@@ -284,7 +284,7 @@ async def test_closed_root_still_archives_its_tree_after_seven_days(database, tm
     assert recent["root"]["journal"] == 1 and not recent["worker_archived"]  # A6
 
     await _age(database, root)
-    await tree["workers"].maintain()
+    await tree["workers"].maintain(None)
     expired = {
         "root": await _owned(database, root),
         "worker": await _owned(database, worker),
@@ -328,7 +328,7 @@ async def test_retained_failed_trees_neither_take_the_writer_nor_block_a_closed_
         database, *(item for tree in (*failed, closed) for item in (tree["root"], tree["worker"]))
     )
 
-    await closed["workers"].maintain()
+    await closed["workers"].maintain(None)
     closed_archived = await _archived(database, closed["worker"])
     retained = [
         not await _archived(database, tree["worker"])
@@ -346,7 +346,7 @@ async def test_retained_failed_trees_neither_take_the_writer_nor_block_a_closed_
             yield writer
 
     monkeypatch.setattr(database, "immediate_session", recorded_writer)
-    await closed["workers"].maintain()
+    await closed["workers"].maintain(None)
     RESULTS["A8_page_and_writer"] = {
         "failed_trees": len(failed),
         "failed_trees_retained": sum(retained),

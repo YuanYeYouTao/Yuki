@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import delete, text
 from tests.support.event_seed import seed_scoped_event
+from tests.support.person_forget import NO_NATIVE_TASKS
 
 from yuki.domain.audio import AudioTranscript, serialize_transcripts
 from yuki.domain.conversations import ConversationScope
@@ -164,7 +165,7 @@ async def test_person_forget_removes_owned_index_and_redacts_mentions(database):
         ),
     )
     people = PeopleRepository(database)
-    assert await people.delete_person_id(first.event.author_person_id)
+    assert await people.delete_person_id(first.event.author_person_id, NO_NATIVE_TASKS)
     assert await indexed(database, first.event.canonical_conversation_id, "秘密") == ()
     assert await indexed(database, other.event.canonical_conversation_id, "已删除用户") == (
         other.event.id,
@@ -211,7 +212,7 @@ async def test_asr_stale_preparation_cannot_restore_forgotten_content(
     )
     await preparing.wait()
     try:
-        assert await PeopleRepository(database).delete_person_id(forgotten_person)
+        assert await PeopleRepository(database).delete_person_id(forgotten_person, NO_NATIVE_TASKS)
     finally:
         resume.set()
     assert not await saving

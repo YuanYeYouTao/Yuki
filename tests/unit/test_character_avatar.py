@@ -53,7 +53,9 @@ async def avatar_env(database, tmp_path):
     repository = CharacterRepository(identity, make_settings(database.url))
     await repository.initialize("Avatar character")
     avatars = CharacterAvatars(repository, AvatarStore(tmp_path / "avatars"))
-    views = ClientViews(identity, ClientWorks(identity, {}), character=repository)
+    views = ClientViews(
+        identity, ClientWorks(identity, {}, external_agents=None), character=repository
+    )
     app = FastAPI()
     attach_client_api(
         app, lambda: ClientApi(identity, character=repository, avatars=avatars, views=views)

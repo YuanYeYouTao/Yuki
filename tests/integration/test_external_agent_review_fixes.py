@@ -326,7 +326,7 @@ async def test_desktop_answer_while_offline_is_an_error(bridge):
             await until(offline)
             principal = await bridge.chat.authenticate(bridge.chat_device["token"])
             with pytest.raises(ClientError, match="device_offline"):
-                await ClientWorks(bridge.chat, {}).answer(
+                await ClientWorks(bridge.chat, {}, external_agents=bridge.service).answer(
                     principal, identity, card["permission_id"], str(uuid4()), "allow", None
                 )
     finally:
@@ -367,7 +367,7 @@ async def test_desktop_answer_of_an_observed_request_is_refused(bridge):
                 )
             principal = await bridge.chat.authenticate(bridge.chat_device["token"])
             with pytest.raises(ClientError, match="observe_only"):
-                await ClientWorks(bridge.chat, {}).answer(
+                await ClientWorks(bridge.chat, {}, external_agents=bridge.service).answer(
                     principal, identity, str(permission), str(uuid4()), "allow", None
                 )
             assert not any(item["action"] == "respond" for item in computer.commands)
@@ -443,7 +443,7 @@ async def test_parent_initiated_end_does_not_wake_the_parent(bridge):
             )
             assert released.ok, released
             await _set_state(bridge, control.current["id"], "waiting_external")
-            await SubagentRepository(WorkRepository(bridge.database)).maintain()
+            await SubagentRepository(WorkRepository(bridge.database)).maintain(None)
             assert (await _row(bridge, control.current["id"]))["state"] == "waiting_external"
             assert await _inputs(bridge, control.current["id"]) == []
     finally:

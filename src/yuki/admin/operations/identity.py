@@ -47,6 +47,7 @@ from yuki.persistence.people_repository import (
     PrivacyPreparationChanged,
 )
 from yuki.persistence.unit_of_work import next_updated_at
+from yuki.sandbox.resource_cleanup import TaskRetirement
 
 
 class IdentityOperations:
@@ -57,6 +58,7 @@ class IdentityOperations:
         people: PeopleRepository,
         *,
         router: PresenceRouter,
+        external_agents: TaskRetirement,
     ) -> None:
         self.executor = executor
         self.database = executor.database
@@ -64,6 +66,7 @@ class IdentityOperations:
         self.identities = identities
         self.people = people
         self.router = router
+        self.external_agents = external_agents
 
     async def transfer_binding(
         self, principal: ControlPrincipal, binding_id: str, to_person: str, request_id: str
@@ -98,7 +101,9 @@ class IdentityOperations:
         if previous is not None:
             return previous
         external = await self.people.prepare_person_forget_resources(
-            person_id, operation_id=f"person-forget:{principal.principal_id.text}:{request_id}"
+            person_id,
+            self.external_agents,
+            operation_id=f"person-forget:{principal.principal_id.text}:{request_id}",
         )
 
         async def erase(session: AsyncSession, prepared: PersonForgetPreparation) -> dict[str, Any]:

@@ -110,7 +110,7 @@ from yuki.runtime.proactive_schema import proactive_turns, watchdog_issues
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects, work
 from yuki.sandbox.db_models import SandboxTaskContinuationModel, SandboxTaskRunModel
-from yuki.sandbox.resource_cleanup import ResourceCleanupPreparation
+from yuki.sandbox.resource_cleanup import ResourceCleanupPreparation, TaskRetirement
 from yuki.social.db_models import SocialEmojiIntentModel
 
 
@@ -677,12 +677,16 @@ class PeopleRepository:
     async def delete_person_id(
         self,
         person_id: str,
+        retirement: TaskRetirement,
         *,
         marker: str = "[已删除用户]",
         operation_id: str | None = None,
     ) -> bool:
         external = await self.prepare_person_forget_resources(
-            person_id, operation_id=operation_id or f"person-forget:{person_id}", marker=marker
+            person_id,
+            retirement,
+            operation_id=operation_id or f"person-forget:{person_id}",
+            marker=marker,
         )
 
         while True:
@@ -701,16 +705,19 @@ class PeopleRepository:
                 continue
 
     async def prepare_person_forget_resources(
-        self, person_id: str, *, operation_id: str, marker: str = "[已删除用户]"
+        self,
+        person_id: str,
+        retirement: TaskRetirement,
+        *,
+        operation_id: str,
+        marker: str = "[已删除用户]",
     ) -> PersonForgetPreparation | None:
-        client = self._database.external_agents
-        if client is None:
-            return None
+        """Retire this person's native tasks before the erase; returns None when none exist."""
         async with self._database.read_session() as reader:
             prepared = await self.prepare_person_forget(person_id, session=reader, marker=marker)
         if prepared is None or not prepared.resource_cleanup.has_external_resources:
             return None
-        receipts = await client.cleanup_tasks(
+        receipts = await retirement.cleanup_tasks(
             prepared.resource_cleanup.tasks, operation_id, purge=True
         )
         return replace(prepared, peer_cleanup_results=tuple(receipts))

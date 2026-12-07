@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select
 from tests.support.automation_unified_delivery_helpers import sent, setup_run
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.support.plugin_services import plugin_context
 from tests.unit.test_app_messages import admin as admin
 from tests.unit.test_app_messages import app_env as app_env
@@ -279,7 +280,7 @@ async def test_retired_source_rows_still_expire_with_cascading_sources(database,
     async with database.read_session() as session:
         assert await session.scalar(select(func.count()).select_from(WebSearchRunModel)) == 1
         assert await session.scalar(select(func.count()).select_from(WebSearchSourceModel)) == 1
-    assert await PeopleRepository(database).delete_person_id(case.actor.person_id)
+    assert await PeopleRepository(database).delete_person_id(case.actor.person_id, NO_NATIVE_TASKS)
     async with database.read_session() as session:
         assert await session.scalar(select(func.count()).select_from(WebSearchRunModel)) == 0
         assert await session.scalar(select(func.count()).select_from(WebSearchSourceModel)) == 0

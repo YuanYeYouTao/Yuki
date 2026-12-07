@@ -7,6 +7,7 @@ import pytest
 from pydantic import TypeAdapter
 from sqlalchemy import delete, select
 from tests.support.event_seed import seed_event
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.unit.test_memory_candidate_privacy import _candidate, _values
 from tests.unit.test_memory_v2 import _append_event
 
@@ -274,7 +275,9 @@ async def test_forget_clears_only_related_group_checkpoint_and_preserves_paid_fa
         request_before = _values(await reader.get(MemorySelfReflectionRequestModel, request_id))
         fact_before = _values(await reader.get(MemoryFactModel, fact_id))
     assert erased.id < related_before["first_event_id"]
-    assert await PeopleRepository(database).delete_person_id(erased.author_person_id)
+    assert await PeopleRepository(database).delete_person_id(
+        erased.author_person_id, NO_NATIVE_TASKS
+    )
     async with database.read_session() as reader:
         assert await reader.get(ChatEventModel, erased.id) is None
         after = _values(await reader.get(MemorySelfReflectionRunModel, related_id))

@@ -271,12 +271,15 @@ class ApplicationContainer:
 
         self.sandbox_tasks = SandboxTaskRepository(self.database)
         self.sandbox_client = SandboxClient(settings.sandbox_socket, tasks=self.sandbox_tasks)
-        self.database.sandbox_client = self.sandbox_client
-        self.external_agents = ExternalAgentService(self.database, self.sandbox_tasks)
+        self.external_agents = ExternalAgentService(
+            self.database, self.sandbox_tasks, sandbox_client=self.sandbox_client
+        )
         self.sandbox_client.local_devices = self.external_agents.local_devices
         self.database.external_agents = self.external_agents
         self.client_identity = ClientIdentityService(self.database, self.presence_router)
-        self.sandbox_completions = CompletionReceiver(self.sandbox_client, self.sandbox_tasks)
+        self.sandbox_completions = CompletionReceiver(
+            self.sandbox_client, self.sandbox_tasks, external_agents=self.external_agents
+        )
         self.conversation_media = ConversationMediaService(
             self.database,
             settings.conversation_media_cache_directory,
@@ -408,6 +411,7 @@ class ApplicationContainer:
             children,
             self.subagent_execution,
             admission_enabled=self.settings.subagents_enabled,
+            external_agents=self.external_agents,
             max_concurrency=self.settings.subagent_concurrency,
         )
         self.runtime.register_worker("runtime_work", self.work_scheduler)
@@ -570,6 +574,7 @@ class ApplicationContainer:
             turn_coordinator=self.turn_coordinator,
             plugin_commands=plugins.commands,
             model_invocations=self.model_invocations,
+            external_agents=self.external_agents,
         )
         self.canonical_ingress = CanonicalIngressResolver(
             self.database,
@@ -630,7 +635,10 @@ class ApplicationContainer:
         )
         self.client_computer = ClientComputer(self.client_identity, self.sandbox_client)
         client_works = ClientWorks(
-            self.client_identity, client_gateways, computer=self.client_computer
+            self.client_identity,
+            client_gateways,
+            external_agents=self.external_agents,
+            computer=self.client_computer,
         )
         client_views = ClientViews(
             self.client_identity,

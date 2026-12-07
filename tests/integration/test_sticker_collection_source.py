@@ -13,6 +13,7 @@ from tests.support.native_media_cases import (
     telegram_update,
 )
 from tests.support.native_media_cases import native_media_env as native_media_env
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.support.service_dependencies import workspace_service
 from tests.support.sticker_delivery import DirectoryBridge
 
@@ -92,7 +93,9 @@ async def test_native_sticker_collection_keeps_only_the_actual_original_source(
         elif change == "edit":
             await env.gateway.receive(telegram_update(2, edit=True, text="sticker removed"))
         elif change == "forget":
-            assert await PeopleRepository(database).delete_person_id(source.author_person_id)
+            assert await PeopleRepository(database).delete_person_id(
+                source.author_person_id, NO_NATIVE_TASKS
+            )
 
         release.set()
         await prefetch

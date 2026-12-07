@@ -65,7 +65,7 @@ async def management(app_env, database):
     automations = ClientAutomations(env.identity, repository, service)
     character = CharacterRepository(env.identity, settings)
     await character.initialize("Management character")
-    works = ClientWorks(env.identity, env.gateway)
+    works = ClientWorks(env.identity, env.gateway, external_agents=None)
     views = ClientViews(env.identity, works, character=character)
     app = FastAPI()
     attach_client_api(

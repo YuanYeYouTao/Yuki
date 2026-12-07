@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import select, update
 from tests.support.event_seed import seed_event, seed_scoped_event
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.unit.test_dream_owner_projection import _scene
 from tests.unit.test_memory_rebuild import _admin, _service
 from tests.unit.test_rebuild_receipt_finalization import _seed
@@ -82,7 +83,7 @@ async def test_qq_forget_preserves_same_number_telegram_rebuild_proposal(databas
         assert proposal.canonical_subject_person_id == tg_owner != qq_owner
     await transfer_qq(database)
     assert await PeopleRepository(database, memory_rebuilds=service.repository).delete_person_id(
-        qq_owner
+        qq_owner, NO_NATIVE_TASKS
     )
     async with database.read_session() as reader:
         assert (await reader.get(ChatEventModel, source.id)).author_person_id == tg_owner
@@ -141,7 +142,7 @@ async def test_forget_removes_third_party_proposal_by_its_original_person(
     people = PeopleRepository(
         database, memory_rebuilds=service.repository if inject_rebuilds else None
     )
-    assert await people.delete_person_id(target)
+    assert await people.delete_person_id(target, NO_NATIVE_TASKS)
     async with database.read_session() as reader:
         assert await reader.get(MemoryRebuildProposalModel, proposal_id) is None
         assert (

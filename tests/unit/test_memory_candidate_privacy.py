@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from sqlalchemy import select
 from tests.support.event_seed import seed_event, seed_scoped_event
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.unit.test_memory_v2 import _append_event
 
 from yuki.domain.conversations import ConversationScope, ScopeType
@@ -74,7 +75,9 @@ async def test_forget_erases_historical_candidate_body_in_every_original_status(
         before = {
             key: _values(await reader.get(MemoryClaimCandidateModel, key)) for _, key in candidates
         }
-    assert await PeopleRepository(database).delete_person_id(erased.author_person_id)
+    assert await PeopleRepository(database).delete_person_id(
+        erased.author_person_id, NO_NATIVE_TASKS
+    )
     async with database.read_session() as reader:
         assert await reader.get(ChatEventModel, erased.id) is None
         for erased_candidate, retained_candidate in candidates:
@@ -99,7 +102,9 @@ async def test_any_erased_candidate_source_cleans_body_without_clearing_unrelate
     other = await _append_event(ledger, message_id="other-group", user_id="1002", group_id="2001")
     mixed = await _candidate(database, other, erased)
     unrelated = await _candidate(database, other)
-    assert await PeopleRepository(database).delete_person_id(erased.author_person_id)
+    assert await PeopleRepository(database).delete_person_id(
+        erased.author_person_id, NO_NATIVE_TASKS
+    )
     async with database.read_session() as reader:
         assert await reader.get(MemoryClaimCandidateModel, mixed) is None
         assert await reader.get(MemoryClaimCandidateModel, unrelated) is not None
@@ -141,7 +146,7 @@ async def test_qq_forget_keeps_same_number_telegram_candidate_and_source(databas
     tg_candidate = await _candidate(database, telegram)
     async with database.read_session() as reader:
         before = _values(await reader.get(MemoryClaimCandidateModel, tg_candidate))
-    assert await PeopleRepository(database).delete_person_id(qq.author_person_id)
+    assert await PeopleRepository(database).delete_person_id(qq.author_person_id, NO_NATIVE_TASKS)
     async with database.read_session() as reader:
         assert await reader.get(MemoryClaimCandidateModel, qq_candidate) is None
         assert _values(await reader.get(MemoryClaimCandidateModel, tg_candidate)) == before
@@ -167,7 +172,9 @@ async def test_forget_cleans_candidate_of_other_authors_actually_redacted_mentio
     )
     candidate = await _candidate(database, mention)
     assert mention.author_person_id != owner.author_person_id
-    assert await PeopleRepository(database).delete_person_id(owner.author_person_id)
+    assert await PeopleRepository(database).delete_person_id(
+        owner.author_person_id, NO_NATIVE_TASKS
+    )
     async with database.read_session() as reader:
         assert await reader.get(MemoryClaimCandidateModel, candidate) is None
         remaining = await reader.get(ChatEventModel, mention.id)

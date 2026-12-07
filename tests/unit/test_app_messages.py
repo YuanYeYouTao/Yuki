@@ -97,7 +97,7 @@ async def app_env(database, admin, tmp_path):
         concurrency=harness.concurrency,
     )
     messages = ClientMessages(api.identities, gateway, prompts=prompts)
-    works = ClientWorks(api.identities, gateway)
+    works = ClientWorks(api.identities, gateway, external_agents=None)
     views = ClientViews(api.identities, works)
     files = ClientFiles(ConversationUploads(api.identities, media), views, store)
     messages.files = files

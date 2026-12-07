@@ -30,7 +30,7 @@ from yuki.runtime.work_schema_v1 import effects, inputs, journal, work
 from yuki.runtime.work_source import WorkSource, parse_work_source
 from yuki.runtime.work_tree import ancestors, descendants, rooted_tree
 from yuki.runtime.work_wait_schema import waits
-from yuki.sandbox.resource_cleanup import ResourceCleanupPreparation
+from yuki.sandbox.resource_cleanup import ResourceCleanupPreparation, TaskRetirement
 
 _RESULT_STATES = {"completed", "failed", "cancelled", "suspended", "waiting_user"}
 # A failed root can still resume its tree; only these root states let the tree archive.
@@ -164,7 +164,7 @@ class SubagentRepository:
                 identity,
             )
 
-    async def maintain(self) -> None:
+    async def maintain(self, retirement: TaskRetirement | None) -> None:
         """Repair a crash after settlement, then archive trees whose root closed 7 days ago."""
         after: tuple[str, int] | None = None
         while True:
@@ -313,10 +313,9 @@ class SubagentRepository:
             original_ids = tuple(sorted({*original_expired, *original_roots}))
             resources = await ResourceCleanupPreparation.prepare(session, work_ids=original_ids)
         if resources.has_external_resources:
-            client = self.database.external_agents
-            if client is None:
+            if retirement is None:
                 raise ValueError("external_agent_cleanup_unconfirmed")
-            await client.cleanup_tasks(
+            await retirement.cleanup_tasks(
                 resources.tasks, f"work-archive:{','.join(original_ids)}", purge=True
             )
         async with self.database.immediate_session() as session:

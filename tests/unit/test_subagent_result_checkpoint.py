@@ -178,7 +178,7 @@ async def test_archive_rechecks_new_active_descendant_after_discovery(
             yield writer
 
     monkeypatch.setattr(database, "immediate_session", archive_writer)
-    maintenance = asyncio.create_task(workers.maintain())
+    maintenance = asyncio.create_task(workers.maintain(None))
     try:
         await asyncio.wait_for(discovered.wait(), timeout=10)
         monkeypatch.setattr(database, "immediate_session", original_writer)
@@ -349,7 +349,7 @@ async def test_scheduler_counts_execution_while_maintenance_only_publishes_resul
     parked = await workers.start(parent_lease, parent["id"], "parked", {"goal": "parked"})
     async with database.immediate_session() as session:
         await session.execute(update(work).where(work.c.id == parked).values(state="waiting_user"))
-    await workers.maintain()
+    await workers.maintain(None)
     async with database.read_session() as reader:
         repaired = (
             (await reader.execute(select(children).where(children.c.work_id == parked)))
@@ -391,7 +391,12 @@ async def test_scheduler_counts_execution_while_maintenance_only_publishes_resul
                 await repo.release(lease)
 
     scheduler = SubagentScheduler(
-        repo, workers, Executor(), admission_enabled=True, max_concurrency=1
+        repo,
+        workers,
+        Executor(),
+        admission_enabled=True,
+        external_agents=None,
+        max_concurrency=1,
     )
     try:
         await scheduler.start()
@@ -459,7 +464,7 @@ async def test_verified_mutation_child_completes_without_extra_result_prose(
             prior = await reader.scalar(
                 select(children.c.notified_revision).where(children.c.work_id == obsolete[0])
             )
-        await workers.maintain()
+        await workers.maintain(None)
         async with database.read_session() as reader:
             assert (
                 await reader.scalar(
@@ -522,7 +527,7 @@ async def test_verified_mutation_child_completes_without_extra_result_prose(
                 await reader.execute(select(work).where(work.c.id.in_(obsolete)))
             ).mappings()
         ]
-    await workers.maintain()
+    await workers.maintain(None)
     delivered = await workers.related(parent["id"], identity, include_checkpoint=True)
     receipt = json.loads(delivered["result_json"])
     assert delivered["state"] == receipt.get("state") == "completed"
@@ -551,7 +556,7 @@ async def test_verified_mutation_child_completes_without_extra_result_prose(
                 await reader.execute(select(work).where(work.c.id.in_(obsolete)))
             ).mappings()
         ] == old_rows
-    await workers.maintain()
+    await workers.maintain(None)
     assert (
         sum(
             json.loads(json.loads(item["payload_json"])["text"])["child_id"] == identity
@@ -817,8 +822,8 @@ async def test_three_level_creation_queries_budget_and_direct_parent_recovery(da
     await repo.transition(leaf_lease, leaf_id, row["revision"], "completed")
     # A restart after settlement, before finish, publishes the same result once.
     await repo.release(leaf_lease)
-    await workers.maintain()
-    await workers.maintain()
+    await workers.maintain(None)
+    await workers.maintain(None)
     notice = await repo.pending(parent_lease, work_id=branch_id)
     assert len(notice) == 1
     assert json.loads(json.loads(notice[0]["payload_json"])["text"])["child_id"] == leaf_id
@@ -1086,7 +1091,7 @@ async def test_paused_descendant_retains_terminal_ancestors_and_resumes_without_
             .values(updated=time.time() - 8 * 86400)
         )
     before = await repo.get(leaf_id)
-    await workers.maintain()
+    await workers.maintain(None)
     assert (await workers.related(archived_root["id"], archived_child))["archived_at"] is not None
     original_roots = {
         item["id"]: await repo.get(item["id"]) for item in (branch, root, archived_root)
@@ -1551,7 +1556,7 @@ async def test_retired_generation_notification_maintenance_stays_read_only(
         yield
 
     monkeypatch.setattr(database, "immediate_session", unexpected_writer)
-    await workers.maintain()
-    await workers.maintain()
+    await workers.maintain(None)
+    await workers.maintain(None)
     assert await repository.get(identity) == original
     assert (await workers.related(parent.current["id"], identity))["archived_at"] is None
