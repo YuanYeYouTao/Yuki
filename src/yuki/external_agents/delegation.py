@@ -151,13 +151,9 @@ class Delegations:
                 source=record_source,
                 prepared_source_json=record_source.encode(),
                 goal=goal,
-                initial_state="queued",
-            )
-            # No Yuki loop ever runs it: it waits on its native executor from the start.
-            await session.execute(
-                update(work)
-                .where(work.c.id == identity)
-                .values(state="waiting_external", reason="native_executor")
+                # No Yuki loop ever runs it: it waits on its native executor from the start.
+                initial_state="waiting_external",
+                reason="native_executor",
             )
             await session.execute(
                 insert(children).values(

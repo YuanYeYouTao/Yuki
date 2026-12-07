@@ -355,6 +355,7 @@ class WorkRepository:
         identity: str | None = None,
         handoff_from: str | None = None,
         initial_state: str = "running",
+        reason: str | None = None,
         checkpoint: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Admit in a writer transaction owned by the caller.
@@ -362,11 +363,12 @@ class WorkRepository:
         Only an owner that must commit its own durable link together with the
         first admission uses this directly; the lease is asserted here.
         ``checkpoint`` records facts of the admission itself, such as how it
-        was admitted; later checkpoint writes only set their own paths.
+        was admitted; later checkpoint writes only set their own paths. A record
+        a native executor runs is admitted ``waiting_external`` on it.
         """
         if not goal.strip() or not source_key:
             raise ValueError("invalid_work_goal")
-        if initial_state not in {"running", "queued"}:
+        if initial_state not in {"running", "queued", "waiting_external"}:
             raise ValueError("invalid_work_initial_state")
         source_json, now = prepared_source_json, time.time()
         await self._assert_lease(session, lease)
@@ -443,6 +445,7 @@ class WorkRepository:
                 parent_work_id=parent_work_id,
                 checkpoint_json=json.dumps(checkpoint or {}, ensure_ascii=False),
                 state="queued" if handoff_from else initial_state,
+                reason=reason,
                 created=now,
                 updated=now,
             )
