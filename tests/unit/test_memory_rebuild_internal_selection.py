@@ -18,7 +18,7 @@ from yuki.identity.canonical_repository import (
 )
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.memory.rebuild.models import MemoryRebuildSelection
-from yuki.persistence.event_repository import EventLedgerRepository
+from yuki.memory.rebuild.repository import MemoryRebuildRepository
 from yuki.persistence.scoped_event_uow import ScopedEventLedgerUnitOfWork
 
 
@@ -70,10 +70,10 @@ async def test_rebuild_internal_filters_keep_platforms_and_merged_person_facts(d
             content="我住杭州",
         )
         events.append(appended.event)
-    ledger = EventLedgerRepository(database)
+    rebuilds = MemoryRebuildRepository(database)
 
     async def matches(**selection):
-        stats = await ledger.count_rebuild_candidates(
+        stats = await rebuilds.count_candidates(
             MemoryRebuildSelection(**selection), snapshot_max_event_id=events[-1].id
         )
         return stats.matched_events

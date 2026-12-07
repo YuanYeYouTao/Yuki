@@ -301,14 +301,14 @@ async def test_snapshot_keyset_is_stable_and_excludes_later_event(database: Data
         message_id="after-snapshot",
         occurred_at=occurred_at - timedelta(days=1),
     )
-    page_one = await ledger.list_rebuild_candidates(
+    page_one = await service.repository.list_candidates(
         run.selection,
         snapshot_max_event_id=run.snapshot_max_event_id,
         after_occurred_at=None,
         after_event_id=None,
         limit=1,
     )
-    page_two = await ledger.list_rebuild_candidates(
+    page_two = await service.repository.list_candidates(
         run.selection,
         snapshot_max_event_id=run.snapshot_max_event_id,
         after_occurred_at=page_one[-1].occurred_at,

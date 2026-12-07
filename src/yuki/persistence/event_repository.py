@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import threading
 from collections.abc import Collection, Coroutine
 from dataclasses import dataclass, field, replace
@@ -11,22 +10,16 @@ from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, cast
 
 from aiosqlite import Connection as SQLiteConnection
-from sqlalchemy import Integer, and_, column, func, or_, select, table, text
+from sqlalchemy import Integer, column, func, select, table, text
 from sqlalchemy.ext.asyncio import AsyncScalarResult, AsyncSession
-from sqlalchemy.orm import aliased
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.conversation.hydrate import conversation_for_scope
 from yuki.conversation.observations import validate_observations
 from yuki.domain.conversations import ConversationScope, ScopeType
-from yuki.identity.db_models import CanonicalPersonModel, PresenceModel
+from yuki.identity.db_models import PresenceModel
 from yuki.identity.ownership_interval import historical_person_ids
 from yuki.identity.person_identity import person_family_ids
-from yuki.memory.eligibility import MemoryEventEligibilityPolicy
-from yuki.memory.rebuild.models import (
-    MemoryRebuildPlanStatistics,
-    MemoryRebuildSelection,
-)
 from yuki.persistence.database import Database, _complete
 from yuki.persistence.history_search import (
     MatchMode,
@@ -37,7 +30,6 @@ from yuki.persistence.history_search import (
 from yuki.persistence.models import (
     ChatEventModel,
     ConversationMediaItemModel,
-    MemoryJobModel,
 )
 from yuki.persistence.repository_helpers import (
     _event_record,
@@ -106,186 +98,11 @@ class EventLedgerRepository:
 
     def __init__(self, database: Database) -> None:
         self._database = database
-        self._memory_eligibility = MemoryEventEligibilityPolicy()
         self._writer = ScopedEventLedgerUnitOfWork(database)
 
     async def maximum_event_id(self, *, session: AsyncSession | None = None) -> int:
         async with optional_session(self._database, session, write=False) as active:
             return int(await active.scalar(select(func.max(ChatEventModel.id))) or 0)
-
-    def _rebuild_conditions(
-        self,
-        selection: MemoryRebuildSelection,
-        *,
-        snapshot_max_event_id: int,
-        eligible_only: bool,
-    ) -> tuple[Any, ...]:
-        conditions: list[Any] = [ChatEventModel.id <= snapshot_max_event_id]
-        if selection.event_ids is not None:
-            selected_events = func.json_each(json.dumps(selection.event_ids)).table_valued("value")
-            conditions.append(ChatEventModel.id.in_(select(selected_events.c.value)))
-        if selection.presence_ids:
-            conditions.append(ChatEventModel.ingress_presence_id.in_(selection.presence_ids))
-        if selection.scope_types:
-            conditions.append(
-                ChatEventModel.scope_type.in_(tuple(scope.value for scope in selection.scope_types))
-            )
-        if selection.person_ids:
-            selected = aliased(CanonicalPersonModel)
-            family = aliased(CanonicalPersonModel)
-            conditions.append(
-                ChatEventModel.author_person_id.in_(
-                    select(family.id).where(
-                        func.coalesce(family.merged_into_person_id, family.id).in_(
-                            select(
-                                func.coalesce(selected.merged_into_person_id, selected.id)
-                            ).where(selected.id.in_(selection.person_ids))
-                        )
-                    )
-                )
-            )
-        if selection.space_ids:
-            conditions.append(
-                ChatEventModel.canonical_conversation_id.in_(
-                    select(CanonicalConversationModel.id).where(
-                        CanonicalConversationModel.space_id.in_(selection.space_ids)
-                    )
-                )
-            )
-        if selection.conversation_ids:
-            conditions.append(
-                ChatEventModel.canonical_conversation_id.in_(selection.conversation_ids)
-            )
-        if selection.after is not None:
-            conditions.append(ChatEventModel.occurred_at >= selection.after)
-        if selection.before is not None:
-            conditions.append(ChatEventModel.occurred_at <= selection.before)
-        if selection.minimum_event_id is not None:
-            conditions.append(ChatEventModel.id >= selection.minimum_event_id)
-        if selection.maximum_event_id is not None:
-            conditions.append(ChatEventModel.id <= selection.maximum_event_id)
-        if eligible_only:
-            conditions.extend(
-                self._memory_eligibility.sql_conditions(
-                    include_failed_live_jobs=selection.include_failed_live_jobs
-                )
-            )
-        return tuple(conditions)
-
-    async def count_rebuild_candidates(
-        self,
-        selection: MemoryRebuildSelection,
-        *,
-        snapshot_max_event_id: int,
-        session: AsyncSession | None = None,
-    ) -> MemoryRebuildPlanStatistics:
-        base = self._rebuild_conditions(
-            selection,
-            snapshot_max_event_id=snapshot_max_event_id,
-            eligible_only=False,
-        )
-        eligible = self._rebuild_conditions(
-            selection,
-            snapshot_max_event_id=snapshot_max_event_id,
-            eligible_only=True,
-        )
-        candidate = (
-            select(
-                ChatEventModel.id,
-                ChatEventModel.scope_type,
-                ChatEventModel.content,
-                ChatEventModel.occurred_at,
-            )
-            .where(*eligible)
-            .order_by(ChatEventModel.occurred_at.asc(), ChatEventModel.id.asc())
-        )
-        if selection.maximum_events is not None:
-            candidate = candidate.limit(selection.maximum_events)
-        candidate_rows = candidate.subquery()
-
-        async with optional_session(self._database, session, write=False) as active:
-            matched = int(
-                await active.scalar(select(func.count()).select_from(ChatEventModel).where(*base))
-                or 0
-            )
-            summary = (
-                await active.execute(
-                    select(
-                        func.count(candidate_rows.c.id),
-                        func.sum(func.length(candidate_rows.c.content)),
-                        func.sum(func.iif(candidate_rows.c.scope_type == "private", 1, 0)),
-                        func.sum(func.iif(candidate_rows.c.scope_type == "group", 1, 0)),
-                        func.min(candidate_rows.c.occurred_at),
-                        func.max(candidate_rows.c.occurred_at),
-                    )
-                )
-            ).one()
-            status_result = (
-                await active.execute(
-                    select(MemoryJobModel.status, func.count())
-                    .join(ChatEventModel, ChatEventModel.id == MemoryJobModel.event_id)
-                    .where(*base)
-                    .group_by(MemoryJobModel.status)
-                )
-            ).all()
-            status_rows: dict[str, int] = {
-                str(status): int(count) for status, count in status_result
-            }
-        eligible_count = int(summary[0] or 0)
-        return MemoryRebuildPlanStatistics(
-            matched_events=matched,
-            eligible_events=eligible_count,
-            already_processed=int(status_rows.get("done", 0)),
-            live_pending_processing=int(status_rows.get("pending", 0))
-            + int(status_rows.get("processing", 0)),
-            failed_live_jobs=int(status_rows.get("failed", 0)),
-            private_events=int(summary[2] or 0),
-            group_events=int(summary[3] or 0),
-            input_characters=int(summary[1] or 0),
-            earliest_event=summary[4],
-            latest_event=summary[5],
-            estimated_extraction_requests=eligible_count,
-        )
-
-    async def list_rebuild_candidates(
-        self,
-        selection: MemoryRebuildSelection,
-        *,
-        snapshot_max_event_id: int,
-        after_occurred_at: datetime | None,
-        after_event_id: int | None,
-        limit: int,
-    ) -> tuple[EventRecord, ...]:
-        conditions = list(
-            self._rebuild_conditions(
-                selection,
-                snapshot_max_event_id=snapshot_max_event_id,
-                eligible_only=True,
-            )
-        )
-        if after_occurred_at is not None and after_event_id is not None:
-            conditions.append(
-                or_(
-                    ChatEventModel.occurred_at > after_occurred_at,
-                    and_(
-                        ChatEventModel.occurred_at == after_occurred_at,
-                        ChatEventModel.id > after_event_id,
-                    ),
-                )
-            )
-        bounded_limit = limit
-        if selection.maximum_events is not None:
-            bounded_limit = min(limit, selection.maximum_events)
-        async with self._database.read_session() as session:
-            rows = (
-                await session.scalars(
-                    select(ChatEventModel)
-                    .where(*conditions)
-                    .order_by(ChatEventModel.occurred_at.asc(), ChatEventModel.id.asc())
-                    .limit(bounded_limit)
-                )
-            ).all()
-        return tuple(_event_record(row) for row in rows)
 
     async def get_event(self, event_id: int) -> EventRecord | None:
         """Return one exact ledger event by its internal immutable identifier."""
