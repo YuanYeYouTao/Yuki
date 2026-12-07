@@ -36,19 +36,6 @@ ACCEPTED_REASONS = {
 }
 
 
-def activation_details(control: WorkControl) -> dict[str, Any]:
-    session = control.session
-    return {
-        "activation_id": control.lease.owner,
-        "checkpoint_id": session.call_key("checkpoint") if session and session.transcript else None,
-        "pending_execution_ids": tuple(
-            str(e["run_id"]) for e in control.known_effects if e.get("pending") and e.get("run_id")
-        ),
-        "model_requests": control.requests_started,
-        "tool_calls": control.tools_started,
-    }
-
-
 async def recover_failure(control: WorkControl, exc: BaseException) -> ActivationOutcome:
     assert control.current is not None
     observed = await control.repository.get(control.current["id"])
@@ -181,11 +168,7 @@ async def recover_failure(control: WorkControl, exc: BaseException) -> Activatio
                 reason = ExitReason.EXTERNAL
             elif state == "suspended":
                 reason = ExitReason.PAUSED
-    control.current = committed
-    control.ending = state
-    control.settled = True
-    outcome = ActivationOutcome(reason, identity, failure, **activation_details(control))
-    control.outcome = outcome
+    outcome = control.record_exit(committed, reason, failure)
     logger.warning(
         "work_activation_exit work_id=%s reason=%s failure=%s attempt=%s",
         identity,
@@ -198,13 +181,7 @@ async def recover_failure(control: WorkControl, exc: BaseException) -> Activatio
 
 def _cancelled(control: WorkControl, current: dict[str, Any]) -> ActivationOutcome:
     """A committed cancellation is an exit, never a second failure notice."""
-    control.current = current
-    control.ending = "cancelled"
-    control.settled = True
-    control.outcome = ActivationOutcome(
-        ExitReason.CANCELLED, current["id"], **activation_details(control)
-    )
-    return control.outcome
+    return control.record_exit(current, ExitReason.CANCELLED)
 
 
 async def settle(control: WorkControl, *, pending_inputs: bool) -> None:
@@ -243,7 +220,7 @@ async def settle(control: WorkControl, *, pending_inputs: bool) -> None:
             state, reason = "suspended", ExitReason.PAUSED
         else:
             reason = ExitReason.EXTERNAL
-    control.current = await control.repository.transition(
+    committed = await control.repository.transition(
         control.lease,
         control.current["id"],
         control.current["revision"],
@@ -255,14 +232,10 @@ async def settle(control: WorkControl, *, pending_inputs: bool) -> None:
         ),
         exit_reason=reason.value,
     )
-    if control.current["state"] == "queued" and state != "queued":
+    if committed["state"] == "queued" and state != "queued":
         reason = ExitReason.INPUT
-    elif control.current["state"] == "waiting_external" and state != "waiting_external":
+    elif committed["state"] == "waiting_external" and state != "waiting_external":
         reason = ExitReason.EXTERNAL
-    elif control.current["state"] == "suspended" and state != "suspended":
+    elif committed["state"] == "suspended" and state != "suspended":
         reason = ExitReason.PAUSED
-    control.ending = control.current["state"]
-    control.outcome = ActivationOutcome(
-        reason, control.current["id"], **activation_details(control)
-    )
-    control.settled = True
+    control.record_exit(committed, reason)

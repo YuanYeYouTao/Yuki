@@ -27,7 +27,12 @@ from yuki.persistence.database import (
     write_failure_retryable,
 )
 from yuki.persistence.models import ChatEventModel
-from yuki.runtime.activation_outcome import ActivationOutcome, WorkRecoveryDeferred
+from yuki.runtime.activation_outcome import (
+    ActivationOutcome,
+    ExitReason,
+    RuntimeFailure,
+    WorkRecoveryDeferred,
+)
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_budget_schema import budgets
@@ -419,8 +424,8 @@ class WorkControl:
     protocol_recovery_preparation: Any = None
     tools_started: int = 0
     handoff_work_id: str | None = None
-    settled: bool = False
     recovery_deferred: bool = False
+    # Written only by record_exit, together with the row and ending it reports.
     outcome: ActivationOutcome | None = None
     staged_attempt: str | None = None
     context_access: ArtifactAccess | None = None
@@ -461,6 +466,36 @@ class WorkControl:
         if self.current is None:
             return False
         return await self.repository.has_owned_execution(self.lease, self.current["id"])
+
+    @property
+    def settled(self) -> bool:
+        """The Work writer committed this activation's exit; nothing settles it again."""
+        return self.outcome is not None
+
+    def record_exit(
+        self,
+        row: dict[str, Any],
+        reason: ExitReason,
+        failure: RuntimeFailure | None = None,
+    ) -> ActivationOutcome:
+        """Adopt the row the writer committed for this exit; its state is the ending."""
+        session = self.session
+        self.current, self.ending = row, row["state"]
+        self.outcome = ActivationOutcome(
+            reason,
+            row["id"],
+            failure,
+            activation_id=self.lease.owner,
+            checkpoint_id=(
+                session.call_key("checkpoint") if session and session.transcript else None
+            ),
+            pending_execution_ids=tuple(
+                str(e["run_id"]) for e in self.known_effects if e.get("pending") and e.get("run_id")
+            ),
+            model_requests=self.requests_started,
+            tool_calls=self.tools_started,
+        )
+        return self.outcome
 
     async def recover_failure(self, exc: BaseException) -> ActivationOutcome:
         from yuki.runtime.work_supervisor import recover_failure

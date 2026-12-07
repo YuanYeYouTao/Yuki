@@ -21,7 +21,11 @@ from yuki.identity.authority import person_is_superuser
 from yuki.persistence.database import write_failure_committed, write_failure_phase
 from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.runtime.activation_bindings import ActiveWorkBindings
-from yuki.runtime.activation_outcome import WorkActivationHandled, WorkRecoveryDeferred
+from yuki.runtime.activation_outcome import (
+    ExitReason,
+    WorkActivationHandled,
+    WorkRecoveryDeferred,
+)
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.trigger import WorkResumeTrigger
 from yuki.runtime.work_activation import activate_work, bind_work_activation
@@ -190,10 +194,12 @@ class WorkResumer:
                     else:
                         if await control.has_pending_business_inputs():
                             # New input continues a retained response/paired boundary.
-                            control.current = await self.repository.transition(
-                                lease, current["id"], current["revision"], "waiting_external"
+                            control.record_exit(
+                                await self.repository.transition(
+                                    lease, current["id"], current["revision"], "waiting_external"
+                                ),
+                                ExitReason.INPUT,
                             )
-                            control.settled = True
                             return
                         control.deferred_failure = WorkRecoveryDeferred(
                             "work_activation_interrupted", work=current

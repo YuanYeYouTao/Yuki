@@ -1083,7 +1083,7 @@ async def test_preparing_discard_keeps_original_control_and_unparks(
         await repository.discard_input(input_id)
         if action:
             control.current = await repository.get(identity)
-            control.settled = False
+            control.outcome = None
             control.ending = None
             await control.settle(pending_inputs=False)
     row = await repository.get(identity)
@@ -1122,7 +1122,7 @@ async def test_unsatisfied_wait_survives_settlement_and_auxiliary_activation(dat
     async with database.immediate_session() as writer:
         await writer.execute(update(work).where(work.c.id == identity).values(state="running"))
     control.current = await repository.get(identity)
-    control.settled = False
+    control.outcome = None
     control.ending = None
     await control.settle(pending_inputs=False)
     assert control.current["state"] == "waiting_external"
