@@ -23,7 +23,10 @@ Direct private message:
 - the Work refuses the input: a new Main answers, input kept (the refusing writer
   already cancelled it);
 - the admission commit returns False, conflicts, or conflicts with a committed
-  write: already admitted, source changed, or propagated.
+  write: already admitted, source changed, or propagated;
+- the commit finds the continuation preparation changed and reselection finds no
+  continuation, or one that no longer fits the source: continuation closed, or
+  source changed.
 
 Observed open-group message offered to its original Work first:
 
@@ -64,7 +67,10 @@ from tests.integration.test_execution_continuity_e2e import _private as _person_
 from tests.unit.test_auto_reply_merge import _open_group_scene, _voice
 
 from yuki.asr.service import AudioInput
-from yuki.conversation.ordinary_admission import OrdinaryAdmissionConflict
+from yuki.conversation.ordinary_admission import (
+    OrdinaryAdmissionConflict,
+    OrdinaryParticipationBinding,
+)
 from yuki.domain.conversations import ScopeType
 from yuki.domain.messages import InboundMessage, SenderIdentity
 from yuki.llm.fake import FakeLLMProvider
@@ -188,6 +194,24 @@ def _staged_voice_fails(processor, monkeypatch):
     _audio_source(processor, monkeypatch, AudioInput(error="no_speech"))
 
 
+def _continuation_reselected(processor, monkeypatch, selected):
+    """The commit finds the continuation preparation changed; reselection decides."""
+    changed = OrdinaryAdmissionConflict("ordinary_participation_preparation_changed")
+    changed.add_note("database_write_phase:execute")
+    changed.add_note("database_rollback:confirmed")
+    monkeypatch.setattr(processor.ordinary_admissions, "commit", AsyncMock(side_effect=changed))
+    processor.set_participation(
+        SimpleNamespace(
+            binding_for_event=AsyncMock(return_value=None),
+            continuation_for_event=AsyncMock(return_value=selected),
+            on_ordinary_admitted=AsyncMock(),
+        )
+    )
+
+
+STALE_BINDING = OrdinaryParticipationBinding("other-conversation", 1, -1, "0", "unit", "")
+
+
 # case: (message kind, setup, expected outcome)
 PRIVATE = {
     "fenced": (
@@ -291,6 +315,16 @@ PRIVATE = {
             "commit",
             AsyncMock(side_effect=OrdinaryAdmissionConflict("ordinary_admission_disallowed")),
         ),
+        {"result": [False, 0, "ordinary_source_changed"], "discarded": []},
+    ),
+    "commit_continuation_closed": (
+        "text",
+        lambda p, m: _continuation_reselected(p, m, None),
+        {"result": [False, 0, "ordinary_continuation_closed"], "discarded": []},
+    ),
+    "commit_continuation_source_changed": (
+        "text",
+        lambda p, m: _continuation_reselected(p, m, (STALE_BINDING, "continuation")),
         {"result": [False, 0, "ordinary_source_changed"], "discarded": []},
     ),
     "commit_conflict_committed": (
