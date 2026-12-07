@@ -158,7 +158,6 @@ class WorkResumer:
                     or current["generation"] != item["generation"]
                     or current["revision"] != item["revision"]
                 ):
-                    control.settled = True
                     return
             failure: BaseException = exc
             if deferred is not None:
@@ -175,7 +174,6 @@ class WorkResumer:
                     or current["revision"] != failed["revision"]
                     or current["state"] != "running"
                 ):
-                    control.settled = True
                     return
                 control.deferred_failure = deferred
                 while isinstance(failure, WorkRecoveryDeferred) and failure.__cause__ is not None:
