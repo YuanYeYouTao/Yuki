@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from yuki.domain.conversations import ConversationScope, ScopeType
 
 if TYPE_CHECKING:
-    from yuki.services.media_resolver import PreparedAttachment
+    from yuki.media.resolver import PreparedAttachment
 
 
 DISPLAY_NAME_LIMIT = 128

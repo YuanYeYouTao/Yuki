@@ -16,8 +16,9 @@ from yuki.conversation.media_service import ConversationMediaError
 from yuki.domain.messages import InboundMessage, MessageAttachment
 from yuki.emoji.media import extension, header_facts, inspect_content
 from yuki.emoji.models import EmojiAsset
+from yuki.media.io import media_io
+from yuki.media.resolver import MediaResolutionError, read_local_media
 from yuki.services.image_preprocessor import ImagePreprocessor
-from yuki.services.media_resolver import MediaResolutionError, _media_io, read_local_media
 from yuki.services.video_frames import sample_video
 from yuki.services.vision_service import VisionService
 from yuki.vision.models import PreparedFrame, PreparedVisualInput
@@ -153,7 +154,7 @@ class EmojiLibrary:
                     is_sticker=True,
                 )
             return EmojiAsset.model_validate(previous["asset"])
-        facts = await _media_io(_naming_facts, cached_path)
+        facts = await media_io(_naming_facts, cached_path)
         name = f"{digest}.{extension(facts['image_format'])}"
         destination = f"stickers/{platform}/files/{name}"
         metadata = await self.workspace.copy_from_cache(
@@ -222,7 +223,7 @@ class EmojiLibrary:
                     return None
                 raise
 
-        metadata = await _media_io(existing_snapshot)
+        metadata = await media_io(existing_snapshot)
         if metadata is None:
             if asset.relative_path is None:
                 raise WorkspaceError("sticker_file_missing")
@@ -273,7 +274,7 @@ class EmojiLibrary:
                 if preview_media is not None
                 else (source_path, expected_sha)
             )
-            media = await _media_io(read_local_media, source, vision.max_download_bytes)
+            media = await media_io(read_local_media, source, vision.max_download_bytes)
             facts = await asyncio.to_thread(inspect_content, media.content) if is_preview else None
             downloaded = media.model_copy(
                 update={"content_type": facts["mime_type"] if facts else asset.mime_type}

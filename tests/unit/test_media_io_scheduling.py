@@ -13,7 +13,8 @@ import pytest
 from PIL import Image
 
 from yuki.asr import audio
-from yuki.services import media_resolver, video_frames
+from yuki.media import io as media_io_module
+from yuki.services import video_frames
 from yuki.services.image_preprocessor import ImagePreprocessor
 from yuki.vision.models import DownloadedMedia
 from yuki.workspace.inspect import WorkspaceInspector
@@ -157,7 +158,7 @@ async def test_cancelled_audio_releases_its_directory_after_the_file_owner_finis
     loop = asyncio.get_running_loop()
     entered, released = asyncio.Event(), threading.Event()
     directories = []
-    temporary = media_resolver.TemporaryDirectory
+    temporary = media_io_module.TemporaryDirectory
     write = Path.write_bytes
 
     def hold():
@@ -176,7 +177,7 @@ async def test_cancelled_audio_releases_its_directory_after_the_file_owner_finis
             hold()
         return write(path, content)
 
-    monkeypatch.setattr(media_resolver, "TemporaryDirectory", create)
+    monkeypatch.setattr(media_io_module, "TemporaryDirectory", create)
     if blocked_stage == "input-write":
         monkeypatch.setattr(Path, "write_bytes", write_input)
     task = asyncio.create_task(local_decoder.decode("asr"))

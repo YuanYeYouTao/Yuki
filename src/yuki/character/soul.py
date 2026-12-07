@@ -20,8 +20,8 @@ from yuki.client_api.identity import ClientIdentityService, ClientPrincipal, fin
 from yuki.client_api.requests import personal_command
 from yuki.config import Settings
 from yuki.conversation.canonical_db_models import ControlCommandReceiptModel
+from yuki.media.io import media_io
 from yuki.persistence.models import AdminOperationEventModel
-from yuki.services.media_resolver import _media_io
 
 
 def document_revision(content: bytes) -> str:
@@ -89,13 +89,13 @@ class CharacterSoul:
     async def _document(self) -> dict[str, Any]:
         path = self.settings.soul_file
         try:
-            content, modified = await _media_io(_source, path)
+            content, modified = await media_io(_source, path)
             decoded = content.decode("utf-8")
         except UnicodeError as exc:
             raise ClientError("validation_error") from exc
         except OSError as exc:
             raise ClientError("unavailable") from exc
-        writable = await _media_io(_writable, path)
+        writable = await media_io(_writable, path)
         revision = document_revision(content)
         async with self.identity.database.read_session() as reader:
             audit = await reader.scalar(
@@ -278,7 +278,7 @@ class CharacterSoul:
             if original is not None:
                 return original
             try:
-                original_bytes, _modified = await _media_io(_source, self.settings.soul_file)
+                original_bytes, _modified = await media_io(_source, self.settings.soul_file)
             except OSError as exc:
                 raise ClientError("unknown") from exc
             current_revision = document_revision(original_bytes)
@@ -291,12 +291,12 @@ class CharacterSoul:
                 async with self.identity.database.read_session() as reader:
                     await self._actor(reader, principal, operator_id)
                 if current_revision != revision:
-                    await _media_io(_replace, self.settings.soul_file, expected_revision, data)
+                    await media_io(_replace, self.settings.soul_file, expected_revision, data)
                     self.revision += 1
                 else:
-                    await _media_io(_sync, self.settings.soul_file)
+                    await media_io(_sync, self.settings.soul_file)
             except ClientError as exc:
-                actual, _mtime = await _media_io(_source, self.settings.soul_file)
+                actual, _mtime = await media_io(_source, self.settings.soul_file)
                 details = {"current_revision": document_revision(actual), "written": False}
                 await self._finish(row_id, details, exc.code)
                 raise ClientError(exc.code, details=details) from exc
@@ -308,7 +308,7 @@ class CharacterSoul:
         self, row_id: int, *, revision: str | None, written: bool
     ) -> dict[str, Any]:
         try:
-            document = await _media_io(self.settings.read_soul_document)
+            document = await media_io(self.settings.read_soul_document)
         except (ValueError, OSError) as exc:
             details = {
                 "written": written,

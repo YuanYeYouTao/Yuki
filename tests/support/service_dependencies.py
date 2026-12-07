@@ -9,12 +9,12 @@ from yuki.external_agents.service import ExternalAgentService
 from yuki.gateway.providers import builtin_provider_catalog
 from yuki.gateway.registry import GatewayConnectionRegistry
 from yuki.identity.routing import PresenceRouter
+from yuki.media.resolver import MediaResolver
 from yuki.persistence.database import Database
 from yuki.persistence.scoped_event_uow import ScopedEventLedgerUnitOfWork
 from yuki.sandbox.client import SandboxClient
 from yuki.sandbox.task_repository import SandboxTaskRepository
 from yuki.services.image_preprocessor import ImagePreprocessor
-from yuki.services.media_resolver import MediaResolver
 from yuki.social.service import SocialService
 from yuki.workspace.inspect import WorkspaceInspector
 from yuki.workspace.service import WorkspaceService

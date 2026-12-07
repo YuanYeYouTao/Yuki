@@ -14,8 +14,8 @@ import pytest
 import pytest_asyncio
 import trustme
 
-from yuki.services import media_resolver
-from yuki.services.media_resolver import MediaResolutionError, MediaResolver
+from yuki.media import resolver as media_resolver
+from yuki.media.resolver import MediaResolutionError, MediaResolver
 from yuki.vision.models import MediaReference
 from yuki.web.base import WebSearchError
 from yuki.web.bridge_state import BridgeState

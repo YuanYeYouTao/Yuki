@@ -5,10 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from yuki.application.lifecycle import LifecycleRegistry
+from yuki.media.resolver import MediaResolver
 from yuki.model_runtime.connections import VisionConnection
 from yuki.persistence.repositories import MediaAnalysisRepository
 from yuki.services.image_preprocessor import ImagePreprocessor
-from yuki.services.media_resolver import MediaResolver
 from yuki.services.vision_rate_limit import VisionRateLimiter
 from yuki.services.vision_service import VISION_PROMPT_VERSION, VisionService
 from yuki.settings_domains import VisionSettings

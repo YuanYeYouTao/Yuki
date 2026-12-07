@@ -320,9 +320,9 @@ async def test_shared_attachment_pixels_do_not_import_other_conversation_history
     from yuki.conversation.hydrate import bump_canonical_generation
     from yuki.conversation.media_service import ConversationMediaService
     from yuki.domain.conversations import ScopeType
+    from yuki.media.resolver import MediaResolver
     from yuki.sandbox.client import SandboxClient
     from yuki.services.image_preprocessor import ImagePreprocessor
-    from yuki.services.media_resolver import MediaResolver
     from yuki.workspace.inspect import WorkspaceInspector
     from yuki.workspace.service import WorkspaceService
     from yuki.workspace.store import WorkspaceStore

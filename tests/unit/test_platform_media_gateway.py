@@ -14,7 +14,7 @@ import pytest
 from yuki.adapters.onebot.media import OneBotMediaAdapter
 from yuki.gateway.media import MediaResolutionError, PlatformMediaFile
 from yuki.gateway.providers.telegram import TelegramAPIError, TelegramClient, TelegramProvider
-from yuki.services.media_resolver import MediaResolver
+from yuki.media.resolver import MediaResolver
 from yuki.vision.models import MediaReference
 
 

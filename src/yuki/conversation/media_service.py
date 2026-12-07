@@ -35,17 +35,13 @@ from yuki.conversation.media_index import (
 from yuki.domain.messages import AttachmentKind, ChatImage, InboundMessage, MessageAttachment
 from yuki.gateway.media import MediaKind, PlatformMediaFile, PlatformMediaGateway
 from yuki.gateway.registry import GatewayConnectionRegistry, RegistryClosed
+from yuki.media.io import media_io
+from yuki.media.resolver import MediaResolutionError, MediaResolver, PreparedAttachment
 from yuki.persistence.database import Database
 from yuki.persistence.models import ChatEventModel, ConversationMediaItemModel
 from yuki.services.image_preprocessor import ImagePreprocessingError, ImagePreprocessor
 from yuki.services.media_process import MediaProcessError
 from yuki.services.media_process import run_media_process as run_parser
-from yuki.services.media_resolver import (
-    MediaResolutionError,
-    MediaResolver,
-    PreparedAttachment,
-    _media_io,
-)
 from yuki.services.native_media import (
     MAX_IMAGE_BYTES,
     NativeMediaPreparer,
@@ -680,7 +676,7 @@ class ConversationMediaService:
                     ),
                     kind="image",
                 )
-            facts = await _media_io(_cache_file_facts, temporary)
+            facts = await media_io(_cache_file_facts, temporary)
             async with self._lock:
                 current, current_data, _current_segments = (
                     await self._sources(((item.source_event_id, item.attachment_index),))
@@ -695,16 +691,16 @@ class ConversationMediaService:
                     raise ConversationMediaError("attachment_expired")
                 assert current.cached_at is not None
                 created = stored_utc(current.cached_at).timestamp()
-                await _media_io(os.utime, temporary, (created, created))
+                await media_io(os.utime, temporary, (created, created))
                 # utime changed the staging token; capture the actual publication fact.
-                facts = replace(facts, token=_file_token(await _media_io(temporary.lstat)))
-                await _media_io(_publish_cache_file, temporary, final, facts)
+                facts = replace(facts, token=_file_token(await media_io(temporary.lstat)))
+                await media_io(_publish_cache_file, temporary, final, facts)
             return final
         except MediaResolutionError as exc:
             raise ConversationMediaError(exc.code) from exc
         finally:
             try:
-                await _media_io(partial(temporary.unlink, missing_ok=True))
+                await media_io(partial(temporary.unlink, missing_ok=True))
             finally:
                 self._staging_paths.discard(temporary)
 
@@ -743,7 +739,7 @@ class ConversationMediaService:
                     gateway=gateway,
                     kind="audio" if item.kind == "record" else cast(MediaKind, item.kind),
                 )
-            facts = await _media_io(_cache_file_facts, temporary)
+            facts = await media_io(_cache_file_facts, temporary)
             extension: str | None
             if facts.head.startswith(b"\x1f\x8b"):
                 extension = ".gz"
@@ -774,7 +770,7 @@ class ConversationMediaService:
                         if live.expires_at and stored_utc(live.expires_at) <= datetime.now(UTC):
                             raise ConversationMediaError("attachment_expired")
 
-                await _media_io(_publish_cache_file, temporary, final, facts)
+                await media_io(_publish_cache_file, temporary, final, facts)
                 now = datetime.now(UTC)
                 async with self.database.immediate_session() as session:
                     live = await session.get(ConversationMediaItemModel, (event_id, index))
@@ -795,7 +791,7 @@ class ConversationMediaService:
             raise ConversationMediaError(exc.code) from exc
         finally:
             try:
-                await _media_io(partial(temporary.unlink, missing_ok=True))
+                await media_io(partial(temporary.unlink, missing_ok=True))
             finally:
                 self._staging_paths.discard(temporary)
 
@@ -847,7 +843,7 @@ class ConversationMediaService:
     ) -> ConversationMediaItemModel:
         key = (item.source_event_id, item.attachment_index)
         live, _data, _segments = (await self._sources((key,)))[key]
-        if not live.content_sha256 or not await _media_io(path.is_file):
+        if not live.content_sha256 or not await media_io(path.is_file):
             raise ConversationMediaError("attachment_expired")
         if self._path(live) != path or (
             item.content_sha256 is not None and item.content_sha256 != live.content_sha256
@@ -871,7 +867,7 @@ class ConversationMediaService:
         digest = item.content_sha256
         source_key = (item.source_event_id, item.attachment_index)
         _, source_data, source_segments = (await self._sources((source_key,)))[source_key]
-        sticker = await _media_io(native_sticker_facts, path)
+        sticker = await media_io(native_sticker_facts, path)
         is_tgs = sticker is not None
         preview = source_data.get("preview") if is_tgs else None
         if is_tgs and not isinstance(preview, dict):

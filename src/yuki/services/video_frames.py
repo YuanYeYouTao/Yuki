@@ -9,8 +9,8 @@ from fractions import Fraction
 from pathlib import Path
 
 from yuki.domain.messages import ChatImage
+from yuki.media.io import media_directory, media_io
 from yuki.services.media_process import MediaProcessError, run_media_process
-from yuki.services.media_resolver import _media_directory, _media_io
 from yuki.services.vision_service import VisionProcessingError
 from yuki.vision.models import DownloadedMedia
 
@@ -39,12 +39,12 @@ async def sample_video(
         return ()
     if max_duration_seconds <= 0 or sample_interval_seconds <= 0:
         raise ValueError("video sampling settings must be positive")
-    async with _media_directory("yuki-video-") as directory:
+    async with media_directory("yuki-video-") as directory:
         if isinstance(media, Path):
             path = media  # Caller owns this temporary download, never a model-supplied path.
         else:
             path = Path(directory) / "input.mp4"
-            await _media_io(path.write_bytes, media.content)
+            await media_io(path.write_bytes, media.content)
         metadata = json.loads(
             await _run(
                 "ffprobe",
@@ -128,7 +128,7 @@ async def sample_video(
             )
             frames.append(
                 ChatImage(
-                    data_url=await _media_io(_frame_data, output),
+                    data_url=await media_io(_frame_data, output),
                     source=source,
                     video_timestamp_seconds=position,
                 )

@@ -20,9 +20,9 @@ from tests.unit.test_sticker_library import attach_caption_provider
 from yuki.conversation.media_service import ConversationMediaError
 from yuki.emoji.library import EmojiLibrary
 from yuki.gateway.providers.telegram_ingress import normalize_message
+from yuki.media.resolver import MediaResolutionError
 from yuki.persistence.models import ConversationMediaItemModel
 from yuki.persistence.people_repository import PeopleRepository
-from yuki.services.media_resolver import MediaResolutionError
 from yuki.workspace.store import WorkspaceError, WorkspaceStore
 
 _TGS = {

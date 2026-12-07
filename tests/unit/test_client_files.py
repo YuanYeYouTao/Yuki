@@ -21,8 +21,8 @@ from tests.unit.test_client_api import bearer, pair, person_and_code
 from tests.unit.test_client_works import owner, seeded
 
 from yuki.conversation.canonical_db_models import ControlCommandReceiptModel
+from yuki.media.resolver import MediaResolutionError, read_local_media
 from yuki.persistence.models import ChatEventModel, ConversationMediaItemModel
-from yuki.services.media_resolver import MediaResolutionError, read_local_media
 from yuki.social.service import SocialContext
 
 admin = admin_fixture
@@ -404,7 +404,7 @@ async def test_cancelled_upload_retains_its_actual_write_until_thread_finishes(
     device, _ = await owner(env, database)
     principal = await env.identity.authenticate(device["token"])
     entered, release, written = threading.Event(), threading.Event(), threading.Event()
-    original_io = uploads._media_io
+    original_io = uploads.media_io
 
     async def actual_io(call, *args):
         if getattr(call, "__name__", "") != "write":
@@ -419,7 +419,7 @@ async def test_cancelled_upload_retains_its_actual_write_until_thread_finishes(
 
         return await original_io(slow_write)
 
-    monkeypatch.setattr(uploads, "_media_io", actual_io)
+    monkeypatch.setattr(uploads, "media_io", actual_io)
 
     async def chunks():
         yield b"original upload bytes"

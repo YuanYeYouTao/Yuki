@@ -28,6 +28,7 @@ from yuki.conversation.scope_repository import ConversationScopeRepository
 from yuki.domain.messages import OutboundMessage, OutboundSendReceipt
 from yuki.llm.base import LLMProvider
 from yuki.llm.fake import FakeLLMProvider
+from yuki.media.resolver import MediaResolver
 from yuki.memory.repository import MemoryFactRepository, MemoryJobRepository
 from yuki.memory.runtime.partition_lookup import DatabaseMemoryPartitionLookup
 from yuki.memory.service import MemoryFactService
@@ -46,7 +47,6 @@ from yuki.services.chat import ChatService
 from yuki.services.command_service import CommandService
 from yuki.services.effect_gate import ConversationEffectGate
 from yuki.services.image_preprocessor import ImagePreprocessor
-from yuki.services.media_resolver import MediaResolver
 from yuki.services.processor import DirectPluginCommandResolver, MessageProcessor
 from yuki.services.prompt_composer import PromptComposer
 from yuki.services.rate_limit import SlidingWindowRateLimiter

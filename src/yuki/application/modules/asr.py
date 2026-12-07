@@ -4,8 +4,8 @@ from yuki.application.lifecycle import LifecycleRegistry
 from yuki.asr.provider import HTTPASRProvider
 from yuki.asr.service import ASRService
 from yuki.config import Settings
+from yuki.media.resolver import MediaResolver
 from yuki.model_runtime.connections import ASRConnection
-from yuki.services.media_resolver import MediaResolver
 
 
 def build_asr(

@@ -12,7 +12,7 @@ from yuki.emoji.delivery import EmojiDeliveryService
 from yuki.emoji.library import snapshot_identity
 from yuki.emoji.models import EmojiAsset
 from yuki.emoji.sticker_index import StickerIndex
-from yuki.services.media_resolver import _media_io
+from yuki.media.io import media_io
 
 
 class DirectoryBridge:
@@ -25,7 +25,7 @@ class DirectoryBridge:
 
     async def execute(self, method, args, *, request_id):
         if method == "sticker_index":
-            return await _media_io(StickerIndex(self.root).execute, args)
+            return await media_io(StickerIndex(self.root).execute, args)
         if method == "workspace_copy":
             source = self.cache / str(args["path"]).removeprefix("/inputs/media-cache/")
             content = source.read_bytes()

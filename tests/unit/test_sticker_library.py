@@ -35,8 +35,8 @@ from yuki.domain.messages import (
 )
 from yuki.emoji.library import EmojiLibrary
 from yuki.emoji.sticker_index import StickerIndex
+from yuki.media.io import media_io
 from yuki.services.image_preprocessor import ImagePreprocessor
-from yuki.services.media_resolver import _media_io
 from yuki.services.vision_rate_limit import VisionRateLimiter
 from yuki.services.vision_service import VisionService
 from yuki.vision.fake import FakeVisionProvider
@@ -66,7 +66,7 @@ class LocalDirectoryBridge:
     async def execute(self, method, args, *, request_id):
         self.calls.append((method, args))
         if method == "sticker_index":
-            return await _media_io(StickerIndex(self.root).execute, args)
+            return await media_io(StickerIndex(self.root).execute, args)
         if method == "workspace_copy":
             source = self.cache / str(args["path"]).removeprefix("/inputs/media-cache/")
             with source.open("rb") as stream:
@@ -268,7 +268,7 @@ async def test_terminal_tags_update_and_actual_facts_rebuild(library):
     assert selected.mime_type == "image/png" and selected.description == ""
     assert json.loads(path.read_text())["description"] == "故作开心"
     edit(bridge, selected, tags=["新tag"])
-    await _media_io(StickerIndex(bridge.root).update, str(path.relative_to(bridge.root)))
+    await media_io(StickerIndex(bridge.root).update, str(path.relative_to(bridge.root)))
     assert (await value.select("新tag", platform="qq")).id == asset.id
     assert await value.select("反讽", platform="qq") is None
 
@@ -687,10 +687,10 @@ async def test_rebuild_preserves_completed_update_and_concurrent_collection(libr
         return result
 
     engine.facts = delayed
-    rebuilding = asyncio.create_task(_media_io(engine.rebuild))
+    rebuilding = asyncio.create_task(media_io(engine.rebuild))
     await asyncio.to_thread(entered.wait)
     path = edit(bridge, original, tags=["newterm"])
-    await _media_io(StickerIndex(bridge.root).update, str(path.relative_to(bridge.root)))
+    await media_io(StickerIndex(bridge.root).update, str(path.relative_to(bridge.root)))
     new = await seed_cached_sticker(value, picture("green"), platform="qq", tags=("concurrent",))
     release.set()
     await rebuilding
@@ -715,10 +715,10 @@ async def test_stale_candidate_cleanup_keeps_completed_new_metadata_update(libra
         return facts
 
     engine.facts = blocked
-    old_query = asyncio.create_task(_media_io(engine.search, "qq", "oldterm"))
+    old_query = asyncio.create_task(media_io(engine.search, "qq", "oldterm"))
     await asyncio.to_thread(entered.wait)
     path = edit(bridge, asset, tags=["newterm"])
-    await _media_io(StickerIndex(bridge.root).update, str(path.relative_to(bridge.root)))
+    await media_io(StickerIndex(bridge.root).update, str(path.relative_to(bridge.root)))
     assert (await value.select("newterm", platform="qq")).id == asset.id
     release.set()
     assert (await old_query)["items"] == []

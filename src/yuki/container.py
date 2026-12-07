@@ -61,6 +61,7 @@ from yuki.identity.canonical_uow import CanonicalIngressUnitOfWork
 from yuki.identity.ingress import CanonicalIngressResolver
 from yuki.identity.routing import PresenceRouter, RouteMonitor
 from yuki.identity.write_settings import configure_identity_write_settings
+from yuki.media.io import media_io
 from yuki.memory.embedding.runtime import MemoryEmbeddingRuntime
 from yuki.memory.episode_index import EpisodeIndex
 from yuki.memory.resident import ResidentMemory
@@ -104,7 +105,6 @@ from yuki.services.command_service import CommandService
 from yuki.services.effect_gate import ConversationEffectGate
 from yuki.services.group_recovery import NativeGroupRecovery
 from yuki.services.main_agent_backend import MainAgentBackend
-from yuki.services.media_resolver import _media_io
 from yuki.services.native_media import NativeMediaPreparer
 from yuki.services.plugin_events import publish_notification
 from yuki.services.proactive_turns import ProactivePrivateTurns
@@ -838,7 +838,7 @@ class ApplicationContainer:
             # Validate the combined configuration before creating clients.
             active_settings = runtime_config.startup_settings()
 
-            workspace_store = await _media_io(WorkspaceStore, active_settings.workspace_directory)
+            workspace_store = await media_io(WorkspaceStore, active_settings.workspace_directory)
             return cls(
                 active_settings,
                 database=database,

@@ -350,7 +350,7 @@ async def test_device_revoked_after_actual_file_read_gets_no_image(avatar_env, m
     env = avatar_env
     response, _ = await upload(env, png(), 0)
     digest = response.json()["data"]["avatar"]["sha256"]
-    read_io = module._media_io
+    read_io = module.media_io
 
     async def revoke_after_read(function, *args):
         result = await read_io(function, *args)
@@ -359,7 +359,7 @@ async def test_device_revoked_after_actual_file_read_gets_no_image(avatar_env, m
             await env.identity.revoke(second, env.principal.device_id, str(uuid4()))
         return result
 
-    monkeypatch.setattr(module, "_media_io", revoke_after_read)
+    monkeypatch.setattr(module, "media_io", revoke_after_read)
     image = await env.client.get(
         f"/client/v1/character/avatar/{digest}/64.png", headers=bearer(env.first)
     )
@@ -372,7 +372,7 @@ async def test_public_thumbnail_changed_during_file_read_is_not_returned(avatar_
     env = avatar_env
     first, _ = await upload(env, png(), 0)
     old_path = first.json()["data"]["avatar"]["sizes"]["128"]
-    read_io = module._media_io
+    read_io = module.media_io
 
     async def change_after_read(function, *args):
         result = await read_io(function, *args)
@@ -381,7 +381,7 @@ async def test_public_thumbnail_changed_during_file_read_is_not_returned(avatar_
             assert changed.status_code == 200
         return result
 
-    monkeypatch.setattr(module, "_media_io", change_after_read)
+    monkeypatch.setattr(module, "media_io", change_after_read)
     old = await env.client.get(old_path)
     assert old.status_code == 401 and old.json()["problem"]["code"] == "unauthenticated"
 
