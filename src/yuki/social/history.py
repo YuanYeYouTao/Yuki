@@ -167,12 +167,6 @@ async def read_history(
             payload = {}
             if center is None:
                 payload["around_status"] = "unavailable"
-                if (
-                    operation is not None
-                    and event_id == original_event_id
-                    and receipt_anchor_status == "available"
-                ):
-                    receipt_anchor_status = "unavailable"
         elif conversation_ids:
             page = await ledger.query_history(
                 **common,
