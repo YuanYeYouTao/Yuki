@@ -28,7 +28,7 @@ from yuki.persistence.models import AutomationModel, AutomationRunModel, Automat
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_activation import bind_work_activation
 from yuki.runtime.work_budget_schema import budgets
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_recovery_schema import invocations
 from yuki.runtime.work_scheduler import WorkScheduler
 from yuki.runtime.work_schema_v1 import effects, journal, work
@@ -386,7 +386,14 @@ async def test_original_run_settles_only_its_saved_pending_work(database, tmp_pa
                 separators=(",", ":"),
             ).encode()
         ).hexdigest()
-        control = WorkControl(case.works, lease, f"invocation:{boundary}", source, validate)
+        control = WorkControl(
+            case.works,
+            lease,
+            f"invocation:{boundary}",
+            source,
+            validate,
+            deployment=WorkDeployment(),
+        )
         async with case.chat._turn_coordinator.background_turn(
             state.runtime_scope_key, origin=TurnOrigin.SCHEDULED_AUTOMATION
         ) as token:

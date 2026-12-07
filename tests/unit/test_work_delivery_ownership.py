@@ -29,7 +29,7 @@ from yuki.llm.fake import FakeLLMProvider
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_activation import activate_work
-from yuki.runtime.work_control import WorkControl, work_control_tools
+from yuki.runtime.work_control import WorkControl, WorkDeployment, work_control_tools
 from yuki.runtime.work_queries import WorkQueries
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_session import WorkSession
@@ -165,7 +165,14 @@ async def test_independent_request_sends_once_and_caption_finishes_without_extra
 
     try:
         async with activate_work(
-            repo, env.context.conversation_id, 1, source_key, source, validate, work_id=old["id"]
+            repo,
+            env.context.conversation_id,
+            1,
+            source_key,
+            source,
+            validate,
+            work_id=old["id"],
+            deployment=WorkDeployment(),
         ) as control:
             assert control.current["id"] == old["id"]
             result = await chat.runtime.runner.run(
@@ -181,7 +188,13 @@ async def test_independent_request_sends_once_and_caption_finishes_without_extra
         assert new["state"] == "queued" and new["model_requests"] == 0
         # A later activation selects the new event's owner, not the old task.
         async with activate_work(
-            repo, env.context.conversation_id, 1, source_key, source, validate
+            repo,
+            env.context.conversation_id,
+            1,
+            source_key,
+            source,
+            validate,
+            deployment=WorkDeployment(),
         ) as control:
             assert control.current["id"] == new_id
             result = await chat.runtime.runner.run(
@@ -192,7 +205,9 @@ async def test_independent_request_sends_once_and_caption_finishes_without_extra
             assert result.suppress_delivery and result.work_state == "completed"
             assert control.accepted_ending() == "completed" and len(captured) == 3
             # Crash after the delivered checkpoint, before the lifecycle transition.
-            recovered = WorkControl(repo, control.lease, source_key, source, validate)
+            recovered = WorkControl(
+                repo, control.lease, source_key, source, validate, deployment=WorkDeployment()
+            )
             recovered.current = await repo.get(new_id)
             again = await chat.runtime.runner.run(
                 (ChatMessage(role="user", content="must not replace history"),),
@@ -251,6 +266,7 @@ async def test_independent_request_sends_once_and_caption_finishes_without_extra
             f"event:{env.context.conversation_id}:{resend_id}",
             source.model_copy(update={"trigger_event_id": resend_id}),
             validate,
+            deployment=WorkDeployment(),
         ) as control:
             assert control.current is None
             resend = await chat.runtime.runner.run(
@@ -288,7 +304,9 @@ async def test_accept_handoff_is_atomic_and_recovery_does_not_block_old_work_for
         pass
 
     # Simulate losing the process after acceptance, before the paired checkpoint.
-    recovered = WorkControl(repo, lease, "old", message_source(), validate)
+    recovered = WorkControl(
+        repo, lease, "old", message_source(), validate, deployment=WorkDeployment()
+    )
     recovered.current = await repo.get(old["id"])
     session = WorkSession(recovered, "fixed-contract")
     await session.restore(TurnTranscript((ChatMessage(role="user", content="original"),)))
@@ -296,7 +314,9 @@ async def test_accept_handoff_is_atomic_and_recovery_does_not_block_old_work_for
     await session.save("paired")
     await recovered.settle(pending_inputs=True)
     assert (await repo.get(old["id"]))["state"] == "queued"  # Later input is not stranded.
-    resumed = WorkControl(repo, lease, "old", message_source(), validate)
+    resumed = WorkControl(
+        repo, lease, "old", message_source(), validate, deployment=WorkDeployment()
+    )
     resumed.current = await repo.get(old["id"])
     again = WorkSession(resumed, "fixed-contract")
     transcript = await again.restore(TurnTranscript(()))
@@ -360,6 +380,7 @@ async def test_same_person_new_account_keeps_work_scope_and_queues_new_internal_
         switched,
         validate,
         work_id=old["id"],
+        deployment=WorkDeployment(),
     ) as control:
         assert control.current["id"] == old["id"]
         response = json.loads(
@@ -402,7 +423,15 @@ async def test_person_merge_new_work_uses_new_event_identity_without_rewriting_o
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, old["source_key"], source, validate, current=old)
+    control = WorkControl(
+        repository,
+        lease,
+        old["source_key"],
+        source,
+        validate,
+        current=old,
+        deployment=WorkDeployment(),
+    )
     session = WorkSession(control, "merged-person")
     control.session = session
     await session.restore(TurnTranscript((ChatMessage(role="user", content=old["goal"]),)))
@@ -545,7 +574,12 @@ async def test_file_sent_caption_unknown_can_explain_and_complete_without_reuplo
     result = await run(test_case)
     assert result.work_state == "completed" and len(test_case.provider.requests) == 2
     recovered = WorkControl(
-        control.repository, control.lease, control.source_key, control.source, control.validate
+        control.repository,
+        control.lease,
+        control.source_key,
+        control.source,
+        control.validate,
+        deployment=WorkDeployment(),
     )
     recovered.current = await control.repository.get(control.current["id"])
     await test_case.runner.run(

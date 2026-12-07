@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
-from sqlalchemy import Integer, cast, func, select, text
+from sqlalchemy import Integer, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.conversation.canonical_db_models import (
@@ -137,7 +137,6 @@ class ConversationScopeRepository:
         trigger_event_id: int | None = None,
     ) -> ConversationPromptSnapshot:
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             conversation, state = await self._prompt_scope(session, scope, expected_turn)
             checkpoint = await session.scalar(current_checkpoint_query(conversation.id))
             coverage = (

@@ -58,7 +58,7 @@ from yuki.model_runtime.routes import ModelRouter
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.protocol_schema import objects, refs, usage
 from yuki.runtime.protocol_store import ProtocolStore
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_journal import encode_transcript
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import journal
@@ -81,12 +81,18 @@ async def _control(database, tmp_path, *, worker=False):
     async def validate():
         assert await repo.valid(lease)
 
-    control = WorkControl(repo, lease, "anchor-test", message_source(trigger_event_id=1), validate)
+    control = WorkControl(
+        repo,
+        lease,
+        "anchor-test",
+        message_source(trigger_event_id=1),
+        validate,
+        deployment=WorkDeployment(subagents_enabled=True),
+    )
     control.current = await repo.accept(
         lease, source_key="anchor-test", source=control.source, goal="retain the actual task"
     )
     if worker:
-        database.subagents_enabled = True
         from yuki.runtime.subagent_repository import SubagentRepository
 
         children = SubagentRepository(repo)
@@ -95,6 +101,7 @@ async def _control(database, tmp_path, *, worker=False):
             control.current["id"],
             "private-protocol-child",
             {"goal": "retain the actual task"},
+            admission_enabled=True,
         )
         await repo.release(lease)
         child_lease = await children.acquire(identity)
@@ -110,6 +117,7 @@ async def _control(database, tmp_path, *, worker=False):
             current["source_key"],
             parse_work_source(current["source_json"]),
             validate_child,
+            deployment=WorkDeployment(subagents_enabled=True),
         )
         control.current = current
     return control
@@ -506,7 +514,12 @@ async def test_native_provider_brand_rename_resumes_paid_work(
             assert actual_revision != first_contract
 
         resumed_control = WorkControl(
-            control.repository, control.lease, control.source_key, control.source, control.validate
+            control.repository,
+            control.lease,
+            control.source_key,
+            control.source,
+            control.validate,
+            deployment=WorkDeployment(subagents_enabled=True),
         )
         resumed_control.current = await control.repository.get(work_id)
         resumed = WorkSession(resumed_control, next_contract)
@@ -671,6 +684,7 @@ async def test_work_changes_from_deepseek_to_gemini_without_replaying_old_effect
             control.source_key,
             control.source,
             control.validate,
+            deployment=WorkDeployment(subagents_enabled=True),
         )
         resumed_control.current = await control.repository.get(old_id)
         resumed = WorkSession(resumed_control, next_contract)
@@ -873,7 +887,12 @@ async def test_runner_resumes_gemini_work_on_deepseek_without_old_send_or_native
         chat = harness.processor._chat
         chat.runtime.runner._models = models
         resumed = WorkControl(
-            control.repository, control.lease, control.source_key, control.source, control.validate
+            control.repository,
+            control.lease,
+            control.source_key,
+            control.source,
+            control.validate,
+            deployment=WorkDeployment(subagents_enabled=True),
         )
         resumed.current = await control.repository.get(old_id)
         common_tools = (
@@ -1007,6 +1026,7 @@ async def test_provider_change_keeps_original_sequence_unknown_and_allows_new_ow
             control.source_key,
             control.source,
             control.validate,
+            deployment=WorkDeployment(subagents_enabled=True),
         )
         restarted_control.current = await control.repository.get(control.current["id"])
         resumed = WorkSession(
@@ -1367,7 +1387,9 @@ async def test_main_entry_captures_current_task_before_work_status(database, tmp
     control = await _control(database, tmp_path)
     runner = SimpleNamespace(run=AsyncMock(return_value=AgentRunResult("", 0, 0)))
     turns = MainAgentTurnService(
-        SimpleNamespace(_settings=SimpleNamespace(runtime_work_enabled=False)), runner
+        SimpleNamespace(_settings=SimpleNamespace(runtime_work_enabled=False)),
+        runner,
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     harness = build_harness(database, make_settings(database.url), FakeLLMProvider())
     chat = harness.processor._chat

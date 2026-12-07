@@ -30,7 +30,7 @@ from yuki.runtime.errors import InvalidTurnContextError
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.work_activation import activate_work, current_work_control
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_schema_v1 import effects, inputs
 from yuki.runtime.work_source import SelfWorkSource, parse_work_source
@@ -235,7 +235,9 @@ async def test_self_work_restart_retains_id_budget_prefix_pending_receipt_and_de
     with pytest.raises(WorkConflict, match="invalid_self_work_admission"):
         await repo.accept(lease, source_key="other-boundary", source=source, goal="other")
     validate = AsyncMock()
-    control = WorkControl(repo, lease, key, source, validate)
+    control = WorkControl(
+        repo, lease, key, source, validate, deployment=WorkDeployment(subagents_enabled=True)
+    )
     control.current = item
     control.current_message = ChatMessage("user", "initial brief")
     first = WorkSession(control, "fixed-contract")
@@ -260,7 +262,9 @@ async def test_self_work_restart_retains_id_budget_prefix_pending_receipt_and_de
     await repo.release(lease)
 
     next_lease = await WorkRepository(database).acquire(source.conversation_id, 1)
-    resumed = WorkControl(repo, next_lease, key, source, validate)
+    resumed = WorkControl(
+        repo, next_lease, key, source, validate, deployment=WorkDeployment(subagents_enabled=True)
+    )
     resumed.current = await repo.get(item["id"])
     resumed.current_message = ChatMessage("user", "MUST NOT replace or append original brief")
     second = WorkSession(resumed, "fixed-contract")
@@ -293,7 +297,14 @@ async def test_self_owned_sandbox_completion_routes_once_to_original_work(databa
         lease, source_key=f"initiative:{source.initiative_run_id}", source=source, goal="render"
     )
     tasks = SandboxTaskRepository(database)
-    control = WorkControl(repo, lease, item["source_key"], source, AsyncMock())
+    control = WorkControl(
+        repo,
+        lease,
+        item["source_key"],
+        source,
+        AsyncMock(),
+        deployment=WorkDeployment(subagents_enabled=True),
+    )
     control.current = item
     token = current_work_control.set(control)
     try:
@@ -333,7 +344,6 @@ async def test_self_child_preserves_run_without_adopting_person(database):
         source=source,
         goal="inspect",
     )
-    database.subagents_enabled = True
     children = SubagentRepository(repo)
     child_id = await children.start(
         lease,
@@ -342,6 +352,7 @@ async def test_self_child_preserves_run_without_adopting_person(database):
         {
             "goal": "inspect independently",
         },
+        admission_enabled=True,
     )
     child = await repo.get(child_id)
     child_source = parse_work_source(child["source_json"])
@@ -377,6 +388,7 @@ async def test_activate_self_work_rejects_other_initiative_source(database):
         source.model_copy(update={"initiative_run_id": "other"}),
         AsyncMock(),
         work_id=item["id"],
+        deployment=WorkDeployment(subagents_enabled=True),
     ) as control:
         assert control.current is None
     assert (await repo.get(item["id"]))["state"] == "running"
@@ -486,7 +498,6 @@ async def test_self_worker_runs_with_one_model_slot_without_synthetic_inbound(da
     item = await repo.accept(
         lease, source_key=f"initiative:{source.initiative_run_id}", source=source, goal="inspect"
     )
-    database.subagents_enabled = True
     children = SubagentRepository(repo)
     child_id = await children.start(
         lease,
@@ -495,6 +506,7 @@ async def test_self_worker_runs_with_one_model_slot_without_synthetic_inbound(da
         {
             "goal": "inspect independently",
         },
+        admission_enabled=True,
     )
     await repo.release(lease)
     memory = SimpleNamespace()
@@ -560,7 +572,7 @@ async def test_self_worker_runs_with_one_model_slot_without_synthetic_inbound(da
         ),
     )
     scheduler = SubagentScheduler(
-        repo, children, executor, admission_enabled=True, max_concurrency=1
+        repo, children, executor, admission_enabled=True, external_agents=None, max_concurrency=1
     )
     try:
         await scheduler.start()
@@ -589,7 +601,6 @@ async def test_self_worker_runs_with_one_model_slot_without_synthetic_inbound(da
 async def test_worker_recovery_starts_when_new_chat_and_child_admission_are_off(database):
     from yuki.runtime.subagent_scheduler import SubagentScheduler
 
-    assert not database.subagents_enabled
     contract = SimpleNamespace(definitions=AsyncMock(return_value=()))
     repo = WorkRepository(database)
 
@@ -608,6 +619,7 @@ async def test_worker_recovery_starts_when_new_chat_and_child_admission_are_off(
         SubagentRepository(repo),
         executor,
         admission_enabled=False,
+        external_agents=None,
     )
     try:
         await scheduler.start()

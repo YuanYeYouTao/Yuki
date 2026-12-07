@@ -1725,7 +1725,6 @@ class MemoryJobRepository:
             )
             if stored_key is not None:
                 return False, stored_key
-            await session.execute(text("BEGIN"))
             event = await session.get(ChatEventModel, event_id)
             if event is None:
                 logger.warning(
@@ -1872,7 +1871,6 @@ class MemoryJobRepository:
             ),
         )
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             summary = (
                 await session.execute(
                     select(

@@ -17,7 +17,7 @@ from tests.support.work_session import invoke_tool
 
 from yuki.capabilities.results import ToolExecutionResult
 from yuki.domain.messages import ToolCall, ToolFunction
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_schema_v1 import effects
 from yuki.sandbox.db_models import SandboxTaskRunModel
 from yuki.sandbox.persistent import PersistentManager
@@ -121,7 +121,12 @@ async def test_external_read_preserves_observation_without_owning_execution(
     assert observation["uncertain"] is (status == "unknown")
     await control.reconcile_completed_children()
     resumed = WorkControl(
-        control.repository, control.lease, "result-test", control.source, control.validate
+        control.repository,
+        control.lease,
+        "result-test",
+        control.source,
+        control.validate,
+        deployment=WorkDeployment(),
     )
     resumed.current = await control.repository.get(control.current["id"])
     assert "error" not in await complete(resumed)
@@ -177,6 +182,7 @@ async def test_reading_own_running_execution_does_not_remove_original_dependency
         control.source,
         validate_resume,
         work_id=original["id"],
+        deployment=WorkDeployment(),
     ) as resumed:
         assert resumed.accepted["action"] == "complete"
         await resumed.reconcile_completed_children()

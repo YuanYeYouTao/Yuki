@@ -97,7 +97,8 @@ Memory 提取、SELF、Dream 可分别配置；事实仍归原 Person/Space/SELF
 ## 6. SQLite 与诊断
 
 主库由应用装配的同一个 `Database` 持有写入入口。writer 在连接 checkout / `BEGIN IMMEDIATE`
-之前按 FIFO 等待，业务仍在原调用协程执行；`read_session()` 并行读取，不自动 flush 或提交。
+之前按 FIFO 等待，业务仍在原调用协程执行；`read_session()` 并行读取，每个 reader 读同一快照，
+不自动 flush 或提交，持有期间不等模型、网络或文件 I/O。
 供给 session 的组合操作继续复用该 session，不在内部另开 reader、另抢 writer。应用只关闭自己
 创建的 Database；外部注入的资源由原 owner 关闭。独立文件和进程保留各自 owner。
 

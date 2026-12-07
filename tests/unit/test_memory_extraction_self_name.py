@@ -17,13 +17,13 @@ from datetime import UTC, datetime
 
 from tests.support.model_executor import InjectedModelExecutor
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.domain.conversations import ScopeType
 from yuki.llm.fake import FakeLLMProvider
 from yuki.memory.event_extractor import MemoryEventExtractor
 from yuki.memory.extraction import MemoryClaim
 from yuki.memory.validation import MemoryClaimValidator
 from yuki.persistence.repository_records import EventRecord
-from yuki.services.concurrency import ConcurrencyManager
 
 PERSON = "00000000-0000-4000-8000-000000000001"
 

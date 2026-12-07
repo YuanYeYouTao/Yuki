@@ -31,7 +31,12 @@ from yuki.automation.models import AutomationStatus
 from yuki.capabilities.validation import JsonSchemaCapabilityValidator
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_tools import subagent_tools
-from yuki.runtime.work_control import WORK_CONTROL_NAMES, WorkControl, work_control_tools
+from yuki.runtime.work_control import (
+    WORK_CONTROL_NAMES,
+    WorkControl,
+    WorkDeployment,
+    work_control_tools,
+)
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.services.agent_tools import ToolRuntime
@@ -57,7 +62,6 @@ def _write(name, value):
 
 
 async def _running_work(database, tmp_path):
-    database.subagents_enabled = True
     env = await social_env(database, tmp_path)
     repository = WorkRepository(database)
     lease = await repository.acquire(env.context.conversation_id, 1)
@@ -72,6 +76,7 @@ async def _running_work(database, tmp_path):
         "work-tool-surface",
         message_source(actor_person_id=env.person, principal_kind="person"),
         validate,
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     started = json.loads(
         await control.execute("manage_task", {"action": "start", "goal": "整理资料"}, "start")

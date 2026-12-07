@@ -17,6 +17,7 @@ from yuki.persistence.database import Database
 from yuki.plugin_host.notification_repository import admit_background_turn_work
 from yuki.runtime.activation_tasks import ActivationTasks
 from yuki.runtime.work_activation import activate_work
+from yuki.runtime.work_control import WorkDeployment
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_repository import TERMINAL, WorkConflict, WorkRepository
 from yuki.runtime.work_source import (
@@ -35,11 +36,16 @@ PreparedRun = Callable[
 
 class DurableInvocations:
     def __init__(
-        self, database: Database, execute: PreparedRun, executions: ActivationTasks
+        self,
+        database: Database,
+        execute: PreparedRun,
+        executions: ActivationTasks,
+        deployment: WorkDeployment,
     ) -> None:
         self.database = database
         self._execute = execute
         self.executions = executions
+        self.deployment = deployment
 
     async def run(
         self,
@@ -100,6 +106,7 @@ class DurableInvocations:
                 f"invocation:{boundary}",
                 source,
                 validate,
+                deployment=self.deployment,
             ) as bounded:
                 if bounded.current is None and runtime.invocation_goal and plugin_turn is not None:
                     # The plugin Job owner admits and binds in one writer.
@@ -244,6 +251,7 @@ class DurableInvocations:
             previous["source_key"],
             original,
             validate,
+            deployment=self.deployment,
             work_id=identity,
         ) as bounded:
             if bounded.current is None:

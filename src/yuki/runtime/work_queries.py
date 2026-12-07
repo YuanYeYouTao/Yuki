@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, case, func, literal_column, or_, select, text, tuple_
+from sqlalchemy import Select, case, func, literal_column, or_, select, tuple_
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.identity.db_models import CanonicalPersonModel
@@ -353,10 +353,9 @@ class WorkQueries:
             updated, identity = self._cursor(cursor)
             query = query.where(tuple_(work.c.updated, work.c.id) < (updated, identity))
         async with self.repository.database.read_session() as session:
-            # Different status pages share one explicit read snapshot. Taking
+            # Different status pages share one read snapshot. Taking
             # at most N+1 from each disjoint state preserves the exact global
             # top N without sorting every historical row matching an IN list.
-            await session.execute(text("BEGIN"))
             candidates = (None,) if status == "all" else work_statuses(status)
             rows: list[dict[str, Any]] = []
             for state in candidates:

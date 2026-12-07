@@ -95,8 +95,8 @@ async def test_unknown_reply_is_observed_with_current_event_without_inventing_hi
     import httpx
 
     from yuki.conversation.media_service import ConversationMediaService
+    from yuki.media.resolver import MediaResolver
     from yuki.services.image_preprocessor import ImagePreprocessor
-    from yuki.services.media_resolver import MediaResolver
     from yuki.workspace.store import WorkspaceStore
 
     env = telegram_env

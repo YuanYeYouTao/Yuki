@@ -8,6 +8,7 @@ from tests.support.model_executor import InjectedModelExecutor
 from tests.support.social_identity_cases import social_env
 
 from yuki.admin.config_service import RuntimeConfigService
+from yuki.concurrency import ConcurrencyManager
 from yuki.domain.messages import ChatResponse
 from yuki.llm.fake import FakeLLMProvider
 from yuki.model_runtime.capacity import ModelCapacity
@@ -15,7 +16,6 @@ from yuki.plugin_host.repository import PluginInstallationRepository
 from yuki.plugin_host.session_facade import BoundAgentSessionFacade
 from yuki.plugin_host.session_repository import PluginAgentSessionRepository
 from yuki.runtime.work_repository import WorkCapacityError
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.plugin_sessions import PluginAgentSessionService, PluginSessionAuthority
 from yuki_plugin_sdk.api import PLUGIN_API_VERSION
 from yuki_plugin_sdk.sessions import CreateAgentSessionRequest, RunAgentSessionRequest

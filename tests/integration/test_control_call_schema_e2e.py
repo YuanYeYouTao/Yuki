@@ -28,7 +28,7 @@ from tests.support.work_runner_helpers import case, run, tool
 
 from yuki.domain.messages import ChatMessage, ChatResponse, ToolCall, ToolFunction
 from yuki.runtime.subagent_schema import children
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_schema_v1 import effects
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.services.main_agent_backend import _refused_result
@@ -215,7 +215,12 @@ async def test_recovery_returns_original_receipt_and_validates_only_undispatched
     contract.schema_view = RecordingView()
     monkeypatch.setattr(TurnTranscript, "append_result", record_pairing)
     recovered = WorkControl(
-        probe.repository, control.lease, control.source_key, control.source, control.validate
+        probe.repository,
+        control.lease,
+        control.source_key,
+        control.source,
+        control.validate,
+        deployment=WorkDeployment(),
     )
     recovered.current = await probe.repository.get(control.current["id"])
     try:

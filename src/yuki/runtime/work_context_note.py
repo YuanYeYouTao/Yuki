@@ -7,7 +7,7 @@ from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.execution_trace.db_models import ExecutionTraceStateModel
@@ -55,7 +55,6 @@ async def validate_note(
     }
     handles = []
     async with control.repository.database.read_session() as reader:
-        await reader.execute(text("BEGIN"))
         if control.context_access is not None and (
             (source.principal_kind or "person") != control.context_access.principal_kind
             or (

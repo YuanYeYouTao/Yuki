@@ -18,7 +18,7 @@ from yuki.conversation.canonical_db_models import (
 from yuki.domain.messages import ChatMessage, ToolCall, ToolFunction
 from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.persistence.models import ChatEventModel
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_journal import decode_transcript
 from yuki.runtime.work_repository import WorkConflict
 from yuki.runtime.work_schema_v1 import journal
@@ -35,7 +35,12 @@ async def _session(database, initial=None):
         assert await holder.repository.valid(holder.lease)
 
     control = WorkControl(
-        holder.repository, holder.lease, "journal-retry", message_source(), validate
+        holder.repository,
+        holder.lease,
+        "journal-retry",
+        message_source(),
+        validate,
+        deployment=WorkDeployment(),
     )
     control.current = await holder.repository.accept(
         holder.lease,

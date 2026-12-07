@@ -42,7 +42,7 @@ from yuki.external_agents.local_device import LocalDeviceService
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_activation import current_work_control
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_source import SelfWorkSource
 
@@ -70,7 +70,14 @@ async def _self_control(bridge):
         assert await repository.valid(lease)
 
     # No current Work: the directory and observation calls need none.
-    return WorkControl(repository, lease, "self-wake", source, valid)
+    return WorkControl(
+        repository,
+        lease,
+        "self-wake",
+        source,
+        valid,
+        deployment=WorkDeployment(external_agents=bridge.service),
+    )
 
 
 async def _records(bridge) -> int:
@@ -153,6 +160,7 @@ async def test_owner_unchanged_disabled_person_and_other_person_refused(bridge):
                 "stranger",
                 control.source.model_copy(update={"actor_person_id": other}),
                 control.validate,
+                deployment=WorkDeployment(external_agents=bridge.service),
             )
             stranger.current = control.current
             token = current_work_control.set(stranger)

@@ -17,7 +17,7 @@ from yuki.conversation.autonomy_binding import AutonomyOwner
 from yuki.conversation.autonomy_db_models import InitiativeRunModel
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.identity.db_models import CanonicalSpaceModel
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 
 
 def tick_failures(caplog):
@@ -267,6 +267,7 @@ async def test_disabled_scope_preserves_completed_work_and_original_feedback(
             json.loads(row["source_json"]),
             validate,
             current=await host.work.get(row["id"]),
+            deployment=WorkDeployment(),
         )
         await control.execute(
             "manage_task", {"action": "finish", "result": "original result"}, "original-complete"

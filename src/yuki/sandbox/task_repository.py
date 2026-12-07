@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import IntegrityError
 
@@ -169,7 +169,6 @@ class SandboxTaskRepository:
         ).where(SandboxTaskRunModel.request_id == event["request_id"])
         while True:
             async with self.database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 observed = (await reader.execute(statement)).first()
                 if observed is None:
                     raise ValueError("unknown_external_agent_request")

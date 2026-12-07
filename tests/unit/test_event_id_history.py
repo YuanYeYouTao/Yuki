@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import text, update
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.support.canonical_identity import ensure_person, ensure_presence
 from tests.support.event_seed import seed_event
@@ -19,7 +19,6 @@ from yuki.persistence.repositories import EventLedgerRepository
 async def _around(ledger, scope, *, event_id, before, after, message_only=False):
     # Entry resolution and the page belong to the same caller-owned snapshot.
     async with ledger._database.read_session() as session:
-        await session.execute(text("BEGIN"))
         conversation = await conversation_for_scope(session, scope)
         if conversation is None:
             return None, (), ()

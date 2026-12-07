@@ -342,7 +342,7 @@ async def test_reply_tgs_preview_retains_reply_source_and_media_owner(attachment
 async def test_preview_download_failure_does_not_misclassify_native_tgs(
     attachment_tools, database, monkeypatch
 ):
-    from yuki.services.media_resolver import MediaResolutionError
+    from yuki.media.resolver import MediaResolutionError
 
     case = attachment_tools
     inbound = original(case, preview=True)

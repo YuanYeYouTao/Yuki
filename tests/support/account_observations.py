@@ -2,8 +2,6 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import text
-
 from yuki.domain.conversations import ScopeType
 from yuki.domain.messages import InboundMessage, SenderIdentity
 from yuki.domain.profiles import sanitize_profile_name
@@ -49,7 +47,6 @@ async def apply_observations(database, message: InboundMessage) -> None:
     """The fixture supplies an already accepted human source; it does not admit one."""
     now = datetime.now(UTC)
     async with database.read_session() as reader:
-        await reader.execute(text("BEGIN"))
         binding = await find_identity_binding(
             reader, message.sender.user_id, platform=message.platform
         )

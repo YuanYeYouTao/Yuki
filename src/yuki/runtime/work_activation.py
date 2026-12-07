@@ -15,7 +15,7 @@ from yuki.persistence.database import write_failure_phase
 from yuki.runtime.activation_bindings import ActiveWorkBindings
 from yuki.runtime.activation_outcome import WorkActivationHandled, WorkRecoveryDeferred
 from yuki.runtime.lease_heartbeat import supervise_lease
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_source import WorkSource, parse_work_source
 
@@ -74,6 +74,7 @@ async def activate_work(
     validate: Callable[[], Awaitable[None]],
     resolve_child: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None,
     *,
+    deployment: WorkDeployment,
     work_id: str | None = None,
     bindings: ActiveWorkBindings | None = None,
     scope_key: str | None = None,
@@ -84,7 +85,9 @@ async def activate_work(
         lease = await repository.acquire(conversation_id, generation)
         if lease is None:
             raise WorkConflict("conversation_activation_busy")
-        control = WorkControl(repository, lease, source_key, source, validate, resolve_child)
+        control = WorkControl(
+            repository, lease, source_key, source, validate, resolve_child, deployment=deployment
+        )
         async with bind_work_activation(control, bindings=bindings, scope_key=scope_key):
             # Authority is reconstructed by the caller, not copied out of a prior work.
             # A different actor cannot silently take over the original actor's goal.

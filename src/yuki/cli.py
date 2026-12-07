@@ -30,6 +30,7 @@ from yuki.application.modules.model_runtime import ModelRuntimeModule
 from yuki.character.repository import CharacterRepository
 from yuki.client_api.identity import ClientIdentityService
 from yuki.client_sdk.cli import add_client_parser, run_client_command
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.deployment_setup import add_setup_parser, run_setup_command
@@ -115,7 +116,6 @@ from yuki.model_runtime.structured import StructuredTaskError
 from yuki.persistence.database import Database
 from yuki.persistence.models import MemoryFactModel
 from yuki.plugin_host.manifest import load_manifest
-from yuki.services.concurrency import ConcurrencyManager
 from yuki_plugin_sdk.api import PLUGIN_API_VERSION
 from yuki_plugin_sdk.testing.contract import run_plugin_contract_tests
 
@@ -889,7 +889,7 @@ async def _cli_models(
     active = runtime_config.startup_settings()
     lifecycle = LifecycleRegistry()
     models = ModelRuntimeModule(
-        active.model_runtime, database, lifecycle=lifecycle, web_settings=active.web
+        active.model_runtime, _model_catalog(active), database, lifecycle=lifecycle
     ).build()
     await lifecycle.start()
     try:

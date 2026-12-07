@@ -69,7 +69,7 @@ from yuki.external_agents.db_models import AgentOperationModel
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.work_activation import current_work_control
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_wait import WorkWaitRepository
@@ -341,9 +341,12 @@ async def test_manager_run_of_a_failed_child_ending_lets_the_deferred_parent_com
     tasks = SandboxTaskRepository(database)
     async with accepted_work(bridge) as control:
         parent = control.current["id"]
-        database.subagents_enabled = True
         child = await SubagentRepository(repository).start(
-            control.lease, parent, "child-with-run", {"goal": "run the build"}
+            control.lease,
+            parent,
+            "child-with-run",
+            {"goal": "run the build"},
+            admission_enabled=True,
         )
         request_id = f"run:{uuid4()}"
         run_id = str(uuid4())
@@ -441,7 +444,7 @@ async def test_resume_refused_before_registration_keeps_state_and_parent(
         assert after["reason"] == before["reason"]
         assert after["revision"] > before["revision"]
         mail = [item["source_key"] for item in await _mail(bridge, parent)]
-        await SubagentRepository(WorkRepository(bridge.database)).maintain()
+        await SubagentRepository(WorkRepository(bridge.database)).maintain(None)
         assert [item["source_key"] for item in await _mail(bridge, parent)] == mail
     finally:
         await computer.close()
@@ -477,7 +480,14 @@ async def test_next_generation_resume_keeps_the_previous_generation_parent(bridg
             bot_user_id=bridge.env.bot.self_id,
             presence_id=bridge.env.presence,
         )
-        resumer = WorkControl(repository, lease, "external-owner", source, valid)
+        resumer = WorkControl(
+            repository,
+            lease,
+            "external-owner",
+            source,
+            valid,
+            deployment=WorkDeployment(external_agents=bridge.service),
+        )
         resumer.current = await repository.accept(
             lease, source_key=f"external-owner:{uuid4()}", source=source, goal="Continue"
         )
@@ -504,16 +514,26 @@ async def test_grandparent_wait_on_a_delegation_keeps_it_in_its_tree(bridge, evi
         instance, session_id = await directory(bridge)
         async with accepted_work(bridge) as root:
             grandparent = root.current["id"]
-            bridge.database.subagents_enabled = True
             parent = await SubagentRepository(repository).start(
-                root.lease, grandparent, "child", {"goal": "delegate the fix"}
+                root.lease,
+                grandparent,
+                "child",
+                {"goal": "delegate the fix"},
+                admission_enabled=True,
             )
             lease = await SubagentRepository(repository).acquire(parent)
 
             async def valid():
                 assert await repository.valid(lease)
 
-            worker = WorkControl(repository, lease, "worker", root.source, valid)
+            worker = WorkControl(
+                repository,
+                lease,
+                "worker",
+                root.source,
+                valid,
+                deployment=WorkDeployment(external_agents=bridge.service),
+            )
             worker.current = await repository.get(parent)
             token = current_work_control.set(worker)
             try:

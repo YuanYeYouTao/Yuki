@@ -10,6 +10,7 @@ from tests.conftest import make_settings
 from tests.support.canonical_ingress import append_user_event
 from tests.support.model_executor import InjectedModelExecutor
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.messages import ChatRequest, ChatResponse
 from yuki.llm.base import LLMProvider, LLMUnavailableError
@@ -19,7 +20,6 @@ from yuki.memory.service import MemoryFactService
 from yuki.memory.worker import MemoryWorker
 from yuki.persistence.models import ChatEventModel, MemoryJobModel
 from yuki.persistence.repositories import EventLedgerRepository
-from yuki.services.concurrency import ConcurrencyManager
 
 
 @pytest.mark.parametrize("kind", ["memory", "memory_batch"])

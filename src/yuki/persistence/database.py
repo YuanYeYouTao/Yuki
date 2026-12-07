@@ -6,7 +6,7 @@ import asyncio
 import logging
 import sqlite3
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -35,10 +35,7 @@ from yuki.runtime.work_budget_schema import create_current_budget_tables
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
 
-    from yuki.admin.models import WorkStorageRuntimeConfig
-    from yuki.external_agents.service import ExternalAgentService
     from yuki.persistence.sqlite_diagnostics import SQLiteDiagnostics
-    from yuki.sandbox.client import SandboxClient
 
 _SQLITE_BUSY_TIMEOUT_MS = 5_000
 logger = logging.getLogger(__name__)
@@ -114,16 +111,6 @@ class Database:
 
     def __init__(self, url: str) -> None:
         self.url = url
-        self.subagents_enabled = False
-        self.sandbox_client: SandboxClient | None = None
-        self.external_agents: ExternalAgentService | None = None
-        self.protocol_storage_policy: Callable[[], Awaitable[WorkStorageRuntimeConfig]] | None = (
-            None
-        )
-        self._protocol_store_path: Path | None = None
-        self._protocol_storage_lock: asyncio.Lock | None = None
-        self._protocol_gc_iterator: Iterator[Path] | None = None
-        self._protocol_gc_lock: asyncio.Lock | None = None
         self._writer = asyncio.Lock()
         self._writer_failure: BaseException | None = None
         self._closed = False
@@ -172,7 +159,11 @@ class Database:
 
     @asynccontextmanager
     async def read_session(self) -> AsyncIterator[AsyncSession]:
-        """Own a reader without auto-commit; caller-owned sessions keep their mode."""
+        """Own one read snapshot without auto-commit; caller-owned sessions keep their mode.
+
+        pysqlite's legacy mode never begins for SELECT, so the reader begins
+        explicitly: every statement reads the snapshot of its first SELECT.
+        """
         session = self._sessions(autoflush=False)
         connection: AsyncConnection | None = None
         driver: SQLiteConnection | None = None
@@ -188,6 +179,7 @@ class Database:
                 driver = owned_driver
             if cancellation is not None:
                 raise cancellation
+            await session.execute(text("BEGIN"))
             yield session
         except BaseException as original:
             failure = original

@@ -318,7 +318,7 @@ person_group 事实与经历不进画像。
   后台 Memory 种子扫描、分页游标和无 ID 候选枚举已删除，主 Agent 的按需查询、自省、Dream 与真实 SELF 来源解析保留。
   内部证据聚合读取全部可读来源，不以固定条数截断历史尾部；原始 confidence/authority
   和来源资格保留。无消费者的完整 lineage 装配入口已删除，原 operation/result/source 账本保留。
-  Memory mutation 与 Dream 先用 `Database.read_session()` 的显式只读 BEGIN
+  Memory mutation 与 Dream 先用 `Database.read_session()` 的只读快照
   准备实际证据、复制目标和两跳关系，再关闭 reader，进入统一 FIFO 的 `immediate_session()`。
   writer 在取得连接前排队，不把 reader 升级为 writer，也不再由 Memory 自己重试 BUSY。
   当前事务重新核验原证据 ID/字段、来源资格、复制目标与关系成员，不能只比较条数或 fact.updated_at。

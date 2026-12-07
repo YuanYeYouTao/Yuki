@@ -196,6 +196,7 @@ class WakeScene(Scene):
             generate_wakeup=AsyncMock(side_effect=AssertionError("no inbound wakeup")),
             bindings=self.chat.runtime.bindings,
             concurrency=self.chat._concurrency,
+            deployment=self.chat.work_deployment,
         )
         self.scheduler = WorkScheduler(self.works, resumer.resume, chat_admission_enabled=True)
 
@@ -661,6 +662,7 @@ async def test_w12_private_self_schedules_its_follow_up(database, tmp_path):
         concurrency=scene.chat._concurrency,
         work_repository=scene.works,
         bindings=scene.chat.runtime.bindings,
+        deployment=scene.chat.work_deployment,
     )
     clock.advance(120)
     async for claimed in repository.claim_due(

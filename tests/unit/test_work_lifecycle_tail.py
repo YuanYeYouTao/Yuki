@@ -11,7 +11,7 @@ from yuki.capabilities.results import normalize_legacy_result
 from yuki.domain.messages import ChatMessage, ChatResponse
 from yuki.runtime.effect_outcomes import current_result_capture
 from yuki.runtime.work_budget_schema import budgets
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_schema_v1 import effects
 
 
@@ -122,6 +122,7 @@ async def test_complete_then_send_keeps_real_social_receipt_without_recovery_res
         probe.control.source,
         probe.control.validate,
         current=await probe.repository.get(probe.control.current["id"]),
+        deployment=WorkDeployment(),
     )
     await probe.runner.run(
         (ChatMessage("user", "resume the original response"),),
@@ -204,7 +205,12 @@ async def test_response_recovery_continues_only_original_undispatched_suffix(
     original_requests = len(probe.provider.requests)
 
     recovered = WorkControl(
-        probe.repository, control.lease, control.source_key, control.source, control.validate
+        probe.repository,
+        control.lease,
+        control.source_key,
+        control.source,
+        control.validate,
+        deployment=WorkDeployment(),
     )
     recovered.current = await probe.repository.get(control.current["id"])
     result = await probe.runner.run(

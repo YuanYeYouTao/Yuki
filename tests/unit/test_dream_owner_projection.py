@@ -8,6 +8,7 @@ from tests.support.event_seed import seed_event
 from tests.support.model_executor import InjectedModelExecutor
 from tests.unit.test_memory_dream import _empty_dream_statistics, _services
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.conversations import ScopeType
 from yuki.llm.fake import FakeLLMProvider
@@ -26,7 +27,6 @@ from yuki.memory.enums import (
 from yuki.memory.fts import SQLiteMemoryFTSIndex
 from yuki.memory.models import MemoryEvidenceCreate, MemoryFactCreate
 from yuki.memory.retrieval import MemoryRetriever
-from yuki.services.concurrency import ConcurrencyManager
 
 
 def _service(database, provider):

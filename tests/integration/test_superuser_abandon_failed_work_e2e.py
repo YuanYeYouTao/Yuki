@@ -100,6 +100,7 @@ from tests.integration.test_watchdog_capacity_incident_e2e import (
 )
 from tests.support.automation_runtime_helpers import FakeClock
 from tests.support.canonical_identity import ensure_person
+from tests.support.work_deployment import redeploy
 from tests.unit.test_admin_api import command as admin_command
 from tests.unit.test_client_api import bearer
 
@@ -502,7 +503,7 @@ async def test_owner_abandons_own_old_generation_work_worker_and_others_record(d
     worker = await _self_work(scene, parent=parent, worker=True)
     await _attach(database, worker, "pad-worker", 32 * KB)
     recorder = Recorder()
-    database.external_agents = recorder
+    redeploy(scene.chat, external_agents=recorder)
     operations = await _operations(database)
 
     def mail_for(identity: str):
@@ -566,7 +567,7 @@ async def test_refusals_write_nothing(database, tmp_path, monkeypatch):
     async with database.immediate_session() as writer:
         other = await ensure_person(writer, "10002")
     delegated = await _failed_record(database, group, other)
-    database.external_agents = Recorder()
+    redeploy(scene.chat, external_agents=Recorder())
     await _new_generation(database, group)
     watched = (target, delegated["record"])
     baseline = await _facts(database, *watched)
@@ -656,6 +657,7 @@ async def test_refusals_write_nothing(database, tmp_path, monkeypatch):
         concurrency=scene.chat._concurrency,
         work_repository=scene.chat._work_repository,
         bindings=scene.chat.runtime.bindings,
+        deployment=scene.chat.work_deployment,
     )
     (created,) = await _turn(
         scene,

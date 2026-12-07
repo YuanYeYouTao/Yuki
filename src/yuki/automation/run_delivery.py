@@ -6,7 +6,7 @@ import json
 from collections import Counter
 from typing import Any
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, or_, select
 
 from yuki.automation.models import AutomationRunRecord
 from yuki.persistence.database import Database
@@ -31,7 +31,6 @@ async def read_run_deliveries(
         return runs
     observed = []
     async with database.read_session() as reader:
-        await reader.execute(text("BEGIN"))
         versions = {
             version.id: version
             for version in await reader.scalars(

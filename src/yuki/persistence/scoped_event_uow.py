@@ -10,7 +10,7 @@ from functools import partial
 from typing import Any, Literal
 from uuid import uuid4
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -298,7 +298,6 @@ class ScopedEventLedgerUnitOfWork:
             return await append(session)
         if scope.conversation_id is not None and scope.presence_id is not None:
             async with self._database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 existing, _ = await self._find_existing_live(reader, scope, row, scope.presence_id)
                 if existing is not None:
                     # Same snapshot: the full path finds and checks this row again.
@@ -493,7 +492,6 @@ class ScopedEventLedgerUnitOfWork:
     ) -> _DerivedTextUpdate | bool:
         # Keep the conditional history scan and all rendering outside the writer.
         async with self._database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             row = await reader.get(ChatEventModel, event_id)
             if row is None:
                 return False

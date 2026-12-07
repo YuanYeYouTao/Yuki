@@ -45,7 +45,7 @@ async def test_input_release_failure_keeps_original_commit_or_exception(
     device, _ = await owner(env, database)
     original = await seeded(env, database, state="waiting_user")
     principal = await env.identity.authenticate(device["token"])
-    api = ClientWorks(env.identity, env.gateway)
+    api = ClientWorks(env.identity, env.gateway, external_agents=None)
     request = str(uuid4())
     release = api.repository.release
     writer = database.immediate_session
@@ -403,7 +403,7 @@ async def test_failure_after_mailbox_insert_rolls_back_all_facts(app_env, databa
     monkeypatch.setattr(env.identity.receipts, "record_personal_command", fail)
     principal = await env.identity.authenticate(device["token"])
     with pytest.raises(RuntimeError, match="test failure"):
-        await ClientWorks(env.identity, env.gateway).submit(
+        await ClientWorks(env.identity, env.gateway, external_agents=None).submit(
             principal, original.row["id"], str(uuid4()), "rollback this"
         )
     async with database.read_session() as session:

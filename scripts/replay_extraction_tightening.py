@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from yuki.cli import _cli_models
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.memory.event_extractor import MemoryEventExtractor
 from yuki.memory.extraction import EXTRACTION_PROMPT_VERSION
@@ -37,7 +38,6 @@ from yuki.memory.quality.task_scoped import TASK_SCOPED_PATTERN
 from yuki.persistence.database import Database
 from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.persistence.people_repository import PeopleRepository
-from yuki.services.concurrency import ConcurrencyManager
 
 
 def _copy_read_only(source: Path, target: Path) -> None:

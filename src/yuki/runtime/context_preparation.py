@@ -35,9 +35,9 @@ async def select_protocol_recovery(
     if control is None or control.current is None or contract is None:
         return None
 
-    snapshot = await WorkJournal(control.repository).load(
-        control.lease, control.current["id"], contract, source_control=control
-    )
+    snapshot = await WorkJournal(
+        control.repository, storage_policy=control.deployment.storage_policy
+    ).load(control.lease, control.current["id"], contract, source_control=control)
     if snapshot.reason != "resume" or snapshot.record is None:
         return None
     payload = json.loads(snapshot.record["payload_json"])

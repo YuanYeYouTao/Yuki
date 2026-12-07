@@ -9,6 +9,8 @@ from uuid import uuid4
 from tests.support.soul_reference_server import serve
 from tests.support.work_sources import message_source
 
+from yuki.runtime.work_control import WorkDeployment
+
 
 def load_real_models(source: Path):
     """Read only the selected model catalog and credentials, never its runtime database."""
@@ -181,7 +183,9 @@ async def seed_work(runtime, artifact_state):
         assert await repository.valid(lease)
 
     source_key = f"desktop-fixture:{uuid4()}"
-    control = WorkControl(repository, lease, source_key, source, validate)
+    control = WorkControl(
+        repository, lease, source_key, source, validate, deployment=WorkDeployment()
+    )
     try:
         control.current = await repository.accept(
             lease, source_key=source_key, source=source, goal="Desktop reference work"

@@ -13,7 +13,7 @@ from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.subagent_tools import manage_subtask, message_task, start_subtask
 from yuki.runtime.work_budget_schema import budgets
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkConflict
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_source import MessageWorkSource, parse_work_source
@@ -22,11 +22,14 @@ from yuki.runtime.work_wait import WorkWaitRepository
 
 async def worker_case(database, tmp_path, calls, *, close_parent=False, wait_parent=False):
     probe = await case(database, tmp_path, [])
-    database.subagents_enabled = True
     parent = probe.control
     workers = SubagentRepository(probe.repository)
     identity = await workers.start(
-        parent.lease, parent.current["id"], "original-worker", {"goal": "original child goal"}
+        parent.lease,
+        parent.current["id"],
+        "original-worker",
+        {"goal": "original child goal"},
+        admission_enabled=True,
     )
     if close_parent:
         await parent.execute("manage_task", {"action": "finish"}, "parent-complete")
@@ -50,6 +53,7 @@ async def worker_case(database, tmp_path, calls, *, close_parent=False, wait_par
         parse_work_source(row["source_json"]),
         validate,
         current=row,
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     probe.control = control
     probe.runtime = replace(
@@ -155,7 +159,7 @@ async def test_worker_admission_switch_covers_both_routes_and_keeps_accepted_chi
     database, tmp_path
 ):
     probe, parent, workers, identity = await worker_case(database, tmp_path, ())
-    database.subagents_enabled = False
+    probe.control.deployment = WorkDeployment()
     direct = json.loads(
         await probe.control.execute("start_subtask", {"goal": "new child"}, "disabled-start")
     )
@@ -164,7 +168,11 @@ async def test_worker_admission_switch_covers_both_routes_and_keeps_accepted_chi
         assert list(await reader.scalars(select(children.c.work_id))) == [identity]
     # The original accepted call keeps its identity after new admission closes.
     replayed = await workers.start(
-        parent.lease, parent.current["id"], "original-worker", {"goal": "original child goal"}
+        parent.lease,
+        parent.current["id"],
+        "original-worker",
+        {"goal": "original child goal"},
+        admission_enabled=False,
     )
     assert replayed == identity
     await probe.repository.release(probe.control.lease)
@@ -182,6 +190,7 @@ async def test_worker_admission_switch_covers_both_routes_and_keeps_accepted_chi
         parse_work_source(row["source_json"]),
         validate,
         current=row,
+        deployment=WorkDeployment(),
     )
     completed = json.loads(
         await resumed.execute(
@@ -199,12 +208,12 @@ async def test_worker_admission_switch_covers_both_routes_and_keeps_accepted_chi
 
 
 async def test_parent_complete_still_dispatches_original_child(database, tmp_path):
-    database.subagents_enabled = True
     calls = (
         tool("manage_task", {"action": "finish"}, "complete-parent"),
         tool("start_subtask", {"goal": "dispatch original child"}, "spawn-child"),
     )
     probe = await case(database, tmp_path, [ChatResponse("", 0, tool_calls=calls)])
+    probe.control.deployment = WorkDeployment(subagents_enabled=True)
     await run(probe)
     spawned = receipts(probe.control)["spawn-child"]
     assert spawned.get("ok") is not False, spawned
@@ -359,6 +368,7 @@ async def test_saved_child_question_wait_survives_activation_failure_or_restart(
             json.loads(original["source_json"]),
             validate,
             current=await probe.repository.get(identity),
+            deployment=WorkDeployment(),
         )
     await control.recover_failure(RuntimeError("lost activation after saved question receipt"))
     row = await probe.repository.get(identity)
@@ -517,7 +527,6 @@ async def test_question_does_not_resume_an_independently_suspended_parent(databa
 
 async def test_new_child_still_requires_an_actual_work_owner(database, tmp_path):
     probe = await case(database, tmp_path, [])
-    database.subagents_enabled = True
     probe.control.current = None
     with pytest.raises(ValueError, match="subtask_requires_current_task"):
         await start_subtask(probe.control, {"goal": "no owner"}, "start")
@@ -554,6 +563,7 @@ async def test_question_and_completion_writer_order_preserves_truth(
             json.loads(row["source_json"]),
             validate,
             current=row,
+            deployment=WorkDeployment(),
         )
         receipt = json.loads(
             await control.execute("message_task", {"text": "need decision", "ask": True}, "ask")

@@ -21,7 +21,7 @@ from yuki.domain.messages import (
 )
 from yuki.llm.fake import FakeLLMProvider
 from yuki.persistence.models import ChatEventModel
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import inputs
 
@@ -106,6 +106,7 @@ async def test_absent_qq_input_does_not_enqueue_or_interrupt_original_work(
         "original-blank-input-work",
         message_source(actor_person_id=original.author_person_id, principal_kind="person"),
         validate,
+        deployment=WorkDeployment(),
     )
     await control.execute("manage_task", {"action": "start", "goal": "继续原工作"}, "accept")
     before = await repository.get(control.current["id"])

@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import event, select
 from tests.support.canonical_identity import ensure_person
 from tests.support.client_identity import client_identity_service
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.unit.test_notification_preparation_sources import prepare_fixture
 
 from yuki.admin.authority.principal import ControlPrincipal, PrincipalSource
@@ -97,6 +98,7 @@ async def test_concurrent_merge_regrant_preserves_new_grant_and_original_publica
         client_identity_service(database, env.router),
         PeopleRepository(database),
         router=env.router,
+        external_agents=NO_NATIVE_TASKS,
     )
     principal = ControlPrincipal(
         principal_id=PrincipalId(uuid4()),

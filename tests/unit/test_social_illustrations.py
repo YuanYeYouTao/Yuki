@@ -38,7 +38,7 @@ from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_activation import current_work_control
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_journal import WorkJournal
 from yuki.runtime.work_management import manage_work
 from yuki.runtime.work_repository import WorkRepository
@@ -401,7 +401,14 @@ async def accept_work(env):
     accepted = await repository.accept(
         lease, source_key="illustration-test", source=source, goal="send text and picture"
     )
-    control = WorkControl(repository, lease, "illustration-test", source, lambda: None)
+    control = WorkControl(
+        repository,
+        lease,
+        "illustration-test",
+        source,
+        lambda: None,
+        deployment=WorkDeployment(subagents_enabled=True),
+    )
     control.current = accepted
     token = current_work_control.set(control)
     try:
@@ -460,6 +467,7 @@ async def test_later_main_failure_does_not_revoke_an_accepted_illustration(datab
         "illustration-test",
         message_source(actor_user_id="10001"),
         lambda: None,
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     control.current = accepted
     await recover_failure(control, RuntimeError("later main model call failed"))
@@ -493,12 +501,20 @@ async def test_worker_failure_that_revokes_child_epoch_stops_its_pending_image(d
     lease = await repository.acquire(env.context.conversation_id, 1)
     source = message_source(actor_user_id="10001")
     parent = await repository.accept(lease, source_key="parent", source=source, goal="delegate")
-    database.subagents_enabled = True
     workers = SubagentRepository(repository)
-    identity = await workers.start(lease, parent["id"], "image-worker", {"goal": "send picture"})
+    identity = await workers.start(
+        lease, parent["id"], "image-worker", {"goal": "send picture"}, admission_enabled=True
+    )
     child_lease = await workers.acquire(identity)
     child = await repository.get(identity)
-    control = WorkControl(repository, child_lease, child["source_key"], source, lambda: None)
+    control = WorkControl(
+        repository,
+        child_lease,
+        child["source_key"],
+        source,
+        lambda: None,
+        deployment=WorkDeployment(subagents_enabled=True),
+    )
     control.current = child
     token = current_work_control.set(control)
     try:

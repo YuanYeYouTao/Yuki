@@ -134,6 +134,7 @@ jobs:
       - run: uv sync --frozen --all-extras --python 3.12
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync mypy src
+      - run: uv run --no-sync lint-imports
 
   tests:
     runs-on: ubuntu-24.04

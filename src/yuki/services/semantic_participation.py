@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from yuki_participation.controller import Controller, original_actor
 from yuki_participation.models import (
@@ -611,7 +611,6 @@ class SemanticParticipationService:
         except ValueError:
             return invalid_continuation(space_id), ()
         async with self.database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             conversation = await reader.get(CanonicalConversationModel, binding.conversation_id)
             if (
                 conversation is None
@@ -712,7 +711,6 @@ class SemanticParticipationService:
         while True:
             prepared = await self.prepare_continuation(binding)
             async with self.database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 try:
                     return await self.continuation_matches(binding, prepared, session=reader)
                 except OrdinaryAdmissionConflict as exc:
@@ -1415,7 +1413,6 @@ class SemanticParticipationService:
         basis_valid = {}
         if admission_ids:
             async with self.database.read_session() as session:
-                await session.execute(text("BEGIN"))
                 current_admissions = {
                     admission.event_id: admission
                     for admission in await self.ordinary.current_admissions(

@@ -27,7 +27,7 @@ from yuki.domain.messages import ChatMessage, ToolCall, ToolFunction
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.llm.base import LLMUnavailableError
 from yuki.llm.fake import FakeLLMProvider
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_scheduler import WorkScheduler
@@ -193,6 +193,7 @@ async def test_expired_original_work_recovers_from_original_dispatch_facts(
             original["source_key"],
             parse_work_source(original["source_json"]),
             validate,
+            deployment=WorkDeployment(),
         )
         control.current = original
         async with database.read_session() as reader:
@@ -290,6 +291,7 @@ async def test_expired_original_work_recovers_from_original_dispatch_facts(
             original["source_key"],
             parse_work_source(original["source_json"]),
             validate_owner,
+            deployment=WorkDeployment(),
         )
         with pytest.raises(WorkRecoveryDeferred) as interrupted:
             async with bind_work_activation(control):

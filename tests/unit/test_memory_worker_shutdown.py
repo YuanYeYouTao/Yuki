@@ -11,6 +11,7 @@ from tests.support.model_executor import InjectedModelExecutor
 from tests.unit.test_memory_rebuild import _admin, _event, _ExtractionProvider, _service
 from tests.unit.test_memory_v2 import _claim
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.domain.messages import ChatResponse
 from yuki.memory.enums import MemoryRebuildRunStatus
 from yuki.memory.extraction import BatchMemoryClaim, BatchMemoryExtractionOutput
@@ -24,7 +25,6 @@ from yuki.persistence.models import (
     MemoryMutationReceiptModel,
     MemoryRebuildProposalModel,
 )
-from yuki.services.concurrency import ConcurrencyManager
 
 
 class _Provider(_ExtractionProvider):

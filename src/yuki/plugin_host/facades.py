@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 from uuid import UUID
 
 from pydantic import PrivateAttr
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.adapters.onebot.sender import parse_onebot_send_receipt
@@ -1004,7 +1003,6 @@ class _MessageFacade:
             return None
         ledger = self._host._services.ledger
         async with self._host._services.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             conversation = await session.get(CanonicalConversationModel, invocation.conversation_id)
             if conversation is None:
                 return None
@@ -1037,7 +1035,6 @@ class _MessageFacade:
             raise ValueError("history limit and cursor must be positive")
 
         async with self._host._services.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             conversation = await session.get(CanonicalConversationModel, invocation.conversation_id)
             if conversation is None:
                 raise PluginPermissionError("message conversation is unavailable")
@@ -1289,7 +1286,6 @@ class _MemoryFacade:
         assert invocation is not None
         memories = self._host._services.memories
         async with memories.repository.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             target = await self._host._require_user_scope(invocation, user_id, session=session)
             rows = await memories.list_person(
                 person_id=target, limit=_bounded_limit(limit, maximum=100), session=session
@@ -1305,7 +1301,6 @@ class _MemoryFacade:
         assert invocation is not None
         memories = self._host._services.memories
         async with memories.repository.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             target = await self._host._require_group_scope(invocation, group_id, session=session)
             rows = await memories.list_group(
                 space_id=target, limit=_bounded_limit(limit, maximum=100), session=session

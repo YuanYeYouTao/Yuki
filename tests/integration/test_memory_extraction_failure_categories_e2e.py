@@ -36,6 +36,7 @@ from sqlalchemy import select, update
 from tests.conftest import make_settings
 from tests.support.event_seed import seed_event
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.domain.conversations import ScopeType
 from yuki.memory.enums import MemoryJobStatus
 from yuki.memory.repository import MemoryFactRepository, MemoryJobRepository
@@ -56,7 +57,6 @@ from yuki.model_runtime.repository import ModelInvocationRepository
 from yuki.model_runtime.routes import ModelRouter
 from yuki.persistence.models import MemoryJobModel
 from yuki.persistence.repositories import EventLedgerRepository
-from yuki.services.concurrency import ConcurrencyManager
 
 ARTIFACT = (
     Path(__file__).resolve().parents[2]

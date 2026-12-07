@@ -19,6 +19,7 @@ from yuki.admin.audit import AdminAuditService
 from yuki.admin.config_service import RuntimeConfigService
 from yuki.automation.repository import AutomationRepository
 from yuki.automation.service import AutomationService
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.gateway.providers import builtin_provider_catalog
 from yuki.gateway.registry import GatewayConnectionRegistry
@@ -58,7 +59,6 @@ from yuki.plugin_host.session_repository import PluginAgentSessionRepository
 from yuki.plugin_host.storage import BoundStorageFacade
 from yuki.services.admin.memory_admin import MemoryAdminService
 from yuki.services.agent_runner import AgentRunner
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.image_preprocessor import ImagePreprocessor
 from yuki.services.native_media import NativeMediaPreparer
 from yuki.services.plugin_sessions import PluginAgentSessionService

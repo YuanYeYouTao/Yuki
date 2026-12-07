@@ -23,6 +23,7 @@ from yuki.gateway.social import (
     transport_payload,
 )
 from yuki.identity.routing import PresenceRouter, ResolvedSend, RouteSendError
+from yuki.media.io import media_io
 from yuki.persistence.database import Database
 from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.persistence.scoped_event_uow import ScopedEventLedgerUnitOfWork, prepare_append
@@ -40,7 +41,6 @@ from yuki.services.effect_gate import (
     ConversationEffectGate,
     EffectGateTimeoutError,
 )
-from yuki.services.media_resolver import _media_io
 from yuki.social.content import prepare_for_entry
 from yuki.workspace.store import WorkspaceError, WorkspaceStore
 from yuki_plugin_sdk.errors import PluginPermissionError
@@ -492,7 +492,7 @@ class PluginNotificationOutboxWorker:
                     plugin_id=item.plugin_id,
                     handle_id=item.media_handle_id,
                 )
-                stable_media = await _media_io(
+                stable_media = await media_io(
                     self._publish_media, item, artifact.filename, artifact.sha256, verified
                 )
                 stable_media["mime_type"] = artifact.content_type

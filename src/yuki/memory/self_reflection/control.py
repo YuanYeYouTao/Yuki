@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, literal, select, text, update
+from sqlalchemy import func, literal, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import load_only
 
@@ -102,7 +102,6 @@ class ReflectionControlRepository:
 
         initiative_tools = await initiative_backlog(self.database)
         async with self.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             states = (await session.scalars(select(State).where(State.pending_events > 0))).all()
             runs = (
                 await session.scalars(

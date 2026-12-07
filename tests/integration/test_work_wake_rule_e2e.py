@@ -14,7 +14,7 @@ W3 (#770) Completing the parent touches the waiting worker. It must not: the wor
    自身状态，不否决父目标完成").
 W4 (#775) A management cancel of worker A (the ``/ai admin work cancel`` writer,
    ``manage_work``) inserts A's result notice but leaves ``notified_revision`` behind.
-   Failure: a later ``SubagentRepository.maintain()`` re-selects A, re-inserts nothing
+   Failure: a later ``SubagentRepository.maintain(None)`` re-selects A, re-inserts nothing
    (same source key) and still flips the parent from ``waiting_external`` to
    ``queued``, so the next scheduler pass buys a model request with no new fact.
    After maintain the parent must keep its state and revision, its mailbox must stay
@@ -120,10 +120,14 @@ class GatedProvider(FakeLLMProvider):
 
 
 async def _stack(database, tmp_path, respond):
-    database.subagents_enabled = True
     env = await social_env(database, tmp_path)
     provider = GatedProvider(respond)
-    settings = make_settings(database.url, runtime_work_enabled=True, enabled_groups_csv="20001")
+    settings = make_settings(
+        database.url,
+        runtime_work_enabled=True,
+        enabled_groups_csv="20001",
+        subagents_enabled=True,
+    )
     harness = build_harness(database, settings, provider)
     bind_main_contract(harness, tmp_path)
     chat = harness.processor._chat
@@ -266,7 +270,7 @@ async def test_deferred_parent_completes_once_its_worker_waits(database, tmp_pat
     requests = len(provider.requests)
 
     # Every existing driver gets its chance; none may leave the parent deferred.
-    await SubagentRepository(repository).maintain()
+    await SubagentRepository(repository).maintain(None)
     await waits_repository.deliver_due(now=time.time() + 120)
     await scheduler.drain_once()
     parent_facts, worker_facts = await record("after_maintain_clock_and_drain")
@@ -351,7 +355,7 @@ async def test_management_cancel_does_not_wake_parent_twice(database, tmp_path):
         settled = facts["parent"]
         requests = facts["requests"]
 
-        await SubagentRepository(repository).maintain()
+        await SubagentRepository(repository).maintain(None)
         facts = await record("after_maintain")
         assert facts["parent"] == settled, timeline  # W4: no second wake
         await scheduler.drain_once()

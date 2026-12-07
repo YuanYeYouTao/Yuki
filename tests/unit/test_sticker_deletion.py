@@ -16,7 +16,7 @@ from tests.unit.test_sticker_library import (
 )
 
 from yuki.emoji.sticker_index import StickerIndex
-from yuki.services.media_resolver import _media_io
+from yuki.media.io import media_io
 from yuki.vision.fake import FakeVisionProvider
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="Index uses Linux flock")
@@ -96,7 +96,7 @@ async def test_rebuild_keeps_metadata_edited_after_scan_started(library, monkeyp
         return facts(path, **kwargs)
 
     monkeypatch.setattr(engine, "facts", edit_while_scanning)
-    await _media_io(engine.rebuild, "qq")
+    await media_io(engine.rebuild, "qq")
     assert engine.read_json(metadata)["tags"] == ["new edit"]
 
 
@@ -115,7 +115,7 @@ async def test_failed_original_read_does_not_discard_renamed_metadata(library, m
         return facts(path, **kwargs)
 
     monkeypatch.setattr(engine, "facts", unreadable)
-    result = await _media_io(engine.rebuild, "qq")
+    result = await media_io(engine.rebuild, "qq")
     assert result["errors"] == 1
     assert engine.read_json(index_path(bridge, asset))["tags"] == ["retained"]
 
@@ -133,7 +133,7 @@ async def test_metadata_update_removes_previous_asset_from_cache(library, rename
         renamed = metadata.with_name("my sticker.json")
         metadata.rename(renamed)
         metadata = renamed
-    updated = await _media_io(engine.update, metadata.relative_to(bridge.root).as_posix())
+    updated = await media_io(engine.update, metadata.relative_to(bridge.root).as_posix())
     assert updated["asset"]["id"] != asset.id
     assert not index_path(bridge, asset).exists()
     selected = await value.select("old", platform="qq")

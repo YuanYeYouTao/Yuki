@@ -24,6 +24,7 @@ from yuki.admin.models import (
     RuntimeConfigSnapshot,
 )
 from yuki.asr.service import ASRService, AudioInput
+from yuki.concurrency import ConcurrencyManager, RequestCancelledError
 from yuki.config import Settings
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.conversation.initiative_sources import source_revision
@@ -88,7 +89,6 @@ from yuki.services.autonomous_groups import AutonomousGroupService
 from yuki.services.chat import ChatService, OutboundSender
 from yuki.services.client_link import ClientLinkCommands
 from yuki.services.command_service import CommandExecution, CommandService
-from yuki.services.concurrency import ConcurrencyManager, RequestCancelledError
 from yuki.services.context_boundary import OrdinaryContextInput
 from yuki.services.deduplication import build_event_key
 from yuki.services.effect_gate import (

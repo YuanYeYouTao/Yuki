@@ -7,7 +7,6 @@ import logging
 import time
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel
@@ -45,6 +44,7 @@ from yuki.client_api.messages import ClientMessages
 from yuki.client_api.prompts import ClientPrompts
 from yuki.client_api.views import ClientViews
 from yuki.client_api.works import ClientWorks
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.media_service import ConversationMediaService
 from yuki.conversation.uploads import ConversationUploads
@@ -61,10 +61,12 @@ from yuki.identity.canonical_uow import CanonicalIngressUnitOfWork
 from yuki.identity.ingress import CanonicalIngressResolver
 from yuki.identity.routing import PresenceRouter, RouteMonitor
 from yuki.identity.write_settings import configure_identity_write_settings
+from yuki.media.io import media_io
 from yuki.memory.embedding.runtime import MemoryEmbeddingRuntime
 from yuki.memory.episode_index import EpisodeIndex
 from yuki.memory.resident import ResidentMemory
 from yuki.model_runtime.health import model_fallback_facts
+from yuki.model_runtime.profiles import load_model_profile_catalog, model_profile_environment
 from yuki.persistence.database import Database
 from yuki.plugin_host.background_turns import PluginBackgroundTurnWorker
 from yuki.plugin_host.config import BoundConfigFacade
@@ -100,11 +102,9 @@ from yuki.sandbox.task_repository import SandboxTaskRepository
 from yuki.services.autonomous_groups import AutonomousGroupService
 from yuki.services.client_link import ClientLinkCommands
 from yuki.services.command_service import CommandService
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.effect_gate import ConversationEffectGate
 from yuki.services.group_recovery import NativeGroupRecovery
 from yuki.services.main_agent_backend import MainAgentBackend
-from yuki.services.media_resolver import _media_io
 from yuki.services.native_media import NativeMediaPreparer
 from yuki.services.plugin_events import publish_notification
 from yuki.services.proactive_turns import ProactivePrivateTurns
@@ -150,6 +150,20 @@ class ApplicationContainer:
         vision_provider: VisionProvider | None = None,
         workspace_store: WorkspaceStore | None = None,
     ) -> None:
+        profiles = load_model_profile_catalog(
+            settings.model_profiles_file,
+            environment=model_profile_environment(settings),
+            web_mode=settings.web.mode,
+            search_backend=settings.web.web_search_backend,
+        )
+        if profiles.search is not None and profiles.search.mode is not None:
+            # The profile file chooses the web mode before any service sees Settings.
+            settings = Settings(
+                _env_file=None,
+                **{**settings.model_dump(), "web_mode": profiles.search.mode},
+            )
+            if runtime_config is not None:
+                runtime_config.activate_settings(settings)
         self.settings = settings
         store = workspace_store or WorkspaceStore(settings.workspace_directory)
         self.started_at = time.monotonic()
@@ -180,7 +194,7 @@ class ApplicationContainer:
         )
         self.tool_artifacts = ToolArtifactRepository(
             self.database,
-            Path("data/tool_artifacts"),
+            settings.data_directory / "tool_artifacts",
             retention_seconds=settings.tooling_result_artifact_retention_seconds,
             max_media_bytes=settings.vision_max_prepared_bytes,
             max_media_frames=settings.vision_max_frames_per_turn,
@@ -197,20 +211,12 @@ class ApplicationContainer:
         )
         model_runtime = ModelRuntimeModule(
             settings.model_runtime,
+            profiles,
             self.database,
             lifecycle=self.lifecycle,
-            web_settings=settings.web,
         ).build()
         self.model_runtime = model_runtime
-        self.model_profiles = model_runtime.profiles
-        search = self.model_profiles.search
-        if search is not None and search.mode is not None:
-            settings = Settings(
-                _env_file=None,
-                **{**settings.model_dump(), "web_mode": search.mode},
-            )
-            self.settings = settings
-            self.runtime_config.activate_settings(settings)
+        self.model_profiles = profiles
         embedding_connection = self.model_profiles.embedding
         self.memory_embeddings = MemoryEmbeddingRuntime(
             settings=settings,
@@ -265,12 +271,14 @@ class ApplicationContainer:
 
         self.sandbox_tasks = SandboxTaskRepository(self.database)
         self.sandbox_client = SandboxClient(settings.sandbox_socket, tasks=self.sandbox_tasks)
-        self.database.sandbox_client = self.sandbox_client
-        self.external_agents = ExternalAgentService(self.database, self.sandbox_tasks)
+        self.external_agents = ExternalAgentService(
+            self.database, self.sandbox_tasks, sandbox_client=self.sandbox_client
+        )
         self.sandbox_client.local_devices = self.external_agents.local_devices
-        self.database.external_agents = self.external_agents
         self.client_identity = ClientIdentityService(self.database, self.presence_router)
-        self.sandbox_completions = CompletionReceiver(self.sandbox_client, self.sandbox_tasks)
+        self.sandbox_completions = CompletionReceiver(
+            self.sandbox_client, self.sandbox_tasks, external_agents=self.external_agents
+        )
         self.conversation_media = ConversationMediaService(
             self.database,
             settings.conversation_media_cache_directory,
@@ -366,6 +374,7 @@ class ApplicationContainer:
                 generate_self=self.chat.generate_self_initiative,
                 resume_plugin=resume_plugin,
                 generate_origin=self.chat.generate_origin_turn,
+                deployment=self.chat.work_deployment,
             ),
         )
         self.work_scheduler = WorkScheduler(
@@ -373,7 +382,6 @@ class ApplicationContainer:
             self.work_resumer.resume,
             chat_admission_enabled=self.settings.runtime_work_enabled,
         )
-        self.database.subagents_enabled = self.settings.subagents_enabled
         children = SubagentRepository(works)
         self._plugin_contexts: dict[str, HostPluginContext] = {}
         self.subagent_execution = SubagentExecution(
@@ -395,6 +403,7 @@ class ApplicationContainer:
                     self.chat, runtime, plugin_host=host
                 ),
                 web_capabilities=self.chat.web_capabilities,
+                deployment=self.chat.work_deployment,
             ),
         )
         self.subagent_scheduler = SubagentScheduler(
@@ -402,6 +411,7 @@ class ApplicationContainer:
             children,
             self.subagent_execution,
             admission_enabled=self.settings.subagents_enabled,
+            external_agents=self.external_agents,
             max_concurrency=self.settings.subagent_concurrency,
         )
         self.runtime.register_worker("runtime_work", self.work_scheduler)
@@ -450,7 +460,9 @@ class ApplicationContainer:
             self.database,
             self.scoped_events,
         )
-        self.plugin_media_artifacts = PluginMediaArtifactStore(self.database)
+        self.plugin_media_artifacts = PluginMediaArtifactStore(
+            self.database, settings.data_directory / "plugin_artifacts"
+        )
         self.plugin_notification_outbox = PluginNotificationOutboxWorker(
             repository=self.plugin_notification_repository,
             artifacts=self.plugin_media_artifacts,
@@ -490,11 +502,21 @@ class ApplicationContainer:
         self.plugin_events = plugins.events
         self.plugin_manager = plugins.manager
 
+        self.semantic_participation = SemanticParticipationService(
+            database=self.database,
+            settings=settings,
+            ledger=self.ledger,
+            runtime_config=self.runtime_config,
+            validate_turn_snapshot=self.chat.validate_turn_snapshot,
+            promote=self._promote_semantic_event,
+            traces=self.models.traces,
+        )
         self.config_files = ConfigFileService(
             settings,
             self.model_profiles,
             model_executor=self.models,
             web_module=web_module,
+            semantic=self.semantic_participation,
         )
 
         self.character = CharacterRepository(self.client_identity, settings)
@@ -502,11 +524,7 @@ class ApplicationContainer:
 
         character_avatars = CharacterAvatars(
             self.character,
-            AvatarStore(
-                (settings.sqlite_path.parent if settings.sqlite_path is not None else Path("data"))
-                / "character-assets"
-                / "avatars"
-            ),
+            AvatarStore(settings.data_directory / "character-assets" / "avatars"),
         )
         self.gateway_health_sources: dict[str, GatewayHealthSource] = {}
         self.platform_gateways = PlatformGateways(
@@ -520,16 +538,6 @@ class ApplicationContainer:
         )
         self.chat.set_plugin_tools(plugins.tools)
 
-        self.semantic_participation = SemanticParticipationService(
-            database=self.database,
-            settings=settings,
-            ledger=self.ledger,
-            runtime_config=self.runtime_config,
-            validate_turn_snapshot=self.chat.validate_turn_snapshot,
-            promote=self._promote_semantic_event,
-            traces=self.models.traces,
-        )
-        self.config_files.set_semantic_runtime(self.semantic_participation)
         self.autonomous_groups = AutonomousGroupService(
             settings=settings,
             runtime_config=self.runtime_config,
@@ -566,6 +574,7 @@ class ApplicationContainer:
             turn_coordinator=self.turn_coordinator,
             plugin_commands=plugins.commands,
             model_invocations=self.model_invocations,
+            external_agents=self.external_agents,
         )
         self.canonical_ingress = CanonicalIngressResolver(
             self.database,
@@ -626,7 +635,10 @@ class ApplicationContainer:
         )
         self.client_computer = ClientComputer(self.client_identity, self.sandbox_client)
         client_works = ClientWorks(
-            self.client_identity, client_gateways, computer=self.client_computer
+            self.client_identity,
+            client_gateways,
+            external_agents=self.external_agents,
+            computer=self.client_computer,
         )
         client_views = ClientViews(
             self.client_identity,
@@ -834,7 +846,7 @@ class ApplicationContainer:
             # Validate the combined configuration before creating clients.
             active_settings = runtime_config.startup_settings()
 
-            workspace_store = await _media_io(WorkspaceStore, active_settings.workspace_directory)
+            workspace_store = await media_io(WorkspaceStore, active_settings.workspace_directory)
             return cls(
                 active_settings,
                 database=database,

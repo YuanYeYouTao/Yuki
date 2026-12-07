@@ -85,7 +85,7 @@ async def test_archived_worker_source_reads_as_released_for_every_reader(databas
     await _end_root(database, tree, how)
     root, worker = tree["root"], tree["worker"]
     await _age(database, root, worker)
-    await tree["workers"].maintain()
+    await tree["workers"].maintain(None)
     assert await _archived(database, worker)
     async with database.read_session() as reader:
         rows = {
@@ -116,9 +116,9 @@ async def test_archived_worker_source_reads_as_released_for_every_reader(databas
     assert released.encode() == stored and released.as_json() == {}  # R2
 
     async with database.read_session() as reader:  # R3
-        projected = await ClientWorks(SimpleNamespace(database=database), {}).public_many(
-            reader, [rows[root], rows[worker]]
-        )
+        projected = await ClientWorks(
+            SimpleNamespace(database=database), {}, external_agents=None
+        ).public_many(reader, [rows[root], rows[worker]])
     listed = {item["work_id"]: item for item in projected}
     # Neither source names a presence: both project their Conversation and binding.
     assert listed[worker]["source"] == listed[root]["source"]

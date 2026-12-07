@@ -429,7 +429,8 @@ async def test_real_indexed_preparation_reads_while_another_writer_is_active(env
     statements = []
 
     def capture(connection, cursor, statement, parameters, context, executemany):
-        statements.append((statement, parameters))
+        if statement != "BEGIN":  # the reader's own deferred snapshot
+            statements.append((statement, parameters))
 
     async with env.db.immediate_session() as writer:
         await writer.execute(

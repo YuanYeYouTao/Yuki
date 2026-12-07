@@ -31,6 +31,7 @@ from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.runtime.activation_tasks import ActivationTasks
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_activation import current_work_control
+from yuki.runtime.work_control import WorkDeployment
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_source_guard import WorkSourceGuard
 from yuki.services.agent_runner import (
@@ -70,13 +71,16 @@ class MainAgentTurnService:
         executions: ActivationTasks | None = None,
         processing_status: ProcessingStatusService | None = None,
         projections: PromptProjectionRepository | None = None,
+        deployment: WorkDeployment,
     ) -> None:
         self._composer = composer
         self._runner = runner
         self._processing_status = processing_status
         self.executions = executions if executions is not None else ActivationTasks()
         self._invocations = (
-            DurableInvocations(database, self._run_prepared, self.executions) if database else None
+            DurableInvocations(database, self._run_prepared, self.executions, deployment)
+            if database
+            else None
         )
         self._projections = (
             projections

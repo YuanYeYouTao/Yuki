@@ -42,6 +42,7 @@ from yuki.domain.messages import ChatImage, ChatResponse, ChatTool
 from yuki.llm.fake import FakeLLMProvider
 from yuki.model_runtime.models import ModelCapability
 from yuki.persistence.models import ChatEventModel
+from yuki.runtime.work_control import WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects
 from yuki.runtime.work_source import SelfWorkSource
@@ -459,7 +460,9 @@ async def test_main_self_quote_is_verified_against_the_real_result(
     async def validate():
         assert await owner.valid(lease)
 
-    control = WorkControl(owner, lease, item["source_key"], source, validate)
+    control = WorkControl(
+        owner, lease, item["source_key"], source, validate, deployment=WorkDeployment()
+    )
     control.current = item
     async with chat._turn_coordinator.background_turn(runtime_key) as token:
         snapshot = ConversationTurnSnapshot(

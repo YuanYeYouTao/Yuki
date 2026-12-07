@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.llm.base import LLMInvalidResponseError
 from yuki.memory.claim_processor import MemoryClaimProcessor, MemoryProcessingContext
@@ -34,7 +35,6 @@ from yuki.runtime.observability import (
     new_runtime_turn_id,
 )
 from yuki.runtime.origin import TurnOrigin
-from yuki.services.concurrency import ConcurrencyManager
 
 logger = logging.getLogger(__name__)
 

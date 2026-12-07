@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, Protocol, cast
 
-from sqlalchemy import case, or_, select, text
+from sqlalchemy import case, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, load_only
 
@@ -103,7 +103,6 @@ class MemoryFactService:
         """Prepare real evidence/copies on a reader, keeping model and writer phases separate."""
         if session is None:
             async with self._repository.database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 return await self.prepare_write(
                     fact_ids, targets=targets, copies=copies, session=reader
                 )

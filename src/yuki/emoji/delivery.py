@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -144,7 +144,6 @@ class EmojiDeliveryService:
             else None
         )
         async with self.social.database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             conversation = await reader.get(CanonicalConversationModel, context.conversation_id)
             if conversation is None:
                 raise SocialError("emoji_source_removed")
@@ -246,7 +245,6 @@ class EmojiDeliveryService:
 
     async def _project(self, intent: EmojiIntent) -> dict[str, Any]:
         async with self.social.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             return await self.intents.project(session, intent)
 
     async def validate_claim(

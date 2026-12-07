@@ -32,7 +32,7 @@ from yuki.external_agents.http import attach_external_agent_api
 from yuki.external_agents.service import ExternalAgentService
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.work_activation import current_work_control
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.sandbox.continuation_worker import SandboxContinuationWorker
@@ -286,7 +286,6 @@ async def bridge(database, tmp_path):
     code = await chat.issue_for_operator(env.person, str(uuid4()), str(uuid4()))
     chat_device = await chat.pair(code["code"], "Chat control")
     service = ExternalAgentService(database, SandboxTaskRepository(database))
-    database.external_agents = service
     app = FastAPI()
     attach_external_agent_api(app, lambda: service)
     ca = trustme.CA()
@@ -375,7 +374,14 @@ async def accepted_work(bridge):
     async def valid():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "external-owner", source, valid)
+    control = WorkControl(
+        repository,
+        lease,
+        "external-owner",
+        source,
+        valid,
+        deployment=WorkDeployment(external_agents=bridge.service),
+    )
     control.current = await repository.accept(
         lease,
         source_key=f"external-owner:{uuid4()}",

@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from yuki_participation.controller import Controller
 from yuki_participation.models import Scope, SourceRef
@@ -140,7 +140,6 @@ async def sources_current(
         return {}
     if session is None:
         async with database.read_session() as owned:
-            await owned.execute(text("BEGIN"))
             return await sources_current(database, item, refs, session=owned)
     identities: dict[str, set[int]] = {"event": set(), "memory": set()}
     for ref in refs:

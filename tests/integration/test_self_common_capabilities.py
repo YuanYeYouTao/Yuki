@@ -20,6 +20,7 @@ from yuki.conversation.autonomy_repository import AutonomyRepository
 from yuki.domain.conversations import ScopeType
 from yuki.domain.tool_actor import ToolActor
 from yuki.runtime.origin import TurnOrigin
+from yuki.runtime.work_control import WorkDeployment
 from yuki.runtime.work_source import parse_work_source
 from yuki.services.agent_tools import ToolRuntime
 from yuki.social.service import SocialContext
@@ -342,6 +343,7 @@ async def test_self_sdk_main_isolates_existing_work_and_reports_actual_scope_lea
         "independent-caller",
         message_source(),
         validate,
+        deployment=WorkDeployment(),
     ) as outer:
         with host.invocation_scope(host.plugin_id, source):
             result = await host.agent.run("合法独立来源")
@@ -349,7 +351,13 @@ async def test_self_sdk_main_isolates_existing_work_and_reports_actual_scope_lea
         assert current_work_control.get() is outer and outer.current is None
         assert preparations == [result.data["work_id"]]
     async with activate_work(
-        repository, actor.conversation_id, 1, actor.source_key, message_source(), validate
+        repository,
+        actor.conversation_id,
+        1,
+        actor.source_key,
+        message_source(),
+        validate,
+        deployment=WorkDeployment(),
     ) as occupied:
         with host.invocation_scope(host.plugin_id, source):
             with pytest.raises(WorkConflict, match="conversation_activation_busy"):

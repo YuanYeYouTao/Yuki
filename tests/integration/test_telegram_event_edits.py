@@ -21,10 +21,10 @@ from yuki.gateway.provider import GatewayProviderCatalog
 from yuki.gateway.providers.telegram import TelegramProvider
 from yuki.gateway.providers.telegram_ingress import normalize_message
 from yuki.gateway.registry import GatewayConnectionRegistry
+from yuki.media.resolver import MediaResolver
 from yuki.persistence.models import ChatEventModel, ConversationMediaItemModel
 from yuki.persistence.repository_helpers import _event_record
 from yuki.services.image_preprocessor import ImagePreprocessor
-from yuki.services.media_resolver import MediaResolver
 
 
 def _edit(identifier, text="", *, message_id=1, edited_at=1792070010, chat=42):

@@ -13,6 +13,7 @@ from yuki.admin.models import AdminActor
 from yuki.automation.repository import AutomationRepository
 from yuki.automation.service import AutomationService
 from yuki.automation.worker import AutomationWorker
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.scope import runtime_conversation_key
 from yuki.conversation.scope_repository import ConversationScopeRepository
@@ -28,6 +29,7 @@ from yuki.persistence.repositories import PeopleRepository
 from yuki.plugin_host.command_adapter import PluginCommandAdapter
 from yuki.plugin_host.direct_command_router import DirectCommandMatch
 from yuki.runtime.work_repository import WorkRepository
+from yuki.sandbox.resource_cleanup import TaskRetirement
 from yuki.services.admin.memory_admin import MemoryAdminService
 from yuki.services.admin.preference_admin import PreferenceAdminService
 from yuki.services.automation_commands import AutomationCommandHandler
@@ -36,7 +38,6 @@ from yuki.services.commands.conversation import ConversationCommands
 from yuki.services.commands.help import ADMIN_HELP, SELF_HELP
 from yuki.services.commands.memory import MemoryCommands
 from yuki.services.commands.models import ModelCommands
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.config_commands import ConfigCommandHandler
 from yuki.services.policies import CommandName
 from yuki.services.profile_commands import ProfileCommandHandler
@@ -80,8 +81,10 @@ class CommandService:
         turn_coordinator: ConversationTurnCoordinator,
         plugin_commands: PluginCommandAdapter,
         model_invocations: ModelInvocationRepository,
+        external_agents: TaskRetirement,
     ) -> None:
         self._people, self._runtime_config = people, runtime_config
+        self._external_agents = external_agents
         self._concurrency, self._turn_coordinator = concurrency, turn_coordinator
         self._plugin_commands = plugin_commands
         self._control = ControlAccess(people._database)
@@ -189,7 +192,9 @@ class CommandService:
                 text = "该命令不接受参数，只能删除发送者本人数据。"
             else:
                 assert message.person_id is not None
-                deleted = await self._people.delete_person_id(message.person_id)
+                deleted = await self._people.delete_person_id(
+                    message.person_id, self._external_agents
+                )
                 text = (
                     "已彻底删除与你当前人物关联的人物、记忆、成员关系和可归属聊天事件。"
                     if deleted

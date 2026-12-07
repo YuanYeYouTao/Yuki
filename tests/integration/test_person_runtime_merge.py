@@ -150,9 +150,12 @@ async def test_queued_child_keeps_original_owner_and_budget_without_an_active_ac
         parent = await repository.accept(
             lease, source_key="original-parent", source=source, goal="internal task"
         )
-        database.subagents_enabled = True
         child_id = await SubagentRepository(repository).start(
-            lease, parent["id"], "original-spawn", {"goal": "internal calculation"}
+            lease,
+            parent["id"],
+            "original-spawn",
+            {"goal": "internal calculation"},
+            admission_enabled=True,
         )
         async with database.immediate_session() as writer:
             await charge(writer, parent["id"], models=3, tools=2)

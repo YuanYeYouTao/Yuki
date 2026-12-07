@@ -10,7 +10,7 @@ from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.persistence.database import Database
@@ -123,7 +123,6 @@ class PluginConfigurationService:
     ) -> dict[str, Any]:
         schema = self._require_schema(plugin_id)
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             revision, rows, _, owner_id = await self._read(session, plugin_id, scope_type, owner_id)
             try:
                 raw = {

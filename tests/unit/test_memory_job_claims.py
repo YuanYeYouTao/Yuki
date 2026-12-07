@@ -13,6 +13,7 @@ from tests.support.model_executor import InjectedModelExecutor
 from tests.unit.test_memory_mutation import _service
 from tests.unit.test_memory_v2 import _append_event, _claim
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.messages import ChatRequest, ChatResponse
 from yuki.llm.base import LLMProvider
@@ -33,7 +34,6 @@ from yuki.persistence.models import (
     MemoryMutationReceiptModel,
 )
 from yuki.persistence.repositories import EventLedgerRepository
-from yuki.services.concurrency import ConcurrencyManager
 
 
 class _ReclaimTime(datetime):

@@ -15,11 +15,11 @@ from tests.support.native_media_cases import native_media_env as native_media_en
 from tests.support.plugin_services import plugin_context
 
 from yuki.gateway.providers.telegram_ingress import normalize_message
+from yuki.media.resolver import MediaResolver
 from yuki.persistence.media_repository import MediaAnalysisRepository
 from yuki.plugin_host.facades import PluginInvocation
 from yuki.runtime.origin import TurnOrigin
 from yuki.services.image_preprocessor import ImagePreprocessor
-from yuki.services.media_resolver import MediaResolver
 from yuki.services.vision_rate_limit import VisionRateLimiter
 from yuki.services.vision_service import VisionService
 from yuki.vision.fake import FakeVisionProvider

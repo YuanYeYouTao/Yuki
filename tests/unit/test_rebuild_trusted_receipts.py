@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import select, update
 from tests.support.event_seed import seed_event
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.unit.test_rebuild_receipt_finalization import _seed
 
 from yuki.domain.conversations import ScopeType
@@ -175,7 +176,7 @@ async def test_original_reference_survives_current_changes_but_not_real_erasure(
             elif change == "forget":
                 from yuki.persistence.people_repository import PeopleRepository
 
-                assert await PeopleRepository(database).delete_person_id(person_id)
+                assert await PeopleRepository(database).delete_person_id(person_id, NO_NATIVE_TASKS)
             else:
                 async with database.immediate_session() as writer:
                     if change == "person":

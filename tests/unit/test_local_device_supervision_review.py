@@ -6,7 +6,7 @@ from sqlalchemy import select
 from tests.support.work_sources import message_source
 from tests.unit.test_local_device_bridge import setup_device
 
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import inputs
 from yuki.runtime.work_wait import WorkWaitRepository
@@ -28,6 +28,7 @@ async def test_local_terminal_completion_reaches_original_owned_wait(database, t
         "review-original-work",
         message_source(actor_person_id=c.env.person, principal_kind="person"),
         validate,
+        deployment=WorkDeployment(),
     )
     control.current = await repository.accept(
         lease,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -56,6 +56,14 @@ class TaskResourceSource:
                 (self.instance_id, current.instance_id),
             )
         )
+
+
+class TaskRetirement(Protocol):
+    """Retires prepared native tasks before their sources are erased or archived."""
+
+    async def cleanup_tasks(
+        self, tasks: tuple[TaskResourceSource, ...], operation_id: str, *, purge: bool
+    ) -> list[dict[str, Any]]: ...
 
 
 @dataclass(frozen=True)

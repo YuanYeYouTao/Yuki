@@ -119,7 +119,11 @@ async def start_subtask(control: Any, args: dict[str, Any], key: str) -> dict[st
         name: args[name] for name in ("goal", "context", "acceptance", "files") if name in args
     }
     spawned_id = await SubagentRepository(control.repository).start(
-        control.lease, control.current["id"], key, brief
+        control.lease,
+        control.current["id"],
+        key,
+        brief,
+        admission_enabled=control.deployment.subagents_enabled,
     )
     return {"status": "running", "id": spawned_id}
 

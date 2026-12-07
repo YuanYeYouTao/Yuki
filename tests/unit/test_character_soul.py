@@ -97,7 +97,12 @@ async def test_character_hints_follow_commits_and_stop_after_device_revocation(
     character, monkeypatch
 ):
     client, repo, soul, settings, principal, _path = character
-    views = ClientViews(repo.identity, ClientWorks(repo.identity, {}), character=repo, soul=soul)
+    views = ClientViews(
+        repo.identity,
+        ClientWorks(repo.identity, {}, external_agents=None),
+        character=repo,
+        soul=soul,
+    )
     stream = views.stream(principal)
 
     def decode(frame):

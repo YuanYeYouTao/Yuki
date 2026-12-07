@@ -28,6 +28,7 @@ from yuki.admin.queries import AdminQueries
 from yuki.admin_api.http import AdminApi, attach_admin_api
 from yuki.conversation.canonical_db_models import ControlCommandReceiptModel
 from yuki.execution_trace.db_models import ExecutionTraceEntryModel
+from yuki.external_agents.service import ExternalAgentService
 from yuki.gateway.platforms import PlatformGateways
 from yuki.gateway.providers import builtin_provider_catalog
 from yuki.gateway.registry import GatewayConnectionRegistry
@@ -45,6 +46,7 @@ from yuki.plugin_host.extension_registry import ExtensionRegistry
 from yuki.plugin_host.loader import PluginLoader
 from yuki.plugin_host.manager import PluginManager
 from yuki.plugin_host.repository import PluginInstallationRepository
+from yuki.sandbox.task_repository import SandboxTaskRepository
 from yuki_plugin_sdk.api import PLUGIN_API_VERSION
 
 TOKEN = "test-admin-" + "a" * 48
@@ -140,6 +142,7 @@ capabilities = ["control.health.read", "control.execution.metadata.read"]
             platforms=PlatformGateways(settings.platforms_file, {}),
             providers=builtin_provider_catalog(),
             registry=GatewayConnectionRegistry(providers=builtin_provider_catalog()),
+            external_agents=ExternalAgentService(database, SandboxTaskRepository(database)),
         ),
         identities,
         AdminQueries(database, manager, files, health),

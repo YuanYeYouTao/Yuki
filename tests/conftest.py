@@ -22,11 +22,13 @@ import pytest_asyncio
 from tests.support.model_executor import require_model_executor
 from yuki.admin.config_service import RuntimeConfigService
 from yuki.asr.service import ASRService
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.scope_repository import ConversationScopeRepository
 from yuki.domain.messages import OutboundMessage, OutboundSendReceipt
 from yuki.llm.base import LLMProvider
 from yuki.llm.fake import FakeLLMProvider
+from yuki.media.resolver import MediaResolver
 from yuki.memory.repository import MemoryFactRepository, MemoryJobRepository
 from yuki.memory.runtime.partition_lookup import DatabaseMemoryPartitionLookup
 from yuki.memory.service import MemoryFactService
@@ -43,10 +45,8 @@ from yuki.persistence.scoped_event_uow import ScopedEventLedgerUnitOfWork
 from yuki.services.agent_tools import AgentToolService
 from yuki.services.chat import ChatService
 from yuki.services.command_service import CommandService
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.effect_gate import ConversationEffectGate
 from yuki.services.image_preprocessor import ImagePreprocessor
-from yuki.services.media_resolver import MediaResolver
 from yuki.services.processor import DirectPluginCommandResolver, MessageProcessor
 from yuki.services.prompt_composer import PromptComposer
 from yuki.services.rate_limit import SlidingWindowRateLimiter
@@ -223,7 +223,6 @@ def build_harness(
     )
     scoped_events = ScopedEventLedgerUnitOfWork(database)
     ledger = EventLedgerRepository(database)
-    ledger.set_scoped_writer(scoped_events)
     conversation_scopes = ConversationScopeRepository(database)
     memories = MemoryFactService(MemoryFactRepository(database))
     vision = (
@@ -380,6 +379,7 @@ def build_harness(
         platforms=PlatformGateways(settings.platforms_file, {}),
         providers=builtin_provider_catalog(),
         registry=GatewayConnectionRegistry(providers=builtin_provider_catalog()),
+        external_agents=dependencies["external_agent_service"],
     )
 
     async def health():
@@ -424,6 +424,7 @@ def build_harness(
             direct_commands=plugin_direct_commands,
         ),
         model_invocations=ModelInvocationRepository(database),
+        external_agents=dependencies["external_agent_service"],
     )
     ingress = fixture_ingress(database)
     processor = MessageProcessor(

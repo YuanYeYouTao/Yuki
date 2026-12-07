@@ -7,7 +7,7 @@ import json
 import math
 
 from yuki.asr.provider import ASRError
-from yuki.services.media_resolver import _media_directory, _media_io
+from yuki.media.io import media_directory, media_io
 
 _FORMATS = "wav,mp3,flac,ogg,amr,aac,mov,matroska,webm,aiff"
 
@@ -33,10 +33,10 @@ async def _run(*args: str) -> bytes:
 
 async def prepare_audio(content: bytes, *, max_duration_seconds: int) -> bytes:
     """Transcode to mono MP3; QQ SILK is converted by get_record before this step."""
-    async with _media_directory("yuki-asr-") as directory:
+    async with media_directory("yuki-asr-") as directory:
         source = directory / "input.audio"
         output = directory / "output.mp3"
-        await _media_io(source.write_bytes, content)
+        await media_io(source.write_bytes, content)
         input_options = (
             "-v",
             "error",
@@ -105,4 +105,4 @@ async def prepare_audio(content: bytes, *, max_duration_seconds: int) -> bytes:
                 raise ASRError("audio_limit")
             return output.read_bytes()
 
-        return await _media_io(read_output)
+        return await media_io(read_output)

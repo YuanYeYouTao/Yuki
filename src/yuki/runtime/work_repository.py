@@ -23,7 +23,6 @@ from sqlalchemy import (
     or_,
     select,
     table,
-    text,
     true,
     update,
 )
@@ -1889,7 +1888,6 @@ class WorkRepository:
         from yuki.persistence.repository_helpers import _event_record
 
         async with self.database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             rows = (
                 (
                     await reader.execute(
@@ -2461,7 +2459,6 @@ class WorkRepository:
         prepared: list[tuple[str, str, str]] = []
         cursor = ""
         async with self.database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             await self._assert_lease_readonly(reader, lease)
             if await reader.scalar(select(work.c.id).where(owned)) is None:
                 raise WorkConflict("work_effect_obsolete")

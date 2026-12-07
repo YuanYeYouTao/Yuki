@@ -33,6 +33,7 @@ import pytest
 from sqlalchemy import select, update
 from tests.integration.test_indexed_mention_delivery import append_message, send
 from tests.support.canonical_identity import ensure_space
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.support.social_identity_cases import social_env
 
 from yuki.conversation.scope_repository import ConversationScopeRepository
@@ -218,7 +219,7 @@ async def test_r4_r8_private_to_another_private_and_forget(env):
     rendered = await history_lines(env, conversation)
     field = relay_field(rendered, sent.id)
     assert await PeopleRepository(env.db).delete_person_id(
-        await person_of(env, requester.source_event_id)
+        await person_of(env, requester.source_event_id), NO_NATIVE_TASKS
     )
     kept = await event_row(env, sent.id)
     after = await history_lines(env, conversation)

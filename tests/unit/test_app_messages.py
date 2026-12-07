@@ -33,10 +33,10 @@ from yuki.identity.canonical_uow import CanonicalIngressUnitOfWork
 from yuki.identity.ingress import CanonicalIngressResolver
 from yuki.identity.routing import PresenceRouter
 from yuki.llm.fake import FakeLLMProvider
+from yuki.media.resolver import MediaResolver
 from yuki.persistence.models import ChatEventModel
 from yuki.services.image_preprocessor import ImagePreprocessor
 from yuki.services.main_agent_contract import MainAgentContract
-from yuki.services.media_resolver import MediaResolver
 from yuki.workspace.short_state import ShortState
 from yuki.workspace.store import WorkspaceStore
 
@@ -97,7 +97,7 @@ async def app_env(database, admin, tmp_path):
         concurrency=harness.concurrency,
     )
     messages = ClientMessages(api.identities, gateway, prompts=prompts)
-    works = ClientWorks(api.identities, gateway)
+    works = ClientWorks(api.identities, gateway, external_agents=None)
     views = ClientViews(api.identities, works)
     files = ClientFiles(ConversationUploads(api.identities, media), views, store)
     messages.files = files

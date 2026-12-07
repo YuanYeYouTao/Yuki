@@ -8,6 +8,7 @@ from sqlalchemy import event as sql_event
 from sqlalchemy import select
 from tests.conftest import make_settings
 from tests.support.model_executor import InjectedModelExecutor
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.unit.test_memory_mutation import _event, _service
 from tests.unit.test_memory_v2 import _append_event
 
@@ -99,7 +100,9 @@ async def checkpoint_source(database, *, tool=False):
 @pytest.mark.parametrize("tool", [False, True])
 async def test_late_initial_checkpoint_cannot_restore_forgotten_source(database, tool):
     repository, source, run_id, raw = await checkpoint_source(database, tool=tool)
-    assert await PeopleRepository(database).delete_person_id(source.author_person_id)
+    assert await PeopleRepository(database).delete_person_id(
+        source.author_person_id, NO_NATIVE_TASKS
+    )
     with pytest.raises(MemoryPartitionResolutionError, match="checkpoint_source_changed"):
         await repository.save_checkpoint(run_id, raw)
     assert await repository.load_checkpoint(run_id) is None
@@ -113,7 +116,9 @@ async def test_final_checkpoint_cas_cannot_restore_privacy_cleared_original(data
     repository, source, run_id, raw = await checkpoint_source(database)
     await repository.save_checkpoint(run_id, raw)
     digest = hashlib.sha256(raw.encode()).hexdigest()
-    assert await PeopleRepository(database).delete_person_id(source.author_person_id)
+    assert await PeopleRepository(database).delete_person_id(
+        source.author_person_id, NO_NATIVE_TASKS
+    )
     assert await repository.load_checkpoint(run_id) is None
     with pytest.raises(MemoryPartitionResolutionError, match="checkpoint_changed"):
         await repository.save_checkpoint(run_id, raw, expected=raw)
@@ -185,7 +190,9 @@ async def test_forget_commit_between_source_read_and_checkpoint_write_rechecks_w
             erased = True
             # The privacy operation owns its own writer before checkpoint admission.
             monkeypatch.setattr(database, "immediate_session", immediate)
-            assert await PeopleRepository(database).delete_person_id(source.author_person_id)
+            assert await PeopleRepository(database).delete_person_id(
+                source.author_person_id, NO_NATIVE_TASKS
+            )
         async with immediate() as writer:
             yield writer
 
@@ -233,7 +240,9 @@ async def test_empty_output_finishes_without_snapshotting_unreferenced_forgotten
 
     class ErasingProvider(FakeLLMProvider):
         async def complete(self, request):
-            assert await PeopleRepository(database).delete_person_id(source.author_person_id)
+            assert await PeopleRepository(database).delete_person_id(
+                source.author_person_id, NO_NATIVE_TASKS
+            )
             return await super().complete(request)
 
     provider = ErasingProvider(lambda _: '{"proposals":[],"episodes":[]}')

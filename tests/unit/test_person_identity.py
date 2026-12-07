@@ -10,6 +10,7 @@ from sqlalchemy import select, text
 from tests.conftest import make_settings
 from tests.support.account_observations import apply_observations, profile_message
 from tests.support.canonical_identity import ensure_person
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.support.person_merge import merge_persons
 from tests.unit.test_runtime_config_read_snapshot import _override, _owners
 
@@ -117,7 +118,7 @@ async def test_forget_reprepares_actual_family_when_merge_commits_after_preparat
         return result
 
     monkeypatch.setattr(people, "prepare_person_forget", prepare)
-    pending = asyncio.create_task(people.delete_person_id(a))
+    pending = asyncio.create_task(people.delete_person_id(a, NO_NATIVE_TASKS))
     try:
         await asyncio.wait_for(prepared.wait(), timeout=10)
         await merge(database, a, b)

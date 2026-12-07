@@ -6,7 +6,7 @@ from sqlalchemy import update
 from tests.support.work_runner_helpers import case, run, tool
 
 from yuki.domain.messages import ChatMessage, ChatResponse
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_schema_v1 import work
 from yuki.runtime.work_wait import WorkWaitRepository
 
@@ -41,6 +41,7 @@ async def test_auxiliary_activation_cannot_turn_original_wait_into_quiet_complet
         probe.control.source,
         probe.control.validate,
         current=await probe.repository.get(identity),
+        deployment=WorkDeployment(),
     )
     await probe.runner.run(
         (ChatMessage("user", "auxiliary activation; no new business input"),),

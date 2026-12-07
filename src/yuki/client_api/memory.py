@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.client_api.errors import ClientError
@@ -115,7 +115,6 @@ class ClientMemory:
         ):
             raise ClientError("validation_error")
         async with self.identity.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             current = await self.identity.require_principal(session, principal)
             conditions = await self._conditions(session, current, about)
             if position:
@@ -131,7 +130,6 @@ class ClientMemory:
 
     async def get(self, principal: ClientPrincipal, fact_id: int) -> dict[str, Any]:
         async with self.identity.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             current = await self.identity.require_principal(session, principal)
             rows = await self.facts.repository._execute_facts_with_count(
                 session,

@@ -20,7 +20,7 @@ from yuki.model_runtime.models import ModelCapability
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.effect_outcomes import current_result_capture
 from yuki.runtime.work_budget_schema import budgets
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_schema_v1 import effects, work
 from yuki.runtime.work_session import WorkSession
 from yuki.services.turn_transcript import TurnTranscript
@@ -39,6 +39,7 @@ async def _restore(probe, *, source=None):
         source or original.source,
         original.validate,
         current=await probe.repository.get(original.current["id"]),
+        deployment=WorkDeployment(),
     )
     result = await probe.runner.run(
         (ChatMessage("user", "resume original paid response"),),
@@ -218,6 +219,7 @@ async def test_registration_commit_retains_original_paid_model_usage_before_next
         probe.control.source,
         probe.control.validate,
         current=row,
+        deployment=WorkDeployment(),
     )
     await probe.runner.run(
         (ChatMessage("user", "resume original paid response"),),
@@ -346,6 +348,7 @@ async def _restore_worker_response(probe):
         original.source,
         original.validate,
         current=await probe.repository.get(original.current["id"]),
+        deployment=WorkDeployment(),
     )
     session = WorkSession(recovered, original.session.contract)
     recovered.session = session

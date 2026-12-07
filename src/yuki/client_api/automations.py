@@ -4,7 +4,6 @@ import hashlib
 import json
 from typing import Any, Literal
 
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.automation.models import AutomationRecord
@@ -78,7 +77,6 @@ class ClientAutomations:
         self, principal: ClientPrincipal, scope: Literal["mine", "self"]
     ) -> dict[str, Any]:
         async with self.identity.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             current = await self.identity.require_principal(session, principal)
             if scope == "self":
                 await self.identity.require_superuser(session, current)

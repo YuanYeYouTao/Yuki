@@ -2,12 +2,13 @@
 
 from unittest.mock import AsyncMock
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.runtime.activation_bindings import ActiveWorkBindings
 from yuki.runtime.subagent_repository import SubagentRepository
+from yuki.runtime.work_control import WorkDeployment
 from yuki.sandbox.task_repository import SandboxTaskRepository
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.main_agent_backend import MainAgentBackend
 from yuki.services.prompt_composer import PromptComposer
 from yuki.services.subagent_execution import SubagentExecution, SubagentExecutionDependencies
@@ -29,6 +30,7 @@ def make_work_resumer(
     settings=None,
     generate_origin=None,
     concurrency=None,
+    deployment=None,
 ):
     return WorkResumer(
         repository,
@@ -46,6 +48,7 @@ def make_work_resumer(
             generate_self=generate_self,
             generate_wakeup=generate_wakeup,
             resume_plugin=AsyncMock(side_effect=AssertionError("unexpected plugin recovery")),
+            deployment=deployment or WorkDeployment(),
         ),
     )
 
@@ -62,6 +65,7 @@ def make_child_executor(
     sandbox_client=None,
     router=None,
     lookup_plugin_host=None,
+    deployment=None,
 ):
     return SubagentExecution(
         repository,
@@ -84,5 +88,7 @@ def make_child_executor(
             lookup_plugin_host=lookup_plugin_host or (lambda _: None),
             backend_factory=lambda runtime, host: MainAgentBackend(chat, runtime, plugin_host=host),
             web_capabilities=chat.web_capabilities,
+            deployment=deployment
+            or (chat.work_deployment if hasattr(chat, "work_deployment") else WorkDeployment()),
         ),
     )

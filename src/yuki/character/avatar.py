@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuki.character.repository import CharacterRepository, profile_view
 from yuki.client_api.errors import ClientError
 from yuki.client_api.identity import ClientPrincipal, fingerprint
-from yuki.services.media_resolver import _media_directory, _media_io
+from yuki.media.io import media_directory, media_io
 
 SIZES = (1024, 512, 256, 128, 64)
 
@@ -48,8 +48,8 @@ class AvatarStore:
         if size < 0 or len(sha256) != 64 or any(char not in "0123456789abcdef" for char in sha256):
             raise ClientError("validation_error")
         try:
-            await _media_io(self._ensure_root)
-            async with _media_directory(".avatar-", dir=self.root) as directory:
+            await media_io(self._ensure_root)
+            async with media_directory(".avatar-", dir=self.root) as directory:
                 source = directory / "upload.png"
                 output = None
 
@@ -60,22 +60,22 @@ class AvatarStore:
                 digest = hashlib.sha256()
                 length = 0
                 try:
-                    await _media_io(open_source)
+                    await media_io(open_source)
                     assert output is not None
                     async for chunk in chunks:
                         length += len(chunk)
                         if length > size:
                             raise ClientError("validation_error")
                         digest.update(chunk)
-                        await _media_io(output.write, chunk)
-                    await _media_io(output.flush)
-                    await _media_io(os.fsync, output.fileno())
+                        await media_io(output.write, chunk)
+                    await media_io(output.flush)
+                    await media_io(os.fsync, output.fileno())
                 finally:
                     if output is not None:
-                        await _media_io(output.close)
+                        await media_io(output.close)
                 if length != size or digest.hexdigest() != sha256:
                     raise ClientError("validation_error")
-                await _media_io(self._publish, directory, source, sha256)
+                await media_io(self._publish, directory, source, sha256)
                 return sha256
         except OSError as exc:
             raise ClientError("unavailable") from exc
@@ -219,7 +219,7 @@ class CharacterAvatars:
             await self._authorize_read(session, sha256, size, principal)
         path = self.store.path(sha256, size)
         try:
-            content = await _media_io(path.read_bytes)
+            content = await media_io(path.read_bytes)
         except OSError as exc:
             raise ClientError("not_found") from exc
         async with self.identity.database.read_session() as session:

@@ -11,6 +11,7 @@ from tests.conftest import make_settings
 from tests.support.event_seed import seed_event
 from tests.support.model_executor import InjectedModelExecutor
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.domain.conversations import ScopeType
 from yuki.domain.messages import ChatRequest, ChatResponse
 from yuki.llm.base import LLMProvider
@@ -31,7 +32,6 @@ from yuki.memory.worker import MemoryWorker
 from yuki.persistence.database import Database
 from yuki.persistence.repositories import EventLedgerRepository
 from yuki.persistence.repository_records import EventRecord
-from yuki.services.concurrency import ConcurrencyManager
 
 
 def _event(

@@ -7,7 +7,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import Select, String, and_, cast, func, or_, select, text, update
+from sqlalchemy import Select, String, and_, cast, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -119,7 +119,6 @@ async def claim_initiative(
     while True:
         now = datetime.now(UTC)
         async with database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             runs = tuple(
                 await reader.scalars(
                     select(InitiativeRunModel)

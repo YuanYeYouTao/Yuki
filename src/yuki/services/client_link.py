@@ -3,7 +3,6 @@
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.client_api.errors import ClientError
@@ -72,7 +71,6 @@ class ClientLinkCommands:
             while True:
                 connection = self.registry.resolve_by_handle(bot).snapshot
                 async with self.identities.database.read_session() as reader:
-                    await reader.execute(text("BEGIN"))
                     presence = await find_presence(
                         reader, connection.external_account_id, platform=connection.platform
                     )

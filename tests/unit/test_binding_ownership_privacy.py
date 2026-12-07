@@ -8,7 +8,7 @@ from sqlalchemy import select
 from tests.support.canonical_identity import ensure_person
 from tests.support.event_seed import seed_scoped_event
 from tests.support.memory_identity import transfer_account
-from tests.support.person_forget import delete_person
+from tests.support.person_forget import NO_NATIVE_TASKS, delete_person
 from tests.support.person_merge import merge_persons
 from tests.support.social_identity_cases import social_env
 from tests.support.work_sources import message_source
@@ -134,7 +134,7 @@ async def test_transfer_erases_only_selected_person_and_source_period(database, 
     if forget_current:
         assert await delete_person(people, "1001")
     else:
-        assert await people.delete_person_id(old_person)
+        assert await people.delete_person_id(old_person, NO_NATIVE_TASKS)
     assert await work.get(accepted["id"]) == work_before
     async with database.read_session() as session:
         assert values(await session.get(ChatEventModel, survivor_event)) == snapshot
@@ -176,7 +176,7 @@ async def test_transfer_erases_only_selected_person_and_source_period(database, 
         )
         assert [row.id for row in rows] == [later_event.id]
         assert await ledger.read_version_matches(version)
-        assert await people.delete_person_id(later_person)
+        assert await people.delete_person_id(later_person, NO_NATIVE_TASKS)
         async with database.read_session() as session:
             assert values(await session.get(ChatEventModel, survivor_event)) == snapshot
 
@@ -195,7 +195,7 @@ async def test_live_history_uses_current_row_even_after_previous_owner_is_forgot
     await transfer_account(database, "10001")
     new_event = await append(database, "new owner's message", account="10001")
     if forget_previous:
-        assert await PeopleRepository(database).delete_person_id(env.person)
+        assert await PeopleRepository(database).delete_person_id(env.person, NO_NATIVE_TASKS)
     else:
         original = await env.service.execute(
             "read_chat", {"target": {"operation_id": receipt["operation_id"]}}, env.context

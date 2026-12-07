@@ -181,7 +181,7 @@ async def test_question_wakes_the_parent_with_a_card_and_completion_settles_the_
             assert json.loads(json.loads(record["checkpoint_json"])["sync_result"])["summary"] == (
                 "Done"
             )
-            await SubagentRepository(WorkRepository(bridge.database)).maintain()
+            await SubagentRepository(WorkRepository(bridge.database)).maintain(None)
             results = [
                 json.loads(item["payload_json"])
                 for item in await _inputs(bridge, control.current["id"])
@@ -337,7 +337,7 @@ async def test_f19_desktop_answer_settles_directly_once_and_yuki_cannot_answer_a
                 ]
             )
             principal = await bridge.chat.authenticate(bridge.chat_device["token"])
-            works = ClientWorks(bridge.chat, {})
+            works = ClientWorks(bridge.chat, {}, external_agents=bridge.service)
             receipt = await works.answer(
                 principal, identity, card["permission_id"], str(uuid4()), "allow", None
             )

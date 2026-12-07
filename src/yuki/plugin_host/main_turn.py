@@ -422,6 +422,7 @@ async def _execute_plugin_main_turn(
                             f"invocation:{boundary}",
                             source,
                             validate,
+                            deployment=contract.chat.work_deployment,
                             bindings=contract.chat.runtime.bindings,
                             scope_key=invocation.conversation_key,
                         )
@@ -693,6 +694,7 @@ async def resume_plugin_work(
                 source,
                 validate,
                 work_id=work["id"],
+                deployment=contract.chat.work_deployment,
                 bindings=contract.chat.runtime.bindings,
                 scope_key=invocation.conversation_key,
             ) as control,

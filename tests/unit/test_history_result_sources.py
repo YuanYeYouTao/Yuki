@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import insert, select
 from tests.support.canonical_identity import ensure_person
 from tests.support.event_seed import seed_event
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.support.social_identity_cases import social_env
 from tests.support.work_sources import message_source
 
@@ -317,7 +318,7 @@ async def test_forget_follows_copied_history_sources_across_conversations(databa
         source_event_ids=(event.id,),
         source_privacy_generation=0,
     )
-    assert await PeopleRepository(database).delete_person_id(forgotten)
+    assert await PeopleRepository(database).delete_person_id(forgotten, NO_NATIVE_TASKS)
     async with database.read_session() as session:
         assert await session.get(ChatEventModel, event.id) is None
         assert await session.scalar(select(work.c.id).where(work.c.id == identity)) is None

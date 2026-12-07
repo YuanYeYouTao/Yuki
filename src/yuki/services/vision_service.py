@@ -15,16 +15,13 @@ from pydantic import ValidationError
 from yuki.admin.models import VisionRuntimeConfig
 from yuki.domain.messages import AttachmentKind, InboundMessage, MessageAttachment
 from yuki.gateway.media import PlatformMediaGateway
+from yuki.media.resolver import MediaResolutionError, MediaResolver
 from yuki.persistence.repositories import (
     MediaAnalysisRepository,
 )
 from yuki.services.image_preprocessor import (
     ImagePreprocessingError,
     ImagePreprocessor,
-)
-from yuki.services.media_resolver import (
-    MediaResolutionError,
-    MediaResolver,
 )
 from yuki.services.vision_rate_limit import VisionRateLimiter
 from yuki.vision.base import VisionError, VisionProvider

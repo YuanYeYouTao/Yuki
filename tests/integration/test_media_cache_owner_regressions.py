@@ -157,9 +157,9 @@ async def test_onebot_inline_audio_remains_shared_original_media(database, tmp_p
 
     from yuki.adapters.onebot.normalizer import normalize_event
     from yuki.conversation.media_service import ConversationMediaService
+    from yuki.media.resolver import MediaResolver
     from yuki.persistence.repositories import EventLedgerRepository
     from yuki.services.image_preprocessor import ImagePreprocessor
-    from yuki.services.media_resolver import MediaResolver
     from yuki.vision.models import MediaReference
 
     content = b"RIFF admitted inline audio original"

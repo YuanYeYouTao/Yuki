@@ -28,6 +28,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select, update
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.memory.episode_selection import EpisodeSelection
 from yuki.memory.profile_selection import DueProfile, ProfileMaintenance, profile_label
@@ -45,7 +46,6 @@ from yuki.model_runtime.request_accounting import before_provider_request
 from yuki.model_runtime.structured import StructuredTaskError, StructuredTaskRunner
 from yuki.persistence.database import Database
 from yuki.persistence.models import MemoryFactModel, MemoryResidentSetModel
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.time.formatting import stored_utc
 
 logger = logging.getLogger(__name__)

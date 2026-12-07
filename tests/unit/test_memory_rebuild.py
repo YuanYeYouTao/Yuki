@@ -12,6 +12,7 @@ from tests.conftest import make_settings
 from tests.support.event_seed import seed_event
 from tests.support.model_executor import InjectedModelExecutor
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.domain.conversations import ScopeType
 from yuki.domain.messages import ChatRequest, ChatResponse
 from yuki.identity.canonical_repository import find_identity_binding
@@ -42,7 +43,6 @@ from yuki.persistence.models import (
     MemoryRebuildRunModel,
 )
 from yuki.persistence.repositories import EventLedgerRepository
-from yuki.services.concurrency import ConcurrencyManager
 
 
 class _ExtractionProvider(LLMProvider):
@@ -301,14 +301,14 @@ async def test_snapshot_keyset_is_stable_and_excludes_later_event(database: Data
         message_id="after-snapshot",
         occurred_at=occurred_at - timedelta(days=1),
     )
-    page_one = await ledger.list_rebuild_candidates(
+    page_one = await service.repository.list_candidates(
         run.selection,
         snapshot_max_event_id=run.snapshot_max_event_id,
         after_occurred_at=None,
         after_event_id=None,
         limit=1,
     )
-    page_two = await ledger.list_rebuild_candidates(
+    page_two = await service.repository.list_candidates(
         run.selection,
         snapshot_max_event_id=run.snapshot_max_event_id,
         after_occurred_at=page_one[-1].occurred_at,

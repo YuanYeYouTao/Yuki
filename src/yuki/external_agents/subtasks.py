@@ -40,7 +40,7 @@ _LISTED = ("permission_id", "kind", "tool", "received_at", "answer_at")
 
 
 def _service(control: Any) -> Any:
-    service = control.repository.database.external_agents
+    service = control.deployment.external_agents
     if service is None:
         raise ValueError("external_agent_unavailable")
     return service

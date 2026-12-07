@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from sqlalchemy import Table, func, or_, select, text, update
+from sqlalchemy import Table, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -151,8 +151,6 @@ class DreamRepository:
         if maximum_fact_id is not None:
             conditions.append(MemoryFactModel.id <= maximum_fact_id)
         async with optional_session(self.database, session, write=False) as active:
-            if session is None:
-                await active.execute(text("BEGIN"))
             candidates: list[DreamCandidate] = []
             eligible = 0
             missing = 0

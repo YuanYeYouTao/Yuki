@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from yuki.concurrency import ConcurrencyManager, RequestCancelledError
 from yuki.runtime.activation_bindings import ActiveWorkBindings
-from yuki.services.concurrency import ConcurrencyManager, RequestCancelledError
 
 
 async def test_exact_work_completions_survive_a_newer_scope_binding():

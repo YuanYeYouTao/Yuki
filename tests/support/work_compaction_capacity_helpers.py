@@ -13,7 +13,7 @@ from yuki.domain.messages import (
     ChatMessage,
 )
 from yuki.runtime.origin import TurnOrigin
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_source import parse_work_source
 from yuki.services.agent_runner import AgentRunner, AgentRuntime
@@ -32,13 +32,17 @@ async def _session(database, tmp_path, *, worker=False):
         assert await repository.valid(lease)
 
     control = WorkControl(
-        repository, lease, "capacity-test", message_source(trigger_event_id=1), validate
+        repository,
+        lease,
+        "capacity-test",
+        message_source(trigger_event_id=1),
+        validate,
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     control.current = await repository.accept(
         lease, source_key="capacity-test", source=control.source, goal="prepare an artifact"
     )
     if worker:
-        database.subagents_enabled = True
         from yuki.runtime.subagent_repository import SubagentRepository
 
         children = SubagentRepository(repository)
@@ -47,6 +51,7 @@ async def _session(database, tmp_path, *, worker=False):
             control.current["id"],
             "capacity-child",
             {"goal": "prepare an artifact"},
+            admission_enabled=True,
         )
         await repository.release(lease)
         child_lease = await children.acquire(identity)
@@ -62,6 +67,7 @@ async def _session(database, tmp_path, *, worker=False):
             current["source_key"],
             parse_work_source(current["source_json"]),
             validate_child,
+            deployment=WorkDeployment(subagents_enabled=True),
         )
         control.current = current
     task = ChatMessage("user", "Prepare the artifact and preserve the original instructions.")

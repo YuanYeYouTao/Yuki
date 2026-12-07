@@ -247,7 +247,6 @@ async def test_initiative_receipt_cannot_borrow_a_chat_event_source(database):
 
 
 async def test_separate_preparations_on_one_reader_do_not_share_unrelated_evidence(database):
-    from sqlalchemy import text
 
     repository = MemoryFactRepository(database)
     service = MemoryFactService(repository)
@@ -277,7 +276,6 @@ async def test_separate_preparations_on_one_reader_do_not_share_unrelated_eviden
             )
         )
     async with database.read_session() as reader:
-        await reader.execute(text("BEGIN"))
         first = await service.prepare_write(
             (saved[0].id,), copies=(((saved[0].id,), saved[0], None),), session=reader
         )

@@ -86,7 +86,7 @@ async def test_work_card_keeps_original_space_binding_after_telegram_group_migra
         )
     finally:
         await repository.release(lease)
-    works = ClientWorks(app_env.identity, app_env.gateway)
+    works = ClientWorks(app_env.identity, app_env.gateway, external_agents=None)
     before = await works.get(principal, accepted["id"])
     assert before["source"]["binding_id"] == original_id
 

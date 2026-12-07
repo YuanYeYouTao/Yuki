@@ -42,10 +42,10 @@ from yuki.social.db_models import SocialOperationModel
 
 if TYPE_CHECKING:
     from yuki.admin.config_service import RuntimeConfigService
+    from yuki.concurrency import ConcurrencyManager
     from yuki.conversation.scope_repository import ConversationScopeRepository
     from yuki.identity.routing import PresenceRouter
     from yuki.persistence.database import Database
-    from yuki.services.concurrency import ConcurrencyManager
     from yuki.services.turn_coordinator import ConversationTurnCoordinator
 
 logger = logging.getLogger(__name__)
