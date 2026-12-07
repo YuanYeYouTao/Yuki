@@ -497,11 +497,21 @@ class ApplicationContainer:
         self.plugin_events = plugins.events
         self.plugin_manager = plugins.manager
 
+        self.semantic_participation = SemanticParticipationService(
+            database=self.database,
+            settings=settings,
+            ledger=self.ledger,
+            runtime_config=self.runtime_config,
+            validate_turn_snapshot=self.chat.validate_turn_snapshot,
+            promote=self._promote_semantic_event,
+            traces=self.models.traces,
+        )
         self.config_files = ConfigFileService(
             settings,
             self.model_profiles,
             model_executor=self.models,
             web_module=web_module,
+            semantic=self.semantic_participation,
         )
 
         self.character = CharacterRepository(self.client_identity, settings)
@@ -527,16 +537,6 @@ class ApplicationContainer:
         )
         self.chat.set_plugin_tools(plugins.tools)
 
-        self.semantic_participation = SemanticParticipationService(
-            database=self.database,
-            settings=settings,
-            ledger=self.ledger,
-            runtime_config=self.runtime_config,
-            validate_turn_snapshot=self.chat.validate_turn_snapshot,
-            promote=self._promote_semantic_event,
-            traces=self.models.traces,
-        )
-        self.config_files.set_semantic_runtime(self.semantic_participation)
         self.autonomous_groups = AutonomousGroupService(
             settings=settings,
             runtime_config=self.runtime_config,

@@ -126,12 +126,13 @@ class ConfigFileService:
         *,
         model_executor: TaskModelExecutor | None = None,
         web_module: WebModule | None = None,
+        semantic: Any = None,
     ) -> None:
         self._settings = settings
         self._catalog = catalog
         self._model_executor = model_executor
         self._web_module = web_module
-        self._semantic: Any = None
+        self._semantic = semantic
         self._lock = asyncio.Lock()
         loaded_keys = (
             read_model_secrets(settings.model_profiles_file)[1]
@@ -159,9 +160,6 @@ class ConfigFileService:
             )
             identity.extend((connection, hashlib.sha256(key.encode()).hexdigest()))
         return tuple(identity)
-
-    def set_semantic_runtime(self, runtime: Any) -> None:
-        self._semantic = runtime
 
     @staticmethod
     def _semantic_from_raw(raw: Mapping[str, Any]) -> tuple[dict[str, Any] | None, bool]:
