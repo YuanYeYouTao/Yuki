@@ -1439,19 +1439,17 @@ class WorkRepository:
         await session.execute(
             update(scope).where(scope.c.conversation_id == conversation_id).values(**values)
         )
-        # Only the open Work this boundary cancels; finished workers keep their rows.
+        # Only the open Work this boundary cancels, read from the open-Work index;
+        # finished Work and their workers keep their rows.
+        cancelled = select(work.c.id).where(work.c.conversation_id == conversation_id, OPEN_WORK)
         await session.execute(
             update(children)
-            .where(
-                children.c.work_id.in_(
-                    select(work.c.id).where(work.c.conversation_id == conversation_id, OPEN_WORK)
-                )
-            )
+            .where(children.c.work_id.in_(cancelled))
             .values(owner=None, lease_until=0, cancel_epoch=children.c.cancel_epoch + 1)
         )
         await session.execute(
             update(work)
-            .where(work.c.conversation_id == conversation_id, OPEN_WORK)
+            .where(work.c.id.in_(cancelled))
             .values(
                 state="cancelled",
                 reason="hard_boundary",

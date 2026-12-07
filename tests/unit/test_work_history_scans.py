@@ -1,0 +1,164 @@
+"""Work writes and per-turn reads touch only the rows they decide on (#815).
+
+Failure cases written before the changes:
+
+* hard boundary (``/ai new``, ``/ai stop``): an open Work of the Conversation, in any
+  generation, stays open; a finished Work, its worker row or a consumed input is rewritten;
+  an open worker keeps its owner or lease; a pending or staged input of an older generation
+  stays pending; the Work update walks every finished Work of the Conversation instead of
+  the open-Work index.
+
+Plans come from the statements the real calls issue, explained on the same database.
+"""
+
+import sqlite3
+from contextlib import closing, contextmanager
+
+from sqlalchemy import event, insert, select, update
+from tests.support.social_identity_cases import social_env
+
+from yuki.conversation.canonical_db_models import CanonicalConversationModel
+from yuki.runtime.subagent_schema import children
+from yuki.runtime.work_repository import WorkRepository
+from yuki.runtime.work_schema_v1 import inputs, work
+
+
+def _work(identity, conversation, generation, state, parent=None):
+    return dict(
+        id=identity,
+        parent_work_id=parent,
+        conversation_id=conversation,
+        generation=generation,
+        source_key=f"source:{identity}",
+        source_json='{"origin":"user_message"}',
+        goal="original task",
+        state=state,
+        created=1.0,
+        updated=1.0,
+    )
+
+
+@contextmanager
+def _issued(database):
+    statements = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append((statement, parameters))
+
+    engine = database.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        yield statements
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+
+def _plan(database, statements, prefix):
+    sql, params = next((s, p) for s, p in statements if s.startswith(prefix))
+    path = database.url.removeprefix("sqlite+aiosqlite:///")
+    with closing(sqlite3.connect(path)) as connection:
+        return [row[3] for row in connection.execute(f"EXPLAIN QUERY PLAN {sql}", params)]
+
+
+async def _rows(database, table, order):
+    async with database.read_session() as reader:
+        return {
+            row[order]: dict(row) for row in (await reader.execute(select(table))).mappings().all()
+        }
+
+
+async def test_hard_boundary_rewrites_only_the_open_work_it_cancels(database, tmp_path):
+    env = await social_env(database, tmp_path)
+    conversation = env.context.conversation_id
+    async with database.immediate_session() as writer:
+        await writer.execute(
+            update(CanonicalConversationModel)
+            .where(CanonicalConversationModel.id == conversation)
+            .values(generation=3)
+        )
+        await writer.execute(
+            insert(work),
+            [
+                _work("finished", conversation, 1, "completed"),
+                _work("finished-worker", conversation, 1, "failed", "finished"),
+                _work("older-open", conversation, 2, "waiting_user"),
+                _work("open", conversation, 3, "running"),
+                _work("open-worker", conversation, 3, "waiting_external", "open"),
+                *(_work(f"history-{n}", conversation, 1, "cancelled") for n in range(20)),
+            ],
+        )
+        await writer.execute(
+            insert(children),
+            [
+                dict(
+                    work_id="finished-worker",
+                    source_key="w1",
+                    brief_json="{}",
+                    owner="old",
+                    lease_until=5.0,
+                ),
+                dict(
+                    work_id="open-worker",
+                    source_key="w2",
+                    brief_json="{}",
+                    owner="live",
+                    lease_until=9e9,
+                ),
+            ],
+        )
+        await writer.execute(
+            insert(inputs),
+            [
+                dict(
+                    conversation_id=conversation,
+                    generation=generation,
+                    source_key=key,
+                    work_id=owner,
+                    kind="message",
+                    state=state,
+                    created=1.0,
+                )
+                for key, generation, owner, state in (
+                    ("consumed", 1, "finished", "consumed"),
+                    ("older-pending", 2, "older-open", "pending"),
+                    ("staged", 3, "open", "staged"),
+                    ("pending", 3, "open", "pending"),
+                )
+            ],
+        )
+    before = {
+        "work": await _rows(database, work, "id"),
+        "children": await _rows(database, children, "work_id"),
+        "inputs": await _rows(database, inputs, "source_key"),
+    }
+
+    with _issued(database) as statements:
+        await WorkRepository(database).cancel(conversation, generation=4)
+
+    after = {
+        "work": await _rows(database, work, "id"),
+        "children": await _rows(database, children, "work_id"),
+        "inputs": await _rows(database, inputs, "source_key"),
+    }
+    cancelled = {"older-open", "open", "open-worker"}
+    for identity, row in after["work"].items():
+        if identity in cancelled:
+            previous = before["work"][identity]
+            assert (row["state"], row["reason"], row["revision"]) == (
+                "cancelled",
+                "hard_boundary",
+                previous["revision"] + 1,
+            )
+        else:
+            assert row == before["work"][identity]
+    assert after["children"]["finished-worker"] == before["children"]["finished-worker"]
+    worker = after["children"]["open-worker"]
+    assert (worker["owner"], worker["lease_until"], worker["cancel_epoch"]) == (None, 0, 1)
+    assert {key: row["state"] for key, row in after["inputs"].items()} == {
+        "consumed": "consumed",
+        "older-pending": "cancelled",
+        "staged": "cancelled",
+        "pending": "cancelled",
+    }
+    plan = _plan(database, statements, "UPDATE runtime_work SET")
+    assert any("ix_runtime_work_open_scope" in step for step in plan), plan
