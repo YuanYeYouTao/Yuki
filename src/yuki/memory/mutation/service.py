@@ -10,6 +10,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import Any
 
 from sqlalchemy import and_, delete, func, or_, select, update
@@ -205,6 +206,24 @@ class _AppliedMutation:
 
 
 @dataclass(frozen=True, slots=True)
+class _DreamAction:
+    """One Dream action on its checked current sources, inside the cluster writer."""
+
+    sources: tuple[MemoryFact, ...]
+    anchor: MemoryFact | None
+    content: str | None
+    importance: int | None
+    recompose_outputs: tuple[DreamRecomposePlan, ...]
+    bot_user_id: str
+    reason_code: str
+    session: AsyncSession
+
+
+# A Dream handler's output fact IDs and its receipt outcome.
+_DreamOutput = tuple[tuple[int, ...], MemoryMutationOutcome]
+
+
+@dataclass(frozen=True, slots=True)
 class PreparedMemoryMutation:
     """Reader-prepared domain mutation for one caller-owned atomic writer."""
 
@@ -321,50 +340,9 @@ class MemoryMutationService:
     ) -> DreamMutationResult:
         """Apply one already-validated Dream action inside its cluster transaction."""
 
-        current_by_id = {
-            fact.id: fact
-            for fact in await self._facts.repository.get_facts(
-                tuple(snapshot.id for snapshot in source_facts), session=session
-            )
-        }
-        current: list[MemoryFact] = []
-        for snapshot in source_facts:
-            fact = current_by_id.get(snapshot.id)
-            if fact is None or fact.status not in {MemoryStatus.ACTIVE, MemoryStatus.CONTESTED}:
-                raise ValueError("dream source changed before commit")
-            current.append(fact)
-        sources = tuple(current)
-        partition = self._dream_partition(sources[0])
-        if any(
-            item.kind != sources[0].kind for item in sources[1:]
-        ) or not await self._facts.same_targets(sources, session=session):
-            raise ValueError("dream mutation cannot cross memory partitions")
-        explicit = tuple(item for item in sources if self._dream_explicit(item))
-        if (
-            operation_type
-            in {
-                DreamOperationType.CONTEST,
-                DreamOperationType.SYNTHESIZE,
-                DreamOperationType.RECOMPOSE,
-            }
-            and explicit
-        ):
-            raise ValueError("dream cannot modify an explicit memory anchor")
-        if operation_type is DreamOperationType.MERGE and len(explicit) > 1:
-            raise ValueError("dream cannot merge two explicit memory anchors")
-
-        anchor = next((item for item in sources if item.id == anchor_fact_id), None)
-        if operation_type in {
-            DreamOperationType.MERGE,
-            DreamOperationType.SYNTHESIZE,
-            DreamOperationType.RECOMPOSE,
-            DreamOperationType.RESOLVE,
-        }:
-            if anchor is None:
-                raise ValueError("dream mutation anchor is missing")
-            if explicit and anchor.id != explicit[0].id:
-                raise ValueError("an explicit memory must remain the dream anchor")
-
+        sources, anchor = await self._dream_sources(
+            operation_type, source_facts, anchor_fact_id, session=session
+        )
         requested, applied = self._dream_receipt_operations(operation_type)
         fingerprint = _fingerprint(
             {
@@ -383,10 +361,7 @@ class MemoryMutationService:
                 ],
             }
         )
-        existing = await self._receipts.find(
-            idempotency_key=fingerprint,
-            session=session,
-        )
+        existing = await self._receipts.find(idempotency_key=fingerprint, session=session)
         if existing is not None:
             return DreamMutationResult(
                 operation_id=dream_operation_id,
@@ -397,12 +372,13 @@ class MemoryMutationService:
                 added_relation_ids=(),
                 changed=False,
             )
-        target_fingerprint = hashlib.sha256(repr(partition).encode()).hexdigest()
         receipt = await self._receipts.reserve_dream(
             mutation_id=mutation_id or str(uuid.uuid4()),
             idempotency_key=fingerprint,
             claim_fingerprint=fingerprint,
-            target_fingerprint=target_fingerprint,
+            target_fingerprint=hashlib.sha256(
+                repr(self._dream_partition(sources[0])).encode()
+            ).hexdigest(),
             dream_operation_id=dream_operation_id,
             conversation_key=f"memory-dream:{bot_user_id}:{run_public_id}",
             current_group_id=sources[0].group_id or sources[0].visibility_group_id,
@@ -418,266 +394,21 @@ class MemoryMutationService:
             for fact_id in source_ids
         }
         before_relation_offset = len(session.info["memory_added_relation_ids"])
-        changed = False
-        output_fact_ids: tuple[int, ...] = (anchor.id,) if anchor is not None else (sources[0].id,)
-        outcome = MemoryMutationOutcome.NO_CHANGE
         reason_code = f"memory_dream_{operation_type.value}"
-
-        if operation_type is DreamOperationType.KEEP:
-            output_fact_ids = (sources[0].id,)
-        elif operation_type is DreamOperationType.MERGE:
-            assert anchor is not None
-            for source in sources:
-                if source.id == anchor.id:
-                    continue
-                merged = await self._facts.merge_facts(
-                    source.id,
-                    anchor.id,
-                    actor_user_id=bot_user_id,
-                    source_evidence=await self._dream_evidence_bundle((source,), session=session),
-                    confirmed_at=max(item.last_confirmed_at for item in sources),
-                    session=session,
-                )
-                changed = changed or merged is not None
-            output_fact_ids = (anchor.id,)
-            outcome = MemoryMutationOutcome.COMMITTED if changed else outcome
-        elif operation_type is DreamOperationType.SYNTHESIZE:
-            assert anchor is not None
-            normalized = normalize_memory_text(content or "")
-            if not normalized:
-                raise ValueError("dream synthesis content cannot be empty")
-            for source in sources:
-                await self._facts.repository.transition(
-                    source.id,
-                    status=MemoryStatus.SUPERSEDED,
-                    conflict_state=MemoryConflictState.CLEAR,
-                    invalidated_reason=None,
-                    action=MemoryStateAction.SUPERSEDED,
-                    reason_code=reason_code,
-                    source_event_id=None,
-                    actor_user_id=bot_user_id,
-                    session=session,
-                )
-            replacement = anchor.model_copy(
-                update={
-                    "content": normalized,
-                    "importance": importance or anchor.importance,
-                    "status": MemoryStatus.ACTIVE,
-                    "conflict_state": MemoryConflictState.CLEAR,
-                    "invalidated_reason": None,
-                    "last_audited_at": None,
-                    "valid_from": min(
-                        (item.valid_from for item in sources if item.valid_from is not None),
-                        default=anchor.valid_from,
-                    ),
-                    "valid_until": (
-                        None
-                        if any(item.valid_until is None for item in sources)
-                        else max(
-                            item.valid_until for item in sources if item.valid_until is not None
-                        )
-                    ),
-                }
-            )
-            created = await self._facts.repository.create_fact(
-                replacement,
-                normalized_content=normalized.casefold(),
-                supersedes_id=anchor.id,
-                recorded_at=datetime.now(UTC),
-                session=session,
-            )
-            evidence = await self._dream_evidence_bundle(sources, session=session)
-            await self._facts.append_evidence_bundle(
-                created.id,
-                evidence,
-                confirmed_at=max(item.last_confirmed_at for item in sources),
-                session=session,
-            )
-            await self._facts.repository.record_created(
-                created.id,
-                status=MemoryStatus.ACTIVE,
-                conflict_state=MemoryConflictState.CLEAR,
+        output_fact_ids, outcome = await self._dream_handlers[operation_type](
+            self,
+            _DreamAction(
+                sources=sources,
+                anchor=anchor,
+                content=content,
+                importance=importance,
+                recompose_outputs=recompose_outputs,
+                bot_user_id=bot_user_id,
                 reason_code=reason_code,
-                source_event_id=None,
-                actor_user_id=bot_user_id,
                 session=session,
-            )
-            for source in sources:
-                await self._facts.repository.add_relation(
-                    source_fact_id=source.id,
-                    target_fact_id=created.id,
-                    relation_type=MemoryFactRelationType.REFINES,
-                    confidence=1.0,
-                    source_event_id=None,
-                    session=session,
-                )
-            output_fact_ids = (created.id,)
-            changed = True
-            outcome = MemoryMutationOutcome.COMMITTED
-        elif operation_type is DreamOperationType.RECOMPOSE:
-            assert anchor is not None
-            source_by_id = {item.id: item for item in sources}
-            referenced = {
-                source.id for output in recompose_outputs for source in output.source_facts
-            }
-            normalized_outputs = tuple(
-                normalize_memory_text(output.content) for output in recompose_outputs
-            )
-            if any(not item for item in normalized_outputs):
-                raise ValueError("dream recompose content cannot be empty")
-            for source in sources:
-                if source.id not in referenced:
-                    continue
-                await self._facts.repository.transition(
-                    source.id,
-                    status=MemoryStatus.SUPERSEDED,
-                    conflict_state=MemoryConflictState.CLEAR,
-                    invalidated_reason=None,
-                    action=MemoryStateAction.SUPERSEDED,
-                    reason_code=reason_code,
-                    source_event_id=None,
-                    actor_user_id=bot_user_id,
-                    session=session,
-                )
-            created_ids: list[int] = []
-            for output, normalized in zip(recompose_outputs, normalized_outputs, strict=True):
-                output_sources = tuple(source_by_id[item.id] for item in output.source_facts)
-                output_anchor = self.select_dream_anchor(output_sources)
-                replacement = output_anchor.model_copy(
-                    update={
-                        "content": normalized,
-                        "title": (
-                            output.focus if output_anchor.kind is MemoryKind.EPISODE else None
-                        ),
-                        "importance": output.importance,
-                        "status": MemoryStatus.ACTIVE,
-                        "conflict_state": MemoryConflictState.CLEAR,
-                        "invalidated_reason": None,
-                        "last_audited_at": None,
-                        "valid_from": min(
-                            (
-                                item.valid_from
-                                for item in output_sources
-                                if item.valid_from is not None
-                            ),
-                            default=output_anchor.valid_from,
-                        ),
-                        "valid_until": (
-                            None
-                            if any(item.valid_until is None for item in output_sources)
-                            else max(
-                                item.valid_until
-                                for item in output_sources
-                                if item.valid_until is not None
-                            )
-                        ),
-                    }
-                )
-                created = await self._facts.repository.create_fact(
-                    replacement,
-                    normalized_content=normalized.casefold(),
-                    supersedes_id=output_anchor.id,
-                    recorded_at=datetime.now(UTC),
-                    session=session,
-                )
-                evidence = await self._dream_evidence_bundle(output_sources, session=session)
-                await self._facts.append_evidence_bundle(
-                    created.id,
-                    evidence,
-                    confirmed_at=max(item.last_confirmed_at for item in output_sources),
-                    session=session,
-                )
-                await self._facts.repository.record_created(
-                    created.id,
-                    status=MemoryStatus.ACTIVE,
-                    conflict_state=MemoryConflictState.CLEAR,
-                    reason_code=reason_code,
-                    source_event_id=None,
-                    actor_user_id=bot_user_id,
-                    session=session,
-                )
-                for source in output_sources:
-                    await self._facts.repository.add_relation(
-                        source_fact_id=source.id,
-                        target_fact_id=created.id,
-                        relation_type=MemoryFactRelationType.REFINES,
-                        confidence=1.0,
-                        source_event_id=None,
-                        session=session,
-                    )
-                created_ids.append(
-                    created.id,
-                )
-            output_fact_ids = tuple(created_ids)
-            changed = True
-            outcome = MemoryMutationOutcome.COMMITTED
-        elif operation_type is DreamOperationType.CONTEST:
-            for source in sources:
-                changed = (
-                    await self._facts.contest_fact(
-                        source.id,
-                        reason_code=reason_code,
-                        actor_user_id=bot_user_id,
-                        session=session,
-                    )
-                    or changed
-                )
-            for index, source in enumerate(sources):
-                for target in sources[index + 1 :]:
-                    await self._facts.repository.add_relation(
-                        source_fact_id=source.id,
-                        target_fact_id=target.id,
-                        relation_type=MemoryFactRelationType.CONTRADICTS,
-                        confidence=1.0,
-                        source_event_id=None,
-                        session=session,
-                    )
-            output_fact_ids = (sources[0].id,)
-            outcome = MemoryMutationOutcome.COMMITTED_AS_CONTESTED if changed else outcome
-        elif operation_type is DreamOperationType.RESOLVE:
-            assert anchor is not None
-            for source in sources:
-                if source.id == anchor.id:
-                    continue
-                if self._dream_explicit(
-                    source,
-                ):
-                    raise ValueError("dream cannot invalidate an explicit memory")
-                await self._facts.repository.add_relation(
-                    source_fact_id=source.id,
-                    target_fact_id=anchor.id,
-                    relation_type=MemoryFactRelationType.CONTRADICTS,
-                    confidence=1.0,
-                    source_event_id=None,
-                    session=session,
-                )
-                changed = (
-                    await self._facts.invalidate_fact(
-                        source.id,
-                        reason=MemoryInvalidationReason.CONFLICT_RESOLUTION,
-                        actor_user_id=bot_user_id,
-                        session=session,
-                    )
-                    or changed
-                )
-            if not self._dream_explicit(anchor) and (
-                anchor.status is MemoryStatus.CONTESTED
-                or anchor.conflict_state is MemoryConflictState.CONTESTED
-            ):
-                await self._facts.repository.transition(
-                    anchor.id,
-                    status=MemoryStatus.ACTIVE,
-                    conflict_state=MemoryConflictState.CLEAR,
-                    invalidated_reason=None,
-                    action=MemoryStateAction.CONFLICT_CLEARED,
-                    reason_code=reason_code,
-                    source_event_id=None,
-                    actor_user_id=bot_user_id,
-                    session=session,
-                )
-                changed = True
-            output_fact_ids = (anchor.id,)
-            outcome = MemoryMutationOutcome.COMMITTED if changed else outcome
+            ),
+        )
+        changed = outcome is not MemoryMutationOutcome.NO_CHANGE
 
         affected_ids = tuple(dict.fromkeys((*source_ids, *output_fact_ids)))
         added_evidence_ids = tuple(
@@ -708,6 +439,305 @@ class MemoryMutationService:
             added_relation_ids=added_relation_ids,
             changed=changed,
         )
+
+    async def _dream_sources(
+        self,
+        operation_type: DreamOperationType,
+        source_facts: tuple[MemoryFact, ...],
+        anchor_fact_id: int | None,
+        *,
+        session: AsyncSession,
+    ) -> tuple[tuple[MemoryFact, ...], MemoryFact | None]:
+        """The current sources and anchor, refused when this action may not change them."""
+
+        current_by_id = {
+            fact.id: fact
+            for fact in await self._facts.repository.get_facts(
+                tuple(snapshot.id for snapshot in source_facts), session=session
+            )
+        }
+        current: list[MemoryFact] = []
+        for snapshot in source_facts:
+            fact = current_by_id.get(snapshot.id)
+            if fact is None or fact.status not in {MemoryStatus.ACTIVE, MemoryStatus.CONTESTED}:
+                raise ValueError("dream source changed before commit")
+            current.append(fact)
+        sources = tuple(current)
+        first = sources[0]
+        same_kind = all(item.kind == first.kind for item in sources[1:])
+        if not same_kind or not await self._facts.same_targets(sources, session=session):
+            raise ValueError("dream mutation cannot cross memory partitions")
+        explicit = tuple(item for item in sources if self._dream_explicit(item))
+        if (
+            operation_type
+            in {
+                DreamOperationType.CONTEST,
+                DreamOperationType.SYNTHESIZE,
+                DreamOperationType.RECOMPOSE,
+            }
+            and explicit
+        ):
+            raise ValueError("dream cannot modify an explicit memory anchor")
+        if operation_type is DreamOperationType.MERGE and len(explicit) > 1:
+            raise ValueError("dream cannot merge two explicit memory anchors")
+
+        anchor = next((item for item in sources if item.id == anchor_fact_id), None)
+        if operation_type in {
+            DreamOperationType.MERGE,
+            DreamOperationType.SYNTHESIZE,
+            DreamOperationType.RECOMPOSE,
+            DreamOperationType.RESOLVE,
+        }:
+            if anchor is None:
+                raise ValueError("dream mutation anchor is missing")
+            if explicit and anchor.id != explicit[0].id:
+                raise ValueError("an explicit memory must remain the dream anchor")
+        return sources, anchor
+
+    # Each Dream action's handler changes the checked sources and returns its output fact IDs
+    # and receipt outcome; the action changed something exactly when that outcome is not
+    # NO_CHANGE. Handlers run after the shared checks and receipt reservation.
+
+    async def _dream_keep(self, action: _DreamAction) -> _DreamOutput:
+        """keep: nothing changes; the first source is the output."""
+        return (action.sources[0].id,), MemoryMutationOutcome.NO_CHANGE
+
+    async def _dream_merge(self, action: _DreamAction) -> _DreamOutput:
+        """merge: every other source merges into the anchor with its own evidence."""
+        anchor = action.anchor
+        assert anchor is not None
+        changed = False
+        for source in action.sources:
+            if source.id == anchor.id:
+                continue
+            merged = await self._facts.merge_facts(
+                source.id,
+                anchor.id,
+                actor_user_id=action.bot_user_id,
+                source_evidence=await self._dream_evidence_bundle(
+                    (source,), session=action.session
+                ),
+                confirmed_at=max(item.last_confirmed_at for item in action.sources),
+                session=action.session,
+            )
+            changed = changed or merged is not None
+        return (anchor.id,), (
+            MemoryMutationOutcome.COMMITTED if changed else MemoryMutationOutcome.NO_CHANGE
+        )
+
+    async def _dream_synthesize(self, action: _DreamAction) -> _DreamOutput:
+        """synthesize: one new fact on the anchor's identity supersedes every source."""
+        anchor = action.anchor
+        assert anchor is not None
+        normalized = normalize_memory_text(action.content or "")
+        if not normalized:
+            raise ValueError("dream synthesis content cannot be empty")
+        await self._dream_supersede(action.sources, action)
+        created = await self._dream_output(
+            action,
+            anchor,
+            action.sources,
+            content=normalized,
+            importance=action.importance or anchor.importance,
+        )
+        return (created,), MemoryMutationOutcome.COMMITTED
+
+    async def _dream_recompose(self, action: _DreamAction) -> _DreamOutput:
+        """recompose: one new fact per output supersedes the sources the outputs name."""
+        source_by_id = {item.id: item for item in action.sources}
+        referenced = {
+            source.id for output in action.recompose_outputs for source in output.source_facts
+        }
+        normalized_outputs = tuple(
+            normalize_memory_text(output.content) for output in action.recompose_outputs
+        )
+        if any(not item for item in normalized_outputs):
+            raise ValueError("dream recompose content cannot be empty")
+        await self._dream_supersede(
+            tuple(source for source in action.sources if source.id in referenced), action
+        )
+        created_ids: list[int] = []
+        for output, normalized in zip(action.recompose_outputs, normalized_outputs, strict=True):
+            output_sources = tuple(source_by_id[item.id] for item in output.source_facts)
+            output_anchor = self.select_dream_anchor(output_sources)
+            created_ids.append(
+                await self._dream_output(
+                    action,
+                    output_anchor,
+                    output_sources,
+                    content=normalized,
+                    title=output.focus if output_anchor.kind is MemoryKind.EPISODE else None,
+                    importance=output.importance,
+                )
+            )
+        return tuple(created_ids), MemoryMutationOutcome.COMMITTED
+
+    async def _dream_contest(self, action: _DreamAction) -> _DreamOutput:
+        """contest: every source is contested and every pair contradicts."""
+        changed = False
+        for source in action.sources:
+            changed = (
+                await self._facts.contest_fact(
+                    source.id,
+                    reason_code=action.reason_code,
+                    actor_user_id=action.bot_user_id,
+                    session=action.session,
+                )
+                or changed
+            )
+        for index, source in enumerate(action.sources):
+            for target in action.sources[index + 1 :]:
+                await self._facts.repository.add_relation(
+                    source_fact_id=source.id,
+                    target_fact_id=target.id,
+                    relation_type=MemoryFactRelationType.CONTRADICTS,
+                    confidence=1.0,
+                    source_event_id=None,
+                    session=action.session,
+                )
+        return (action.sources[0].id,), (
+            MemoryMutationOutcome.COMMITTED_AS_CONTESTED
+            if changed
+            else MemoryMutationOutcome.NO_CHANGE
+        )
+
+    async def _dream_resolve(self, action: _DreamAction) -> _DreamOutput:
+        """resolve: every other source contradicts the anchor and is invalidated."""
+        anchor = action.anchor
+        assert anchor is not None
+        changed = False
+        for source in action.sources:
+            if source.id == anchor.id:
+                continue
+            if self._dream_explicit(source):
+                raise ValueError("dream cannot invalidate an explicit memory")
+            await self._facts.repository.add_relation(
+                source_fact_id=source.id,
+                target_fact_id=anchor.id,
+                relation_type=MemoryFactRelationType.CONTRADICTS,
+                confidence=1.0,
+                source_event_id=None,
+                session=action.session,
+            )
+            changed = (
+                await self._facts.invalidate_fact(
+                    source.id,
+                    reason=MemoryInvalidationReason.CONFLICT_RESOLUTION,
+                    actor_user_id=action.bot_user_id,
+                    session=action.session,
+                )
+                or changed
+            )
+        if not self._dream_explicit(anchor) and (
+            anchor.status is MemoryStatus.CONTESTED
+            or anchor.conflict_state is MemoryConflictState.CONTESTED
+        ):
+            await self._facts.repository.transition(
+                anchor.id,
+                status=MemoryStatus.ACTIVE,
+                conflict_state=MemoryConflictState.CLEAR,
+                invalidated_reason=None,
+                action=MemoryStateAction.CONFLICT_CLEARED,
+                reason_code=action.reason_code,
+                source_event_id=None,
+                actor_user_id=action.bot_user_id,
+                session=action.session,
+            )
+            changed = True
+        return (anchor.id,), (
+            MemoryMutationOutcome.COMMITTED if changed else MemoryMutationOutcome.NO_CHANGE
+        )
+
+    _dream_handlers = MappingProxyType(
+        {
+            DreamOperationType.KEEP: _dream_keep,
+            DreamOperationType.MERGE: _dream_merge,
+            DreamOperationType.SYNTHESIZE: _dream_synthesize,
+            DreamOperationType.RECOMPOSE: _dream_recompose,
+            DreamOperationType.CONTEST: _dream_contest,
+            DreamOperationType.RESOLVE: _dream_resolve,
+        }
+    )
+
+    async def _dream_supersede(self, sources: tuple[MemoryFact, ...], action: _DreamAction) -> None:
+        for source in sources:
+            await self._facts.repository.transition(
+                source.id,
+                status=MemoryStatus.SUPERSEDED,
+                conflict_state=MemoryConflictState.CLEAR,
+                invalidated_reason=None,
+                action=MemoryStateAction.SUPERSEDED,
+                reason_code=action.reason_code,
+                source_event_id=None,
+                actor_user_id=action.bot_user_id,
+                session=action.session,
+            )
+
+    async def _dream_output(
+        self,
+        action: _DreamAction,
+        anchor: MemoryFact,
+        sources: tuple[MemoryFact, ...],
+        *,
+        content: str,
+        **written: object,
+    ) -> int:
+        """A new fact on the anchor's identity that refines its sources and keeps their evidence.
+
+        ``written`` holds the other fields the model wrote: importance, and title for recompose.
+        """
+        replacement = anchor.model_copy(
+            update={
+                "content": content,
+                **written,
+                "status": MemoryStatus.ACTIVE,
+                "conflict_state": MemoryConflictState.CLEAR,
+                "invalidated_reason": None,
+                "last_audited_at": None,
+                "valid_from": min(
+                    (item.valid_from for item in sources if item.valid_from is not None),
+                    default=anchor.valid_from,
+                ),
+                "valid_until": (
+                    None
+                    if any(item.valid_until is None for item in sources)
+                    else max(item.valid_until for item in sources if item.valid_until is not None)
+                ),
+            }
+        )
+        created = await self._facts.repository.create_fact(
+            replacement,
+            normalized_content=content.casefold(),
+            supersedes_id=anchor.id,
+            recorded_at=datetime.now(UTC),
+            session=action.session,
+        )
+        evidence = await self._dream_evidence_bundle(sources, session=action.session)
+        await self._facts.append_evidence_bundle(
+            created.id,
+            evidence,
+            confirmed_at=max(item.last_confirmed_at for item in sources),
+            session=action.session,
+        )
+        await self._facts.repository.record_created(
+            created.id,
+            status=MemoryStatus.ACTIVE,
+            conflict_state=MemoryConflictState.CLEAR,
+            reason_code=action.reason_code,
+            source_event_id=None,
+            actor_user_id=action.bot_user_id,
+            session=action.session,
+        )
+        for source in sources:
+            await self._facts.repository.add_relation(
+                source_fact_id=source.id,
+                target_fact_id=created.id,
+                relation_type=MemoryFactRelationType.REFINES,
+                confidence=1.0,
+                source_event_id=None,
+                session=action.session,
+            )
+        return created.id
 
     async def prepare_dream_rollback(
         self,
