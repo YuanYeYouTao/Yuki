@@ -35,7 +35,7 @@ from yuki.domain.conversations import ScopeType
 from yuki.identity.db_models import CanonicalSpaceModel, SpaceBindingModel
 from yuki.persistence.models import ChatEventModel
 from yuki.services.participation_feedback import admission_unit_binding
-from yuki.services.participation_identity import actor_identity
+from yuki.services.participation_scope import actor_identity, sources_current
 from yuki.services.participation_trace import TracedSemanticObserver
 
 
@@ -110,7 +110,7 @@ async def test_current_merge_quiet_cannot_be_overridden_by_original_stay_or_late
         assert item.controller.observe_unit_hint(ua, report(accepted_a.admission, ea, "stay", 2))
         c = await append(host, a, "1002")
         assert await host.continuation_for_event(c.id) is None
-        identity = await actor_identity(host, item)
+        identity = await actor_identity(host.database, item)
         current = item.controller.participating_units(time.time(), actor_identity=identity)
         assert len(current) == 1 and current[0].engage == "quiet"
         assert (
@@ -167,7 +167,7 @@ async def test_merged_new_actor_has_one_original_admission_and_cold_progress_aft
             ]
             == before
         )
-        identity = await actor_identity(host, restored)
+        identity = await actor_identity(host.database, restored)
         current = restored.controller.participating_units(time.time(), actor_identity=identity)
         assert len(current) == 1
         assert [
@@ -347,7 +347,7 @@ async def test_unadmitted_same_person_invitation_keeps_release_after_newer_sourc
         async def interpret(row, interaction, sequence):
             await _item(host, row)
             focus = item.controller.state.events[f"event:{row.id}"]
-            identity = await actor_identity(host, item)
+            identity = await actor_identity(host.database, item)
             snapshot = item.controller.freeze_observation(
                 Snapshot(
                     scope=item.scene.scope,
@@ -382,7 +382,7 @@ async def test_unadmitted_same_person_invitation_keeps_release_after_newer_sourc
             # actual stop boundary and SeenSource remain retained facts.
             item.controller.state.events.pop(stop.ref.event_id)
 
-        identity = await actor_identity(host, item)
+        identity = await actor_identity(host.database, item)
         assert {identity(row.author_person_id) for row in (a, b, c)} == {c.author_person_id}
 
         async with database.immediate_session() as writer:
@@ -391,7 +391,9 @@ async def test_unadmitted_same_person_invitation_keeps_release_after_newer_sourc
                 .where(ChatEventModel.id == c.id)
                 .values(suppression_status="duplicate", utterance_fingerprint="f" * 64)
             )
-        assert not (await host._sources_current(item, (invitation_c.ref,)))[invitation_c.ref]
+        assert not (await sources_current(host.database, item, (invitation_c.ref,)))[
+            invitation_c.ref
+        ]
         remaining = item.controller.state.boundaries[stop.ref.event_id]
         assert remaining.released_by == invitation_b.ref
         assert item.controller.state.events[invitation_b.ref.event_id].author == b.author_person_id

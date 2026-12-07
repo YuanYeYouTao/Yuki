@@ -25,6 +25,7 @@ from yuki.domain.messages import ChatMessage, ChatResponse
 from yuki.persistence.models import ChatEventModel
 from yuki.services.main_agent_backend import MainAgentBackend
 from yuki.services.participation_feedback import sync_scope_effects
+from yuki.services.participation_scope import sources_current
 from yuki.social.db_models import SocialOperationModel
 
 
@@ -94,7 +95,7 @@ async def test_inflight_quiet_cannot_erase_withdrawal_after_digest_returns(
         )
         async with database.immediate_session() as writer:
             writer.add(receipt)
-        await sync_scope_effects(host, item)
+        await sync_scope_effects(host.database, item)
         await host._save(item)
 
         chat, provider, tool_runtime, runtime, _ = await ordinary_backend(
@@ -135,7 +136,7 @@ async def test_inflight_quiet_cannot_erase_withdrawal_after_digest_returns(
                 .where(ChatEventModel.id == visible.id)
                 .values(content="temporarily changed source")
             )
-        assert not (await host._sources_current(item, (ref,)))[ref]
+        assert not (await sources_current(host.database, item, (ref,)))[ref]
         await host._save(item)
         async with database.immediate_session() as writer:
             await writer.execute(

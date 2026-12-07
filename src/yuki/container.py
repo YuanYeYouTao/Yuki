@@ -531,10 +531,10 @@ class ApplicationContainer:
         )
         self.config_files.set_semantic_runtime(self.semantic_participation)
         self.autonomous_groups = AutonomousGroupService(
-            chat=self.chat,
+            settings=settings,
             runtime_config=self.runtime_config,
             admission_features=conversation.admission_features,
-            turn_coordinator=self.turn_coordinator,
+            event_publisher=self.plugin_events,
             admission_signals=plugins.admission_signals,
             participation=self.semantic_participation,
         )

@@ -48,7 +48,11 @@ from yuki.persistence.models import (
     MemoryToolReceiptModel,
 )
 from yuki.runtime.work_schema_v1 import work
-from yuki.services import semantic_participation
+from yuki.services import (
+    participation_feedback,
+    participation_scope,
+    semantic_participation,
+)
 from yuki.tool_results.recorder import ToolReceiptRepository
 
 
@@ -422,14 +426,14 @@ async def test_memory_revision_entries_keep_visibility_without_count_projection(
     stage = ContextVar("revision_validation_stage", default=None)
     revision_reads = []
     service = semantic_participation.SemanticParticipationService
-    source_check = service._sources_current
+    source_check = participation_scope.sources_current
     dispatch = service._dispatch
-    revision_query = semantic_participation.read_self_initiative_revisions
+    revision_query = participation_scope.read_self_initiative_revisions
 
-    async def trace_source_check(self, *args, **kwargs):
+    async def trace_source_check(*args, **kwargs):
         token = stage.set("sources_current")
         try:
-            return await source_check(self, *args, **kwargs)
+            return await source_check(*args, **kwargs)
         finally:
             stage.reset(token)
 
@@ -456,11 +460,11 @@ async def test_memory_revision_entries_keep_visibility_without_count_projection(
             revision_reads.append((stage.get(), result, statements))
         return result
 
-    monkeypatch.setattr(service, "_sources_current", trace_source_check)
+    for module in (semantic_participation, participation_feedback):
+        monkeypatch.setattr(module, "sources_current", trace_source_check)
     monkeypatch.setattr(service, "_dispatch", trace_dispatch)
-    monkeypatch.setattr(
-        semantic_participation, "read_self_initiative_revisions", trace_revision_query
-    )
+    for module in (semantic_participation, participation_scope):
+        monkeypatch.setattr(module, "read_self_initiative_revisions", trace_revision_query)
     if entry == "sources_current":
         await basis_case.test_writer_rechecks_legacy_memory_basis_after_preparation(
             database, tmp_path, latency_evidence, "none"

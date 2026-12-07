@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Awaitable, Callable, Container, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 from pydantic import ValidationError
 from sqlalchemy import func, literal, or_, select, text
@@ -18,18 +19,16 @@ from yuki_participation.self_report import SelfReport
 
 from yuki.conversation.autonomy_binding import AcceptedInitiative, AutonomyOwner
 from yuki.conversation.autonomy_db_models import InitiativeFeedbackModel, InitiativeRunModel
+from yuki.conversation.autonomy_repository import AutonomyRepository
 from yuki.conversation.ordinary_admission import OrdinaryAdmission, OrdinaryAdmissionRepository
 from yuki.execution_trace.db_models import ExecutionTraceStateModel
+from yuki.persistence.database import Database
 from yuki.persistence.models import ChatEventModel, MemoryToolReceiptModel
 from yuki.runtime.work_schema_v1 import journal, work
 from yuki.runtime.work_tree import ancestors, rooted_tree
+from yuki.services.participation_scope import ScopeSession, sources_current
 from yuki.social.db_models import SocialOperationModel
 from yuki.time.formatting import stored_utc
-
-if TYPE_CHECKING:
-    from yuki_participation.participation import UnitBinding
-
-    from yuki.services.semantic_participation import SemanticParticipationService, _Session
 
 _ACTIVE = {"accepted", "running"}
 _SEND_ACTIONS = {"send_message", "send_file_caption"}
@@ -67,9 +66,9 @@ def admission_unit_binding(admission: OrdinaryAdmission) -> UnitBinding | None:
 
 
 async def _ordinary_bindings(
-    service: SemanticParticipationService, item: _Session, rows: list[SocialOperationModel]
+    database: Database, item: ScopeSession, rows: list[SocialOperationModel]
 ) -> dict[str, tuple[OrdinaryAdmission, UnitBinding]]:
-    repository = OrdinaryAdmissionRepository(service.database)
+    repository = OrdinaryAdmissionRepository(database)
     prepared: dict[str, tuple[OrdinaryAdmission, UnitBinding]] = {}
     prefix = f"{item.scene.conversation_id}:event:"
     turns = {}
@@ -80,7 +79,7 @@ async def _ordinary_bindings(
         turns[int(event_id)] = turn
     if not turns:
         return prepared
-    async with service.database.read_session() as session:
+    async with database.read_session() as session:
         await session.execute(text("BEGIN"))
         admissions: list[OrdinaryAdmission] = []
         ids = tuple(turns)
@@ -114,8 +113,12 @@ async def _ordinary_bindings(
         # cold hydration leave this association unknown; invalidating an unseen
         # ref would poison its first real event.
         valid = (
-            await service._sources_current(
-                item, verifiable, session=session, source_revisions=source_revisions
+            await sources_current(
+                database,
+                item,
+                verifiable,
+                session=session,
+                source_revisions=source_revisions,
             )
             if verifiable
             else {}
@@ -201,10 +204,8 @@ def _logical_social_effects(
     return result
 
 
-async def _scope_social_rows(
-    service: SemanticParticipationService, conversation_id: str
-) -> list[SocialOperationModel]:
-    async with service.database.read_session() as session:
+async def scope_social_rows(database: Database, conversation_id: str) -> list[SocialOperationModel]:
+    async with database.read_session() as session:
         await session.execute(text("BEGIN"))
         rows = list(
             await session.scalars(
@@ -257,15 +258,15 @@ async def _scope_social_rows(
 
 
 async def sync_scope_effects(
-    service: SemanticParticipationService,
-    item: _Session,
+    database: Database,
+    item: ScopeSession,
     *,
     rows: list[SocialOperationModel] | None = None,
     apply_committed: bool = True,
 ) -> None:
     """Call once per active scope/tick, including legacy-only scopes, before rate integration."""
     if rows is None:
-        rows = await _scope_social_rows(service, item.scene.conversation_id)
+        rows = await scope_social_rows(database, item.scene.conversation_id)
     current = [
         row for row in rows if row.target_kind == "space" and row.target_id == item.scene.space_id
     ]
@@ -276,11 +277,11 @@ async def sync_scope_effects(
     if item.social_effects is None or item.social_effects[0] != proof:
         item.social_effects = proof, _logical_social_effects(current)
     effects = item.social_effects[1]
-    ordinary = await _ordinary_bindings(service, item, current)
+    ordinary = await _ordinary_bindings(database, item, current)
     initiative_ids = {run for run, _ in effects.values() if not run.startswith("social-run:")}
     valid_run_rows = []
     if initiative_ids:
-        async with service.database.read_session() as session:
+        async with database.read_session() as session:
             valid_run_rows = list(
                 await session.scalars(
                     select(InitiativeRunModel).where(
@@ -305,7 +306,7 @@ async def sync_scope_effects(
     )
     valid_anchors: dict[SourceRef, bool] = {}
     if output_ids and ordinary:
-        async with service.database.read_session() as session:
+        async with database.read_session() as session:
             await session.execute(text("BEGIN"))
             for start in range(0, len(output_ids), 128):
                 valid_outputs.update(
@@ -320,7 +321,7 @@ async def sync_scope_effects(
                     )
                 )
             valid_anchors = (
-                await service._sources_current(item, anchor_refs, session=session)
+                await sources_current(database, item, anchor_refs, session=session)
                 if anchor_refs
                 else {}
             )
@@ -385,7 +386,7 @@ async def sync_scope_effects(
 
 
 @dataclass
-class _RunFacts:
+class RunFacts:
     run: AcceptedInitiative
     task: Any
     actual: dict[str, Effect]
@@ -422,12 +423,13 @@ class _RunFacts:
 
 
 async def _read_facts(
-    service: SemanticParticipationService,
+    repository: AutonomyRepository,
     ids: tuple[str, ...],
     session: AsyncSession,
     *,
+    live: Container[tuple[str, int]],
     errors: list[Exception] | None = None,
-) -> list[_RunFacts]:
+) -> list[RunFacts]:
     """Exact receipts/counters in one explicit snapshot; no implicit evidence LIMIT."""
     privacy = int(
         await session.scalar(
@@ -437,7 +439,7 @@ async def _read_facts(
         )
         or 0
     )
-    runs = await service.repository.get_runs(ids, session=session, errors=errors)
+    runs = await repository.get_runs(ids, session=session, errors=errors)
     turns = {f"{run.conversation_id}:initiative:{run.run_id}": run.run_id for run in runs}
     tasks = (
         (
@@ -538,9 +540,7 @@ async def _read_facts(
     for charged_row in charged:
         charged_by_root.setdefault(charged_row["root_id"], []).append(charged_row)
     replay_ids = tuple(
-        task["id"]
-        for task in tasks
-        if (task["conversation_id"], task["generation"]) in service._sessions
+        task["id"] for task in tasks if (task["conversation_id"], task["generation"]) in live
     )
     checkpoints: dict[str, str] = (
         {
@@ -590,7 +590,7 @@ async def _read_facts(
                 for ordinal in range(1, int(count) + 1)
             }
             result.append(
-                _RunFacts(
+                RunFacts(
                     run,
                     task,
                     actual,
@@ -610,9 +610,8 @@ async def _read_facts(
 
 
 async def _feedback_current(
-    service: SemanticParticipationService,
     session: AsyncSession,
-    fact: _RunFacts,
+    fact: RunFacts,
     batch: list[str],
     models: dict[str, int],
     model_selection: str,
@@ -733,20 +732,26 @@ async def _feedback_current(
     return True
 
 
-def _proof_space(fact: _RunFacts, ref: str) -> str:
+def _proof_space(fact: RunFacts, ref: str) -> str:
     kind = _SOCIAL_PROOF_FIELDS.index("target_kind")
     target = _SOCIAL_PROOF_FIELDS.index("target_id")
     proofs = fact.social_proofs[ref].values()
     return next(str(values[target]) for values in proofs if values[kind] == "space")
 
 
-async def _commit_pending(service: SemanticParticipationService, run_id: str) -> _RunFacts | None:
+async def _commit_pending(
+    database: Database,
+    repository: AutonomyRepository,
+    run_id: str,
+    *,
+    live: Container[tuple[str, int]],
+) -> RunFacts | None:
     # Each <=64-ref feedback page is its own atomic transaction, as before.
     # Hot producers cannot monopolize a tick; remaining refs stay in factual tables.
     for _ in range(4):
-        async with service.database.read_session() as session:
+        async with database.read_session() as session:
             await session.execute(text("BEGIN"))
-            facts = await _read_facts(service, (run_id,), session)
+            facts = await _read_facts(repository, (run_id,), session, live=live)
         if not facts:
             return None
         fact = facts[0]
@@ -772,7 +777,7 @@ async def _commit_pending(service: SemanticParticipationService, run_id: str) ->
                 _, identity, ordinal = ref.split(":")
                 models[identity] = max(models.get(identity, 0), int(ordinal))
         model_selection = json.dumps([{"id": identity} for identity in models])
-        feedback = service.repository.prepare_feedback(
+        feedback = repository.prepare_feedback(
             fact.run,
             sequence=fact.run.feedback_sequence + 1,
             outcome=outcome,
@@ -780,12 +785,12 @@ async def _commit_pending(service: SemanticParticipationService, run_id: str) ->
             actual_target_refs=targets,
             considered_sources=fact.run.sources,
         )
-        async with service.database.immediate_session() as session:
-            if not await _feedback_current(service, session, fact, batch, models, model_selection):
+        async with database.immediate_session() as session:
+            if not await _feedback_current(session, fact, batch, models, model_selection):
                 # Reconciliation will prepare the current factual page next tick;
                 # a changed source never replays the model or external effect.
                 return None
-            await service.repository.record_feedback(
+            await repository.record_feedback(
                 run_id,
                 sequence=fact.run.feedback_sequence + 1,
                 outcome=outcome,
@@ -795,73 +800,60 @@ async def _commit_pending(service: SemanticParticipationService, run_id: str) ->
                 session=session,
                 prepared=feedback,
             )
-    async with service.database.read_session() as session:
+    async with database.read_session() as session:
         await session.execute(text("BEGIN"))
-        facts = await _read_facts(service, (run_id,), session)
+        facts = await _read_facts(repository, (run_id,), session, live=live)
         return facts[0] if facts else None
 
 
-async def reconcile_page(
-    service: SemanticParticipationService, runs: tuple[AcceptedInitiative | str, ...]
-) -> None:
-    """Settle live work; only newly recorded feedback updates short-lived participation."""
-    if not runs:
-        return
+async def settle_runs(
+    database: Database,
+    repository: AutonomyRepository,
+    runs: Sequence[AcceptedInitiative | str],
+    *,
+    live: Container[tuple[str, int]],
+    dispatch: Callable[[AcceptedInitiative], Awaitable[None]],
+) -> tuple[list[RunFacts], list[Exception]]:
+    """Settle live work from its receipts; return the newly committed feedback and failures."""
     facts = []
     failures: list[Exception] = []
     # Bound parameters and snapshot lifetime even for the active outbox's 128 entries.
     for start in range(0, len(runs), 16):
-        async with service.database.read_session() as session:
+        async with database.read_session() as session:
             await session.execute(text("BEGIN"))
             facts.extend(
                 await _read_facts(
-                    service,
+                    repository,
                     tuple(
                         run if isinstance(run, str) else run.run_id
                         for run in runs[start : start + 16]
                     ),
                     session,
+                    live=live,
                     errors=failures,
                 )
             )
-    prepared = []
+    committed = []
     for fact in facts:
         try:
             if fact.task is None and fact.run.state in _ACTIVE:
-                await service._dispatch(fact.run)
+                await dispatch(fact.run)
                 continue
             if not fact.changed():
                 continue
-            committed = await _commit_pending(service, fact.run.run_id)
-            if committed is not None:
-                committed.durable = [
-                    row for row in committed.durable if row.sequence > fact.run.feedback_sequence
+            settled = await _commit_pending(database, repository, fact.run.run_id, live=live)
+            if settled is not None:
+                settled.durable = [
+                    row for row in settled.durable if row.sequence > fact.run.feedback_sequence
                 ]
-                if committed.durable:
-                    prepared.append(committed)
+                if settled.durable:
+                    committed.append(settled)
         except Exception as exc:
             failures.append(exc)
-    async with service._session_lock:
-        items = {}
-        for fact in prepared:
-            run = fact.run
-            item = service._sessions.get((run.conversation_id, run.generation))
-            if item is not None:
-                try:
-                    _replay(item, fact)
-                except Exception as exc:
-                    failures.append(exc)
-                items[(run.conversation_id, run.generation)] = item
-        for item in items.values():
-            try:
-                await service._save(item)
-            except Exception as exc:
-                failures.append(exc)
-    if failures:
-        raise failures[0]
+    return committed, failures
 
 
-def _replay(item: _Session, fact: _RunFacts) -> None:
+def replay(item: ScopeSession, fact: RunFacts) -> None:
     run, actual, durable, checkpoint = fact.run, fact.actual, fact.durable, fact.checkpoint
     # Receipt I/O is complete. Keep the same cached controller through replay and
     # asynchronous checkpoint; eviction must not restore an older revision meanwhile.

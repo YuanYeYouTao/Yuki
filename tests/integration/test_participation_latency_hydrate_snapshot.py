@@ -13,6 +13,7 @@ from tests.integration.test_participation_latency_commands import (
 from tests.unit.test_participation_pipeline_retirement import _relationship
 
 from yuki.persistence.models import ChatEventModel
+from yuki.services.participation_scope import sources_current
 
 
 @pytest.mark.parametrize("change", ["body", "mention", "suppression"])
@@ -70,7 +71,7 @@ async def test_hydration_rechecks_original_source_after_read_snapshot_changes(
         release.set()
         await asyncio.wait_for(first, 10)
         await host._validate_boundaries(item)
-        current = (await host._sources_current(item, (ref,)))[ref]
+        current = (await sources_current(host.database, item, (ref,)))[ref]
         saved = await host.ordinary.get(prior.id)
         latency_evidence.update(
             boundary="real Host/SQLite WAL read snapshots; canonical source changed by test SQL",

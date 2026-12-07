@@ -1,7 +1,7 @@
 """Timed SELF wake (#541 P3): one more trigger for the same SELF initiative chain.
 
 Only the opportunity is new. Admission writes the same ``autonomy_initiative_runs`` row,
-the participation host's ``_dispatch`` creates the same ``self_initiative`` Work, and the
+the participation host's dispatch creates the same ``self_initiative`` Work, and the
 WorkScheduler runs it through the fixed Main tools, Social targets and receipts. The wake
 does not belong to a group: it runs in the private Conversation of each superuser's set,
 unpaused active route (the scene Yuki already uses to speak up on her own), so a ``send``
@@ -19,15 +19,16 @@ dispatched by the host's outbox reconciliation.
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from collections.abc import Awaitable, Callable
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from yuki.admin.config_service import RuntimeConfigService
+from yuki.conversation.autonomy_binding import AcceptedInitiative
+from yuki.conversation.autonomy_repository import AutonomyRepository
 from yuki.domain.memory_config import MemoryConfigScope
-
-if TYPE_CHECKING:
-    from yuki.services.semantic_participation import SemanticParticipationService
+from yuki.persistence.database import Database
 
 CONCERNS_PATH = "/workspace/notes/concerns.md"
 
@@ -68,9 +69,9 @@ ADMITTED_SQL = (
 )
 
 
-async def _cadence(service: SemanticParticipationService, session: AsyncSession) -> float:
+async def _cadence(runtime_config: RuntimeConfigService, session: AsyncSession) -> float:
     """The current interval, or 0 when off or a SELF switch is off (global scope)."""
-    master, wakeup, interval = await service.runtime_config.inspect_configs(
+    master, wakeup, interval = await runtime_config.inspect_configs(
         _KEYS, scope=MemoryConfigScope(), session=session
     )
     if not (master.effective.value and wakeup.effective.value):
@@ -78,15 +79,24 @@ async def _cadence(service: SemanticParticipationService, session: AsyncSession)
     return float(interval.effective.value or 0)
 
 
-async def timer_wakeup(service: SemanticParticipationService) -> None:
-    async with service.database.read_session() as reader:
-        interval = await _cadence(service, reader)
+async def timer_wakeup(
+    database: Database,
+    runtime_config: RuntimeConfigService,
+    repository: AutonomyRepository,
+    dispatch: Callable[[AcceptedInitiative], Awaitable[None]],
+    *,
+    now: float,
+    done: str | None,
+) -> str | None:
+    """Admit the slot at ``now`` unless it is ``done``; return the slot handled since."""
+    async with database.read_session() as reader:
+        interval = await _cadence(runtime_config, reader)
     if interval <= 0:
-        return
-    proposal = f"timer:{interval:g}:{int(service._clock() // interval)}"
-    if service._timer_slot == proposal:
-        return
-    async with service.database.read_session() as reader:
+        return done
+    proposal = f"timer:{interval:g}:{int(now // interval)}"
+    if done == proposal:
+        return done
+    async with database.read_session() as reader:
         scenes = (await reader.execute(text(SCENES_SQL))).mappings().all()
         admitted = set(
             (
@@ -103,12 +113,12 @@ async def timer_wakeup(service: SemanticParticipationService) -> None:
         )
 
     async def allowed(session: AsyncSession) -> bool:
-        return await _cadence(service, session) == interval
+        return await _cadence(runtime_config, session) == interval
 
     for scene in scenes:
         if scene["conversation_id"] in admitted:
             continue
-        result = await service.repository.accept_timer_wakeup(
+        result = await repository.accept_timer_wakeup(
             proposal_id=proposal,
             conversation_id=scene["conversation_id"],
             generation=scene["generation"],
@@ -116,5 +126,5 @@ async def timer_wakeup(service: SemanticParticipationService) -> None:
             admission_allowed=allowed,
         )
         if result.outcome == "accepted" and result.run is not None:
-            await service._dispatch(result.run)
-    service._timer_slot = proposal
+            await dispatch(result.run)
+    return proposal

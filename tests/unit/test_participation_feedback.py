@@ -1,6 +1,5 @@
 """Real durable Host feedback; no API calls or QQ sends are performed."""
 
-import asyncio
 import hashlib
 import json
 import sqlite3
@@ -22,14 +21,14 @@ from yuki.conversation.autonomy_binding import AutonomyOwner
 from yuki.conversation.autonomy_db_models import InitiativeFeedbackModel, InitiativeRunModel
 from yuki.conversation.autonomy_repository import AutonomyRepository
 from yuki.conversation.self_initiative import validate_self_initiative
+from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_schema import budgets, children
 from yuki.runtime.work_control import WorkControl
-from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import journal, work
 from yuki.runtime.work_source import SelfWorkSource, parse_work_source
 from yuki.services import participation_feedback
-from yuki.services.participation_feedback import reconcile_page, sync_scope_effects
+from yuki.services.participation_feedback import sync_scope_effects
 from yuki.services.semantic_participation import SemanticParticipationService
 from yuki.social.db_models import SocialOperationModel
 
@@ -77,15 +76,17 @@ async def setup(database, *, owner=AutonomyOwner.SEMANTIC):
             space_id=scene.space,
         ),
     )
-    service = SimpleNamespace(
+    service = SemanticParticipationService(
         database=database,
-        repository=repository,
-        work=WorkRepository(database),
-        _sessions={(scene.conversation, 1): item},
-        _session_lock=asyncio.Lock(),
-        _dispatch=AsyncMock(),
-        _save=AsyncMock(),
+        settings=SimpleNamespace(semantic_participation_model_config_file=None),
+        ledger=EventLedgerRepository(database),
+        runtime_config=SimpleNamespace(),
+        validate_turn_snapshot=AsyncMock(),
+        promote=AsyncMock(),
     )
+    service._sessions[(scene.conversation, 1)] = item
+    service._dispatch = AsyncMock()
+    service._save = AsyncMock()
     lease = await service.work.acquire(scene.conversation, 1)
     task = await service.work.accept(
         lease,
@@ -155,14 +156,14 @@ async def test_feedback_preparation_closes_before_writer_and_preserves_original_
             yield writer
 
     monkeypatch.setattr(database, "immediate_session", intervening_writer)
-    await SemanticParticipationService._reconcile_outbox(service)
+    await service._reconcile_outbox()
     assert injected
     settled = await service.repository.get_run(run.run_id)
     assert settled.state == "completed" and settled.feedback_sequence == 1
     assert await service.work.get(task["id"]) == original_task
     assert item.controller.state.feedback[run.run_id].outcome == "completed"
     assert len(item.controller.state.effects) == 4
-    await SemanticParticipationService._reconcile_outbox(service)
+    await service._reconcile_outbox()
     assert len(item.controller.state.effects) == 4
     service._dispatch.assert_not_awaited()
     async with database.read_session() as reader:
@@ -196,15 +197,15 @@ async def test_feedback_unknown_commit_ack_keeps_receipts_without_rebuilding_sho
         return await original(identity, **kwargs)
 
     monkeypatch.setattr(service.repository, "record_feedback", unknown_ack)
-    await SemanticParticipationService._reconcile_outbox(service)
+    await service._reconcile_outbox()
     assert calls == [(run.run_id, 1)]
     assert "participation_reconcile_failed category=OperationalError" in caplog.messages
     assert run.run_id not in item.controller.state.feedback
     service._save.assert_not_awaited()
     settled = await service.repository.get_run(run.run_id)
     assert settled.state == "completed" and settled.feedback_sequence == 1
-    await SemanticParticipationService._reconcile_outbox(service)
-    await SemanticParticipationService._reconcile_outbox(service)
+    await service._reconcile_outbox()
+    await service._reconcile_outbox()
     assert calls == [(run.run_id, 1)]
     assert run.run_id not in item.controller.state.feedback
     assert not item.controller.state.effects
@@ -223,7 +224,7 @@ async def test_snapshot_loss_keeps_120_charges_but_only_new_feedback_updates_par
     await set_work(database, task, state="running", model_requests=120)
     service._save.side_effect = RuntimeError("synthetic snapshot commit failure")
     with pytest.raises(RuntimeError, match="synthetic snapshot commit failure"):
-        await reconcile_page(service, (run,))
+        await service.reconcile((run,))
     assert len(item.controller.state.effects) == 120
     async with database.read_session() as session:
         rows = list(await session.scalars(select(InitiativeFeedbackModel)))
@@ -234,13 +235,13 @@ async def test_snapshot_loss_keeps_120_charges_but_only_new_feedback_updates_par
     service._save.side_effect = None
     service._save.reset_mock()
     item.controller = Controller.restore(original, time.time())
-    await reconcile_page(service, (run,))
+    await service.reconcile((run,))
     assert not item.controller.state.effects
     service._save.assert_not_awaited()
     assert (await service.work.get(task["id"]))["model_requests"] == 120
 
     await set_work(database, task, model_requests=121)
-    await reconcile_page(service, (run,))
+    await service.reconcile((run,))
     assert set(item.controller.state.effects) == {f"work-model:{task['id']}:121"}
     async with database.read_session() as session:
         assert await session.scalar(select(func.count()).select_from(InitiativeFeedbackModel)) == 3
@@ -259,19 +260,19 @@ async def test_terminal_history_is_not_scanned_but_recent_late_send_keeps_origin
     item.controller.advance(
         time.time(), controller_epoch=item.controller.state.epoch, host_available=False
     )
-    await reconcile_page(service, (run,))
+    await service.reconcile((run,))
     original_work = await service.work.get(task["id"])
     service._save.reset_mock()
     read_facts = AsyncMock(side_effect=AssertionError("terminal history must not be loaded"))
     monkeypatch.setattr(participation_feedback, "_read_facts", read_facts)
     for _ in range(2):
-        await SemanticParticipationService._reconcile_outbox(service)
+        await service._reconcile_outbox()
     read_facts.assert_not_awaited()
     service._save.assert_not_awaited()
 
     original_effects = set(item.controller.state.effects)
     await social(database, run, "late-confirmed-send")
-    await sync_scope_effects(service, item)
+    await sync_scope_effects(service.database, item)
     messages = [
         record
         for identity, record in item.controller.state.effects.items()
@@ -288,19 +289,19 @@ async def test_terminal_history_is_not_scanned_but_recent_late_send_keeps_origin
 async def test_retained_paused_work_keeps_initiative_until_real_terminal(database, state):
     service, item, run, task = await setup(database)
     await set_work(database, task, state=state)
-    await reconcile_page(service, (run,))
+    await service.reconcile((run,))
     # A retained pause is not an end: the run keeps its legal execution.
     assert (await service.repository.get_run(run.run_id)).state == "running"
     await social(database, run, "late-send")
-    await reconcile_page(service, (run,))
+    await service.reconcile((run,))
     assert (await service.repository.get_run(run.run_id)).state == "running"
     assert len(item.controller.state.effects) == 1
     await set_work(database, task, state="failed")
-    await reconcile_page(service, (run,))
+    await service.reconcile((run,))
     assert (await service.repository.get_run(run.run_id)).state == "interrupted"
     assert item.controller.state.feedback[run.run_id].outcome == "interrupted"
     await set_work(database, task, state=state)
-    await reconcile_page(service, (run,))
+    await service.reconcile((run,))
     # A truly terminal initiative is never revived by later Work rows.
     assert (await service.repository.get_run(run.run_id)).state == "interrupted"
     service._dispatch.assert_not_awaited()
@@ -313,7 +314,7 @@ async def test_retained_wait_releases_new_opportunity_without_revoking_original_
 ):
     service, _item, run, task = await setup(database)
     await set_work(database, task, state=state)
-    await reconcile_page(service, (run,))
+    await service.reconcile((run,))
     binding = await service.repository.get_binding(run.conversation_id, run.generation)
     result = await service.repository.accept_host_proposal(
         proposal_id="next-real-opportunity",
@@ -396,7 +397,7 @@ async def test_running_child_does_not_block_intrinsic_admission_while_parent_wai
     before = await service.work.get(identity)
     child_before = await workers.related(task["id"], identity)
     assert before["state"] == "running"
-    await reconcile_page(service, (run,))
+    await service.reconcile((run,))
     binding = await service.repository.get_binding(run.conversation_id, run.generation)
     result = await service.repository.accept_host_proposal(
         proposal_id="intrinsic-while-child-runs",
@@ -458,15 +459,15 @@ async def test_sequence_caption_direct_and_semantic_paths_share_one_logical_effe
     await social(
         database, run, "caption", turn=f"social-caption:{first.id}", action="send_file_caption"
     )
-    await sync_scope_effects(service, item)
+    await sync_scope_effects(service.database, item)
     assert len(item.controller.state.effects) == 1
     await set_work(database, task, state="completed")
-    await reconcile_page(service, (run,))
-    await sync_scope_effects(service, item)
+    await service.reconcile((run,))
+    await sync_scope_effects(service.database, item)
     assert len(item.controller.state.effects) == 1
     assert item.controller.state.feedback[run.run_id].outcome == "completed"
     await social(database, run, "another-message", turn=f"{run.conversation_id}:event:999")
-    await sync_scope_effects(service, item)
+    await sync_scope_effects(service.database, item)
     assert len(item.controller.state.effects) == 2
 
 
@@ -478,8 +479,8 @@ async def test_only_semantic_run_binds_confirmed_internal_outbound_anchor(
     service, item, run, _ = await setup(database, owner=owner)
     row = await social(database, run, "confirmed-send")
     row.event_id = 123  # Synthetic internal event ID; no platform message ID is used.
-    monkeypatch.setattr(participation_feedback, "_scope_social_rows", AsyncMock(return_value=[row]))
-    await sync_scope_effects(service, item)
+    monkeypatch.setattr(participation_feedback, "scope_social_rows", AsyncMock(return_value=[row]))
+    await sync_scope_effects(service.database, item)
     if owner is AutonomyOwner.SEMANTIC:
         assert item.controller.state.outbound_anchors["event:123"].run_ref == run.run_id
     else:
@@ -522,13 +523,13 @@ async def test_legacy_self_report_uses_real_charged_run_without_semantic_proposa
                 ),
             )
         )
-    await reconcile_page(service, (run,))
+    await service.reconcile((run,))
     assert item.controller.state.engagement_report.run_ref == run.run_id
     assert item.controller.state.engagement_report.delta.model_dump() == {"engage": "quiet"}
     assert item.controller._willingness(time.time()) < 0
     assert not item.controller.state.proposals
     assert not item.controller.state.feedback
-    await reconcile_page(service, (run,))
+    await service.reconcile((run,))
     assert len(item.controller.state.self_reports) == 1
 
 
@@ -555,7 +556,7 @@ async def test_worker_and_root_model_charges_are_paged_without_summing_budget_tw
             )
         )
         await session.execute(budgets.insert().values(root_id=task["id"], models=120, tools=0))
-    await reconcile_page(service, (run,))
+    await service.reconcile((run,))
     assert len(item.controller.state.effects) == 120
     assert (
         sum(key.startswith(f"work-model:{task['id']}:") for key in item.controller.state.effects)

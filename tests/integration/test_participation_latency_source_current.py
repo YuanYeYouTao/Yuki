@@ -13,6 +13,7 @@ from tests.support.semantic_participation_host_helpers import _event_and_route, 
 
 from yuki.conversation.initiative_sources import source_revision
 from yuki.persistence.models import ChatEventModel
+from yuki.services.participation_scope import sources_current
 
 
 @pytest.mark.parametrize(
@@ -60,7 +61,7 @@ async def test_current_source_exact_revision_and_unrelated_edits(
         item = await _item(host, source)
         ref = item.controller.state.events[f"event:{source.id}"].ref
         before_revision = source_revision(source)
-        assert (await host._sources_current(item, (ref,)))[ref]
+        assert (await sources_current(host.database, item, (ref,)))[ref]
         item.controller.take_changes()
 
         updated = {"type": "mention", "data": dict(segment["data"])}
@@ -104,7 +105,7 @@ async def test_current_source_exact_revision_and_unrelated_edits(
 
         event.listen(database.engine.sync_engine, "before_cursor_execute", capture)
         try:
-            actual = (await host._sources_current(item, (ref,)))[ref]
+            actual = (await sources_current(host.database, item, (ref,)))[ref]
         finally:
             event.remove(database.engine.sync_engine, "before_cursor_execute", capture)
         equivalent = change in {

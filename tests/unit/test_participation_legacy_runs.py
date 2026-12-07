@@ -29,9 +29,9 @@ from yuki.persistence.models import MemoryEvidenceModel, MemoryFactModel
 from yuki.runtime.work_schema_v1 import work
 from yuki.services.participation_feedback import (
     admission_unit_binding,
-    reconcile_page,
     sync_scope_effects,
 )
+from yuki.services.participation_scope import sources_current
 from yuki.social.db_models import SocialOperationModel
 
 
@@ -149,7 +149,7 @@ async def test_expired_legacy_pending_queries_original_admission_before_retireme
         assert restored.controller.state.pending is None
         if accepted:
             assert restored.controller.state.proposal_runs[proposal.proposal_id] == run.run_id
-            await reconcile_page(host, (run,))
+            await host.reconcile((run,))
             original = await host.work.by_source(f"initiative:{run.run_id}")
             assert original["id"] == task["id"]
             assert original["state"] == "waiting_user" and original["model_requests"] == 2
@@ -157,7 +157,7 @@ async def test_expired_legacy_pending_queries_original_admission_before_retireme
             assert state.feedback[run.run_id].outcome == "accepted"
             assert len(state.effects) == 3  # Two original charges and one real logical send.
             assert state.work_pulses[run.run_id].public_at is not None
-            await reconcile_page(host, (run,))
+            await host.reconcile((run,))
             assert len(state.effects) == 3
 
             reply, _ = await seed_event(
@@ -172,7 +172,7 @@ async def test_expired_legacy_pending_queries_original_admission_before_retireme
                 occurred_at=datetime.now(UTC),
                 reply_to_event_id=own.id,
             )
-            await sync_scope_effects(host, restored)
+            await sync_scope_effects(host.database, restored)
             await host._hydrate(restored)
             state = restored.controller.state
             snapshot = restored.controller.freeze_observation(
@@ -193,9 +193,9 @@ async def test_expired_legacy_pending_queries_original_admission_before_retireme
                 await writer.execute(
                     update(work).where(work.c.id == task["id"]).values(state="completed")
                 )
-            await reconcile_page(host, (run,))
+            await host.reconcile((run,))
             await social(database, run, "synthetic-late-confirmed-send")
-            await reconcile_page(host, (run,))
+            await host.reconcile((run,))
             assert restored.controller.state.feedback[run.run_id].outcome == "completed"
             assert len(restored.controller.state.effects) == 4
             assert (await host.work.by_source(f"initiative:{run.run_id}"))["model_requests"] == 2
@@ -273,7 +273,7 @@ async def test_legacy_ordinary_memory_basis_uses_current_exact_authorized_source
         restored = await host._session(item.scene)
         await host._hydrate(restored)
         await host._validate_boundaries(restored)
-        assert (await host._sources_current(restored, (ref,)))[ref]
+        assert (await sources_current(host.database, restored, (ref,)))[ref]
         assert any(
             current.binding == unit
             for current in restored.controller.participating_units(time.time())

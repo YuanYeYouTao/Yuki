@@ -397,12 +397,19 @@ async def test_w4_w5_w6_w11_w13_private_wake_sends_and_remembers(database, tmp_p
             else None
         )
     # W13: an unchanged tick of the timer: constant statements, no writer.
+    from yuki.services.self_wakeup import timer_wakeup
+
+    wakeup = (
+        scene.database,
+        scene.config,
+        scene.host.repository,
+        AsyncMock(side_effect=AssertionError("admitted slot dispatched again")),
+    )
+    slot = await timer_wakeup(*wakeup, now=scene.timer(), done=None)
     engine = database.engine.sync_engine
     sa_event.listen(engine, "before_cursor_execute", count)
     try:
-        from yuki.services.self_wakeup import timer_wakeup
-
-        await timer_wakeup(scene.host)
+        assert await timer_wakeup(*wakeup, now=scene.timer(), done=slot) == slot
     finally:
         sa_event.remove(engine, "before_cursor_execute", count)
     plans = {}
@@ -502,17 +509,21 @@ async def test_w7_w8_same_slot_restart_and_lost_dispatch(database, tmp_path):
     restarted = (len(await scene.runs()), len(await scene.works_rows()), len(scene.self_requests))
     # W8: the next slot's run is admitted, then the process dies before its Work exists.
     scene.timer.now += INTERVAL
-    original = scene.host._dispatch
 
     async def die(run):
         raise RuntimeError("process lost before the Work was created")
 
-    scene.host._dispatch = die
-    with pytest.raises(RuntimeError):
-        from yuki.services.self_wakeup import timer_wakeup
+    from yuki.services.self_wakeup import timer_wakeup
 
-        await timer_wakeup(scene.host)
-    scene.host._dispatch = original
+    with pytest.raises(RuntimeError):
+        await timer_wakeup(
+            scene.database,
+            scene.config,
+            scene.host.repository,
+            die,
+            now=scene.timer(),
+            done=None,
+        )
     lost = (len(await scene.runs()), len(await scene.works_rows()))
     scene.restart_host()
     await scene.wake()
