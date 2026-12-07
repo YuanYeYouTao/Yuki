@@ -13,6 +13,7 @@ from tests.support.work_session import WorkSession, invoke_tool
 from tests.support.work_sources import message_source
 
 from yuki.capabilities.results import ToolExecutionResult, ToolResultBudgeter
+from yuki.concurrency import RequestCancelledError
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.messages import ChatMessage, ChatRequest, ToolCall, ToolFunction
 from yuki.gateway.registry import RegistryClosed
@@ -30,7 +31,6 @@ from yuki.runtime.work_recovery_schema import deliveries, recovery
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_schema_v1 import effects, journal, scope
 from yuki.runtime.work_supervisor import recover_failure
-from yuki.services.concurrency import RequestCancelledError
 from yuki.services.turn_transcript import TurnTranscript
 from yuki.tool_results.artifacts import ToolArtifactRepository
 

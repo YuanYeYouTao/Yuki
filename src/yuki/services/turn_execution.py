@@ -21,6 +21,7 @@ from yuki.agent_core import (
 from yuki.capabilities.coordinator import (
     CoordinatedToolResult,
 )
+from yuki.concurrency import RequestCancelledError
 from yuki.domain.messages import (
     ChatImage,
     ChatMessage,
@@ -63,7 +64,6 @@ from yuki.services.agent_runner import (
     AgentToolBackend,
     _RequestNotStarted,
 )
-from yuki.services.concurrency import RequestCancelledError
 from yuki.services.context_boundary import ContextBoundary
 from yuki.services.evidence_observation import EVIDENCE_TOOLS, EvidenceObservation
 from yuki.services.turn_transcript import (

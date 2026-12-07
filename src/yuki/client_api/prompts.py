@@ -14,6 +14,7 @@ from yuki.admin.authority.json_types import JsonValue
 from yuki.client_api.agent_target import stored_target, target_data
 from yuki.client_api.errors import ClientError
 from yuki.client_api.identity import ClientIdentityService, ClientPrincipal, fingerprint
+from yuki.concurrency import ConcurrencyManager
 from yuki.conversation.canonical_db_models import ControlCommandReceiptModel
 from yuki.conversation.ordinary_admission_db_models import OrdinaryTurnAdmissionModel
 from yuki.gateway.providers.app.ingress import AppGateway
@@ -23,7 +24,6 @@ from yuki.runtime.activation_bindings import ActiveWorkBindings
 from yuki.runtime.work_management import manage_work
 from yuki.runtime.work_schema_v1 import work
 from yuki.runtime.work_tree import descendant_work_ids
-from yuki.services.concurrency import ConcurrencyManager
 
 if TYPE_CHECKING:
     from yuki.services.processor import ProcessResult

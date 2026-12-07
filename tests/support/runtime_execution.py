@@ -2,12 +2,12 @@
 
 from unittest.mock import AsyncMock
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.runtime.activation_bindings import ActiveWorkBindings
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.sandbox.task_repository import SandboxTaskRepository
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.main_agent_backend import MainAgentBackend
 from yuki.services.prompt_composer import PromptComposer
 from yuki.services.subagent_execution import SubagentExecution, SubagentExecutionDependencies

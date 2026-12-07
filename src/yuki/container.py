@@ -44,6 +44,7 @@ from yuki.client_api.messages import ClientMessages
 from yuki.client_api.prompts import ClientPrompts
 from yuki.client_api.views import ClientViews
 from yuki.client_api.works import ClientWorks
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.media_service import ConversationMediaService
 from yuki.conversation.uploads import ConversationUploads
@@ -100,7 +101,6 @@ from yuki.sandbox.task_repository import SandboxTaskRepository
 from yuki.services.autonomous_groups import AutonomousGroupService
 from yuki.services.client_link import ClientLinkCommands
 from yuki.services.command_service import CommandService
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.effect_gate import ConversationEffectGate
 from yuki.services.group_recovery import NativeGroupRecovery
 from yuki.services.main_agent_backend import MainAgentBackend

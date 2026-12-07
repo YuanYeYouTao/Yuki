@@ -16,6 +16,7 @@ from tests.support.semantic_participation_host_helpers import _observation
 from tests.unit.test_provider_dispatch_preparation import catalog
 from yuki_participation.models import Scope, ScopedEvent, Snapshot, SourceRef
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.domain.conversations import ScopeType
 from yuki.domain.messages import ChatMessage, ChatRequest, ChatTool, ToolCall, ToolFunction
 from yuki.execution_trace.db_models import ExecutionTraceEntryModel
@@ -29,7 +30,6 @@ from yuki.model_runtime.pool import ModelClientPool
 from yuki.model_runtime.routes import ModelRouter
 from yuki.persistence.repositories import EventLedgerRepository
 from yuki.services.agent_runner import AgentRunner, AgentRunResult
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.participation_trace import TracedSemanticObserver
 
 

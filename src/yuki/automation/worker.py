@@ -14,6 +14,7 @@ from yuki.automation.control_context import resolve_execution_identity
 from yuki.automation.models import AutomationRecord, RunStatus
 from yuki.automation.repository import AutomationRepository
 from yuki.automation.task_spec import TaskSpec
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.conversation.scope import ConversationTurnSnapshot
@@ -29,7 +30,6 @@ from yuki.runtime.work_control import WorkControl
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_source import AutomationWorkSource
 from yuki.services.agent_tools import ToolRuntime
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.execution_sources import recover_automation_source
 from yuki.services.turn_coordinator import ConversationTurnCoordinator
 from yuki.time.service import TimeContextService

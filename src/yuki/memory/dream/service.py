@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.memory.dream.models import (
     DreamAction,
@@ -45,7 +46,6 @@ from yuki.model_runtime.executor import ModelExecutor
 from yuki.model_runtime.models import ModelTask
 from yuki.model_runtime.request_accounting import before_provider_request
 from yuki.model_runtime.structured import StructuredTaskRunner
-from yuki.services.concurrency import ConcurrencyManager
 
 logger = logging.getLogger(__name__)
 

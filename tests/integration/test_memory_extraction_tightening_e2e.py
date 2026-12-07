@@ -509,13 +509,13 @@ class _OrthogonalEmbedding:
 
 async def _scheduled_dream(scene: ResidentScene):
     """Real embeddings (fake provider) + the real incremental plan + the worker loop body."""
+    from yuki.concurrency import ConcurrencyManager
     from yuki.memory.dream.repository import DreamRepository
     from yuki.memory.dream.service import DreamService
     from yuki.memory.embedding.runtime import MemoryEmbeddingRuntime
     from yuki.memory.embedding.worker import MemoryEmbeddingWorker
     from yuki.memory.fts import SQLiteMemoryFTSIndex
     from yuki.memory.retrieval import MemoryRetriever
-    from yuki.services.concurrency import ConcurrencyManager
 
     settings = scene.settings.model_copy(
         update={
@@ -665,8 +665,8 @@ def _scan_provider(responder):
 async def _scan(scene: ResidentScene, responder, *, provider=None):
     from tests.support.model_executor import InjectedModelExecutor
 
+    from yuki.concurrency import ConcurrencyManager
     from yuki.memory.quality.task_scoped import TaskScopedHygiene
-    from yuki.services.concurrency import ConcurrencyManager
 
     provider = provider or _scan_provider(responder)
     return await TaskScopedHygiene(scene.database).scan(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.event_prompt import self_mention_evidence
 from yuki.memory.extraction import (
     BatchConversationContextEvent,
@@ -23,7 +24,6 @@ from yuki.model_runtime.models import ModelTask
 from yuki.model_runtime.structured import StructuredTaskRunner
 from yuki.persistence.people_repository import PeopleRepository
 from yuki.persistence.repository_records import EventRecord
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.time.formatting import local_datetime
 
 _VALUE_INSTRUCTION = """\

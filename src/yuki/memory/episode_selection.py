@@ -40,6 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.memory.dream.db_models import MemoryDreamRunModel
 from yuki.memory.episode_index import (
@@ -69,7 +70,6 @@ from yuki.model_runtime.request_accounting import before_provider_request
 from yuki.model_runtime.structured import StructuredTaskError, StructuredTaskRunner
 from yuki.persistence.database import Database
 from yuki.persistence.models import MemoryFactModel
-from yuki.services.concurrency import ConcurrencyManager
 
 logger = logging.getLogger(__name__)
 

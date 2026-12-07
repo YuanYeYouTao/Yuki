@@ -17,6 +17,7 @@ from tests.support.correctness_wire import wire
 from tests.support.event_seed import seed_event
 from tests.support.model_executor import InjectedModelExecutor
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.domain.conversations import ScopeType
 from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
 from yuki.identity.db_models import (
@@ -88,7 +89,6 @@ from yuki.persistence.models import (
     MemoryMutationReceiptModel,
 )
 from yuki.persistence.repositories import EventLedgerRepository
-from yuki.services.concurrency import ConcurrencyManager
 
 
 def _resident_wiring(database, settings):

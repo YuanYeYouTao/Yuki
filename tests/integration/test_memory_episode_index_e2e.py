@@ -1397,9 +1397,9 @@ async def test_g21_untitled_and_multiline_titles_and_backfill(scene):
     """Case 21: save_memory episodes render untitled; titles fold; backfill rules hold."""
     from tests.support.model_executor import InjectedModelExecutor
 
+    from yuki.concurrency import ConcurrencyManager
     from yuki.memory.dream.repository import fact_signature
     from yuki.memory.episode_titles import EpisodeTitles
-    from yuki.services.concurrency import ConcurrencyManager
 
     a1 = await scene.event("private:A", "A", "周末去公园散步了", key="a1")
     folded = await scene.episode(

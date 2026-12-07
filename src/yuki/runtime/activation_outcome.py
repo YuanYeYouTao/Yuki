@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
+from yuki.concurrency import RequestCancelledError
 from yuki.gateway.registry import RegistryClosed
 from yuki.identity.routing import RouteSendError
 from yuki.llm.base import (
@@ -29,7 +30,6 @@ from yuki.persistence.database import (
     write_failure_retryable,
 )
 from yuki.runtime.work_repository import WorkCapacityError, WorkConflict
-from yuki.services.concurrency import RequestCancelledError
 
 _JOURNAL_FAILURE_CODES = frozenset(
     {

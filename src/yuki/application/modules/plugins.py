@@ -9,6 +9,7 @@ from typing import Any
 from yuki.admin.config_service import RuntimeConfigService
 from yuki.admin.control_resolution import ControlAccess
 from yuki.application.lifecycle import LifecycleRegistry
+from yuki.concurrency import ConcurrencyManager
 from yuki.model_runtime.executor import ModelExecutor
 from yuki.persistence.database import Database
 from yuki.plugin_host.admission_adapter import PluginAdmissionSignalAdapter
@@ -30,7 +31,6 @@ from yuki.plugin_host.repository import (
     PluginStateRepository,
 )
 from yuki.plugin_host.session_repository import PluginAgentSessionRepository
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.plugin_sessions import PluginAgentSessionService
 from yuki.services.prompt_registry import PromptRegistry
 from yuki.settings_domains import PluginSettings

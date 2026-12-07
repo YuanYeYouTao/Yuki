@@ -14,6 +14,7 @@ from tests.unit.test_memory_mutation import _event, _service
 from tests.unit.test_memory_rebuild import _service as rebuild_service
 from tests.unit.test_memory_worker_shutdown import _Provider as ExtractionProvider
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.llm.fake import FakeLLMProvider
 from yuki.memory.dream.db_models import MemoryDreamClusterModel
 from yuki.memory.dream.models import DreamClusterStatus, DreamOutput
@@ -36,7 +37,6 @@ from yuki.persistence.models import (
     MemoryMutationReceiptModel,
     MemorySelfReflectionRunModel,
 )
-from yuki.services.concurrency import ConcurrencyManager
 
 
 @pytest.mark.parametrize("merge_owner", [False, True])

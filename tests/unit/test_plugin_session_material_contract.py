@@ -12,6 +12,7 @@ from tests.support.canonical_identity import ensure_person, ensure_space
 from tests.support.model_executor import InjectedModelExecutor
 
 from yuki.admin.config_service import RuntimeConfigService
+from yuki.concurrency import ConcurrencyManager
 from yuki.identity.db_models import CanonicalSpaceModel
 from yuki.llm.fake import FakeLLMProvider
 from yuki.plugin_host.db_models import PluginAgentMessageModel, PluginAgentSessionModel
@@ -22,7 +23,6 @@ from yuki.plugin_host.session_repository import (
     PluginAgentSessionRepository,
     PluginSessionUnavailableError,
 )
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.plugin_sessions import PluginAgentSessionService, PluginSessionNotFoundError
 from yuki_plugin_sdk.api import PLUGIN_API_VERSION
 from yuki_plugin_sdk.sessions import (

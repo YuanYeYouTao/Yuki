@@ -22,6 +22,7 @@ import pytest_asyncio
 from tests.support.model_executor import require_model_executor
 from yuki.admin.config_service import RuntimeConfigService
 from yuki.asr.service import ASRService
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.scope_repository import ConversationScopeRepository
 from yuki.domain.messages import OutboundMessage, OutboundSendReceipt
@@ -43,7 +44,6 @@ from yuki.persistence.scoped_event_uow import ScopedEventLedgerUnitOfWork
 from yuki.services.agent_tools import AgentToolService
 from yuki.services.chat import ChatService
 from yuki.services.command_service import CommandService
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.effect_gate import ConversationEffectGate
 from yuki.services.image_preprocessor import ImagePreprocessor
 from yuki.services.media_resolver import MediaResolver

@@ -35,6 +35,7 @@ from tests.support.social_identity_cases import social_env
 
 from yuki.capabilities.media import PreparedMediaData, result_images
 from yuki.capabilities.results import ToolExecutionResult, ToolResultBudgeter
+from yuki.concurrency import ConcurrencyManager
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.messages import ChatImage, ChatMessage, ChatTool
 from yuki.llm.anthropic_messages import AnthropicMessagesProvider
@@ -57,7 +58,6 @@ from yuki.model_runtime.routes import ModelRouter
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_repository import WorkCapacityError
 from yuki.services.agent_runner import AgentRunner, AgentRuntime
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.tool_results.access import ArtifactAccess
 from yuki.tool_results.artifacts import ToolArtifactRepository
 from yuki.workspace.store import WorkspaceError

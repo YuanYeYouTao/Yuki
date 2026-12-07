@@ -13,6 +13,7 @@ from yuki.admin.models import AdminActor
 from yuki.automation.repository import AutomationRepository
 from yuki.automation.service import AutomationService
 from yuki.automation.worker import AutomationWorker
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.scope import runtime_conversation_key
 from yuki.conversation.scope_repository import ConversationScopeRepository
@@ -36,7 +37,6 @@ from yuki.services.commands.conversation import ConversationCommands
 from yuki.services.commands.help import ADMIN_HELP, SELF_HELP
 from yuki.services.commands.memory import MemoryCommands
 from yuki.services.commands.models import ModelCommands
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.config_commands import ConfigCommandHandler
 from yuki.services.policies import CommandName
 from yuki.services.profile_commands import ProfileCommandHandler

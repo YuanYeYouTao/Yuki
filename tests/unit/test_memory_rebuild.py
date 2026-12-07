@@ -12,6 +12,7 @@ from tests.conftest import make_settings
 from tests.support.event_seed import seed_event
 from tests.support.model_executor import InjectedModelExecutor
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.domain.conversations import ScopeType
 from yuki.domain.messages import ChatRequest, ChatResponse
 from yuki.identity.canonical_repository import find_identity_binding
@@ -42,7 +43,6 @@ from yuki.persistence.models import (
     MemoryRebuildRunModel,
 )
 from yuki.persistence.repositories import EventLedgerRepository
-from yuki.services.concurrency import ConcurrencyManager
 
 
 class _ExtractionProvider(LLMProvider):

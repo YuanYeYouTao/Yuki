@@ -24,6 +24,7 @@ from yuki.capabilities import (
     ToolProviderRegistry,
 )
 from yuki.capabilities.results import effective_result_character_budget
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.ordinary_admission import (
     OrdinaryAdmissionRepository,
@@ -88,7 +89,6 @@ from yuki.services.chat_preparation_timings import (
     emit_chat_preparation,
     preparation_detail,
 )
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.context_assembler import ContextAssembler
 from yuki.services.context_boundary import ContextBoundaryReader, OrdinaryContextReader
 from yuki.services.context_compaction import PublicCompactContext

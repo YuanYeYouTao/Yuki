@@ -1178,8 +1178,8 @@ async def test_k19_first_version_generate_and_apply(scene, tmp_path):
     """K19: generate writes nothing; a stale plan is refused; an edited one is locked."""
     from tests.support.model_executor import InjectedModelExecutor
 
+    from yuki.concurrency import ConcurrencyManager
     from yuki.memory.episode_selection import EpisodeGeneration, EpisodePlan
-    from yuki.services.concurrency import ConcurrencyManager
 
     g_ids = await _fill(scene, "space:G", 18, start="2026-09-01", prefix="g")
     a_ids = await _fill(scene, "private:A", 17, start="2026-09-01", prefix="a")

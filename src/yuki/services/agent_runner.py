@@ -20,6 +20,7 @@ from yuki.capabilities.coordinator import (
 from yuki.capabilities.invocation import Invocation, direct_invocations
 from yuki.capabilities.media import result_images
 from yuki.capabilities.results import ToolExecutionResult
+from yuki.concurrency import ConcurrencyManager
 from yuki.domain.messages import (
     ChatImage,
     ChatMessage,
@@ -51,7 +52,6 @@ from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_control import READ_ONLY_CONTROLS, WORK_CONTROL_NAMES, WorkControl
 from yuki.runtime.work_repository import WorkCapacityError
 from yuki.runtime.work_source import WorkSource
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.context_boundary import ContextBoundaryReader
 from yuki.services.invocation_service import BatchPlan, InvocationService
 from yuki.services.native_tool_binder import NativeToolBinder

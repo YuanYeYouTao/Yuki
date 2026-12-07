@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from yuki.admin.config_service import RuntimeConfigService
 from yuki.automation.repository import AutomationRepository
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.scope import ConversationTurnSnapshot
 from yuki.conversation.scope_repository import ConversationScopeRepository
@@ -39,7 +40,6 @@ from yuki.runtime.work_source import (
 )
 from yuki.sandbox.task_repository import SandboxTaskRepository
 from yuki.services.agent_tools import ToolRuntime
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.execution_sources import (
     AutomationTaskSource,
     MessageTaskSource,
