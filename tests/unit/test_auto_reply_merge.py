@@ -33,7 +33,6 @@ from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import inputs
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.services.autonomous_groups import AutonomousGroupService
-from yuki.services.turn_coordinator import ConversationTurnCoordinator
 
 
 def _policy(*, debounce: float, autonomous: bool = False) -> ConversationRuntimeConfig:
@@ -71,10 +70,10 @@ def _message(event_id: int, *, group: str = "20001") -> InboundMessage:
 
 def _service(policy: ConversationRuntimeConfig) -> AutonomousGroupService:
     return AutonomousGroupService(
-        chat=SimpleNamespace(),  # type: ignore[arg-type]
+        settings=SimpleNamespace(),  # type: ignore[arg-type]
         admission_features=SimpleNamespace(),  # type: ignore[arg-type]
         runtime_config=_Runtime(policy),  # type: ignore[arg-type]
-        turn_coordinator=ConversationTurnCoordinator(),
+        event_publisher=None,
     )
 
 
@@ -169,10 +168,10 @@ async def _open_group_scene(database, tmp_path, provider, *, debounce: float, **
     )
     processor = harness.processor
     autonomous = AutonomousGroupService(
-        chat=processor._chat,
+        settings=harness.settings,
         admission_features=SimpleNamespace(),  # type: ignore[arg-type]
         runtime_config=processor._runtime_config,
-        turn_coordinator=processor._turn_coordinator,
+        event_publisher=None,
     )
     processor._autonomous = autonomous
 
