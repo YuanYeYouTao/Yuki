@@ -1,0 +1,383 @@
+"""Each exit of foreground admission keeps or discards the staged Work input.
+
+Failure cases, written before the #811 refactor of the foreground path (2026-12-06).
+Staging returns id 7 for a real unpublished Work input; ``None`` and ``0`` mean
+nothing was staged and discarding them is a no-op, so only real ids are recorded.
+
+Direct private message:
+
+- an admission already exists when the event lock is taken: not handled;
+- a direct plugin command or an ``/ai`` command is interrupted: ``turn_interrupted``;
+- ASR fails on a staged voice-only input: the failure reply is sent, input discarded;
+- source preparation after staging is interrupted, or fails otherwise: mapped to
+  ``turn_interrupted`` or propagated, input discarded either way;
+- a partial wait match (id 0) outside a deferral continues as a new Main;
+- staging published the admission of another activation: already admitted, input kept;
+- staging published this admission: queued, input kept;
+- human-input preparation is interrupted, or fails otherwise: mapped or propagated,
+  input discarded either way;
+- the prepared content is empty: ``empty``, input discarded;
+- re-preparation conflicts: ``ordinary_source_changed``, input discarded;
+- nothing was staged and the turn is no longer current: ``turn_interrupted``;
+- the Work accepts the input: queued, input kept;
+- the Work refuses the input: a new Main answers, input kept (the refusing writer
+  already cancelled it);
+- the admission commit returns False, conflicts, or conflicts with a committed
+  write: already admitted, source changed, or propagated.
+
+Observed open-group message offered to its original Work first:
+
+- a partial wait match: ``work_wait_partial``;
+- nothing was staged, or the Work refuses the staged input: the observation stays
+  with the quiet window, no Main runs;
+- an overlong input was staged: the overlong reply is sent, input discarded;
+- the Work accepts the input: queued, input kept.
+
+Each case writes its observed outcome to ``outcome.json`` under its tmp path.
+"""
+
+import json
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from tests.conftest import MemorySender, build_harness, make_settings
+from tests.unit.test_auto_reply_merge import _open_group_scene, _voice
+
+from yuki.asr.service import AudioInput
+from yuki.conversation.ordinary_admission import OrdinaryAdmissionConflict
+from yuki.domain.conversations import ScopeType
+from yuki.domain.messages import InboundMessage, SenderIdentity
+from yuki.llm.fake import FakeLLMProvider
+from yuki.plugin_host.direct_command_router import DirectCommandMatch
+from yuki.services.turn_coordinator import TurnInterruptedError, TurnSupersededError
+
+STAGED = 7
+
+
+def _private(key: str, text: str = "帮我看一下") -> InboundMessage:
+    return InboundMessage(
+        ingress_key=key,
+        native_message_id=key,
+        event_type="message:test",
+        scope_type=ScopeType.PRIVATE,
+        sender=SenderIdentity("1001"),
+        bot_user_id="8000",
+        text=text,
+    )
+
+
+def _stage(processor, monkeypatch, staged):
+    monkeypatch.setattr(processor._chat, "stage_work_input", AsyncMock(return_value=staged))
+
+
+def _ready(processor, monkeypatch, ready):
+    mock = AsyncMock(return_value=ready)
+    monkeypatch.setattr(processor._chat, "ready_work_input", mock)
+    return mock
+
+
+def _audio_source(processor, monkeypatch, outcome):
+    async def prepare(message, sender, record, snapshot, *, turn_token=None):
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return record, outcome
+
+    monkeypatch.setattr(processor, "_prepare_audio_source", prepare)
+
+
+def _admitted_by_staging(processor, monkeypatch, *, same_activation):
+    """The read after staging finds the admission that staging's delivery published."""
+    original = processor.ordinary_admissions.prepare
+    prepared = []
+
+    def prepare(*args, **kwargs):
+        prepared.append(original(*args, **kwargs))
+        return prepared[-1]
+
+    reads = 0
+
+    async def get(event_id, **_):
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            return None
+        admission = prepared[-1].admission
+        return admission if same_activation else replace(admission, activation_id="other")
+
+    monkeypatch.setattr(processor.ordinary_admissions, "prepare", prepare)
+    monkeypatch.setattr(processor.ordinary_admissions, "get", get)
+
+
+def _third_prepare_conflicts(processor, monkeypatch):
+    original = processor.ordinary_admissions.prepare
+    calls = 0
+
+    def prepare(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise OrdinaryAdmissionConflict("ordinary_binding_source_changed")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(processor.ordinary_admissions, "prepare", prepare)
+
+
+def _committed_conflict() -> OrdinaryAdmissionConflict:
+    failure = OrdinaryAdmissionConflict("ordinary_admission_disallowed")
+    failure.add_note("database_write_phase:cleanup")
+    failure.add_note("database_commit:confirmed")
+    return failure
+
+
+def _fenced(processor, monkeypatch):
+    monkeypatch.setattr(
+        processor.ordinary_admissions, "get", AsyncMock(return_value=SimpleNamespace())
+    )
+
+
+def _direct_command_interrupted(processor, monkeypatch):
+    match = DirectCommandMatch("#", "plugin", "run", "", True, "matched")
+    monkeypatch.setattr(processor._direct_plugin_commands, "match", lambda text: match)
+    monkeypatch.setattr(
+        processor, "_handle_direct_plugin_command", AsyncMock(side_effect=TurnInterruptedError())
+    )
+
+
+def _command_interrupted(processor, monkeypatch):
+    monkeypatch.setattr(processor, "_handle_command", AsyncMock(side_effect=TurnSupersededError()))
+
+
+def _no_longer_current(processor, monkeypatch):
+    _stage(processor, monkeypatch, None)
+    monkeypatch.setattr(processor._turn_coordinator, "is_current", lambda token: False)
+
+
+def _human_input(processor, monkeypatch, outcome):
+    async def prepare(observed, message, sender, record, snapshot, content, *, audio=None):
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return SimpleNamespace(record=record, content=outcome, audio=audio)
+
+    _stage(processor, monkeypatch, STAGED)
+    monkeypatch.setattr(processor, "_prepare_human_input", prepare)
+
+
+def _staged_voice_fails(processor, monkeypatch):
+    _stage(processor, monkeypatch, STAGED)
+    _audio_source(processor, monkeypatch, AudioInput(error="no_speech"))
+
+
+# case: (message kind, setup, expected outcome)
+PRIVATE = {
+    "fenced": (
+        "text",
+        _fenced,
+        {"result": [False, 0, "ordinary_already_admitted"], "discarded": []},
+    ),
+    "direct_command_interrupted": (
+        "text",
+        _direct_command_interrupted,
+        {"result": [True, 0, "turn_interrupted"], "discarded": []},
+    ),
+    "command_interrupted": (
+        "command",
+        _command_interrupted,
+        {"result": [True, 0, "turn_interrupted"], "discarded": []},
+    ),
+    "asr_failed_after_staging": (
+        "voice",
+        _staged_voice_fails,
+        {"result": [True, 1, "asr_no_speech"], "discarded": [STAGED]},
+    ),
+    "source_interrupted_after_staging": (
+        "text",
+        lambda p, m: (
+            _stage(p, m, STAGED),
+            _audio_source(p, m, TurnInterruptedError("audio_source_changed")),
+        ),
+        {"result": [True, 0, "turn_interrupted"], "discarded": [STAGED]},
+    ),
+    "source_failed_after_staging": (
+        "text",
+        lambda p, m: (_stage(p, m, STAGED), _audio_source(p, m, OSError("source failed"))),
+        {"raised": "OSError", "discarded": [STAGED]},
+    ),
+    "partial_match_outside_deferral": (
+        "text",
+        lambda p, m: (_stage(p, m, 0), _ready(p, m, True)),
+        {"result": [True, 0, "chat"], "discarded": [], "ready": 0},
+    ),
+    "staging_admitted_other_activation": (
+        "text",
+        lambda p, m: (
+            _stage(p, m, STAGED),
+            _admitted_by_staging(p, m, same_activation=False),
+        ),
+        {"result": [False, 0, "ordinary_already_admitted"], "discarded": []},
+    ),
+    "staging_admitted_this_activation": (
+        "text",
+        lambda p, m: (
+            _stage(p, m, STAGED),
+            _admitted_by_staging(p, m, same_activation=True),
+        ),
+        {"result": [True, 0, "work_input_queued"], "discarded": []},
+    ),
+    "human_input_interrupted": (
+        "text",
+        lambda p, m: _human_input(p, m, TurnSupersededError("superseded")),
+        {"result": [True, 0, "turn_interrupted"], "discarded": [STAGED]},
+    ),
+    "human_input_failed": (
+        "text",
+        lambda p, m: _human_input(p, m, OSError("media failed")),
+        {"raised": "OSError", "discarded": [STAGED]},
+    ),
+    "human_input_empty": (
+        "text",
+        lambda p, m: _human_input(p, m, ""),
+        {"result": [True, 0, "empty"], "discarded": [STAGED]},
+    ),
+    "reprepare_conflict": (
+        "text",
+        lambda p, m: (_stage(p, m, STAGED), _third_prepare_conflicts(p, m)),
+        {"result": [False, 0, "ordinary_source_changed"], "discarded": [STAGED]},
+    ),
+    "no_longer_current": (
+        "text",
+        _no_longer_current,
+        {"result": [True, 0, "turn_interrupted"], "discarded": []},
+    ),
+    "work_accepts_input": (
+        "text",
+        lambda p, m: (_stage(p, m, STAGED), _ready(p, m, True)),
+        {"result": [True, 0, "work_input_queued"], "discarded": [], "ready": 1},
+    ),
+    "work_refuses_input": (
+        "text",
+        lambda p, m: (_stage(p, m, STAGED), _ready(p, m, False)),
+        {"result": [True, 0, "chat"], "discarded": [], "ready": 1},
+    ),
+    "commit_returns_false": (
+        "text",
+        lambda p, m: m.setattr(p.ordinary_admissions, "commit", AsyncMock(return_value=False)),
+        {"result": [False, 0, "ordinary_already_admitted"], "discarded": []},
+    ),
+    "commit_conflicts": (
+        "text",
+        lambda p, m: m.setattr(
+            p.ordinary_admissions,
+            "commit",
+            AsyncMock(side_effect=OrdinaryAdmissionConflict("ordinary_admission_disallowed")),
+        ),
+        {"result": [False, 0, "ordinary_source_changed"], "discarded": []},
+    ),
+    "commit_conflict_committed": (
+        "text",
+        lambda p, m: m.setattr(
+            p.ordinary_admissions, "commit", AsyncMock(side_effect=_committed_conflict())
+        ),
+        {"raised": "OrdinaryAdmissionConflict", "discarded": []},
+    ),
+}
+
+
+OBSERVED = {
+    "partial_match": (
+        "text",
+        {"stage": 0},
+        {"result": [True, 0, "work_wait_partial"], "discarded": [], "requests": 0},
+    ),
+    "nothing_staged": (
+        "text",
+        {"stage": None},
+        {"result": [False, 0, "ordinary_deferred"], "discarded": [], "requests": 0},
+    ),
+    "overlong_staged": (
+        "overlong",
+        {"stage": STAGED},
+        {"result": [True, 1, "input_too_long"], "discarded": [STAGED], "requests": 0},
+    ),
+    "work_accepts_input": (
+        "text",
+        {"stage": STAGED, "ready": True},
+        {"result": [True, 0, "work_input_queued"], "discarded": [], "requests": 0},
+    ),
+    "work_refuses_input": (
+        "text",
+        {"stage": STAGED, "ready": False},
+        {"result": [False, 0, "ordinary_deferred"], "requests": 0},
+    ),
+}
+
+
+async def _outcome(tmp_path, handle, discard, ready, provider):
+    outcome: dict[str, object] = {}
+    try:
+        result = await handle()
+    except Exception as exc:
+        outcome["raised"] = type(exc).__name__
+    else:
+        outcome["result"] = [result.handled, result.sent_messages, result.reason]
+    outcome["discarded"] = [call.args[0] for call in discard.await_args_list if call.args[0]]
+    if ready is not None:
+        outcome["ready"] = ready.await_count
+    outcome["requests"] = len(provider.requests)
+    (tmp_path / "outcome.json").write_text(json.dumps(outcome, ensure_ascii=False))
+    return outcome
+
+
+@pytest.mark.parametrize("case", list(PRIVATE))
+async def test_private_foreground_exit(database, monkeypatch, tmp_path, case):
+    kind, setup, expected = PRIVATE[case]
+    provider = FakeLLMProvider(lambda _: "收到")
+    processor = build_harness(database, make_settings(database.url), provider).processor
+    discard = AsyncMock()
+    monkeypatch.setattr(processor._chat, "discard_work_input", discard)
+    setup(processor, monkeypatch)
+    ready = processor._chat.ready_work_input if "ready" in expected else None
+    message = {
+        "text": _private(case),
+        "command": _private(case, "/ai ping"),
+        "voice": _voice(_private(case)),
+    }[kind]
+
+    outcome = await _outcome(
+        tmp_path, lambda: processor.handle(message, MemorySender()), discard, ready, provider
+    )
+
+    requests = outcome.pop("requests")
+    assert outcome == expected
+    assert requests == (1 if expected.get("result", [None])[-1] == "chat" else 0)
+
+
+@pytest.mark.parametrize("case", list(OBSERVED))
+async def test_observed_group_input_offered_to_original_work(database, monkeypatch, tmp_path, case):
+    kind, staging, expected = OBSERVED[case]
+    provider = FakeLLMProvider(lambda _: "收到")
+    _env, harness, autonomous, message = await _open_group_scene(
+        database, tmp_path, provider, debounce=60
+    )
+    processor = harness.processor
+    discard = AsyncMock()
+    monkeypatch.setattr(processor._chat, "discard_work_input", discard)
+    _stage(processor, monkeypatch, staging["stage"])
+    ready = _ready(processor, monkeypatch, staging["ready"]) if "ready" in staging else None
+    text = "x" * (harness.settings.max_input_characters + 1) if kind == "overlong" else "大家好"
+    try:
+        outcome = await _outcome(
+            tmp_path,
+            lambda: processor.handle(message(1, text), MemorySender()),
+            discard,
+            ready,
+            provider,
+        )
+    finally:
+        await autonomous.close()
+
+    outcome.pop("ready", None)
+    if "discarded" not in expected:
+        outcome.pop("discarded")
+    assert outcome == expected
