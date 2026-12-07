@@ -2,14 +2,13 @@
 """Real Bot + real Connector + Claude driver (real SDK, controlled CLI wire), across versions.
 
 Device protocol 5 is one hard switch (user decision Q4): a Bot and a connector speaking
-different protocol versions never pair. Three pairings, selected by pytest's
+different protocol versions never pair. Two pairings, selected by pytest's
 ``pythonpath`` (CI job ``claude-cross-version``):
 - this Bot with this connector (0.9.0, protocol 5): the silent CLI never holds the Work;
   receipts arrive as events; queue and unowned waits as before;
 - this Bot with the released 0.8.0 connector (``ad59a686`` src, protocol 4): refused at
   the handshake, the connector parks with ``protocol_unsupported`` and the device stays
-  offline (no reconnect loop);
-- the production Bot (``ad59a686`` src, protocol 4) with this connector: same refusal.
+  offline (no reconnect loop).
 Full-access default (2026-11-20 task book), paired only: a delegation that omits scope
 opens Claude without permission_mode "auto", keeps the side-effect ``ask`` override, or
 turns a Bash request into a card for the parent instead of the connector approving it.

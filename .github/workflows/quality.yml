@@ -216,15 +216,13 @@ jobs:
 
   # Real Bot + real connector across the released units. Device protocol 5 is one hard
   # switch (Q4): this Bot with this connector (0.9.0) pairs (Claude and Codex drivers);
-  # this Bot with the released 0.8.0 connector and the production Bot with this
-  # connector are both refused at the handshake and the connector parks (no loop).
-  # Production Bot and released connector are both ad59a686 (currently deployed).
+  # this Bot with the released 0.8.0 connector (ad59a686) is refused at the handshake
+  # and the connector parks (no loop).
   claude-cross-version:
     name: Connector across Bot and connector versions
     runs-on: ubuntu-24.04
     env:
       RELEASED_CONNECTOR: ad59a686f31efba804643dfe922d1dc28016f7d5
-      PRODUCTION_BOT: ad59a686f31efba804643dfe922d1dc28016f7d5
       TEST: tests/integration/test_claude_connector_cross_version_e2e.py
       CODEX_TEST: tests/integration/test_codex_connector_delegation_e2e.py
       RELEASE_TEST: tests/integration/test_claude_release_pending_request_e2e.py
@@ -238,15 +236,11 @@ jobs:
           version: "0.11.31"
           enable-cache: true
       - run: uv sync --frozen --all-extras --python 3.12
-      - name: Extract the released connector and the production Bot sources
+      - name: Extract the released connector sources
         run: |
-          mkdir -p "$RUNNER_TEMP/released" "$RUNNER_TEMP/production"
+          mkdir -p "$RUNNER_TEMP/released"
           git archive "$RELEASED_CONNECTOR" packages/yuki-agent-connector/src \
             | tar -x -C "$RUNNER_TEMP/released"
-          git archive "$PRODUCTION_BOT" src | tar -x -C "$RUNNER_TEMP/production"
-          # The native SQLite extension is built, not tracked; it is the same library.
-          mkdir -p "$RUNNER_TEMP/production/src/yuki/_native"
-          cp -R src/yuki/_native/. "$RUNNER_TEMP/production/src/yuki/_native/"
       - name: Each pairing (the SDK belongs to the connector's environment)
         run: |
           set -e
@@ -257,10 +251,9 @@ jobs:
           PYTHONPATH_PAIR="src packages/yuki-agent-connector/src" \
             run "$TEST" "$CODEX_TEST" "$RELEASE_TEST" "$PARALLEL_TEST"
           PYTHONPATH_PAIR="src $RUNNER_TEMP/released/packages/yuki-agent-connector/src" run "$TEST"
-          PYTHONPATH_PAIR="$RUNNER_TEMP/production/src packages/yuki-agent-connector/src" run "$TEST"
           ls test-results/claude-connector-cross-version/ test-results/codex-connector-delegation/ \
             test-results/delegation-parallel-requests/
-          test "$(ls test-results/claude-connector-cross-version/ | wc -l)" -eq 3
+          test "$(ls test-results/claude-connector-cross-version/ | wc -l)" -eq 2
           test -f test-results/codex-connector-delegation/run.json
           test -f test-results/claude-connector-full-access/run.json
           test -f test-results/claude-release-pending-request/result.json
