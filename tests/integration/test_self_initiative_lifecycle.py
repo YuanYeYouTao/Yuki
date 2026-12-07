@@ -23,6 +23,7 @@ from yuki.runtime.work_activation import activate_work
 from yuki.runtime.work_management import manage_work
 from yuki.runtime.work_scheduler import WorkScheduler
 from yuki.runtime.work_schema_v1 import scope
+from yuki.runtime.work_source import parse_work_source
 from yuki.runtime.work_wait import WorkWaitRepository
 
 pytestmark = pytest.mark.asyncio
@@ -190,7 +191,7 @@ async def test_intrinsic_to_real_chat_and_terminal_feedback(database, tmp_path, 
         if scenario in {"api_time_due", "cancel"}:
             # Lower-level public lifecycle test before ChatService's source
             # enrichment. This does NOT claim model-issued wait works.
-            original_source = json.loads(task["source_json"])
+            original_source = parse_work_source(task["source_json"])
             async with activate_work(
                 repo,
                 conv.conversation_id,

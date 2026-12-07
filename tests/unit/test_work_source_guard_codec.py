@@ -81,7 +81,7 @@ async def test_accepted_cross_input_ignores_diagnostics_but_keeps_its_real_row_p
         await guard.validate_cross_sources(
             writer,
             work_id=original.row["id"],
-            actor_person_id=original.source["actor_person_id"],
+            actor_person_id=original.source.actor_person_id,
         )
     assert guard.snapshot() == selected
     async with database.immediate_session() as writer:
@@ -95,7 +95,7 @@ async def test_accepted_cross_input_ignores_diagnostics_but_keeps_its_real_row_p
             await guard.validate_cross_sources(
                 writer,
                 work_id=original.row["id"],
-                actor_person_id=original.source["actor_person_id"],
+                actor_person_id=original.source.actor_person_id,
             )
     assert not await guard.check(control)
     await original.repository.release(original.lease)

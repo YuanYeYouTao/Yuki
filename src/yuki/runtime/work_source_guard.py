@@ -310,7 +310,7 @@ class WorkSourceGuard:
                     if cross_ids:
                         if control is None or control.current is None:
                             return False
-                        actor = control.source.get("actor_person_id")
+                        actor = control.source.actor_person_id
                         if not actor:
                             return False
                         accepted_query = self._accepted_cross_query(

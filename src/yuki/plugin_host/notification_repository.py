@@ -79,9 +79,9 @@ from yuki.runtime.work_repository import (
     WorkConflict,
     WorkLease,
     WorkRepository,
-    encode_json,
 )
 from yuki.runtime.work_schema_v1 import scope, work
+from yuki.runtime.work_source import PluginBackgroundWorkSource
 from yuki.runtime.work_tree import descendants
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.runtime.work_wait_schema import waits
@@ -1665,7 +1665,7 @@ async def admit_background_turn_work(
     attempt: int,
     generation: int,
     source_key: str,
-    source: dict[str, Any],
+    source: PluginBackgroundWorkSource,
     goal: str,
 ) -> dict[str, Any]:
     """Admit the first Work and bind it to its Job in one short writer.
@@ -1677,7 +1677,7 @@ async def admit_background_turn_work(
 
     category: str | None = None
     admitted: dict[str, Any] | None = None
-    source_json = encode_json(source)
+    source_json = source.encode()
     async with database.immediate_session() as session:
         now = datetime.now(UTC)
         job = await session.get(PluginBackgroundTurnJobModel, job_id)
@@ -1686,11 +1686,10 @@ async def admit_background_turn_work(
         else:
             assert job is not None
             if (
-                source.get("owner") != "plugin_background"
-                or source.get("plugin_id") != job.plugin_id
-                or source.get("trigger_event_id") != job.source_event_id
-                or source.get("conversation_id") != job.canonical_conversation_id
-                or source.get("generation") != generation
+                source.plugin_id != job.plugin_id
+                or source.trigger_event_id != job.source_event_id
+                or source.conversation_id != job.canonical_conversation_id
+                or source.generation != generation
                 or lease.conversation_id != job.canonical_conversation_id
                 or lease.generation != generation
             ):

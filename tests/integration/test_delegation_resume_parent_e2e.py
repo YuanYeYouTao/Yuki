@@ -62,6 +62,7 @@ from tests.integration.test_external_agent_bridge import (
     settled,
 )
 from tests.integration.test_external_agent_bridge import bridge as bridge
+from tests.support.work_sources import message_source
 
 from yuki.conversation.hydrate import bump_canonical_generation
 from yuki.external_agents.db_models import AgentOperationModel
@@ -350,7 +351,7 @@ async def test_manager_run_of_a_failed_child_ending_lets_the_deferred_parent_com
             request_id,
             {"command": "make"},
             {
-                **control.source,
+                **control.source.as_json(),
                 "conversation_id": control.lease.conversation_id,
                 "generation": control.lease.generation,
                 "work_id": child,
@@ -468,15 +469,14 @@ async def test_next_generation_resume_keeps_the_previous_generation_parent(bridg
         async def valid():
             assert await repository.valid(lease)
 
-        source = {
+        source = message_source(
             **bridge.source,
-            "principal_kind": "person",
-            "origin": "user_message",
-            "generation": generation,
-            "trigger_event_id": event.id,
-            "bot_user_id": bridge.env.bot.self_id,
-            "presence_id": bridge.env.presence,
-        }
+            principal_kind="person",
+            generation=generation,
+            trigger_event_id=event.id,
+            bot_user_id=bridge.env.bot.self_id,
+            presence_id=bridge.env.presence,
+        )
         resumer = WorkControl(repository, lease, "external-owner", source, valid)
         resumer.current = await repository.accept(
             lease, source_key=f"external-owner:{uuid4()}", source=source, goal="Continue"
@@ -513,7 +513,7 @@ async def test_grandparent_wait_on_a_delegation_keeps_it_in_its_tree(bridge, evi
             async def valid():
                 assert await repository.valid(lease)
 
-            worker = WorkControl(repository, lease, "worker", dict(root.source), valid)
+            worker = WorkControl(repository, lease, "worker", root.source, valid)
             worker.current = await repository.get(parent)
             token = current_work_control.set(worker)
             try:

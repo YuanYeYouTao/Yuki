@@ -498,7 +498,7 @@ async def test_f18_a_registered_legacy_run_still_settles_after_the_cutover(bridg
                     "prompt": "Registered before the cutover",
                 },
                 operation_id,
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
             outcome = await control.tool_outcome(

@@ -109,6 +109,7 @@ from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_management import WorkManagementError, manage_work, management_view
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_schema_v1 import inputs, journal, work
+from yuki.runtime.work_source import parse_work_source
 from yuki.runtime.work_wait_schema import waits
 from yuki.services.policies import CommandName
 
@@ -1170,7 +1171,9 @@ async def _failed_child(database, parent: str) -> str:
                 conversation_id=row["conversation_id"],
                 generation=row["generation"],
                 source_key=f"child:{identity}",
-                source_json=json.dumps({**json.loads(row["source_json"]), "worker": True}),
+                source_json=parse_work_source(row["source_json"])
+                .model_copy(update={"worker": True})
+                .encode(),
                 goal="SECRET-GOAL 子任务",
                 state="failed",
                 reason="LLMInvalidRequestError",

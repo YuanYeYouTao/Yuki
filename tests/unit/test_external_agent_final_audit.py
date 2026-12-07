@@ -32,9 +32,9 @@ native = native_fixture
 
 @pytest.mark.parametrize("native_status", ["cancelled", "interrupted"])
 async def test_native_cancellation_is_reportable_to_its_active_work(database, case, native_status):
-    env = await register_device(database, case.source["actor_person_id"])
+    env = await register_device(database, case.source.actor_person_id)
     env.source = {
-        **case.source,
+        **case.source.as_json(),
         "work_id": case.control.current["id"],
         "conversation_id": case.control.lease.conversation_id,
     }
@@ -116,7 +116,7 @@ async def test_get_internal_execution_reads_its_original_turn_without_creating_w
     result = await native.service.execute(
         {"action": "get", "execution_id": original_execution},
         "read-original-execution",
-        native.source,
+        native.actor,
     )
     assert result["execution_id"] == original_execution
     assert result["session_id"] == native.session
@@ -130,7 +130,7 @@ async def test_get_internal_execution_reads_its_original_turn_without_creating_w
 async def test_detach_ends_work_relationship_without_claiming_native_success(
     database, case, action, native_status
 ):
-    env = await register_device(database, case.source["actor_person_id"])
+    env = await register_device(database, case.source.actor_person_id)
     env.service = ExternalAgentService(database, case.tasks)
     env.session = (
         await env.repository.remember_sessions(env.instance, env.actor, ["native-thread"])
@@ -168,11 +168,10 @@ async def test_detach_ends_work_relationship_without_claiming_native_success(
     receipts = []
     connection = DeviceConnection(env.device["device_id"], Socket())
     await connect(env, connection)
-    source = {"actor_person_id": env.actor}
     original = await env.service.execute(
         {"action": action, "session_id": env.session, "prompt": "continue local work"},
         f"original-{action}",
-        source,
+        env.actor,
     )
     # The native receipt (turn or queue item) arrives as an event after the tool returned.
     await env.service.drain()
@@ -216,7 +215,9 @@ async def test_detach_ends_work_relationship_without_claiming_native_success(
     await repository.transition(lease, owner, current["revision"], "waiting_external")
     assert await case.control.repository.has_owned_execution(case.control.lease, owner)
     await env.service.execute(
-        {"action": "detach", "operation_id": original["operation_id"]}, f"detach-{action}", source
+        {"action": "detach", "operation_id": original["operation_id"]},
+        f"detach-{action}",
+        env.actor,
     )
     await env.service.drain()
     await env.service.receive_events(env.device["device_id"], receipts)
@@ -224,7 +225,7 @@ async def test_detach_ends_work_relationship_without_claiming_native_success(
     result = await env.service.execute(
         {"action": "get", "operation_id": original["operation_id"]},
         f"read-detached-{action}",
-        source,
+        env.actor,
     )
     assert result["status"] == "detached" and result["pending"] is False
     assert result["native_status"] == native_status and result["native_pending"] is True
@@ -308,7 +309,7 @@ async def test_unavailable_hello_keeps_failure_fact_and_routes_original_control(
     result = await native.service.execute(
         {"action": "list", "instance_id": native.instance},
         "not-dispatched-to-missing-driver",
-        native.source,
+        native.actor,
     )
     assert result["error"] == "device_offline" and result["executed"] is False
     await native.service.drain()
@@ -319,7 +320,7 @@ async def test_unavailable_hello_keeps_failure_fact_and_routes_original_control(
     await native.service.execute(
         {"action": "steer", "operation_id": original.id, "text": "continue"},
         "original-owner-control",
-        native.source,
+        native.actor,
     )
     await native.service.drain()
     await native.service.receive_events(
@@ -337,7 +338,7 @@ async def test_unavailable_hello_keeps_failure_fact_and_routes_original_control(
         ],
     )
     result = await native.service.execute(
-        {"action": "get", "operation_id": "original-owner-control"}, "read-control", native.source
+        {"action": "get", "operation_id": "original-owner-control"}, "read-control", native.actor
     )
     assert len(commands) == 1
     assert commands[0]["arguments"]["operation_id"] == original.id
@@ -357,7 +358,7 @@ async def test_unavailable_hello_keeps_failure_fact_and_routes_original_control(
 async def test_exact_queue_cancel_settles_but_submitted_interrupt_waits_for_native_terminal(
     database, case, action, cancel_status
 ):
-    env = await register_device(database, case.source["actor_person_id"])
+    env = await register_device(database, case.source.actor_person_id)
     env.service = ExternalAgentService(database, case.tasks)
     env.session = (
         await env.repository.remember_sessions(env.instance, env.actor, ["native-thread"])
@@ -395,11 +396,10 @@ async def test_exact_queue_cancel_settles_but_submitted_interrupt_waits_for_nati
     receipts = []
     connection = DeviceConnection(env.device["device_id"], Socket())
     await connect(env, connection)
-    source = {"actor_person_id": env.actor}
     original = await env.service.execute(
         {"action": action, "session_id": env.session, "prompt": "run tests"},
         f"original-{action}",
-        source,
+        env.actor,
     )
     await env.service.drain()
     await env.service.receive_events(env.device["device_id"], receipts)
@@ -407,7 +407,7 @@ async def test_exact_queue_cancel_settles_but_submitted_interrupt_waits_for_nati
     await env.service.execute(
         {"action": "cancel", "operation_id": original["operation_id"]},
         f"cancel-{action}",
-        source,
+        env.actor,
     )
     await env.service.drain()
     await env.service.receive_events(env.device["device_id"], receipts)
@@ -485,7 +485,7 @@ async def test_unchanged_pending_journal_reads_never_acquire_sqlite_writer(datab
             result = await native.service.execute(
                 {"action": "get", "operation_id": original.id},
                 f"observe-same-pending-{number}",
-                native.source,
+                native.actor,
             )
             assert result["status"] == "running" and result["pending"] is True
     finally:

@@ -120,7 +120,9 @@ async def test_external_read_preserves_observation_without_owning_execution(
     assert observation["pending"] is (status == "running")
     assert observation["uncertain"] is (status == "unknown")
     await control.reconcile_completed_children()
-    resumed = WorkControl(control.repository, control.lease, "result-test", {}, control.validate)
+    resumed = WorkControl(
+        control.repository, control.lease, "result-test", control.source, control.validate
+    )
     resumed.current = await control.repository.get(control.current["id"])
     assert "error" not in await complete(resumed)
 

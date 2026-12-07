@@ -182,7 +182,8 @@ async def test_native_offline_detach_keeps_real_device_receipt_boundary(
         result = await env.service.execute(
             {"action": "prompt", "session_id": observation.session_id, "prompt": "original"},
             "unavailable-prompt",
-            env.source,
+            env.actor,
+            provenance=env.source,
         )
         assert result["error"] == "device_offline" and result["executed"] is False
         assert not sent
@@ -199,13 +200,19 @@ async def test_native_offline_detach_keeps_real_device_receipt_boundary(
             assert (await env.repository.operation(observation.id, env.actor)).detached_at is None
     else:
         await env.service.execute(
-            {"action": "detach", "operation_id": observation.id}, "detach-original", env.source
+            {"action": "detach", "operation_id": observation.id},
+            "detach-original",
+            env.actor,
+            provenance=env.source,
         )
         control = {"operation_id": "detach-original"}
     await env.service.drain()
     await env.service.receive_events(env.device["device_id"], receipts)
     result = await env.service.execute(
-        {"action": "get", "operation_id": control["operation_id"]}, "read-detach", env.source
+        {"action": "get", "operation_id": control["operation_id"]},
+        "read-detach",
+        env.actor,
+        provenance=env.source,
     )
     original = await env.repository.operation(observation.id, env.actor)
     # Source cleanup still needs the device; an explicit detach ends the Work
@@ -234,13 +241,13 @@ async def test_get_persists_unknown_snapshot_instead_of_showing_old_running(nati
     connection = DeviceConnection(native.device["device_id"], QuerySocket())
     await connect(native, connection)
     first = await native.service.execute(
-        {"action": "get", "operation_id": operation.id}, "query", native.source
+        {"action": "get", "operation_id": operation.id}, "query", native.actor
     )
     # The query returns the persisted receipt at once; the device answer lands after it.
     assert first["status"] == "running"
     await native.service.drain()
     view = await native.service.execute(
-        {"action": "get", "operation_id": operation.id}, "query-again", native.source
+        {"action": "get", "operation_id": operation.id}, "query-again", native.actor
     )
     assert view["status"] == "unknown" and view["admitted"] is True
     original = await native.repository.operation(operation.id, native.actor)

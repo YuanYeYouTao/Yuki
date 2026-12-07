@@ -32,8 +32,9 @@ from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_budget_schema import budgets
 from yuki.runtime.work_management import WorkManagementError, manage_work
-from yuki.runtime.work_repository import WorkConflict, WorkLease, WorkRepository, encode_json
+from yuki.runtime.work_repository import WorkConflict, WorkLease, WorkRepository
 from yuki.runtime.work_schema_v1 import effects, work
+from yuki.runtime.work_source import WorkSource, parse_work_source
 from yuki.runtime.work_tree import budget_root_id, descendants
 from yuki.runtime.work_wait import WorkWaitRepository, normalize_conditions
 from yuki.runtime.work_wait_schema import waits
@@ -390,7 +391,7 @@ class WorkControl:
     repository: WorkRepository
     lease: WorkLease
     source_key: str
-    source: dict[str, Any]
+    source: WorkSource
     # Callbacks are installed by the trusted entrypoint, never by model arguments.
     validate: Callable[[], Awaitable[None]]
     resolve_child: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None
@@ -426,10 +427,12 @@ class WorkControl:
         ):
             raise ValueError("artifact_source_changed")
         self.context_access = access
-        self.source.update(
-            actor_person_id=access.actor_person_id,
-            principal_kind=access.principal_kind,
-            read_scope=access.read_scope,
+        self.source = self.source.model_copy(
+            update={
+                "actor_person_id": access.actor_person_id,
+                "principal_kind": access.principal_kind,
+                "read_scope": access.read_scope,
+            }
         )
 
     async def pending(self) -> list[dict[str, Any]]:
@@ -939,6 +942,7 @@ class WorkControl:
                 raise ValueError("work_context_note_intent_changed")
         else:
             expected = previous.get("revision", 0)
+            stored = parse_work_source(refreshed["source_json"])
             note = {
                 "revision": expected + 1,
                 "call_key": call_key,
@@ -951,11 +955,9 @@ class WorkControl:
                 else {
                     "conversation_id": self.lease.conversation_id,
                     "generation": self.lease.generation,
-                    "actor_person_id": json.loads(refreshed["source_json"]).get("actor_person_id"),
-                    "principal_kind": json.loads(refreshed["source_json"]).get(
-                        "principal_kind", "person"
-                    ),
-                    "read_scope": json.loads(refreshed["source_json"]).get("read_scope", ""),
+                    "actor_person_id": stored.actor_person_id,
+                    "principal_kind": stored.principal_kind or "person",
+                    "read_scope": stored.read_scope or "",
                 },
             }
             await self.validate()
@@ -1133,7 +1135,7 @@ class WorkControl:
                 self.lease.generation,
                 self.source_key,
                 kind="message",
-                event_id=self.source.get("trigger_event_id"),
+                event_id=self.source.trigger_event_id,
                 work_id=target,
                 ready=True,
                 resume=(
@@ -1195,9 +1197,9 @@ class WorkControl:
         ``user_message``) on Main outside any Work. The target keeps its owner, source,
         conversation and generation; its reason is a fixed code, never the model's text.
         """
-        actor = self.source.get("actor_person_id")
+        actor = self.source.actor_person_id
         async with self.repository.database.read_session() as reader:
-            if not isinstance(actor, str) or not await person_is_superuser(reader, actor):
+            if actor is None or not await person_is_superuser(reader, actor):
                 raise denied
             # Inside a Work (its own, a worker's, or a later activation) the source
             # is no longer this person's message: ask for a new direct one.
@@ -1205,9 +1207,9 @@ class WorkControl:
                 raise ValueError("superuser_abandon_direct_only")
             conversation = await reader.get(CanonicalConversationModel, self.lease.conversation_id)
             if (
-                self.source.get("principal_kind") != "person"
-                or self.source.get("origin") != "user_message"
-                or self.source.get("trigger_event_id") is None
+                self.source.principal_kind != "person"
+                or self.source.origin != "user_message"
+                or self.source.trigger_event_id is None
                 or conversation is None
                 or conversation.kind != "private"
                 or conversation.person_id is None
@@ -1386,7 +1388,7 @@ class WorkControl:
         from yuki.runtime.effect_outcomes import effect_evidence
 
         metadata = invocation.durable_metadata() if invocation is not None else {}
-        source_json = encode_json(self.source)
+        source_json = self.source.encode()
         async with self.repository.database.immediate_session() as writer:
             admitted = await self._admit_in_session(writer, goal, source_json)
             if invocation is not None:
@@ -1467,7 +1469,7 @@ class WorkControl:
                 .values(model_requests=self.requests_started)
             )
             admitted["model_requests"] = self.requests_started
-        models, tools = self.source.get("model_limit"), self.source.get("tool_limit")
+        models, tools = self.source.model_limit, self.source.tool_limit
         if admitted["id"] == identity and (models is not None or tools is not None):
             # An explicit caller limit is a total for this root and its workers.
             await limit(writer, identity, models=models, tools=tools)
@@ -1484,8 +1486,8 @@ class WorkControl:
         assert self.current is None and self.session is not None
         await self.validate()
         identity = str(uuid4())
-        goal = f"完成本人私聊请求 event:{self.source.get('trigger_event_id')}"
-        source_json = encode_json(self.source)
+        goal = f"完成本人私聊请求 event:{self.source.trigger_event_id}"
+        source_json = self.source.encode()
         admitted: dict[str, Any] = {}
 
         async def admit(writer: AsyncSession) -> None:
@@ -1505,14 +1507,14 @@ class WorkControl:
 
     async def _queue_work(self, args: dict[str, Any]) -> dict[str, Any]:
         assert self.current is not None
-        if self.source.get("origin") != "user_message":
+        if self.source.origin != "user_message":
             raise ValueError("independent_work_requires_new_user_input")
-        anchors = [self.source.get("trigger_event_id")]
+        anchors = [self.source.trigger_event_id]
         if self.session is not None:
             anchors.extend(self.session.event_ids)
-        event_id = max((value for value in anchors if isinstance(value, int)), default=0)
-        original = json.loads(self.current["source_json"])
-        if not event_id or event_id == original.get("trigger_event_id"):
+        event_id = max((value for value in anchors if value is not None), default=0)
+        original = parse_work_source(self.current["source_json"])
+        if not event_id or event_id == original.trigger_event_id:
             raise ValueError("work_already_active_use_update")
         async with self.repository.database.read_session() as session:
             event = await session.scalar(
@@ -1522,7 +1524,7 @@ class WorkControl:
                     ChatEventModel.direction == "inbound",
                     ChatEventModel.event_kind == "message",
                     same_person_condition(
-                        ChatEventModel.author_person_id, self.source.get("actor_person_id")
+                        ChatEventModel.author_person_id, self.source.actor_person_id
                     ),
                 )
             )
@@ -1531,14 +1533,15 @@ class WorkControl:
         goal = args.get("goal")
         if not isinstance(goal, str) or not goal.strip():
             raise ValueError("work_goal_required")
-        source = {
-            **self.source,
-            "actor_person_id": event.author_person_id,
-            "actor_user_id": event.sender_user_id,
-            "trigger_event_id": event.id,
-            "bot_user_id": event.bot_user_id,
-            "presence_id": event.ingress_presence_id,
-        }
+        source = self.source.model_copy(
+            update={
+                "actor_person_id": event.author_person_id,
+                "actor_user_id": event.sender_user_id,
+                "trigger_event_id": event.id,
+                "bot_user_id": event.bot_user_id,
+                "presence_id": event.ingress_presence_id,
+            }
+        )
         queued = await self.repository.accept(
             self.lease,
             source_key=f"event:{self.lease.conversation_id}:{event.id}",

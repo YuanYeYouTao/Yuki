@@ -42,7 +42,7 @@ async def _prompt(bridge, instance, session_id):
             "prompt": "Isolated fixture task",
         },
         operation_id,
-        bridge.source,
+        bridge.actor,
     )
     await settled(bridge)
     return operation_id, result["run_id"]
@@ -98,7 +98,7 @@ async def test_r2_r3_steer_on_a_waited_run_tells_and_interrupts_once(bridge):
             await bridge.service.execute(
                 {"action": "steer", "operation_id": operation_id, "prompt": "Adjust"},
                 steer,
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
             [told] = await _inputs(bridge, control.current["id"], f"external-agent:control:{steer}")
@@ -132,7 +132,7 @@ async def test_r3_cancel_that_ends_the_run_leaves_the_wait_to_the_completion(bri
             computer.hold = {"cancel"}
             cancel = str(uuid4())
             await bridge.service.execute(
-                {"action": "cancel", "operation_id": operation_id}, cancel, bridge.source
+                {"action": "cancel", "operation_id": operation_id}, cancel, bridge.actor
             )
 
             async def held():

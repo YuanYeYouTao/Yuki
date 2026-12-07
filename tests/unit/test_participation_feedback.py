@@ -27,6 +27,7 @@ from yuki.runtime.subagent_schema import budgets, children
 from yuki.runtime.work_control import WorkControl
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import journal, work
+from yuki.runtime.work_source import SelfWorkSource, parse_work_source
 from yuki.services import participation_feedback
 from yuki.services.participation_feedback import reconcile_page, sync_scope_effects
 from yuki.services.semantic_participation import SemanticParticipationService
@@ -89,15 +90,16 @@ async def setup(database, *, owner=AutonomyOwner.SEMANTIC):
     task = await service.work.accept(
         lease,
         source_key=f"initiative:{run.run_id}",
-        source={
-            "origin": "self_initiative",
-            "principal_kind": "self",
-            "initiative_run_id": run.run_id,
-            "conversation_id": run.conversation_id,
-            "generation": run.generation,
-            "space_id": run.space_id,
-            "presence_id": run.presence_id,
-        },
+        source=SelfWorkSource(
+            origin="self_initiative",
+            principal_kind="self",
+            initiative_run_id=run.run_id,
+            conversation_id=run.conversation_id,
+            generation=run.generation,
+            space_id=run.space_id,
+            presence_id=run.presence_id,
+            instruction="synthetic feedback check",
+        ),
         goal="synthetic feedback check",
     )
     await service.work.release(lease)
@@ -375,7 +377,7 @@ async def test_running_child_does_not_block_intrinsic_admission_while_parent_wai
         service.work,
         lease,
         task["source_key"],
-        json.loads(task["source_json"]),
+        parse_work_source(task["source_json"]),
         validate,
         current=await service.work.get(task["id"]),
     )

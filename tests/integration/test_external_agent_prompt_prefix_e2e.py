@@ -373,7 +373,7 @@ async def test_observation_notice_keeps_router_prefix(wire, native_app, monkeypa
         if control is None:
             return None
         payload = provider._build_payload(request)
-        if control.source.get("observation_id"):
+        if control.source.observation_id:
             if not notice:
                 notice.append(payload)
                 return call("send", {"text": "The terminal is waiting for approval of P5Tool."})

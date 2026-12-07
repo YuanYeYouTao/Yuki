@@ -11,6 +11,7 @@ from tests.support.memory_identity import transfer_account
 from tests.support.person_forget import delete_person
 from tests.support.person_merge import merge_persons
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 from tests.unit.test_client_identity import code_for
 from tests.unit.test_rebuild_receipt_finalization import _seed
 
@@ -124,7 +125,7 @@ async def test_transfer_erases_only_selected_person_and_source_period(database, 
     accepted = await work.accept(
         lease,
         source_key="surviving-owner",
-        source={"actor_person_id": survivor},
+        source=message_source(actor_person_id=survivor),
         goal="keep original owner",
     )
     await work.release(lease)

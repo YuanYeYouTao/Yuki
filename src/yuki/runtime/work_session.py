@@ -376,8 +376,8 @@ class WorkSession:
                     await self.rebase_business(initial)
         if control.current is not None and not self.uses_recovery_transcript:
             await self._append_business_material()
-        trigger = control.source.get("trigger_event_id")
-        if isinstance(trigger, int) and trigger not in self.event_ids:
+        trigger = control.source.trigger_event_id
+        if trigger is not None and trigger not in self.event_ids:
             self.event_ids.append(trigger)
         anchor = self._source_anchor()
         if anchor is not None and anchor not in self.source_keys:
@@ -605,8 +605,8 @@ class WorkSession:
 
     async def _original_request(self) -> dict[str, Any] | None:
         """Read the real originating request by its admitted internal identity."""
-        trigger = self.control.source.get("trigger_event_id")
-        if type(trigger) is not int or self.control.source.get("principal_kind") == "self":
+        trigger = self.control.source.trigger_event_id
+        if trigger is None or self.control.source.principal_kind == "self":
             return None
         from yuki.persistence.models import ChatEventModel
 
@@ -624,12 +624,11 @@ class WorkSession:
         anchor = self._source_anchor()
         if anchor is not None:
             return anchor in self.source_keys
-        return self.control.source.get("trigger_event_id") in self.event_ids
+        return self.control.source.trigger_event_id in self.event_ids
 
     def _source_anchor(self) -> str | None:
         """Use the admitted Work identity for actorless initiative and scheduled turns."""
-        source = self.control.source
-        if source.get("origin") not in {"self_initiative", "scheduled_automation"}:
+        if self.control.source.origin not in {"self_initiative", "scheduled_automation"}:
             return None
         current = self.control.current
         if current is None:
@@ -983,7 +982,7 @@ class WorkSession:
                         compaction_versions=compaction_versions,
                         publication=publication,
                         source_guard=self.source_guard,
-                        source_actor_person_id=self.control.source.get("actor_person_id"),
+                        source_actor_person_id=self.control.source.actor_person_id,
                         metadata={
                             "sequence": self.sequence,
                             "event_ids": list(

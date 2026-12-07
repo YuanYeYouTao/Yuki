@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import select, update
 from tests.conftest import MemorySender, build_harness, make_settings
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 
 from yuki.admin.models import ConversationRuntimeConfig
 from yuki.asr.service import AudioInput
@@ -357,7 +358,7 @@ async def test_open_floor_input_reaches_original_wait_without_waiting_window(dat
     async def validate() -> None:
         assert await repository.valid(lease)
 
-    source = {"actor_person_id": env.person, "principal_kind": "person", "origin": "user_message"}
+    source = message_source(actor_person_id=env.person, principal_kind="person")
     control = WorkControl(repository, lease, "open-floor-wait", source, validate)
     assert "error" not in json.loads(
         await control.execute("manage_task", {"action": "start", "goal": "等回复"}, "accept")
@@ -414,7 +415,7 @@ async def _original_wait(database, env, *, conditions=None, mode="any"):
         repository,
         lease,
         "voice-input-wait",
-        {"actor_person_id": env.person, "principal_kind": "person", "origin": "user_message"},
+        message_source(actor_person_id=env.person, principal_kind="person"),
         validate,
     )
     assert "error" not in json.loads(

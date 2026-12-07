@@ -60,6 +60,7 @@ from yuki.runtime.work_management import WorkManagementError, manage_work
 from yuki.runtime.work_recovery_schema import deliveries
 from yuki.runtime.work_repository import TERMINAL, WorkLease, WorkRepository, encode_json
 from yuki.runtime.work_schema_v1 import effects, inputs, work
+from yuki.runtime.work_source import parse_work_source
 from yuki.social.db_models import SocialOperationModel
 
 logger = logging.getLogger(__name__)
@@ -270,7 +271,7 @@ class ClientWorks:
         if not rows:
             return []
         ids = tuple(row["id"] for row in rows)
-        sources = {row["id"]: json.loads(row["source_json"]) for row in rows}
+        sources = {row["id"]: parse_work_source(row["source_json"]) for row in rows}
         conversations = {
             row.id: row
             for row in await session.scalars(
@@ -287,9 +288,7 @@ class ClientWorks:
                 select(PresenceModel).where(
                     PresenceModel.id.in_(
                         _values(
-                            source["presence_id"]
-                            for source in sources.values()
-                            if source.get("presence_id")
+                            source.presence_id for source in sources.values() if source.presence_id
                         )
                     )
                 )
@@ -409,7 +408,7 @@ class ClientWorks:
         for row in rows:
             conversation = conversations[row["conversation_id"]]
             source = sources[row["id"]]
-            presence = presences.get(source.get("presence_id"))
+            presence = presences.get(source.presence_id) if source.presence_id else None
             binding: IdentityBindingModel | SpaceBindingModel | None = (
                 bindings.get(conversation.identity_binding_id)
                 if conversation.identity_binding_id
@@ -439,7 +438,7 @@ class ClientWorks:
                 "state": row["state"],
                 "revision": row["revision"],
                 "goal": row["goal"][:240],
-                "trigger_event_id": source.get("trigger_event_id"),
+                "trigger_event_id": source.trigger_event_id,
                 # How the Work was admitted, when recorded: "host_execution" is the Host's own
                 # admission of a private request's tool execution.
                 "admission": json.loads(row["checkpoint_json"]).get("admission"),
@@ -573,8 +572,8 @@ class ClientWorks:
             result = await service.execute(
                 native,
                 request,
-                {
-                    "actor_person_id": principal.person_id,
+                principal.person_id,
+                provenance={
                     "origin": "client_api",
                     "answered_via": "desktop",
                     "answer_request": {"kind": event.kind, "tool": payload.get("tool")},

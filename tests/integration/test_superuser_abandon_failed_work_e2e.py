@@ -125,6 +125,7 @@ from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_schema_v1 import effects, inputs, journal, work
+from yuki.runtime.work_source import SelfWorkSource, parse_work_source
 from yuki.runtime.work_wait_schema import waits
 from yuki.time.service import TimeContextService
 
@@ -201,16 +202,18 @@ async def _self_work(
     generation = await _generation(database, conversation)
     identity = str(uuid.uuid4())
     now = time.time()
-    source = {
-        "origin": "self_initiative",
-        "principal_kind": "self",
-        "initiative_run_id": str(uuid.uuid4()),
-        "conversation_id": conversation,
-        "generation": generation,
-        "presence_id": scene.env.presence,
-        "space_id": scene.env.space,
+    goal = "SECRET-GOAL SELF 自主整理"
+    source = SelfWorkSource(
+        origin="self_initiative",
+        principal_kind="self",
+        initiative_run_id=str(uuid.uuid4()),
+        conversation_id=conversation,
+        generation=generation,
+        instruction=goal,
+        presence_id=scene.env.presence,
+        space_id=scene.env.space,
         **({"worker": True} if worker else {}),
-    }
+    )
     async with database.immediate_session() as writer:
         await writer.execute(
             work.insert().values(
@@ -218,9 +221,9 @@ async def _self_work(
                 parent_work_id=parent,
                 conversation_id=conversation,
                 generation=generation,
-                source_key=f"initiative:{source['initiative_run_id']}",
-                source_json=json.dumps(source),
-                goal="SECRET-GOAL SELF 自主整理",
+                source_key=f"initiative:{source.initiative_run_id}",
+                source_json=source.encode(),
+                goal=goal,
                 state=state,
                 reason="LLMInvalidRequestError" if state == "failed" else None,
                 model_requests=434,
@@ -531,8 +534,8 @@ async def test_owner_abandons_own_old_generation_work_worker_and_others_record(d
     # The record's ended native run is not touched; no operation is registered.
     assert recorder.calls == []
     assert await _operations(database) == operations
-    record_source = json.loads((await _row(database, delegated["record"]))["source_json"])
-    assert record_source["actor_person_id"] == other
+    record_source = parse_work_source((await _row(database, delegated["record"]))["source_json"])
+    assert record_source.actor_person_id == other
 
     RESULTS["S2_own_old_generation_worker_and_record"] = {
         "own_old_private_generation": first["status"],
@@ -674,8 +677,8 @@ async def test_refusals_write_nothing(database, tmp_path, monkeypatch):
 
     def scheduled(request):
         control = current_work_control.get()
-        assert control is not None and control.source["origin"] == "scheduled_automation"
-        assert control.source["actor_person_id"] == scene.env.person
+        assert control is not None and control.source.origin == "scheduled_automation"
+        assert control.source.actor_person_id == scene.env.person
         occurrence.append(request)
         if len(occurrence) == 1:
             return _call("manage_task", {"action": "cancel", "id": target}, "scheduled-0")

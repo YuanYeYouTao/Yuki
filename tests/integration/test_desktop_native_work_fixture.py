@@ -103,7 +103,7 @@ async def permission_gate(native_app, permission, monkeypatch):
             if tool.name == "message_task" and "answer" in json.loads(tool.arguments):
                 control = current_work_control.get()
                 gate.response = SimpleNamespace(
-                    trigger_event_id=control.source["trigger_event_id"],
+                    trigger_event_id=control.source.trigger_event_id,
                     work_id=control.current["id"],
                     input_ids=tuple(control.session.input_ids),
                 )

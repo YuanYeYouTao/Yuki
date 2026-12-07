@@ -9,6 +9,7 @@ from sqlalchemy import delete, select, update
 from tests.support.canonical_identity import ensure_space
 from tests.support.semantic_participation_host_helpers import _event_and_route
 from tests.support.work_session import WorkSession, invoke_tool
+from tests.support.work_sources import message_source
 from tests.unit.test_work_source_guard import _guard
 
 from yuki.conversation.canonical_db_models import (
@@ -33,9 +34,14 @@ async def _session(database, initial=None):
     async def validate():
         assert await holder.repository.valid(holder.lease)
 
-    control = WorkControl(holder.repository, holder.lease, "journal-retry", {}, validate)
+    control = WorkControl(
+        holder.repository, holder.lease, "journal-retry", message_source(), validate
+    )
     control.current = await holder.repository.accept(
-        holder.lease, source_key="journal-retry", source={}, goal="preserve paired results"
+        holder.lease,
+        source_key="journal-retry",
+        source=control.source,
+        goal="preserve paired results",
     )
     session = WorkSession(control, "fixed-contract")
     control.session = session

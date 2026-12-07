@@ -15,6 +15,7 @@ from tests.support.canonical_identity import ensure_person, ensure_space
 from tests.support.person_forget import delete_person
 from tests.support.social_identity_cases import social_env
 from tests.support.work_session import WorkSession, invoke_tool
+from tests.support.work_sources import message_source
 from tests.unit.test_self_initiative_memory import record, seed
 
 from yuki.capabilities import (
@@ -60,8 +61,10 @@ async def active_work(database, tmp_path):
     async def validate():
         assert await repo.valid(lease)
 
-    control = WorkControl(repo, lease, "tool-audit", {}, validate)
-    control.current = await repo.accept(lease, source_key="tool-audit", source={}, goal="send")
+    control = WorkControl(repo, lease, "tool-audit", message_source(), validate)
+    control.current = await repo.accept(
+        lease, source_key="tool-audit", source=control.source, goal="send"
+    )
     work = WorkSession(control, "contract")
     control.session = work
     work.transcript = TurnTranscript((ChatMessage("system", "test"),))

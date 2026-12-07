@@ -19,6 +19,13 @@ from yuki.runtime.activation_tasks import ActivationTasks
 from yuki.runtime.work_activation import activate_work
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_repository import TERMINAL, WorkConflict, WorkRepository
+from yuki.runtime.work_source import (
+    PluginBackgroundWorkSource,
+    PluginInvocationWorkSource,
+    WorkSource,
+    invocation_source,
+    parse_work_source,
+)
 from yuki.services.agent_runner import AgentRunResult, AgentRuntime, AgentToolBackend
 
 PreparedRun = Callable[
@@ -55,22 +62,21 @@ class DurableInvocations:
             if not runtime.execution_id:
                 raise WorkConflict("invocation_execution_id_required")
             boundary = invocation_boundary(runtime)
-            requested = dict(runtime.invocation_source or {})
-            # Host-only admission facts of the plugin Job; never persisted.
-            plugin_turn = requested.pop("_plugin_turn", None)
+            requested = runtime.invocation_source
+            plugin_turn = runtime.plugin_turn
 
             async def validate() -> None:
                 if runtime.before_model_request is not None:
                     await runtime.before_model_request()
 
             repository = WorkRepository(database)
-            bound_id = plugin_turn.get("work_id") if isinstance(plugin_turn, dict) else None
+            bound_id = plugin_turn.get("work_id") if plugin_turn is not None else None
             if bound_id is not None:
                 return await self._resume_bound_plugin_work(
                     repository, messages, runtime, backend, bound_id, requested, validate
                 )
             previous = await repository.by_source(f"invocation:{boundary}")
-            if previous is not None and isinstance(plugin_turn, dict):
+            if previous is not None and plugin_turn is not None:
                 # Admission and binding commit together, so an unbound Job never
                 # owns an existing Work; historical rows are resolved by 0100.
                 raise WorkConflict("plugin_turn_work_unbound")
@@ -79,14 +85,13 @@ class DurableInvocations:
                 if result is not None:
                     return result
 
-            source = {
-                **requested,
-                "origin": runtime.origin.value,
-                "actor_user_id": runtime.actor_user_id,
-                "execution_boundary": boundary,
-                "parent_execution_id": runtime.execution_id,
-                "delivery_contract": "return_to_caller",
-            }
+            source = invocation_source(
+                requested,
+                origin=runtime.origin,
+                actor_user_id=runtime.actor_user_id,
+                execution_boundary=boundary,
+                parent_execution_id=runtime.execution_id,
+            )
             # Synchronous invocations return to their original caller.
             async with activate_work(
                 repository,
@@ -96,13 +101,11 @@ class DurableInvocations:
                 source,
                 validate,
             ) as bounded:
-                if (
-                    bounded.current is None
-                    and runtime.invocation_goal
-                    and isinstance(plugin_turn, dict)
-                ):
+                if bounded.current is None and runtime.invocation_goal and plugin_turn is not None:
                     # The plugin Job owner admits and binds in one writer.
                     await validate()
+                    if not isinstance(source, PluginBackgroundWorkSource):
+                        raise WorkConflict("plugin_turn_source_mismatch")
                     bounded.current = await admit_background_turn_work(
                         database,
                         bounded.lease,
@@ -135,11 +138,12 @@ class DurableInvocations:
 
         if runtime.before_model_request is not None:
             await runtime.before_model_request()
-        prior_source = json.loads(previous["source_json"])
-        requested_source = runtime.invocation_source or {}
-        if prior_source.get("owner") == "plugin_invocation" and (
-            prior_source.get("approval_revision") != requested_source.get("approval_revision")
-            or prior_source.get("plugin_id") != requested_source.get("plugin_id")
+        prior = parse_work_source(previous["source_json"])
+        requested = runtime.invocation_source
+        if isinstance(prior, PluginInvocationWorkSource) and (
+            not isinstance(requested, PluginInvocationWorkSource)
+            or prior.approval_revision != requested.approval_revision
+            or prior.plugin_id != requested.plugin_id
         ):
             raise WorkConflict("plugin_work_authority_changed")
         async with self.database.read_session() as session:
@@ -190,7 +194,7 @@ class DurableInvocations:
         runtime: AgentRuntime,
         backend: AgentToolBackend | None,
         identity: str,
-        requested: dict[str, Any],
+        requested: WorkSource | None,
         validate: Callable[[], Awaitable[None]],
     ) -> AgentRunResult:
         """Continue the exact Work bound to a plugin Job with its original source.
@@ -202,13 +206,13 @@ class DurableInvocations:
         previous = await repository.get(identity)
         if previous is None:
             raise WorkConflict("plugin_turn_work_missing")
-        original = json.loads(previous["source_json"])
+        original = parse_work_source(previous["source_json"])
         if (
-            original.get("owner") != "plugin_background"
-            or any(
-                original.get(key) != requested.get(key)
-                for key in ("owner", "plugin_id", "trigger_event_id", "conversation_id")
-            )
+            not isinstance(original, PluginBackgroundWorkSource)
+            or not isinstance(requested, PluginBackgroundWorkSource)
+            or original.plugin_id != requested.plugin_id
+            or original.trigger_event_id != requested.trigger_event_id
+            or original.conversation_id != requested.conversation_id
             or previous["conversation_id"] != runtime.canonical_conversation_id
         ):
             raise WorkConflict("plugin_turn_work_source_mismatch")
@@ -220,7 +224,7 @@ class DurableInvocations:
         if (
             previous["state"] in TERMINAL
             or previous["state"] in {"suspended", "waiting_user", "waiting_external"}
-            or previous["generation"] != requested.get("generation")
+            or previous["generation"] != requested.generation
             or (wait_until and wait_until > time.time())
         ):
             return AgentRunResult(
@@ -229,7 +233,7 @@ class DurableInvocations:
                 model_requests=0,
                 suppress_delivery=True,
                 work_state=previous["state"]
-                if previous["generation"] == requested.get("generation")
+                if previous["generation"] == requested.generation
                 else "cancelled",
                 work_id=identity,
             )

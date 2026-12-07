@@ -88,6 +88,7 @@ from yuki.persistence.models import ChatEventModel
 from yuki.persistence.repository_helpers import keeper_event_clause
 from yuki.persistence.repository_records import EventRecord
 from yuki.runtime.work_repository import WorkRepository
+from yuki.runtime.work_source import SelfWorkSource, parse_work_source
 from yuki.services.participation_identity import actor_identity as prepare_actor_identity
 from yuki.services.participation_parameters import (
     DEFAULT_AUTONOMY_PARAMETERS,
@@ -913,12 +914,12 @@ class SemanticParticipationService:
                     )
                 ).all()
             for key, payload in admitted:
-                source = json.loads(payload)
+                source = parse_work_source(payload)
                 event_id = source_keys[key]
                 if (
-                    source.get("trigger_event_id") == event_id
-                    and source.get("conversation_id") == item.scene.conversation_id
-                    and source.get("generation") == item.scene.generation
+                    source.trigger_event_id == event_id
+                    and source.conversation_id == item.scene.conversation_id
+                    and source.generation == item.scene.generation
                 ):
                     recovered.add(event_id)
         now = time.time()
@@ -1457,20 +1458,19 @@ class SemanticParticipationService:
             "来源引用如下，详情可按需查询："
             + json.dumps(packet, ensure_ascii=False, separators=(",", ":"))
         )
-        source = {
-            "origin": "self_initiative",
-            "principal_kind": "self",
-            "initiative_run_id": run.run_id,
-            "conversation_id": run.conversation_id,
-            "generation": run.generation,
-            "space_id": run.space_id,
-            "presence_id": run.presence_id,
-            **({"group_id": target} if run.space_id else {"user_id": target}),
-            "bot_user_id": bot_user_id,
-            "actor_user_id": "",
-            "instruction": instruction,
-            "delivery_contract": "return_to_caller",
-        }
+        source = SelfWorkSource(
+            origin="self_initiative",
+            principal_kind="self",
+            initiative_run_id=run.run_id,
+            conversation_id=run.conversation_id,
+            generation=run.generation,
+            space_id=run.space_id,
+            presence_id=run.presence_id,
+            bot_user_id=bot_user_id,
+            actor_user_id="",
+            instruction=instruction,
+            delivery_contract="return_to_caller",
+        ).model_copy(update={"group_id": target} if run.space_id else {"user_id": target})
         lease = await self.work.acquire(run.conversation_id, run.generation)
         if lease is None:
             return

@@ -75,7 +75,7 @@ async def test_first_registration_recovers_original_receipt_without_accepting_ne
         await run(probe)
     original_key = probe.control.session.call_key("first-accept")
     assert await probe.control.session.journal.effect_state(original_key) == "accepted"
-    source = dict(probe.control.source)
+    source = probe.control.source
     if new_trigger:
         await seed_scoped_event(
             probe.env.service.writer,
@@ -86,9 +86,10 @@ async def test_first_registration_recovers_original_receipt_without_accepting_ne
             content="a real later request",
         )
         async with database.read_session() as reader:
-            source["trigger_event_id"] = await reader.scalar(
+            later = await reader.scalar(
                 select(ChatEventModel.id).where(ChatEventModel.origin_key == "later-input")
             )
+        source = source.model_copy(update={"trigger_event_id": later})
     async with database.read_session() as reader:
         before = set(await reader.scalars(select(work.c.id)))
     result, recovered = await _restore(probe, source=source)

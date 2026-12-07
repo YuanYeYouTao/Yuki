@@ -1038,6 +1038,7 @@ async def test_main_self_memory_write_uses_original_tool_receipt_without_human_e
     from yuki.runtime.work_activation import bind_work_activation
     from yuki.runtime.work_control import WorkControl
     from yuki.runtime.work_repository import WorkRepository
+    from yuki.runtime.work_source import SelfWorkSource
     from yuki.services.agent_tools import ToolRuntime
     from yuki.services.execution_sources import recover_self_source
     from yuki.services.main_agent_contract import MainAgentContract
@@ -1108,23 +1109,23 @@ async def test_main_self_memory_write_uses_original_tool_receipt_without_human_e
     chat._tool_receipts = ToolReceiptRepository(database)
     chat.runtime.runner.main_contract = MainAgentContract(chat, ShortState(env.store))
     owner = WorkRepository(database)
-    source = {
-        "origin": "self_initiative",
-        "principal_kind": "self",
-        "actor_user_id": "",
-        "initiative_run_id": actor.initiative_run_id,
-        "conversation_id": actor.conversation_id,
-        "generation": 1,
-        "space_id": env.space,
-        "presence_id": env.presence,
-        "bot_user_id": "80001",
-        "group_id": "20001",
-        "instruction": "记录实际工具经历，然后静默结束",
-        "delivery_contract": "return_to_caller",
-    }
+    source = SelfWorkSource(
+        origin="self_initiative",
+        principal_kind="self",
+        actor_user_id="",
+        initiative_run_id=actor.initiative_run_id,
+        conversation_id=actor.conversation_id,
+        generation=1,
+        space_id=env.space,
+        presence_id=env.presence,
+        bot_user_id="80001",
+        group_id="20001",
+        instruction="记录实际工具经历，然后静默结束",
+        delivery_contract="return_to_caller",
+    )
     lease = await owner.acquire(actor.conversation_id, 1)
     item = await owner.accept(
-        lease, source_key=actor.source_key, source=source, goal=source["instruction"]
+        lease, source_key=actor.source_key, source=source, goal=source.instruction
     )
     recovered = await recover_self_source(
         database, actor.conversation_id, source, request_id=item["id"]
@@ -1173,7 +1174,7 @@ async def test_main_self_memory_write_uses_original_tool_receipt_without_human_e
                     scope_type=ScopeType.GROUP,
                     external_target_id="20001",
                     space_id=env.space,
-                    sandbox_source={**source, "work_id": item["id"]},
+                    sandbox_source=source.with_work(item["id"]),
                 ),
             )
     assert result.text == "" and len(provider.requests) == 4, results

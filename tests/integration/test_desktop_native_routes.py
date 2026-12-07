@@ -36,7 +36,7 @@ async def test_original_operation_http_keeps_work_link_for_pending_and_completed
                     "prompt": "Only the original work",
                 },
                 operation,
-                bridge.source,
+                bridge.actor,
             )
             # The device receipt event is settled by the service after the tool returned.
             await settled(bridge)
@@ -123,16 +123,15 @@ async def test_original_control_receipt_and_work_operation_projection(bridge):
             await bridge.service.execute(
                 {"action": "watch", "instance_id": instance, "session_id": session},
                 operation,
-                bridge.source,
+                bridge.actor,
             )
             # The device receipt event is settled by the service after the tool returned.
             await settled(bridge)
             work_id = control.current["id"]
-        source = bridge.source
         command = {"action": "detach", "operation_id": operation}
         identity = str(uuid4())
-        original = await bridge.service.execute(command, identity, source)
-        replay = await bridge.service.execute(command, identity, source)
+        original = await bridge.service.execute(command, identity, bridge.actor)
+        replay = await bridge.service.execute(command, identity, bridge.actor)
         assert replay == original
         assert [row["action"] for row in computer.commands].count("detach") == 1
         listing = await bridge.http.get(

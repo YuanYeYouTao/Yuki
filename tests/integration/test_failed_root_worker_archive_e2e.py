@@ -42,6 +42,7 @@ from typing import Any
 import pytest
 from sqlalchemy import func, insert, select, update
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 
 from yuki.domain.messages import ChatImage, ChatMessage
 from yuki.llm.base import LLMInvalidRequestError
@@ -53,6 +54,7 @@ from yuki.runtime.work_management import WorkManagementError, manage_work
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects, inputs, journal, work
 from yuki.runtime.work_session import WorkSession
+from yuki.runtime.work_source import parse_work_source
 from yuki.services.turn_transcript import TurnTranscript
 
 ARTIFACT = (
@@ -126,7 +128,7 @@ async def _tree(env, database, label: str, *, worker: bool = True) -> dict[str, 
     repo = WorkRepository(database)
     workers = SubagentRepository(repo)
     lease = await repo.acquire(env.context.conversation_id, 1)
-    source = {"origin": "user_message", "trigger_event_id": 1}
+    source = message_source(trigger_event_id=1)
     root = await repo.accept(lease, source_key=f"{label}-root", source=source, goal=label)
 
     async def validate():
@@ -147,7 +149,7 @@ async def _tree(env, database, label: str, *, worker: bool = True) -> dict[str, 
             repo,
             child_lease,
             current["source_key"],
-            json.loads(current["source_json"]),
+            parse_work_source(current["source_json"]),
             validate_child,
             current=current,
         )

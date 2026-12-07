@@ -47,6 +47,7 @@ from sqlalchemy import select
 from tests.conftest import build_harness, make_settings
 from tests.support.agent_backend import StubAgentBackend
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 from tests.unit.test_admin_api import admin as admin_fixture
 from tests.unit.test_admin_api import command
 
@@ -509,7 +510,7 @@ async def test_work_cut_reply_follows_transport_unknown_receipts(
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "cut-reply", {}, validate)
+    control = WorkControl(repository, lease, "cut-reply", message_source(), validate)
     control.current = await repository.accept(
         lease, source_key="cut-reply", source=control.source, goal="audit sources"
     )

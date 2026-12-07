@@ -7,6 +7,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import select
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 
 from yuki.capabilities.results import ToolExecutionResult, process_receipt
 from yuki.persistence.models import ChatEventModel
@@ -25,15 +26,14 @@ async def case(database, tmp_path):
     lease = await repo.acquire(env.context.conversation_id, 1)
     async with database.read_session() as session:
         event = await session.scalar(select(ChatEventModel))
-    source = {
-        "actor_person_id": env.person,
-        "principal_kind": "person",
-        "origin": "user_message",
-        "generation": 1,
-        "trigger_event_id": event.id,
-        "bot_user_id": env.bot.self_id,
-        "presence_id": env.presence,
-    }
+    source = message_source(
+        actor_person_id=env.person,
+        principal_kind="person",
+        generation=1,
+        trigger_event_id=event.id,
+        bot_user_id=env.bot.self_id,
+        presence_id=env.presence,
+    )
 
     async def valid():
         assert await repo.valid(lease)

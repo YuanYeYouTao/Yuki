@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Mapping
 from datetime import UTC, datetime
+from types import MappingProxyType
 from typing import Any
 from uuid import uuid4
 
@@ -16,6 +17,7 @@ from yuki.client_api.errors import ClientError
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.external_agents.db_models import (
     AgentEventModel,
+    AgentExecutionModel,
     AgentInstanceModel,
     AgentOperationModel,
     AgentSessionModel,
@@ -33,6 +35,7 @@ from yuki.external_agents.repository import (
 from yuki.external_agents.transport import DeviceConnection, DeviceConnections, DeviceOffline
 from yuki.persistence.database import Database
 from yuki.runtime.work_activation import current_work_control
+from yuki.runtime.work_control import WorkControl
 from yuki.runtime.work_repository import TERMINAL
 from yuki.runtime.work_schema_v1 import work
 from yuki.sandbox.db_models import SandboxTaskRunModel
@@ -55,6 +58,29 @@ _RELEASED = {
     "released_without_device": True,
 }
 _TOOL_ACTION = {"respond": "answer"}
+# Arguments that select the target; the command names its native target itself.
+_TARGET_KEYS = frozenset(
+    {
+        "action",
+        "instance_id",
+        "device_id",
+        "session_id",
+        "execution_id",
+        "run_id",
+        "operation_id",
+        "request_id",
+        "permission_id",
+    }
+)
+# The native target one call names: its original operation, explicit turn, native
+# session and instance, and the session identity its receipt keeps.
+_Located = tuple[
+    AgentOperationModel | None,
+    AgentExecutionModel | None,
+    AgentSessionModel | None,
+    AgentInstanceModel,
+    Any,
+]
 RELEASE_REASON = "已交还给用户，Yuki 不再拥有该会话，无人可答，按交还拒绝"
 
 logger = logging.getLogger(__name__)
@@ -673,33 +699,35 @@ class ExternalAgentService:
         self,
         args: dict[str, Any],
         request_id: str,
-        source: dict[str, Any] | None,
+        actor: str | None,
         *,
+        provenance: Mapping[str, Any] | None = None,
         owner_work_id: str | None = None,
     ) -> dict[str, Any]:
         """Register one native action. ``owner_work_id`` is set only by trusted callers.
+
+        ``actor`` is the person the caller acts for. Inside an activation the person the
+        Work recorded acts instead; ``actor`` stands in only when the Work recorded none
+        (SELF records none and its callers name none). ``provenance`` is how the caller
+        came to act (an answer's channel, a tool's sandbox facts); the operation records
+        it under the Work's own source and never authorizes with it.
 
         A delegation, observation or Desktop answer names the record that owns the
         operation; the activation's lease (when there is one) still guards the write.
         """
         action = args.get("action")
-        if action not in {
-            "list",
-            "get",
-            "watch",
-            "prompt",
-            "steer",
-            "queue",
-            "respond",
-            "cancel",
-            "detach",
-        }:
+        if action not in {"list", "get", *self._commands}:
             raise ValueError("invalid_external_agent_action")
         control = current_work_control.get()
-        trusted = {**(source or {}), **(control.source if control is not None else {})}
-        actor = trusted.get("actor_person_id")
-        if not isinstance(actor, str) or not actor:
+        if control is not None and control.source.actor_person_id is not None:
+            actor = control.source.actor_person_id
+        if not actor:
             raise ValueError("external_agent_person_source_required")
+        recorded = {
+            **(provenance or {}),
+            **(control.source.as_json() if control is not None else {}),
+            "actor_person_id": actor,
+        }
         if action == "list":
             return await self._list(args, request_id, actor)
         if action == "get":
@@ -737,34 +765,281 @@ class ExternalAgentService:
                         "本次未派发。",
                     )
                 raise ValueError("external_agent_source_obsolete")
-            trusted = {
-                **trusted,
+            recorded = {
+                **recorded,
                 "work_id": owner_work_id,
                 "conversation_id": record["conversation_id"],
                 "generation": record["generation"],
             }
-        elif action in {"prompt", "queue", "watch"}:
-            if control is None or control.current is None:
-                raise ExternalAgentArgumentError(
-                    "accept_work_before_execution",
-                    "先用 manage_task(action=start) 登记工作，"
-                    "再调用 prompt、queue 或 watch。本次未派发。",
-                )
-            trusted = {
-                **trusted,
-                "work_id": control.current["id"],
-                "conversation_id": control.lease.conversation_id,
-                "generation": control.lease.generation,
-            }
         elif control is not None and control.current is not None:
-            # A control issued inside a Work reports back to that Work. It never owns a
-            # run, so it neither blocks the Work's completion nor gains the target.
-            trusted = {
-                **trusted,
+            # A submission inside a Work runs for it. A control only reports back to that
+            # Work: it never owns a run, so it neither blocks the Work's completion nor
+            # gains the target.
+            recorded = {
+                **recorded,
                 "work_id": control.current["id"],
                 "conversation_id": control.lease.conversation_id,
                 "generation": control.lease.generation,
             }
+        elif action in _SUBMITTED:
+            raise ExternalAgentArgumentError(
+                "accept_work_before_execution",
+                "先用 manage_task(action=start) 登记工作，"
+                "再调用 prompt、queue 或 watch。本次未派发。",
+            )
+        located = await self._locate(args, actor, action)
+        owned, execution, native_session, instance, session_id = located
+        original_control = owned is not None and action in CONTROLS
+        try:
+            connection = await self._connection(instance, original=original_control)
+        except DeviceOffline:
+            if (
+                action == "detach"
+                and owned is not None
+                and owned.run_id is not None
+                and owned.detached_at is None
+                and json.loads(owned.result_json or "{}").get("pending") is not False
+            ):
+                # An explicit end of the Work relationship cannot wait for the device.
+                return await self._release(owned, instance, args, request_id, actor, recorded)
+            return {"error": "device_offline", "executed": False, "pending": False}
+        target = owned
+        if target is None and execution is not None and action in {"cancel", "steer"}:
+            matches = await self.repository.execution_operations(
+                instance.id, execution.session_id, execution.native_id, actor
+            )
+            if len(matches) > 1:
+                raise ExternalAgentArgumentError(
+                    "external_agent_execution_ambiguous",
+                    "该 execution_id 对应多个原操作，target 改用 operation_id。",
+                )
+            target = matches[0] if matches else None
+        self._require_declared(
+            args,
+            action,
+            instance,
+            connection,
+            exempt=original_control or (action == "steer" and target is not None),
+        )
+        arguments = {key: value for key, value in args.items() if key not in _TARGET_KEYS}
+        native_execution = (
+            json.loads(owned.result_json or "{}").get("execution_id")
+            if owned is not None and session_observation(owned)
+            else owned.native_execution_id
+            if owned is not None
+            else None
+        )
+        if execution is not None:
+            native_execution = execution.native_id
+        if target is not None:
+            arguments["operation_id"] = target.id
+            if target.action == "followup":
+                # A turn the native owner started itself: the device locates it by owner.
+                arguments["owner_operation_id"] = json.loads(target.command_json)[
+                    "owner_operation_id"
+                ]
+        native_execution = await self._commands[action](
+            self, args, request_id, arguments, native_execution, target, located
+        )
+        command = {
+            "type": "command",
+            "id": request_id,
+            "action": action,
+            "instance_id": instance.local_id,
+            "arguments": arguments,
+            **({"session_id": native_session.native_id} if native_session else {}),
+            **({"execution_id": native_execution} if native_execution else {}),
+            **(
+                {"observation_scope": "execution" if native_execution else "session"}
+                if action == "watch"
+                else {}
+            ),
+        }
+        operation, created = await self.repository.prepare(
+            identity=request_id,
+            instance_id=instance.id,
+            actor=actor,
+            action=action,
+            arguments=args,
+            command=command,
+            source=recorded,
+            # A fork's receipt names its new native session; the original is only its source.
+            session_id=None if args.get("fork") else session_id,
+            native_execution_id=native_execution,
+            lease=control.lease if control is not None and recorded.get("work_id") else None,
+        )
+        if created:
+            operation = await self._submit(
+                operation, command, instance, control, original=original_control
+            )
+        return await self._view(operation)
+
+    # Each native action's command handler adds the arguments that action carries and
+    # returns the native turn the command is bound to. They run after the shared target,
+    # connection and declaration checks, so every action keeps the same check order.
+
+    async def _new_input(
+        self,
+        args: dict[str, Any],
+        request_id: str,
+        arguments: dict[str, Any],
+        native_execution: Any,
+        target: AgentOperationModel | None,
+        located: _Located,
+    ) -> Any:
+        """prompt, queue: new input starts or joins whatever turn the native owner decides.
+
+        A selected operation or execution only locates the session; its turn is never
+        pre-bound to this new operation, which would claim another operation's (or
+        Work's) turn.
+        """
+        return None
+
+    async def _same_turn(
+        self,
+        args: dict[str, Any],
+        request_id: str,
+        arguments: dict[str, Any],
+        native_execution: Any,
+        target: AgentOperationModel | None,
+        located: _Located,
+    ) -> Any:
+        """watch, detach: the turn the target names, if any."""
+        return native_execution
+
+    async def _steer(
+        self,
+        args: dict[str, Any],
+        request_id: str,
+        arguments: dict[str, Any],
+        native_execution: Any,
+        target: AgentOperationModel | None,
+        located: _Located,
+    ) -> Any:
+        arguments["expected_execution_id"] = native_execution
+        return native_execution
+
+    async def _cancel(
+        self,
+        args: dict[str, Any],
+        request_id: str,
+        arguments: dict[str, Any],
+        native_execution: Any,
+        target: AgentOperationModel | None,
+        located: _Located,
+    ) -> Any:
+        if target is not None:
+            queued = json.loads(target.result_json or "{}").get("queued_submission_id")
+            if queued is not None:
+                arguments["queued_submission_id"] = queued
+        return native_execution
+
+    async def _respond(
+        self,
+        args: dict[str, Any],
+        request_id: str,
+        arguments: dict[str, Any],
+        native_execution: Any,
+        target: AgentOperationModel | None,
+        located: _Located,
+    ) -> Any:
+        """The native wait one answer resolves; the answer is bound to that wait's turn.
+
+        Without an original operation it is the deny-only answer to a wait no operation
+        received, which ``_locate`` admitted on that wait's session.
+        """
+        owned, execution, native_session, instance, _ = located
+        try:
+            permission_key = int(args["permission_id"])
+        except (KeyError, ValueError, TypeError) as error:
+            raise ExternalAgentArgumentError(
+                "permission_id_required",
+                "reply_to 用卡片或时间线里的 permission_id，不用 Agent 自己的请求 ID。",
+            ) from error
+        async with self.database.read_session() as session:
+            event = await session.get(AgentEventModel, permission_key)
+            if owned is None:
+                assert native_session is not None
+                if unowned_wait(event, instance, native_session.native_id) is None:
+                    raise ExternalAgentArgumentError(
+                        "external_agent_question_not_found",
+                        "用该会话 pending_unowned_requests 中的 permission_id。",
+                    )
+                if args.get("option_id") != "deny" or "response" in args:
+                    # Its content never left the computer; allowing it blind would
+                    # approve an unseen command.
+                    raise ExternalAgentArgumentError(
+                        "deny_only",
+                        "无归属的等待只上传了元信息，只能用 deny 解除；"
+                        "要允许，请在本机 Claude 中查看后处理。",
+                    )
+            elif event is None or event.operation_id != owned.id:
+                raise ExternalAgentArgumentError(
+                    "external_agent_question_not_found",
+                    "reply_to 用这个子任务卡片或时间线中权限请求或提问的 permission_id。",
+                )
+            assert event is not None
+            event_data = json.loads(event.payload_json)
+            if event.kind not in {"permission", "question"}:
+                raise ExternalAgentArgumentError(
+                    "external_agent_question_not_found",
+                    "reply_to 必须是这个子任务的权限请求或提问的 permission_id。",
+                )
+            native_question = event_data["payload"]["native_request_id"]
+            if owned is not None:
+                earlier = await session.scalar(
+                    select(AgentOperationModel.id).where(
+                        AgentOperationModel.instance_id == owned.instance_id,
+                        AgentOperationModel.action == "respond",
+                        AgentOperationModel.id != request_id,
+                        # Codex request ids are integers; compare their text form.
+                        cast(
+                            func.json_extract(
+                                AgentOperationModel.command_json,
+                                "$.arguments.native_request_id",
+                            ),
+                            String,
+                        )
+                        == str(native_question),
+                        func.json_extract(
+                            AgentOperationModel.command_json, "$.arguments.operation_id"
+                        )
+                        == owned.id,
+                        answer_taken(),
+                    )
+                )
+                if earlier is not None:
+                    # The native request is consumed once: the first answer wins.
+                    raise ExternalAgentArgumentError(
+                        "request_already_answered",
+                        "这个请求已经有人回答（先答者生效），本次未派发；结果见该子任务的时间线。",
+                    )
+            question_execution = event_data.get("execution_id")
+            if execution is not None and execution.native_id != question_execution:
+                raise ValueError("external_agent_target_mismatch")
+        arguments["permission_id"] = native_question
+        arguments["native_request_id"] = native_question
+        arguments["connection_id"] = event_data["payload"].get("connection_id")
+        return question_execution
+
+    _commands = MappingProxyType(
+        {
+            "prompt": _new_input,
+            "queue": _new_input,
+            "watch": _same_turn,
+            "steer": _steer,
+            "respond": _respond,
+            "cancel": _cancel,
+            "detach": _same_turn,
+        }
+    )
+
+    async def _locate(self, args: dict[str, Any], actor: str, action: str) -> _Located:
+        """The native target one call names, refused when this action cannot address it.
+
+        Returns its original operation, explicit turn, native session and instance, plus
+        the session identity its receipt keeps.
+        """
         owned = await self._operation_target(args, actor)
         if owned is not None and owned.action == "watch" and action != "detach":
             # Observation only looks (D6): no input, no answer (not even deny), no control.
@@ -827,35 +1102,22 @@ class ExternalAgentService:
                 "operation_id_required",
                 "answer、detach 的 target 用原 operation_id；execution_id 不能替代。",
             )
-        original_control = owned is not None and action in {"detach", "cancel", "steer", "respond"}
-        try:
-            connection = await self._connection(instance, original=original_control)
-        except DeviceOffline:
-            if (
-                action == "detach"
-                and owned is not None
-                and owned.run_id is not None
-                and owned.detached_at is None
-                and json.loads(owned.result_json or "{}").get("pending") is not False
-            ):
-                # An explicit end of the Work relationship cannot wait for the device.
-                return await self._release(owned, instance, args, request_id, actor, trusted)
-            return {"error": "device_offline", "executed": False, "pending": False}
-        target = owned
-        if target is None and execution is not None and action in {"cancel", "steer"}:
-            matches = await self.repository.execution_operations(
-                instance.id, execution.session_id, execution.native_id, actor
-            )
-            if len(matches) > 1:
-                raise ExternalAgentArgumentError(
-                    "external_agent_execution_ambiguous",
-                    "该 execution_id 对应多个原操作，target 改用 operation_id。",
-                )
-            target = matches[0] if matches else None
-        # Only the declaration this live connection made for an available instance
-        # refuses early. Stored catalogs may be stale; controls of an original operation
-        # (selected by operation_id or by its execution) and undeclared instances still
-        # go to the device, which decides.
+        return owned, execution, native_session, instance, session_id
+
+    @staticmethod
+    def _require_declared(
+        args: dict[str, Any],
+        action: str,
+        instance: AgentInstanceModel,
+        connection: DeviceConnection,
+        *,
+        exempt: bool,
+    ) -> None:
+        """Only the declaration this live connection made for an available instance
+        refuses early. Stored catalogs may be stale; controls of an original operation
+        (selected by operation_id or by its execution, ``exempt``) and undeclared
+        instances still go to the device, which decides.
+        """
         declared = connection.declared.get(instance.local_id)
         if "scope" in args and "scope" not in (declared or frozenset()):
             # A fixed scope is never dropped silently (D2): an older connector would
@@ -866,8 +1128,7 @@ class ExternalAgentService:
             )
         if (
             action in _DECLARED
-            and not original_control
-            and not (action == "steer" and target is not None)
+            and not exempt
             and instance.local_id in connection.instances
             and declared
             and action not in declared
@@ -879,196 +1140,61 @@ class ExternalAgentService:
                 "unsupported_action",
                 f"该实例声明不支持 {action}；可用动作：{available}。本次未派发。",
             )
-        arguments = {
-            key: value
-            for key, value in args.items()
-            if key
-            not in {
-                "action",
-                "instance_id",
-                "device_id",
-                "session_id",
-                "execution_id",
-                "run_id",
-                "operation_id",
-                "request_id",
-                "permission_id",
-            }
-        }
-        native_execution = (
-            json.loads(owned.result_json or "{}").get("execution_id")
-            if owned is not None and session_observation(owned)
-            else owned.native_execution_id
-            if owned is not None
-            else None
-        )
-        if execution is not None:
-            native_execution = execution.native_id
-        if action in {"prompt", "queue"}:
-            # New input starts or joins whatever turn the native owner decides. A selected
-            # operation or execution only locates the session; its turn is never pre-bound
-            # to this new operation, which would claim another operation's (or Work's) turn.
-            native_execution = None
-        if target is not None:
-            arguments["operation_id"] = target.id
-            if target.action == "followup":
-                # A turn the native owner started itself: the device locates it by owner.
-                arguments["owner_operation_id"] = json.loads(target.command_json)[
-                    "owner_operation_id"
-                ]
-        if action == "steer":
-            arguments["expected_execution_id"] = native_execution
-        if action == "respond":
+
+    async def _submit(
+        self,
+        operation: AgentOperationModel,
+        command: dict[str, Any],
+        instance: AgentInstanceModel,
+        control: WorkControl | None,
+        *,
+        original: bool,
+    ) -> AgentOperationModel:
+        """Recheck the source, then send a newly prepared operation in the background."""
+        if control is not None:
             try:
-                permission_key = int(args["permission_id"])
-            except (KeyError, ValueError, TypeError) as error:
-                raise ExternalAgentArgumentError(
-                    "permission_id_required",
-                    "reply_to 用卡片或时间线里的 permission_id，不用 Agent 自己的请求 ID。",
-                ) from error
-            async with self.database.read_session() as session:
-                event = await session.get(AgentEventModel, permission_key)
-                if unowned_answer:
-                    assert native_session is not None
-                    if unowned_wait(event, instance, native_session.native_id) is None:
-                        raise ExternalAgentArgumentError(
-                            "external_agent_question_not_found",
-                            "用该会话 pending_unowned_requests 中的 permission_id。",
-                        )
-                    if args.get("option_id") != "deny" or "response" in args:
-                        # Its content never left the computer; allowing it blind would
-                        # approve an unseen command.
-                        raise ExternalAgentArgumentError(
-                            "deny_only",
-                            "无归属的等待只上传了元信息，只能用 deny 解除；"
-                            "要允许，请在本机 Claude 中查看后处理。",
-                        )
-                elif owned is None or event is None or event.operation_id != owned.id:
-                    raise ExternalAgentArgumentError(
-                        "external_agent_question_not_found",
-                        "reply_to 用这个子任务卡片或时间线中权限请求或提问的 permission_id。",
-                    )
-                assert event is not None
-                event_data = json.loads(event.payload_json)
-                if event.kind not in {"permission", "question"}:
-                    raise ExternalAgentArgumentError(
-                        "external_agent_question_not_found",
-                        "reply_to 必须是这个子任务的权限请求或提问的 permission_id。",
-                    )
-                native_question = event_data["payload"]["native_request_id"]
-                if owned is not None:
-                    earlier = await session.scalar(
-                        select(AgentOperationModel.id).where(
-                            AgentOperationModel.instance_id == owned.instance_id,
-                            AgentOperationModel.action == "respond",
-                            AgentOperationModel.id != request_id,
-                            # Codex request ids are integers; compare their text form.
-                            cast(
-                                func.json_extract(
-                                    AgentOperationModel.command_json,
-                                    "$.arguments.native_request_id",
-                                ),
-                                String,
-                            )
-                            == str(native_question),
-                            func.json_extract(
-                                AgentOperationModel.command_json, "$.arguments.operation_id"
-                            )
-                            == owned.id,
-                            answer_taken(),
-                        )
-                    )
-                    if earlier is not None:
-                        # The native request is consumed once: the first answer wins.
-                        raise ExternalAgentArgumentError(
-                            "request_already_answered",
-                            "这个请求已经有人回答（先答者生效），本次未派发；"
-                            "结果见该子任务的时间线。",
-                        )
-                question_execution = event_data.get("execution_id")
-                if execution is not None and execution.native_id != question_execution:
-                    raise ValueError("external_agent_target_mismatch")
-                native_execution = question_execution
-            arguments["permission_id"] = native_question
-            arguments["native_request_id"] = native_question
-            arguments["connection_id"] = event_data["payload"].get("connection_id")
-        if action == "cancel" and target is not None:
-            queued = json.loads(target.result_json or "{}").get("queued_submission_id")
-            if queued is not None:
-                arguments["queued_submission_id"] = queued
-        command = {
-            "type": "command",
-            "id": request_id,
-            "action": action,
-            "instance_id": instance.local_id,
-            "arguments": arguments,
-            **({"session_id": native_session.native_id} if native_session else {}),
-            **({"execution_id": native_execution} if native_execution else {}),
-            **(
-                {"observation_scope": "execution" if native_execution else "session"}
-                if action == "watch"
-                else {}
-            ),
-        }
-        operation, created = await self.repository.prepare(
-            identity=request_id,
-            instance_id=instance_id,
-            actor=actor,
-            action=action,
-            arguments=args,
-            command=command,
-            source=trusted,
-            # A fork's receipt names its new native session; the original is only its source.
-            session_id=None if args.get("fork") else session_id,
-            native_execution_id=native_execution,
-            lease=control.lease if control is not None and trusted.get("work_id") else None,
-        )
-        if created:
-            if control is not None:
-                try:
-                    await control.validate()
-                    if not await control.repository.valid(control.lease):
-                        raise ValueError("external_agent_source_obsolete")
-                except Exception as error:
-                    # No native RPC was sent. Preserve that fact before the source exits.
-                    await self.repository.response(
-                        operation.id,
-                        {
-                            "error": "source_changed_before_dispatch",
-                            "error_type": type(error).__name__,
-                            "executed": False,
-                            "admitted": False,
-                            "pending": False,
-                        },
-                    )
-                    raise
-            try:
-                # A queued writer may outlive the authenticated socket snapshot.
-                connection = await self._connection(instance, original=original_control)
-            except (DeviceOffline, ClientError):
-                operation = await self.repository.response(
+                await control.validate()
+                if not await control.repository.valid(control.lease):
+                    raise ValueError("external_agent_source_obsolete")
+            except Exception as error:
+                # No native RPC was sent. Preserve that fact before the source exits.
+                await self.repository.response(
                     operation.id,
                     {
-                        "error": "device_authorization_or_connection_changed",
+                        "error": "source_changed_before_dispatch",
+                        "error_type": type(error).__name__,
                         "executed": False,
                         "admitted": False,
                         "pending": False,
                     },
                 )
-                return await self._view(operation)
-            # The activation never waits on the device: writing, the answer and what it
-            # settles belong to this service; the receipt and inputs carry the outcome.
-            self._background(
-                self._dispatches,
+                raise
+        try:
+            # A queued writer may outlive the authenticated socket snapshot.
+            connection = await self._connection(instance, original=original)
+        except (DeviceOffline, ClientError):
+            return await self.repository.response(
                 operation.id,
-                self._dispatch(operation.id, connection, command),
+                {
+                    "error": "device_authorization_or_connection_changed",
+                    "executed": False,
+                    "admitted": False,
+                    "pending": False,
+                },
             )
-        return await self._view(operation)
+        # The activation never waits on the device: writing, the answer and what it
+        # settles belong to this service; the receipt and inputs carry the outcome.
+        self._background(
+            self._dispatches,
+            operation.id,
+            self._dispatch(operation.id, connection, command),
+        )
+        return operation
 
     async def release(
         self,
         work_id: str,
-        source: dict[str, Any],
+        actor: str | None,
         *,
         request_id: str,
         close_owner: bool,
@@ -1102,7 +1228,7 @@ class ExternalAgentService:
                 await self.execute(
                     arguments,
                     f"{request_id}:{operation.id}"[:256],
-                    source,
+                    actor,
                     owner_work_id=work_id,
                 )
             )

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import select, update
 from tests.support.plugin_services import plugin_context
+from tests.support.work_sources import message_source
 from tests.unit.test_history_dispatch_ownership import _scene, _tool
 
 from yuki.llm.fake import FakeLLMProvider
@@ -16,6 +17,7 @@ from yuki.persistence.models import ChatEventModel
 from yuki.plugin_host.facades import HostPluginContext
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_source import parse_work_source
 from yuki.services.agent_tools import ToolRuntime
 from yuki.services.execution_sources import recover_source
 from yuki.services.main_agent_backend import MainAgentBackend
@@ -34,14 +36,13 @@ async def source_host(database, tmp_path, provider, permissions):
     recovered = await recover_source(
         database,
         env.context.conversation_id,
-        {
-            "origin": "user_message",
-            "generation": 1,
-            "trigger_event_id": event.id,
-            "actor_person_id": env.person,
-            "presence_id": env.presence,
-            "bot_user_id": "80001",
-        },
+        message_source(
+            generation=1,
+            trigger_event_id=event.id,
+            actor_person_id=env.person,
+            presence_id=env.presence,
+            bot_user_id="80001",
+        ),
         request_id="original-plugin-source",
     )
     source = ToolRuntime(
@@ -235,7 +236,7 @@ async def test_cold_retry_keeps_original_work_after_retired_name_subset_is_remov
             alternative = await repository.accept(
                 lease,
                 source_key=f"invocation:{other['execution_boundary']}",
-                source=other,
+                source=parse_work_source(json.dumps(other)),
                 goal=original["goal"],
                 initial_state="queued",
             )

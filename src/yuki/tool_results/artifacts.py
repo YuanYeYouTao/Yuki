@@ -173,22 +173,23 @@ class ToolArtifactRepository:
             or (original.generation != access.generation)
         ):
             return False
-        source = json.loads(original.source_json)
         from yuki.identity.person_identity import same_person_id
+        from yuki.runtime.work_source import parse_work_source
 
+        stored = parse_work_source(original.source_json)
         return bool(
             (
-                source.get("actor_person_id") == access.actor_person_id
+                stored.actor_person_id == access.actor_person_id
                 or (
                     access.principal_kind == "person"
-                    and source.get("actor_person_id")
+                    and stored.actor_person_id
                     and await same_person_id(
-                        session, source["actor_person_id"], access.actor_person_id
+                        session, stored.actor_person_id, access.actor_person_id
                     )
                 )
             )
-            and source.get("principal_kind", "person") == access.principal_kind
-            and source.get("read_scope", "") == access.read_scope
+            and (stored.principal_kind or "person") == access.principal_kind
+            and (stored.read_scope or "") == access.read_scope
         )
 
     def configure_retention(self, retention_seconds: int) -> None:

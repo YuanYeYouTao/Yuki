@@ -10,6 +10,7 @@ import pytest
 from PIL import Image
 from sqlalchemy import func, select
 from tests.conftest import MemorySender, build_harness, make_settings
+from tests.support.work_sources import message_source
 
 from yuki.domain.conversations import ScopeType
 from yuki.domain.messages import (
@@ -103,7 +104,7 @@ async def test_absent_qq_input_does_not_enqueue_or_interrupt_original_work(
         repository,
         lease,
         "original-blank-input-work",
-        {"actor_person_id": original.author_person_id, "principal_kind": "person"},
+        message_source(actor_person_id=original.author_person_id, principal_kind="person"),
         validate,
     )
     await control.execute("manage_task", {"action": "start", "goal": "继续原工作"}, "accept")

@@ -14,6 +14,7 @@ from tests.support.client_identity import client_identity_service
 from tests.support.event_seed import seed_scoped_event
 from tests.support.person_merge import merge_persons
 from tests.support.subagents_helpers import stack
+from tests.support.work_sources import message_source
 
 from yuki.admin.authority.principal import ControlPrincipal, PrincipalSource
 from yuki.admin.operations.base import CommandExecutor
@@ -87,7 +88,7 @@ async def privacy_case(database, *, status="completed", acp=True, run_id=True):
     original = await repository.accept(
         lease,
         source_key="privacy-work",
-        source={"actor_person_id": event.author_person_id},
+        source=message_source(actor_person_id=event.author_person_id),
         goal="original",
     )
     await repository.release(lease)

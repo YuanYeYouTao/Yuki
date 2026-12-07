@@ -9,6 +9,7 @@ from sqlalchemy import insert, select
 from tests.support.canonical_identity import ensure_person
 from tests.support.event_seed import seed_event
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 
 from yuki.capabilities.results import ToolExecutionResult, ToolResultBudgeter
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
@@ -247,7 +248,7 @@ async def test_forget_follows_copied_history_sources_across_conversations(databa
                 conversation_id=env.context.conversation_id,
                 generation=1,
                 source_key=f"history-copy:{identity}",
-                source_json=json.dumps({"actor_person_id": env.person}),
+                source_json=message_source(actor_person_id=env.person).encode(),
                 goal="read a previous conversation",
                 state="running",
                 created=now,

@@ -6,6 +6,7 @@ from jsonschema import Draft202012Validator
 from tests.support.runtime_work_helpers import _persisted_tool_receipt
 from tests.unit.test_work_settlement_writer import _running_work
 
+from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_control import work_control_tools
 from yuki.runtime.work_queries import WorkQueries
 
@@ -51,7 +52,7 @@ async def test_global_metadata_read_does_not_grant_original_private_effects(data
     )
     result = await WorkQueries(repository).get(
         lease,
-        {**control.source, "origin": "another-origin"},
+        control.source.model_copy(update={"origin": TurnOrigin.AUTONOMOUS_GROUP}),
         control.current["id"],
         include_progress=True,
     )

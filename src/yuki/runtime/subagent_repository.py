@@ -27,6 +27,7 @@ from yuki.runtime.work_repository import (
     encode_json,
 )
 from yuki.runtime.work_schema_v1 import effects, inputs, journal, work
+from yuki.runtime.work_source import WorkSource, parse_work_source
 from yuki.runtime.work_tree import ancestors, descendants, rooted_tree
 from yuki.runtime.work_wait_schema import waits
 from yuki.sandbox.resource_cleanup import ResourceCleanupPreparation
@@ -53,9 +54,8 @@ class SubagentRepository:
                 (await reader.execute(select(work).where(work.c.id == parent_id))).mappings().one()
             )
         identity = str(uuid4())
-        source = json.loads(snapshot["source_json"])
-        source.update(work_id=identity, parent_work_id=parent_id, worker=True)
-        source_json = encode_json(source)
+        source = parse_work_source(snapshot["source_json"]).for_worker(identity, parent_id)
+        source_json = source.encode()
         async with self.database.immediate_session() as session:
             await self.repository._assert_lease(session, lease)
             root = (
@@ -429,7 +429,7 @@ class SubagentRepository:
         parent_id: str | None,
         *,
         lease: WorkLease | None = None,
-        source: dict[str, Any] | None = None,
+        source: WorkSource | None = None,
         limit: int | None = None,
         cursor: str | None = None,
     ) -> list[dict[str, Any]]:

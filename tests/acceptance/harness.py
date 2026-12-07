@@ -531,12 +531,12 @@ class Stack:
             entry["admission_wait_s"] = round(entry["t_admitted"] - entry["t_enter"], 3)
         control = current_work_control.get()
         trigger_text, sender = "", None
-        if control is not None and control.source.get("trigger_event_id"):
+        if control is not None and control.source.trigger_event_id:
             from yuki.persistence.models import ChatEventModel
 
             assert self.database is not None
             async with self.database.read_session() as reader:
-                event = await reader.get(ChatEventModel, control.source["trigger_event_id"])
+                event = await reader.get(ChatEventModel, control.source.trigger_event_id)
             if event is not None:
                 trigger_text = event.content or ""
                 sender = event.sender_user_id
@@ -572,7 +572,7 @@ class Stack:
                 "activation": f"{lease.owner}:{lease.fence}" if lease is not None else None,
                 "input_ids": list(session.input_ids) if session is not None else [],
                 "work_id": turn.work_id,
-                "trigger_event_id": control.source.get("trigger_event_id") if control else None,
+                "trigger_event_id": control.source.trigger_event_id if control else None,
                 "last_role": last.role,
                 "tools": names,
                 "tool_args_keys": [

@@ -1,16 +1,20 @@
 """Internal provenance remains stable when transport credentials collide/change."""
 
+import json
 from dataclasses import replace
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import select
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.messages import InboundMessage, SenderIdentity
 from yuki.event_prompt import ChatEventPromptRenderer
 from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.persistence.models import ChatEventModel
+from yuki.runtime.work_source import parse_work_source
 from yuki.sandbox.task_repository import SandboxTaskRepository
 from yuki.services.execution_sources import recover_source
 
@@ -21,8 +25,7 @@ async def test_recovery_requires_internal_anchor_and_ignores_qq_credential(datab
     async with database.read_session() as session:
         row = await session.scalar(select(ChatEventModel))
         conv = await session.get(CanonicalConversationModel, row.canonical_conversation_id)
-        source = dict(
-            origin="user_message",
+        source = message_source(
             generation=conv.generation,
             trigger_event_id=row.id,
             trigger_id="wrong-qq-id",
@@ -40,39 +43,43 @@ async def test_recovery_requires_internal_anchor_and_ignores_qq_credential(datab
                 "unanchored",
                 {"command": "must not run"},
                 {
-                    **source,
+                    **source.as_json(),
                     "conversation_id": env.context.conversation_id,
                     "trigger_event_id": invalid,
                 },
             )
+    for invalid in (None, 0):
         with pytest.raises(ValueError, match="invalid_task_event_anchor"):
             await recover_source(
                 database,
                 env.context.conversation_id,
-                {**source, "trigger_event_id": invalid, "trigger_id": "inbound"},
+                source.model_copy(update={"trigger_event_id": invalid, "trigger_id": "inbound"}),
                 request_id="run",
             )
+    # A stored anchor of the wrong type is not a message source at all.
+    for invalid in (True, "1"):
+        stored = source.as_json() | {"trigger_event_id": invalid, "trigger_id": "inbound"}
+        with pytest.raises(ValidationError, match="trigger_event_id"):
+            parse_work_source(json.dumps(stored))
 
 
 @pytest.mark.asyncio
 async def test_sandbox_self_source_keeps_original_execution_without_message_or_work(database):
-    import json
-
     from tests.unit.test_self_initiative_runtime import self_source
 
     from yuki.services.execution_sources import recover_execution_source
 
     source, _, _ = await self_source(database)
-    original_execution = f"initiative:{source['initiative_run_id']}"
+    original_execution = f"initiative:{source.initiative_run_id}"
     recovered = await recover_execution_source(
-        database, source["conversation_id"], source, request_id=original_execution
+        database, source.conversation_id, source, request_id=original_execution
     )
     actor = recovered.actor(original_execution)
-    source = {**source, "parent_execution_id": actor.execution_id}
+    source = source.model_copy(update={"parent_execution_id": actor.execution_id})
     saved = await SandboxTaskRepository(database).prepare(
-        "self-command", {"command": "render"}, source
+        "self-command", {"command": "render"}, source.as_json()
     )
-    assert json.loads(saved.source_json) == source
+    assert json.loads(saved.source_json) == source.as_json()
     assert actor.principal_kind == "self" and actor.user_id == "" and actor.event_id is None
 
 

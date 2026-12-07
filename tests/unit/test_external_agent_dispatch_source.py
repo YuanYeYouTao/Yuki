@@ -22,7 +22,7 @@ case = work_case
 async def test_source_revoked_after_queued_prepare_is_never_first_dispatched(
     database, case, monkeypatch
 ):
-    native = await register_device(database, case.source["actor_person_id"])
+    native = await register_device(database, case.source.actor_person_id)
     native.service = ExternalAgentService(database, case.tasks)
     commands = []
 
@@ -71,7 +71,12 @@ async def test_source_revoked_after_queued_prepare_is_never_first_dispatched(
             # A real unrelated SQLite writer makes the original prepare wait.
             async with original_writer():
                 dispatch = asyncio.create_task(
-                    native.service.execute(arguments, request_id, case.source)
+                    native.service.execute(
+                        arguments,
+                        request_id,
+                        case.source.actor_person_id,
+                        provenance=case.source.as_json(),
+                    )
                 )
                 await queued.wait()
                 assert not dispatch.done() and not prepared.is_set()
@@ -100,7 +105,9 @@ async def test_source_revoked_after_queued_prepare_is_never_first_dispatched(
         assert receipt["pending"] is False
         assert task.status == "completed"
         assert json.loads(task.completion_json)["admitted"] is False
-        recovered = await native.service.execute(arguments, request_id, case.source)
+        recovered = await native.service.execute(
+            arguments, request_id, case.source.actor_person_id, provenance=case.source.as_json()
+        )
         assert recovered["pending"] is False and recovered["admitted"] is False
         assert recovered["executed"] is False and commands == []
     finally:

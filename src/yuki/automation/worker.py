@@ -27,6 +27,7 @@ from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_activation import bind_work_activation
 from yuki.runtime.work_control import WorkControl
 from yuki.runtime.work_repository import WorkRepository
+from yuki.runtime.work_source import AutomationWorkSource
 from yuki.services.agent_tools import ToolRuntime
 from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.execution_sources import recover_automation_source
@@ -249,24 +250,24 @@ class AutomationWorker:
                         raise ValueError("missing_original_run_version")
                     instruction = TaskSpec.model_validate(original.script).instruction()
                     execution_id = f"automation:{run.id}:{original.script_hash}"
-                    source = {
-                        "owner": "automation",
-                        "origin": TurnOrigin.SCHEDULED_AUTOMATION.value,
-                        "automation_id": automation.id,
-                        "automation_run_id": run.id,
-                        "script_hash": original.script_hash,
-                        "parent_execution_id": execution_id,
-                        "conversation_id": state.id,
-                        "generation": state.generation,
-                        "principal_kind": original.creator_kind,
-                        "actor_person_id": original.canonical_creator_person_id,
-                        "actor_user_id": actor_user_id,
-                        "presence_id": original.canonical_presence_id,
-                        "space_id": conversation.space_id,
-                        "bot_user_id": original.bot_user_id,
-                        "current_group_id": group_id,
-                        "instruction": instruction,
-                    }
+                    source = AutomationWorkSource(
+                        owner="automation",
+                        origin=TurnOrigin.SCHEDULED_AUTOMATION.value,
+                        automation_id=automation.id,
+                        automation_run_id=run.id,
+                        script_hash=original.script_hash,
+                        parent_execution_id=execution_id,
+                        conversation_id=state.id,
+                        generation=state.generation,
+                        principal_kind=original.creator_kind,
+                        actor_person_id=original.canonical_creator_person_id,
+                        actor_user_id=actor_user_id,
+                        presence_id=original.canonical_presence_id,
+                        space_id=conversation.space_id,
+                        bot_user_id=original.bot_user_id,
+                        current_group_id=group_id,
+                        instruction=instruction,
+                    )
                     recovered = await recover_automation_source(
                         self._repository._database,
                         state.id,

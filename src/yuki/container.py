@@ -92,6 +92,7 @@ from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_scheduler import SubagentScheduler
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_scheduler import WorkScheduler
+from yuki.runtime.work_source import PluginBackgroundWorkSource, PluginInvocationWorkSource
 from yuki.sandbox.client import SandboxClient
 from yuki.sandbox.completion_receiver import CompletionReceiver
 from yuki.sandbox.continuation_worker import SandboxContinuationWorker
@@ -342,8 +343,10 @@ class ApplicationContainer:
         works = WorkRepository(self.database)
         self.sandbox_continuations = SandboxContinuationWorker(works)
 
-        async def resume_plugin(work: dict[str, object], source: dict[str, object]) -> None:
-            if source.get("owner") == "plugin_background":
+        async def resume_plugin(
+            work: dict[str, Any], source: PluginInvocationWorkSource | PluginBackgroundWorkSource
+        ) -> None:
+            if isinstance(source, PluginBackgroundWorkSource):
                 await self.plugin_background_turns.resume_work(work, source)
             else:
                 await resume_plugin_work(self._plugin_contexts.get, work, source)

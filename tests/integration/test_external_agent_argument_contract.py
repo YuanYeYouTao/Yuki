@@ -8,6 +8,7 @@ from tests.integration.test_external_agent_bridge import (
     settled,
 )
 from tests.integration.test_external_agent_bridge import bridge as bridge_fixture
+from tests.support.work_sources import message_source
 
 from yuki.runtime.work_control import WorkControl
 from yuki.runtime.work_repository import WorkRepository
@@ -40,7 +41,9 @@ async def test_subtask_argument_errors_can_be_corrected_without_duplicate_native
         async def valid():
             assert await repository.valid(lease)
 
-        idle = WorkControl(repository, lease, "no-current-task", bridge.source, valid)
+        idle = WorkControl(
+            repository, lease, "no-current-task", message_source(**bridge.source), valid
+        )
         denied = await idle.tool_outcome("start_subtask", start, "original-start")
         await repository.release(lease)
         assert denied.error_code == "subtask_requires_current_task"

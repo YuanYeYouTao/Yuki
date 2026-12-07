@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from tests.support.event_seed import seed_scoped_event
 from tests.support.prompt_snapshot import load_prompt_snapshot
+from tests.support.work_sources import message_source
 
 from yuki.conversation.canonical_db_models import (
     CanonicalConversationModel,
@@ -95,7 +96,7 @@ async def test_four_bindings_keep_identity_but_separate_prompts_and_generation(d
     work = WorkRepository(database)
     lease = await work.acquire(events[1].canonical_conversation_id, 1)
     accepted = await work.accept(
-        lease, source_key="original-second-binding", source={}, goal="keep"
+        lease, source_key="original-second-binding", source=message_source(), goal="keep"
     )
     await work.release(lease)
     original_work = await work.get(accepted["id"])
@@ -208,7 +209,9 @@ async def test_person_erasure_removes_all_private_binding_conversations(database
         ids.append(event.canonical_conversation_id)
     work = WorkRepository(database)
     lease = await work.acquire(ids[1], 1)
-    accepted = await work.accept(lease, source_key="disabled-entrance", source={}, goal="erase")
+    accepted = await work.accept(
+        lease, source_key="disabled-entrance", source=message_source(), goal="erase"
+    )
     await work.release(lease)
     async with database.immediate_session() as session:
         binding = await session.get(IdentityBindingModel, bindings[1])

@@ -75,7 +75,7 @@ async def test_large_work_progress_keeps_original_latest_step_and_private_artifa
     database, tmp_path
 ):
     _repository, lease, control = await _running_work(database, tmp_path)
-    access = ArtifactAccess(lease.conversation_id, 1, control.source["actor_person_id"])
+    access = ArtifactAccess(lease.conversation_id, 1, control.source.actor_person_id)
     store = ToolArtifactRepository(database, tmp_path / "originals", retention_seconds=60)
     for key, output in (
         ("earlier-effect", "earlier actual fact"),

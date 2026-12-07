@@ -37,6 +37,7 @@ from yuki.runtime.work_repository import (
     deliver_notices,
 )
 from yuki.runtime.work_schema_v1 import inputs, work
+from yuki.runtime.work_source import WorkSource, parse_work_source
 from yuki.runtime.work_wait_schema import waits
 
 OWNING = frozenset({"delegate", "takeover"})
@@ -104,15 +105,13 @@ class Delegations:
         goal: str,
         brief: dict[str, Any],
         executor: dict[str, Any],
-        source: dict[str, Any],
+        source: WorkSource,
     ) -> str:
         """Register the record before any native dispatch; idempotent by call key."""
         encoded_brief = json.dumps(brief, ensure_ascii=False, sort_keys=True)
         encoded_executor = json.dumps(executor, ensure_ascii=False, sort_keys=True)
         identity = str(uuid4())
-        record_source = {**source, "work_id": identity, "parent_work_id": parent_id}
-        if parent_id is not None:
-            record_source["worker"] = True
+        record_source = source.for_worker(identity, parent_id)
         async with self.database.immediate_session() as session:
             await self.works._assert_lease(session, lease)
             previous = (
@@ -150,7 +149,7 @@ class Delegations:
                 parent_work_id=parent_id,
                 source_key=f"executor:{identity}",
                 source=record_source,
-                prepared_source_json=json.dumps(record_source, ensure_ascii=False, sort_keys=True),
+                prepared_source_json=record_source.encode(),
                 goal=goal,
                 initial_state="queued",
             )
@@ -564,10 +563,7 @@ class Delegations:
 
     async def _notice(self, session: AsyncSession, record: Any, key: str, card: str) -> None:
         """One ordinary Main in the original conversation tells the user (no loop here)."""
-        source = json.loads(record["source_json"])
-        source.pop("work_id", None)
-        source.pop("parent_work_id", None)
-        source["observation_id"] = record["id"]
+        source = parse_work_source(record["source_json"]).for_notice(record["id"])
         source_key = f"observe-notice:{record['id']}:{key}"[:256]
         identity = str(uuid5(NAMESPACE_URL, f"yuki:{source_key}"))
         now = time.time()
@@ -602,7 +598,7 @@ class Delegations:
                 conversation_id=record["conversation_id"],
                 generation=record["generation"],
                 source_key=source_key,
-                source_json=json.dumps(source, ensure_ascii=False, sort_keys=True),
+                source_json=source.encode(),
                 goal=(
                     f"告诉用户观察记录 {record['id']} 的新情况：只说明发生了什么、在哪里处理；"
                     "不向被观察的会话发送输入，也不回答或拒绝它的请求。"

@@ -66,6 +66,7 @@ from yuki.persistence.repositories import (
 )
 from yuki.runtime.errors import InvalidTurnContextError
 from yuki.runtime.origin import TurnOrigin
+from yuki.runtime.work_source import AutomationWorkSource, WorkSource
 from yuki.sandbox.environment_tools import (
     LIFECYCLE_ACTIONS,
     OWN_COMPUTER_ACTIONS,
@@ -146,7 +147,7 @@ class ToolRuntime:
     turn_snapshot: ConversationTurnSnapshot | None = None
     visible_event_ids: Set[int] = frozenset()
     selection_query: str = ""
-    sandbox_source: dict[str, Any] | None = None
+    sandbox_source: WorkSource | None = None
     execution_id: str = ""
     initiative_run_id: str | None = None
     memory_session: object | None = None
@@ -290,8 +291,8 @@ class ToolRuntime:
                 or (
                     self.origin is TurnOrigin.SCHEDULED_AUTOMATION
                     and (
-                        self.sandbox_source is None
-                        or actor.automation_run_id != self.sandbox_source.get("automation_run_id")
+                        not isinstance(self.sandbox_source, AutomationWorkSource)
+                        or actor.automation_run_id != self.sandbox_source.automation_run_id
                     )
                 )
                 or actor.execution_id != self.execution_id
@@ -656,8 +657,8 @@ class AgentToolService:
                     if work_control is not None and work_control.session is not None:
                         request_id = sha256(invocation.invocation_key.encode()).hexdigest()
                     source = (
-                        {**runtime.sandbox_source, **self._work_source()}
-                        if runtime.sandbox_source
+                        {**runtime.sandbox_source.as_json(), **self._work_source()}
+                        if runtime.sandbox_source is not None
                         else {
                             **self._work_source(),
                             "conversation_id": runtime.effective_conversation_id,
