@@ -564,6 +564,13 @@ class Settings(BaseSettings):
         return Path(self.database_url.removeprefix(prefix))
 
     @property
+    def data_directory(self) -> Path:
+        """Local runtime files live beside the SQLite database (default ``data/``)."""
+
+        sqlite_path = self.sqlite_path
+        return sqlite_path.parent if sqlite_path is not None else Path("data")
+
+    @property
     def web_configured(self) -> bool:
         """Whether web is enabled; WebModule validates the selected catalog backend."""
         return self.web.mode is not WebMode.DISABLED

@@ -45,7 +45,7 @@ class ResolvedMediaArtifact:
 
 
 class PluginMediaArtifactStore:
-    def __init__(self, database: Database, root: Path = Path("data/plugin_artifacts")) -> None:
+    def __init__(self, database: Database, root: Path) -> None:
         self._database = database
         self._root = root.resolve(strict=False)
 

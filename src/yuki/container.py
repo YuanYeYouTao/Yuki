@@ -7,7 +7,6 @@ import logging
 import time
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel
@@ -195,7 +194,7 @@ class ApplicationContainer:
         )
         self.tool_artifacts = ToolArtifactRepository(
             self.database,
-            Path("data/tool_artifacts"),
+            settings.data_directory / "tool_artifacts",
             retention_seconds=settings.tooling_result_artifact_retention_seconds,
             max_media_bytes=settings.vision_max_prepared_bytes,
             max_media_frames=settings.vision_max_frames_per_turn,
@@ -457,7 +456,9 @@ class ApplicationContainer:
             self.database,
             self.scoped_events,
         )
-        self.plugin_media_artifacts = PluginMediaArtifactStore(self.database)
+        self.plugin_media_artifacts = PluginMediaArtifactStore(
+            self.database, settings.data_directory / "plugin_artifacts"
+        )
         self.plugin_notification_outbox = PluginNotificationOutboxWorker(
             repository=self.plugin_notification_repository,
             artifacts=self.plugin_media_artifacts,
@@ -519,11 +520,7 @@ class ApplicationContainer:
 
         character_avatars = CharacterAvatars(
             self.character,
-            AvatarStore(
-                (settings.sqlite_path.parent if settings.sqlite_path is not None else Path("data"))
-                / "character-assets"
-                / "avatars"
-            ),
+            AvatarStore(settings.data_directory / "character-assets" / "avatars"),
         )
         self.gateway_health_sources: dict[str, GatewayHealthSource] = {}
         self.platform_gateways = PlatformGateways(
