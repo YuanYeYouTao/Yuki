@@ -31,7 +31,7 @@ from yuki.runtime.observability import RuntimeTurnCorrelation, bind_runtime_turn
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.work_activation import bind_work_activation
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_schema_v1 import work
 from yuki.runtime.work_source import PluginInvocationWorkSource, parse_work_source
@@ -68,6 +68,7 @@ class SubagentExecutionDependencies:
     lookup_plugin_host: Callable[[str], Any]
     backend_factory: Callable[[ToolRuntime, Any], AgentToolBackend]
     web_capabilities: Callable[[RuntimeConfigSnapshot], frozenset[str]]
+    deployment: WorkDeployment
 
 
 class SubagentExecution:
@@ -131,7 +132,14 @@ class SubagentExecution:
                 if not await self.repository.valid(lease):
                     raise WorkConflict("worker_lease_obsolete")
 
-            control = WorkControl(self.repository, lease, row["source_key"], source, validate_lease)
+            control = WorkControl(
+                self.repository,
+                lease,
+                row["source_key"],
+                source,
+                validate_lease,
+                deployment=self.services.deployment,
+            )
             control.current = row
             bindings = ExitStack()
             error_category: str | None = None

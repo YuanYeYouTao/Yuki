@@ -25,7 +25,7 @@ from yuki.model_runtime.models import ModelTask
 from yuki.runtime.activation_outcome import ExitReason
 from yuki.runtime.delivery_intents import record, reserve
 from yuki.runtime.lease_heartbeat import supervise_lease
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_journal import JournalUnavailable
 from yuki.runtime.work_recovery_schema import deliveries, recovery
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
@@ -44,7 +44,12 @@ async def setup(database, tmp_path):
         assert await repo.valid(lease)
 
     control = WorkControl(
-        repo, lease, "delivery-test", message_source(trigger_event_id=1), validate
+        repo,
+        lease,
+        "delivery-test",
+        message_source(trigger_event_id=1),
+        validate,
+        deployment=WorkDeployment(),
     )
     control.current = await repo.accept(
         lease, source_key="delivery-test", source=message_source(), goal="deliver"

@@ -23,6 +23,7 @@ from PIL import Image
 from sqlalchemy import select
 from tests.conftest import MemorySender
 from tests.support.runtime_execution import make_child_executor, make_work_resumer
+from tests.support.work_deployment import redeploy
 from tests.support.workspace_snapshots import snapshot_bytes
 from tests.unit.test_history_dispatch_ownership import _scene, _tool
 
@@ -98,7 +99,7 @@ async def test_child_result_reaches_original_parent_request_and_image_receipt(
     chat._tools.social_service = env.service
     env.service.runtime_config = chat._runtime_config
     chat.runtime.runner.main_contract = MainAgentContract(chat, short_state)
-    database.subagents_enabled = True
+    redeploy(chat, subagents_enabled=True)
     image = io.BytesIO()
     Image.new("RGB", (3, 2), color="blue").save(image, format="PNG")
     image_bytes = image.getvalue()

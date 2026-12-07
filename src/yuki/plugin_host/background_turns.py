@@ -314,6 +314,7 @@ class PluginBackgroundTurnWorker:
                     parse_work_source(work_item["source_json"]),
                     validate,
                     work_id=work_item["id"],
+                    deployment=self._chat.work_deployment,
                     bindings=self._chat.runtime.bindings,
                     scope_key=conversation_key,
                 )

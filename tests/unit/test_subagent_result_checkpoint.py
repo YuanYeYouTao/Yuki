@@ -22,7 +22,7 @@ from yuki.runtime.subagent_tools import (
     subtask_result,
 )
 from yuki.runtime.work_budget_schema import budgets
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkConflict
 from yuki.runtime.work_schema_v1 import effects, work
 from yuki.runtime.work_source import PluginBackgroundWorkSource, parse_work_source
@@ -39,7 +39,12 @@ async def _completed_child(
         assert await repo.valid(lease)
 
     control = WorkControl(
-        repo, lease, row["source_key"], parse_work_source(row["source_json"]), validate
+        repo,
+        lease,
+        row["source_key"],
+        parse_work_source(row["source_json"]),
+        validate,
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     control.current = row
     payload = {"version": 1, "facts": [{"text": "x" * 270000, "refs": ["goal"]}]}
@@ -62,7 +67,11 @@ async def _completed_child(
     # The committed checkpoint, including its published result, is what the parent reads.
     checkpoint = json.loads((await repo.get(identity))["checkpoint_json"])
     parent_control = SimpleNamespace(
-        repository=repo, lease=parent_lease, current=parent, source=message_source()
+        repository=repo,
+        lease=parent_lease,
+        current=parent,
+        source=message_source(),
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     return repo, workers, parent_control, lease, identity, checkpoint
 
@@ -185,7 +194,11 @@ async def test_archive_rechecks_new_active_descendant_after_discovery(
         # The retained worker resumes on its original ID without reopening root.
         await workers.resume(parent_lease, root["id"], identity, key="real-resume")
         descendant = await workers.start(
-            parent_lease, identity, "new-active-descendant", {"goal": "continue original evidence"}
+            parent_lease,
+            identity,
+            "new-active-descendant",
+            {"goal": "continue original evidence"},
+            admission_enabled=True,
         )
         current = await repo.get(identity)
         await repo.transition(parent_lease, identity, current["revision"], "completed")
@@ -298,10 +311,13 @@ async def test_stale_child_owner_cannot_replace_completed_result(database, tmp_p
 
 
 async def test_children_queue_without_admission_quota(database, tmp_path):
-    database.subagents_enabled = True
     repo, workers, lease, parent, first = await stack(database, tmp_path)
     parent_control = SimpleNamespace(
-        repository=repo, lease=lease, current=parent, source=message_source()
+        repository=repo,
+        lease=lease,
+        current=parent,
+        source=message_source(),
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     brief = {
         "goal": "详细子任务要求；" * 1200,
@@ -325,6 +341,7 @@ async def test_children_queue_without_admission_quota(database, tmp_path):
         parent["id"],
         "queued-0",
         brief,
+        admission_enabled=True,
     )
     assert replayed == identities[1]
     first_lease = await workers.acquire(first)
@@ -345,8 +362,12 @@ async def test_scheduler_counts_execution_while_maintenance_only_publishes_resul
     database, tmp_path
 ):
     repo, workers, parent_lease, parent, first = await stack(database, tmp_path)
-    second = await workers.start(parent_lease, parent["id"], "second", {"goal": "second"})
-    parked = await workers.start(parent_lease, parent["id"], "parked", {"goal": "parked"})
+    second = await workers.start(
+        parent_lease, parent["id"], "second", {"goal": "second"}, admission_enabled=True
+    )
+    parked = await workers.start(
+        parent_lease, parent["id"], "parked", {"goal": "parked"}, admission_enabled=True
+    )
     async with database.immediate_session() as session:
         await session.execute(update(work).where(work.c.id == parked).values(state="waiting_user"))
     await workers.maintain(None)
@@ -425,7 +446,11 @@ async def test_verified_mutation_child_completes_without_extra_result_prose(
         for index in range(7):
             obsolete.append(
                 await workers.start(
-                    parent_lease, parent["id"], f"old-{index}", {"goal": "original goal"}
+                    parent_lease,
+                    parent["id"],
+                    f"old-{index}",
+                    {"goal": "original goal"},
+                    admission_enabled=True,
                 )
             )
         for identity in obsolete:
@@ -442,6 +467,7 @@ async def test_verified_mutation_child_completes_without_extra_result_prose(
                 parse_work_source(row["source_json"]),
                 validate_old,
                 current=row,
+                deployment=WorkDeployment(subagents_enabled=True),
             )
             await old_control.complete_final("original result", "original-final")
             await old_control.settle(pending_inputs=False)
@@ -479,6 +505,7 @@ async def test_verified_mutation_child_completes_without_extra_result_prose(
         parent["id"],
         "mutation-child",
         {"goal": "apply verified edit"},
+        admission_enabled=True,
     )
     lease = await workers.acquire(identity)
     row = await repo.get(identity)
@@ -487,7 +514,13 @@ async def test_verified_mutation_child_completes_without_extra_result_prose(
         assert await repo.valid(lease)
 
     control = WorkControl(
-        repo, lease, row["source_key"], parse_work_source(row["source_json"]), validate, current=row
+        repo,
+        lease,
+        row["source_key"],
+        parse_work_source(row["source_json"]),
+        validate,
+        current=row,
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     await _persisted_tool_receipt(
         control,
@@ -511,7 +544,11 @@ async def test_verified_mutation_child_completes_without_extra_result_prose(
             goal="unrelated work",
         )
         active = await workers.start(
-            parent_lease, unrelated["id"], "active-worker", {"goal": "unrelated active work"}
+            parent_lease,
+            unrelated["id"],
+            "active-worker",
+            {"goal": "unrelated active work"},
+            admission_enabled=True,
         )
         active_lease = await workers.acquire(active)
         assert active_lease is not None
@@ -647,6 +684,7 @@ async def test_neutral_resume_cannot_borrow_another_persons_child(database, tmp_
         lease=parent_lease,
         current=None,
         source=parse_work_source(json.dumps(source)).model_copy(update={"actor_person_id": other}),
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     # The shared directory intentionally exposes safe metadata, not authority.
     assert await WorkQueries(repo).get(parent_lease, control.source, identity) is not None
@@ -683,7 +721,11 @@ async def test_paused_child_resumes_original_goal_without_a_new_instruction(
     await repo.release(lease)
     before = await repo.get(identity)
     control = SimpleNamespace(
-        repository=repo, lease=parent_lease, current=parent, source=message_source()
+        repository=repo,
+        lease=parent_lease,
+        current=parent,
+        source=message_source(),
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     result = await manage_subtask(control, "resume", identity, "continue-original", None)
     assert result["status"] == "queued"
@@ -701,14 +743,19 @@ async def test_paused_child_resumes_original_goal_without_a_new_instruction(
 async def test_three_level_creation_queries_budget_and_direct_parent_recovery(database, tmp_path):
     from yuki.runtime.work_tree import ancestor_work_ids, descendant_work_ids
 
-    database.subagents_enabled = True
     repo, workers, parent_lease, root, sibling = await stack(database, tmp_path)
 
     async def validate():
         assert await repo.valid(parent_lease)
 
     control = WorkControl(
-        repo, parent_lease, root["source_key"], message_source(), validate, current=root
+        repo,
+        parent_lease,
+        root["source_key"],
+        message_source(),
+        validate,
+        current=root,
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     derived = json.loads(
         await control.execute("start_subtask", {"goal": "verify a branch"}, "derive")
@@ -722,7 +769,11 @@ async def test_three_level_creation_queries_budget_and_direct_parent_recovery(da
     branch = await repo.get(branch_id)
     assert branch["parent_work_id"] == root["id"]
     parent = SimpleNamespace(
-        repository=repo, lease=parent_lease, current=branch, source=message_source()
+        repository=repo,
+        lease=parent_lease,
+        current=branch,
+        source=message_source(),
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     leaf = await start_subtask(parent, {"goal": "check the actual output"}, "leaf")
     leaf_id = leaf["id"]
@@ -747,6 +798,7 @@ async def test_three_level_creation_queries_budget_and_direct_parent_recovery(da
         parse_work_source(leaf_row["source_json"]),
         validate_leaf,
         current=leaf_row,
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     nested = json.loads(
         await worker_control.execute("start_subtask", {"goal": "check a nested result"}, "nested")
@@ -890,7 +942,9 @@ async def test_privacy_purge_removes_one_actual_tree_and_preserves_other_scope(d
 
     repo, workers, lease, root, sibling = await stack(database, tmp_path)
     branch = await derive_business_child(repo, lease, root["id"], "private-branch", "private child")
-    leaf = await workers.start(lease, branch["id"], "private-leaf", {"goal": "private evidence"})
+    leaf = await workers.start(
+        lease, branch["id"], "private-leaf", {"goal": "private evidence"}, admission_enabled=True
+    )
     await repo.prepare_effect(lease, root["id"], "private-receipt", "tool")
     await repo.record_effect("private-receipt", "unknown", {"outcome": {"uncertain": True}})
     async with database.immediate_session() as session:
@@ -903,7 +957,11 @@ async def test_privacy_purge_removes_one_actual_tree_and_preserves_other_scope(d
         other_lease, source_key="other-tree", source=message_source(), goal="keep this"
     )
     other_child = await workers.start(
-        other_lease, other_root["id"], "other-worker", {"goal": "retained original evidence"}
+        other_lease,
+        other_root["id"],
+        "other-worker",
+        {"goal": "retained original evidence"},
+        admission_enabled=True,
     )
     await repo.checkpoint(
         other_lease, other_root["id"], {"retained": "other scope"}, models=3, tools=4
@@ -1034,7 +1092,7 @@ async def test_paused_descendant_retains_terminal_ancestors_and_resumes_without_
         repo, parent_lease, root["id"], "branch", "continue a real subgoal"
     )
     leaf_id = await workers.start(
-        parent_lease, branch["id"], "leaf", {"goal": "unfinished evidence"}
+        parent_lease, branch["id"], "leaf", {"goal": "unfinished evidence"}, admission_enabled=True
     )
     leaf_lease = await workers.acquire(leaf_id)
     await repo.checkpoint(
@@ -1063,7 +1121,11 @@ async def test_paused_descendant_retains_terminal_ancestors_and_resumes_without_
         goal="keep its stable child receipt",
     )
     archived_child = await workers.start(
-        parent_lease, archived_root["id"], "expired-child", {"goal": "checked original result"}
+        parent_lease,
+        archived_root["id"],
+        "expired-child",
+        {"goal": "checked original result"},
+        admission_enabled=True,
     )
     archived_lease = await workers.acquire(archived_child)
     await repo.checkpoint(archived_lease, archived_child, {"checked": True}, models=1, tools=1)
@@ -1230,7 +1292,11 @@ async def test_paused_descendant_retains_terminal_ancestors_and_resumes_without_
         )
         assert usage["models"] == 1 and usage["tools"] == 1
     neutral = SimpleNamespace(
-        repository=repo, lease=parent_lease, current=None, source=message_source()
+        repository=repo,
+        lease=parent_lease,
+        current=None,
+        source=message_source(),
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     resumed = await manage_subtask(neutral, "resume", leaf_id, "continue-original", None)
     assert resumed["status"] == "queued"
@@ -1258,7 +1324,9 @@ async def test_completed_nested_artifact_remains_readable_until_retained_tree_se
             repo, lease, root["id"], "artifact-branch", "retain child evidence"
         )
     )["id"]
-    leaf_id = await workers.start(lease, branch_id, "artifact-leaf", {"goal": "check the evidence"})
+    leaf_id = await workers.start(
+        lease, branch_id, "artifact-leaf", {"goal": "check the evidence"}, admission_enabled=True
+    )
     leaf_lease = await workers.acquire(leaf_id)
     store = ToolArtifactRepository(
         database, tmp_path / "artifacts", retention_seconds=60, max_artifact_bytes=100000
@@ -1333,7 +1401,13 @@ async def test_worker_question_passes_actual_question_to_parent(database, tmp_pa
         assert await repo.valid(lease)
 
     control = WorkControl(
-        repo, lease, row["source_key"], parse_work_source(row["source_json"]), validate, current=row
+        repo,
+        lease,
+        row["source_key"],
+        parse_work_source(row["source_json"]),
+        validate,
+        current=row,
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     arguments = {"text": reason, "ask": True}
     result = json.loads(await control.execute("message_task", arguments, "wait-for-parent"))
@@ -1377,7 +1451,9 @@ async def test_original_sandbox_runs_cancel_for_stopped_work_and_preserve_late_r
     other_root = await repo.accept(
         lease, source_key="other-root", source=message_source(), goal="ordinary root"
     )
-    live_worker = await workers.start(lease, root["id"], "live-sibling", {"goal": "continue"})
+    live_worker = await workers.start(
+        lease, root["id"], "live-sibling", {"goal": "continue"}, admission_enabled=True
+    )
     now = datetime.now(UTC)
     runs = {identity: str(uuid4()) for identity in (failed_worker, branch["id"], other_root["id"])}
     requests = {identity: f"original:{identity}" for identity in runs}
@@ -1415,7 +1491,15 @@ async def test_original_sandbox_runs_cancel_for_stopped_work_and_preserve_late_r
     async def validate():
         assert await repo.valid(lease)
 
-    control = WorkControl(repo, lease, root["source_key"], message_source(), validate, current=root)
+    control = WorkControl(
+        repo,
+        lease,
+        root["source_key"],
+        message_source(),
+        validate,
+        current=root,
+        deployment=WorkDeployment(subagents_enabled=True),
+    )
     for action, identity in (
         ("fail", failed_worker),
         ("cancel", branch["id"]),
@@ -1478,7 +1562,13 @@ async def test_child_cancellation_retires_accepted_control_and_retains_real_rece
         assert await repo.valid(lease)
 
     control = WorkControl(
-        repo, lease, row["source_key"], parse_work_source(row["source_json"]), validate, current=row
+        repo,
+        lease,
+        row["source_key"],
+        parse_work_source(row["source_json"]),
+        validate,
+        current=row,
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     await _persisted_tool_receipt(
         control, "real-edit", "workspace_edit", json.dumps({"ok": True, "mutation_committed": True})

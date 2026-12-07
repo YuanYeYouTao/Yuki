@@ -25,7 +25,7 @@ from yuki.runtime.activation_outcome import WorkActivationHandled, WorkRecoveryD
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.trigger import WorkResumeTrigger
 from yuki.runtime.work_activation import activate_work, bind_work_activation
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_journal import JournalUnavailable
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_schema_v1 import journal
@@ -69,6 +69,7 @@ class WorkResumeDependencies:
         Awaitable[None],
     ]
     generate_origin: Callable[..., Awaitable[Any]]
+    deployment: WorkDeployment
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,7 +141,14 @@ class WorkResumer:
             if not await self.repository.valid(lease):
                 raise WorkConflict("work_recovery_lease_lost")
 
-        control = WorkControl(self.repository, lease, item["source_key"], source, validate)
+        control = WorkControl(
+            self.repository,
+            lease,
+            item["source_key"],
+            source,
+            validate,
+            deployment=self.services.deployment,
+        )
         async with bind_work_activation(control):
             current = await self.repository.get(item["id"])
             if orphan:
@@ -286,6 +294,7 @@ class WorkResumer:
                 scene.validate,
                 self._child_resolver(item["id"]),
                 work_id=item["id"],
+                deployment=self.services.deployment,
                 bindings=self.services.active_bindings,
                 scope_key=scene.key,
             ) as control:
@@ -343,6 +352,7 @@ class WorkResumer:
                 validate,
                 child,
                 work_id=item["id"],
+                deployment=self.services.deployment,
                 bindings=self.services.active_bindings,
                 scope_key=key,
             ) as control:
@@ -403,6 +413,7 @@ class WorkResumer:
                 validate,
                 child,
                 work_id=item["id"],
+                deployment=self.services.deployment,
                 bindings=self.services.active_bindings,
                 scope_key=key,
             ) as control:

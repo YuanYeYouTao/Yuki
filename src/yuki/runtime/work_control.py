@@ -44,8 +44,10 @@ from yuki.tool_results.access import ArtifactAccess
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from yuki.admin.models import WorkStorageRuntimeConfig
     from yuki.capabilities.invocation import Invocation
     from yuki.capabilities.results import ToolExecutionResult
+    from yuki.external_agents.service import ExternalAgentService
     from yuki.runtime.work_session import WorkSession
 
 
@@ -386,6 +388,15 @@ def work_control_tools() -> tuple[ChatTool, ...]:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class WorkDeployment:
+    """What the deployment gives an activation: native agents, worker admission, storage."""
+
+    external_agents: ExternalAgentService | None = None
+    subagents_enabled: bool = False
+    storage_policy: Callable[[], Awaitable[WorkStorageRuntimeConfig]] | None = None
+
+
 @dataclass(slots=True)
 class WorkControl:
     repository: WorkRepository
@@ -395,6 +406,7 @@ class WorkControl:
     # Callbacks are installed by the trusted entrypoint, never by model arguments.
     validate: Callable[[], Awaitable[None]]
     resolve_child: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None
+    deployment: WorkDeployment = field(kw_only=True)
     session: WorkSession | None = None
     current_message: ChatMessage | None = None
     current: dict[str, Any] | None = None

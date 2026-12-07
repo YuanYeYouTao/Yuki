@@ -8,6 +8,7 @@ from sqlalchemy import select, update
 from tests.integration.test_self_common_capabilities import runtime, self_actor
 from tests.support.plugin_services import plugin_context, plugin_services
 from tests.support.runtime_execution import make_child_executor
+from tests.support.work_deployment import redeploy
 from tests.support.work_sources import message_source
 from tests.unit.test_history_dispatch_ownership import _scene, _tool
 
@@ -28,7 +29,7 @@ async def test_sdk_child_recovers_original_self_source_and_current_plugin_grant(
 ):
     provider = FakeLLMProvider()
     env, harness, chat, _state, _message = await _scene(database, tmp_path, provider)
-    database.subagents_enabled = True
+    redeploy(chat, subagents_enabled=True)
     services = plugin_services(
         database,
         plugin_id="test.sdk-children",
@@ -144,7 +145,7 @@ async def test_sdk_message_child_keeps_original_plugin_origin_and_delegation(dat
     chat._tools.social_service = env.service
     async with database.immediate_session() as session:
         other_space = await ensure_space(session, "30001")
-    database.subagents_enabled = True
+    redeploy(chat, subagents_enabled=True)
     async with database.read_session() as reader:
         event_id = await reader.scalar(select(ChatEventModel.id))
     event = await harness.ledger.get_event(event_id)

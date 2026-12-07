@@ -263,9 +263,12 @@ def test_fresh_and_0104_upgrade_preserve_work_identity_source_receipts_and_budge
                 derived = await derive_business_child(
                     repository, lease, parent["id"], "new-derived", "new subgoal"
                 )
-                database.subagents_enabled = True
                 identity = await SubagentRepository(repository).start(
-                    lease, derived["id"], "new-worker", {"goal": "new worker"}
+                    lease,
+                    derived["id"],
+                    "new-worker",
+                    {"goal": "new worker"},
+                    admission_enabled=True,
                 )
                 async with database.read_session() as session:
                     assert await budget_root_id(session, identity) == parent["id"]

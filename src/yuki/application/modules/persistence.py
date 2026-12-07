@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from yuki.admin.config_service import RuntimeConfigService
-from yuki.admin.models import WorkStorageRuntimeConfig
 from yuki.application.lifecycle import LifecycleRegistry
 from yuki.config import Settings
 from yuki.conversation.scope_repository import ConversationScopeRepository
@@ -79,11 +78,6 @@ class PersistenceModule:
             database=database,
         )
 
-        async def protocol_storage_policy() -> WorkStorageRuntimeConfig:
-            # Physical capacity has one owner: the deployment, never a chat scope.
-            return (await runtime_config.snapshot()).work_storage
-
-        database.protocol_storage_policy = protocol_storage_policy
         memory_rebuilds = MemoryRebuildRepository(database)
         people = PeopleRepository(
             database,

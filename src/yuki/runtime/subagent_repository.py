@@ -42,7 +42,15 @@ class SubagentRepository:
         self.repository = repository
         self.database = repository.database
 
-    async def start(self, lease: WorkLease, parent_id: str, key: str, brief: dict[str, Any]) -> str:
+    async def start(
+        self,
+        lease: WorkLease,
+        parent_id: str,
+        key: str,
+        brief: dict[str, Any],
+        *,
+        admission_enabled: bool,
+    ) -> str:
         if lease.work_id is not None and lease.work_id != parent_id:
             raise ValueError("subagent_not_owned")
         goal = brief.get("goal")
@@ -80,7 +88,7 @@ class SubagentRepository:
                 if actual_parent != parent_id or previous["brief_json"] != encoded:
                     raise WorkConflict("subagent_start_conflict")
                 return str(previous["work_id"])
-            if not self.database.subagents_enabled:
+            if not admission_enabled:
                 raise ValueError("subagent_admission_disabled")
             await self.repository.accept_in_session(
                 session,

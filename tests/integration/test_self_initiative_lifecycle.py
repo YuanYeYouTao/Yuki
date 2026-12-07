@@ -20,6 +20,7 @@ from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
 from yuki.identity.db_models import CanonicalSpaceModel, SpaceBindingModel
 from yuki.llm.fake import FakeLLMProvider
 from yuki.runtime.work_activation import activate_work
+from yuki.runtime.work_control import WorkDeployment
 from yuki.runtime.work_management import manage_work
 from yuki.runtime.work_scheduler import WorkScheduler
 from yuki.runtime.work_schema_v1 import scope
@@ -200,6 +201,7 @@ async def test_intrinsic_to_real_chat_and_terminal_feedback(database, tmp_path, 
                 original_source,
                 AsyncMock(),
                 work_id=task_id,
+                deployment=WorkDeployment(),
             ) as control:
                 receipt = json.loads(
                     await control.execute(

@@ -10,7 +10,7 @@ from tests.support.work_runner_helpers import derive_business_child
 from tests.support.work_sources import message_source
 from tests.support.work_waits import match_event
 
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_queries import WorkQueries
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import inputs, work
@@ -19,7 +19,6 @@ from yuki.runtime.work_wait import WorkWaitRepository, normalize_conditions
 
 
 async def _running_work(database, tmp_path, *, interactive=False, goal="answer"):
-    database.subagents_enabled = True
     env = await social_env(database, tmp_path)
     repository = WorkRepository(database)
     lease = await repository.acquire(env.context.conversation_id, 1)
@@ -38,6 +37,7 @@ async def _running_work(database, tmp_path, *, interactive=False, goal="answer")
             **({} if interactive else {"delivery_contract": "return_to_caller"}),
         ),
         validate,
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     accepted = json.loads(
         await control.execute(
@@ -415,7 +415,12 @@ async def test_explicit_resume_keeps_identity_and_retires_replaced_wait(
     else:
         lease = await repository.acquire(lease.conversation_id, lease.generation)
         control = WorkControl(
-            repository, lease, "explicit-original-resume", control.source, control.validate
+            repository,
+            lease,
+            "explicit-original-resume",
+            control.source,
+            control.validate,
+            deployment=WorkDeployment(subagents_enabled=True),
         )
 
         async def validate():
@@ -478,7 +483,9 @@ async def test_model_stop_accepts_live_descendants_and_preserves_unknown_receipt
         repository, lease, identity, "original-derived-child", "child goal"
     )
     workers = SubagentRepository(repository)
-    worker = await workers.start(lease, child["id"], "original-worker", {"goal": "worker goal"})
+    worker = await workers.start(
+        lease, child["id"], "original-worker", {"goal": "worker goal"}, admission_enabled=True
+    )
     worker_lease = await workers.acquire(worker)
     assert worker_lease and await control.has_owned_execution()
     await _late_input(repository, lease, child["id"], ready=True)
@@ -552,6 +559,7 @@ async def test_existing_timer_can_resolve_all_conditions_without_delay_policy(
             control.current["id"],
             "timer-child",
             {"goal": "wait then answer"},
+            admission_enabled=True,
         )
         lease = await workers.acquire(identity)
         row = await repository.get(identity)
@@ -566,6 +574,7 @@ async def test_existing_timer_can_resolve_all_conditions_without_delay_policy(
             parse_work_source(row["source_json"]),
             validate,
             current=row,
+            deployment=WorkDeployment(subagents_enabled=True),
         )
     conditions = [{"kind": "time_due", "after_seconds": seconds}] * (300 if seconds == 0 else 9)
     if not child and seconds == 0:
@@ -621,6 +630,7 @@ async def test_existing_timer_can_resolve_all_conditions_without_delay_policy(
             parse_work_source(resumed["source_json"]),
             validate,
             current=await repository.get(resumed["id"]),
+            deployment=WorkDeployment(subagents_enabled=True),
         )
         assert len(await control.take_inputs("timer-wakeup")) == 1
         await control.confirm_inputs()
@@ -726,7 +736,9 @@ async def test_wait_conditions_follow_mode_with_failed_member(
     branch = await derive_business_child(
         repository, lease, control.current["id"], "wait-branch", "wait for the actual nested result"
     )
-    child = await workers.start(lease, branch["id"], "failed-member", {"goal": "work"})
+    child = await workers.start(
+        lease, branch["id"], "failed-member", {"goal": "work"}, admission_enabled=True
+    )
     child_lease = await workers.acquire(child)
     row = await repository.get(child)
     await repository.transition(child_lease, child, row["revision"], terminal)

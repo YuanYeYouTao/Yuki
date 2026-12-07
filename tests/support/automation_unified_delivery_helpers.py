@@ -37,6 +37,7 @@ async def setup_run(
     work_enabled=True,
     self_memory_enabled=False,
     provider=None,
+    subagents_enabled=False,
 ):
     env = await social_env(database, tmp_path)
     if privileged:
@@ -75,6 +76,7 @@ async def setup_run(
         enabled_groups_csv="20001",
         runtime_work_enabled=work_enabled,
         self_memory_enabled=self_memory_enabled,
+        subagents_enabled=subagents_enabled,
     )
     harness = build_harness(database, settings, provider)
     chat = harness.processor._chat
@@ -124,6 +126,7 @@ async def setup_run(
         concurrency=chat._concurrency,
         work_repository=works,
         bindings=chat.runtime.bindings,
+        deployment=chat.work_deployment,
     )
 
     async def dispatch():

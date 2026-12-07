@@ -77,6 +77,7 @@ from tests.conftest import MemorySender, build_harness, make_settings
 from tests.integration.test_web_search_read_separation import _web_fixture
 from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.support.social_identity_cases import social_env
+from tests.support.work_deployment import redeploy
 
 from yuki.admin.models import WatchdogRuntimeConfig, WorkStorageRuntimeConfig
 from yuki.application.watchdog import Watchdog
@@ -297,7 +298,7 @@ class Scene:
         async def policy():
             return WorkStorageRuntimeConfig(total_max_bytes=self.cap[0])
 
-        self.database.protocol_storage_policy = policy
+        redeploy(self.chat, storage_policy=policy)
         assert await self.env.router.cas_takeover_person(self.env.person) == "taken"
         async with self.database.immediate_session() as writer:
             # One owner: the seeded operator superuser has no route in this scene.

@@ -6,7 +6,7 @@ from tests.support.work_sources import message_source
 
 from yuki.capabilities.results import ToolResultBudgeter
 from yuki.domain.messages import ChatMessage, ToolCall, ToolFunction
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.services.turn_transcript import TurnTranscript
 from yuki.tool_results.artifacts import ToolArtifactRepository
@@ -21,7 +21,9 @@ async def owned_session(database, tmp_path):
     async def valid():
         assert await repo.valid(lease)
 
-    control = WorkControl(repo, lease, "result-test", message_source(), valid)
+    control = WorkControl(
+        repo, lease, "result-test", message_source(), valid, deployment=WorkDeployment()
+    )
     control.current = await repo.accept(
         lease, source_key="result-test", source=control.source, goal="execute once"
     )

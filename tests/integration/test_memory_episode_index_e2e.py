@@ -103,6 +103,7 @@ from tests.support.memory_resident_scene import (
     tool_call,
     tool_result,
 )
+from tests.support.work_deployment import redeploy
 
 from yuki.domain.messages import ChatResponse
 from yuki.memory.enums import (
@@ -116,6 +117,7 @@ from yuki.persistence.models import (
     MemoryEvidenceModel,
     MemoryToolReceiptModel,
 )
+from yuki.runtime.work_control import WorkDeployment
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "verify_episode_check.py"
 EXPLICIT = {"source_type": MemorySourceType.EXPLICIT, "authority": MemoryAuthority.EXPLICIT}
@@ -1193,6 +1195,7 @@ async def test_g19_self_initiative_turn_has_the_group_index(database, tmp_path):
         f"initiative:{actor.initiative_run_id}",
         self_source,
         validate,
+        deployment=WorkDeployment(),
     ):
         await chat.generate_self_initiative(
             trigger=SelfInitiativeTrigger(
@@ -1228,7 +1231,7 @@ async def test_g19_subagent_requests_carry_no_index(database, tmp_path):
     from yuki.runtime.work_repository import WorkRepository
 
     scene, ids = await _entry_scene(database, tmp_path)
-    database.subagents_enabled = True
+    redeploy(scene.chat, subagents_enabled=True)
     script = {"phase": "accept", "child": None}
     children: list = []
 

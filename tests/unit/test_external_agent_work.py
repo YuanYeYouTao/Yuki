@@ -13,7 +13,7 @@ from yuki.capabilities.results import ToolExecutionResult, process_receipt
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.effect_outcomes import execution_evidence
 from yuki.runtime.work_activation import current_work_control
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects
 from yuki.sandbox.task_repository import SandboxTaskRepository
@@ -38,7 +38,7 @@ async def case(database, tmp_path):
     async def valid():
         assert await repo.valid(lease)
 
-    control = WorkControl(repo, lease, "acp-owner", source, valid)
+    control = WorkControl(repo, lease, "acp-owner", source, valid, deployment=WorkDeployment())
     control.current = await repo.accept(
         lease, source_key="acp-owner", source=source, goal="delegate"
     )

@@ -23,7 +23,7 @@ from yuki.llm.fake import FakeLLMProvider
 from yuki.persistence.models import ConversationMediaItemModel
 from yuki.persistence.people_repository import PeopleRepository
 from yuki.persistence.scoped_event_uow import ScopedEventLedgerUnitOfWork
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_session import WorkSession
 from yuki.services.agent_runner import AgentRunner
@@ -118,6 +118,7 @@ async def test_archived_work_pixels_survive_raw_cache_expiry(attachment_tools, d
         "selected-image-work",
         message_source(trigger_event_id=case.source.id),
         validate,
+        deployment=WorkDeployment(),
     )
     control.current = await repository.accept(
         lease, source_key=control.source_key, source=control.source, goal="continue from this image"

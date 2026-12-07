@@ -19,6 +19,7 @@ from yuki.capabilities.invocation import ToolInvocationContext, current_invocati
 from yuki.domain.conversations import ConversationScope
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.origin import TurnOrigin
+from yuki.runtime.work_control import WorkDeployment
 from yuki.social.agent_adapter import invoke_social
 from yuki.social.db_models import SocialOperationModel
 from yuki.social.models import SocialError
@@ -318,7 +319,9 @@ async def test_work_social_delivery_passes_seventeenth_message_and_split_without
     repo = WorkRepository(database)
     lease = await repo.acquire(env.context.conversation_id, 1)
     source = message_source(actor_user_id="10001")
-    control = WorkControl(repo, lease, "social-test", source, AsyncMock())
+    control = WorkControl(
+        repo, lease, "social-test", source, AsyncMock(), deployment=WorkDeployment()
+    )
     control.current = await repo.accept(lease, source_key="social-test", source=source, goal="send")
     token = current_work_control.set(control)
     try:

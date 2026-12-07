@@ -141,7 +141,7 @@ from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_budget import limit
 from yuki.runtime.work_budget_schema import budgets
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import journal
 from yuki.services.agent_runner import AgentRuntime
@@ -672,7 +672,9 @@ async def test_work_chain_follows_the_answering_fallback(database, tmp_path, pha
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "fallback-chain", message_source(), validate)
+    control = WorkControl(
+        repository, lease, "fallback-chain", message_source(), validate, deployment=WorkDeployment()
+    )
     control.current = await repository.accept(
         lease, source_key="fallback-chain", source=control.source, goal="read fixture"
     )
@@ -898,7 +900,9 @@ async def test_fallback_hop_cannot_exceed_the_work_budget(database, tmp_path):
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "budget", message_source(), validate)
+    control = WorkControl(
+        repository, lease, "budget", message_source(), validate, deployment=WorkDeployment()
+    )
     control.current = await repository.accept(
         lease, source_key="budget", source=control.source, goal="one request only"
     )

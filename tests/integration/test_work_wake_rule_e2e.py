@@ -120,10 +120,14 @@ class GatedProvider(FakeLLMProvider):
 
 
 async def _stack(database, tmp_path, respond):
-    database.subagents_enabled = True
     env = await social_env(database, tmp_path)
     provider = GatedProvider(respond)
-    settings = make_settings(database.url, runtime_work_enabled=True, enabled_groups_csv="20001")
+    settings = make_settings(
+        database.url,
+        runtime_work_enabled=True,
+        enabled_groups_csv="20001",
+        subagents_enabled=True,
+    )
     harness = build_harness(database, settings, provider)
     bind_main_contract(harness, tmp_path)
     chat = harness.processor._chat

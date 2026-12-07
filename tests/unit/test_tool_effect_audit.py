@@ -39,7 +39,7 @@ from yuki.memory.partition import MemoryPartitionResolutionError
 from yuki.persistence.models import ChatEventModel, MemoryToolReceiptModel
 from yuki.persistence.people_repository import PeopleRepository
 from yuki.runtime.origin import TurnOrigin
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects
 from yuki.services.agent_runner import AgentRuntime
@@ -61,7 +61,9 @@ async def active_work(database, tmp_path):
     async def validate():
         assert await repo.valid(lease)
 
-    control = WorkControl(repo, lease, "tool-audit", message_source(), validate)
+    control = WorkControl(
+        repo, lease, "tool-audit", message_source(), validate, deployment=WorkDeployment()
+    )
     control.current = await repo.accept(
         lease, source_key="tool-audit", source=control.source, goal="send"
     )

@@ -40,7 +40,7 @@ from yuki.media.io import media_io
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_activation import current_work_control
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.social.db_models import SocialEmojiIntentModel
 from yuki.social.emoji_intents import EmojiIntentRepository, derived_call_id
@@ -648,7 +648,9 @@ async def test_native_telegram_parts_and_work_projection_use_original_delivery_v
     accepted = await repository.accept(
         lease, source_key="native-parts", source=source, goal="send sticker"
     )
-    control = WorkControl(repository, lease, "native-parts", source, lambda: None)
+    control = WorkControl(
+        repository, lease, "native-parts", source, lambda: None, deployment=WorkDeployment()
+    )
     control.current = accepted
     token = current_work_control.set(control)
     try:

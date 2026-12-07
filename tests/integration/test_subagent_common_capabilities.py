@@ -15,7 +15,7 @@ from yuki.persistence.models import ChatEventModel
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_tools import manage_subtask, message_task, start_subtask
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects, inputs, work
 from yuki.runtime.work_source import PluginBackgroundWorkSource, parse_work_source
@@ -24,8 +24,9 @@ from yuki_plugin_sdk.results import ToolResult
 
 
 async def _message_child(database, tmp_path, *, privileged=False):
-    database.subagents_enabled = True
-    case = await setup_run(database, tmp_path, mode="silent", privileged=privileged)
+    case = await setup_run(
+        database, tmp_path, mode="silent", privileged=privileged, subagents_enabled=True
+    )
     async with database.read_session() as reader:
         event = await reader.scalar(select(ChatEventModel))
     source = message_source(
@@ -43,7 +44,11 @@ async def _message_child(database, tmp_path, *, privileged=False):
         lease, source_key="original-message", source=source, goal="check"
     )
     child = await SubagentRepository(repository).start(
-        lease, parent["id"], "original-child", {"goal": "execute the original authorized work"}
+        lease,
+        parent["id"],
+        "original-child",
+        {"goal": "execute the original authorized work"},
+        admission_enabled=True,
     )
     await repository.release(lease)
     return case, repository, parent, child
@@ -144,7 +149,6 @@ async def test_real_worker_completion_keeps_original_tail_and_late_parent_mail(
     database, tmp_path, close_parent
 ):
     case, repository, parent, child = await _message_child(database, tmp_path)
-    database.subagents_enabled = True
     if close_parent:
         lease = await repository.acquire(parent["conversation_id"], parent["generation"])
         await repository.transition(lease, parent["id"], parent["revision"], "completed")
@@ -208,7 +212,6 @@ async def test_nested_subagent_parent_message_control_and_cancel_follow_real_tre
     database, tmp_path
 ):
     repository, workers, root_lease, root, child = await stack(database, tmp_path)
-    database.subagents_enabled = True
     child_lease = await workers.acquire(child)
     child_row = await repository.get(child)
 
@@ -222,6 +225,7 @@ async def test_nested_subagent_parent_message_control_and_cancel_follow_real_tre
         parse_work_source(child_row["source_json"]),
         validate_child,
         current=child_row,
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     spawned = await start_subtask(control, {"goal": "grandchild"}, "spawn-grandchild")
     grandchild = spawned["id"]
@@ -242,6 +246,7 @@ async def test_nested_subagent_parent_message_control_and_cancel_follow_real_tre
         parse_work_source(grand_row["source_json"]),
         validate_grandchild,
         current=grand_row,
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     result = await message_task(grand_control, {"text": "which fact?", "ask": True}, "to-child")
     assert result["status"] == "waiting_parent" and grand_control.ending == "waiting_user"
@@ -251,7 +256,9 @@ async def test_nested_subagent_parent_message_control_and_cancel_follow_real_tre
             for row in (await reader.execute(select(inputs))).mappings()
         }
     assert messages["to-grandchild"] == grandchild and messages["to-child"] == child
-    sibling = await workers.start(root_lease, root["id"], "sibling", {"goal": "other target"})
+    sibling = await workers.start(
+        root_lease, root["id"], "sibling", {"goal": "other target"}, admission_enabled=True
+    )
     with pytest.raises(ValueError, match="subtask_not_owned"):
         await manage_subtask(control, "cancel", sibling, "unowned-cancel", None)
     await manage_subtask(control, "cancel", grandchild, "cancel-grandchild", None)
@@ -301,10 +308,13 @@ async def test_plugin_background_child_reuses_original_job_authority_after_resta
             .where(PluginBackgroundTurnJobModel.id == job.id)
             .values(work_id=root["id"])
         )
-    database.subagents_enabled = True
     workers = SubagentRepository(repository)
     child = await workers.start(
-        lease, root["id"], "plugin-child", {"goal": "check original external event"}
+        lease,
+        root["id"],
+        "plugin-child",
+        {"goal": "check original external event"},
+        admission_enabled=True,
     )
     await repository.release(lease)
     child_source = parse_work_source((await repository.get(child))["source_json"])

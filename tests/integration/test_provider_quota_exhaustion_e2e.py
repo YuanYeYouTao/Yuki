@@ -72,7 +72,7 @@ from yuki.model_runtime.repository import ModelInvocationRepository
 from yuki.model_runtime.routes import ModelRouter
 from yuki.runtime.activation_outcome import classify_failure
 from yuki.runtime.origin import TurnOrigin
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_repository import WorkRepository
 from yuki.services.agent_runner import AgentRuntime
@@ -373,7 +373,9 @@ async def test_work_activation_stops_on_quota_and_requeues_rate_limit(database, 
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "quota", message_source(), validate)
+    control = WorkControl(
+        repository, lease, "quota", message_source(), validate, deployment=WorkDeployment()
+    )
     control.current = await repository.accept(
         lease, source_key="quota", source=control.source, goal="audit sources"
     )

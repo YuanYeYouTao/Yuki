@@ -31,11 +31,10 @@ UPDATED_GOAL = "Check original scheduled history"
 async def test_scheduled_child_runs_without_a_fabricated_message_or_initiative(
     database, tmp_path, principal, monkeypatch
 ):
-    case = await setup_run(database, tmp_path, principal=principal)
+    case = await setup_run(database, tmp_path, principal=principal, subagents_enabled=True)
     case.chat._tool_artifacts = ToolArtifactRepository(
         database, tmp_path / "artifacts", retention_seconds=60, max_artifact_bytes=100000
     )
-    database.subagents_enabled = True
     parent_requests = 0
     worker_requests = 0
     worker_results = []
@@ -286,6 +285,7 @@ async def test_scheduled_child_runs_without_a_fabricated_message_or_initiative(
         bindings=case.chat.runtime.bindings,
         settings=case.settings,
         generate_origin=case.chat.generate_origin_turn,
+        deployment=case.chat.work_deployment,
     )
     await WorkScheduler(repository, resumer.resume, chat_admission_enabled=True).drain_once()
     result = (await case.repository.run_history(case.row.id))[0]
@@ -345,7 +345,12 @@ async def test_self_child_runs_and_continues_after_parent_and_original_initiativ
     provider = FakeLLMProvider(respond)
     harness = build_harness(
         database,
-        make_settings(database.url, runtime_work_enabled=True, enabled_groups_csv="2001"),
+        make_settings(
+            database.url,
+            runtime_work_enabled=True,
+            enabled_groups_csv="2001",
+            subagents_enabled=True,
+        ),
         provider,
     )
     bind_main_contract(harness, tmp_path)
@@ -361,10 +366,9 @@ async def test_self_child_runs_and_continues_after_parent_and_original_initiativ
         source=source,
         goal="inspect the original SELF scene",
     )
-    database.subagents_enabled = True
     workers = SubagentRepository(repository)
     identity = await workers.start(
-        lease, parent["id"], "self-child", {"goal": "check independently"}
+        lease, parent["id"], "self-child", {"goal": "check independently"}, admission_enabled=True
     )
     await repository.accept_control(
         lease, parent["id"], {"action": "complete", "call_key": "parent-done", "result": "retained"}
@@ -443,10 +447,9 @@ async def test_expired_worker_does_not_repurchase_response_lost_with_process(dat
     root = await repository.accept(
         lease, source_key=f"initiative:{source.initiative_run_id}", source=source, goal="inspect"
     )
-    database.subagents_enabled = True
     workers = SubagentRepository(repository)
     identity = await workers.start(
-        lease, root["id"], "paid-child", {"goal": "inspect independently"}
+        lease, root["id"], "paid-child", {"goal": "inspect independently"}, admission_enabled=True
     )
     await repository.release(lease)
     issued = tmp_path / "actual-request.txt"
@@ -517,7 +520,12 @@ async def test_expired_worker_does_not_repurchase_response_lost_with_process(dat
     provider = FakeLLMProvider(lambda _: "Must not purchase the lost original request again.")
     harness = build_harness(
         database,
-        make_settings(database.url, runtime_work_enabled=True, enabled_groups_csv="2001"),
+        make_settings(
+            database.url,
+            runtime_work_enabled=True,
+            enabled_groups_csv="2001",
+            subagents_enabled=True,
+        ),
         provider,
     )
     bind_main_contract(harness, tmp_path)
@@ -557,14 +565,17 @@ async def test_actual_worker_tool_continues_after_nested_result_arrives(
 
     source, _admissions, _binding = await self_source(database)
     repository = WorkRepository(database)
-    database.subagents_enabled = True
     workers = SubagentRepository(repository)
     lease = await repository.acquire(source.conversation_id, source.generation)
     root = await repository.accept(
         lease, source_key=f"initiative:{source.initiative_run_id}", source=source, goal="inspect"
     )
-    identity = await workers.start(lease, root["id"], "actual-reader", {"goal": "check facts"})
-    nested = await workers.start(lease, identity, "nested-fact", {"goal": "supply checked fact"})
+    identity = await workers.start(
+        lease, root["id"], "actual-reader", {"goal": "check facts"}, admission_enabled=True
+    )
+    nested = await workers.start(
+        lease, identity, "nested-fact", {"goal": "supply checked fact"}, admission_enabled=True
+    )
     await repository.release(lease)
     nested_lease = await workers.acquire(nested)
     assert nested_lease is not None
@@ -611,7 +622,12 @@ async def test_actual_worker_tool_continues_after_nested_result_arrives(
     provider = NestedResultProvider(respond)
     harness = build_harness(
         database,
-        make_settings(database.url, runtime_work_enabled=True, enabled_groups_csv="2001"),
+        make_settings(
+            database.url,
+            runtime_work_enabled=True,
+            enabled_groups_csv="2001",
+            subagents_enabled=True,
+        ),
         provider,
     )
     bind_main_contract(harness, tmp_path)

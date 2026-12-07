@@ -234,12 +234,14 @@ async def test_f2_cancelled_root_late_record_effect_persists_receipt_without_ref
     _, new_state = await _cancel_via_manage_work(database, work_id)
     assert new_state == "cancelled"
 
-    if tight_capacity:
+    async def tight_policy() -> WorkStorageRuntimeConfig:
         # Simulate storage capacity pressure (as on 2026-11-20): late receipt
         # must still commit cleanly instead of rolling back on storage quota.
-        tight_policy = WorkStorageRuntimeConfig(total_max_bytes=1)
-        database.protocol_storage_policy = lambda: _return_async(tight_policy)
-    journal = WorkJournal(control.repository)
+        return WorkStorageRuntimeConfig(total_max_bytes=1)
+
+    journal = WorkJournal(
+        control.repository, storage_policy=tight_policy if tight_capacity else None
+    )
     late_image = _image(control, f"f2-late-cancelled-{tight_capacity}")
     await journal.record_effect(
         key,
@@ -560,7 +562,3 @@ async def test_f7_shared_live_object_and_gc_deleting_object_are_protected(databa
     assert not live_store._path(deleting_digest).exists()
     assert await live_store.get(shared_digest) == shared_payload
     assert counted == actual and counted > 0
-
-
-async def _return_async[T](value: T) -> T:
-    return value

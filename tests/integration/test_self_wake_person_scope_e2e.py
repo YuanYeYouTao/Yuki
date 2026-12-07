@@ -45,9 +45,7 @@ from tests.integration.test_self_timed_wakeup_e2e import (
 
 from yuki.execution_trace.db_models import ExecutionTraceEntryModel
 from yuki.execution_trace.recorder import TraceRecorder
-from yuki.external_agents.service import ExternalAgentService
 from yuki.runtime.work_recovery_schema import recovery
-from yuki.sandbox.task_repository import SandboxTaskRepository
 
 pytestmark = pytest.mark.asyncio
 
@@ -81,8 +79,7 @@ def _write_artifact():
 
 async def _scene(database, tmp_path) -> WakeScene:
     scene = await WakeScene(database, tmp_path).build()
-    # As the container wires them: the device directory and the trace recorder.
-    database.external_agents = ExternalAgentService(database, SandboxTaskRepository(database))
+    # As the container wires it: the trace recorder.
     scene.chat.runtime.runner._models.traces = TraceRecorder(database)
     await scene.switch("self_wakeup_interval_seconds", INTERVAL)
     return scene

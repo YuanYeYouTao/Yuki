@@ -12,6 +12,7 @@ from tests.support.social_identity_cases import social_env
 from tests.support.work_sources import message_source
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
+from yuki.runtime.work_control import WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import scope
 from yuki.runtime.work_source import parse_work_source
@@ -296,6 +297,7 @@ async def test_busy_scope_with_many_qualified_work_does_not_hide_independent_sco
                 parse_work_source(item["source_json"]),
                 validate,
                 current=current,
+                deployment=WorkDeployment(),
             )
             if is_group:
                 active["lease"], active["work_id"] = lease, item["id"]

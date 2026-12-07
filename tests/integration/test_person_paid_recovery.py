@@ -15,7 +15,7 @@ from yuki.domain.messages import ChatMessage
 from yuki.identity.canonical_repository import find_identity_binding
 from yuki.llm.fake import FakeLLMProvider
 from yuki.runtime.work_budget_schema import budgets
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects, journal, scope, work
@@ -86,7 +86,7 @@ async def test_merge_cold_work_observes_original_paired_result_once(
     assert root_id != env.person
     await database.engine.dispose()
     chat.runtime.main_turns = MainAgentTurnService(
-        chat._prompt_composer, chat.runtime.runner, database
+        chat._prompt_composer, chat.runtime.runner, database, deployment=chat.work_deployment
     )
 
     def complete_from_recorded_result(request):
@@ -150,6 +150,7 @@ async def test_merge_cold_work_keeps_lost_paid_response_unknown_without_repurcha
         original["source_key"],
         parse_work_source(original["source_json"]),
         validate,
+        deployment=WorkDeployment(),
     )
     control.current = original
     session = WorkSession(control, contract)
@@ -185,7 +186,7 @@ async def test_merge_cold_work_keeps_lost_paid_response_unknown_without_repurcha
     await _merge_original_person(database, env.person)
     await database.engine.dispose()
     chat.runtime.main_turns = MainAgentTurnService(
-        chat._prompt_composer, chat.runtime.runner, database
+        chat._prompt_composer, chat.runtime.runner, database, deployment=chat.work_deployment
     )
     scheduler = original_scheduler(repository, env, harness, chat)
     await scheduler.drain_once()

@@ -49,7 +49,7 @@ from yuki.llm.base import LLMInvalidRequestError
 from yuki.runtime.protocol_schema import refs
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_schema import children, media, media_refs
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_management import WorkManagementError, manage_work
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects, inputs, journal, work
@@ -124,7 +124,6 @@ async def _material(control: WorkControl, label: str) -> None:
 
 async def _tree(env, database, label: str, *, worker: bool = True) -> dict[str, Any]:
     """A private user's root Work that started one worker; the worker failed."""
-    database.subagents_enabled = True
     repo = WorkRepository(database)
     workers = SubagentRepository(repo)
     lease = await repo.acquire(env.context.conversation_id, 1)
@@ -134,11 +133,21 @@ async def _tree(env, database, label: str, *, worker: bool = True) -> dict[str, 
     async def validate():
         assert await repo.valid(lease)
 
-    control = WorkControl(repo, lease, root["source_key"], source, validate, current=root)
+    control = WorkControl(
+        repo,
+        lease,
+        root["source_key"],
+        source,
+        validate,
+        current=root,
+        deployment=WorkDeployment(subagents_enabled=True),
+    )
     await _material(control, f"{label}-root")
     child = None
     if worker:
-        child = await workers.start(lease, root["id"], f"{label}-spawn", {"goal": label})
+        child = await workers.start(
+            lease, root["id"], f"{label}-spawn", {"goal": label}, admission_enabled=True
+        )
         child_lease = await workers.acquire(child)
         current = await repo.get(child)
 
@@ -152,6 +161,7 @@ async def _tree(env, database, label: str, *, worker: bool = True) -> dict[str, 
             parse_work_source(current["source_json"]),
             validate_child,
             current=current,
+            deployment=WorkDeployment(subagents_enabled=True),
         )
         await _material(child_control, f"{label}-worker")
         await child_control.recover_failure(LLMInvalidRequestError("worker request rejected"))

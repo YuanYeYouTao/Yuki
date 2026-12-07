@@ -15,7 +15,7 @@ from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.messages import ChatMessage, ChatResponse
 from yuki.llm.base import LLMUnavailableError
 from yuki.runtime.activation_outcome import WorkRecoveryDeferred
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_journal import JournalUnavailable, WorkJournal
 from yuki.runtime.work_repository import WorkConflict
 
@@ -172,7 +172,14 @@ async def test_known_provider_failure_retries_original_work_with_new_input_and_b
         ready=False,
     )
     assert await test_case.repository.prepare_input(input_id, {"text": "latest instruction"})
-    control = WorkControl(old.repository, old.lease, old.source_key, old.source, old.validate)
+    control = WorkControl(
+        old.repository,
+        old.lease,
+        old.source_key,
+        old.source,
+        old.validate,
+        deployment=WorkDeployment(),
+    )
     control.current = await old.repository.get(identity)
     test_case.control = control
     test_case.runtime = replace(test_case.runtime, work_control=control)

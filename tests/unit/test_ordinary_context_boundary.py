@@ -32,6 +32,7 @@ from yuki.model_runtime.models import ModelExecutionPriority
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_activation import activate_work, current_work_control
+from yuki.runtime.work_control import WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_session import WorkSession
 from yuki.runtime.work_source_guard import WorkSourceGuard
@@ -141,6 +142,7 @@ async def _guarded(scene):
         f"event:{scene.owner.event_id}",
         {"actor_person_id": scene.owner.actor_person_id},
         AsyncMock(),
+        deployment=WorkDeployment(),
     ) as control:
         control.session = WorkSession(control, "test-ordinary-boundary")
         control.session.source_guard = WorkSourceGuard(scene.composition.read_version)

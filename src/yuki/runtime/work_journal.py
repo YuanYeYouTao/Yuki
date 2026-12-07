@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -33,6 +34,7 @@ from yuki.services.context_boundary import Publication
 from yuki.services.turn_transcript import TurnTranscript
 
 if TYPE_CHECKING:
+    from yuki.admin.models import WorkStorageRuntimeConfig
     from yuki.runtime.work_control import WorkControl
     from yuki.runtime.work_source_guard import WorkSourceGuard
 
@@ -112,9 +114,14 @@ class JournalSnapshot:
 
 
 class WorkJournal:
-    def __init__(self, repository: WorkRepository) -> None:
+    def __init__(
+        self,
+        repository: WorkRepository,
+        *,
+        storage_policy: Callable[[], Awaitable[WorkStorageRuntimeConfig]] | None = None,
+    ) -> None:
         self.repository = repository
-        self.objects = ProtocolStore(repository.database)
+        self.objects = ProtocolStore(repository.database, policy_source=storage_policy)
 
     async def load(
         self,

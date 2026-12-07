@@ -15,7 +15,7 @@ from yuki.capabilities.coordinator import ToolInvocationCoordinator
 from yuki.domain.messages import ChatMessage, ToolCall, ToolFunction
 from yuki.runtime.effect_outcomes import current_result_capture
 from yuki.runtime.work_activation import current_work_control
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects, scope, work
 from yuki.runtime.work_session import WorkSession
@@ -40,7 +40,9 @@ async def activation(env):
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "original-message", source, validate)
+    control = WorkControl(
+        repository, lease, "original-message", source, validate, deployment=WorkDeployment()
+    )
     control.session = WorkSession(control, "sticker-admission")
     await control.session.restore(TurnTranscript((ChatMessage("user", "配个表情"),)))
     return control

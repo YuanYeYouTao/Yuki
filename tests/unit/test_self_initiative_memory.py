@@ -44,6 +44,7 @@ from yuki.persistence.models import (
     MemorySelfReflectionStateModel,
     MemoryToolReceiptModel,
 )
+from yuki.runtime.work_control import WorkDeployment
 from yuki.tool_results.recorder import ToolReceiptRepository
 
 
@@ -1144,7 +1145,9 @@ async def test_main_self_memory_write_uses_original_tool_receipt_without_human_e
     async def validate():
         assert await owner.valid(lease)
 
-    control = WorkControl(owner, lease, item["source_key"], source, validate)
+    control = WorkControl(
+        owner, lease, item["source_key"], source, validate, deployment=WorkDeployment()
+    )
     control.current = item
     async with chat._turn_coordinator.background_turn(runtime_key) as token:
         snapshot = ConversationTurnSnapshot(

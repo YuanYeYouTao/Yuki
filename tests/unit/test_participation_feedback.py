@@ -24,7 +24,7 @@ from yuki.conversation.self_initiative import validate_self_initiative
 from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_schema import budgets, children
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_schema_v1 import journal, work
 from yuki.runtime.work_source import SelfWorkSource, parse_work_source
 from yuki.services import participation_feedback
@@ -355,7 +355,6 @@ async def test_retained_wait_releases_new_opportunity_without_revoking_original_
 
 @pytest.mark.asyncio
 async def test_running_child_does_not_block_intrinsic_admission_while_parent_waits(database):
-    database.subagents_enabled = True
     service, _item, run, task = await setup(database)
     lease = await service.work.acquire(run.conversation_id, run.generation)
     workers = SubagentRepository(service.work)
@@ -364,6 +363,7 @@ async def test_running_child_does_not_block_intrinsic_admission_while_parent_wai
         task["id"],
         "original-child",
         {"goal": "verify original work"},
+        admission_enabled=True,
     )
     child_lease = await workers.acquire(identity)
     assert child_lease is not None and child_lease.work_id == identity
@@ -381,6 +381,7 @@ async def test_running_child_does_not_block_intrinsic_admission_while_parent_wai
         parse_work_source(task["source_json"]),
         validate,
         current=await service.work.get(task["id"]),
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     waited = json.loads(
         await control.execute(

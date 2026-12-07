@@ -14,7 +14,7 @@ import shutil
 import tempfile
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from itertools import islice
@@ -67,10 +67,15 @@ async def _finish_thread[T](call: Callable[..., T], *args: Any) -> T:
 
 class ProtocolStore:
     def __init__(
-        self, database: Database, *, policy: WorkStorageRuntimeConfig | None = None
+        self,
+        database: Database,
+        *,
+        policy: WorkStorageRuntimeConfig | None = None,
+        policy_source: Callable[[], Awaitable[WorkStorageRuntimeConfig]] | None = None,
     ) -> None:
         self.database = database
         self.policy = policy or WorkStorageRuntimeConfig()
+        self._policy_source = policy_source
         self.prepared_refs: set[str] = set()
         self.prepared_sizes: dict[str, int] = {}
         self._prepared_sources: dict[str, Callable[[], bytes]] = {}
@@ -98,9 +103,8 @@ class ProtocolStore:
 
     async def refresh_policy(self) -> None:
         """Resolve one global snapshot before file preparation, never per object/write."""
-        resolver = self.database.protocol_storage_policy
-        if resolver is not None:
-            self.policy = await resolver()
+        if self._policy_source is not None:
+            self.policy = await self._policy_source()
 
     def _path(self, digest: str) -> Path:
         if len(digest) != 64 or any(character not in "0123456789abcdef" for character in digest):

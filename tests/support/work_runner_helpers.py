@@ -14,7 +14,7 @@ from yuki.domain.messages import ChatMessage, ChatTool, ToolCall, ToolFunction
 from yuki.llm.fake import FakeLLMProvider
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.subagent_tools import subagent_tools
-from yuki.runtime.work_control import WorkControl, work_control_tools
+from yuki.runtime.work_control import WorkControl, WorkDeployment, work_control_tools
 from yuki.runtime.work_repository import WorkRepository
 from yuki.services.agent_runner import AgentRuntime
 
@@ -33,7 +33,9 @@ async def case(database, tmp_path, responses, *, send_status="succeeded"):
         assert await repository.valid(lease)
 
     source = message_source(actor_person_id=env.person, principal_kind="person")
-    control = WorkControl(repository, lease, "report-runner", source, validate)
+    control = WorkControl(
+        repository, lease, "report-runner", source, validate, deployment=WorkDeployment()
+    )
     control.current = await repository.accept(
         lease,
         source_key="report-runner",

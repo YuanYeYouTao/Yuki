@@ -62,7 +62,7 @@ from yuki.model_runtime.profiles import ModelProfileCatalog
 from yuki.model_runtime.repository import ModelInvocationRepository
 from yuki.model_runtime.routes import ModelRouter
 from yuki.runtime.origin import TurnOrigin
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_journal import JournalUnavailable, decode_transcript, encode_transcript
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import journal, work
@@ -797,7 +797,12 @@ async def test_runner_preserves_paid_native_boundary_without_requeue_or_local_ex
         assert await repository.valid(lease)
 
     control = WorkControl(
-        repository, lease, "native-boundary", message_source(trigger_event_id=1), validate
+        repository,
+        lease,
+        "native-boundary",
+        message_source(trigger_event_id=1),
+        validate,
+        deployment=WorkDeployment(),
     )
     control.current = await repository.accept(
         lease, source_key="native-boundary", source=control.source, goal="audit sources"
@@ -979,7 +984,14 @@ async def test_native_transport_unknown_fails_original_activation_without_automa
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "native-transport", message_source(), validate)
+    control = WorkControl(
+        repository,
+        lease,
+        "native-transport",
+        message_source(),
+        validate,
+        deployment=WorkDeployment(),
+    )
     control.current = await repository.accept(
         lease, source_key="native-transport", source=control.source, goal="audit sources"
     )

@@ -28,7 +28,7 @@ from yuki.domain.messages import (
 from yuki.identity.db_models import CanonicalSpaceModel
 from yuki.llm.fake import FakeLLMProvider
 from yuki.persistence.models import MemoryJobModel
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import inputs
 from yuki.runtime.work_wait import WorkWaitRepository
@@ -358,7 +358,9 @@ async def test_open_floor_input_reaches_original_wait_without_waiting_window(dat
         assert await repository.valid(lease)
 
     source = message_source(actor_person_id=env.person, principal_kind="person")
-    control = WorkControl(repository, lease, "open-floor-wait", source, validate)
+    control = WorkControl(
+        repository, lease, "open-floor-wait", source, validate, deployment=WorkDeployment()
+    )
     assert "error" not in json.loads(
         await control.execute("manage_task", {"action": "start", "goal": "等回复"}, "accept")
     )
@@ -416,6 +418,7 @@ async def _original_wait(database, env, *, conditions=None, mode="any"):
         "voice-input-wait",
         message_source(actor_person_id=env.person, principal_kind="person"),
         validate,
+        deployment=WorkDeployment(),
     )
     assert "error" not in json.loads(
         await control.execute("manage_task", {"action": "start", "goal": "等待原消息"}, "accept")

@@ -78,6 +78,7 @@ class AutomationModule:
                 concurrency=self._concurrency,
                 work_repository=self._works,
                 bindings=self._chat.runtime.bindings,
+                deployment=self._chat.work_deployment,
             ),
         )
 

@@ -275,7 +275,6 @@ class ApplicationContainer:
             self.database, self.sandbox_tasks, sandbox_client=self.sandbox_client
         )
         self.sandbox_client.local_devices = self.external_agents.local_devices
-        self.database.external_agents = self.external_agents
         self.client_identity = ClientIdentityService(self.database, self.presence_router)
         self.sandbox_completions = CompletionReceiver(
             self.sandbox_client, self.sandbox_tasks, external_agents=self.external_agents
@@ -375,6 +374,7 @@ class ApplicationContainer:
                 generate_self=self.chat.generate_self_initiative,
                 resume_plugin=resume_plugin,
                 generate_origin=self.chat.generate_origin_turn,
+                deployment=self.chat.work_deployment,
             ),
         )
         self.work_scheduler = WorkScheduler(
@@ -382,7 +382,6 @@ class ApplicationContainer:
             self.work_resumer.resume,
             chat_admission_enabled=self.settings.runtime_work_enabled,
         )
-        self.database.subagents_enabled = self.settings.subagents_enabled
         children = SubagentRepository(works)
         self._plugin_contexts: dict[str, HostPluginContext] = {}
         self.subagent_execution = SubagentExecution(
@@ -404,6 +403,7 @@ class ApplicationContainer:
                     self.chat, runtime, plugin_host=host
                 ),
                 web_capabilities=self.chat.web_capabilities,
+                deployment=self.chat.work_deployment,
             ),
         )
         self.subagent_scheduler = SubagentScheduler(

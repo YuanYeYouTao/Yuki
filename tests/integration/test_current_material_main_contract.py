@@ -432,6 +432,7 @@ async def test_current_deployment_three_entries_share_full_contract_and_fresh_ma
                 f"initiative:{actor.initiative_run_id}",
                 self_source,
                 validate,
+                deployment=app.chat.work_deployment,
             ):
                 await app.chat.generate_self_initiative(
                     trigger=SelfInitiativeTrigger(
@@ -541,6 +542,7 @@ async def test_current_deployment_three_entries_share_full_contract_and_fresh_ma
                     parent["id"],
                     "current-contract-worker",
                     {"goal": "WORKER_CURRENT_INSTRUCTION"},
+                    admission_enabled=True,
                 )
             finally:
                 await repository.release(lease)

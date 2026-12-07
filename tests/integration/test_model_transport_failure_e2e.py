@@ -69,7 +69,7 @@ from yuki.model_runtime.pool import ModelClientPool
 from yuki.model_runtime.profiles import ModelProfileCatalog
 from yuki.model_runtime.routes import ModelRouter
 from yuki.runtime.origin import TurnOrigin
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_journal import JournalUnavailable
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import journal
@@ -510,7 +510,9 @@ async def test_work_cut_reply_follows_transport_unknown_receipts(
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "cut-reply", message_source(), validate)
+    control = WorkControl(
+        repository, lease, "cut-reply", message_source(), validate, deployment=WorkDeployment()
+    )
     control.current = await repository.accept(
         lease, source_key="cut-reply", source=control.source, goal="audit sources"
     )

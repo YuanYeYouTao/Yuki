@@ -69,7 +69,7 @@ from yuki.llm.fake import FakeLLMProvider
 from yuki.persistence.models import AutomationRunModel, ChatEventModel
 from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_budget_schema import budgets
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_schema_v1 import effects, journal, work
 from yuki.runtime.work_source import parse_work_source
 from yuki.services.main_agent_contract import MainAgentContract
@@ -538,6 +538,7 @@ async def test_crash_after_admission_before_first_tool_resumes_original_response
         probe.control.source,
         probe.control.validate,
         current=await probe.repository.get(crashed["id"]),
+        deployment=WorkDeployment(),
     )
     result = await probe.runner.run(
         (ChatMessage("user", "请修复并报告"),),
@@ -686,6 +687,7 @@ async def _automation(env, chat, settings, database):
         concurrency=chat._concurrency,
         work_repository=chat._work_repository,
         bindings=chat.runtime.bindings,
+        deployment=chat.work_deployment,
     )
 
     async def dispatch():

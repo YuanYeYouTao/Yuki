@@ -8,7 +8,6 @@ from yuki.runtime.work_repository import WorkRepository
 
 
 async def stack(database, tmp_path):
-    database.subagents_enabled = True
     env = await social_env(database, tmp_path)
     repository = WorkRepository(database)
     lease = await repository.acquire(env.context.conversation_id, 1)
@@ -16,5 +15,7 @@ async def stack(database, tmp_path):
         lease, source_key="parent", source=message_source(), goal="draw"
     )
     workers = SubagentRepository(repository)
-    identity = await workers.start(lease, parent["id"], "spawn", {"goal": "draw"})
+    identity = await workers.start(
+        lease, parent["id"], "spawn", {"goal": "draw"}, admission_enabled=True
+    )
     return repository, workers, lease, parent, identity

@@ -6,7 +6,7 @@ import asyncio
 import logging
 import sqlite3
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -35,8 +35,6 @@ from yuki.runtime.work_budget_schema import create_current_budget_tables
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
 
-    from yuki.admin.models import WorkStorageRuntimeConfig
-    from yuki.external_agents.service import ExternalAgentService
     from yuki.persistence.sqlite_diagnostics import SQLiteDiagnostics
 
 _SQLITE_BUSY_TIMEOUT_MS = 5_000
@@ -113,11 +111,6 @@ class Database:
 
     def __init__(self, url: str) -> None:
         self.url = url
-        self.subagents_enabled = False
-        self.external_agents: ExternalAgentService | None = None
-        self.protocol_storage_policy: Callable[[], Awaitable[WorkStorageRuntimeConfig]] | None = (
-            None
-        )
         self._protocol_store_path: Path | None = None
         self._protocol_storage_lock: asyncio.Lock | None = None
         self._protocol_gc_iterator: Iterator[Path] | None = None

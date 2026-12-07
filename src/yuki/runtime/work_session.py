@@ -57,7 +57,9 @@ logger = logging.getLogger(__name__)
 class WorkSession:
     def __init__(self, control: WorkControl, contract: str) -> None:
         self.control = control
-        self.journal = WorkJournal(control.repository)
+        self.journal = WorkJournal(
+            control.repository, storage_policy=control.deployment.storage_policy
+        )
         self.contract = contract
         self.transcript: TurnTranscript | None = None
         self.source_revision = 0
