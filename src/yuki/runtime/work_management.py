@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuki.conversation.autonomy_db_models import InitiativeRunModel
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.runtime.subagent_schema import children
-from yuki.runtime.work_repository import TERMINAL, deliver_notices, encode_json
+from yuki.runtime.work_repository import TERMINAL, deliver_notices, encode_json, move_work
 from yuki.runtime.work_schema_v1 import inputs, journal, work
 from yuki.runtime.work_source import source_variant
 from yuki.runtime.work_tree import descendant_work_ids
@@ -115,14 +115,13 @@ async def stop_owned_execution(session: AsyncSession, identity: str, reason: str
     tree = await descendant_work_ids(session, identity, include_self=True)
     now = time.time()
     await session.execute(
-        update(work)
-        .where(work.c.id.in_(tree), work.c.id != identity, work.c.state.not_in(TERMINAL))
-        .values(
+        move_work(
+            work.c.id.in_(tree),
+            work.c.id != identity,
+            work.c.state.not_in(TERMINAL),
             state="cancelled",
             reason=reason,
             checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
-            revision=work.c.revision + 1,
-            updated=now,
         )
     )
     await session.execute(
@@ -206,14 +205,11 @@ async def manage_work(
         state = "cancelled" if action == "cancel" else "failed"
         await stop_owned_execution(session, identity, stopped_reason)
         await session.execute(
-            update(work)
-            .where(work.c.id == identity)
-            .values(
+            move_work(
+                work.c.id == identity,
                 state=state,
                 reason=stopped_reason,
                 checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
-                revision=work.c.revision + 1,
-                updated=now,
             )
         )
         parent_id = row["parent_work_id"]
@@ -278,14 +274,11 @@ async def manage_work(
         .values(status="cancelled", updated=now)
     )
     await session.execute(
-        update(work)
-        .where(work.c.id == identity)
-        .values(
+        move_work(
+            work.c.id == identity,
             state="queued",
             reason="operator_resume",
             checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
-            revision=work.c.revision + 1,
-            updated=now,
         )
     )
     # Keep journal, budgets, inputs, source, failure attempts and not_before.

@@ -1,4 +1,8 @@
-"""Durable work state; all mutations are fenced by one scope activation lease."""
+"""Durable work state. ``move_work`` builds the statements that change ``Work.state``.
+
+``commit_state`` settles an activation under its lease; the other state writers
+(management, wakes, native executor settlement) hold no activation lease.
+"""
 
 from __future__ import annotations
 
@@ -12,6 +16,9 @@ from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import (
+    ColumnElement,
+    TextClause,
+    Update,
     and_,
     case,
     column,
@@ -93,6 +100,22 @@ def encode_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
 
+def move_work(
+    *conditions: ColumnElement[bool] | TextClause, state: str, **values: Any
+) -> Update:
+    """The statement that changes ``Work.state``.
+
+    A move always advances ``revision``, the version that management and clients
+    compare, and ``updated``. Each writer keeps its own conditions (lease, CAS, the
+    states it may leave) and the other columns it sets.
+    """
+    return (
+        update(work)
+        .where(*conditions)
+        .values(state=state, revision=work.c.revision + 1, updated=time.time(), **values)
+    )
+
+
 async def deliver_notices(session: AsyncSession, notices: Sequence[dict[str, Any]]) -> None:
     """Store auxiliary notices (results, completions, progress: not business input).
 
@@ -125,18 +148,13 @@ async def wake_unwaited(
     if not work_ids:
         return
     await session.execute(
-        update(work)
-        .where(
+        move_work(
             work.c.id.in_(work_ids),
             work.c.state == "waiting_external",
             ~select(waits.c.id)
             .where(waits.c.work_id == work.c.id, waits.c.status == "active")
             .exists(),
-        )
-        .values(
             state="queued",
-            revision=work.c.revision + 1,
-            updated=time.time(),
             **({} if reason is None else {"reason": reason}),
         )
     )
@@ -641,13 +659,12 @@ class WorkRepository:
         from yuki.runtime.work_tree import ancestors
 
         await session.execute(
-            update(work)
-            .where(
+            move_work(
                 work.c.id.in_(ancestors(identity, include_self=True)),
                 work.c.state == "waiting_external",
                 work.c.reason == "work_owned_execution_pending",
+                state="queued",
             )
-            .values(state="queued", revision=work.c.revision + 1, updated=time.time())
         )
 
     async def has_owned_execution(self, lease: WorkLease, identity: str) -> bool:
@@ -672,17 +689,12 @@ class WorkRepository:
 
         Callers own the transaction and lease assertion. Only newly authorized
         input and genuinely active owned execution can defer completion. Writers
-        without this activation's lease keep their own entry points: management
-        (``manage_work``), facts that wake a Work (``deliver_notices``, wait
-        delivery, input preparation, ``resettle_deferred``) and native executor
-        settlement of delegation records.
+        without this activation's lease build their own ``move_work`` without these
+        settlement rules: management (``manage_work``), facts that wake a Work
+        (``wake_unwaited``, wait delivery, input preparation, ``resettle_deferred``)
+        and native executor settlement of delegation records.
         """
-        values: dict[str, Any] = {
-            "state": state,
-            "reason": reason,
-            "revision": work.c.revision + 1 if revision is None else revision + 1,
-            "updated": time.time(),
-        }
+        values: dict[str, Any] = {"state": state, "reason": reason}
         if goal is not None:
             values["goal"] = goal
         business_arrived = False
@@ -818,11 +830,7 @@ class WorkRepository:
         if revision is not None:
             conditions.append(work.c.revision == revision)
         row = (
-            (
-                await session.execute(
-                    update(work).where(*conditions).values(**values).returning(work)
-                )
-            )
+            (await session.execute(move_work(*conditions, **values).returning(work)))
             .mappings()
             .first()
         )
@@ -1173,24 +1181,18 @@ class WorkRepository:
                 raise WorkConflict("work_input_conflict")
             if resume is not None and row["state"] == "pending":
                 updated = await session.scalar(
-                    update(work)
-                    .where(
+                    move_work(
                         work.c.id == work_id,
                         work.c.conversation_id == conversation_id,
                         work.c.generation == generation,
                         work.c.state.not_in(("completed", "cancelled")),
                         func.json_extract(work.c.checkpoint_json, "$.archived").is_(None),
-                    )
-                    .values(
                         state="queued",
                         reason="explicit_resume",
                         checkpoint_json=func.json_remove(
                             work.c.checkpoint_json, "$.accepted_control"
                         ),
-                        revision=work.c.revision + 1,
-                        updated=time.time(),
-                    )
-                    .returning(work.c.id)
+                    ).returning(work.c.id)
                 )
                 if updated is None:
                     raise WorkConflict("work_resume_obsolete")
@@ -1300,20 +1302,15 @@ class WorkRepository:
                     [{"work_id": work_id, "sha256": digest} for digest in blobs],
                 )
             await session.execute(
-                update(work)
-                .where(
+                move_work(
                     work.c.id.in_(
                         select(inputs.c.work_id).where(
                             inputs.c.id == identity, inputs.c.ready.is_(True)
                         )
                     ),
                     work.c.state.in_(("waiting_external", "waiting_user")),
-                )
-                .values(
                     state="queued",
                     reason="input_prepared",
-                    updated=time.time(),
-                    revision=work.c.revision + 1,
                 )
             )
         return True
@@ -2029,17 +2026,12 @@ class WorkRepository:
             if changed is None or changed.work_id is None:
                 return
             await session.execute(
-                update(work)
-                .where(
+                move_work(
                     work.c.id == changed.work_id,
                     work.c.state == "waiting_external",
                     work.c.reason == "work_input_preparing",
-                )
-                .values(
                     state="queued",
                     reason="input_preparation_cleared",
-                    revision=work.c.revision + 1,
-                    updated=time.time(),
                 )
             )
 

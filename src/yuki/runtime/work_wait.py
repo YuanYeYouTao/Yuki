@@ -45,6 +45,7 @@ from yuki.runtime.work_repository import (
     WorkLease,
     WorkRepository,
     encode_json,
+    move_work,
     wake_unwaited,
 )
 from yuki.runtime.work_schema_v1 import inputs, work
@@ -410,14 +411,12 @@ class WorkWaitRepository:
             .values(status="cancelled", updated=time.time())
         )
         await session.execute(
-            update(work)
-            .where(work.c.id == work_id, work.c.state == "waiting_user")
-            .values(
+            move_work(
+                work.c.id == work_id,
+                work.c.state == "waiting_user",
                 state="queued",
                 reason="external_agent_requires_action",
                 checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
-                revision=work.c.revision + 1,
-                updated=time.time(),
             )
         )
 
@@ -570,16 +569,11 @@ class WorkWaitRepository:
             )
         ).first()
         await session.execute(
-            update(work)
-            .where(
+            move_work(
                 work.c.id == binding["work_id"],
                 work.c.state.in_(("waiting_external", "waiting_user")),
-            )
-            .values(
                 state="queued",
                 reason="wait_signal_arrived",
-                revision=work.c.revision + 1,
-                updated=now,
             )
         )
         return int(entry[0]) if entry else None

@@ -37,7 +37,7 @@ from yuki.identity.credentials import require_person
 from yuki.identity.person_identity import person_family_condition, same_person_id
 from yuki.persistence.database import Database
 from yuki.persistence.unit_of_work import optional_session
-from yuki.runtime.work_repository import TERMINAL, WorkLease, WorkRepository
+from yuki.runtime.work_repository import TERMINAL, WorkLease, WorkRepository, move_work
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_wait import PreparedWaitAction, WorkWaitRepository
 from yuki.sandbox.db_models import SandboxTaskContinuationModel, SandboxTaskRunModel
@@ -885,13 +885,11 @@ class AgentRepository:
                 )
                 # The delegation runs again: its owner started a new native turn.
                 await session.execute(
-                    update(work)
-                    .where(work.c.id == owner.work_id, work.c.state.in_(("completed", "failed")))
-                    .values(
+                    move_work(
+                        work.c.id == owner.work_id,
+                        work.c.state.in_(("completed", "failed")),
                         state="waiting_external",
                         reason="native_followup",
-                        revision=work.c.revision + 1,
-                        updated=time.time(),
                     )
                 )
 

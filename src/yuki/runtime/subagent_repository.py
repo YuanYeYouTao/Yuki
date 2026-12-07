@@ -25,6 +25,7 @@ from yuki.runtime.work_repository import (
     WorkRepository,
     deliver_notices,
     encode_json,
+    move_work,
 )
 from yuki.runtime.work_schema_v1 import effects, inputs, journal, work
 from yuki.runtime.work_source import WorkSource, parse_work_source
@@ -586,15 +587,12 @@ class SubagentRepository:
                     .values(status="cancelled", updated=time.time())
                 )
                 await session.execute(
-                    update(work)
-                    .where(work.c.id == destination)
-                    .values(
+                    move_work(
+                        work.c.id == destination,
                         state="queued",
-                        revision=work.c.revision + 1,
                         checkpoint_json=func.json_remove(
                             work.c.checkpoint_json, "$.accepted_control"
                         ),
-                        updated=time.time(),
                     )
                 )
             return {
@@ -650,16 +648,13 @@ class SubagentRepository:
             )
             if row["state"] != "running":
                 await session.execute(
-                    update(work)
-                    .where(work.c.id == identity)
-                    .values(
+                    move_work(
+                        work.c.id == identity,
                         state="queued",
                         reason="explicit_resume",
                         checkpoint_json=func.json_remove(
                             work.c.checkpoint_json, "$.accepted_control"
                         ),
-                        revision=work.c.revision + 1,
-                        updated=time.time(),
                     )
                 )
 

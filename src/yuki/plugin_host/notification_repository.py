@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import time
 from dataclasses import asdict, dataclass
 from dataclasses import replace as dataclass_replace
 from datetime import UTC, datetime, timedelta
@@ -79,6 +78,7 @@ from yuki.runtime.work_repository import (
     WorkConflict,
     WorkLease,
     WorkRepository,
+    move_work,
 )
 from yuki.runtime.work_schema_v1 import scope, work
 from yuki.runtime.work_source import PluginBackgroundWorkSource
@@ -1629,9 +1629,12 @@ async def _close_linked_work(
 
     await stop_owned_execution(session, identity, reason)
     await session.execute(
-        update(work)
-        .where(work.c.id == identity, work.c.state.not_in(tuple(TERMINAL)))
-        .values(state=state, reason=reason, revision=work.c.revision + 1, updated=time.time())
+        move_work(
+            work.c.id == identity,
+            work.c.state.not_in(tuple(TERMINAL)),
+            state=state,
+            reason=reason,
+        )
     )
 
 
