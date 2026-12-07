@@ -188,133 +188,135 @@ class WorkJournal:
             source_changed = bool(
                 not lease.work_id and row["source_revision"] != source.prompt_source_revision
             )
-            result = dict(row)
-            file_media: set[str] = set()
-            payload: Any
-            try:
-                payload = await self.objects.hydrate(json.loads(result["payload_json"]))
-                file_media = set(payload.get("file_media", []))
-                result["payload_json"] = json.dumps(payload, ensure_ascii=False)
-            except (ValueError, OSError, KeyError, TypeError) as exc:
-                raise JournalUnavailable("work_journal_corrupt") from exc
-            if not isinstance(payload, dict) or not isinstance(payload.get("metadata", {}), dict):
-                raise JournalUnavailable("work_journal_corrupt")
-            contract_changed = row["contract"] != contract
-            pending_calls: tuple[dict[str, str], ...] = ()
-            pending_sequence = 0
-            if contract_changed or source_changed:
-                raw_pending = payload.get("pending", [])
-                pending_sequence = payload["metadata"].get("sequence", 0)
-                if (
-                    not isinstance(raw_pending, list)
-                    or type(pending_sequence) is not int
-                    or pending_sequence < 0
-                    or any(
-                        not isinstance(call, dict)
-                        or not isinstance(call.get("id"), str)
-                        or not call["id"]
-                        or not isinstance(call.get("name"), str)
-                        or not call["name"]
-                        or (
-                            "readonly_result_key" in call
-                            and (
-                                not isinstance(call["readonly_result_key"], str)
-                                or not call["readonly_result_key"]
-                            )
+        # The reader ends before protocol objects and media files are read from disk.
+        result = dict(row)
+        file_media: set[str] = set()
+        payload: Any
+        try:
+            payload = await self.objects.hydrate(json.loads(result["payload_json"]))
+            file_media = set(payload.get("file_media", []))
+            result["payload_json"] = json.dumps(payload, ensure_ascii=False)
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            raise JournalUnavailable("work_journal_corrupt") from exc
+        if not isinstance(payload, dict) or not isinstance(payload.get("metadata", {}), dict):
+            raise JournalUnavailable("work_journal_corrupt")
+        contract_changed = row["contract"] != contract
+        pending_calls: tuple[dict[str, str], ...] = ()
+        pending_sequence = 0
+        if contract_changed or source_changed:
+            raw_pending = payload.get("pending", [])
+            pending_sequence = payload["metadata"].get("sequence", 0)
+            if (
+                not isinstance(raw_pending, list)
+                or type(pending_sequence) is not int
+                or pending_sequence < 0
+                or any(
+                    not isinstance(call, dict)
+                    or not isinstance(call.get("id"), str)
+                    or not call["id"]
+                    or not isinstance(call.get("name"), str)
+                    or not call["name"]
+                    or (
+                        "readonly_result_key" in call
+                        and (
+                            not isinstance(call["readonly_result_key"], str)
+                            or not call["readonly_result_key"]
                         )
-                        for call in raw_pending
                     )
-                ):
-                    raise JournalUnavailable("work_journal_corrupt")
-                pending_calls = tuple(
-                    {
-                        "id": call["id"],
-                        "name": call["name"],
-                        "arguments": call.get("arguments", ""),
-                        **(
-                            {"readonly_result_key": call["readonly_result_key"]}
-                            if "readonly_result_key" in call
-                            else {}
-                        ),
-                    }
                     for call in raw_pending
                 )
-            progress = payload["metadata"].get("progress", {})
-            portable_search = (
-                progress.get("portable_search", []) if isinstance(progress, dict) else []
-            )
-            if not isinstance(portable_search, list):
-                portable_search = []
-            portable_search = tuple(
+            ):
+                raise JournalUnavailable("work_journal_corrupt")
+            pending_calls = tuple(
                 {
-                    "url": item["url"],
-                    "title": item.get("title", "")[:200],
-                    "snippet": item.get("snippet", "")[:512],
+                    "id": call["id"],
+                    "name": call["name"],
+                    "arguments": call.get("arguments", ""),
+                    **(
+                        {"readonly_result_key": call["readonly_result_key"]}
+                        if "readonly_result_key" in call
+                        else {}
+                    ),
                 }
-                for item in portable_search[:16]
-                if isinstance(item, dict)
-                and isinstance(item.get("url"), str)
-                and isinstance(item.get("title", ""), str)
-                and isinstance(item.get("snippet", ""), str)
+                for call in raw_pending
             )
-            retain_original = (
-                source_changed and retain_source and bool(payload["metadata"].get("source_guard"))
-            )
-            if (contract_changed or source_changed or lost_response) and not retain_original:
-                payload = None
-            try:
-                refs = references(payload)
-                if any(not isinstance(digest, str) for digest in refs):
-                    raise ValueError("invalid media reference")
-            except (TypeError, ValueError) as exc:
-                raise JournalUnavailable("work_journal_corrupt") from exc
-            if refs:
+        progress = payload["metadata"].get("progress", {})
+        portable_search = (
+            progress.get("portable_search", []) if isinstance(progress, dict) else []
+        )
+        if not isinstance(portable_search, list):
+            portable_search = []
+        portable_search = tuple(
+            {
+                "url": item["url"],
+                "title": item.get("title", "")[:200],
+                "snippet": item.get("snippet", "")[:512],
+            }
+            for item in portable_search[:16]
+            if isinstance(item, dict)
+            and isinstance(item.get("url"), str)
+            and isinstance(item.get("title", ""), str)
+            and isinstance(item.get("snippet", ""), str)
+        )
+        retain_original = (
+            source_changed and retain_source and bool(payload["metadata"].get("source_guard"))
+        )
+        if (contract_changed or source_changed or lost_response) and not retain_original:
+            payload = None
+        try:
+            refs = references(payload)
+            if any(not isinstance(digest, str) for digest in refs):
+                raise ValueError("invalid media reference")
+        except (TypeError, ValueError) as exc:
+            raise JournalUnavailable("work_journal_corrupt") from exc
+        if refs:
+            async with self.repository.database.read_session() as session:
                 blobs = {
                     str(item.sha256): bytes(item.content)
                     for item in (
                         await session.execute(select(media).where(media.c.sha256.in_(refs)))
                     ).all()
                 }
-                try:
-                    for digest in refs & file_media:
-                        blobs[digest] = await self.objects.get_bytes(digest)
-                except (OSError, ValueError) as exc:
-                    raise JournalUnavailable("work_journal_media_missing") from exc
-                try:
-                    payload = hydrate(payload, blobs)
-                    result["payload_json"] = json.dumps(payload, ensure_ascii=False)
-                except (ValueError, KeyError) as exc:
-                    raise JournalUnavailable("work_journal_media_missing") from exc
-            if source_changed:
-                return JournalSnapshot(
-                    "source_changed",
-                    record=result if retain_original else None,
-                    previous_chain=row["chain_id"],
-                    pending_calls=pending_calls,
-                    pending_sequence=pending_sequence,
-                    portable_search=portable_search,
-                    portable_search_truncated=bool(progress.get("portable_search_truncated", False))
-                    if isinstance(progress, dict)
-                    else False,
-                    task_material=progress.get("task_material")
-                    if isinstance(progress, dict)
-                    else None,
-                )
-            if contract_changed or lost_response:
-                return JournalSnapshot(
-                    "lost_response" if lost_response else "contract_changed",
-                    previous_chain=row["chain_id"],
-                    portable_search=portable_search,
-                    portable_search_truncated=bool(progress.get("portable_search_truncated", False))
-                    if isinstance(progress, dict)
-                    else False,
-                    pending_calls=pending_calls,
-                    pending_sequence=pending_sequence,
-                    task_material=progress.get("task_material")
-                    if isinstance(progress, dict)
-                    else None,
-                )
-            return JournalSnapshot("resume", result, row["chain_id"])
+            try:
+                for digest in refs & file_media:
+                    blobs[digest] = await self.objects.get_bytes(digest)
+            except (OSError, ValueError) as exc:
+                raise JournalUnavailable("work_journal_media_missing") from exc
+            try:
+                payload = hydrate(payload, blobs)
+                result["payload_json"] = json.dumps(payload, ensure_ascii=False)
+            except (ValueError, KeyError) as exc:
+                raise JournalUnavailable("work_journal_media_missing") from exc
+        if source_changed:
+            return JournalSnapshot(
+                "source_changed",
+                record=result if retain_original else None,
+                previous_chain=row["chain_id"],
+                pending_calls=pending_calls,
+                pending_sequence=pending_sequence,
+                portable_search=portable_search,
+                portable_search_truncated=bool(progress.get("portable_search_truncated", False))
+                if isinstance(progress, dict)
+                else False,
+                task_material=progress.get("task_material")
+                if isinstance(progress, dict)
+                else None,
+            )
+        if contract_changed or lost_response:
+            return JournalSnapshot(
+                "lost_response" if lost_response else "contract_changed",
+                previous_chain=row["chain_id"],
+                portable_search=portable_search,
+                portable_search_truncated=bool(progress.get("portable_search_truncated", False))
+                if isinstance(progress, dict)
+                else False,
+                pending_calls=pending_calls,
+                pending_sequence=pending_sequence,
+                task_material=progress.get("task_material")
+                if isinstance(progress, dict)
+                else None,
+            )
+        return JournalSnapshot("resume", result, row["chain_id"])
 
     async def save(
         self,
