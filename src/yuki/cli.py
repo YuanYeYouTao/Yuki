@@ -889,7 +889,7 @@ async def _cli_models(
     active = runtime_config.startup_settings()
     lifecycle = LifecycleRegistry()
     models = ModelRuntimeModule(
-        active.model_runtime, database, lifecycle=lifecycle, web_settings=active.web
+        active.model_runtime, _model_catalog(active), database, lifecycle=lifecycle
     ).build()
     await lifecycle.start()
     try:

@@ -65,6 +65,7 @@ from yuki.memory.embedding.runtime import MemoryEmbeddingRuntime
 from yuki.memory.episode_index import EpisodeIndex
 from yuki.memory.resident import ResidentMemory
 from yuki.model_runtime.health import model_fallback_facts
+from yuki.model_runtime.profiles import load_model_profile_catalog, model_profile_environment
 from yuki.persistence.database import Database
 from yuki.plugin_host.background_turns import PluginBackgroundTurnWorker
 from yuki.plugin_host.config import BoundConfigFacade
@@ -150,6 +151,20 @@ class ApplicationContainer:
         vision_provider: VisionProvider | None = None,
         workspace_store: WorkspaceStore | None = None,
     ) -> None:
+        profiles = load_model_profile_catalog(
+            settings.model_profiles_file,
+            environment=model_profile_environment(settings),
+            web_mode=settings.web.mode,
+            search_backend=settings.web.web_search_backend,
+        )
+        if profiles.search is not None and profiles.search.mode is not None:
+            # The profile file chooses the web mode before any service sees Settings.
+            settings = Settings(
+                _env_file=None,
+                **{**settings.model_dump(), "web_mode": profiles.search.mode},
+            )
+            if runtime_config is not None:
+                runtime_config.activate_settings(settings)
         self.settings = settings
         store = workspace_store or WorkspaceStore(settings.workspace_directory)
         self.started_at = time.monotonic()
@@ -197,20 +212,12 @@ class ApplicationContainer:
         )
         model_runtime = ModelRuntimeModule(
             settings.model_runtime,
+            profiles,
             self.database,
             lifecycle=self.lifecycle,
-            web_settings=settings.web,
         ).build()
         self.model_runtime = model_runtime
-        self.model_profiles = model_runtime.profiles
-        search = self.model_profiles.search
-        if search is not None and search.mode is not None:
-            settings = Settings(
-                _env_file=None,
-                **{**settings.model_dump(), "web_mode": search.mode},
-            )
-            self.settings = settings
-            self.runtime_config.activate_settings(settings)
+        self.model_profiles = profiles
         embedding_connection = self.model_profiles.embedding
         self.memory_embeddings = MemoryEmbeddingRuntime(
             settings=settings,
