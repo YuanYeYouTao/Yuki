@@ -226,6 +226,13 @@ class RetiredEntrypointWorkSource(_WorkSourceFields):
     origin: Literal["plugin_session", "scheduled_automation"]
 
 
+class ReleasedWorkSource(_WorkSourceFields):
+    """An archived worker's source, released with its recovery material (stored ``{}``).
+
+    It names no one and authorizes nothing: every field reads as absent.
+    """
+
+
 _OWNERS = frozenset({"automation", "plugin_background", "plugin_invocation"})
 _ORIGINS = {
     "user_message": "message",
@@ -237,8 +244,13 @@ _ORIGINS = {
 
 
 def source_variant(value: Any) -> str | None:
-    """The variant a source's owner or origin selects; None when neither names one."""
+    """The variant a source's owner or origin selects; None when neither names one.
+
+    Only the archive's exact empty object is a released source.
+    """
     if isinstance(value, Mapping):
+        if not value:
+            return "released"
         owner, origin = value.get("owner"), value.get("origin")
     else:
         owner, origin = getattr(value, "owner", None), getattr(value, "origin", None)
@@ -253,7 +265,8 @@ WorkSource = Annotated[
     | Annotated[AutomationWorkSource, Tag("automation")]
     | Annotated[PluginBackgroundWorkSource, Tag("plugin_background")]
     | Annotated[PluginInvocationWorkSource, Tag("plugin_invocation")]
-    | Annotated[RetiredEntrypointWorkSource, Tag("retired")],
+    | Annotated[RetiredEntrypointWorkSource, Tag("retired")]
+    | Annotated[ReleasedWorkSource, Tag("released")],
     Discriminator(source_variant),
 ]
 
