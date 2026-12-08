@@ -152,6 +152,7 @@ class WorkResumer:
             source,
             validate,
             deployment=self.services.deployment,
+            deferred_failure=deferred,
         )
         async with bind_work_activation(control):
             current = await self.repository.get(item["id"])
@@ -179,11 +180,10 @@ class WorkResumer:
                     or current["state"] != "running"
                 ):
                     return
-                control.deferred_failure = deferred
                 while isinstance(failure, WorkRecoveryDeferred) and failure.__cause__ is not None:
                     failure = failure.__cause__
             if current and current["state"] in {"queued", "running"}:
-                control.current = current
+                control.adopt(current)
                 if orphan or (deferred is not None and isinstance(failure, WorkConflict)):
                     async with self.repository.database.read_session() as reader:
                         phase = await reader.scalar(
@@ -191,20 +191,18 @@ class WorkResumer:
                         )
                     if phase == "dispatched":
                         failure = JournalUnavailable("work_response_not_persisted")
-                    else:
-                        if await control.has_pending_business_inputs():
-                            # New input continues a retained response/paired boundary.
-                            control.record_exit(
-                                await self.repository.transition(
-                                    lease, current["id"], current["revision"], "waiting_external"
-                                ),
-                                ExitReason.INPUT,
-                            )
-                            return
-                        control.deferred_failure = WorkRecoveryDeferred(
-                            "work_activation_interrupted", work=current
+                    elif await control.has_pending_business_inputs():
+                        # New input continues a retained response/paired boundary.
+                        control.record_exit(
+                            await self.repository.transition(
+                                lease, current["id"], current["revision"], "waiting_external"
+                            ),
+                            ExitReason.INPUT,
                         )
-                        failure = WorkConflict("work_activation_interrupted")
+                        return
+                    else:
+                        await control.recover_interrupted()
+                        return
                 await control.recover_failure(failure)
 
     @asynccontextmanager

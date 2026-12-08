@@ -91,19 +91,20 @@ async def activate_work(
         async with bind_work_activation(control, bindings=bindings, scope_key=scope_key):
             # Authority is reconstructed by the caller, not copied out of a prior work.
             # A different actor cannot silently take over the original actor's goal.
-            control.current = _select_work_candidate(
+            candidate = _select_work_candidate(
                 await repository.active(conversation_id, generation),
                 source_key,
                 source,
                 work_id=work_id,
             )
-            if control.current is not None and control.current["state"] != "running":
-                control.current = await repository.transition(
-                    lease,
-                    control.current["id"],
-                    control.current["revision"],
-                    "running",
-                )
+            if candidate is not None:
+                control.adopt(candidate)
+                if candidate["state"] != "running":
+                    control.adopt(
+                        await repository.transition(
+                            lease, candidate["id"], candidate["revision"], "running"
+                        )
+                    )
             yield control
 
 

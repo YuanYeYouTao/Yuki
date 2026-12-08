@@ -418,7 +418,8 @@ class WorkControl:
     ending: str | None = None
     known_effects: list[dict[str, Any]] = field(default_factory=list)
     requests_started: int = 0
-    deferred_failure: Any = None
+    # A predecessor's failure this recovery may commit only on an unchanged Work.
+    deferred_failure: WorkRecoveryDeferred | None = None
     # Set only by the original SELF source when its first scene/Presence
     # preparation failed before any activation; see work_supervisor.
     protocol_recovery_preparation: Any = None
@@ -451,6 +452,10 @@ class WorkControl:
                 "read_scope": access.read_scope,
             }
         )
+
+    def adopt(self, row: dict[str, Any]) -> None:
+        """Own a Work that its entrypoint selected or admitted outside this control."""
+        self.current = row
 
     async def pending(self) -> list[dict[str, Any]]:
         if self.current is None:
@@ -506,6 +511,13 @@ class WorkControl:
             self.recovery_deferred = True
             exc.add_note(f"recovery persistence failed: {type(secondary).__name__}")
             raise WorkRecoveryDeferred(type(exc).__name__) from exc
+
+    async def recover_interrupted(self) -> ActivationOutcome:
+        """Fail the Work of an owner that vanished mid-activation, only while unchanged."""
+        self.deferred_failure = WorkRecoveryDeferred(
+            "work_activation_interrupted", work=self.current
+        )
+        return await self.recover_failure(WorkConflict("work_activation_interrupted"))
 
     async def background_state(self) -> str | None:
         """Project background work while no lifecycle decision has been accepted."""

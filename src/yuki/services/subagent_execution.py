@@ -132,15 +132,22 @@ class SubagentExecution:
                 if not await self.repository.valid(lease):
                     raise WorkConflict("worker_lease_obsolete")
 
+            async def command(run_id: str) -> dict[str, Any] | None:
+                record = await self.services.sandbox_tasks.by_run(run_id)
+                if record is None or json.loads(record.source_json).get("work_id") != identity:
+                    return None
+                return {"run_id": run_id, "pending": record.status != "completed"}
+
             control = WorkControl(
                 self.repository,
                 lease,
                 row["source_key"],
                 source,
                 validate_lease,
+                command,
                 deployment=self.services.deployment,
+                current=row,
             )
-            control.current = row
             bindings = ExitStack()
             error_category: str | None = None
 
@@ -195,17 +202,7 @@ class SubagentExecution:
                         ):
                             raise WorkConflict("worker_authority_changed")
 
-                    async def command(run_id: str) -> dict[str, Any] | None:
-                        record = await self.services.sandbox_tasks.by_run(run_id)
-                        if (
-                            record is None
-                            or json.loads(record.source_json).get("work_id") != identity
-                        ):
-                            return None
-                        return {"run_id": run_id, "pending": record.status != "completed"}
-
                     control.validate = validate
-                    control.resolve_child = command
                     group_id: str | None
                     if recovered.target_space_id is not None:
                         group_id = recovered.external_target_id
