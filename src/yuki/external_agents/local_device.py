@@ -85,7 +85,7 @@ class LocalDeviceService:
         }
         return {"device_id": device_id, **result}
 
-    async def screen_action(
+    async def screen_action(  # noqa: C901
         self,
         tool: str,
         args: dict[str, Any],
@@ -259,7 +259,7 @@ class LocalDeviceService:
             }
         return cls.unknown(row, reason)
 
-    async def execute(
+    async def execute(  # noqa: C901, PLR0912
         self,
         name: str,
         args: dict[str, Any],

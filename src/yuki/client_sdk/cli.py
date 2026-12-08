@@ -66,7 +66,7 @@ def add_client_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
     artifact.add_argument("--output", type=Path, required=True)
 
 
-async def client_command(args: argparse.Namespace) -> int:
+async def client_command(args: argparse.Namespace) -> int:  # noqa: C901, PLR0912
     if args.client_action == "openapi":
         export_openapi(args.output)
         return 0

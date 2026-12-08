@@ -83,7 +83,7 @@ class _TgsSniff:
                 self.key = ""
                 self.collecting_key = False
 
-    def feed(self, data: bytes) -> bool:
+    def feed(self, data: bytes) -> bool:  # noqa: C901, PLR0912
         index, size = 0, len(data)
         quote_index = None
         while index < size:
@@ -301,7 +301,7 @@ def _tgs_header(stream: BinaryIO) -> dict[str, Any] | None:
     }
 
 
-def media_facts(stream: BinaryIO, *, inspect_pixels: bool = True) -> dict[str, Any] | None:
+def media_facts(stream: BinaryIO, *, inspect_pixels: bool = True) -> dict[str, Any] | None:  # noqa: C901
     stream.seek(0)
     prefix = stream.read(16)
     stream.seek(0)

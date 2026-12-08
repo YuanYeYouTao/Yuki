@@ -219,7 +219,7 @@ class MainAgentBackend(AgentToolBackend):
         tools = self._service._tools
         return tools.pin_web_provider() if tools is not None else nullcontext()
 
-    async def execute_call(self, invocation: Invocation) -> str:
+    async def execute_call(self, invocation: Invocation) -> str:  # noqa: C901, PLR0912
         call = invocation.call
         name, arguments_json = call.function.name, call.function.arguments
         runtime: AgentRuntime = invocation.context.runtime
@@ -297,7 +297,7 @@ class MainAgentBackend(AgentToolBackend):
                 )
             except (asyncio.CancelledError, WorkBudgetExceeded):
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 outcome = (
                     database_failure_result(exc, provider_id="host_prefix", tool_name=name)
                     if write_failure_phase(exc) is not None
@@ -406,7 +406,7 @@ class MainAgentBackend(AgentToolBackend):
                 )
             except (asyncio.CancelledError, WorkBudgetExceeded):
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 uncertain = binding_started and effective_descriptor.effect not in {
                     CapabilityEffect.READ_STATE,
                     CapabilityEffect.EXTERNAL_READ,
@@ -533,7 +533,7 @@ class MainAgentBackend(AgentToolBackend):
         ).render(outcome)
         return budgeted.text
 
-    async def _require_plugin_domain(
+    async def _require_plugin_domain(  # noqa: C901, PLR0912
         self, descriptor: CapabilityDescriptor, arguments: dict[str, Any]
     ) -> None:
         """Reuse the live Host's domain grants; fixed tool names grant no authority."""
@@ -639,7 +639,7 @@ class MainAgentBackend(AgentToolBackend):
                     response,
                     delta,
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 # Own-state is derived evidence. A failed checkpoint does not
                 # invalidate a delivered message or justify replaying the turn.
                 logger.warning("participation_main_hint_failed category=%s", type(exc).__name__)

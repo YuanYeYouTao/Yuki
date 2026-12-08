@@ -137,7 +137,7 @@ class CommandService:
             )
         )
 
-    async def execute(
+    async def execute(  # noqa: C901, PLR0912
         self,
         command: CommandName,
         message: InboundMessage,

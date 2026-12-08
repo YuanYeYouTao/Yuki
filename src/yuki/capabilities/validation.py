@@ -140,7 +140,7 @@ def _validate(
     return CapabilityValidationResult(ok=True)
 
 
-def _validation_detail(error: ValidationError, *, depth: int = 0) -> str:
+def _validation_detail(error: ValidationError, *, depth: int = 0) -> str:  # noqa: C901
     """One readable sentence: which parameter, what is expected; never echo values."""
     location = ".".join(
         segment[:64] if isinstance(segment, str) else f"[{segment}]"

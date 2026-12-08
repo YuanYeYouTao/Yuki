@@ -39,7 +39,7 @@ def _trim_range(text: str, start: int, end: int) -> tuple[int, int]:
     return start + len(raw) - len(raw.lstrip()), end - len(raw) + len(raw.rstrip())
 
 
-def _plain_ranges(text: str, limit: int) -> list[tuple[int, int]]:
+def _plain_ranges(text: str, limit: int) -> list[tuple[int, int]]:  # noqa: C901, PLR0912
     """The paragraph/sentence policy as source intervals, before any rendering."""
     paragraphs = []
     start = 0
@@ -141,7 +141,7 @@ def _source_sections(
     return sections
 
 
-def _split_spanned_structure(message: TransportMessage, limit: int) -> tuple[TransportMessage, ...]:
+def _split_spanned_structure(message: TransportMessage, limit: int) -> tuple[TransportMessage, ...]:  # noqa: C901, PLR0912
     if len(message.text) <= limit:
         return (message,)
     ranges = []

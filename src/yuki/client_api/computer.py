@@ -367,7 +367,7 @@ class ClientComputer:
         finally:
             self.identity.database.commit_hints.unsubscribe(queue)
 
-    async def _authority_changed(self) -> None:
+    async def _authority_changed(self) -> None:  # noqa: C901
         async with self._authority_lock:
             for socket, principal in tuple(self._streams.items()):
                 try:
@@ -427,7 +427,7 @@ class ClientComputer:
                     request_id=key,
                 )
 
-    async def display(self, socket: WebSocket, ticket: str) -> None:
+    async def display(self, socket: WebSocket, ticket: str) -> None:  # noqa: C901, PLR0912
         if "binary" not in socket.headers.get("sec-websocket-protocol", "").replace(" ", "").split(
             ","
         ):

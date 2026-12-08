@@ -213,7 +213,7 @@ class ProactivePrivateTurns:
                 chosen.append(row["id"])
         return chosen
 
-    async def attempt(self, turn_id: str) -> str:
+    async def attempt(self, turn_id: str) -> str:  # noqa: C901
         """One attempt of one turn; returns the outcome label (for health and tests)."""
         async with self.database.read_session() as reader:
             row = (
@@ -282,7 +282,7 @@ class ProactivePrivateTurns:
                     result = await self._run(
                         turn_id, source, material, identity, state, key, token, resolved
                     )
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "proactive_turn_failed turn=%s category=%s",
                         turn_id,

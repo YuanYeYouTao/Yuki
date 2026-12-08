@@ -722,7 +722,7 @@ class PeopleRepository:
         )
         return replace(prepared, peer_cleanup_results=tuple(receipts))
 
-    async def prepare_person_forget(
+    async def prepare_person_forget(  # noqa: C901
         self,
         person_id: str,
         *,
@@ -1227,7 +1227,7 @@ class PeopleRepository:
             prepared = replace(prepared, peer_cleanup_results=closed_resources.peer_cleanup_results)
         return prepared
 
-    async def apply_person_forget(
+    async def apply_person_forget(  # noqa: C901, PLR0912
         self,
         session: AsyncSession,
         prepared: PersonForgetPreparation,

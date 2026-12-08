@@ -109,7 +109,7 @@ class ActivationOutcome:
     tool_calls: int = 0
 
 
-def classify_failure(exc: BaseException, stage: str = "activation") -> RuntimeFailure:
+def classify_failure(exc: BaseException, stage: str = "activation") -> RuntimeFailure:  # noqa: C901
     if isinstance(exc, (asyncio.CancelledError, RequestCancelledError)):
         return RuntimeFailure(
             "activation_cancelled", "cleanup", True, diagnostics=getattr(exc, "diagnostics", {})

@@ -46,7 +46,7 @@ class GroupRecoveryService:
         self._registry = registry
         self._router = router
 
-    async def enable(
+    async def enable(  # noqa: C901, PLR0912
         self,
         context: SpaceAdminContext,
         *,

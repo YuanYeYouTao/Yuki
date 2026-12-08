@@ -176,7 +176,7 @@ class ModelClientPool:
                     await resource.aclose()
                 else:
                     await resource.close()
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001
                 errors.append(exc)
         if errors:
             cancellation = next(

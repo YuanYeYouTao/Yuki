@@ -244,7 +244,7 @@ class CanonicalIngressResolver:
                             )
             return result
 
-    async def _admit(
+    async def _admit(  # noqa: C901, PLR0912
         self,
         session: AsyncSession,
         bot: object | None,
@@ -606,7 +606,7 @@ def quoted_file_ids(segments: tuple[dict[str, object], ...]) -> tuple[str, ...]:
     )
 
 
-async def resolve_canonical_reply(
+async def resolve_canonical_reply(  # noqa: C901
     session: AsyncSession,
     *,
     conversation_id: str,

@@ -197,7 +197,7 @@ class WorkSourceGuard:
         result.additional_events = {int(key): str(value) for key, value in extra.items()}
         return result
 
-    async def check(
+    async def check(  # noqa: C901, PLR0912
         self,
         control: WorkControl | None,
         *,

@@ -368,7 +368,7 @@ async def prepare_person_merge(
     )
 
 
-async def merge_persons(
+async def merge_persons(  # noqa: C901, PLR0912
     session: AsyncSession,
     source_person_id: str,
     target_person_id: str,

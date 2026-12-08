@@ -56,11 +56,11 @@ async def run_plugin_contract_tests(
         checks.append("stop")
         loader.unload(loaded)
         return PluginContractReport(plugin_id=manifest.id, passed=True, checks=tuple(checks))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         if loaded is not None:
             try:
                 await loaded.instance.stop()
-            except Exception:
+            except Exception:  # noqa: BLE001
                 pass
             loader.unload(loaded)
         return PluginContractReport(

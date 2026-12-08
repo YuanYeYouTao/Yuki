@@ -38,7 +38,7 @@ def json_key_text(key: Any) -> str:
     raise TypeError(f"keys must be str, int, float, bool or None, not {type(key).__name__}")
 
 
-def json_character_count(
+def json_character_count(  # noqa: C901
     value: object,
     *,
     limit: int | None = None,
@@ -53,7 +53,7 @@ def json_character_count(
     separator = 1 if compact else 2
     active: set[int] = set()
 
-    def count(item: object, remaining: int | None) -> int:
+    def count(item: object, remaining: int | None) -> int:  # noqa: C901, PLR0912
         if remaining is not None and remaining < 0:
             return 0
         if isinstance(item, str):

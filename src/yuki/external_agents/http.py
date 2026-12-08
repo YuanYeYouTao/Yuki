@@ -53,7 +53,7 @@ def bearer(authorization: str | None) -> str:
     return authorization[7:]
 
 
-def attach_external_agent_api(app: FastAPI, resolve: Callable[[], ExternalAgentService]) -> None:
+def attach_external_agent_api(app: FastAPI, resolve: Callable[[], ExternalAgentService]) -> None:  # noqa: C901
     install_identity_errors(app)
     router = APIRouter(prefix="/agents/v1")
 
@@ -246,7 +246,7 @@ def attach_external_agent_api(app: FastAPI, resolve: Callable[[], ExternalAgentS
         )
 
     @router.websocket("/connect")
-    async def connect(socket: WebSocket) -> None:
+    async def connect(socket: WebSocket) -> None:  # noqa: C901
         service = resolve()
         try:
             principal = await service.identity.authenticate(

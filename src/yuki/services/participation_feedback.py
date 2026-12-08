@@ -255,7 +255,7 @@ async def scope_social_rows(database: Database, conversation_id: str) -> list[So
         return rows
 
 
-async def sync_scope_effects(
+async def sync_scope_effects(  # noqa: C901, PLR0912
     database: Database,
     item: ScopeSession,
     *,
@@ -606,7 +606,7 @@ async def _read_facts(
     return result
 
 
-async def _feedback_current(
+async def _feedback_current(  # noqa: C901
     session: AsyncSession,
     fact: RunFacts,
     batch: list[str],
@@ -842,12 +842,12 @@ async def settle_runs(
                 ]
                 if settled.durable:
                     committed.append(settled)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             failures.append(exc)
     return committed, failures
 
 
-def replay(item: ScopeSession, fact: RunFacts) -> None:
+def replay(item: ScopeSession, fact: RunFacts) -> None:  # noqa: C901, PLR0912
     run, actual, durable, checkpoint = fact.run, fact.actual, fact.durable, fact.checkpoint
     # Receipt I/O is complete. Keep the same cached controller through replay and
     # asynchronous checkpoint; eviction must not restore an older revision meanwhile.

@@ -394,7 +394,7 @@ class DreamService:
             await self._facts.schedule_embedding(fact_id)
         return calls, operation_count, True
 
-    async def _commit_cluster_decision(
+    async def _commit_cluster_decision(  # noqa: C901
         self,
         *,
         run: DreamRun,
@@ -539,7 +539,7 @@ class DreamService:
             self._cluster_candidates, loaded, checkpoints=checkpoints, incremental=incremental
         )
 
-    def _cluster_candidates(
+    def _cluster_candidates(  # noqa: C901, PLR0912
         self,
         loaded: DreamCandidateLoad,
         *,

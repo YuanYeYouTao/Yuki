@@ -175,7 +175,7 @@ class TavilyWebSearchProvider:
             )
         return sources
 
-    async def _post_json(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def _post_json(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:  # noqa: C901
         for attempt in range(self._max_retries + 1):
             try:
                 async with self._semaphore:

@@ -147,7 +147,7 @@ async def _read_items(
     return items
 
 
-async def complete_receipts(
+async def complete_receipts(  # noqa: C901, PLR0912
     database: Database,
     public_id: str,
     *,

@@ -159,7 +159,7 @@ class PresenceRouter:
             sender_account_id=presence.external_account_id,
         )
 
-    async def validate_prepared_send(
+    async def validate_prepared_send(  # noqa: C901
         self,
         session: AsyncSession,
         prepared: ResolvedSend,
@@ -334,7 +334,7 @@ class PresenceRouter:
             raise RouteSendError("group_unavailable")
         return connections
 
-    async def resolve_send_for_conversation(
+    async def resolve_send_for_conversation(  # noqa: C901, PLR0912
         self,
         conversation_id: str,
         *,
@@ -1393,7 +1393,7 @@ class PresenceRouter:
                 return False
         return True
 
-    async def _provision_ingest_route(
+    async def _provision_ingest_route(  # noqa: C901, PLR0912
         self,
         space_binding_id: str,
         *,

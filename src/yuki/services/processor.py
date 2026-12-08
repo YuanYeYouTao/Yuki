@@ -459,7 +459,7 @@ class MessageProcessor:
             )
         return await self._defer_ordinary(observed, binding, reason)
 
-    async def _promote_observed_input(
+    async def _promote_observed_input(  # noqa: C901, PLR0912
         self,
         observed: _HumanTurn,
         binding: OrdinaryParticipationBinding | None,
@@ -653,7 +653,7 @@ class MessageProcessor:
         )
         return result
 
-    async def _handle_admitted(
+    async def _handle_admitted(  # noqa: C901, PLR0912
         self,
         message: InboundMessage,
         sender: OutboundSender,
@@ -966,7 +966,7 @@ class MessageProcessor:
             direct_match=direct_match,
         )
 
-    async def _prepare_human_input(
+    async def _prepare_human_input(  # noqa: C901
         self,
         observed: _HumanTurn | None,
         message: InboundMessage,
@@ -1053,7 +1053,7 @@ class MessageProcessor:
             )
         )
 
-    async def _ordinary_context_inputs(
+    async def _ordinary_context_inputs(  # noqa: C901, PLR0912
         self, event_ids: tuple[int, ...]
     ) -> tuple[OrdinaryContextInput, ...]:
         candidates: list[OrdinaryContextInput] = []
@@ -1167,7 +1167,7 @@ class MessageProcessor:
                 )
         return tuple(candidates)
 
-    async def _prepare_foreground(
+    async def _prepare_foreground(  # noqa: C901, PLR0912
         self,
         turn: _HumanTurn,
         turn_token: TurnToken,

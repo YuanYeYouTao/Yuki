@@ -18,7 +18,7 @@ async def media_io[T](function: Callable[..., T], *args: object) -> T:
             await asyncio.shield(task)
         except asyncio.CancelledError as exc:
             cancelled = exc
-        except BaseException:
+        except BaseException:  # noqa: BLE001
             break
     if cancelled is not None:
         raise cancelled

@@ -34,7 +34,7 @@ class ContextNote(BaseModel):
     next_steps: list[SourcedFact] = Field(default_factory=list)
 
 
-async def validate_note(
+async def validate_note(  # noqa: C901, PLR0912
     control: WorkControl, value: Any
 ) -> tuple[dict[str, Any], tuple[str, ...], int, int]:
     note = ContextNote.model_validate(value).model_dump()

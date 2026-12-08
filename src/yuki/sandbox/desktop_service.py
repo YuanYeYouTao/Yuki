@@ -74,7 +74,7 @@ async def open_session(environment: dict[str, str]) -> tuple[Process, str]:
     return session, "running" if command[0] == "/bin/sh" else "default"
 
 
-async def main() -> int:
+async def main() -> int:  # noqa: C901, PLR0912
     children: list[Process] = []
     session: Process | None = None
     session_state = ""

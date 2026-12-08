@@ -87,7 +87,7 @@ class MemoryMaintenanceWorker:
                     await self.process_once()
                 except asyncio.CancelledError:
                     raise
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "memory_maintenance_failed error_category=%s", type(exc).__name__
                     )

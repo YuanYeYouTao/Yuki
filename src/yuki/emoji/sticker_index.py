@@ -430,7 +430,7 @@ class StickerIndex:
         self.update_cache(asset["platform"], asset["id"])
         return {"asset": current}
 
-    def rebuild(self, platform: str | None = None) -> dict[str, Any]:
+    def rebuild(self, platform: str | None = None) -> dict[str, Any]:  # noqa: C901, PLR0912
         platforms = (
             [platform]
             if platform is not None
@@ -566,7 +566,7 @@ class StickerIndex:
                     return {"needs_build": True}
             return self._search_ready(platform, query, limit=limit, pictures=pictures)
 
-    def _search_ready(
+    def _search_ready(  # noqa: C901, PLR0912
         self, platform: str, query: str, *, limit: int, pictures: bool = False
     ) -> dict[str, Any]:
         wanted = terms(query)

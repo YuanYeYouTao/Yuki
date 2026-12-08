@@ -18,7 +18,7 @@ class IdentityAdminCommands:
     def __init__(self, operations: AdminOperations, queries: AdminQueries) -> None:
         self.operations, self.queries = operations, queries
 
-    async def person(
+    async def person(  # noqa: C901, PLR0912
         self, principal: ControlPrincipal, message: InboundMessage, argument: str
     ) -> Any:
         queries = self.queries
@@ -82,7 +82,7 @@ class IdentityAdminCommands:
             )
         raise ValueError("人物配对使用私聊 /ai link 或 operator CLI。")
 
-    async def binding(
+    async def binding(  # noqa: C901
         self, principal: ControlPrincipal, message: InboundMessage, argument: str
     ) -> Any:
         queries = self.queries
@@ -151,7 +151,7 @@ class IdentityAdminCommands:
             principal, identity, payload["to_person"], command.request_id.text
         )
 
-    async def presence(
+    async def presence(  # noqa: C901, PLR0912
         self, principal: ControlPrincipal, message: InboundMessage, argument: str
     ) -> Any:
         queries = self.queries

@@ -47,7 +47,7 @@ class HTTPASRProvider:
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(trust_env=False, follow_redirects=False)
 
-    async def transcribe(self, audio: bytes) -> str:
+    async def transcribe(self, audio: bytes) -> str:  # noqa: C901, PLR0912
         if not audio or len(audio) > 7_000_000:
             raise ASRError("audio_limit")
         request: dict[str, Any]

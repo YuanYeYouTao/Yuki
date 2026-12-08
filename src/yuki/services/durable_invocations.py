@@ -47,7 +47,7 @@ class DurableInvocations:
         self.executions = executions
         self.deployment = deployment
 
-    async def run(
+    async def run(  # noqa: C901, PLR0912
         self,
         messages: tuple[ChatMessage, ...],
         runtime: AgentRuntime,

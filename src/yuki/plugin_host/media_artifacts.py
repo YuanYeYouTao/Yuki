@@ -49,7 +49,7 @@ class PluginMediaArtifactStore:
         self._database = database
         self._root = root.resolve(strict=False)
 
-    async def create(
+    async def create(  # noqa: C901, PLR0912
         self,
         *,
         plugin_id: str,
@@ -293,11 +293,11 @@ async def _write_artifact(directory: Path, destination: Path, data: bytes) -> No
                 await asyncio.shield(worker)
             except asyncio.CancelledError:
                 continue
-            except Exception:
+            except Exception:  # noqa: BLE001
                 break
         try:
             worker.result()
-        except Exception as failure:
+        except Exception as failure:  # noqa: BLE001
             cancelled.add_note(f"plugin_media_publication_failed:{type(failure).__name__}")
         try:
             cleanup_worker = asyncio.create_task(
@@ -309,7 +309,7 @@ async def _write_artifact(directory: Path, destination: Path, data: bytes) -> No
                 except asyncio.CancelledError:
                     continue
             cleanup_worker.result()
-        except Exception as cleanup:
+        except Exception as cleanup:  # noqa: BLE001
             cancelled.add_note(f"plugin_media_publication_cleanup_failed:{type(cleanup).__name__}")
         raise
 

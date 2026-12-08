@@ -32,7 +32,7 @@ class ChatWireOptions(BaseModel):
 RESPONSES_VENDORS = frozenset({"openai", "openai_compatible", "deepseek"})
 
 
-def wire_options(vendor: str, overrides: ChatWireOptions | None = None) -> ChatWireOptions:
+def wire_options(vendor: str, overrides: ChatWireOptions | None = None) -> ChatWireOptions:  # noqa: C901
     defaults: dict[str, object] = {}
     if vendor in {"openai", "azure_openai"}:
         defaults = {

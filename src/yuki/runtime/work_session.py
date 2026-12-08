@@ -99,7 +99,7 @@ class WorkSession:
             self.progress["portable_search_truncated"] = True
         self.progress["portable_search"] = retained[-16:]
 
-    async def restore(
+    async def restore(  # noqa: C901, PLR0912
         self,
         initial: TurnTranscript,
         *,
@@ -435,7 +435,7 @@ class WorkSession:
         if not unobserved_round:
             self.progress.pop("model_observations", None)
 
-    def _unobserved_tool_round(self) -> tuple[ChatMessage, ...]:
+    def _unobserved_tool_round(self) -> tuple[ChatMessage, ...]:  # noqa: C901
         """Portable last response/results, derived from the original journal."""
         assert self.transcript is not None
         entries = self.transcript.portable_entries()
@@ -824,7 +824,7 @@ class WorkSession:
                 paired.add(entry.tool_call_id)
         return paired
 
-    async def _pending_result_key(self, call: dict[str, Any], original: str) -> str:
+    async def _pending_result_key(self, call: dict[str, Any], original: str) -> str:  # noqa: C901
         """Follow only a Host-persisted readonly link owned by this original Work."""
         key = call.get("readonly_result_key")
         if key is None:
@@ -943,7 +943,7 @@ class WorkSession:
             candidate.finalize()
             self.dispatch_boundary = None
 
-    async def _save(
+    async def _save(  # noqa: C901
         self,
         phase: str,
         calls: tuple[ToolCall, ...] = (),

@@ -132,7 +132,7 @@ def add_setup_parser(
     )
 
 
-def run_setup_command(args: argparse.Namespace) -> int:
+def run_setup_command(args: argparse.Namespace) -> int:  # noqa: C901, PLR0912
     if args.setup_action == "provider-presets":
         if args.json:
             print(json.dumps(provider_presets(), ensure_ascii=False))
@@ -493,7 +493,7 @@ def _page_embedding(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> No
     _require_http_url("Embedding Base URL", environment["MEMORY_EMBEDDING_BASE_URL"])
 
 
-def _page_web(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:
+def _page_web(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:  # noqa: C901
     del paths
     environment = draft.environment
     ui.info("模型搜索无需 Tavily 密钥；也可以关闭联网或选择 Tavily。模型和服务须支持所选方式。")
@@ -633,7 +633,7 @@ def _page_gateway(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None
     _page_platform_credentials(paths, ui, draft)
 
 
-def _page_platform_credentials(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:
+def _page_platform_credentials(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:  # noqa: C901
     try:
         saved = load_platforms(paths.platforms)
     except ConfigFileError as exc:
@@ -696,7 +696,7 @@ def _page_platform_credentials(paths: SetupPaths, ui: TerminalUI, draft: _SetupD
     draft.platforms = changes
 
 
-def _review_and_commit(
+def _review_and_commit(  # noqa: C901, PLR0912
     *,
     paths: SetupPaths,
     ui: TerminalUI,

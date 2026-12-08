@@ -17,7 +17,7 @@ from yuki.runtime.work_repository import WorkConflict
 logger = logging.getLogger(__name__)
 
 
-async def lease_heartbeat(
+async def lease_heartbeat(  # noqa: C901
     renew: Callable[[], Awaitable[bool]],
     expiry: Callable[[], Awaitable[float | None]],
     *,
@@ -81,7 +81,7 @@ async def lease_heartbeat(
 
 
 @asynccontextmanager
-async def supervise_lease(
+async def supervise_lease(  # noqa: C901
     renew: Callable[[], Awaitable[bool]],
     expiry: Callable[[], Awaitable[float | None]],
     *,

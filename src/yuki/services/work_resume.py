@@ -90,7 +90,7 @@ class WorkResumer:
         self.repository = repository
         self.services = services
 
-    async def resume(self, item: dict[str, Any]) -> str | None:
+    async def resume(self, item: dict[str, Any]) -> str | None:  # noqa: C901
         """Run one selected Work; return this run's error category, None on success."""
         if item["state"] not in {"queued", "running"}:
             return None
@@ -117,18 +117,18 @@ class WorkResumer:
             if write_failure_phase(exc) is not None and write_failure_committed(exc) is not False:
                 raise
             return None
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             category = type(exc).__name__
             if isinstance(exc, WorkActivationHandled):
                 return category
             try:
                 await self._recover_preparation_failure(item, source, exc)
-            except BaseException as cleanup:
+            except BaseException as cleanup:  # noqa: BLE001
                 exc.add_note(f"work preparation recovery deferred: {type(cleanup).__name__}")
                 raise exc from exc.__cause__
             return category
 
-    async def _recover_preparation_failure(
+    async def _recover_preparation_failure(  # noqa: C901
         self,
         item: dict[str, Any],
         source: WorkSource,

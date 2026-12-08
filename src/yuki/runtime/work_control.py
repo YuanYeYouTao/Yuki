@@ -531,7 +531,7 @@ class WorkControl:
 
         try:
             return await recover_failure(self, exc)
-        except BaseException as secondary:
+        except BaseException as secondary:  # noqa: BLE001
             self.recovery_deferred = True
             exc.add_note(f"recovery persistence failed: {type(secondary).__name__}")
             raise WorkRecoveryDeferred(type(exc).__name__) from exc
@@ -631,7 +631,7 @@ class WorkControl:
                 {item["effect_key"]: item for item in [*recent, *unresolved]}.values()
             )
 
-    async def reconcile_completed_children(self) -> None:
+    async def reconcile_completed_children(self) -> None:  # noqa: C901
         if self.current is None:
             return
         # Run receipts resolve original effects; no result is copied from a child
@@ -710,7 +710,7 @@ class WorkControl:
                     )
         await self.refresh_effects()
 
-    async def take_inputs(
+    async def take_inputs(  # noqa: C901, PLR0912
         self,
         attempt: str,
         *,
@@ -952,7 +952,7 @@ class WorkControl:
             capture.outcome = outcome
         return json.dumps(outcome.model_payload(), ensure_ascii=False)
 
-    async def tool_outcome(
+    async def tool_outcome(  # noqa: C901
         self,
         name: str,
         args: dict[str, Any],
@@ -1127,7 +1127,7 @@ class WorkControl:
             "next_cursor": page["next_cursor"],
         }
 
-    async def _manage(
+    async def _manage(  # noqa: C901, PLR0912
         self, args: dict[str, Any], call_key: str, *, invocation: Invocation | None = None
     ) -> dict[str, Any]:
         action = args["action"]

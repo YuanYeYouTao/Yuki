@@ -367,7 +367,7 @@ class MemoryEmbeddingJobRepository:
             completed += await self._complete_page(writes[offset : offset + 128])
         return completed
 
-    async def _complete_page(self, writes: tuple[EmbeddingWrite, ...]) -> int:
+    async def _complete_page(self, writes: tuple[EmbeddingWrite, ...]) -> int:  # noqa: C901
         if not writes:
             return 0
         fact = MemoryFactModel

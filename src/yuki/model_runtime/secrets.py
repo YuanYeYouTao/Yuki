@@ -37,7 +37,7 @@ def read_model_secrets(profile_path: Path) -> tuple[bytes | None, dict[str, str]
     return read_secret_file(model_secrets_path(profile_path))
 
 
-def read_secret_file(path: Path) -> tuple[bytes | None, dict[str, str]]:
+def read_secret_file(path: Path) -> tuple[bytes | None, dict[str, str]]:  # noqa: C901
     """Require a private regular file; never include key material in errors."""
     try:
         before = path.lstat()

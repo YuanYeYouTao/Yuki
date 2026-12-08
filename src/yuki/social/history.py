@@ -387,7 +387,7 @@ async def _result(scope: _Scope, window: _Window, receipt: _Receipt | None) -> H
 _NESTED_FORWARD = frozenset({"forward", "node"})
 
 
-async def read_forwards(
+async def read_forwards(  # noqa: C901
     database: Database, router: PresenceRouter, event: EventRecord
 ) -> list[dict[str, Any]]:
     """First layer of each outer forward through the original receiving connection.

@@ -59,7 +59,7 @@ class ClientLinkCommands:
         ):
             raise ClientError("unauthenticated")
 
-    async def execute(self, bot: object, message: InboundMessage) -> str:
+    async def execute(self, bot: object, message: InboundMessage) -> str:  # noqa: C901, PLR0912
         if message.scope_type is not ScopeType.PRIVATE:
             return "请在私聊中使用 /ai link。"
         parts = message_command_text(message).strip().split(maxsplit=2)

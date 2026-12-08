@@ -73,7 +73,7 @@ def _actor(control: Any) -> str:
     return actor
 
 
-async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[str, Any]:
+async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[str, Any]:  # noqa: C901, PLR0912
     """Register a delegation (or observation) record, then dispatch its native action."""
     relationship = args.get("relationship", "delegate")
     executor_arg = args.get("executor")
@@ -224,7 +224,7 @@ async def _latest_operation(control: Any, identity: str) -> AgentOperationModel 
         return operation
 
 
-async def message_external(
+async def message_external(  # noqa: C901
     control: Any, args: dict[str, Any], key: str, identity: str, executor: dict[str, Any]
 ) -> dict[str, Any]:
     """Text joins the native session; reply_to + answer settles one native request."""
@@ -377,7 +377,7 @@ async def unowned_session(database: Any, identity: str, event: Any) -> str | Non
     return session_id if held is not None else None
 
 
-async def manage_external(
+async def manage_external(  # noqa: C901, PLR0912
     control: Any,
     action: str,
     identity: str,

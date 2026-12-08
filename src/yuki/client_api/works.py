@@ -513,7 +513,7 @@ class ClientWorks:
             rows = [dict(row) for row in (await session.execute(query)).mappings()]
             return {"delegations": await self.public_many(session, rows)}
 
-    async def answer(
+    async def answer(  # noqa: C901
         self,
         principal: ClientPrincipal,
         identity: str,
@@ -782,7 +782,7 @@ class ClientWorks:
             await input_result(session, principal, identity, previous, request_id, bound)
         return previous
 
-    async def submit(
+    async def submit(  # noqa: C901, PLR0912
         self,
         principal: ClientPrincipal,
         identity: str,
@@ -952,7 +952,7 @@ class ClientWorks:
                         await self.repository.release(lease)
                     except asyncio.CancelledError:
                         raise
-                    except Exception as cleanup_error:
+                    except Exception as cleanup_error:  # noqa: BLE001
                         original_error.add_note(
                             f"client input lease release failed: {type(cleanup_error).__name__}"
                         )

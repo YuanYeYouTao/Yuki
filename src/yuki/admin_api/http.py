@@ -152,7 +152,7 @@ def result_view(result: ControlResult) -> dict[str, Any]:
     }
 
 
-def attach_admin_api(app: FastAPI, resolve: Callable[[], AdminApi]) -> None:
+def attach_admin_api(app: FastAPI, resolve: Callable[[], AdminApi]) -> None:  # noqa: C901
     router = APIRouter(prefix="/admin/v1")
 
     async def principal(authorization: Annotated[str | None, Header()] = None) -> ControlPrincipal:

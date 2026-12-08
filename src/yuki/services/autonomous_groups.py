@@ -165,7 +165,7 @@ class AutonomousGroupService:
         else:
             self._states.pop(scope_key, None)
 
-    async def _after_silence(self, scope_key: str) -> None:
+    async def _after_silence(self, scope_key: str) -> None:  # noqa: C901
         while True:
             revision = -1
             try:

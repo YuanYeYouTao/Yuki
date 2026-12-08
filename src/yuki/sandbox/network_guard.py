@@ -33,7 +33,7 @@ PRIVATE = (
 Command = Callable[..., Awaitable[tuple[int, bytes]]]
 
 
-async def apply(command: Command, proxy: tuple[tuple[str, ...], int] | None = None) -> str:
+async def apply(command: Command, proxy: tuple[tuple[str, ...], int] | None = None) -> str:  # noqa: C901
     """Install the rules idempotently; return the iptables binary Docker uses.
 
     ``proxy`` is the configured proxy's IPv4 addresses and TCP port; it is the only

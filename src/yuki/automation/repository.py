@@ -867,7 +867,7 @@ class AutomationRepository:
                 finished_at=datetime.now(UTC),
             )
 
-    async def finish_run(
+    async def finish_run(  # noqa: C901
         self,
         run_id: int,
         *,

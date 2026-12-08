@@ -81,7 +81,7 @@ class ConversationTurnCoordinator:
 
         self._interrupt_autonomous = interrupt_autonomous_on_new_message
 
-    async def notify_message(
+    async def notify_message(  # noqa: C901, PLR0912
         self,
         conversation_key: str,
         origin: TurnOrigin = TurnOrigin.USER_MESSAGE,
@@ -188,7 +188,7 @@ class ConversationTurnCoordinator:
         return any(not task.done() for task in (*state.tasks.values(), *state.holders))
 
     @asynccontextmanager
-    async def track(self, token: TurnToken, stage: TurnStage) -> AsyncIterator[None]:
+    async def track(self, token: TurnToken, stage: TurnStage) -> AsyncIterator[None]:  # noqa: C901, PLR0912
         """Register the current coroutine as one observable turn stage."""
 
         task = asyncio.current_task()

@@ -152,7 +152,7 @@ class AutomationWorker:
         finally:
             await self._repository.release_claim(automation.id, worker_id=worker_id)
 
-    async def _process(self, automation: AutomationRecord) -> None:
+    async def _process(self, automation: AutomationRecord) -> None:  # noqa: C901, PLR0912
         try:
             async with self._repository._database.read_session() as session:
                 key, conversation_id = await bind_automation_conversation(session, automation)

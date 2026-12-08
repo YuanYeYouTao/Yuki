@@ -173,7 +173,7 @@ class SubagentRepository:
                 identity,
             )
 
-    async def maintain(self, retirement: TaskRetirement | None) -> None:
+    async def maintain(self, retirement: TaskRetirement | None) -> None:  # noqa: C901
         """Repair a crash after settlement, then archive trees whose root closed 7 days ago."""
         after: tuple[str, int] | None = None
         while True:

@@ -96,7 +96,7 @@ class OneBotSender:
             self._bot, file, kind, max_download_bytes=max_download_bytes
         )
 
-    async def send(self, message: OutboundMessage) -> OutboundSendReceipt:
+    async def send(self, message: OutboundMessage) -> OutboundSendReceipt:  # noqa: C901
         """Send through the original ingress connection."""
 
         try:

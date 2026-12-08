@@ -360,7 +360,7 @@ class WorkRepository:
                 initial_state=initial_state,
             )
 
-    async def accept_in_session(
+    async def accept_in_session(  # noqa: C901, PLR0912
         self,
         session: AsyncSession,
         lease: WorkLease,
@@ -672,7 +672,7 @@ class WorkRepository:
             await self._assert_lease_readonly(session, lease)
             return bool(await session.scalar(select(self._owned_execution_clause(identity))))
 
-    async def commit_state(
+    async def commit_state(  # noqa: C901, PLR0912
         self,
         session: AsyncSession,
         lease: WorkLease,
@@ -1082,7 +1082,7 @@ class WorkRepository:
             )
             return dict(row)
 
-    async def enqueue(
+    async def enqueue(  # noqa: C901
         self,
         conversation_id: str,
         generation: int,
@@ -1899,7 +1899,7 @@ class WorkRepository:
                 )
             return results
 
-    async def repair_abandoned_inputs(self, process_id: str) -> None:
+    async def repair_abandoned_inputs(self, process_id: str) -> None:  # noqa: C901
         from yuki.conversation.ordinary_admission import (
             OrdinaryAdmissionConflict,
             OrdinaryAdmissionDuplicate,
@@ -2311,7 +2311,7 @@ class WorkRepository:
                     break
         return result
 
-    async def resolve_run_effects(
+    async def resolve_run_effects(  # noqa: C901, PLR0912
         self,
         lease: WorkLease,
         identity: str,
@@ -2424,7 +2424,7 @@ class WorkRepository:
                         .values(receipt_json=next_json, updated=time.time())
                     )
 
-    async def record_effect(
+    async def record_effect(  # noqa: C901, PLR0912
         self,
         key: str,
         state: str,

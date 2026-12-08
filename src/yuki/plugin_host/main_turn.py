@@ -98,7 +98,7 @@ async def _original_plugin_work(
     return dict(originals[0]) if originals else None
 
 
-async def run_plugin_main_turn(
+async def run_plugin_main_turn(  # noqa: C901
     host: HostPluginContext,
     invocation: PluginInvocation,
     *,
@@ -208,7 +208,7 @@ async def run_plugin_main_turn(
         raise
 
 
-async def _execute_plugin_main_turn(
+async def _execute_plugin_main_turn(  # noqa: C901, PLR0912
     host: HostPluginContext,
     invocation: PluginInvocation,
     *,

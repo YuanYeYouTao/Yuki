@@ -118,7 +118,7 @@ class SubagentExecution:
                 source=json.loads(row.source_json),
             )
 
-    async def run(self, identity: str) -> str | None:
+    async def run(self, identity: str) -> str | None:  # noqa: C901
         with self.services.active_bindings.executions.track():
             lease = await self.children.acquire(identity)
             if lease is None:
@@ -366,7 +366,7 @@ class SubagentExecution:
                     )
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 error_category = type(exc).__name__
                 logger.warning("subagent_run_failed category=%s", type(exc).__name__)
             finally:

@@ -573,7 +573,7 @@ class AgentRunner:
 
         return await InvocationService().invoke(invocation, execute, side_effecting=True), True
 
-    async def _execute_tool_batch(
+    async def _execute_tool_batch(  # noqa: C901, PLR0912
         self,
         calls: tuple[ToolCall, ...],
         tools: AgentToolBackend | None,

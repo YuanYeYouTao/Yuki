@@ -371,7 +371,7 @@ class ClientViews:
                 result["computer_revision"] = self.computer.revision
             return result
 
-    async def stream(
+    async def stream(  # noqa: C901, PLR0912
         self, principal: ClientPrincipal, *, active: bool = False
     ) -> AsyncIterator[str]:
         queue = self.database.commit_hints.subscribe()

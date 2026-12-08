@@ -202,7 +202,7 @@ class AutonomyRepository:
                 raise AutonomyConflict("autonomy_binding_changed")
             return desired
 
-    async def accept_host_proposal(
+    async def accept_host_proposal(  # noqa: C901, PLR0912
         self,
         *,
         proposal_id: str,

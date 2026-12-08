@@ -105,7 +105,7 @@ class MainAgentTurnService:
             manifest_revision=contract.revision,
         )
 
-    async def compose(
+    async def compose(  # noqa: C901
         self,
         *,
         inbound: InboundMessage | None,
@@ -184,7 +184,7 @@ class MainAgentTurnService:
                 max(observed.visible_event_ids, default=0),
             )
 
-            async def commit_projection() -> None:
+            async def commit_projection() -> None:  # noqa: C901, PLR0912
                 nonlocal projection_closed
                 sequence = dispatch_request()
                 if sequence is None:
@@ -288,7 +288,7 @@ class MainAgentTurnService:
                     await prepared.repository.invalidate_view(view_key, reason="capacity")
                     projection_closed = True
 
-            async def observation_boundary(known: frozenset[int]) -> ContextBoundary | None:
+            async def observation_boundary(known: frozenset[int]) -> ContextBoundary | None:  # noqa: C901
                 # This reader runs only when the original loop already has a next
                 # request to make. It neither wakes a Work nor refreshes its prefix.
                 nonlocal observation_watermark
@@ -368,7 +368,7 @@ class MainAgentTurnService:
                 committed = False
                 committed_inputs: list[OrdinaryContextInput] = []
 
-                async def prepare_boundary(
+                async def prepare_boundary(  # noqa: C901
                     business_inputs: bool = False,
                     inputs: tuple[OrdinaryContextInput, ...] = ordinary_candidates,
                 ) -> PreparedContextBoundary:

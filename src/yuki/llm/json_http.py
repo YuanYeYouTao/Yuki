@@ -243,7 +243,7 @@ class JSONHTTPProvider(LLMProvider):
         if response is not None:
             await record_http_response(response)
 
-    async def _post(
+    async def _post(  # noqa: C901, PLR0912
         self, prepared: _PreparedHTTP, *, retry: bool = False
     ) -> tuple[httpx.Response, Any]:
         async with trace_span("provider", prepared.metadata(self.protocol)):
@@ -330,7 +330,7 @@ class JSONHTTPProvider(LLMProvider):
                 )
         return response, body
 
-    async def complete(self, request: ChatRequest) -> ChatResponse:
+    async def complete(self, request: ChatRequest) -> ChatResponse:  # noqa: C901
         if not request.model or (self._api_key_env != "" and not self._api_key):
             raise LLMConfigurationError("LLM is not configured")
         started = time.perf_counter()

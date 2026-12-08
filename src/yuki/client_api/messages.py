@@ -100,7 +100,7 @@ class ClientMessages:
                 "replay": True,
             }
 
-    async def submit(
+    async def submit(  # noqa: C901
         self,
         principal: ClientPrincipal,
         request_id: str,

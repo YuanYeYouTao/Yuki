@@ -84,7 +84,7 @@ class ModelProfileCatalog(BaseModel):
     search: SearchConnection | None = None
 
     @model_validator(mode="after")
-    def _validate_routes(self) -> ModelProfileCatalog:
+    def _validate_routes(self) -> ModelProfileCatalog:  # noqa: C901, PLR0912
         if self.search_connection is not None and self.search_connection not in self.profiles:
             raise ValueError("search connection references an unknown model connection")
         for configured_profile in self.profiles.values():

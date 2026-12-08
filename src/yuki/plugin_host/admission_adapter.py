@@ -120,7 +120,7 @@ class PluginAdmissionSignalAdapter:
             async with asyncio.timeout(self._timeout):
                 async with self._scope(plugin_id, message, origin, runtime):
                     signal = await _invoke_provider(registration.provider, signal_context)
-        except Exception:
+        except Exception:  # noqa: BLE001
             logger.debug("plugin admission signal failed: plugin_id=%s", plugin_id, exc_info=True)
             return None
         if signal is None:

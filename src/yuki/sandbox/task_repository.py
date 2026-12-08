@@ -27,7 +27,7 @@ class SandboxTaskRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
 
-    async def prepare(
+    async def prepare(  # noqa: C901
         self,
         request_id: str,
         arguments: dict[str, Any],

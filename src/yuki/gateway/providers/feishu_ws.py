@@ -142,7 +142,7 @@ class FeishuWebSocket:
                     raise
                 except PermissionError:
                     raise
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     self.last_error_category = type(exc).__name__
                     logger.warning("feishu_connection_lost category=%s", type(exc).__name__)
                 finally:
@@ -150,7 +150,7 @@ class FeishuWebSocket:
                 await self._reconnect()
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self.last_error_category = type(exc).__name__
             logger.error("feishu_connection_stopped category=%s", type(exc).__name__)
 
@@ -163,7 +163,7 @@ class FeishuWebSocket:
                 return
             except PermissionError:
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 self.last_error_category = type(exc).__name__
                 logger.warning("feishu_reconnect_failed category=%s", type(exc).__name__)
             attempts += 1
@@ -195,7 +195,7 @@ class FeishuWebSocket:
             await self._connection.send(frame.SerializeToString())
             await asyncio.sleep(self._config["PingInterval"])
 
-    async def handle_frame(self, message: bytes) -> None:
+    async def handle_frame(self, message: bytes) -> None:  # noqa: C901
         frame = Frame.FromString(message)
         headers = {item.key: item.value for item in frame.headers}
         if frame.method == 0:
@@ -228,7 +228,7 @@ class FeishuWebSocket:
                 await self.handler(json.loads(payload))
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             code = 500
             logger.error("feishu_event_admission_failed category=%s", type(exc).__name__)
         frame.headers.add(key="biz_rt", value=str(int((time.monotonic() - started) * 1000)))

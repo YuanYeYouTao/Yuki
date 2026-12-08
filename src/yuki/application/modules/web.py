@@ -217,7 +217,7 @@ class WebModule:
         self._invocations = invocations
         self._provider: HotWebSearchProvider | None = None
 
-    def prepare(
+    def prepare(  # noqa: C901, PLR0912
         self,
         catalog: ModelProfileCatalog | None,
         clients: ModelClientPool | None,

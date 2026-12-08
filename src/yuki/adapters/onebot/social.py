@@ -104,7 +104,7 @@ class OneBotSocialOperations:
             except OSError:
                 logging.getLogger(__name__).exception("social_transfer_cleanup_failed")
 
-    async def send(
+    async def send(  # noqa: C901
         self, handle: object, target: TransportTarget, message: TransportMessage
     ) -> TransportReceipt:
         bot = cast(Any, handle)

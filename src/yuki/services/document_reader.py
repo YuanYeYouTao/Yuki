@@ -51,7 +51,7 @@ def _xml(archive: zipfile.ZipFile, name: str) -> Element:
     return fromstring(archive.read(name), forbid_dtd=True)
 
 
-def read_document(path: Path, suffix: str, limit: int, page_limit: int) -> dict[str, object]:
+def read_document(path: Path, suffix: str, limit: int, page_limit: int) -> dict[str, object]:  # noqa: C901, PLR0912
     """Return a bounded prefix with explicit coverage; input is a private temp file."""
     chunks: list[str] = []
     size = 0
@@ -196,7 +196,7 @@ def main() -> None:
     logging.disable(logging.CRITICAL)
     try:
         result = read_document(Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         category = str(exc) if isinstance(exc, ValueError) else "document_unreadable"
         safe_categories = {
             "encrypted_document",

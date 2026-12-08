@@ -64,7 +64,7 @@ class ChatPreparationTimings:
         }
         try:
             await record_trace("chat_preparation", payload)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning("chat_preparation_trace_failed category=%s", type(exc).__name__)
 
 

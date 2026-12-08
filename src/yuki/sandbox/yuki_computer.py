@@ -300,7 +300,7 @@ class Screen:
             )
         return result
 
-    def execute(
+    def execute(  # noqa: C901, PLR0912
         self,
         args: dict[str, Any],
         root: Path,
@@ -532,7 +532,7 @@ class Screen:
             cdp.Image(image, "image/jpeg", size[0], size[1]),
         )
 
-    def deliver(
+    def deliver(  # noqa: C901, PLR0912
         self,
         parsed: Any,
         args: dict[str, Any],
@@ -712,7 +712,7 @@ class Screen:
             try:
                 module = importlib.import_module("yuki_accessibility")
                 self.atspi = module.Accessibility()
-            except Exception as error:  # the library, the bus or the import
+            except Exception as error:  # the library, the bus or the import  # noqa: BLE001
                 raise cdp.Failure(no_accessibility(str(error))) from None
         return self.atspi
 
@@ -840,7 +840,8 @@ class Screen:
             return cast(
                 dict[str, str], atspi.at(self.pid(deadline, identity), rect, x, y, deadline)
             )
-        except Exception:  # no AT-SPI, no process, a hung app: the input still runs (R6, R7)
+        # No AT-SPI, no process, a hung app: the input still runs (R6, R7).
+        except Exception:  # noqa: BLE001
             return None
 
     def window_at(
@@ -851,7 +852,7 @@ class Screen:
         for identity in reversed(re.findall(r"0x[0-9a-f]+", listed.partition("#")[2])):
             try:
                 rect = self.geometry(deadline, identity)
-            except Exception:
+            except Exception:  # noqa: BLE001
                 continue
             if rect[0] <= x < rect[0] + rect[2] and rect[1] <= y < rect[1] + rect[3]:
                 return identity, rect
@@ -1120,7 +1121,7 @@ def handle(
         )
     except cdp.Failure as failure:
         return failure.result, None
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         # One request's unforeseen failure answers that request and is logged;
         # the driver keeps serving instead of taking the whole desktop down.
         traceback.print_exc()
@@ -1136,7 +1137,7 @@ def unchecked() -> None:
     """Read actions never consult the control lease."""
 
 
-def serve(root: Path, endpoint: str, downloads: str, display: str | None) -> None:
+def serve(root: Path, endpoint: str, downloads: str, display: str | None) -> None:  # noqa: C901
     driver = root / "driver"
     requests, taken, results = driver / "requests", driver / "taken", driver / "results"
     for directory in (requests, taken, results):

@@ -246,7 +246,7 @@ class PluginManager:
                 self._active = False
                 try:
                     await self._stop_running_unlocked()
-                except BaseException as cleanup:
+                except BaseException as cleanup:  # noqa: BLE001
                     original.add_note(f"plugin_start_cleanup_failed:{type(cleanup).__name__}")
                 raise
 
@@ -262,14 +262,14 @@ class PluginManager:
             try:
                 record = await self._installations.get(plugin_id)
                 final_status = "approved" if record is not None and record.enabled else "disabled"
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001
                 if failure is None:
                     failure = exc
                 else:
                     failure.add_note(f"plugin_shutdown_failed:{plugin_id}:{type(exc).__name__}")
             try:
                 await self._stop_one_unlocked(plugin_id, final_status=final_status)
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001
                 if failure is None:
                     failure = exc
                 else:
@@ -588,13 +588,13 @@ class PluginManager:
             if loaded is not None:
                 self._loader.unload(loaded)
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             if loaded is not None:
                 self._loader.unload(loaded)
             await self._record_start_failure(plugin_id, type(exc).__name__)
             return None
 
-    async def _start_one_unlocked(self, plugin_id: str) -> bool:
+    async def _start_one_unlocked(self, plugin_id: str) -> bool:  # noqa: C901, PLR0912
         if plugin_id in self._running:
             return True
         available = self._available.get(plugin_id)
@@ -661,7 +661,7 @@ class PluginManager:
                     start_called=start_called,
                 )
                 await self._installations.set_status(plugin_id, status="approved")
-            except BaseException as cleanup:
+            except BaseException as cleanup:  # noqa: BLE001
                 original.add_note(f"plugin_start_cleanup_failed:{type(cleanup).__name__}")
             raise
         except Exception as exc:
@@ -670,7 +670,7 @@ class PluginManager:
                     await self._rollback_start_unlocked(
                         plugin_id, loaded, context=context, start_called=start_called
                     )
-                except BaseException as cleanup:
+                except BaseException as cleanup:  # noqa: BLE001
                     exc.add_note(f"plugin_start_cleanup_failed:{type(cleanup).__name__}")
                 raise
             error_category = (
@@ -705,7 +705,7 @@ class PluginManager:
                     try:
                         async with asyncio.timeout(self._stop_timeout):
                             await loaded.instance.stop()
-                    except (Exception, asyncio.CancelledError) as exc:
+                    except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001
                         logger.warning(
                             "plugin_start_rollback_stop_failed plugin_id=%s error_category=%s",
                             plugin_id,
@@ -749,12 +749,12 @@ class PluginManager:
         failure: BaseException | None = None
         try:
             await self._installations.set_status(plugin_id, status="stopping")
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001
             failure = exc
         try:
             error_category, cancellation = await _complete(self._stop_managed(plugin_id, managed))
             failure = failure or cancellation
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001
             if failure is None:
                 failure = exc
             else:
@@ -807,7 +807,7 @@ class PluginManager:
             return
         try:
             callback(plugin_id)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "plugin_extension_deactivate_failed plugin_id=%s error_category=%s",
                 plugin_id,
@@ -823,7 +823,7 @@ class PluginManager:
         try:
             async with asyncio.timeout(self._stop_timeout):
                 await close()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "plugin_context_stop_failed plugin_id=%s error_category=%s",
                 context.plugin_id,
@@ -945,7 +945,7 @@ class PluginManager:
                 error_category=error_category,
                 detail=detail,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "plugin_audit_failed plugin_id=%s operation=%s error_category=%s",
                 plugin_id,

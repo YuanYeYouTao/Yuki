@@ -85,10 +85,13 @@ src = ["src", "tests"]
 extend-exclude = ["docs/operations/external-agent-phase2-experiments"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "ASYNC", "RUF"]
+# C901 / PLR0912 / BLE001 gate src only. Functions and blind excepts that predate the
+# gate carry a `# noqa` baseline (#811), so only new ones fail.
+select = ["E", "F", "I", "UP", "B", "ASYNC", "RUF", "C901", "PLR0912", "BLE001"]
 ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.per-file-ignores]
+"!src/**" = ["BLE001", "C901", "PLR0912"]
 "migrations/versions/*.py" = ["E501"]
 
 [tool.importlinter]

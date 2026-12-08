@@ -315,7 +315,7 @@ class ChatService:
 
         self._plugin_tools = service
 
-    def _build_tool_registry(self, runtime: ToolRuntime) -> ToolProviderRegistry:
+    def _build_tool_registry(self, runtime: ToolRuntime) -> ToolProviderRegistry:  # noqa: C901
         """Adapt every domain service once; execution later uses bindings only."""
 
         registry = ToolProviderRegistry()
@@ -688,7 +688,7 @@ class ChatService:
             )
             return await self._respond(inbound, identity, profile, content, sender, **arguments)
 
-    async def _respond(
+    async def _respond(  # noqa: C901
         self,
         inbound: InboundMessage,
         identity: ConversationScope,
@@ -1158,7 +1158,7 @@ class ChatService:
             )
         return current
 
-    def _context_validator(
+    def _context_validator(  # noqa: C901
         self,
         version: ConversationReadVersion | None,
         upstream: Callable[[], Awaitable[None]] | None = None,

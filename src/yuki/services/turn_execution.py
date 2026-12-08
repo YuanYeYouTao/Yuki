@@ -158,7 +158,7 @@ class _PrimaryDispatch:
         with model_dispatch_guard(self.admit):
             return await self.execute()
 
-    async def admit(self) -> None:
+    async def admit(self) -> None:  # noqa: C901, PLR0912
         self.runner._check_request_media_budget(self.carried_media, self.runtime, self.tools)
         await self.runner._validate_tool_media(self.tools, self.runtime, self.selected_media)
         # The executor invokes this only after real admission.
@@ -269,7 +269,7 @@ class TurnExecution:
             control=runtime.work_control,
         )
 
-    async def activate(self) -> AgentRunResult:
+    async def activate(self) -> AgentRunResult:  # noqa: C901, PLR0912
         if self.runtime.fixed_tools is not None:
             self.state.fixed_definitions = self.runtime.fixed_tools
         elif self.runner.main_contract is not None:
@@ -366,7 +366,7 @@ class TurnExecution:
         assert isinstance(result, AgentRunResult)
         return result
 
-    async def restore_compact_receipt(self) -> AgentRunResult | None:
+    async def restore_compact_receipt(self) -> AgentRunResult | None:  # noqa: C901, PLR0912
         """Reuse ordinary maintenance by its internal execution owner."""
         from yuki.conversation.frozen_fragments import FrozenFragments
         from yuki.runtime.work_journal import JournalUnavailable, decode_transcript
@@ -552,7 +552,7 @@ class TurnExecution:
                 return End(waiting)
         return None
 
-    async def request(self, request_index: int) -> ChatResponse | End:
+    async def request(self, request_index: int) -> ChatResponse | End:  # noqa: C901, PLR0912
 
         if self.tools is not None:
             self.tools.refresh_catalog(self.runtime)
@@ -831,7 +831,7 @@ class TurnExecution:
         self.initial_messages = (*initial[:-1], *hosts, initial[-1], *current_inputs)
         return True
 
-    async def prepare_request(
+    async def prepare_request(  # noqa: C901
         self,
         request_index: int,
         native_definitions: tuple[NativeToolDefinition, ...],
@@ -982,7 +982,7 @@ class TurnExecution:
     def _prepare_capacity(self, request: ChatRequest) -> PreparedModelInput:
         return self.runner._models.prepare_capacity(self.runner._task, self._carry_media(request))
 
-    async def compact_current(
+    async def compact_current(  # noqa: C901, PLR0912
         self,
         request_index: int,
         request: ChatRequest,
@@ -1493,7 +1493,7 @@ class TurnExecution:
             reused_count=self.state.coordinated.reused_count,
         )
 
-    async def finish_tool_turn(
+    async def finish_tool_turn(  # noqa: C901
         self, request_index: int, response: ChatResponse, _outcome: ToolBatchOutcome
     ) -> TurnDecision:
 

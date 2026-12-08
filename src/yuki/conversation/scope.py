@@ -27,7 +27,7 @@ class ConversationTurnSnapshot:
     automation_run_id: int | None = None
     proactive_turn_id: str | None = None
 
-    def __post_init__(self) -> None:
+    def __post_init__(self) -> None:  # noqa: C901
         if not isinstance(self.conversation_id, str) or not self.conversation_id.strip():
             raise ValueError("conversation_id must be nonempty")
         if not self.scope_key:

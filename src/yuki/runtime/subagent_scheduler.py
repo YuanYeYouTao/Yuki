@@ -84,7 +84,7 @@ class SubagentScheduler:
             self.last_error = category if isinstance(category, str) else None
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self.last_error = type(exc).__name__
             logger.warning("subagent_run_failed category=%s", self.last_error)
         finally:
@@ -99,7 +99,7 @@ class SubagentScheduler:
                 ):
                     try:
                         await maintain()
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001
                         self.last_error = type(exc).__name__
                         logger.warning(
                             "subagent_scheduler_failed phase=%s category=%s",
@@ -138,7 +138,7 @@ class SubagentScheduler:
                     )
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 self.last_error = type(exc).__name__
                 logger.warning("subagent_scheduler_failed category=%s", self.last_error)
             await asyncio.sleep(1)

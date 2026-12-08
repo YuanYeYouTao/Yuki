@@ -464,7 +464,7 @@ class PluginNotificationRepository:
         )
         return receipt
 
-    async def _publish_once(
+    async def _publish_once(  # noqa: C901, PLR0912
         self,
         *,
         plugin_id: str,
@@ -1287,7 +1287,7 @@ class PluginNotificationRepository:
             row.lease_until = now + timedelta(seconds=OUTBOX_LEASE_SECONDS)
             row.updated_at = now
 
-    async def require_agent_reply_ready(self, item: OutboxRecord) -> str:
+    async def require_agent_reply_ready(self, item: OutboxRecord) -> str:  # noqa: C901
         """Return the frozen effect-gate key after an exact delivery-time fence."""
 
         category: str | None = None
@@ -1385,7 +1385,7 @@ class PluginNotificationRepository:
                 return None
             return grant.canonical_created_by_person_id
 
-    async def load_background_context(
+    async def load_background_context(  # noqa: C901, PLR0912
         self, job: BackgroundTurnJobRecord, *, work_id: str | None = None
     ) -> QueuedCanonicalContext:
         """Read the original scene under its Job attempt or retained Work ownership."""
@@ -1789,7 +1789,7 @@ async def _turn_fence_category(
     return None
 
 
-async def require_queued_work_readable(session: AsyncSession, row: object) -> None:
+async def require_queued_work_readable(session: AsyncSession, row: object) -> None:  # noqa: C901
     """Authorize the original actor separately from the current receiving subject."""
 
     await require_person_source(session, getattr(row, "source_person_id", None))

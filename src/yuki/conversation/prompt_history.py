@@ -233,7 +233,7 @@ class PromptHistorySource:
     ) -> EventPromptReferences:
         return self.references.capture(through_event_id=through_event_id, extra_events=extra_events)
 
-    def _excluded_groups(
+    def _excluded_groups(  # noqa: C901
         self, current_event_id: int | None, through_event_id: int
     ) -> dict[int, tuple[int, ...]]:
         """Recompute only the propagation window until original grouping resumes."""

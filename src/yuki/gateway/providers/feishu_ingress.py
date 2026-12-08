@@ -40,7 +40,7 @@ from yuki.services.processor import MessageProcessor
 logger = logging.getLogger(__name__)
 
 
-def normalize_message(event: dict[str, Any], client: FeishuClient) -> InboundMessage | None:
+def normalize_message(event: dict[str, Any], client: FeishuClient) -> InboundMessage | None:  # noqa: C901, PLR0912
     raw, sender = event.get("message"), event.get("sender")
     if not isinstance(raw, dict) or not isinstance(sender, dict):
         return None
@@ -325,7 +325,7 @@ class FeishuGateway:
             failure: BaseException | None = None
             try:
                 await self._websocket.close()
-            except BaseException as original:
+            except BaseException as original:  # noqa: BLE001
                 failure = original
             finally:
                 try:
@@ -335,7 +335,7 @@ class FeishuGateway:
                     await asyncio.gather(*turns, return_exceptions=True)
                     self._disconnected()
                     await self.client.close()
-                except BaseException as cleanup:
+                except BaseException as cleanup:  # noqa: BLE001
                     if failure is None:
                         failure = cleanup
                     else:
@@ -363,7 +363,7 @@ class FeishuGateway:
             "active_turns": len(self._turns),
         }
 
-    async def receive(self, payload: dict[str, Any]) -> None:
+    async def receive(self, payload: dict[str, Any]) -> None:  # noqa: C901
         header = payload.get("header") or {}
         if header.get("event_type") != "im.message.receive_v1":
             return

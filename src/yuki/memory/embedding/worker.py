@@ -74,13 +74,13 @@ class MemoryEmbeddingWorker:
                 await self.process_once()
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.error(
                     "memory_embedding_worker_iteration_failed error_category=%s",
                     type(exc).__name__,
                 )
 
-    async def process_once(self) -> int:
+    async def process_once(self) -> int:  # noqa: C901
         batch_size = min(self._claim_limit, self._provider.capabilities.max_batch_size)
         jobs = await self._jobs.claim(limit=batch_size)
         if not jobs:

@@ -603,7 +603,7 @@ class AgentToolService:
             *sandbox_tools(),
         )
 
-    async def execute(
+    async def execute(  # noqa: C901, PLR0912
         self,
         name: str,
         arguments_json: str,
@@ -960,7 +960,7 @@ class AgentToolService:
             return key, item.strip()
         return _ToolFailure("invalid_target", "target 恰含一个键：person_id、space_id 或 self=true")
 
-    async def _search_memory(
+    async def _search_memory(  # noqa: C901, PLR0912
         self,
         arguments: dict[str, Any],
         runtime: ToolRuntime,
@@ -1239,7 +1239,7 @@ class AgentToolService:
             fields["evidence_quote"] = quote
         return fields
 
-    async def _save_memory(
+    async def _save_memory(  # noqa: C901
         self, arguments: dict[str, Any], runtime: ToolRuntime
     ) -> ToolExecutionResult:
         unknown = set(arguments) - {

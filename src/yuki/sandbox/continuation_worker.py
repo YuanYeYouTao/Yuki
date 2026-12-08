@@ -41,7 +41,7 @@ class SandboxContinuationWorker:
             try:
                 await self.drain_once()
                 self._last_error = None
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 category = type(exc).__name__
                 if self._last_error != category:
                     logger.warning("sandbox_continuation_failed category=%s", category)
@@ -52,7 +52,7 @@ class SandboxContinuationWorker:
         for request_id in await self.repository.ready():
             try:
                 await self._drain_request(request_id)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 self._last_error = type(exc).__name__
                 logger.warning("sandbox_task_resume_failed category=%s", self._last_error)
             finally:

@@ -167,7 +167,7 @@ class AppGateway:
             conversation_id=conversation_id,
         )
 
-    async def receive(
+    async def receive(  # noqa: C901
         self,
         binding: IdentityBindingModel,
         conversation_id: str,

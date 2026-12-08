@@ -133,7 +133,7 @@ class DreamRepository:
         self._facts = MemoryFactRepository(database)
         self._codec = Float32VectorCodec()
 
-    async def load_candidates(
+    async def load_candidates(  # noqa: C901, PLR0912
         self,
         *,
         profile_id: int,
@@ -411,7 +411,7 @@ class DreamRepository:
             clusters, tuple(rows), person_roots=await self.person_roots(tuple(rows))
         )
 
-    async def create_run(
+    async def create_run(  # noqa: C901, PLR0912
         self,
         *,
         mode: DreamRunMode,

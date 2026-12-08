@@ -79,7 +79,7 @@ class MemoryFactService:
             await self._embedding_scheduler.schedule(
                 fact_id,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "memory_embedding_schedule_failed fact_id=%d error_category=%s",
                 fact_id,
@@ -1092,7 +1092,7 @@ class MemoryFactService:
         )
         return await self._repository.get_fact(target_fact_id, session=session)
 
-    async def resolve_conflicts(
+    async def resolve_conflicts(  # noqa: C901
         self,
         preferred_fact_id: int,
         contested_fact_ids: tuple[int, ...],

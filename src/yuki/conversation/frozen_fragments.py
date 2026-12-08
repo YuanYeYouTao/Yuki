@@ -255,7 +255,7 @@ class FrozenFragments:
             self._owner,
         )
 
-    def extend_history(
+    def extend_history(  # noqa: C901, PLR0912
         self,
         grouped: tuple[EventFragment, ...],
         individual: tuple[EventFragment, ...],

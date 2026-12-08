@@ -36,7 +36,7 @@ ACCEPTED_REASONS = {
 }
 
 
-async def recover_failure(control: WorkControl, exc: BaseException) -> ActivationOutcome:
+async def recover_failure(control: WorkControl, exc: BaseException) -> ActivationOutcome:  # noqa: C901, PLR0912
     assert control.current is not None
     observed = await control.repository.get(control.current["id"])
     if observed is not None and observed["state"] == "cancelled":
@@ -184,7 +184,7 @@ def _cancelled(control: WorkControl, current: dict[str, Any]) -> ActivationOutco
     return control.record_exit(current, ExitReason.CANCELLED)
 
 
-async def settle(control: WorkControl, *, pending_inputs: bool) -> None:
+async def settle(control: WorkControl, *, pending_inputs: bool) -> None:  # noqa: C901, PLR0912
     if control.settled or control.current is None:
         return
     await control.refresh_effects()

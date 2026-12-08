@@ -152,7 +152,7 @@ class WorkWaitRepository:
                 **({"work": managed} if managed is not None else {}),
             }
 
-    async def register(
+    async def register(  # noqa: C901, PLR0912
         self,
         lease: WorkLease,
         *,
@@ -621,7 +621,7 @@ class WorkWaitRepository:
                 conversation_id = current_conversation
                 prepared = await self.prepare_event_waits(reader, conversation_id)
 
-    async def apply_event(
+    async def apply_event(  # noqa: C901
         self,
         session: AsyncSession,
         *,
@@ -1092,7 +1092,7 @@ class WorkWaitRepository:
                 return False
         return True
 
-    async def deliver_due(self, now: float | None = None) -> int:
+    async def deliver_due(self, now: float | None = None) -> int:  # noqa: C901, PLR0912
         """Prepare conditions and completion bodies, then prove their actual source rows."""
         from copy import deepcopy
 

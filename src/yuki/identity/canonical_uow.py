@@ -391,7 +391,7 @@ class CanonicalIngressUnitOfWork:
             terms=prepared_terms,
         )
 
-    async def append_inbound(
+    async def append_inbound(  # noqa: C901, PLR0912
         self,
         message: InboundMessage,
         admitted: IngressPreAdmit,
@@ -436,7 +436,7 @@ class CanonicalIngressUnitOfWork:
         if prepared_terms is None:
             prepared_terms = await asyncio.to_thread(prepare_terms, message.text)
 
-        async def append(session: AsyncSession) -> ScopedAppendResult:
+        async def append(session: AsyncSession) -> ScopedAppendResult:  # noqa: C901, PLR0912
             # A rolled-back SQLite write must not retain its allocated integer PK.
             # The original canonical identity, payload and receipt key stay fixed.
             row = current_prepared.event

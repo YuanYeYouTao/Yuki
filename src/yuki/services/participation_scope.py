@@ -127,7 +127,7 @@ async def actor_identity(
     return lambda actor: roots.get(actor, actor)
 
 
-async def sources_current(
+async def sources_current(  # noqa: C901
     database: Database,
     item: ScopeSession,
     refs: tuple[SourceRef, ...],

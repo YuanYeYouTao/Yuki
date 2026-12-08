@@ -155,7 +155,7 @@ class Watchdog:
                 if self._enabled:
                     await self.tick()
                 self._last_error = None
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 self._last_error = type(exc).__name__
                 logger.warning("watchdog_check_failed category=%s", self._last_error)
             await asyncio.sleep(interval)
@@ -277,7 +277,7 @@ class Watchdog:
 
     # ---- planning (pure) ---------------------------------------------------------------
 
-    def _plan(
+    def _plan(  # noqa: C901, PLR0912
         self,
         now: float,
         window: float,
@@ -427,7 +427,7 @@ class Watchdog:
         for name, prefixes, check in checks:
             try:
                 await check(now, snapshot, observation)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 observation.undetermined.update(prefixes)
                 observation.present = {
                     key: facts

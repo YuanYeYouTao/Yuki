@@ -739,7 +739,7 @@ class MemoryMutationService:
             )
         return created.id
 
-    async def prepare_dream_rollback(
+    async def prepare_dream_rollback(  # noqa: C901, PLR0912
         self,
         public_id: str,
         *,
@@ -920,7 +920,7 @@ class MemoryMutationService:
             tuple(values(row) for row in result_rows),
         )
 
-    async def rollback_dream_operation(
+    async def rollback_dream_operation(  # noqa: C901, PLR0912
         self,
         *,
         public_id: str,
@@ -1277,7 +1277,7 @@ class MemoryMutationService:
             self_reflection_result=self_reflection_result,
         )
 
-    async def _prepare_self_origin(
+    async def _prepare_self_origin(  # noqa: C901, PLR0912
         self,
         request: MemoryMutationRequest,
         context: MemoryMutationContext,
@@ -1484,7 +1484,7 @@ class MemoryMutationService:
         if not result.deduplicated:
             await self._schedule_embedding_after_commit(result.new_fact_id)
 
-    async def _prepare_commit(
+    async def _prepare_commit(  # noqa: C901
         self,
         prepared: _PreparedMutation,
         *,
@@ -1548,7 +1548,7 @@ class MemoryMutationService:
             tuple(fact.id for fact in facts), targets=targets, copies=tuple(copies)
         )
 
-        async def apply(session: AsyncSession) -> MemoryMutationResult:
+        async def apply(session: AsyncSession) -> MemoryMutationResult:  # noqa: C901, PLR0912
             duplicate = await self._receipts.find(
                 idempotency_key=prepared.idempotency_key,
                 session=session,
@@ -1760,7 +1760,7 @@ class MemoryMutationService:
             await self._schedule_embedding_after_commit(result.new_fact_id)
         return result
 
-    async def _mutation_source_snapshot(
+    async def _mutation_source_snapshot(  # noqa: C901, PLR0912
         self,
         event: EventRecord | None,
         evidence: tuple[MemoryEvidenceCreate, ...],
@@ -1896,7 +1896,7 @@ class MemoryMutationService:
             and context.decision_actor_id == "yuki_self_reflection"
         )
 
-    async def _evidence_matches_conversation(
+    async def _evidence_matches_conversation(  # noqa: C901
         self,
         evidence: tuple[MemoryEvidenceCreate, ...],
         anchor: EventRecord,
@@ -1933,7 +1933,7 @@ class MemoryMutationService:
                 return False
         return True
 
-    async def mutate_validated_claim(
+    async def mutate_validated_claim(  # noqa: C901
         self,
         claim: ValidatedMemoryClaim,
         processing_context: MemoryProcessingContext,
@@ -2099,7 +2099,7 @@ class MemoryMutationService:
             await self._schedule_embedding_after_commit(result.new_fact_id)
         return result
 
-    async def _prepare(
+    async def _prepare(  # noqa: C901, PLR0912
         self,
         request: MemoryMutationRequest,
         context: MemoryMutationContext,
@@ -2314,7 +2314,7 @@ class MemoryMutationService:
             target_fingerprint=target_fingerprint,
         )
 
-    async def _apply(
+    async def _apply(  # noqa: C901, PLR0912
         self,
         prepared: _PreparedMutation,
         *,
@@ -2716,7 +2716,7 @@ class MemoryMutationService:
             return (MemoryStatus.ACTIVE,)
         return (MemoryStatus.ACTIVE, MemoryStatus.CONTESTED)
 
-    def _resolve_visibility(
+    def _resolve_visibility(  # noqa: C901
         self,
         request: MemoryMutationRequest,
         target: ResolvedSubject,
@@ -2802,7 +2802,7 @@ class MemoryMutationService:
             }:
                 raise MemoryMutationRejected("private_self_fact_cannot_be_global")
 
-    async def _validate_fact_requirements(
+    async def _validate_fact_requirements(  # noqa: C901, PLR0912
         self,
         request: MemoryMutationRequest,
         target: ResolvedSubject,

@@ -57,7 +57,7 @@ class CompletionReceiver:
                 await self.drain_once()
                 self._last_error = None
                 delay = self._poll_seconds
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 category = type(exc).__name__
                 if category != self._last_error:
                     logging.getLogger(__name__).warning(
@@ -72,7 +72,7 @@ class CompletionReceiver:
         failure: Exception | None = None
         try:
             await self.drain_peer_events()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             failure = exc
         page = await self.client.execute(
             "list_code_completions", {"after": self._cursor}, request_id="completion-read"
@@ -93,7 +93,7 @@ class CompletionReceiver:
         for event in events:
             try:
                 await self.tasks.receive(event)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 # A rejected event remains in Manager. Allow other events in this
                 # bounded page to commit; never acknowledge the rejected record.
                 failure = exc
@@ -122,7 +122,7 @@ class CompletionReceiver:
         for peer_id in await self.tasks.peers():
             try:
                 await self._drain_peer(peer_id)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 failure = exc
         if failure is not None:
             raise failure

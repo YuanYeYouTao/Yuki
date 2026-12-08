@@ -88,7 +88,7 @@ class StructuredTaskRunner:
         )
         return result
 
-    async def run_with_response(
+    async def run_with_response(  # noqa: C901, PLR0912
         self,
         *,
         task: ModelTask,

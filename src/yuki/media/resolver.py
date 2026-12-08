@@ -251,7 +251,7 @@ class MediaResolver:
                 return value
         raise gateway_error or MediaResolutionError("resource_unavailable", "语音缺少可读取资源")
 
-    async def download_attachment(
+    async def download_attachment(  # noqa: C901, PLR0912
         self,
         reference: MediaReference,
         destination: Path,
@@ -333,7 +333,7 @@ class MediaResolver:
         except TimeoutError as exc:
             raise MediaResolutionError("timeout", "图片资源下载超时") from exc
 
-    async def _download_with_redirects(
+    async def _download_with_redirects(  # noqa: C901, PLR0912
         self, raw_url: str, *, destination: Path | None = None
     ) -> DownloadedMedia | None:
         current = raw_url

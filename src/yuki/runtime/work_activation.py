@@ -109,7 +109,7 @@ async def activate_work(
 
 
 @asynccontextmanager
-async def bind_work_activation(
+async def bind_work_activation(  # noqa: C901, PLR0912
     control: WorkControl,
     *,
     finish: Callable[[WorkControl], Awaitable[None]] | None = None,
@@ -139,7 +139,7 @@ async def bind_work_activation(
                     await repository.release(lease)
                 else:
                     await release()
-            except BaseException as cleanup:
+            except BaseException as cleanup:  # noqa: BLE001
                 exc.add_note(f"activation admission release failed: {type(cleanup).__name__}")
             raise
         token = current_work_control.set(control)
@@ -192,7 +192,7 @@ async def _recover_activation(control: WorkControl, exc: BaseException) -> None:
     if control.current is not None and not control.settled and not control.recovery_deferred:
         try:
             await control.recover_failure(exc)
-        except BaseException as cleanup:
+        except BaseException as cleanup:  # noqa: BLE001
             exc.add_note(f"work recovery deferred: {type(cleanup).__name__}")
     if control.current is not None and isinstance(exc, Exception):
         if control.recovery_deferred:

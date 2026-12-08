@@ -110,7 +110,7 @@ class PluginBackgroundTurnWorker:
                     self._last_error = None
                     continue
                 self._last_error = None
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 # Claims and pre-generation admission can fail too. A retained
                 # task exception must not silently abandon the durable queue.
                 self._last_error = type(exc).__name__
@@ -123,7 +123,7 @@ class PluginBackgroundTurnWorker:
                         await self._repository.fail_turn(
                             job.id, attempt=job.attempts, error_category=self._last_error
                         )
-                    except Exception as persist_error:
+                    except Exception as persist_error:  # noqa: BLE001
                         logger.error(
                             "plugin_background_worker_recovery_failed exception_category=%s",
                             type(persist_error).__name__,
@@ -179,7 +179,7 @@ class PluginBackgroundTurnWorker:
             job = _turn_record(stored, generation=item["generation"])
         await self._execute_admitted(job, work_item=item)
 
-    async def _execute_reserved(
+    async def _execute_reserved(  # noqa: C901, PLR0912
         self,
         job: BackgroundTurnJobRecord,
         attempt: AsyncExitStack,

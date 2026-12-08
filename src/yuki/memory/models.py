@@ -499,7 +499,7 @@ def _validate_fact_lifecycle(
         raise ValueError("invalidation reason is only valid for invalidated memory facts")
 
 
-def _validate_fact_identity(
+def _validate_fact_identity(  # noqa: C901, PLR0912
     *,
     scope_type: MemoryScopeType,
     subject_user_id: str | None,

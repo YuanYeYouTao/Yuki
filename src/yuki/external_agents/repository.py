@@ -893,7 +893,7 @@ class AgentRepository:
                     )
                 )
 
-    async def receive_events(self, device_id: str, events: list[dict[str, Any]]) -> None:
+    async def receive_events(self, device_id: str, events: list[dict[str, Any]]) -> None:  # noqa: C901, PLR0912
         await self._followups(device_id, events)
         # Decode/serialize before taking the writer. No model, native RPC or network under it.
         prepared: list[tuple[dict[str, Any], str, str, Any, Any, bool]] = []
@@ -1257,7 +1257,7 @@ class AgentRepository:
                 session, row.work_id, waiting_run, prepared=prepared[row.work_id]
             )
 
-    async def connection_event(self, device_id: str, connection_id: str, online: bool) -> None:
+    async def connection_event(self, device_id: str, connection_id: str, online: bool) -> None:  # noqa: C901
         """Record transport facts in original Work inputs, never in native receipts."""
         query = (
             select(AgentOperationModel)

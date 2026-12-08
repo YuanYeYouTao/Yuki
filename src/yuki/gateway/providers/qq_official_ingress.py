@@ -140,7 +140,7 @@ def _scene(data: dict[str, Any], key: str) -> str | None:
     return None
 
 
-def normalize_message(
+def normalize_message(  # noqa: C901
     event_type: str, data: dict[str, Any], *, self_id: str
 ) -> InboundMessage | None:
     """Project one message dispatch; the quote's REFIDX_ is resolved by the gateway."""
@@ -358,7 +358,7 @@ class QQOfficialGateway:
                     await asyncio.gather(*turns, return_exceptions=True)
                     self._disconnected()
                     await self.client.close()
-                except BaseException as cleanup:
+                except BaseException as cleanup:  # noqa: BLE001
                     failure = cleanup
             return failure
 
@@ -394,7 +394,7 @@ class QQOfficialGateway:
                 await self._session()
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 category = (
                     f"close_{exc.rcvd.code}"
                     if isinstance(exc, ConnectionClosed) and exc.rcvd is not None
@@ -483,7 +483,7 @@ class QQOfficialGateway:
         elif event_type in _MESSAGE_EVENTS:
             try:
                 await self.receive(event_type, data)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 # A WebSocket event has no redelivery ACK; keep the session serving.
                 logger.error("qq_official_admission_failed category=%s", type(exc).__name__)
 
@@ -506,7 +506,7 @@ class QQOfficialGateway:
         self._connected = True
         self._last_error_category = None
 
-    async def receive(self, event_type: str, data: dict[str, Any]) -> None:
+    async def receive(self, event_type: str, data: dict[str, Any]) -> None:  # noqa: C901
         presence_id = self.connection.presence_id
         message_id = str(data["id"])
         # Full-message mode pushes Yuki's own messages back; their delivery records

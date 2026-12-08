@@ -136,7 +136,7 @@ class SelfReflectionService:
     async def wait_for_quiet(self) -> None:
         await self._models.wait_for_background_idle()
 
-    async def reflect(self, batch: SelfReflectionBatch) -> tuple[int, int]:
+    async def reflect(self, batch: SelfReflectionBatch) -> tuple[int, int]:  # noqa: C901, PLR0912
         completed = await self._repository.completed_result(batch.run_id)
         if completed is not None:
             return completed
