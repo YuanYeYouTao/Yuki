@@ -897,6 +897,22 @@ class WorkControl:
         if self.session is not None and not auxiliary:
             self.session.sequence += 1
 
+    async def admit_dispatch(self, key: str, *, charge: bool) -> bool:
+        """Admit one tool dispatch; a charged one also counts toward this activation."""
+        assert self.current is not None
+        admitted = await self.repository.admit_dispatch(
+            self.lease, self.current["id"], key, charge=charge
+        )
+        if admitted and charge:
+            self.current["tool_calls"] += 1
+            self.tools_started += 1
+        return admitted
+
+    def observe_sent_messages(self, total: int) -> None:
+        """Mirror the delivery total the writer committed for the current Work."""
+        assert self.current is not None
+        self.current["sent_messages"] = total
+
     def observe_evidence(self, evidence: dict[str, Any]) -> None:
         """Bounded view of already accepted typed facts, never a result-text decoder."""
         from yuki.runtime.effect_outcomes import recorded_tool

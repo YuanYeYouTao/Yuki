@@ -176,14 +176,9 @@ class InvocationService:
         )
         try:
             with model_detail("tool_admission"):
-                admitted = await control.repository.admit_dispatch(
-                    control.lease, control.current["id"], key, charge=charged
-                )
+                admitted = await control.admit_dispatch(key, charge=charged)
             if not admitted:
                 return await journal.effect_result(key)
-            if charged:
-                control.current["tool_calls"] += 1
-                control.tools_started += 1
         except WorkBudgetExceeded:
             await journal.record_effect(
                 key,
