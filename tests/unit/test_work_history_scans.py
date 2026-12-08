@@ -9,23 +9,29 @@ Failure cases written before the changes:
   the open-Work index;
 * privacy purge: a blob only the purged Conversation's Work referenced survives; a blob
   another Conversation's Work still references is deleted; the purge reads the whole media
-  table instead of the purged Work's references.
+  table instead of the purged Work's references;
+* domain receipt binding: an open current Work's dispatched intent is not bound; a finished
+  Work's intent is bound; the binding builds the list of every open Work in the database
+  instead of reading its own Work row.
 
 Plans come from the statements the real calls issue, explained on the same database.
 """
 
+import json
 import sqlite3
 from contextlib import closing, contextmanager
 
+import pytest
 from sqlalchemy import event, insert, select, update
 from tests.support.canonical_identity import ensure_space
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.conversation.hydrate import ensure_canonical_conversation
 from yuki.runtime.subagent_schema import children, media, media_refs
-from yuki.runtime.work_repository import WorkRepository
-from yuki.runtime.work_schema_v1 import inputs, work
+from yuki.runtime.work_repository import WorkConflict, WorkRepository
+from yuki.runtime.work_schema_v1 import effects, inputs, work
 
 
 def _work(identity, conversation, generation, state, parent=None):
@@ -215,3 +221,40 @@ async def test_privacy_purge_deletes_only_media_its_work_last_referenced(databas
     assert remaining == {"shared".ljust(64, "0"), "only-kept".ljust(64, "0")}
     plan = _plan(database, statements, "DELETE FROM runtime_work_media ")
     assert not any(step.startswith("SCAN runtime_work_media") for step in plan), plan
+
+
+async def test_domain_receipt_binds_through_its_own_work_row(database, tmp_path):
+    env = await social_env(database, tmp_path)
+    repo = WorkRepository(database)
+    lease = await repo.acquire(env.context.conversation_id, 1)
+    assert lease is not None
+    root = await repo.accept(lease, source_key="bind", source=message_source(), goal="send")
+    async with database.immediate_session() as writer:
+        await writer.execute(
+            insert(work),
+            [_work(f"other-{n}", env.context.conversation_id, 1, "running") for n in range(20)],
+        )
+    for key in ("call", "late-call"):
+        await repo.prepare_effect(
+            lease, root["id"], key, "tool", invocation={"version": 1, "revision": 0}
+        )
+        assert await repo.admit_dispatch(lease, root["id"], key, charge=False)
+
+    with _issued(database) as statements:
+        async with database.immediate_session() as writer:
+            await WorkRepository.bind_domain_receipt(writer, root["id"], "call", "social:sent")
+    async with database.read_session() as reader:
+        receipt = json.loads(
+            await reader.scalar(
+                select(effects.c.receipt_json).where(effects.c.effect_key == "call")
+            )
+        )
+    assert receipt["invocation"]["original_domain_ref"] == "social:sent"
+    plan = _plan(database, statements, "UPDATE runtime_work_effects SET")
+    assert not any(step.startswith("SCAN runtime_work") for step in plan), plan
+
+    async with database.immediate_session() as writer:
+        await writer.execute(update(work).where(work.c.id == root["id"]).values(state="completed"))
+    with pytest.raises(WorkConflict, match="effect_domain_reference_conflict"):
+        async with database.immediate_session() as writer:
+            await WorkRepository.bind_domain_receipt(writer, root["id"], "late-call", "social:x")

@@ -2221,6 +2221,7 @@ class WorkRepository:
                 effects.c.work_id == identity,
                 effects.c.work_id.in_(
                     select(work.c.id).where(
+                        work.c.id == identity,
                         work.c.state.not_in(TERMINAL),
                         work.c.generation
                         == select(CanonicalConversationModel.generation)
