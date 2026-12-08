@@ -243,6 +243,8 @@ scene/include_memories/history_limit/context_profile 读取预设或 creator_pri
 到期扫描按 `(next_run_at, id)` 用 SQL keyset 读取 128 条候选页，每页在原 writer 核验、
 领取并提交后即逐项交给现有并发执行器，不先累积整轮定义或等待前页执行结束。
 竞争使某页没有成功领取项时仍扫描下一页；租约起点认实际取得 writer 后的时间。
+所在 Conversation 的 Work 租约仍有效时不领取（`acquire` 本就会拒绝），这次发生保持到期，
+租约结束后的下一轮扫描再领取，不在等待期间每轮领取又释放。
 到点首次激活使用原版本保存的 hash；同一次发生重扫或重启不购买第二份模型/工具执行，
 不同日期保留不同 run、私有执行身份和效果。时间扫描只负责安排，WorkScheduler 负责
 实际 Work 的等待和恢复，暂停或取消未来安排不停止已经接纳的 Work。暂停期间最后一次发生
