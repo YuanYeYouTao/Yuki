@@ -38,7 +38,9 @@ async def setup_views(env, database):
         device,
         person,
         principal,
-        ClientViews(env.identity, ClientWorks(env.identity, env.gateway), traces),
+        ClientViews(
+            env.identity, ClientWorks(env.identity, env.gateway, external_agents=None), traces
+        ),
     )
 
 
@@ -168,7 +170,9 @@ async def test_lost_final_hint_disconnects_and_reconnect_sync_reads_durable_resu
     assert not database.commit_hints.subscribers
     with pytest.raises(StopAsyncIteration):
         await anext(stream)
-    restored = ClientViews(env.identity, ClientWorks(env.identity, env.gateway))
+    restored = ClientViews(
+        env.identity, ClientWorks(env.identity, env.gateway, external_agents=None)
+    )
     reconnect = restored.stream(principal)
     kind, snapshot = decode(await anext(reconnect))
     assert kind == "sync"

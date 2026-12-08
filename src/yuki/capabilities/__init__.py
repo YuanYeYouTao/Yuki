@@ -14,7 +14,6 @@ from yuki.capabilities.coordinator import (
 )
 from yuki.capabilities.invocation import ToolInvocationContext
 from yuki.capabilities.models import (
-    AuthorityContext,
     CapabilityDescriptor,
     CapabilityEffect,
     CapabilityIdempotency,
@@ -35,7 +34,6 @@ from yuki.capabilities.results import (
 )
 
 __all__ = [
-    "AuthorityContext",
     "CapabilityDescriptor",
     "CapabilityEffect",
     "CapabilityIdempotency",

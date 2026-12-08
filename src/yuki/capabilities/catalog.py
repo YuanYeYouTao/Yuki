@@ -82,9 +82,6 @@ class ToolProviderRegistry:
             raise ValueError(f"duplicate tool provider: {provider.provider_id}")
         self._providers[provider.provider_id] = provider
 
-    def unregister(self, provider_id: str) -> None:
-        self._providers.pop(provider_id, None)
-
     def providers(self) -> tuple[ToolProvider, ...]:
         return tuple(self._providers.values())
 

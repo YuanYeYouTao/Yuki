@@ -39,7 +39,6 @@ class ModelExecutionPriority(StrEnum):
     BACKGROUND = "background"
     BEST_EFFORT_BACKGROUND = "best_effort_background"
     MAINTENANCE = "maintenance"
-    REQUIRED = "required"
 
 
 class ModelCapability(StrEnum):
@@ -121,7 +120,7 @@ class ModelProfile(_FrozenModel):
     headers: dict[str, str] = Field(default_factory=dict, repr=False)
 
     @model_validator(mode="after")
-    def _validate_endpoint(self) -> ModelProfile:
+    def _validate_endpoint(self) -> ModelProfile:  # noqa: C901, PLR0912
         vendor = self.provider.casefold()
         if self.wire_options is not None:
             options = self.wire_options

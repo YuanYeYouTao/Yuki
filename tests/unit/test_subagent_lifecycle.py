@@ -13,19 +13,23 @@ from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.subagent_tools import manage_subtask, message_task, start_subtask
 from yuki.runtime.work_budget_schema import budgets
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkConflict
 from yuki.runtime.work_schema_v1 import inputs, work
+from yuki.runtime.work_source import MessageWorkSource, parse_work_source
 from yuki.runtime.work_wait import WorkWaitRepository
 
 
 async def worker_case(database, tmp_path, calls, *, close_parent=False, wait_parent=False):
     probe = await case(database, tmp_path, [])
-    database.subagents_enabled = True
     parent = probe.control
     workers = SubagentRepository(probe.repository)
     identity = await workers.start(
-        parent.lease, parent.current["id"], "original-worker", {"goal": "original child goal"}
+        parent.lease,
+        parent.current["id"],
+        "original-worker",
+        {"goal": "original child goal"},
+        admission_enabled=True,
     )
     if close_parent:
         await parent.execute("manage_task", {"action": "finish"}, "parent-complete")
@@ -46,9 +50,10 @@ async def worker_case(database, tmp_path, calls, *, close_parent=False, wait_par
         probe.repository,
         lease,
         row["source_key"],
-        json.loads(row["source_json"]),
+        parse_work_source(row["source_json"]),
         validate,
         current=row,
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     probe.control = control
     probe.runtime = replace(
@@ -71,16 +76,17 @@ async def test_child_source_and_message_body_are_encoded_before_writer(
     database, tmp_path, monkeypatch
 ):
     import yuki.runtime.subagent_repository as child_module
-    import yuki.runtime.work_repository as work_module
 
-    original_child_encode, original_work_encode = child_module.encode_json, work_module.encode_json
+    original_child_encode, original_source_encode = (
+        child_module.encode_json,
+        MessageWorkSource.encode,
+    )
     prepared = []
 
     def check_source(value):
-        if isinstance(value, dict) and "principal_kind" in value:
-            assert not database._writer.locked()
-            prepared.append("source")
-        return original_work_encode(value)
+        assert not database._writer.locked()
+        prepared.append("source")
+        return original_source_encode(value)
 
     def check_child(value):
         if isinstance(value, dict) and ("principal_kind" in value or "text" in value):
@@ -88,7 +94,7 @@ async def test_child_source_and_message_body_are_encoded_before_writer(
             prepared.append("child")
         return original_child_encode(value)
 
-    monkeypatch.setattr(work_module, "encode_json", check_source)
+    monkeypatch.setattr(MessageWorkSource, "encode", check_source)
     monkeypatch.setattr(child_module, "encode_json", check_child)
     probe, parent, workers, identity = await worker_case(database, tmp_path, ())
     body = "original child question " * 1000
@@ -153,7 +159,7 @@ async def test_worker_admission_switch_covers_both_routes_and_keeps_accepted_chi
     database, tmp_path
 ):
     probe, parent, workers, identity = await worker_case(database, tmp_path, ())
-    database.subagents_enabled = False
+    probe.control.deployment = WorkDeployment()
     direct = json.loads(
         await probe.control.execute("start_subtask", {"goal": "new child"}, "disabled-start")
     )
@@ -162,7 +168,11 @@ async def test_worker_admission_switch_covers_both_routes_and_keeps_accepted_chi
         assert list(await reader.scalars(select(children.c.work_id))) == [identity]
     # The original accepted call keeps its identity after new admission closes.
     replayed = await workers.start(
-        parent.lease, parent.current["id"], "original-worker", {"goal": "original child goal"}
+        parent.lease,
+        parent.current["id"],
+        "original-worker",
+        {"goal": "original child goal"},
+        admission_enabled=False,
     )
     assert replayed == identity
     await probe.repository.release(probe.control.lease)
@@ -177,9 +187,10 @@ async def test_worker_admission_switch_covers_both_routes_and_keeps_accepted_chi
         probe.repository,
         lease,
         row["source_key"],
-        json.loads(row["source_json"]),
+        parse_work_source(row["source_json"]),
         validate,
         current=row,
+        deployment=WorkDeployment(),
     )
     completed = json.loads(
         await resumed.execute(
@@ -197,12 +208,12 @@ async def test_worker_admission_switch_covers_both_routes_and_keeps_accepted_chi
 
 
 async def test_parent_complete_still_dispatches_original_child(database, tmp_path):
-    database.subagents_enabled = True
     calls = (
         tool("manage_task", {"action": "finish"}, "complete-parent"),
         tool("start_subtask", {"goal": "dispatch original child"}, "spawn-child"),
     )
     probe = await case(database, tmp_path, [ChatResponse("", 0, tool_calls=calls)])
+    probe.control.deployment = WorkDeployment(subagents_enabled=True)
     await run(probe)
     spawned = receipts(probe.control)["spawn-child"]
     assert spawned.get("ok") is not False, spawned
@@ -357,6 +368,7 @@ async def test_saved_child_question_wait_survives_activation_failure_or_restart(
             json.loads(original["source_json"]),
             validate,
             current=await probe.repository.get(identity),
+            deployment=WorkDeployment(),
         )
     await control.recover_failure(RuntimeError("lost activation after saved question receipt"))
     row = await probe.repository.get(identity)
@@ -425,7 +437,7 @@ async def test_foreground_manages_original_child_without_accepting_another_work(
             goal="unrelated current goal",
         )
     parent.current = unrelated_work
-    parent.settled = False
+    parent.outcome = None
     parent.ending = None
     before = await probe.repository.get(identity)
     async with database.read_session() as reader:
@@ -484,7 +496,7 @@ async def test_foreground_subagent_tools_retain_real_actor_scope(database, tmp_p
     await probe.repository.release(probe.control.lease)
     before = await probe.repository.get(identity)
     parent.current = None
-    parent.source = {**parent.source, "actor_person_id": "different-actual-person"}
+    parent.source = parent.source.model_copy(update={"actor_person_id": "different-actual-person"})
     if action == "get":
         # The directory row is visible; private progress and the child result are not.
         result = json.loads(await parent.execute("get_tasks", {"id": identity}, "get"))
@@ -515,7 +527,6 @@ async def test_question_does_not_resume_an_independently_suspended_parent(databa
 
 async def test_new_child_still_requires_an_actual_work_owner(database, tmp_path):
     probe = await case(database, tmp_path, [])
-    database.subagents_enabled = True
     probe.control.current = None
     with pytest.raises(ValueError, match="subtask_requires_current_task"):
         await start_subtask(probe.control, {"goal": "no owner"}, "start")
@@ -552,6 +563,7 @@ async def test_question_and_completion_writer_order_preserves_truth(
             json.loads(row["source_json"]),
             validate,
             current=row,
+            deployment=WorkDeployment(),
         )
         receipt = json.loads(
             await control.execute("message_task", {"text": "need decision", "ask": True}, "ask")

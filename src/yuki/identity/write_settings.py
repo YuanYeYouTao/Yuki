@@ -42,10 +42,3 @@ def configure_identity_write_settings(settings: IdentityWriteSettings | Settings
     else:
         snapshot = settings
     _SNAPSHOT = snapshot
-
-
-def reset_identity_write_settings() -> None:
-    """Clear the process snapshot. Tests use this to avoid leakage."""
-
-    global _SNAPSHOT
-    _SNAPSHOT = None

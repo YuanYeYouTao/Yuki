@@ -10,10 +10,10 @@ from typing import TYPE_CHECKING
 from yuki.admin.config_service import RuntimeConfigService
 from yuki.admin.control_resolution import ControlAccess
 from yuki.admin.models import AdminActor
-from yuki.admin.permission_catalog import PermissionCatalogService
 from yuki.automation.repository import AutomationRepository
 from yuki.automation.service import AutomationService
 from yuki.automation.worker import AutomationWorker
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.scope import runtime_conversation_key
 from yuki.conversation.scope_repository import ConversationScopeRepository
@@ -29,7 +29,7 @@ from yuki.persistence.repositories import PeopleRepository
 from yuki.plugin_host.command_adapter import PluginCommandAdapter
 from yuki.plugin_host.direct_command_router import DirectCommandMatch
 from yuki.runtime.work_repository import WorkRepository
-from yuki.services.admin.config_admin import ConfigAdminService
+from yuki.sandbox.resource_cleanup import TaskRetirement
 from yuki.services.admin.memory_admin import MemoryAdminService
 from yuki.services.admin.preference_admin import PreferenceAdminService
 from yuki.services.automation_commands import AutomationCommandHandler
@@ -38,7 +38,6 @@ from yuki.services.commands.conversation import ConversationCommands
 from yuki.services.commands.help import ADMIN_HELP, SELF_HELP
 from yuki.services.commands.memory import MemoryCommands
 from yuki.services.commands.models import ModelCommands
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.config_commands import ConfigCommandHandler
 from yuki.services.policies import CommandName
 from yuki.services.profile_commands import ProfileCommandHandler
@@ -71,8 +70,6 @@ class CommandService:
         runtime_config: RuntimeConfigService,
         memory_admin: MemoryAdminService,
         preference_admin: PreferenceAdminService,
-        config_admin: ConfigAdminService,
-        permission_catalog: PermissionCatalogService,
         conversation_scopes: ConversationScopeRepository,
         admin_operations: AdminOperations,
         admin_queries: AdminQueries,
@@ -84,8 +81,10 @@ class CommandService:
         turn_coordinator: ConversationTurnCoordinator,
         plugin_commands: PluginCommandAdapter,
         model_invocations: ModelInvocationRepository,
+        external_agents: TaskRetirement,
     ) -> None:
         self._people, self._runtime_config = people, runtime_config
+        self._external_agents = external_agents
         self._concurrency, self._turn_coordinator = concurrency, turn_coordinator
         self._plugin_commands = plugin_commands
         self._control = ControlAccess(people._database)
@@ -98,8 +97,7 @@ class CommandService:
             control=self._control,
         )
         self._config = ConfigCommandHandler(
-            config_admin=config_admin,
-            permission_catalog=permission_catalog,
+            runtime_config=runtime_config,
             operations=admin_operations,
         )
         self._automations = AutomationCommandHandler(
@@ -139,7 +137,7 @@ class CommandService:
             )
         )
 
-    async def execute(
+    async def execute(  # noqa: C901, PLR0912
         self,
         command: CommandName,
         message: InboundMessage,
@@ -194,7 +192,9 @@ class CommandService:
                 text = "该命令不接受参数，只能删除发送者本人数据。"
             else:
                 assert message.person_id is not None
-                deleted = await self._people.delete_person_id(message.person_id)
+                deleted = await self._people.delete_person_id(
+                    message.person_id, self._external_agents
+                )
                 text = (
                     "已彻底删除与你当前人物关联的人物、记忆、成员关系和可归属聊天事件。"
                     if deleted
@@ -204,8 +204,6 @@ class CommandService:
             text = await self._profiles.memory(actor=actor, argument=argument)
         elif command is CommandName.PREFERENCE:
             text = await self._profiles.preference(actor=actor, argument=argument)
-        elif command is CommandName.CAPABILITIES:
-            text = self._config.capabilities(message, argument, is_superuser=is_superuser)
         elif command is CommandName.AUTOMATION:
             text = await self._automations.execute(
                 message=message, identity=identity, argument=argument

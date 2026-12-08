@@ -11,12 +11,12 @@ from yuki.automation.repository import AutomationRepository
 from yuki.automation.service import AutomationService
 from yuki.automation.tools import AutomationToolService
 from yuki.automation.worker import AutomationWorker
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.scope_repository import ConversationScopeRepository
 from yuki.persistence.database import Database
 from yuki.runtime.work_repository import WorkRepository
 from yuki.services.chat import ChatService
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.turn_coordinator import ConversationTurnCoordinator
 from yuki.time.service import TimeContextService
 
@@ -78,6 +78,7 @@ class AutomationModule:
                 concurrency=self._concurrency,
                 work_repository=self._works,
                 bindings=self._chat.runtime.bindings,
+                deployment=self._chat.work_deployment,
             ),
         )
 

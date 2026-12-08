@@ -18,7 +18,7 @@ from yuki_participation.self_report import SelfDelta, SelfReport
 from yuki.conversation.ordinary_admission import OrdinaryAdmissionConflict
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.persistence.database import write_failure_committed
-from yuki.services.participation_identity import actor_identity
+from yuki.services.participation_scope import actor_identity
 
 
 async def test_queued_quiet_uses_current_predicate_without_collecting_actor_history(
@@ -174,7 +174,7 @@ async def test_self_target_enters_selection_only_after_actual_person_family_merg
         assert await host.ordinary.get(event.id) is None
 
         current = await host.prepare_continuation(binding)
-        identity = await actor_identity(host, item, (event.author_person_id, target))
+        identity = await actor_identity(host.database, item, (event.author_person_id, target))
         focus = item.controller.state.events[f"event:{event.id}"]
         view = item.controller.participation_view(focus, time.time(), actor_identity=identity)
         assert any(unit.binding.actor == "SELF" for unit in view.candidates)

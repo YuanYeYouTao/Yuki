@@ -6,12 +6,14 @@ import os
 import shlex
 import stat
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from tests.support.sandbox_state import state_path
 
 from yuki.sandbox.persistent import PersistentManager
 from yuki.workspace.store import WorkspaceStore
@@ -261,6 +263,45 @@ async def test_launch_never_writes_through_links_the_environment_planted(tmp_pat
         await manager.close()
 
 
+# Failure cases, written before the fix:
+# - a run directory the environment replaced with a symlink to a Manager-side directory
+#   sends prune_logs' stat and unlink of output-*.log into that directory;
+# - the same through a real run directory whose state is such a symlink;
+# - a log that is itself a symlink is unlinked;
+# - completed output in a real run directory is no longer reclaimed;
+# - a dangling link or a file where a directory belongs stops the Manager's loop.
+async def test_prune_logs_never_follows_links_the_environment_planted(tmp_path):
+    manager = manager_at(tmp_path)
+    old = time.time() - 8 * 86400
+    private = tmp_path / "manager-private"
+    (private / "state").mkdir(parents=True)
+    planted = [private / "state" / "output-0.log", private / "output-1.log"]
+    for path in planted:
+        path.write_bytes(b"manager-owned")
+        os.utime(path, (old, old))
+    root = manager.runtime_root
+    try:
+        (root / "run-link").symlink_to(private, target_is_directory=True)
+        (root / "state-link").mkdir()
+        (root / "state-link" / "state").symlink_to(private, target_is_directory=True)
+        (root / "log-link" / "state").mkdir(parents=True)
+        (root / "log-link" / "state" / "output-1.log").symlink_to(planted[1])
+        (root / "dangling").symlink_to(tmp_path / "missing", target_is_directory=True)
+        (root / "flat").write_bytes(b"not a run")
+        (root / "file-state").mkdir()
+        (root / "file-state" / "state").write_bytes(b"not a directory")
+        completed = root / "completed-run" / "state" / "output-0.log"
+        completed.parent.mkdir(parents=True)
+        completed.write_bytes(b"completed output")
+        os.utime(completed, (old, old))
+        manager.prune_logs()
+        assert [path.read_bytes() for path in planted] == [b"manager-owned"] * 2
+        assert (root / "log-link" / "state" / "output-1.log").is_symlink()
+        assert not completed.exists()
+    finally:
+        await manager.close()
+
+
 @pytest.mark.parametrize("custom_resolver", [False, True])
 async def test_recovery_preserves_installed_image_and_uses_admin_execd(
     tmp_path, monkeypatch, custom_resolver
@@ -349,7 +390,7 @@ async def test_recovery_observes_legacy_package_intent_without_new_dispatch(
             "INSERT INTO environment_jobs VALUES (?,?,?,?,?)",
             (identity, "environment_packages", None, "old-container:old-start", 0),
         )
-    state = manager.state_path(identity)
+    state = state_path(manager, identity)
     state.mkdir(parents=True)
     if native != "not_started":
         (state / "started").touch()

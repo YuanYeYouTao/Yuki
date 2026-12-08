@@ -20,6 +20,7 @@ from yuki.capabilities.coordinator import (
 from yuki.capabilities.invocation import Invocation, direct_invocations
 from yuki.capabilities.media import result_images
 from yuki.capabilities.results import ToolExecutionResult
+from yuki.concurrency import ConcurrencyManager
 from yuki.domain.messages import (
     ChatImage,
     ChatMessage,
@@ -50,7 +51,7 @@ from yuki.runtime.execution_receipts import ExecutionReceipts, current_receipts
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_control import READ_ONLY_CONTROLS, WORK_CONTROL_NAMES, WorkControl
 from yuki.runtime.work_repository import WorkCapacityError
-from yuki.services.concurrency import ConcurrencyManager
+from yuki.runtime.work_source import WorkSource
 from yuki.services.context_boundary import ContextBoundaryReader
 from yuki.services.invocation_service import BatchPlan, InvocationService
 from yuki.services.native_tool_binder import NativeToolBinder
@@ -128,7 +129,9 @@ class AgentRuntime:
     source_event_id: int | None = None
     fixed_tools: tuple[ChatTool, ...] | None = None
     manifest_revision: str = ""
-    invocation_source: dict[str, Any] | None = None
+    invocation_source: WorkSource | None = None
+    # The owning plugin Job attempt and its bound Work; Host-only, never persisted.
+    plugin_turn: dict[str, Any] | None = None
     invocation_goal: str | None = None
     visible_event_ids: Set[int] = frozenset()
     auxiliary_requests: list[int] | None = None
@@ -570,7 +573,7 @@ class AgentRunner:
 
         return await InvocationService().invoke(invocation, execute, side_effecting=True), True
 
-    async def _execute_tool_batch(
+    async def _execute_tool_batch(  # noqa: C901, PLR0912
         self,
         calls: tuple[ToolCall, ...],
         tools: AgentToolBackend | None,

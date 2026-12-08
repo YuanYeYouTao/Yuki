@@ -41,6 +41,7 @@ dev = [
     "pytest>=8.3,<9",
     "pytest-asyncio>=0.24,<1",
     "ruff>=0.8,<1",
+    "import-linter>=2.1,<3",
     "trustme>=1.2,<2",
     "types-jsonschema>=4.23,<5",
     "types-protobuf>=5,<8",
@@ -84,11 +85,47 @@ src = ["src", "tests"]
 extend-exclude = ["docs/operations/external-agent-phase2-experiments"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B", "ASYNC", "RUF"]
+# C901 / PLR0912 / BLE001 gate src only. Functions and blind excepts that predate the
+# gate carry a `# noqa` baseline (#811), so only new ones fail.
+select = ["E", "F", "I", "UP", "B", "ASYNC", "RUF", "C901", "PLR0912", "BLE001"]
 ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.per-file-ignores]
+"!src/**" = ["BLE001", "C901", "PLR0912"]
 "migrations/versions/*.py" = ["E501"]
+
+[tool.importlinter]
+root_packages = ["yuki"]
+
+# Direct imports only: these lock the reverse dependencies #810 removed, not every
+# transitive chain through repositories that still exist.
+[[tool.importlinter.contracts]]
+name = "低层包不导入应用服务层 yuki.services（#810）"
+type = "forbidden"
+source_modules = [
+    "yuki.asr",
+    "yuki.character",
+    "yuki.concurrency",
+    "yuki.domain",
+    "yuki.media",
+    "yuki.memory",
+    "yuki.web",
+]
+forbidden_modules = ["yuki.services"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "持久层不导入业务策略、外部代理与沙盒客户端（#810）"
+type = "forbidden"
+source_modules = ["yuki.persistence"]
+forbidden_modules = [
+    "yuki.admin.models",
+    "yuki.external_agents.service",
+    "yuki.memory.eligibility",
+    "yuki.memory.rebuild.models",
+    "yuki.sandbox.client",
+]
+allow_indirect_imports = true
 
 [tool.mypy]
 python_version = "3.12"
@@ -99,7 +136,7 @@ warn_unused_configs = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["nonebot.*", "nonebot_adapter_onebot.*"]
+module = ["nonebot.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

@@ -63,12 +63,13 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 
 from yuki.runtime import work_activation
 from yuki.runtime.activation_outcome import WorkActivationHandled, WorkRecoveryDeferred
 from yuki.runtime.lease_heartbeat import supervise_lease
 from yuki.runtime.work_activation import bind_work_activation
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_repository import WorkLease, WorkRepository
 from yuki.runtime.work_schema_v1 import scope
@@ -195,8 +196,17 @@ async def _activate(database, tmp_path, monkeypatch, fault) -> tuple[dict[str, A
     async def validate() -> None:
         assert await scene.valid(lease)
 
-    control = WorkControl(scene, lease, "heartbeat-773", {"trigger_event_id": 1}, validate)
-    control.current = await scene.accept(lease, source_key="heartbeat-773", source={}, goal="renew")
+    control = WorkControl(
+        scene,
+        lease,
+        "heartbeat-773",
+        message_source(trigger_event_id=1),
+        validate,
+        deployment=WorkDeployment(),
+    )
+    control.current = await scene.accept(
+        lease, source_key="heartbeat-773", source=message_source(), goal="renew"
+    )
     identity = control.current["id"]
     monkeypatch.setattr(
         work_activation,

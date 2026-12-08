@@ -9,6 +9,7 @@ from sqlalchemy import event as sql_event
 from tests.support.canonical_identity import ensure_space
 from tests.support.event_seed import seed_event
 from tests.support.semantic_participation_host_helpers import _event_and_route
+from tests.support.work_sources import message_source
 
 from yuki.conversation.canonical_db_models import (
     CanonicalConversationModel,
@@ -41,7 +42,7 @@ async def _guard(database, event):
         repository=repo,
         lease=lease,
         current=None,
-        source={},
+        source=message_source(),
         session=SimpleNamespace(event_ids=[], source_revision=0),
     )
     return WorkSourceGuard(version), control
@@ -319,9 +320,9 @@ async def test_shared_attachment_pixels_do_not_import_other_conversation_history
     from yuki.conversation.hydrate import bump_canonical_generation
     from yuki.conversation.media_service import ConversationMediaService
     from yuki.domain.conversations import ScopeType
+    from yuki.media.resolver import MediaResolver
     from yuki.sandbox.client import SandboxClient
     from yuki.services.image_preprocessor import ImagePreprocessor
-    from yuki.services.media_resolver import MediaResolver
     from yuki.workspace.inspect import WorkspaceInspector
     from yuki.workspace.service import WorkspaceService
     from yuki.workspace.store import WorkspaceStore

@@ -15,8 +15,9 @@ from yuki.persistence.database import write_failure_phase
 from yuki.runtime.activation_bindings import ActiveWorkBindings
 from yuki.runtime.activation_outcome import WorkActivationHandled, WorkRecoveryDeferred
 from yuki.runtime.lease_heartbeat import supervise_lease
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
+from yuki.runtime.work_source import WorkSource, parse_work_source
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +30,7 @@ current_work_control: ContextVar[WorkControl | None] = ContextVar(
 def _select_work_candidate(
     candidates: list[dict[str, Any]],
     source_key: str,
-    source: dict[str, Any],
+    source: WorkSource,
     *,
     work_id: str | None = None,
 ) -> dict[str, Any] | None:
@@ -42,19 +43,7 @@ def _select_work_candidate(
             # Explicit execution wakeups retain their ID; later messages cannot
             # select the owner that already handed its source to another Work.
             continue
-        previous = json.loads(candidate["source_json"])
-        if all(
-            previous.get(key) == source.get(key)
-            for key in (
-                "actor_person_id",
-                "origin",
-                "plugin_id",
-                "delegation_id",
-                "execution_boundary",
-                "principal_kind",
-                "initiative_run_id",
-            )
-        ):
+        if parse_work_source(candidate["source_json"]).scope() == source.scope():
             return candidate
     return None
 
@@ -64,7 +53,7 @@ async def work_candidate_available(
     conversation_id: str,
     generation: int,
     source_key: str,
-    source: dict[str, Any],
+    source: WorkSource,
 ) -> bool:
     """Read-only preparation hint; activation must reload under its own lease."""
     return (
@@ -81,10 +70,11 @@ async def activate_work(
     conversation_id: str,
     generation: int,
     source_key: str,
-    source: dict[str, Any],
+    source: WorkSource,
     validate: Callable[[], Awaitable[None]],
     resolve_child: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None,
     *,
+    deployment: WorkDeployment,
     work_id: str | None = None,
     bindings: ActiveWorkBindings | None = None,
     scope_key: str | None = None,
@@ -95,28 +85,31 @@ async def activate_work(
         lease = await repository.acquire(conversation_id, generation)
         if lease is None:
             raise WorkConflict("conversation_activation_busy")
-        control = WorkControl(repository, lease, source_key, source, validate, resolve_child)
+        control = WorkControl(
+            repository, lease, source_key, source, validate, resolve_child, deployment=deployment
+        )
         async with bind_work_activation(control, bindings=bindings, scope_key=scope_key):
             # Authority is reconstructed by the caller, not copied out of a prior work.
             # A different actor cannot silently take over the original actor's goal.
-            control.current = _select_work_candidate(
+            candidate = _select_work_candidate(
                 await repository.active(conversation_id, generation),
                 source_key,
                 source,
                 work_id=work_id,
             )
-            if control.current is not None and control.current["state"] != "running":
-                control.current = await repository.transition(
-                    lease,
-                    control.current["id"],
-                    control.current["revision"],
-                    "running",
-                )
+            if candidate is not None:
+                control.adopt(candidate)
+                if candidate["state"] != "running":
+                    control.adopt(
+                        await repository.transition(
+                            lease, candidate["id"], candidate["revision"], "running"
+                        )
+                    )
             yield control
 
 
 @asynccontextmanager
-async def bind_work_activation(
+async def bind_work_activation(  # noqa: C901, PLR0912
     control: WorkControl,
     *,
     finish: Callable[[WorkControl], Awaitable[None]] | None = None,
@@ -146,7 +139,7 @@ async def bind_work_activation(
                     await repository.release(lease)
                 else:
                     await release()
-            except BaseException as cleanup:
+            except BaseException as cleanup:  # noqa: BLE001
                 exc.add_note(f"activation admission release failed: {type(cleanup).__name__}")
             raise
         token = current_work_control.set(control)
@@ -199,7 +192,7 @@ async def _recover_activation(control: WorkControl, exc: BaseException) -> None:
     if control.current is not None and not control.settled and not control.recovery_deferred:
         try:
             await control.recover_failure(exc)
-        except BaseException as cleanup:
+        except BaseException as cleanup:  # noqa: BLE001
             exc.add_note(f"work recovery deferred: {type(cleanup).__name__}")
     if control.current is not None and isinstance(exc, Exception):
         if control.recovery_deferred:

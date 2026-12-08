@@ -126,12 +126,13 @@ class ConfigFileService:
         *,
         model_executor: TaskModelExecutor | None = None,
         web_module: WebModule | None = None,
+        semantic: Any = None,
     ) -> None:
         self._settings = settings
         self._catalog = catalog
         self._model_executor = model_executor
         self._web_module = web_module
-        self._semantic: Any = None
+        self._semantic = semantic
         self._lock = asyncio.Lock()
         loaded_keys = (
             read_model_secrets(settings.model_profiles_file)[1]
@@ -160,9 +161,6 @@ class ConfigFileService:
             identity.extend((connection, hashlib.sha256(key.encode()).hexdigest()))
         return tuple(identity)
 
-    def set_semantic_runtime(self, runtime: Any) -> None:
-        self._semantic = runtime
-
     @staticmethod
     def _semantic_from_raw(raw: Mapping[str, Any]) -> tuple[dict[str, Any] | None, bool]:
         if "semantic_observation" not in raw:
@@ -182,10 +180,6 @@ class ConfigFileService:
         if not valid:
             return loaded is INVALID
         return bool(loaded == section)
-
-    @property
-    def loaded_catalog(self) -> ModelProfileCatalog | None:
-        return self._catalog
 
     def _catalog_from(self, content: str) -> ModelProfileCatalog:
         settings = self._settings
@@ -216,7 +210,7 @@ class ConfigFileService:
                 raise ConfigFileError("validation_error") from None
             return profile, {**model_secret_environment(self._settings), **secrets}
 
-    async def _read_snapshot(self) -> dict[str, Any]:
+    async def _read_snapshot(self) -> dict[str, Any]:  # noqa: C901, PLR0912
         path = self._settings.model_profiles_file.absolute()
         content = await asyncio.to_thread(_read, path)
         result: dict[str, Any] = {
@@ -337,7 +331,7 @@ class ConfigFileService:
             result["error_category"] = "validation_error"
         return result
 
-    async def save(self, expected_revision: int, spec: Mapping[str, Any]) -> int:
+    async def save(self, expected_revision: int, spec: Mapping[str, Any]) -> int:  # noqa: C901, PLR0912
         async with self._lock:
             path = self._settings.model_profiles_file.absolute()
             original = await asyncio.to_thread(_read, path)
@@ -449,7 +443,7 @@ class ConfigFileService:
                     try:
                         for profile in pending_catalog.profiles.values():
                             pending_pool.get(profile)
-                    except Exception:
+                    except Exception:  # noqa: BLE001
                         await pending_pool.close()
                         pending_pool = None
                         raise ValueError("model connection unavailable") from None
@@ -537,7 +531,7 @@ class ConfigFileService:
                         await asyncio.shield(writing)
                     except asyncio.CancelledError:
                         continue
-                    except Exception:
+                    except Exception:  # noqa: BLE001
                         break
                 if not writing.cancelled():
                     writing.exception()
@@ -570,13 +564,13 @@ class ConfigFileService:
         restore_errors: list[BaseException] = []
         try:
             self._restore_file(path, original, replacement)
-        except BaseException as exc:
+        except BaseException as exc:  # noqa: BLE001
             restore_errors.append(exc)
         if secret_write is not None:
             secret_path, previous, secret_replacement = secret_write
             try:
                 self._restore_file(secret_path, previous, secret_replacement)
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001
                 restore_errors.append(exc)
         if restore_errors:
             raise restore_errors[0]

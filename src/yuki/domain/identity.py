@@ -160,11 +160,6 @@ class _CanonicalGeneration:
         if self.value < 0:
             raise ValueError(f"{type(self).__name__} value must be non-negative")
 
-    def incremented(self) -> Self:
-        """Return the next generation of the same type."""
-
-        return type(self)(self.value + 1)
-
 
 @final
 class ConversationGeneration(_CanonicalGeneration):

@@ -7,12 +7,13 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import select
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 
 from yuki.capabilities.results import ToolExecutionResult, process_receipt
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.effect_outcomes import execution_evidence
 from yuki.runtime.work_activation import current_work_control
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects
 from yuki.sandbox.task_repository import SandboxTaskRepository
@@ -25,20 +26,19 @@ async def case(database, tmp_path):
     lease = await repo.acquire(env.context.conversation_id, 1)
     async with database.read_session() as session:
         event = await session.scalar(select(ChatEventModel))
-    source = {
-        "actor_person_id": env.person,
-        "principal_kind": "person",
-        "origin": "user_message",
-        "generation": 1,
-        "trigger_event_id": event.id,
-        "bot_user_id": env.bot.self_id,
-        "presence_id": env.presence,
-    }
+    source = message_source(
+        actor_person_id=env.person,
+        principal_kind="person",
+        generation=1,
+        trigger_event_id=event.id,
+        bot_user_id=env.bot.self_id,
+        presence_id=env.presence,
+    )
 
     async def valid():
         assert await repo.valid(lease)
 
-    control = WorkControl(repo, lease, "acp-owner", source, valid)
+    control = WorkControl(repo, lease, "acp-owner", source, valid, deployment=WorkDeployment())
     control.current = await repo.accept(
         lease, source_key="acp-owner", source=source, goal="delegate"
     )

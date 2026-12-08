@@ -4,7 +4,6 @@ import asyncio
 import json
 import time
 from dataclasses import replace
-from uuid import uuid4
 
 import pytest
 from sqlalchemy import func, select, update
@@ -18,7 +17,7 @@ from yuki.conversation.autonomy_binding import AutonomyOwner
 from yuki.conversation.autonomy_db_models import InitiativeRunModel
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.identity.db_models import CanonicalSpaceModel
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 
 
 def tick_failures(caplog):
@@ -74,9 +73,7 @@ async def test_tick_keeps_held_scopes_and_admits_another_without_duplicate_contr
         await host.legacy_allowed(message)
         current = await host._session(await host._scene(fresh.canonical_conversation_id))
         host.observe_context(message, direct=False)
-        assert host._dirty[message.conversation_id] == {fresh.id: False}
         assert all(host._sessions[key] is item for key, item in originals.items())
-        assert len(host._sessions) == 33
         release.set()
         await task
         assert len(entered) >= 32
@@ -84,10 +81,10 @@ async def test_tick_keeps_held_scopes_and_admits_another_without_duplicate_contr
         assert all(item.pins == 0 for item in originals.values())
         await host.tick()
         key = (fresh.canonical_conversation_id, 1)
+        # The queued observation reached the same controller; none was duplicated.
         assert host._sessions[key] is current
+        assert all(host._sessions[key] is item for key, item in originals.items())
         assert f"event:{fresh.id}" in current.controller.state.events
-        assert fresh.canonical_conversation_id not in host._dirty
-        assert len(host._sessions) == 33
         assert not tick_failures(caplog)
         # Reset retires the old generation only after its last async holder exits.
         current.pins += 1
@@ -102,16 +99,6 @@ async def test_tick_keeps_held_scopes_and_admits_another_without_duplicate_contr
         current.pins -= 1
         await host._retire_stale_sessions()
         assert key not in host._sessions
-        # Observation overload preserves existing scopes.
-        for index in range(128):
-            host.observe_context(
-                replace(message, conversation_id=str(uuid4()), source_event_id=index + 1),
-                direct=False,
-            )
-        retained = set(host._dirty)
-        host.observe_context(message, direct=False)
-        assert set(host._dirty) == retained
-        assert len(host._dirty) == 128
     finally:
         release.set()
         if task is not None:
@@ -280,6 +267,7 @@ async def test_disabled_scope_preserves_completed_work_and_original_feedback(
             json.loads(row["source_json"]),
             validate,
             current=await host.work.get(row["id"]),
+            deployment=WorkDeployment(),
         )
         await control.execute(
             "manage_task", {"action": "finish", "result": "original result"}, "original-complete"

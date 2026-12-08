@@ -69,7 +69,7 @@ class AdminChatCommands:
         self.control, self.config = control, config
         self.profiles, self.memory, self.models = profiles, memory, models
 
-    async def execute(
+    async def execute(  # noqa: C901, PLR0912
         self,
         principal: ControlPrincipal,
         actor: AdminActor,

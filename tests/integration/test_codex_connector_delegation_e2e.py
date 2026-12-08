@@ -155,7 +155,7 @@ async def test_codex_delegation_settles_from_the_native_terminal(bridge, tmp_pat
             catalog = await bridge.service.catalog(bridge.env.person)
             instance = next(item for item in catalog["instances"] if item["online"])
             sessions = await bridge.service.execute(
-                {"action": "list", "instance_id": instance["id"]}, "list", bridge.source
+                {"action": "list", "instance_id": instance["id"]}, "list", bridge.actor
             )
             session = sessions["sessions"][0]["id"]
             async with accepted_work(bridge) as control:

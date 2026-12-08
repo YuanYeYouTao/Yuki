@@ -243,6 +243,8 @@ scene/include_memories/history_limit/context_profile 读取预设或 creator_pri
 到期扫描按 `(next_run_at, id)` 用 SQL keyset 读取 128 条候选页，每页在原 writer 核验、
 领取并提交后即逐项交给现有并发执行器，不先累积整轮定义或等待前页执行结束。
 竞争使某页没有成功领取项时仍扫描下一页；租约起点认实际取得 writer 后的时间。
+所在 Conversation 的 Work 租约仍有效时不领取（`acquire` 本就会拒绝），这次发生保持到期，
+租约结束后的下一轮扫描再领取，不在等待期间每轮领取又释放。
 到点首次激活使用原版本保存的 hash；同一次发生重扫或重启不购买第二份模型/工具执行，
 不同日期保留不同 run、私有执行身份和效果。时间扫描只负责安排，WorkScheduler 负责
 实际 Work 的等待和恢复，暂停或取消未来安排不停止已经接纳的 Work。暂停期间最后一次发生
@@ -271,6 +273,23 @@ wait ID 的 delivered/expired 及尚待处理的原 signal，将 Work 续回 que
 任何下一条消息都会唤醒。子任务用 `message_task(ask=true, text=问题)` 通过父子通信提问并等待父任务回答（状态 waiting_parent），无需再单独提问。
 恢复先读 accepted_control，配齐原调用后由同一 writer 收尾，不再购买模型确认完成；没有持久响应的丢进程请求不自动重购。真实输入和目标修改沿原边界接续。
 已有 Work 的控制调用使用原 InvocationService 的 T1/T2/T3 保存调用与回执，不扣业务工具预算。原响应中明确未派发的尾部沿原调用键接续；已派发未知调用、旧未执行终结回执不因升级取得重派资格。合同变更在合法新链应用，旧已付请求、公共历史和固定前缀原件保持不变。
+
+Work.state 的写入由 `runtime/work_repository.py` 的 `move_work` 构造（例外见本节末），
+`rg -n "move_work\(" src` 列出这些 writer。每次写入都把 revision 加一并更新 updated；各 writer 保留自己的租约、CAS 和
+允许离开的状态等条件。持本次 activation 租约的结算走 `commit_state`，它把一组结算规则放在
+同一次写入里：晚到业务输入推迟终结、所属执行推迟完成、等待兑现续回 queued、accepted_control
+清理与 sync_result 转存、failed/cancelled 撤销所属执行、子 Work 结束后通知父 Work。其他 writer
+不持该租约，按各自的事实写入，不套用这组规则：
+
+- 管理：`manage_work`、子树撤权 `stop_owned_execution`，以及插件后台 Job 结束时关闭原 Work。
+- 唤醒：辅助通知（`deliver_notices`）与外部执行回调共用 `wake_unwaited`，把没有 active wait 的
+  `waiting_external` Work 入队。等待兑现、原生请求、输入准备与丢弃、`resettle_deferred`、
+  父子业务消息和显式 resume 各有入口。
+- 原生执行者：委派与观察记录按原生事实确定性结算（`Delegations`、接续回合、`manage_external`）。
+
+只改 checkpoint、计数、parent、归档清空或只改 reason 的写入直接用 `update(work)`，不推进 revision。
+不经 `move_work` 写 state 的例外：工作者取得租约（`SubagentRepository.acquire`）时置 running
+或按过时 generation 取消，这两处不推进 revision。
 
 0110 一次升级将有真实高层要求的旧定义发布为干净 Main 任务，固定提醒原文和目标完整
 保留。不能恢复真实目标的多步骤、插件或模板定义停止未来安排并作为原件存档。
@@ -467,6 +486,15 @@ epoch；模型原请求链不变。公共检查点不覆盖这条新输入，保
 已占用或过时代际的作用域领取、失效租约的续期和释放可只读拒绝；真实变更仍使用原
 writer 与执行时的 owner/fence/generation/期限条件，不以锁外读取代替 CAS。
 
+Work 来源（`runtime_work.source_json`）只有 `runtime/work_source.py` 的判别联合一种形状：
+普通消息、SELF、自动化、插件后台回合、插件主调用、迁移 0060 停用的旧入口，以及七天工作者归档
+释放后存下的空对象 `{}`（已释放来源：不指名任何人，不授权，也不恢复）。入口按类型写入，
+读者在读取原行处解析一次，之后只按字段使用；未知 owner/origin 或已知字段类型不符是解析错误，
+该 Work 不被激活或恢复，原行保持不变。旧行的退役键原样读出、原样写回。外部 Agent 操作、
+沙盒任务与表情意图各自保存的来源是另一份记录，不属于此形状。外部 Agent 操作在激活内由该 Work
+记录的 Person 行事，Work 未记录时才用调用方给出的 Person（SELF 两者都没有）；激活外由调用方
+显式给出 Person。操作记录的调用方事实（如回答渠道）只作溯源，不参与授权。
+
 未决私有协议恢复在公共历史准备前核原 journal、固定合同和持久来源依赖；合法时复用原
 协议，不准备最终不会派发的新公共窗口。已配对的根 Work 按上文以当前公共组合 `rebase_business`，
 最近一次私有 compact 检查点仍归原 Work，随 Work 材料进入新链。整理在完整往返边界建立新链，来源冲突不重购已付响应。
@@ -599,7 +627,8 @@ Executor 不在同一物理 attempt 前重复调用它。原 Work source guard �
 update 改写。版本已失效则按下述抢占处理，不接纳。只由 `send` 与 Work 控制
 （`get_tasks`、`manage_task`、`start_subtask`、`message_task`、`wait`）组成的批次、无工具的轮次和群聊不接纳；
 批次中有模型自己的 `manage_task` start 或 resume 时同样不接纳，让 resume 沿中性前台把用户消息交回原 Work 原链。
-接纳后新消息经 `preserve_active` 进入该 Work：同批尚未执行的副作用调用返回
+接纳后新消息经 `preserve_active` 进入该 Work（本进程该会话尚无输入版本时，例如重启后恢复的
+插件或 SDK Work 已绑定，第一条消息照常开出版本 1，没有可保留的旧版本）：同批尚未执行的副作用调用返回
 `new_input_before_execution`，下一次请求前接入新输入，收尾回复遇新输入重做，不另开 Main。
 版本核对与接纳提交之间到达的新输入已推进版本，但不取消已受保护的旧轮，它在旧轮结束后
 作为独立 Main 处理。插话只在激活期间进入同一执行：Work 处于 queued、waiting_external
@@ -608,7 +637,7 @@ update 改写。版本已失效则按下述抢占处理，不接纳。只由 `se
 静默，现在由 WorkScheduler 后台沿原 journal 继续。接纳后再 `manage_task(action=start)` 会得到
 `work_already_active_use_update`，有新输入时才另排独立 Work。
 
-输入版本只在入站事件首次入账后推进：同一入口回执的平台重投（飞书 WS、QQ 官方 resume 至少一次投递）或 App 重发返回 `duplicate_delivery`，不推进版本、不抢占或作废回答原事件的在途轮次，也不再执行命令。
+输入版本只在入站事件首次入账后推进：同一入口回执的平台重投（飞书 WS、QQ 官方 resume 至少一次投递）或 App 重发返回 `duplicate_delivery`，不推进版本、不抢占或作废回答原事件的在途轮次，也不再执行命令。`/ai new` 在入账前先取消在途阶段，所以先在 reader 查同一入口回执：已有回执的重投不取消任何轮次（包括之后新消息的轮次），按普通重投去重。
 普通私聊的新用户输入可抢占尚未接纳 Work、尚未开始本地效果且尚未派发原生工具的旧轮。
 入口在 Coordinator guard 内捕获原 token 登记的 task，推进输入版本后只取消该原 task，
 并在 guard 外等待它真正退出；不得延迟按 conversation key 重新找当前请求来取消。

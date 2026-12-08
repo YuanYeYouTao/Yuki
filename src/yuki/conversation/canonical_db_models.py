@@ -37,24 +37,6 @@ from yuki.conversation.canonical_schema import (
 from yuki.identity.sql_constraints import optional_uuid4_text36_sql, uuid4_text36_sql
 from yuki.persistence.models import Base
 
-CANONICAL_CONVERSATION_TABLES: tuple[str, ...] = (
-    "canonical_conversations",
-    "conversation_legacy_aliases",
-    "person_active_routes",
-    "space_binding_ingest_routes",
-    "space_active_routes",
-    "control_command_receipts",
-)
-CANONICAL_CONVERSATION_CREATE_ORDER: tuple[str, ...] = (
-    "canonical_conversations",
-    "conversation_legacy_aliases",
-    "person_active_routes",
-    "space_binding_ingest_routes",
-    "space_active_routes",
-    "control_command_receipts",
-)
-CANONICAL_EVENT_TABLES: tuple[str, ...] = ("canonical_event_receipts",)
-
 
 def sha256_hex_sql(column: str) -> str:
     """SQLite CHECK for a lowercase SHA-256 hex digest."""

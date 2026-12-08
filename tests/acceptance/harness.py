@@ -38,7 +38,7 @@ from tests.support.model_profiles import write_fake_profiles
 from yuki.client_api.http import attach_client_api
 from yuki.container import ApplicationContainer
 from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
-from yuki.external_agents.db_models import AgentEventModel, AgentOperationModel
+from yuki.external_agents.db_models import AgentEventModel, AgentOperationModel, AgentSessionModel
 from yuki.external_agents.http import attach_external_agent_api
 from yuki.identity.canonical_repository import (
     create_presence,
@@ -531,12 +531,12 @@ class Stack:
             entry["admission_wait_s"] = round(entry["t_admitted"] - entry["t_enter"], 3)
         control = current_work_control.get()
         trigger_text, sender = "", None
-        if control is not None and control.source.get("trigger_event_id"):
+        if control is not None and control.source.trigger_event_id:
             from yuki.persistence.models import ChatEventModel
 
             assert self.database is not None
             async with self.database.read_session() as reader:
-                event = await reader.get(ChatEventModel, control.source["trigger_event_id"])
+                event = await reader.get(ChatEventModel, control.source.trigger_event_id)
             if event is not None:
                 trigger_text = event.content or ""
                 sender = event.sender_user_id
@@ -572,7 +572,7 @@ class Stack:
                 "activation": f"{lease.owner}:{lease.fence}" if lease is not None else None,
                 "input_ids": list(session.input_ids) if session is not None else [],
                 "work_id": turn.work_id,
-                "trigger_event_id": control.source.get("trigger_event_id") if control else None,
+                "trigger_event_id": control.source.trigger_event_id if control else None,
                 "last_role": last.role,
                 "tools": names,
                 "tool_args_keys": [
@@ -740,6 +740,13 @@ async def until(read: Callable[[], Awaitable[Any]], limit: float = 60, every: fl
             if value:
                 return value
             await asyncio.sleep(every)
+
+
+async def session_native_id(reader: Any, session_id: str | None) -> str | None:
+    if session_id is None:
+        return None
+    row = await reader.get(AgentSessionModel, session_id)
+    return row.native_id if row is not None else None
 
 
 def write_artifact(name: str, payload: dict[str, Any]) -> Path:

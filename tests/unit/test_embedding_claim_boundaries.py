@@ -136,7 +136,9 @@ async def test_semantic_order_and_streamed_health_keep_stale_and_scan_coverage(
         decoded = codec.decode(
             codec.encode(EmbeddingVector(values=values, dimensions=2)), dimensions=2
         )
-        assert hit.cosine_similarity == codec.dot(query, decoded)
+        assert hit.cosine_similarity == codec.dot_normalized(
+            codec.normalize(query), codec.normalize(decoded)
+        )
     target = MemoryEntityTarget(
         role=MemoryTargetRole.CURRENT_PERSON,
         scope_type=MemoryScopeType.PERSON,
@@ -215,7 +217,7 @@ async def test_late_original_claim_never_overwrites_reclaimed_job(database, late
     if late_action == "complete":
         assert await jobs.complete((_write(old),)) == 0
     elif late_action == "skip":
-        await jobs.skip(old)
+        await jobs.skip_many((old,))
     else:
         await jobs.fail(old, error_category="late", retryable=False, initial_delay_seconds=0)
     async with database.read_session() as session:

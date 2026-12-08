@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import func, select
 from tests.conftest import make_settings
 from tests.integration.test_plugin_agent_domain_grants import source_host
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.unit.test_memory_mutation import _event, _service
 
 from yuki.admin.audit import AdminAuditService
@@ -219,7 +220,7 @@ async def test_correction_replay_does_not_restore_forgotten_person_material(data
         original_id = added.data["memory"]["memory_id"]
         corrected = await host.memory.update(original_id, content="private correction")
     assert corrected.ok
-    assert await PeopleRepository(database).delete_person_id(env.person)
+    assert await PeopleRepository(database).delete_person_id(env.person, NO_NATIVE_TASKS)
     with host.bind(invocation):
         result = await host.memory.update(original_id, content="private correction")
     assert not result.ok and result.error_code == "memory.not_found"

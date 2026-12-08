@@ -22,7 +22,8 @@ from yuki.model_runtime.semantic_observation import (
     runtime_connection,
     semantic_use_document,
 )
-from yuki.services.semantic_participation import SemanticParticipationService, _Session
+from yuki.services.participation_scope import ScopeSession
+from yuki.services.semantic_participation import SemanticParticipationService
 
 
 def _profile(name: str) -> dict[str, object]:
@@ -288,7 +289,7 @@ async def test_hot_save_keeps_one_observer_and_clears_backoff_for_the_new_key(tm
     assert service._observer.model == "env-model"
     await service._observer.aclose()
     service._observer = None
-    session = _Session(
+    session = ScopeSession(
         SimpleNamespace(),
         Controller(Scope(conversation_id="c", generation=1), 0),
         None,

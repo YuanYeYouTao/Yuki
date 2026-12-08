@@ -20,6 +20,7 @@ from fastapi import FastAPI
 from sqlalchemy import func, select, update
 from tests.support.client_identity import client_identity_service
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
@@ -31,7 +32,7 @@ from yuki.external_agents.http import attach_external_agent_api
 from yuki.external_agents.service import ExternalAgentService
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.work_activation import current_work_control
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.sandbox.continuation_worker import SandboxContinuationWorker
@@ -285,7 +286,6 @@ async def bridge(database, tmp_path):
     code = await chat.issue_for_operator(env.person, str(uuid4()), str(uuid4()))
     chat_device = await chat.pair(code["code"], "Chat control")
     service = ExternalAgentService(database, SandboxTaskRepository(database))
-    database.external_agents = service
     app = FastAPI()
     attach_external_agent_api(app, lambda: service)
     ca = trustme.CA()
@@ -346,6 +346,7 @@ async def bridge(database, tmp_path):
                 websocket_url=f"wss://127.0.0.1:{port}/agents/v1/connect",
                 headers={"Authorization": f"Bearer {chat_device['token']}"},
                 source={"actor_person_id": env.person},
+                actor=env.person,
             )
     finally:
         await service.close()
@@ -361,20 +362,26 @@ async def accepted_work(bridge):
     lease = await repository.acquire(conversation, 1)
     async with bridge.database.read_session() as reader:
         event = await reader.scalar(select(ChatEventModel))
-    source = {
+    source = message_source(
         **bridge.source,
-        "principal_kind": "person",
-        "origin": "user_message",
-        "generation": 1,
-        "trigger_event_id": event.id,
-        "bot_user_id": bridge.env.bot.self_id,
-        "presence_id": bridge.env.presence,
-    }
+        principal_kind="person",
+        generation=1,
+        trigger_event_id=event.id,
+        bot_user_id=bridge.env.bot.self_id,
+        presence_id=bridge.env.presence,
+    )
 
     async def valid():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "external-owner", source, valid)
+    control = WorkControl(
+        repository,
+        lease,
+        "external-owner",
+        source,
+        valid,
+        deployment=WorkDeployment(external_agents=bridge.service),
+    )
     control.current = await repository.accept(
         lease,
         source_key=f"external-owner:{uuid4()}",
@@ -396,7 +403,7 @@ async def directory(bridge):
     result = await bridge.service.execute(
         {"action": "list", "instance_id": instance},
         str(uuid4()),
-        bridge.source,
+        bridge.actor,
     )
     return instance, result["sessions"][0]["id"]
 
@@ -414,7 +421,7 @@ async def test_tls_directory_and_later_catalog_keep_internal_ids_and_original_co
         result = await bridge.service.execute(
             {"action": "get", "session_id": session_id},
             str(uuid4()),
-            bridge.source,
+            bridge.actor,
         )
         assert result["session_id"] == session_id
         assert result["execution_id"] != computer.native_execution
@@ -426,7 +433,7 @@ async def test_tls_directory_and_later_catalog_keep_internal_ids_and_original_co
         await bridge.service.execute(
             {"action": "cancel", "execution_id": result["execution_id"]},
             str(uuid4()),
-            bridge.source,
+            bridge.actor,
         )
         # Controls are written by the service after the tool returned.
         await settled(bridge)
@@ -443,7 +450,7 @@ async def test_tls_directory_and_later_catalog_keep_internal_ids_and_original_co
                     "prompt": "Keep the original receipt",
                 },
                 operation_id,
-                bridge.source,
+                bridge.actor,
             )
             event = await computer.event(
                 operation_id, "completed", {"status": "completed", "text": "Original result"}
@@ -458,12 +465,12 @@ async def test_tls_directory_and_later_catalog_keep_internal_ids_and_original_co
                     "prompt": "Keep the pending original owner",
                 },
                 pending_id,
-                bridge.source,
+                bridge.actor,
             )
             # The native turn is known once the device answer is recorded, not at return.
             await settled(bridge)
             pending_operation = await bridge.service.execute(
-                {"action": "get", "operation_id": pending_id}, str(uuid4()), bridge.source
+                {"action": "get", "operation_id": pending_id}, str(uuid4()), bridge.actor
             )
             assert pending_operation["execution_id"]
             await bridge.service.execute(
@@ -474,7 +481,7 @@ async def test_tls_directory_and_later_catalog_keep_internal_ids_and_original_co
                     "execution_id": pending_operation["execution_id"],
                 },
                 str(uuid4()),
-                bridge.source,
+                bridge.actor,
             )
             computer.reject_next = "prompt"
             rejected_id = str(uuid4())
@@ -487,17 +494,17 @@ async def test_tls_directory_and_later_catalog_keep_internal_ids_and_original_co
                     "prompt": "Rejected before dispatch",
                 },
                 rejected_id,
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
             rejected = await bridge.service.execute(
-                {"action": "get", "operation_id": rejected_id}, str(uuid4()), bridge.source
+                {"action": "get", "operation_id": rejected_id}, str(uuid4()), bridge.actor
             )
             assert rejected["executed"] is False and rejected["pending"] is False
         execution_id = pending_operation["execution_id"]
         execution_control_id = str(uuid4())
         await bridge.service.execute(
-            {"action": "cancel", "execution_id": execution_id}, execution_control_id, bridge.source
+            {"action": "cancel", "execution_id": execution_id}, execution_control_id, bridge.actor
         )
         await settled(bridge)
         assert computer.commands[-1]["arguments"]["operation_id"] == pending_id
@@ -513,7 +520,7 @@ async def test_tls_directory_and_later_catalog_keep_internal_ids_and_original_co
                     "prompt": "Queued",
                 },
                 str(uuid4()),
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
         before = len(computer.commands)
@@ -521,7 +528,7 @@ async def test_tls_directory_and_later_catalog_keep_internal_ids_and_original_co
             await bridge.service.execute(
                 {"action": "steer", "execution_id": execution_id, "prompt": "Do not dispatch"},
                 str(uuid4()),
-                bridge.source,
+                bridge.actor,
             )
         assert len(computer.commands) == before
         rows = [
@@ -555,7 +562,7 @@ async def test_tls_directory_and_later_catalog_keep_internal_ids_and_original_co
             else:
                 assert later["id"] == identity
                 listed = await bridge.service.execute(
-                    {"action": "list", "instance_id": identity}, str(uuid4()), bridge.source
+                    {"action": "list", "instance_id": identity}, str(uuid4()), bridge.actor
                 )
                 assert listed["sessions"]
                 assert computer.commands[-1]["instance_id"] == "later-instance"
@@ -593,7 +600,7 @@ async def test_tls_directory_and_later_catalog_keep_internal_ids_and_original_co
         # select the removed instance.
         control_id = str(uuid4())
         control = await bridge.service.execute(
-            {"action": "cancel", "operation_id": pending_id}, control_id, bridge.source
+            {"action": "cancel", "operation_id": pending_id}, control_id, bridge.actor
         )
         await settled(bridge)
         assert control["operation_id"] == control_id
@@ -604,7 +611,7 @@ async def test_tls_directory_and_later_catalog_keep_internal_ids_and_original_co
             blocked = await bridge.service.execute(
                 {"action": "prompt", "instance_id": instance, "prompt": "Do not dispatch"},
                 str(uuid4()),
-                bridge.source,
+                bridge.actor,
             )
         assert blocked["executed"] is False and len(computer.commands) == before
         late = await computer.event(pending_id, "completed", {"status": "completed"})
@@ -664,11 +671,11 @@ async def test_tls_directory_and_later_catalog_keep_internal_ids_and_original_co
         ] == []
         with pytest.raises(ClientError, match="unauthenticated"):
             await bridge.service.execute(
-                {"action": "list", "instance_id": instance}, str(uuid4()), bridge.source
+                {"action": "list", "instance_id": instance}, str(uuid4()), bridge.actor
             )
         with pytest.raises(ClientError, match="unauthenticated"):
             await bridge.service.execute(
-                {"action": "cancel", "operation_id": pending_id}, str(uuid4()), bridge.source
+                {"action": "cancel", "operation_id": pending_id}, str(uuid4()), bridge.actor
             )
         receipt = await bridge.http.get(
             f"/agents/v1/operations/{operation_id}", headers=bridge.headers
@@ -728,7 +735,7 @@ async def test_mutating_work_relationship_requires_real_work_before_native_dispa
                     "prompt": "Isolated task",
                 },
                 str(uuid4()),
-                bridge.source,
+                bridge.actor,
             )
         assert [item["action"] for item in computer.commands] == ["list"]
     finally:
@@ -749,7 +756,7 @@ async def test_progress_question_completion_commit_before_ack_into_original_work
                     "prompt": "Edit only the isolated fixture",
                 },
                 operation_id,
-                bridge.source,
+                bridge.actor,
             )
             assert result["run_id"] and result["operation_id"] == operation_id
             progress = await computer.event(operation_id, "progress", {"text": "Testing started"})
@@ -793,7 +800,7 @@ async def test_progress_question_completion_commit_before_ack_into_original_work
                     "option_id": "allow",
                 },
                 str(uuid4()),
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
             answered = computer.commands[-1]
@@ -844,14 +851,14 @@ async def test_watch_is_supervision_and_detach_does_not_cancel_native_session(br
                     "session_id": session_id,
                 },
                 operation_id,
-                bridge.source,
+                bridge.actor,
             )
             assert result["ownership"] == "observe"
             assert not await control.repository.has_owned_execution(
                 control.lease, control.current["id"]
             )
             await bridge.service.execute(
-                {"action": "detach", "operation_id": operation_id}, str(uuid4()), bridge.source
+                {"action": "detach", "operation_id": operation_id}, str(uuid4()), bridge.actor
             )
             await settled(bridge)
             assert [item["action"] for item in computer.commands] == ["list", "watch", "detach"]
@@ -880,7 +887,7 @@ async def test_revoked_long_socket_has_no_new_native_effect(bridge):
                         "prompt": "Must not dispatch",
                     },
                     str(uuid4()),
-                    bridge.source,
+                    bridge.actor,
                 )
         assert [item["action"] for item in computer.commands] == ["list"]
         async with bridge.database.read_session() as reader:
@@ -902,7 +909,7 @@ async def test_lost_native_acceptance_is_unknown_and_same_operation_never_resubm
                 "prompt": "One native execution only",
             }
             computer.drop_next = "prompt"
-            result = await bridge.service.execute(arguments, operation_id, bridge.source)
+            result = await bridge.service.execute(arguments, operation_id, bridge.actor)
             assert result["uncertain"] is True
             # The device received the command and dropped the socket before answering.
             await settled(bridge)
@@ -916,7 +923,7 @@ async def test_lost_native_acceptance_is_unknown_and_same_operation_never_resubm
             }
             await computer.start()
             await settled(bridge)
-            recovered = await bridge.service.execute(arguments, operation_id, bridge.source)
+            recovered = await bridge.service.execute(arguments, operation_id, bridge.actor)
             assert recovered["operation_id"] == operation_id and recovered["uncertain"] is True
             assert len([item for item in computer.commands if item["action"] == "prompt"]) == 1
             async with bridge.database.read_session() as reader:
@@ -944,7 +951,7 @@ async def test_late_progress_never_revives_work_but_terminal_fact_is_preserved(b
                     "prompt": "Original accepted task",
                 },
                 operation_id,
-                bridge.source,
+                bridge.actor,
             )
             async with bridge.database.immediate_session() as writer:
                 await writer.execute(
@@ -1003,13 +1010,13 @@ async def test_same_native_session_on_two_computers_has_distinct_internal_resour
         catalog = await bridge.service.execute(
             {"action": "list", "device_id": other.device["device_id"]},
             str(uuid4()),
-            bridge.source,
+            bridge.actor,
         )
         second_instance = catalog["instances"][0]["id"]
         sessions = await bridge.service.execute(
             {"action": "list", "instance_id": second_instance},
             str(uuid4()),
-            bridge.source,
+            bridge.actor,
         )
         second_session = sessions["sessions"][0]["id"]
         assert first_instance != second_instance and first_session != second_session
@@ -1044,18 +1051,18 @@ async def test_conflicting_operation_and_execution_never_redirects_cancel_to_ano
         catalog = await bridge.service.execute(
             {"action": "list", "device_id": other.device["device_id"]},
             str(uuid4()),
-            bridge.source,
+            bridge.actor,
         )
         second_instance = catalog["instances"][0]["id"]
         sessions = await bridge.service.execute(
             {"action": "list", "instance_id": second_instance},
             str(uuid4()),
-            bridge.source,
+            bridge.actor,
         )
         second_execution = await bridge.service.execute(
             {"action": "get", "session_id": sessions["sessions"][0]["id"]},
             str(uuid4()),
-            bridge.source,
+            bridge.actor,
         )
         async with accepted_work(bridge):
             original = await bridge.service.execute(
@@ -1066,7 +1073,7 @@ async def test_conflicting_operation_and_execution_never_redirects_cancel_to_ano
                     "prompt": "First native owner only",
                 },
                 str(uuid4()),
-                bridge.source,
+                bridge.actor,
             )
             with pytest.raises(ValueError, match=r"mismatch|conflict"):
                 await bridge.service.execute(
@@ -1076,7 +1083,7 @@ async def test_conflicting_operation_and_execution_never_redirects_cancel_to_ano
                         "execution_id": second_execution["execution_id"],
                     },
                     str(uuid4()),
-                    bridge.source,
+                    bridge.actor,
                 )
         assert not any(command["action"] == "cancel" for command in second.commands)
     finally:
@@ -1107,7 +1114,7 @@ async def test_conflicting_duplicate_event_is_not_acknowledged_or_applied(bridge
                     "prompt": "Original task",
                 },
                 operation_id,
-                bridge.source,
+                bridge.actor,
             )
             original = await computer.event(
                 operation_id, "question", {"native_request_id": "q", "question": "Original fact"}
@@ -1171,18 +1178,18 @@ async def test_refused_detach_does_not_publish_success_or_end_original_supervisi
             await bridge.service.execute(
                 {"action": "watch", "instance_id": instance, "session_id": session_id},
                 operation_id,
-                bridge.source,
+                bridge.actor,
             )
             computer.reject_next = "detach"
             detach_id = str(uuid4())
             await bridge.service.execute(
                 {"action": "detach", "operation_id": operation_id},
                 detach_id,
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
             result = await bridge.service.execute(
-                {"action": "get", "operation_id": detach_id}, str(uuid4()), bridge.source
+                {"action": "get", "operation_id": detach_id}, str(uuid4()), bridge.actor
             )
             assert result["admitted"] is False and result["error"] == "capability_unsupported"
             async with bridge.database.read_session() as reader:
@@ -1202,12 +1209,12 @@ async def test_native_pagination_and_explicit_history_do_not_share_server_event_
         first = await bridge.service.execute(
             {"action": "list", "instance_id": instance},
             str(uuid4()),
-            bridge.source,
+            bridge.actor,
         )
         second = await bridge.service.execute(
             {"action": "list", "instance_id": instance, "native_cursor": first["next_cursor"]},
             str(uuid4()),
-            bridge.source,
+            bridge.actor,
         )
         assert first["sessions"][0]["id"] != second["sessions"][0]["id"]
         assert computer.commands[-1]["arguments"]["cursor"] == "opaque-next-page"
@@ -1219,7 +1226,7 @@ async def test_native_pagination_and_explicit_history_do_not_share_server_event_
                 "native_cursor": "opaque-history-page",
             },
             str(uuid4()),
-            bridge.source,
+            bridge.actor,
         )
         assert history["history"] == [{"text": "Explicit original history"}]
         assert computer.commands[-1]["arguments"]["include_history"] is True
@@ -1240,7 +1247,7 @@ async def test_event_waiting_for_real_sqlite_commit_does_not_block_rpc_responses
             await bridge.service.execute(
                 {"action": "watch", "instance_id": instance, "session_id": session_id},
                 operation,
-                bridge.source,
+                bridge.actor,
             )
             # The watch dispatch runs in the background and its receipt event shares the
             # connection's event worker. Settle it first, or that receipt can sit in the
@@ -1369,7 +1376,7 @@ async def test_unanswered_prompt_never_holds_the_activation_and_the_journal_rece
             }
             # The device never answers; returning at all proves the activation is free.
             async with asyncio.timeout(5):
-                result = await bridge.service.execute(arguments, operation_id, bridge.source)
+                result = await bridge.service.execute(arguments, operation_id, bridge.actor)
             assert result["operation_id"] == operation_id and result["run_id"]
             assert result["pending"] is True and result["status"] == "unknown"
             assert await control.repository.has_owned_execution(
@@ -1382,9 +1389,9 @@ async def test_unanswered_prompt_never_holds_the_activation_and_the_journal_rece
             await until(written)
             async with asyncio.timeout(5):
                 queried = await bridge.service.execute(
-                    {"action": "get", "operation_id": operation_id}, str(uuid4()), bridge.source
+                    {"action": "get", "operation_id": operation_id}, str(uuid4()), bridge.actor
                 )
-                again = await bridge.service.execute(arguments, operation_id, bridge.source)
+                again = await bridge.service.execute(arguments, operation_id, bridge.actor)
             assert queried["operation_id"] == operation_id and queried["pending"] is True
             assert again["operation_id"] == operation_id
 
@@ -1431,13 +1438,13 @@ async def test_device_without_the_original_record_is_never_given_a_second_prompt
                 "session_id": session_id,
                 "prompt": "Delivered at most once",
             }
-            await bridge.service.execute(arguments, operation_id, bridge.source)
+            await bridge.service.execute(arguments, operation_id, bridge.actor)
             await settled(bridge)
             computer.not_found = {operation_id}
             await computer.start()
             # Only an explicit query reads the original back (protocol 5).
             await bridge.service.execute(
-                {"action": "get", "operation_id": operation_id}, str(uuid4()), bridge.source
+                {"action": "get", "operation_id": operation_id}, str(uuid4()), bridge.actor
             )
 
             async def reconciled():
@@ -1451,10 +1458,10 @@ async def test_device_without_the_original_record_is_never_given_a_second_prompt
             await settled(bridge)
             assert await receipt(bridge, operation_id) is None
             view = await bridge.service.execute(
-                {"action": "get", "operation_id": operation_id}, str(uuid4()), bridge.source
+                {"action": "get", "operation_id": operation_id}, str(uuid4()), bridge.actor
             )
             assert view["uncertain"] is True and view["reconciliation_status"] == "not_found"
-            await bridge.service.execute(arguments, operation_id, bridge.source)
+            await bridge.service.execute(arguments, operation_id, bridge.actor)
             await settled(bridge)
             assert [item["action"] for item in computer.commands].count("prompt") == 1
     finally:
@@ -1477,14 +1484,14 @@ async def test_reconciliation_answer_belongs_to_the_connection_that_gave_it(brid
                     "prompt": "Answered by a connection that later ends",
                 },
                 operation_id,
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
             computer.not_found = {operation_id}
             await computer.start()
             # Only an explicit query reads the original back (protocol 5).
             await bridge.service.execute(
-                {"action": "get", "operation_id": operation_id}, str(uuid4()), bridge.source
+                {"action": "get", "operation_id": operation_id}, str(uuid4()), bridge.actor
             )
 
             async def reconciled():
@@ -1497,7 +1504,7 @@ async def test_reconciliation_answer_belongs_to_the_connection_that_gave_it(brid
             await until(reconciled)
             await settled(bridge)
             query = {"action": "get", "operation_id": operation_id}
-            view = await bridge.service.execute(query, str(uuid4()), bridge.source)
+            view = await bridge.service.execute(query, str(uuid4()), bridge.actor)
             assert view["reconciliation_status"] == "not_found"
             await computer.close()
 
@@ -1505,7 +1512,7 @@ async def test_reconciliation_answer_belongs_to_the_connection_that_gave_it(brid
                 return not bridge.service.connections.online(bridge.device["device_id"])
 
             await until(offline)
-            gone = await bridge.service.execute(query, str(uuid4()), bridge.source)
+            gone = await bridge.service.execute(query, str(uuid4()), bridge.actor)
             assert "reconciliation_status" not in gone
             assert gone["device_online"] is False and gone["uncertain"] is True
             assert await receipt(bridge, operation_id) is None
@@ -1541,7 +1548,7 @@ async def test_control_whose_source_ended_before_writing_still_tells_its_work(br
                     "prompt": "Target",
                 },
                 target,
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
             original = bridge.service.repository.dispatchable
@@ -1552,7 +1559,7 @@ async def test_control_whose_source_ended_before_writing_still_tells_its_work(br
             monkeypatch.setattr(bridge.service.repository, "dispatchable", ended)
             cancel = str(uuid4())
             await bridge.service.execute(
-                {"action": "cancel", "operation_id": target}, cancel, bridge.source
+                {"action": "cancel", "operation_id": target}, cancel, bridge.actor
             )
             await settled(bridge)
             assert not any(item["id"] == cancel for item in computer.commands)
@@ -1578,7 +1585,7 @@ async def test_late_native_refusal_settles_the_original_run_without_the_activati
                     "prompt": "Native owner will refuse later",
                 },
                 operation_id,
-                bridge.source,
+                bridge.actor,
             )
 
             async def held():
@@ -1616,7 +1623,7 @@ async def test_declared_capabilities_reject_unsupported_new_input_before_registr
                         "prompt": "Not a declared native capability",
                     },
                     str(uuid4()),
-                    bridge.source,
+                    bridge.actor,
                 )
         assert [item["action"] for item in computer.commands] == ["list"]
         async with bridge.database.read_session() as reader:
@@ -1637,7 +1644,7 @@ async def test_declared_capabilities_reject_unsupported_new_input_before_registr
                     "prompt": "The native owner decides",
                 },
                 operation_id,
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
         assert any(item["id"] == operation_id for item in unclear.commands)
@@ -1667,7 +1674,7 @@ async def test_capability_refusal_reads_the_live_connection_not_a_stale_stored_c
                     "prompt": "Live declaration allows this",
                 },
                 queued,
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
         assert any(item["id"] == queued for item in computer.commands)
@@ -1689,7 +1696,7 @@ async def test_capability_refusal_reads_the_live_connection_not_a_stale_stored_c
                     "prompt": "Original owner",
                 },
                 original,
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
             # Controls of an original operation are not refused from today's declaration.
@@ -1697,20 +1704,20 @@ async def test_capability_refusal_reads_the_live_connection_not_a_stale_stored_c
             await bridge.service.execute(
                 {"action": "steer", "operation_id": original, "prompt": "Adjust"},
                 steer,
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
             # The same original turn selected by its execution is not refused either.
             execution_id = (
                 await bridge.service.execute(
-                    {"action": "get", "operation_id": original}, str(uuid4()), bridge.source
+                    {"action": "get", "operation_id": original}, str(uuid4()), bridge.actor
                 )
             )["execution_id"]
             by_execution = str(uuid4())
             await bridge.service.execute(
                 {"action": "steer", "execution_id": execution_id, "prompt": "Adjust"},
                 by_execution,
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
         assert any(item["id"] == steer for item in restricted.commands)
@@ -1734,7 +1741,7 @@ async def test_new_input_on_an_existing_operation_never_claims_its_native_turn(b
                     "prompt": "Work A owns this turn",
                 },
                 original,
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
         async with accepted_work(bridge):
@@ -1743,7 +1750,7 @@ async def test_new_input_on_an_existing_operation_never_claims_its_native_turn(b
             await bridge.service.execute(
                 {"action": "queue", "operation_id": original, "prompt": "Work B input"},
                 queued,
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
         command = next(item for item in computer.commands if item["id"] == queued)
@@ -1776,7 +1783,7 @@ async def test_explicit_detach_ends_the_work_relationship_without_the_device(bri
                     "prompt": "Delivery stays unknown",
                 },
                 operation_id,
-                bridge.source,
+                bridge.actor,
             )
 
             async def held():
@@ -1800,7 +1807,7 @@ async def test_explicit_detach_ends_the_work_relationship_without_the_device(bri
             )
             detach_id = str(uuid4())
             await bridge.service.execute(
-                {"action": "detach", "operation_id": operation_id}, detach_id, bridge.source
+                {"action": "detach", "operation_id": operation_id}, detach_id, bridge.actor
             )
 
             # The original prompt is deliberately never answered, so wait for this
@@ -1810,7 +1817,7 @@ async def test_explicit_detach_ends_the_work_relationship_without_the_device(bri
 
             await until(answered)
             released = await bridge.service.execute(
-                {"action": "get", "operation_id": detach_id}, str(uuid4()), bridge.source
+                {"action": "get", "operation_id": detach_id}, str(uuid4()), bridge.actor
             )
             assert released["status"] == "released" and released["executed"] is False
             # The device never received this detach: nothing says it admitted it.
@@ -1921,7 +1928,7 @@ async def test_detach_receipt_commits_with_the_works_control_input(
                     "prompt": "Delivery stays unknown",
                 },
                 operation_id,
-                bridge.source,
+                bridge.actor,
             )
 
             async def held():
@@ -1943,7 +1950,7 @@ async def test_detach_receipt_commits_with_the_works_control_input(
             monkeypatch.setattr(bridge.database, "immediate_session", writer)
             detach = asyncio.create_task(
                 bridge.service.execute(
-                    {"action": "detach", "operation_id": operation_id}, detach_id, bridge.source
+                    {"action": "detach", "operation_id": operation_id}, detach_id, bridge.actor
                 )
             )
             async with asyncio.timeout(5):
@@ -1979,7 +1986,7 @@ async def test_detach_receipt_commits_with_the_works_control_input(
             await settled(bridge)
             # Reading the control back afterwards is the only later step anyone takes.
             await bridge.service.execute(
-                {"action": "get", "operation_id": detach_id}, str(uuid4()), bridge.source
+                {"action": "get", "operation_id": detach_id}, str(uuid4()), bridge.actor
             )
             await settled(bridge)
             after = await told()
@@ -2038,7 +2045,7 @@ async def test_unowned_native_wait_is_discoverable_metadata_answerable_only_with
         async with asyncio.timeout(5):
             assert await computer.acknowledged.get() == elsewhere["event_id"]
         view = await bridge.service.execute(
-            {"action": "get", "session_id": session_id}, str(uuid4()), bridge.source
+            {"action": "get", "session_id": session_id}, str(uuid4()), bridge.actor
         )
         [waiting] = view["pending_unowned_requests"]
         assert waiting["tool"] == "Bash" and waiting["options"] == ["deny"]
@@ -2050,7 +2057,7 @@ async def test_unowned_native_wait_is_discoverable_metadata_answerable_only_with
             await bridge.service.execute(
                 {"action": "get", "session_id": session_id},
                 str(uuid4()),
-                {"actor_person_id": stranger},
+                stranger,
             )
         answer = {
             "action": "respond",
@@ -2059,14 +2066,12 @@ async def test_unowned_native_wait_is_discoverable_metadata_answerable_only_with
         }
         with pytest.raises(ExternalAgentArgumentError, match="deny_only"):
             await bridge.service.execute(
-                {**answer, "option_id": "allow"}, str(uuid4()), bridge.source
+                {**answer, "option_id": "allow"}, str(uuid4()), bridge.actor
             )
         with pytest.raises(ValueError, match="external_agent_not_found"):
-            await bridge.service.execute(
-                {**answer, "option_id": "deny"}, str(uuid4()), {"actor_person_id": stranger}
-            )
+            await bridge.service.execute({**answer, "option_id": "deny"}, str(uuid4()), stranger)
         assert not any(item["action"] == "respond" for item in computer.commands)
-        await bridge.service.execute({**answer, "option_id": "deny"}, str(uuid4()), bridge.source)
+        await bridge.service.execute({**answer, "option_id": "deny"}, str(uuid4()), bridge.actor)
         await settled(bridge)
         native = next(item for item in computer.commands if item["action"] == "respond")
         assert native["arguments"]["option_id"] == "deny"
@@ -2083,7 +2088,7 @@ async def test_unowned_native_wait_is_discoverable_metadata_answerable_only_with
         async with asyncio.timeout(5):
             assert await computer.acknowledged.get() == resolved["event_id"]
         after = await bridge.service.execute(
-            {"action": "get", "session_id": session_id}, str(uuid4()), bridge.source
+            {"action": "get", "session_id": session_id}, str(uuid4()), bridge.actor
         )
         assert after["pending_unowned_requests"] == []
     finally:

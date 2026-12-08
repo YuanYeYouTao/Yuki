@@ -147,10 +147,6 @@ class FrozenFragments:
         return self._tail.count if self._tail is not None else 0
 
     @property
-    def fragment_count(self) -> int:
-        return len(self)
-
-    @property
     def character_count(self) -> int:
         return self._tail.characters if self._tail is not None else 0
 
@@ -259,7 +255,7 @@ class FrozenFragments:
             self._owner,
         )
 
-    def extend_history(
+    def extend_history(  # noqa: C901, PLR0912
         self,
         grouped: tuple[EventFragment, ...],
         individual: tuple[EventFragment, ...],

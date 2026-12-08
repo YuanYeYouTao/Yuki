@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
-from sqlalchemy import Integer, cast, func, select, text
+from sqlalchemy import Integer, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.conversation.canonical_db_models import (
@@ -103,45 +103,6 @@ class ConversationScopeRepository:
             conversation = await session.get(CanonicalConversationModel, conversation_id)
             return conversation is not None and int(conversation.generation) == generation
 
-    async def load_prompt_snapshot(
-        self,
-        scope: ConversationScope,
-        *,
-        before_event_id: int | None = None,
-        expected_turn: ConversationTurnSnapshot | None = None,
-    ) -> ConversationPromptSnapshot:
-        """Read the full uncovered raw tail for explicit raw-history consumers."""
-        async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
-            conversation, state = await self._prompt_scope(session, scope, expected_turn)
-            checkpoint = await session.scalar(current_checkpoint_query(conversation.id))
-            coverage = (
-                checkpoint.selected_summary_coverage
-                if checkpoint and checkpoint.selected_summary_text is not None
-                else state.starts_after_event_id
-            )
-            query = select(ChatEventModel).where(
-                ChatEventModel.canonical_conversation_id == state.id,
-                ChatEventModel.id > coverage,
-                ChatEventModel.id <= state.last_event_id,
-                ChatEventModel.event_kind == "message",
-                keeper_event_clause(),
-            )
-            if before_event_id is not None:
-                query = query.where(ChatEventModel.id < before_event_id)
-            rows = tuple((await session.scalars(query.order_by(ChatEventModel.id))).all())
-            events = await _with_cause_metadata(session, tuple(_event_record(row) for row in rows))
-            return ConversationPromptSnapshot(
-                state,
-                events,
-                (checkpoint.selected_summary_text or "") if checkpoint else "",
-                checkpoint.selected_summary_kind if checkpoint else None,
-                checkpoint.revision if checkpoint else 0,
-                coverage,
-                events[-1].id if events else coverage,
-                conversation.prompt_source_revision,
-            )
-
     async def _prompt_scope(
         self,
         session: AsyncSession,
@@ -176,7 +137,6 @@ class ConversationScopeRepository:
         trigger_event_id: int | None = None,
     ) -> ConversationPromptSnapshot:
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             conversation, state = await self._prompt_scope(session, scope, expected_turn)
             checkpoint = await session.scalar(current_checkpoint_query(conversation.id))
             coverage = (

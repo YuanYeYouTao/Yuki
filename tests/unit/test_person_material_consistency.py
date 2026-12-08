@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.support.person_merge import merge_persons
 from tests.unit.test_memory_mutation import _context, _event, _service
 from tests.unit.test_person_plugin_merge import setup
@@ -469,7 +470,7 @@ async def test_merge_archived_config_is_redacted_and_person_forget_removes_its_c
         snapshots = json.loads(audit.before_json)["discarded_configurations"]
         assert len(snapshots) == 2
         assert {snapshot["row"]["canonical_person_id"] for snapshot in snapshots} == {source}
-    assert await PeopleRepository(database).delete_person_id(target)
+    assert await PeopleRepository(database).delete_person_id(target, NO_NATIVE_TASKS)
     async with database.read_session() as reader:
         retained = await reader.get(AdminOperationEventModel, audit_id)
         assert retained is not None

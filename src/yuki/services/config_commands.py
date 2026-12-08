@@ -1,4 +1,4 @@
-"""Commands for capability discovery and reviewed runtime configuration."""
+"""Commands for reviewed runtime configuration."""
 
 from __future__ import annotations
 
@@ -13,13 +13,11 @@ from yuki.admin.models import (
     ConfigChangeResult,
     EffectiveConfigValue,
 )
-from yuki.admin.permission_catalog import PermissionCatalogService
 from yuki.domain.identity import PersonId
-from yuki.domain.messages import InboundMessage
-from yuki.services.admin.config_admin import ConfigAdminService
 from yuki.services.commands.help import ADMIN_ACTIONS
 
 if TYPE_CHECKING:
+    from yuki.admin.config_service import RuntimeConfigService
     from yuki.admin.operations import AdminOperations
 
 
@@ -29,22 +27,13 @@ class ConfigCommandHandler:
     def __init__(
         self,
         *,
-        config_admin: ConfigAdminService,
-        permission_catalog: PermissionCatalogService,
+        runtime_config: RuntimeConfigService,
         operations: AdminOperations,
     ) -> None:
         self._operations = operations
-        self._config_admin = config_admin
-        self._permission_catalog = permission_catalog
+        self._runtime_config = runtime_config
 
-    def capabilities(self, message: InboundMessage, argument: str, *, is_superuser: bool) -> str:
-        category = argument.strip() or None
-        report = self._permission_catalog.report_for_message(
-            message, category=category, actor_is_superuser=is_superuser
-        )
-        return report.render_text()
-
-    async def config(self, actor: AdminActor, argument: str, *, principal: ControlPrincipal) -> str:
+    async def config(self, actor: AdminActor, argument: str, *, principal: ControlPrincipal) -> str:  # noqa: C901, PLR0912
         parts = argument.split()
         if not parts:
             return (
@@ -58,7 +47,7 @@ class ConfigCommandHandler:
             category = parts[0] if parts else None
             if len(parts) > 1:
                 return "格式：/ai admin config list [类别]"
-            specs = self._config_admin.list_capabilities(category)
+            specs = self._runtime_config.registry.list(category)
             if not specs:
                 return "没有找到该类别的配置。"
             return "\n".join(
@@ -74,7 +63,7 @@ class ConfigCommandHandler:
                 return parsed_scope
             scope_type, scope_id = parsed_scope
             try:
-                value = await self._config_admin.get(
+                value = await self._runtime_config.get_effective(
                     key,
                     user_id=scope_id if scope_type == "user" else None,
                     group_id=scope_id if scope_type == "group" else None,
@@ -92,7 +81,7 @@ class ConfigCommandHandler:
             scope_type, scope_id = parsed_scope
             if actor.trigger_event_id is None:
                 raise ValueError("管理修改缺少原内部事件。")
-            key = self._config_admin._runtime_config.registry.get(key).key
+            key = self._runtime_config.registry.get(key).key
 
             async def revision() -> int:
                 return await self._operations.config.revision(
@@ -132,7 +121,7 @@ class ConfigCommandHandler:
             scope_type, scope_id = parsed_scope
             if actor.trigger_event_id is None:
                 raise ValueError("管理修改缺少原内部事件。")
-            key = self._config_admin._runtime_config.registry.get(key).key
+            key = self._runtime_config.registry.get(key).key
 
             async def unset_revision() -> int:
                 return await self._operations.config.revision(
@@ -164,7 +153,7 @@ class ConfigCommandHandler:
             if len(parts) > 1:
                 return "格式：/ai admin config history [key]"
             try:
-                rows = await self._config_admin.history(
+                rows = await self._runtime_config.history(
                     key=parts[0] if parts else None,
                     actor_user_id=actor.person_id,
                     limit=20,

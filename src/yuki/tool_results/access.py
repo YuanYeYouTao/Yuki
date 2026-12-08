@@ -14,6 +14,8 @@ from yuki.conversation.observations import privacy_generation
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from yuki.runtime.work_source import WorkSource
+
 
 async def result_source_is_current(
     session: AsyncSession, *, conversation: tuple[str, int] | None, privacy: int
@@ -64,16 +66,14 @@ class ArtifactAccess:
         )
 
 
-def access_from_source(
-    conversation_id: str, generation: int, source: dict[str, Any]
-) -> ArtifactAccess:
+def access_from_source(conversation_id: str, generation: int, source: WorkSource) -> ArtifactAccess:
     """Only the host's already authenticated source may populate this value."""
     return ArtifactAccess(
         conversation_id,
         generation,
-        str(source.get("actor_person_id") or ""),
-        str(source.get("principal_kind") or "person"),
-        str(source.get("read_scope") or ""),
+        source.actor_person_id or "",
+        source.principal_kind or "person",
+        source.read_scope or "",
     )
 
 
@@ -83,7 +83,7 @@ def access_from_runtime(runtime: Any, *, generation: int | None = None) -> Artif
     if snapshot is not None:
         generation = snapshot.generation
     if generation is None and runtime.sandbox_source is not None:
-        generation = runtime.sandbox_source.get("generation")
+        generation = runtime.sandbox_source.generation
     if generation is None:
         raise ValueError("artifact_source_incomplete")
     # This is a description of the authenticated reading contract, never a grant.

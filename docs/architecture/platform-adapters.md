@@ -10,7 +10,7 @@ QQ（OneBot 与 QQ 官方 Bot）、Telegram、飞书、Lark 和个人客户端�
 
 Provider 提供真实连接资料、入站投影和 `PlatformSocialOperations`。发送计划 `plan_send` 是无 I/O 的协议布局，每一项对应 Social 原操作下的一个实际派发与持久回执。`send` 每次只执行一项；原生长度限制、mentions、引用、文件上传及响应解析由适配器完成。公共 Social 管授权、原来源、预算、claim、事件和回执。媒体接口 `PlatformMediaGateway` 同样只在边界解析平台文件，并返回真实字节及媒体类型。
 
-已由原 Conversation/Presence 或明确主动路由选定的群发送不再预先查询 Bot 自身成员状态；成员查询不能证明实际可发言。Social 复用本次准备的目标和路由，短 writer 核验真实 Binding、Presence、连接与原 claim，平台网络在 writer 外执行，ACK 后原子保存出站事件与成功回执。多候选发现仍按真实成员资料消歧，实际发送失败或结果未知不换账号补发。分条继续按原配置间隔顺序派发；读取 sequence 回执批量获取原操作和账本，保留来源、隐私及部分成功事实。
+已由原 Conversation/Presence 或明确主动路由选定的群发送不再预先查询 Bot 自身成员状态；成员查询不能证明实际可发言。Social 复用本次准备的目标和路由，短 writer 核验真实 Binding、Presence、连接与原 claim，平台网络在 writer 外执行，ACK 后原子保存出站事件与成功回执。多候选发现仍按真实成员资料消歧：平台明确答复不在群（OneBot `ActionFailed`、Telegram 400／403）才算非成员，超时、断连等没有答复的探测保持未知并上抛，不据此判路由不健康、不换账号；实际发送失败或结果未知不换账号补发。分条继续按原配置间隔顺序派发；读取 sequence 回执批量获取原操作和账本，保留来源、隐私及部分成功事实。
 
 已确认发送的作者直接认原发送 Presence。账号在网络请求期间退役、换人或重新登记为 Yuki，均不改变原 ACK 的作者；重复原回执沿已入账事件读取，不重新推断或修写旧作者。SDK 原生私聊扩展在发送准备时保留原 Binding，确认后不再按账号查今日人物。原生入站只走 CanonicalIngress，读取账本的 Repository 不再提供按 QQ 号码写入的旧接口。
 

@@ -10,8 +10,8 @@ from typing import Any
 from yuki.admin.models import VisionRuntimeConfig
 from yuki.domain.messages import ChatImage
 from yuki.emoji.media import media_facts
+from yuki.media.io import media_io
 from yuki.services.image_preprocessor import ImagePreprocessingError, ImagePreprocessor
-from yuki.services.media_resolver import _media_io
 from yuki.services.video_frames import sample_video
 from yuki.vision.models import DownloadedMedia
 
@@ -102,9 +102,9 @@ class NativeMediaPreparer:
                     return None
                 return header + stream.read(MAX_IMAGE_BYTES + 1 - len(header))
 
-        image = await _media_io(image_bytes)
+        image = await media_io(image_bytes)
         if image is not None:
-            return await _media_io(
+            return await media_io(
                 partial(self.prepare_image, image, source=source, max_frames=max_frames)
             )
         maximum = (

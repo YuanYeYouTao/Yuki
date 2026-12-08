@@ -612,13 +612,13 @@ class ResidentScene:
             return self._dream
         from tests.support.model_executor import HttpBoundaryModelExecutor
 
+        from yuki.concurrency import ConcurrencyManager
         from yuki.memory.dream.repository import DreamRepository
         from yuki.memory.dream.service import DreamService
         from yuki.memory.embedding.fake import FakeEmbeddingProvider
         from yuki.memory.embedding.runtime import MemoryEmbeddingRuntime
         from yuki.memory.fts import SQLiteMemoryFTSIndex
         from yuki.memory.retrieval import MemoryRetriever
-        from yuki.services.concurrency import ConcurrencyManager
 
         memories = self.chat._memories
         repository = DreamRepository(self.database)
@@ -800,9 +800,9 @@ def install_resident(chat, database) -> None:
 
 def build_selection(scene: ResidentScene, models: Any):
     """The resident selection step as ``ConversationModule`` wires it (MEMORY_DREAM route)."""
+    from yuki.concurrency import ConcurrencyManager
     from yuki.memory.resident import ResidentMemory
     from yuki.memory.resident_selection import ResidentSelection
-    from yuki.services.concurrency import ConcurrencyManager
 
     return ResidentSelection(
         settings=scene.settings,

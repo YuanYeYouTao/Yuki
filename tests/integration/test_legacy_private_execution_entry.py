@@ -27,6 +27,7 @@ from yuki.persistence.database import Database
 from yuki.persistence.scoped_event_uow import ScopedEventLedgerUnitOfWork
 from yuki.runtime.work_journal import encode_transcript
 from yuki.runtime.work_repository import WorkRepository
+from yuki.runtime.work_source import parse_work_source
 from yuki.services.execution_sources import recover_source
 from yuki.services.turn_transcript import TurnTranscript
 from yuki.social.service import SocialContext
@@ -284,7 +285,12 @@ def test_migrated_old_b_work_finishes_without_merging_new_b_history(tmp_path, mo
             social = social_service(database, router, harness.scoped_events)
             chat._tools.social_service = social
             original = await repository.get(work_id)
-            recovered = await recover_source(database, conversation_id, source, request_id=work_id)
+            recovered = await recover_source(
+                database,
+                conversation_id,
+                parse_work_source(json.dumps(source)),
+                request_id=work_id,
+            )
             assert recovered.presence_id == second_presence
             resumer = make_work_resumer(
                 repository,

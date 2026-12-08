@@ -8,7 +8,6 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -126,12 +125,9 @@ class PresenceRouter:
         return self._registry.social(route.connection)
 
     async def _native_membership_probe(self, bot: object, group_id: str, user_id: str) -> bool:
+        # A probe without an answer (timeout, disconnect) raises: unknown is not "no".
         connection = self._registry.resolve_by_handle(bot)
-        try:
-            operations = self._registry.social(connection)
-            return await operations.is_member(bot, group_id, user_id)
-        except Exception:
-            return False
+        return await self._registry.social(connection).is_member(bot, group_id, user_id)
 
     async def _await_cas_hold(self) -> None:
         hold = self._cas_hold
@@ -163,7 +159,7 @@ class PresenceRouter:
             sender_account_id=presence.external_account_id,
         )
 
-    async def validate_prepared_send(
+    async def validate_prepared_send(  # noqa: C901
         self,
         session: AsyncSession,
         prepared: ResolvedSend,
@@ -338,7 +334,7 @@ class PresenceRouter:
             raise RouteSendError("group_unavailable")
         return connections
 
-    async def resolve_send_for_conversation(
+    async def resolve_send_for_conversation(  # noqa: C901, PLR0912
         self,
         conversation_id: str,
         *,
@@ -1397,7 +1393,7 @@ class PresenceRouter:
                 return False
         return True
 
-    async def _provision_ingest_route(
+    async def _provision_ingest_route(  # noqa: C901, PLR0912
         self,
         space_binding_id: str,
         *,
@@ -1591,9 +1587,6 @@ class RouteMonitor:
 
     def __init__(self, router: PresenceRouter) -> None:
         self._router = router
-        self.last_reconcile_id = str(uuid4())
 
     async def on_connection_change(self) -> tuple[int, int]:
-        result = await self._router.reconcile_all()
-        self.last_reconcile_id = str(uuid4())
-        return result
+        return await self._router.reconcile_all()

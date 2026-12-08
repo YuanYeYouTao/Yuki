@@ -69,7 +69,7 @@ class LexicalDocument:
         )
 
 
-def lexical_terms(value: str, *, term_limit: int) -> LexicalTerms:
+def lexical_terms(value: str, *, term_limit: int) -> LexicalTerms:  # noqa: C901, PLR0912
     """Cut ``value`` into weighted terms; FTS syntax in the input is never passed on."""
     normalized = normalize_query_text(value)
     weights: dict[str, float] = {}

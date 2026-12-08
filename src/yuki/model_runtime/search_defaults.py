@@ -11,7 +11,7 @@ from urllib.parse import urlsplit, urlunsplit
 from yuki.web.models import WebMode
 
 
-def normalize_model_search_document(
+def normalize_model_search_document(  # noqa: C901, PLR0912
     document: dict[str, Any],
     *,
     environment: Mapping[str, str] | None = None,
@@ -60,9 +60,16 @@ def normalize_model_search_document(
                 name = profile["base_url_env"]
                 endpoint = (environment or {}).get(name) or os.environ.get(name, "")
             address = urlsplit(endpoint)
-            if address.path.rstrip("/") not in {"", "/v1"}:
-                continue
-            if not address.scheme or not address.netloc:
+            # Unknown gateway paths and endpoints that carry credentials (userinfo or a
+            # query) stay explicit operator configuration: nothing of them is copied
+            # into the saved file or a read result.
+            if (
+                address.path.rstrip("/") not in {"", "/v1"}
+                or not address.scheme
+                or not address.netloc
+                or "@" in address.netloc
+                or address.query
+            ):
                 continue
             search_id = f"{profile_id}_search"
             index = 2
@@ -82,9 +89,7 @@ def normalize_model_search_document(
                 search.pop(field, None)
             search.update(
                 protocol="anthropic_messages",
-                base_url=urlunsplit(
-                    (address.scheme, address.netloc, "/anthropic/v1", address.query, "")
-                ),
+                base_url=urlunsplit((address.scheme, address.netloc, "/anthropic/v1", "", "")),
                 thinking_enabled=False,
                 capabilities=["native_web_search"],
             )

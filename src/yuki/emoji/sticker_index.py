@@ -430,7 +430,7 @@ class StickerIndex:
         self.update_cache(asset["platform"], asset["id"])
         return {"asset": current}
 
-    def rebuild(self, platform: str | None = None) -> dict[str, Any]:
+    def rebuild(self, platform: str | None = None) -> dict[str, Any]:  # noqa: C901, PLR0912
         platforms = (
             [platform]
             if platform is not None
@@ -530,10 +530,6 @@ class StickerIndex:
             print(json.dumps(error, ensure_ascii=False), file=sys.stderr)
         return {"files": files, "assets": assets, "errors": len(errors)}
 
-    def discard_cache(self, platform: str) -> None:
-        with self.cache_writer(platform):
-            self._unlink_cache(platform)
-
     def _cache_still_readable(self, platform: str) -> bool:
         try:
             return self._cache_readable(platform)
@@ -570,7 +566,7 @@ class StickerIndex:
                     return {"needs_build": True}
             return self._search_ready(platform, query, limit=limit, pictures=pictures)
 
-    def _search_ready(
+    def _search_ready(  # noqa: C901, PLR0912
         self, platform: str, query: str, *, limit: int, pictures: bool = False
     ) -> dict[str, Any]:
         wanted = terms(query)

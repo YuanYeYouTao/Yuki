@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from tests.support.sandbox_state import state_path
 
 from yuki.sandbox.persistent import PersistentManager
 from yuki.workspace.store import WorkspaceStore
@@ -477,7 +478,7 @@ raise SystemExit(s.main())
         _, error = await asyncio.wait_for(process.communicate(), 5)
         assert process.returncode == 0, error
         output = b"".join(
-            path.read_bytes() for path in sorted(manager.state_path(identity).glob("output-*.log"))
+            path.read_bytes() for path in sorted(state_path(manager, identity).glob("output-*.log"))
         )
         assert json.loads(output) == (
             [work, ""] if kind == "terminal_exec" and with_work else [None, None]

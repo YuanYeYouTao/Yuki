@@ -8,7 +8,7 @@ import logging
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
-from yuki.services.media_resolver import MediaResolutionError, MediaResolver
+from yuki.media.resolver import MediaResolutionError, MediaResolver
 from yuki.vision.models import MediaReference
 from yuki.web.base import WebSearchError, normalize_public_url
 from yuki.web.bridge_state import BridgeState

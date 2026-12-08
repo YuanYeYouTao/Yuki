@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import select, update
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.unit.test_admin_api import admin as admin
 from tests.unit.test_client_works import app_env as app_env
 from tests.unit.test_client_works import bearer, guard_for, owner, seeded
@@ -48,7 +49,7 @@ async def test_forget_accountless_unrelated_person_does_not_change_plain_work_so
                 id=unrelated, enabled=True, is_superuser=False, created_at=now, updated_at=now
             )
         )
-    assert await PeopleRepository(database).delete_person_id(unrelated)
+    assert await PeopleRepository(database).delete_person_id(unrelated, NO_NATIVE_TASKS)
     assert await guard.check(control)
     assert await WorkSourceGuard.restore(original).check(control)
     assert guard.snapshot() == original
@@ -81,7 +82,7 @@ async def test_accepted_cross_input_ignores_diagnostics_but_keeps_its_real_row_p
         await guard.validate_cross_sources(
             writer,
             work_id=original.row["id"],
-            actor_person_id=original.source["actor_person_id"],
+            actor_person_id=original.source.actor_person_id,
         )
     assert guard.snapshot() == selected
     async with database.immediate_session() as writer:
@@ -95,7 +96,7 @@ async def test_accepted_cross_input_ignores_diagnostics_but_keeps_its_real_row_p
             await guard.validate_cross_sources(
                 writer,
                 work_id=original.row["id"],
-                actor_person_id=original.source["actor_person_id"],
+                actor_person_id=original.source.actor_person_id,
             )
     assert not await guard.check(control)
     await original.repository.release(original.lease)

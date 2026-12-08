@@ -6,7 +6,7 @@ import asyncio
 import logging
 import sqlite3
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -35,10 +35,7 @@ from yuki.runtime.work_budget_schema import create_current_budget_tables
 if TYPE_CHECKING:
     from sqlalchemy.engine import Connection
 
-    from yuki.admin.models import WorkStorageRuntimeConfig
-    from yuki.external_agents.service import ExternalAgentService
     from yuki.persistence.sqlite_diagnostics import SQLiteDiagnostics
-    from yuki.sandbox.client import SandboxClient
 
 _SQLITE_BUSY_TIMEOUT_MS = 5_000
 logger = logging.getLogger(__name__)
@@ -114,17 +111,6 @@ class Database:
 
     def __init__(self, url: str) -> None:
         self.url = url
-        self.subagents_enabled = False
-        self.sandbox_client: SandboxClient | None = None
-        self.external_agents: ExternalAgentService | None = None
-        self.work_result_store: Any = None
-        self.protocol_storage_policy: Callable[[], Awaitable[WorkStorageRuntimeConfig]] | None = (
-            None
-        )
-        self._protocol_store_path: Path | None = None
-        self._protocol_storage_lock: asyncio.Lock | None = None
-        self._protocol_gc_iterator: Iterator[Path] | None = None
-        self._protocol_gc_lock: asyncio.Lock | None = None
         self._writer = asyncio.Lock()
         self._writer_failure: BaseException | None = None
         self._closed = False
@@ -162,7 +148,7 @@ class Database:
                 stopped = driver.stop()
                 if stopped is not None:
                     await _complete(stopped)
-            except BaseException as cleanup:
+            except BaseException as cleanup:  # noqa: BLE001
                 failure.add_note(f"invalidation_failed:{type(cleanup).__name__}")
                 self._writer_failure = cleanup
             raise
@@ -172,8 +158,12 @@ class Database:
         return not self._closed and self._writer_failure is None
 
     @asynccontextmanager
-    async def read_session(self) -> AsyncIterator[AsyncSession]:
-        """Own a reader without auto-commit; caller-owned sessions keep their mode."""
+    async def read_session(self) -> AsyncIterator[AsyncSession]:  # noqa: C901, PLR0912
+        """Own one read snapshot without auto-commit; caller-owned sessions keep their mode.
+
+        pysqlite's legacy mode never begins for SELECT, so the reader begins
+        explicitly: every statement reads the snapshot of its first SELECT.
+        """
         session = self._sessions(autoflush=False)
         connection: AsyncConnection | None = None
         driver: SQLiteConnection | None = None
@@ -189,8 +179,9 @@ class Database:
                 driver = owned_driver
             if cancellation is not None:
                 raise cancellation
+            await session.execute(text("BEGIN"))
             yield session
-        except BaseException as original:
+        except BaseException as original:  # noqa: BLE001
             failure = original
             if isinstance(original, asyncio.CancelledError):
                 cancellation = cancellation or original
@@ -206,7 +197,7 @@ class Database:
                     cancellation = cancellation or cancelled
                 _, cancelled = await _complete(session.close())
                 cancellation = cancellation or cancelled
-            except BaseException as cleanup:
+            except BaseException as cleanup:  # noqa: BLE001
                 if failure is None:
                     failure = cleanup
                 else:
@@ -214,14 +205,14 @@ class Database:
                 try:
                     _, cancelled = await _complete(session.invalidate())
                     cancellation = cancellation or cancelled
-                except BaseException as invalidation:
+                except BaseException as invalidation:  # noqa: BLE001
                     failure.add_note(f"invalidation_failed:{type(invalidation).__name__}")
             finally:
                 if driver is not None and driver.physical_exit is not None:
                     try:
                         _, cancelled = await _complete(driver.physical_exit)
                         cancellation = cancellation or cancelled
-                    except BaseException as cleanup:
+                    except BaseException as cleanup:  # noqa: BLE001
                         self._writer_failure = cleanup
                         if failure is None:
                             failure = cleanup
@@ -358,7 +349,7 @@ class Database:
             return False
 
     @asynccontextmanager
-    async def immediate_session(self) -> AsyncIterator[AsyncSession]:
+    async def immediate_session(self) -> AsyncIterator[AsyncSession]:  # noqa: C901, PLR0912
         """Admit one writer before checkout; release only after its actual exit."""
         started = time.monotonic()
         committed = False
@@ -402,7 +393,7 @@ class Database:
                 finally:
                     self._record_timing("commit", time.monotonic() - commit_started)
                 committed = True
-            except BaseException as original:
+            except BaseException as original:  # noqa: BLE001
                 failure = original
                 original.add_note(f"database_write_phase:{phase}")
                 # SQLAlchemy's failed flush can replace an incoming cancellation
@@ -421,19 +412,19 @@ class Database:
                         self._record_timing("rollback", time.monotonic() - cleanup_started)
                     cancellation = cancellation or cancelled
                     original.add_note("database_rollback:confirmed")
-                except BaseException as cleanup:
+                except BaseException as cleanup:  # noqa: BLE001
                     original.add_note(f"rollback_failed:{type(cleanup).__name__}")
                     try:
                         _, cancelled = await _complete(session.invalidate())
                         cancellation = cancellation or cancelled
-                    except BaseException as invalidation:
+                    except BaseException as invalidation:  # noqa: BLE001
                         original.add_note(f"invalidation_failed:{type(invalidation).__name__}")
             finally:
                 close_failure = None
                 try:
                     _, cancelled = await _complete(session.close())
                     cancellation = cancellation or cancelled
-                except BaseException as cleanup:
+                except BaseException as cleanup:  # noqa: BLE001
                     close_failure = cleanup
                     cleanup_started = cleanup_started or time.monotonic()
                     if failure is not None:
@@ -449,7 +440,7 @@ class Database:
                                 failure.add_note("database_rollback:confirmed")
                     elif close_failure is not None:
                         raise close_failure
-                except BaseException as cleanup:
+                except BaseException as cleanup:  # noqa: BLE001
                     self._writer_failure = cleanup
                     if failure is not None:
                         failure.add_note(f"invalidation_failed:{type(cleanup).__name__}")

@@ -19,6 +19,7 @@ from tests.support.social_identity_cases import social_env
 from tests.support.web_search_chat_helpers import install_native_response_wire, native_response
 from tests.support.work_compaction_capacity_helpers import _runtime
 from tests.support.work_session import WorkSession
+from tests.support.work_sources import message_source
 from tests.unit.test_runtime_recovery import setup
 
 from yuki.automation.models import RunStatus
@@ -61,7 +62,7 @@ from yuki.model_runtime.profiles import ModelProfileCatalog
 from yuki.model_runtime.repository import ModelInvocationRepository
 from yuki.model_runtime.routes import ModelRouter
 from yuki.runtime.origin import TurnOrigin
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_journal import JournalUnavailable, decode_transcript, encode_transcript
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import journal, work
@@ -795,7 +796,14 @@ async def test_runner_preserves_paid_native_boundary_without_requeue_or_local_ex
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "native-boundary", {"trigger_event_id": 1}, validate)
+    control = WorkControl(
+        repository,
+        lease,
+        "native-boundary",
+        message_source(trigger_event_id=1),
+        validate,
+        deployment=WorkDeployment(),
+    )
     control.current = await repository.accept(
         lease, source_key="native-boundary", source=control.source, goal="audit sources"
     )
@@ -976,7 +984,14 @@ async def test_native_transport_unknown_fails_original_activation_without_automa
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "native-transport", {}, validate)
+    control = WorkControl(
+        repository,
+        lease,
+        "native-transport",
+        message_source(),
+        validate,
+        deployment=WorkDeployment(),
+    )
     control.current = await repository.accept(
         lease, source_key="native-transport", source=control.source, goal="audit sources"
     )

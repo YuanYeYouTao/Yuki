@@ -8,20 +8,17 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, case, func, literal_column, or_, select, text, tuple_
+from sqlalchemy import Select, case, func, literal_column, or_, select, tuple_
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.identity.person_identity import person_root_id, same_person_condition
 from yuki.runtime.effect_outcomes import historical_evidence
 from yuki.runtime.subagent_schema import children
-from yuki.runtime.work_query_schema import (
-    SOURCE_SCOPE_FIELDS,
-    source_scope_column,
-    work_statuses,
-)
+from yuki.runtime.work_query_schema import OPEN_WORK, source_scope_column, work_statuses
 from yuki.runtime.work_repository import WorkLease, WorkRepository
 from yuki.runtime.work_schema_v1 import effects, work
+from yuki.runtime.work_source import SOURCE_SCOPE_FIELDS, WorkSource
 from yuki.runtime.work_tree import ancestor_work_ids, budget_root_id, descendants
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.runtime.work_wait_schema import waits
@@ -51,7 +48,7 @@ class WorkQueries:
     @staticmethod
     def _query(
         lease: WorkLease,
-        source: dict[str, Any],
+        source: WorkSource,
         *,
         local: bool = False,
         include_workers: bool = False,
@@ -107,10 +104,11 @@ class WorkQueries:
                 )
                 .exists(),
                 *(
-                    same_person_condition(source_scope_column(key), source[key])
-                    if key == "actor_person_id" and source.get(key)
-                    else source_scope_column(key).is_(source.get(key))
-                    for key in scope_fields
+                    same_person_condition(source_scope_column(key), value)
+                    if key == "actor_person_id" and value
+                    else source_scope_column(key).is_(value)
+                    for key, value in source.scope().items()
+                    if key in scope_fields
                 ),
             )
         if local and lease.work_id:
@@ -121,10 +119,10 @@ class WorkQueries:
             )
         return query
 
-    async def get(
+    async def get(  # noqa: C901
         self,
         lease: WorkLease,
-        source: dict[str, Any],
+        source: WorkSource,
         work_id: str,
         *,
         local: bool = False,
@@ -238,7 +236,7 @@ class WorkQueries:
     def _prompt_query(
         self,
         lease: WorkLease,
-        source: dict[str, Any],
+        source: WorkSource,
         scope_fields: tuple[str, ...] = SOURCE_SCOPE_FIELDS,
     ) -> Select[Any]:
         """Read a bounded directory excerpt, never a replacement for the goal."""
@@ -253,7 +251,7 @@ class WorkQueries:
             ).label("creator_display_name"),
         )
 
-    async def available(self, lease: WorkLease, source: dict[str, Any]) -> list[dict[str, Any]]:
+    async def available(self, lease: WorkLease, source: WorkSource) -> list[dict[str, Any]]:
         """Only current scoped resumable work facts belong in the per-turn view."""
         query = (
             self._prompt_query(lease, source)
@@ -263,14 +261,14 @@ class WorkQueries:
                 .exists()
                 .label("has_wait")
             )
-            .where(work.c.state.not_in(("completed", "failed", "cancelled")))
+            .where(OPEN_WORK)
             .order_by(work.c.created, work.c.id)
             .limit(PROMPT_AVAILABLE_LIMIT)
         )
         async with self.repository.database.read_session() as session:
             return [dict(row) for row in (await session.execute(query)).mappings().all()]
 
-    async def recent(self, lease: WorkLease, source: dict[str, Any]) -> dict[str, Any] | None:
+    async def recent(self, lease: WorkLease, source: WorkSource) -> dict[str, Any] | None:
         """This actor's latest Work in the current conversation generation, from any entry.
 
         A later message and the same person's scheduled occurrence both read what
@@ -337,7 +335,7 @@ class WorkQueries:
     async def list(
         self,
         lease: WorkLease,
-        source: dict[str, Any],
+        source: WorkSource,
         *,
         limit: int = 8,
         status: str = "active",
@@ -355,10 +353,9 @@ class WorkQueries:
             updated, identity = self._cursor(cursor)
             query = query.where(tuple_(work.c.updated, work.c.id) < (updated, identity))
         async with self.repository.database.read_session() as session:
-            # Different status pages share one explicit read snapshot. Taking
+            # Different status pages share one read snapshot. Taking
             # at most N+1 from each disjoint state preserves the exact global
             # top N without sorting every historical row matching an IN list.
-            await session.execute(text("BEGIN"))
             candidates = (None,) if status == "all" else work_statuses(status)
             rows: list[dict[str, Any]] = []
             for state in candidates:

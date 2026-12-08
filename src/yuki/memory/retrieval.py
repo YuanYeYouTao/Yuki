@@ -139,7 +139,7 @@ class MemoryRetriever:
                 self._embedding_metrics.record_query_cache_hit()
         return result, time.perf_counter() - started
 
-    async def retrieve_authorized(
+    async def retrieve_authorized(  # noqa: C901, PLR0912
         self,
         query: MemoryQuery,
         scope: AuthorizedMemoryScope,
@@ -379,7 +379,7 @@ class MemoryRetriever:
             ranked_count=len(hits),
         )
 
-    async def retrieve(
+    async def retrieve(  # noqa: C901, PLR0912
         self,
         query: MemoryQuery,
         *,

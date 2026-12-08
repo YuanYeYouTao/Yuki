@@ -47,6 +47,7 @@ from sqlalchemy import select
 from tests.conftest import build_harness, make_settings
 from tests.support.agent_backend import StubAgentBackend
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 from tests.unit.test_admin_api import admin as admin_fixture
 from tests.unit.test_admin_api import command
 
@@ -68,7 +69,7 @@ from yuki.model_runtime.pool import ModelClientPool
 from yuki.model_runtime.profiles import ModelProfileCatalog
 from yuki.model_runtime.routes import ModelRouter
 from yuki.runtime.origin import TurnOrigin
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_journal import JournalUnavailable
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import journal
@@ -449,7 +450,7 @@ async def test_admin_snapshot_round_trips_connect_timeout(admin):
         "/admin/v1/models/apply", json=command(current["revision"], document=document)
     )
     assert applied.status_code == 200, applied.text
-    loaded = api.commands.model.files.loaded_catalog.profiles["main"]
+    loaded = api.commands.model.files._catalog.profiles["main"]
     assert loaded.connect_timeout_seconds == 7.5
 
     # T7: Desktop reads the snapshot and saves it back unchanged.
@@ -462,7 +463,7 @@ async def test_admin_snapshot_round_trips_connect_timeout(admin):
     assert saved.status_code == 200, saved.text
     path = api.commands.model.files._settings.model_profiles_file
     assert "connect_timeout_seconds = 7.5" in path.read_text(encoding="utf-8")
-    assert api.commands.model.files.loaded_catalog.profiles["main"].connect_timeout_seconds == 7.5
+    assert api.commands.model.files._catalog.profiles["main"].connect_timeout_seconds == 7.5
     RESULTS["S6_admin_snapshot_round_trip"] = {
         "snapshot_value": shown["document"]["profiles"]["main"]["connect_timeout_seconds"],
         "kept_after_desktop_save": True,
@@ -509,7 +510,9 @@ async def test_work_cut_reply_follows_transport_unknown_receipts(
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "cut-reply", {}, validate)
+    control = WorkControl(
+        repository, lease, "cut-reply", message_source(), validate, deployment=WorkDeployment()
+    )
     control.current = await repository.accept(
         lease, source_key="cut-reply", source=control.source, goal="audit sources"
     )

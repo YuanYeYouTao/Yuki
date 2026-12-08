@@ -14,13 +14,11 @@ from yuki.model_runtime import (
     ModelRouter,
     ModelTask,
     TaskModelExecutor,
-    load_model_profile_catalog,
 )
-from yuki.model_runtime.profiles import model_profile_environment
 from yuki.model_runtime.secrets import model_secret_environment, read_model_secrets
 from yuki.persistence.database import Database
 from yuki.persistence.diagnostic_writer import DiagnosticWriter
-from yuki.settings_domains import ModelRuntimeSettings, WebSettings
+from yuki.settings_domains import ModelRuntimeSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,24 +35,19 @@ class ModelRuntimeModule:
     def __init__(
         self,
         settings: ModelRuntimeSettings,
+        profiles: ModelProfileCatalog,
         database: Database,
         *,
         lifecycle: LifecycleRegistry,
-        web_settings: WebSettings,
     ) -> None:
         self._settings = settings
+        self._profiles = profiles
         self._database = database
         self._lifecycle = lifecycle
-        self._web_settings = web_settings
 
     def build(self) -> ModelRuntimeBundle:
         settings = self._settings
-        profiles = load_model_profile_catalog(
-            settings.model_profiles_file,
-            environment=model_profile_environment(settings),
-            web_mode=self._web_settings.mode,
-            search_backend=self._web_settings.web_search_backend,
-        )
+        profiles = self._profiles
         clients = ModelClientPool(
             secret_overrides={
                 **model_secret_environment(settings),

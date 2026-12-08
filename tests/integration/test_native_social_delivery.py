@@ -17,6 +17,7 @@ from tests.conftest import build_harness, make_settings
 from tests.integration.test_telegram_runtime import update
 from tests.support.service_dependencies import social_service, workspace_service
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 from tests.support.workspace_snapshots import snapshot_bytes
 
 from yuki.capabilities.invocation import direct_invocations
@@ -38,6 +39,7 @@ from yuki.identity.ingress import CanonicalIngressResolver
 from yuki.identity.routing import PresenceRouter
 from yuki.llm.fake import FakeLLMProvider
 from yuki.persistence.models import ChatEventModel
+from yuki.runtime.work_control import WorkDeployment
 from yuki.services.message_splitter import OutboundMessageSplitter
 from yuki.social.db_models import SocialOperationModel
 from yuki.social.models import SocialError
@@ -671,8 +673,10 @@ async def test_work_unclaimed_delivery_replans_without_resetting_original_budget
     env = native_env
     repository = WorkRepository(env.db)
     lease = await repository.acquire(env.context.conversation_id, 1)
-    source = {"origin": "user_message", "actor_person_id": env.event.author_person_id}
-    control = WorkControl(repository, lease, "native-original", source, AsyncMock())
+    source = message_source(actor_person_id=env.event.author_person_id)
+    control = WorkControl(
+        repository, lease, "native-original", source, AsyncMock(), deployment=WorkDeployment()
+    )
     control.current = await repository.accept(
         lease, source_key="native-original", source=source, goal="deliver"
     )
@@ -731,8 +735,10 @@ async def test_work_dispatched_plan_and_reservations_are_readonly_on_recovery(na
     env = native_env
     repository = WorkRepository(env.db)
     lease = await repository.acquire(env.context.conversation_id, 1)
-    source = {"origin": "user_message", "actor_person_id": env.event.author_person_id}
-    control = WorkControl(repository, lease, "native-paid", source, AsyncMock())
+    source = message_source(actor_person_id=env.event.author_person_id)
+    control = WorkControl(
+        repository, lease, "native-paid", source, AsyncMock(), deployment=WorkDeployment()
+    )
     control.current = await repository.accept(
         lease, source_key="native-paid", source=source, goal="deliver"
     )
@@ -789,8 +795,10 @@ async def prepare_paid_send(env, args):
 
     repository = WorkRepository(env.db)
     lease = await repository.acquire(env.context.conversation_id, 1)
-    source = {"origin": "user_message"}
-    control = WorkControl(repository, lease, "native-t3", source, AsyncMock())
+    source = message_source()
+    control = WorkControl(
+        repository, lease, "native-t3", source, AsyncMock(), deployment=WorkDeployment()
+    )
     control.current = await repository.accept(
         lease, source_key="native-t3", source=source, goal="send"
     )

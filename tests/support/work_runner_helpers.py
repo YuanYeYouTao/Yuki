@@ -8,12 +8,13 @@ from tests.conftest import build_harness, make_settings
 # P10: explicit Invocation fixture contract; existing assertions are retained.
 from tests.support.agent_backend import StubAgentBackend
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 
 from yuki.domain.messages import ChatMessage, ChatTool, ToolCall, ToolFunction
 from yuki.llm.fake import FakeLLMProvider
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.subagent_tools import subagent_tools
-from yuki.runtime.work_control import WorkControl, work_control_tools
+from yuki.runtime.work_control import WorkControl, WorkDeployment, work_control_tools
 from yuki.runtime.work_repository import WorkRepository
 from yuki.services.agent_runner import AgentRuntime
 
@@ -31,8 +32,10 @@ async def case(database, tmp_path, responses, *, send_status="succeeded"):
     async def validate():
         assert await repository.valid(lease)
 
-    source = {"actor_person_id": env.person, "principal_kind": "person", "origin": "user_message"}
-    control = WorkControl(repository, lease, "report-runner", source, validate)
+    source = message_source(actor_person_id=env.person, principal_kind="person")
+    control = WorkControl(
+        repository, lease, "report-runner", source, validate, deployment=WorkDeployment()
+    )
     control.current = await repository.accept(
         lease,
         source_key="report-runner",
@@ -129,8 +132,8 @@ async def derive_business_child(repository, lease, parent_work_id, key, goal):
     """
     from sqlalchemy import select
 
-    from yuki.runtime.work_repository import encode_json
     from yuki.runtime.work_schema_v1 import work
+    from yuki.runtime.work_source import parse_work_source
 
     async with repository.database.read_session() as reader:
         parent_source = (
@@ -142,7 +145,7 @@ async def derive_business_child(repository, lease, parent_work_id, key, goal):
                 )
             )
         ).scalar_one()
-    source = json.loads(parent_source)
+    source = parse_work_source(parent_source)
     async with repository.database.immediate_session() as session:
         await repository._assert_lease(session, lease)
         return await repository.accept_in_session(
@@ -150,7 +153,7 @@ async def derive_business_child(repository, lease, parent_work_id, key, goal):
             lease,
             source_key=key,
             source=source,
-            prepared_source_json=encode_json(source),
+            prepared_source_json=source.encode(),
             goal=goal,
             parent_work_id=parent_work_id,
             initial_state="queued",

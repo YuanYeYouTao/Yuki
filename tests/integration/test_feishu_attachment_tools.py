@@ -24,10 +24,10 @@ from yuki.identity.canonical_repository import (
     create_presence,
     create_space_binding,
 )
+from yuki.media.resolver import MediaResolver
 from yuki.persistence.scoped_event_uow import ScopedEventLedgerUnitOfWork
 from yuki.services.agent_tools import ToolRuntime
 from yuki.services.image_preprocessor import ImagePreprocessor
-from yuki.services.media_resolver import MediaResolver
 from yuki.workspace.store import WorkspaceError, WorkspaceStore
 
 

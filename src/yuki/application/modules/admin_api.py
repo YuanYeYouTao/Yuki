@@ -27,7 +27,7 @@ async def runtime_health(app: ApplicationContainer) -> list[dict[str, Any]]:
         ("gateway", None, app.gateway_registry.has_any_active()),
         (
             "subagents",
-            app.database.subagents_enabled,
+            app.settings.subagents_enabled,
             app.subagent_scheduler.task is not None and not app.subagent_scheduler.task.done(),
         ),
     ):
@@ -86,7 +86,7 @@ async def runtime_health(app: ApplicationContainer) -> list[dict[str, Any]]:
         async with app.database.read_session() as session:
             await session.execute(text("SELECT 1"))
         database_healthy = True
-    except Exception:
+    except Exception:  # noqa: BLE001
         database_healthy = False
     rows.append(
         {
@@ -102,7 +102,7 @@ async def runtime_health(app: ApplicationContainer) -> list[dict[str, Any]]:
     try:
         memory = (await app.runtime_config.snapshot()).memory.maintenance_enabled
         memory_error = None
-    except Exception:
+    except Exception:  # noqa: BLE001
         memory, memory_error = None, "config_unavailable"
     rows.append(
         {
@@ -128,7 +128,7 @@ async def runtime_health(app: ApplicationContainer) -> list[dict[str, Any]]:
                 else None,
             }
         )
-    except Exception:
+    except Exception:  # noqa: BLE001
         rows.append(
             {
                 "name": "semantic_participation",
@@ -158,6 +158,7 @@ def build_admin_api(app: ApplicationContainer) -> AdminApi:
             platforms=app.platform_gateways,
             providers=app.gateway_providers,
             registry=app.gateway_registry,
+            external_agents=app.external_agents,
         ),
         app.client_identity,
         AdminQueries(app.database, app.plugin_manager, files, lambda: runtime_health(app)),

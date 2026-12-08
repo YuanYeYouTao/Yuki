@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Final, final
+from typing import final
 
 from yuki.admin.authority.json_types import JsonObject, freeze_json_object
 
@@ -27,9 +27,6 @@ class ProblemCode(StrEnum):
     PRECONDITION_FAILED = "precondition_failed"
     SECRET_NOT_READABLE = "secret_not_readable"
     OPERATION_UNAVAILABLE = "operation_unavailable"
-
-
-FROZEN_PROBLEM_CODES: Final[frozenset[str]] = frozenset(code.value for code in ProblemCode)
 
 
 @final

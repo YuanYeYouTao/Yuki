@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 from PIL import Image
 from sqlalchemy import delete, update
+from tests.support.plugin_services import plugin_context
 
 from yuki.capabilities.results import ToolExecutionResult
 from yuki.domain.conversations import ScopeType
@@ -19,7 +20,7 @@ from yuki.domain.messages import AttachmentKind, InboundMessage, MessageAttachme
 from yuki.plugin_host.capability_adapter import PluginCapabilityAdapter
 from yuki.plugin_host.db_models import PluginInstallationModel, PluginMediaArtifactModel
 from yuki.plugin_host.extension_registry import ExtensionKind, ExtensionRegistry
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices, PluginInvocation
+from yuki.plugin_host.facades import PluginInvocation
 from yuki.plugin_host.media_artifacts import PluginMediaArtifactStore
 from yuki.runtime.origin import TurnOrigin
 from yuki.services.agent_tools import ToolRuntime
@@ -34,7 +35,7 @@ from yuki_plugin_sdk.results import PluginResult, ToolResult
 from yuki_plugin_sdk.testing.fake_services import FakeMediaFacade
 
 
-async def test_current_media_shares_native_platform_facts_without_byte_locators():
+async def test_current_media_shares_native_platform_facts_without_byte_locators(database):
     preview = MessageAttachment(AttachmentKind.IMAGE, "preview", file="private-preview-id")
     sticker = MessageAttachment(
         AttachmentKind.FILE,
@@ -70,18 +71,18 @@ async def test_current_media_shares_native_platform_facts_without_byte_locators(
         attachments=(sticker,),
         reply_attachments=(reply,),
     )
-    context = HostPluginContext(
+    context = plugin_context(
+        database,
         plugin_id="media-view",
         approved_permissions=(PluginPermission.MEDIA_CURRENT_READ,),
-        services=PluginFacadeServices(),
     )
     with context.bind(
-        PluginInvocation(
+        PluginInvocation.from_inbound(
+            inbound,
             plugin_id="media-view",
             origin=TurnOrigin.USER_MESSAGE,
             actor_user_id="1001",
             bot_user_id="8000",
-            inbound=inbound,
         )
     ):
         current = await context.media.get_current()
@@ -139,14 +140,13 @@ async def environment(database, tmp_path, *, permissions=None, handler=None):
         ttl_seconds=3600,
         storage_mb=5,
     )
-    context = HostPluginContext(
+    context = plugin_context(
+        database,
         plugin_id="example.plugin",
         approved_permissions=permissions,
-        services=PluginFacadeServices(
-            approval_revision="original-manifest",
-            media_artifacts=store,
-            native_media=NativeMediaPreparer(ImagePreprocessor()),
-        ),
+        approval_revision="original-manifest",
+        media_artifacts=store,
+        native_media=NativeMediaPreparer(ImagePreprocessor()),
     )
     calls = []
 

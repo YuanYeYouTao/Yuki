@@ -66,7 +66,7 @@ class ToolExecutionResult:
             if value is not None and type(value) is not bool:
                 raise TypeError(f"{name} must be a bool or None")
 
-    def model_payload(self) -> dict[str, Any]:
+    def model_payload(self) -> dict[str, Any]:  # noqa: C901
         """What the model reads: business data on success, one shape on failure.
 
         Execution facts (commit state, provider, tool name) stay typed on this
@@ -175,7 +175,7 @@ class ToolResultBudgeter:
         self._artifact_access = artifact_access
         self._artifact_access_resolver = artifact_access_resolver
 
-    async def render(self, result: ToolExecutionResult) -> BudgetedToolResult:
+    async def render(self, result: ToolExecutionResult) -> BudgetedToolResult:  # noqa: C901, PLR0912
         from yuki.runtime.effect_outcomes import current_result_capture
 
         capture = current_result_capture.get()
@@ -214,7 +214,7 @@ class ToolResultBudgeter:
                     access=access,
                     retention_seconds=self._artifact_retention_seconds,
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001
                 # A screenshot/publication failure cannot erase an already
                 # successful remote mutation. Report unread pixels separately.
                 result = replace(
@@ -323,7 +323,7 @@ class ToolResultBudgeter:
         )
 
 
-def _preview_result(
+def _preview_result(  # noqa: C901, PLR0912
     payload: dict[str, Any],
     *,
     result: ToolExecutionResult,
@@ -404,7 +404,7 @@ def _preview_result(
         available = max(0, available - (size - max_characters))
 
 
-def _preview_json(
+def _preview_json(  # noqa: C901, PLR0912
     value: object,
     budget: int,
     *,
@@ -574,7 +574,7 @@ def process_receipt(result: ToolExecutionResult) -> dict[str, Any]:
     return receipt
 
 
-def _workspace_progress(result: ToolExecutionResult) -> dict[str, Any]:
+def _workspace_progress(result: ToolExecutionResult) -> dict[str, Any]:  # noqa: C901
     """Keep execution receipts visible even when the full output becomes an artifact."""
     from yuki.sandbox.environment_tools import SANDBOX_TOOLS
     from yuki.workspace.tools import WORKSPACE_TOOLS

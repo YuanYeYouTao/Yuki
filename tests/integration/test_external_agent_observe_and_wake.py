@@ -56,7 +56,7 @@ async def _watch(bridge, instance, session_id):
     await bridge.service.execute(
         {"action": "watch", "instance_id": instance, "session_id": session_id},
         operation_id,
-        bridge.source,
+        bridge.actor,
     )
     await settled(bridge)
     return operation_id
@@ -72,7 +72,7 @@ async def _prompt(bridge, instance, session_id):
             "prompt": "Isolated fixture task",
         },
         operation_id,
-        bridge.source,
+        bridge.actor,
     )
     await settled(bridge)
     return operation_id, result["run_id"]
@@ -111,7 +111,7 @@ async def test_f1_observed_permission_is_never_answered(bridge, option):
                         "option_id": option,
                     },
                     str(uuid4()),
-                    bridge.source,
+                    bridge.actor,
                 )
             await settled(bridge)
             assert len(computer.commands) == sent
@@ -132,7 +132,7 @@ async def test_f1_observed_operation_never_targets_input_or_native_control(bridg
                 await bridge.service.execute(
                     {"action": action, "operation_id": watch_id, "prompt": "Injected"},
                     str(uuid4()),
-                    bridge.source,
+                    bridge.actor,
                 )
             await settled(bridge)
             assert len(computer.commands) == sent

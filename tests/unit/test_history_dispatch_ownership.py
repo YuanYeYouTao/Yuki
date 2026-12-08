@@ -196,7 +196,7 @@ async def test_real_work_restore_keeps_private_tail_out_of_ordinary_projection(
     # original execution facts while retiring the previous private tool tail.
     await database.engine.dispose()
     chat.runtime.main_turns = MainAgentTurnService(
-        chat._prompt_composer, chat.runtime.runner, database
+        chat._prompt_composer, chat.runtime.runner, database, deployment=chat.work_deployment
     )
     from yuki.services import work_resume
 

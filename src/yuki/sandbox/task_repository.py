@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import IntegrityError
 
@@ -27,7 +27,7 @@ class SandboxTaskRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
 
-    async def prepare(
+    async def prepare(  # noqa: C901
         self,
         request_id: str,
         arguments: dict[str, Any],
@@ -134,20 +134,6 @@ class SandboxTaskRepository:
                 ),
             )
 
-    async def by_peer(self, peer_id: str) -> SandboxTaskRunModel | None:
-        async with self.database.read_session() as session:
-            return cast(
-                SandboxTaskRunModel | None,
-                await session.scalar(
-                    select(SandboxTaskRunModel)
-                    .where(
-                        func.json_extract(SandboxTaskRunModel.progress_json, "$.peer_id") == peer_id
-                    )
-                    .order_by(SandboxTaskRunModel.created_at)
-                    .limit(1)
-                ),
-            )
-
     async def peers(self) -> tuple[str, ...]:
         peer = func.json_extract(SandboxTaskRunModel.progress_json, "$.peer_id")
         async with self.database.read_session() as session:
@@ -183,7 +169,6 @@ class SandboxTaskRepository:
         ).where(SandboxTaskRunModel.request_id == event["request_id"])
         while True:
             async with self.database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 observed = (await reader.execute(statement)).first()
                 if observed is None:
                     raise ValueError("unknown_external_agent_request")

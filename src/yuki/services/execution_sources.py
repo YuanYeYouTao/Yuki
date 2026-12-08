@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -29,11 +29,24 @@ from yuki.persistence.database import Database
 from yuki.persistence.models import AutomationRunModel, ChatEventModel
 from yuki.plugin_host.db_models import PluginBackgroundTurnJobModel
 from yuki.plugin_host.notification_repository import PluginNotificationRepository, _turn_record
+from yuki.plugin_host.work_authority import authorize_plugin_work
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.trigger import SelfInitiativeTrigger
 from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_source import (
+    AutomationWorkSource,
+    MessageWorkSource,
+    PluginBackgroundWorkSource,
+    PluginInvocationWorkSource,
+    ReleasedWorkSource,
+    RetiredEntrypointWorkSource,
+    SelfWorkSource,
+    WorkSource,
+)
 from yuki.time.formatting import stored_utc
-from yuki_plugin_sdk.permissions import PluginPermission
+
+if TYPE_CHECKING:
+    from yuki.plugin_host.facades import HostPluginContext
 
 
 @dataclass(frozen=True)
@@ -231,6 +244,9 @@ class BackgroundTaskSource:
     actor_is_superuser: bool = False
 
 
+TaskSource = MessageTaskSource | SelfTaskSource | AutomationTaskSource | BackgroundTaskSource
+
+
 async def _original_space_binding(
     session: AsyncSession,
     conversation: CanonicalConversationModel,
@@ -259,24 +275,28 @@ async def _original_space_binding(
 
 
 async def recover_background_source(
-    database: Database, conversation_id: str, source: dict[str, Any], *, request_id: str
+    database: Database,
+    conversation_id: str,
+    source: PluginBackgroundWorkSource,
+    *,
+    request_id: str,
 ) -> BackgroundTaskSource:
     async with database.read_session() as session:
         job = await session.scalar(
             select(PluginBackgroundTurnJobModel).where(
-                PluginBackgroundTurnJobModel.source_event_id == source.get("trigger_event_id"),
-                PluginBackgroundTurnJobModel.plugin_id == source.get("plugin_id"),
+                PluginBackgroundTurnJobModel.source_event_id == source.trigger_event_id,
+                PluginBackgroundTurnJobModel.plugin_id == source.plugin_id,
                 PluginBackgroundTurnJobModel.canonical_conversation_id == conversation_id,
             )
         )
         if job is None:
             raise ValueError("plugin_turn_work_source_mismatch")
-        record = _turn_record(job, generation=source["generation"])
+        record = _turn_record(job, generation=source.generation)
     context = await PluginNotificationRepository(database).load_background_context(
         record, work_id=request_id
     )
     async with database.read_session() as session:
-        presence = await session.get(PresenceModel, source.get("presence_id"))
+        presence = await session.get(PresenceModel, source.presence_id)
         event = await session.get(ChatEventModel, record.source_event_id)
         conversation = await session.get(CanonicalConversationModel, conversation_id)
         if (
@@ -308,12 +328,12 @@ async def recover_background_source(
 async def recover_automation_source(
     database: Database,
     conversation_id: str,
-    source: dict[str, Any],
+    source: AutomationWorkSource,
     *,
     request_id: str,
 ) -> AutomationTaskSource:
     async with database.read_session() as session:
-        run = await session.get(AutomationRunModel, source.get("automation_run_id"))
+        run = await session.get(AutomationRunModel, source.automation_run_id)
         owner = (
             await AutomationRepository(database).get_for_run(run.id, session=session)
             if run
@@ -324,23 +344,20 @@ async def recover_automation_source(
             run is None
             or owner is None
             or conversation is None
-            or source.get("owner") != "automation"
-            or owner.id != source.get("automation_id")
-            or source.get("parent_execution_id")
+            or owner.id != source.automation_id
+            or source.parent_execution_id
             != (
-                f"automation:{run.id}:{source['step_id']}:{owner.script_hash}"
-                if source.get("step_id") is not None
+                f"automation:{run.id}:{source.step_id}:{owner.script_hash}"
+                if source.step_id is not None
                 else f"automation:{run.id}:{owner.script_hash}"
             )
-            or (
-                source.get("script_hash") is not None and source["script_hash"] != owner.script_hash
-            )
-            or source.get("conversation_id") != conversation_id
-            or conversation.generation != source.get("generation")
-            or owner.creator_kind != source.get("principal_kind", "person")
-            or owner.canonical_creator_person_id != (source.get("actor_person_id") or None)
-            or owner.canonical_presence_id != source.get("presence_id")
-            or owner.bot_user_id != source.get("bot_user_id")
+            or (source.script_hash is not None and source.script_hash != owner.script_hash)
+            or source.conversation_id != conversation_id
+            or conversation.generation != source.generation
+            or owner.creator_kind != (source.principal_kind or "person")
+            or owner.canonical_creator_person_id != (source.actor_person_id or None)
+            or owner.canonical_presence_id != source.presence_id
+            or owner.bot_user_id != source.bot_user_id
             or (
                 owner.authority_snapshot.get("canonical_conversation_id") is not None
                 and owner.authority_snapshot["canonical_conversation_id"] != conversation.id
@@ -357,10 +374,10 @@ async def recover_automation_source(
             scene = owner.authority_snapshot
             if (
                 actor_person is not None
-                or source.get("actor_user_id")
-                or source.get("actor_person_id")
-                or source.get("trigger_event_id") is not None
-                or source.get("initiative_run_id") is not None
+                or source.actor_user_id
+                or source.actor_person_id
+                or source.trigger_event_id is not None
+                or source.initiative_run_id is not None
                 or scene.get("canonical_conversation_id") != conversation_id
                 or scene.get("canonical_space_id") != conversation.space_id
                 or scene.get("canonical_presence_id") != presence.id
@@ -374,16 +391,16 @@ async def recover_automation_source(
                 conversation_id=conversation.id,
                 presence_id=presence.id,
             )
-            actor_user = source.get("actor_user_id") or owner.creator_user_id or actor_user
+            actor_user = source.actor_user_id or owner.creator_user_id or actor_user
             actor_is_superuser = permission.value == "superuser"
         if conversation.space_id:
             space = await session.get(CanonicalSpaceModel, conversation.space_id)
             binding = await _original_space_binding(
-                session, conversation, presence, source.get("current_group_id")
+                session, conversation, presence, source.current_group_id
             )
             if space is None or not space.enabled or binding is None:
                 raise ValueError("task_space_binding_unavailable")
-            target = source.get("current_group_id") or ""
+            target = source.current_group_id or ""
         elif owner.creator_kind == "self":
             # A SELF schedule made in a private Conversation (#541) targets its counterpart.
             counterpart = await session.get(IdentityBindingModel, conversation.identity_binding_id)
@@ -404,7 +421,7 @@ async def recover_automation_source(
             presence.id,
             owner.bot_user_id,
             target,
-            content or source.get("instruction", ""),
+            content or source.instruction or "",
             presence.platform,
             conversation.thread_id,
             actor_is_superuser=actor_is_superuser,
@@ -417,7 +434,7 @@ async def recover_automation_source(
 async def recover_self_source(
     database: Database,
     conversation_id: str,
-    source: dict[str, Any],
+    source: SelfWorkSource,
     *,
     request_id: str,
 ) -> SelfTaskSource:
@@ -427,32 +444,22 @@ async def recover_self_source(
     generation reset and disabled identity still fence execution. Work owns its
     continuation; settling the original initiative does not close its children.
     """
-    if (
-        source.get("origin") != TurnOrigin.SELF_INITIATIVE.value
-        or source.get("principal_kind") != "self"
-        or source.get("actor_user_id")
-        or source.get("person_id")
-        or source.get("actor_person_id")
-        or source.get("trigger_event_id") is not None
-        or source.get("conversation_id") != conversation_id
-        or not isinstance(source.get("instruction"), str)
-        or not source["instruction"].strip()
-    ):
+    # SelfWorkSource itself carries no Person, account or trigger event.
+    if source.conversation_id != conversation_id or not source.instruction.strip():
         raise ValueError("invalid_self_task_source")
     async with database.read_session() as session:
-        run = await session.get(InitiativeRunModel, source.get("initiative_run_id"))
+        run = await session.get(InitiativeRunModel, source.initiative_run_id)
         conversation = await session.get(CanonicalConversationModel, conversation_id)
         if (
             run is None
             or conversation is None
             or conversation.kind != ("space" if run.space_id else "private")
             or run.conversation_id != conversation.id
-            or type(source.get("generation")) is not int
-            or run.generation != source["generation"]
+            or run.generation != source.generation
             or conversation.generation != run.generation
             or run.space_id != conversation.space_id
-            or run.space_id != source.get("space_id")
-            or run.presence_id != source.get("presence_id")
+            or run.space_id != source.space_id
+            or run.presence_id != source.presence_id
         ):
             raise ValueError("self_task_source_changed")
         space = await session.get(CanonicalSpaceModel, run.space_id) if run.space_id else None
@@ -462,7 +469,7 @@ async def recover_self_source(
         if (
             presence is None
             or not presence.enabled
-            or presence.external_account_id != source.get("bot_user_id")
+            or presence.external_account_id != source.bot_user_id
         ):
             raise ValueError("task_presence_disabled")
         if run.space_id is None:
@@ -470,14 +477,14 @@ async def recover_self_source(
             binding_row: Any = await session.get(
                 IdentityBindingModel, conversation.identity_binding_id
             )
-            target = source.get("user_id")
-            if binding_row is None or binding_row.external_account_id != target:
+            target = source.user_id
+            if target is None or binding_row is None or binding_row.external_account_id != target:
                 raise ValueError("task_private_binding_unavailable")
         else:
             binding_row = await _original_space_binding(
-                session, conversation, presence, source.get("group_id")
+                session, conversation, presence, source.group_id
             )
-            target = source.get("group_id")
+            target = source.group_id
             if binding_row is None or not target:
                 raise ValueError("task_space_binding_unavailable")
         recovered = SelfTaskSource(
@@ -490,7 +497,7 @@ async def recover_self_source(
             presence.external_account_id,
             binding_row.id,
             target,
-            source["instruction"],
+            source.instruction,
             presence.platform,
             thread_id=conversation.thread_id,
         )
@@ -511,65 +518,68 @@ async def recover_self_source(
 async def recover_execution_source(
     database: Database,
     conversation_id: str,
-    source: dict[str, Any],
+    source: WorkSource,
     *,
     request_id: str,
-    lookup_plugin_host: Callable[[str], Any] | None = None,
-) -> MessageTaskSource | SelfTaskSource | AutomationTaskSource | BackgroundTaskSource:
-    if source.get("owner") == "plugin_invocation":
-        host = lookup_plugin_host(source["plugin_id"]) if lookup_plugin_host is not None else None
-        if host is None or source.get("approval_revision") != host._services.approval_revision:
-            raise ValueError("plugin_work_owner_changed")
-        host._require(PluginPermission(source["permission"]), require_invocation=False)
-        underlying = source.get("execution_source")
-        if underlying is None:
-            underlying = {**source, "owner": None, "origin": source["actor_source"]["origin"]}
-        return await recover_execution_source(
-            database,
-            conversation_id,
-            underlying,
-            request_id=request_id,
-            lookup_plugin_host=lookup_plugin_host,
-        )
-    if source.get("owner") == "plugin_background":
-        return await recover_background_source(
-            database, conversation_id, source, request_id=request_id
-        )
-    if source.get("origin") == TurnOrigin.SCHEDULED_AUTOMATION.value:
-        return await recover_automation_source(
-            database, conversation_id, source, request_id=request_id
-        )
-    if source.get("origin") == TurnOrigin.SELF_INITIATIVE.value:
-        return await recover_self_source(database, conversation_id, source, request_id=request_id)
-    return await recover_source(database, conversation_id, source, request_id=request_id)
+    lookup_plugin_host: Callable[[str], HostPluginContext | None] | None = None,
+) -> TaskSource:
+    match source:
+        case PluginInvocationWorkSource():
+            authorize_plugin_work(
+                lookup_plugin_host(source.plugin_id) if lookup_plugin_host is not None else None,
+                source,
+            )
+            return await recover_execution_source(
+                database,
+                conversation_id,
+                source.execution_source or source.message_source(),
+                request_id=request_id,
+                lookup_plugin_host=lookup_plugin_host,
+            )
+        case PluginBackgroundWorkSource():
+            return await recover_background_source(
+                database, conversation_id, source, request_id=request_id
+            )
+        case AutomationWorkSource():
+            return await recover_automation_source(
+                database, conversation_id, source, request_id=request_id
+            )
+        case SelfWorkSource():
+            return await recover_self_source(
+                database, conversation_id, source, request_id=request_id
+            )
+        case MessageWorkSource():
+            return await recover_source(database, conversation_id, source, request_id=request_id)
+        case RetiredEntrypointWorkSource() | ReleasedWorkSource():
+            # Suspended by migration 0060, or released by the worker archive: it names no
+            # owner the Host could revalidate.
+            raise ValueError(
+                "automation_task_source_changed"
+                if source.origin == "scheduled_automation"
+                else "not_a_message_task"
+            )
 
 
-async def recover_source(
+async def recover_source(  # noqa: C901, PLR0912
     database: Database,
     conversation_id: str,
-    source: dict[str, Any],
+    source: MessageWorkSource,
     *,
     request_id: str,
 ) -> MessageTaskSource:
     """Shared canonical validation for a persisted message-origin work source."""
     async with database.read_session() as session:
-        if source.get("origin") not in {"user_message", "autonomous_group"}:
-            raise ValueError("not_a_message_task")
         conversation = await session.get(CanonicalConversationModel, conversation_id)
-        generation = source.get("generation")
-        if (
-            conversation is None
-            or type(generation) is not int
-            or conversation.generation != generation
-        ):
+        generation = source.generation
+        if conversation is None or generation is None or conversation.generation != generation:
             raise ValueError("task_conversation_changed")
-        event_id = source.get("trigger_event_id")
-        if type(event_id) is not int or event_id <= 0:
+        event_id = source.trigger_event_id
+        if event_id is None or event_id <= 0:
             raise ValueError("invalid_task_event_anchor")
         query = select(ChatEventModel).where(
             ChatEventModel.id == event_id,
             ChatEventModel.canonical_conversation_id == conversation.id,
-            ChatEventModel.bot_user_id == source.get("bot_user_id"),
+            ChatEventModel.bot_user_id == source.bot_user_id,
             ChatEventModel.event_kind == "message",
             ChatEventModel.direction == "inbound",
             ChatEventModel.author_kind == "person",
@@ -579,14 +589,11 @@ async def recover_source(
         if len(events) != 1:
             raise ValueError("task_source_event_unavailable")
         event = events[0]
-        if (
-            source.get("actor_person_id") is not None
-            and event.author_person_id != source["actor_person_id"]
-        ):
+        if source.actor_person_id is not None and event.author_person_id != source.actor_person_id:
             raise ValueError("task_source_identity_unavailable")
         if not event.author_person_id or not event.ingress_presence_id:
             raise ValueError("task_source_identity_unavailable")
-        if event.ingress_presence_id != source.get("presence_id"):
+        if event.ingress_presence_id != source.presence_id:
             raise ValueError("task_source_presence_changed")
         actor = await session.get(CanonicalPersonModel, event.author_person_id)
         current_actor = await session.get(
@@ -611,7 +618,7 @@ async def recover_source(
             space = await session.get(CanonicalSpaceModel, conversation.space_id)
             if space is None or not space.enabled:
                 raise ValueError("task_space_disabled")
-            if source["origin"] == "autonomous_group" and not space.autonomous_enabled:
+            if source.origin == TurnOrigin.AUTONOMOUS_GROUP and not space.autonomous_enabled:
                 raise ValueError("task_autonomous_disabled")
             binding = await _original_space_binding(session, conversation, presence, event.group_id)
             if binding is None or not event.group_id:
@@ -622,7 +629,7 @@ async def recover_source(
             conversation.id,
             generation,
             event.id,
-            source["origin"],
+            source.origin,
             actor.id,
             event.sender_user_id,
             conversation.person_id,

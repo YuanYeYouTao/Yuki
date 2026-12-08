@@ -40,18 +40,18 @@ class DesktopFaultFixture:
                 return None
         elif scenario["event_id"] is not None:
             if (
-                control.source.get("trigger_event_id") != scenario["event_id"]
+                control.source.trigger_event_id != scenario["event_id"]
                 or control.current is None
             ):
                 return None
             scenario["work_id"] = control.current["id"]
         else:
-            event_id = control.source.get("trigger_event_id")
+            event_id = control.source.trigger_event_id
             if (
                 control.current is not None
                 or not isinstance(event_id, int)
                 or event_id <= scenario["after_event_id"]
-                or control.source.get("actor_person_id") != self.person
+                or control.source.actor_person_id != self.person
             ):
                 return None
             async with self.runtime.database.read_session() as reader:

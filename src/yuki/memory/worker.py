@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.llm.base import LLMInvalidResponseError
 from yuki.memory.claim_processor import MemoryClaimProcessor, MemoryProcessingContext
@@ -34,7 +35,6 @@ from yuki.runtime.observability import (
     new_runtime_turn_id,
 )
 from yuki.runtime.origin import TurnOrigin
-from yuki.services.concurrency import ConcurrencyManager
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +145,7 @@ class MemoryWorker:
                             break
                 except asyncio.CancelledError:
                     raise
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.error(
                         "memory_v2_worker_iteration_failed exception_category=%s",
                         type(exc).__name__,
@@ -164,7 +164,7 @@ class MemoryWorker:
         with bind_runtime_turn(correlation):
             return await self._process_jobs(jobs, correlation.turn_id)
 
-    async def _process_jobs(self, jobs: tuple[MemoryJob, ...], batch_id: str) -> int:
+    async def _process_jobs(self, jobs: tuple[MemoryJob, ...], batch_id: str) -> int:  # noqa: C901, PLR0912
         characters = sum(len(job.event.evidence_content) for job in jobs)
         oldest = min(job.created_at for job in jobs)
         age = max(0, int((datetime.now(UTC) - oldest.replace(tzinfo=UTC)).total_seconds()))
@@ -194,7 +194,7 @@ class MemoryWorker:
             )
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error(
                 "memory_v2_batch_failed first_job_id=%d job_count=%d exception_category=%s",
                 jobs[0].id,
@@ -246,7 +246,7 @@ class MemoryWorker:
             except MemoryJobClaimLost:
                 logger.info("memory_v2_job_claim_lost job_id=%d", job.id)
                 continue
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.error(
                     "memory_v2_job_failed job_id=%d event_id=%d exception_category=%s",
                     job.id,
@@ -286,7 +286,7 @@ class MemoryWorker:
             except MemoryJobClaimLost:
                 logger.info("memory_v2_job_claim_lost job_id=%d", job.id)
                 continue
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.error(
                     "memory_v2_job_completion_failed job_id=%d event_id=%d exception_category=%s",
                     job.id,
@@ -366,7 +366,7 @@ class MemoryWorker:
             raise
         except MemoryJobClaimLost:
             logger.info("memory_v2_job_claim_lost job_id=%d", job.id)
-        except Exception as fail_exc:
+        except Exception as fail_exc:  # noqa: BLE001
             logger.error(
                 "memory_v2_job_failure_record_failed job_id=%d exception_category=%s",
                 job.id,

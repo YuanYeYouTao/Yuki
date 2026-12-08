@@ -158,7 +158,7 @@ class TraceRecorder:
                     )
                 )
             return TraceCoverage(generation or 0)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self.record_failures += 1
             logger.error(
                 "execution_trace_write_failed kind=privacy_guard "
@@ -167,7 +167,7 @@ class TraceRecorder:
             )
             return TraceCoverage(None, 1)
 
-    async def append(
+    async def append(  # noqa: C901, PLR0912
         self,
         scope: TraceScope,
         kind: str,
@@ -191,8 +191,8 @@ class TraceRecorder:
                 activation_id = control.lease.owner
                 generation = control.lease.generation
                 work_id = str(control.current["id"]) if control.current else None
-                candidate = control.source.get("trigger_event_id")
-                if type(candidate) is int and candidate > 0:
+                candidate = control.source.trigger_event_id
+                if candidate is not None and candidate > 0:
                     source_event_id = candidate
             # No await between admission, bounded independent copy and submit.
             # The consumer never reads the producer's scope/control/ContextVars.
@@ -261,7 +261,7 @@ class TraceRecorder:
         except asyncio.CancelledError:
             self._missing(scope.coverage)
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             scope.coverage.failures += 1
             self.record_failures += 1
             logger.error(
@@ -297,7 +297,7 @@ class TraceRecorder:
                         await asyncio.shield(worker)
                     except asyncio.CancelledError:
                         continue
-                    except Exception:
+                    except Exception:  # noqa: BLE001
                         break
                 if worker.done() and not worker.cancelled():
                     worker.exception()

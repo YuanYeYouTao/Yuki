@@ -9,12 +9,13 @@ from sqlalchemy import func, select, update
 from tests.support.agent_backend import StubAgentBackend
 from tests.support.social_identity_cases import social_env
 from tests.support.sticker_delivery import make_delivery, settle
+from tests.support.work_sources import message_source
 
 from yuki.capabilities.coordinator import ToolInvocationCoordinator
 from yuki.domain.messages import ChatMessage, ToolCall, ToolFunction
 from yuki.runtime.effect_outcomes import current_result_capture
 from yuki.runtime.work_activation import current_work_control
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects, scope, work
 from yuki.runtime.work_session import WorkSession
@@ -34,12 +35,14 @@ async def activation(env):
         )
     lease = await repository.acquire(env.context.conversation_id, 1)
     assert lease.cancel_epoch == 11
-    source = {"origin": "user_message", "actor_person_id": env.person, "principal_kind": "person"}
+    source = message_source(actor_person_id=env.person, principal_kind="person")
 
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "original-message", source, validate)
+    control = WorkControl(
+        repository, lease, "original-message", source, validate, deployment=WorkDeployment()
+    )
     control.session = WorkSession(control, "sticker-admission")
     await control.session.restore(TurnTranscript((ChatMessage("user", "配个表情"),)))
     return control

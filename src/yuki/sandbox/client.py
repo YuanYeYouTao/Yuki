@@ -143,7 +143,7 @@ class SandboxClient:
             except OSError:
                 pass
 
-    async def execute(
+    async def execute(  # noqa: C901, PLR0912
         self,
         name: str,
         args: dict[str, Any],
@@ -328,8 +328,9 @@ class SandboxClient:
                 "action": action,
                 **{key: args[key] for key in ("run_id", "request_id", "cursor") if key in args},
             },
-            request_id=request_id,
-            source=source,
+            request_id,
+            None if source is None else source.get("actor_person_id"),
+            provenance=source,
         )
 
     async def _stage_result(self, name: str, request_id: str, result: dict[str, Any]) -> None:

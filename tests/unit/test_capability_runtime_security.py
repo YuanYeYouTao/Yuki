@@ -13,7 +13,6 @@ from yuki.capabilities.catalog import (
     UnifiedToolCatalogEntry,
 )
 from yuki.capabilities.models import (
-    AuthorityContext,
     CapabilityDescriptor,
     CapabilityEffect,
     CapabilityIdempotency,
@@ -36,7 +35,6 @@ def _descriptor(
     effect: CapabilityEffect = CapabilityEffect.READ_STATE,
     risk: CapabilityRisk = CapabilityRisk.READ,
     schema: dict[str, object] | None = None,
-    permissions: frozenset[str] = frozenset(),
     revision: str = "1",
 ) -> CapabilityDescriptor:
     return CapabilityDescriptor(
@@ -55,7 +53,6 @@ def _descriptor(
         effect=effect,
         risk=risk,
         trust_source=CapabilityTrustSource.CORE,
-        required_permissions=permissions,
         uses_external_data=False,
         cancellable=True,
         idempotency=CapabilityIdempotency.IDEMPOTENT,
@@ -119,7 +116,7 @@ async def test_compilable_schemas_execute_once_through_real_catalog_and_original
     runtime = _runtime(_entry(descriptor))
     assert runtime.descriptor("schema_probe").input_schema == schema
     assert "schema_probe" in runtime.callable_capability_ids()
-    assert runtime.validate_call("schema_probe", json.dumps(payload)) == (True, None)
+    assert runtime.validate_call_result("schema_probe", json.dumps(payload)).ok
     _, work, tool_runtime = await active_work(database, tmp_path)
     chat = build_harness(database, make_settings(database.url)).processor._chat
     config = await chat._runtime_config.snapshot()
@@ -257,8 +254,5 @@ def _runtime(
     return TurnCapabilityRuntime(
         registry=snapshot,
         schemas=validator.freeze(),
-        policy_context=CapabilityPolicyContext(
-            authority=AuthorityContext(actor_user_id="1001", is_superuser=False),
-            memory_view=memory_view,
-        ),
+        policy_context=CapabilityPolicyContext(memory_view=memory_view),
     )

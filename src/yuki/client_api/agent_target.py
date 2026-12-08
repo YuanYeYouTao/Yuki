@@ -32,7 +32,7 @@ def target_data(target: AgentTarget | None) -> dict[str, Any] | None:
     return target.model_dump(exclude_none=True) if target is not None else None
 
 
-def tool_arguments(target: AgentTarget, record: str | None = None) -> dict[str, Any]:
+def tool_arguments(target: AgentTarget, record: str | None = None) -> dict[str, Any]:  # noqa: C901
     """The App's selection in the one subtask tool set; the App payload is unchanged.
 
     ``record`` is the delegation or observation the selected operation belongs to,

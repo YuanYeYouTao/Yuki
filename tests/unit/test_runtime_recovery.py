@@ -10,8 +10,10 @@ from tests.conftest import build_harness, make_settings
 from tests.support.runtime_wire import install_wire
 from tests.support.social_identity_cases import social_env
 from tests.support.work_session import WorkSession, invoke_tool
+from tests.support.work_sources import message_source
 
 from yuki.capabilities.results import ToolExecutionResult, ToolResultBudgeter
+from yuki.concurrency import RequestCancelledError
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.messages import ChatMessage, ChatRequest, ToolCall, ToolFunction
 from yuki.gateway.registry import RegistryClosed
@@ -23,13 +25,12 @@ from yuki.model_runtime.models import ModelTask
 from yuki.runtime.activation_outcome import ExitReason
 from yuki.runtime.delivery_intents import record, reserve
 from yuki.runtime.lease_heartbeat import supervise_lease
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_journal import JournalUnavailable
 from yuki.runtime.work_recovery_schema import deliveries, recovery
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_schema_v1 import effects, journal, scope
 from yuki.runtime.work_supervisor import recover_failure
-from yuki.services.concurrency import RequestCancelledError
 from yuki.services.turn_transcript import TurnTranscript
 from yuki.tool_results.artifacts import ToolArtifactRepository
 
@@ -42,9 +43,16 @@ async def setup(database, tmp_path):
     async def validate():
         assert await repo.valid(lease)
 
-    control = WorkControl(repo, lease, "delivery-test", {"trigger_event_id": 1}, validate)
+    control = WorkControl(
+        repo,
+        lease,
+        "delivery-test",
+        message_source(trigger_event_id=1),
+        validate,
+        deployment=WorkDeployment(),
+    )
     control.current = await repo.accept(
-        lease, source_key="delivery-test", source={}, goal="deliver"
+        lease, source_key="delivery-test", source=message_source(), goal="deliver"
     )
     control.session = WorkSession(control, "contract")
     await control.session.restore(TurnTranscript((ChatMessage("user", "deliver"),)))
@@ -107,7 +115,7 @@ async def test_repeated_transient_failure_preserves_retained_boundary_and_can_co
     resumed = WorkSession(control, "contract")
     await resumed.restore(TurnTranscript((ChatMessage("user", "current source"),)))
     control.session = resumed
-    control.settled = False
+    control.outcome = None
     await control.complete_final("finished", "recovered-final")
     await control.settle(pending_inputs=False)
     assert control.current["id"] == identity and control.current["state"] == "completed"
@@ -357,7 +365,7 @@ async def test_source_change_after_accepted_automation_preserves_receipt_without
     assert notice is None
     assert effect == "accepted"
     control.session = resumed
-    control.settled = False
+    control.outcome = None
     await control.complete_final("automation created", "recovered-final")
     await control.settle(pending_inputs=False)
     assert control.current["id"] == original_id and control.current["state"] == "completed"

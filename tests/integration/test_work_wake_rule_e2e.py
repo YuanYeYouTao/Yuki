@@ -14,7 +14,7 @@ W3 (#770) Completing the parent touches the waiting worker. It must not: the wor
    自身状态，不否决父目标完成").
 W4 (#775) A management cancel of worker A (the ``/ai admin work cancel`` writer,
    ``manage_work``) inserts A's result notice but leaves ``notified_revision`` behind.
-   Failure: a later ``SubagentRepository.maintain()`` re-selects A, re-inserts nothing
+   Failure: a later ``SubagentRepository.maintain(None)`` re-selects A, re-inserts nothing
    (same source key) and still flips the parent from ``waiting_external`` to
    ``queued``, so the next scheduler pass buys a model request with no new fact.
    After maintain the parent must keep its state and revision, its mailbox must stay
@@ -24,9 +24,18 @@ W5 (#775) The cancelled worker's result must be the published one: ``notified_re
    management reason, in the same writer as the parent notice.
 W6 (#811) A duplicate notice (same source key) never wakes anyone, on every notice path;
    a new notice wakes a ``waiting_external`` Work only when it has no active wait.
+W7 (#811) A native execution the Work owns reports a decision fact (here a stream gap)
+   while the Work is not waiting on that run. The same wake rule applies:
+   a. ``waiting_external`` without an active wait (its completion deferred on the run):
+      failure is staying parked. It must be ``queued`` once, reason
+      ``external_agent_requires_action``, revision +1.
+   b. An active wait that does not name the run (a clock wait): failure is waking the
+      Work. State, revision and the active wait must stay.
+   c. The Work is running in its own activation: failure is any state or revision change.
 
 Main, Work, the worker executor, WorkScheduler, SubagentRepository.maintain, the wait
-clock and SQLite are real; only model replies are scripted (no paid call). Each run
+clock and SQLite are real; only model replies are scripted (no paid call). W7 drives the
+real device event writer (``AgentRepository.receive_events``) of a registered device. Each run
 appends its step-by-step Work facts to ``test-results/work-wake-rule-e2e.json``, written
 even when an assertion fails and reproducible run to run.
 """
@@ -47,6 +56,9 @@ from tests.integration.test_model_invocation_request_kind_e2e import chained
 from tests.support.fixed_contract_fixture import bind_main_contract
 from tests.support.runtime_execution import make_child_executor
 from tests.support.social_identity_cases import social_env
+from tests.unit.test_external_agent_supervision import push
+from tests.unit.test_external_agent_work import case as case
+from tests.unit.test_external_agent_writer_contract import owned
 from tests.unit.test_work_owner_recovery import original_scheduler
 
 from yuki.domain.messages import ChatRequest, ChatResponse, ToolCall, ToolFunction
@@ -120,10 +132,14 @@ class GatedProvider(FakeLLMProvider):
 
 
 async def _stack(database, tmp_path, respond):
-    database.subagents_enabled = True
     env = await social_env(database, tmp_path)
     provider = GatedProvider(respond)
-    settings = make_settings(database.url, runtime_work_enabled=True, enabled_groups_csv="20001")
+    settings = make_settings(
+        database.url,
+        runtime_work_enabled=True,
+        enabled_groups_csv="20001",
+        subagents_enabled=True,
+    )
     harness = build_harness(database, settings, provider)
     bind_main_contract(harness, tmp_path)
     chat = harness.processor._chat
@@ -266,7 +282,7 @@ async def test_deferred_parent_completes_once_its_worker_waits(database, tmp_pat
     requests = len(provider.requests)
 
     # Every existing driver gets its chance; none may leave the parent deferred.
-    await SubagentRepository(repository).maintain()
+    await SubagentRepository(repository).maintain(None)
     await waits_repository.deliver_due(now=time.time() + 120)
     await scheduler.drain_once()
     parent_facts, worker_facts = await record("after_maintain_clock_and_drain")
@@ -351,7 +367,7 @@ async def test_management_cancel_does_not_wake_parent_twice(database, tmp_path):
         settled = facts["parent"]
         requests = facts["requests"]
 
-        await SubagentRepository(repository).maintain()
+        await SubagentRepository(repository).maintain(None)
         facts = await record("after_maintain")
         assert facts["parent"] == settled, timeline  # W4: no second wake
         await scheduler.drain_once()
@@ -369,3 +385,40 @@ async def test_management_cancel_does_not_wake_parent_twice(database, tmp_path):
     facts = await record("worker_w_completed_and_parent_drained")
     assert facts["worker_w"]["state"] == "completed", timeline
     assert facts["parent"]["state"] == "completed", timeline
+
+
+@pytest.mark.parametrize("parked", ["deferred_completion", "clock_wait", "running"])
+async def test_owned_execution_fact_follows_the_notice_wake_rule(case, parked):
+    """W7: a native decision fact on a run the Work is not waiting for."""
+    timeline: list[dict[str, Any]] = []
+    RESULTS[f"owned_execution_fact_{parked}"] = timeline
+    env, operation = await owned(case)
+    control = case.control
+    if parked == "deferred_completion":
+        await control.execute("manage_task", {"action": "finish", "result": "done"}, "finish")
+        await control.settle(pending_inputs=False)
+    elif parked == "clock_wait":
+        await control.execute("wait", {"for": [{"seconds": 3600}]}, "clock-wait")
+        await control.settle(pending_inputs=False)
+    before = await _facts(case.db, operation.work_id)
+    timeline.append({"step": "before_fact", **before})
+    await push(env, operation, 1, "unknown", observation_error="native_stream_lost")
+    after = await _facts(case.db, operation.work_id)
+    timeline.append({"step": "after_fact", **after})
+    lifecycle = ("state", "reason", "revision", "active_wait")
+    held = {key: before[key] for key in lifecycle}
+    seen = {key: after[key] for key in lifecycle}
+    if parked == "deferred_completion":
+        assert (held["state"], held["reason"], held["active_wait"]) == (*DEFERRED, False), timeline
+        assert seen == {
+            "state": "queued",
+            "reason": "external_agent_requires_action",
+            "revision": before["revision"] + 1,
+            "active_wait": False,
+        }, timeline  # W7a
+    elif parked == "clock_wait":
+        assert before["state"] == "waiting_external" and before["active_wait"], timeline
+        assert seen == held, timeline  # W7b
+    else:
+        assert before["state"] == "running", timeline
+        assert seen == held, timeline  # W7c

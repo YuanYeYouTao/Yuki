@@ -9,6 +9,7 @@ from sqlalchemy import select
 from tests.support.canonical_identity import ensure_person, ensure_presence
 from tests.support.client_identity import client_identity_service
 from tests.support.gateway import builtin_registry
+from tests.support.person_forget import NO_NATIVE_TASKS
 
 from yuki.admin.authority.principal import ControlPrincipal, PrincipalSource
 from yuki.admin.operations.base import CommandExecutor
@@ -86,6 +87,7 @@ async def test_merge_keeps_live_target_or_inherits_only_available_source(
         identities,
         PeopleRepository(database),
         router=router,
+        external_agents=NO_NATIVE_TASKS,
     )
     principal = ControlPrincipal(
         principal_id=PrincipalId(uuid4()),

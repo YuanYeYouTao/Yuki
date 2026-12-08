@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.conversation.canonical_db_models import (
@@ -215,7 +215,6 @@ class CanonicalIngressResolver:
     ) -> IngressPreAdmit | _ColdIngressRecovery:
         try:
             async with self._database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 return await self._admit(reader, bot, message, recovered=recovered)
         except _ColdIdentityWrite:
             # Only missing target identity/Conversation/alias needs admission.
@@ -245,7 +244,7 @@ class CanonicalIngressResolver:
                             )
             return result
 
-    async def _admit(
+    async def _admit(  # noqa: C901, PLR0912
         self,
         session: AsyncSession,
         bot: object | None,
@@ -607,7 +606,7 @@ def quoted_file_ids(segments: tuple[dict[str, object], ...]) -> tuple[str, ...]:
     )
 
 
-async def resolve_canonical_reply(
+async def resolve_canonical_reply(  # noqa: C901
     session: AsyncSession,
     *,
     conversation_id: str,

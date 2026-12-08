@@ -51,6 +51,7 @@ from sqlalchemy import select
 from tests.conftest import build_harness, make_settings
 from tests.support.agent_backend import StubAgentBackend
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 
 from yuki.admin.model_connections import error_category
 from yuki.domain.messages import ChatMessage, ChatRequest, ChatTool
@@ -71,7 +72,7 @@ from yuki.model_runtime.repository import ModelInvocationRepository
 from yuki.model_runtime.routes import ModelRouter
 from yuki.runtime.activation_outcome import classify_failure
 from yuki.runtime.origin import TurnOrigin
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_repository import WorkRepository
 from yuki.services.agent_runner import AgentRuntime
@@ -372,7 +373,9 @@ async def test_work_activation_stops_on_quota_and_requeues_rate_limit(database, 
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "quota", {}, validate)
+    control = WorkControl(
+        repository, lease, "quota", message_source(), validate, deployment=WorkDeployment()
+    )
     control.current = await repository.accept(
         lease, source_key="quota", source=control.source, goal="audit sources"
     )

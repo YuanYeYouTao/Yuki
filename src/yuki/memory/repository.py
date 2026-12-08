@@ -1580,17 +1580,6 @@ class MemoryFactRepository:
     def _unmatched_identity() -> tuple[Any, ...]:
         return (MemoryFactModel.id == -1,)
 
-    async def _person_subject_conditions(
-        self,
-        session: AsyncSession,
-        user_id: str,
-    ) -> tuple[Any, ...]:
-        try:
-            person_id = await resolve_active_person_id(session, user_id)
-        except MemoryPartitionResolutionError:
-            return self._unmatched_identity()
-        return (person_family_condition(MemoryFactModel.canonical_subject_person_id, person_id),)
-
     async def _query_identity_conditions(
         self,
         session: AsyncSession,
@@ -1724,7 +1713,7 @@ class MemoryJobRepository:
         created, _partition = await self.enqueue_resolved(event_id, conversation_key)
         return created
 
-    async def enqueue_resolved(
+    async def enqueue_resolved(  # noqa: C901, PLR0912
         self,
         event_id: int,
         conversation_key: str,
@@ -1736,7 +1725,6 @@ class MemoryJobRepository:
             )
             if stored_key is not None:
                 return False, stored_key
-            await session.execute(text("BEGIN"))
             event = await session.get(ChatEventModel, event_id)
             if event is None:
                 logger.warning(
@@ -1883,7 +1871,6 @@ class MemoryJobRepository:
             ),
         )
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             summary = (
                 await session.execute(
                     select(

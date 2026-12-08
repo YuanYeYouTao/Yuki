@@ -1,24 +1,18 @@
-"""Dream sends local aliases while original paid preview proofs remain readable."""
+"""Dream sends local fact aliases instead of transport owner labels."""
 
-import hashlib
 import json
 
 import pytest
-from sqlalchemy import func, select
 from tests.conftest import make_settings
 from tests.support.event_seed import seed_event
 from tests.support.model_executor import InjectedModelExecutor
 from tests.unit.test_memory_dream import _empty_dream_statistics, _services
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.conversations import ScopeType
 from yuki.llm.fake import FakeLLMProvider
-from yuki.memory.dream.db_models import (
-    MemoryDreamClusterPreviewModel,
-    MemoryDreamOperationModel,
-)
-from yuki.memory.dream.models import DreamAction, DreamOperationType, DreamOutput, DreamRunMode
-from yuki.memory.dream.repository import fact_signature
+from yuki.memory.dream.models import DreamRunMode
 from yuki.memory.dream.service import DreamService
 from yuki.memory.embedding.fake import FakeEmbeddingProvider
 from yuki.memory.embedding.runtime import MemoryEmbeddingRuntime
@@ -33,8 +27,6 @@ from yuki.memory.enums import (
 from yuki.memory.fts import SQLiteMemoryFTSIndex
 from yuki.memory.models import MemoryEvidenceCreate, MemoryFactCreate
 from yuki.memory.retrieval import MemoryRetriever
-from yuki.persistence.database import Database
-from yuki.services.concurrency import ConcurrencyManager
 
 
 def _service(database, provider):
@@ -164,118 +156,3 @@ async def test_dream_provider_uses_local_fact_aliases_without_transport_owner_fi
     ]
     if owner != "person_group":
         assert payload["visibility_type"] == rows[0].visibility_type.value
-
-
-@pytest.mark.parametrize("owner", ["person_group", "self_private", "self_group"])
-@pytest.mark.parametrize("transfer", [False, True])
-async def test_cold_dream_reuses_original_paid_owner_proof_at_request_limit(
-    database, owner, transfer
-):
-    provider = FakeLLMProvider()
-    service, facts, dreams, run, cluster, rows = await _scene(database, provider, owner=owner)
-    payload, _, current_fingerprint = await service._input(rows)
-    # Freeze the historical proof codec separately from the new provider projection.
-    legacy_input = {
-        "scope_type": rows[0].scope_type.value,
-        "subject_user_id": rows[0].subject_user_id,
-        "group_id": rows[0].group_id,
-        "visibility_type": rows[0].visibility_type.value if rows[0].visibility_type else None,
-        "visibility_user_id": rows[0].visibility_user_id,
-        "visibility_group_id": rows[0].visibility_group_id,
-        "kind": "fact",
-        "memories": [row.model_dump(mode="json") for row in payload.memories],
-    }
-    evidence = [await facts.list_evidence(row.id, limit=None) for row in rows]
-    proof = {
-        "input": legacy_input,
-        "evidence": [
-            (row.id, tuple(item.model_dump(mode="json") for item in sources))
-            for row, sources in zip(rows, evidence, strict=True)
-        ],
-        "facts": tuple(
-            (fact_signature(row), service._mutations._dream_partition(row), row.review_state)
-            for row in rows
-        ),
-    }
-    original_fingerprint = hashlib.sha256(
-        json.dumps(proof, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
-    assert current_fingerprint != original_fingerprint
-    assert await dreams.reserve_model_call(
-        run_public_id=run.public_id, cluster_id=cluster.id, maximum=1
-    )
-    original_output = DreamOutput(
-        actions=(
-            DreamAction(
-                operation=DreamOperationType.MERGE,
-                source_refs=("memory_1", "memory_2"),
-                anchor_ref="memory_1",
-            ),
-        )
-    )
-    preview_id = await dreams.save_preview(
-        cluster_id=cluster.id,
-        source_fingerprint=original_fingerprint,
-        proposal=original_output,
-        model_calls=1,
-        source_characters=sum(len(row.content) for row in rows),
-        output_characters=0,
-    )
-    async with database.read_session() as reader:
-        original = await reader.scalar(
-            select(MemoryDreamClusterPreviewModel).where(
-                MemoryDreamClusterPreviewModel.public_id == preview_id
-            )
-        )
-        original_preview = (
-            original.id,
-            original.public_id,
-            original.source_fingerprint,
-            original.proposal_json,
-            original.schema_version,
-            original.model_calls,
-        )
-    if transfer:
-        from tests.support.memory_identity import transfer_account
-
-        await transfer_account(database, "1001")
-    await database.engine.dispose()
-
-    def no_new_model(_request):
-        raise AssertionError("the original paid preview must be reused after cold restore")
-
-    cold_provider = FakeLLMProvider(no_new_model)
-    cold_database = Database(database.url)
-    try:
-        cold_service, cold_facts, _, cold_dreams = _service(cold_database, cold_provider)
-        cold_run = await cold_dreams.get_run(run.public_id)
-        assert cold_run.model_calls == 1
-        assert await cold_service.process_cluster(cold_run, cluster) == (0, 1, True)
-        assert cold_provider.requests == []
-        assert (await cold_dreams.get_run(run.public_id)).model_calls == 1
-        async with cold_database.read_session() as reader:
-            applied = await reader.get(MemoryDreamClusterPreviewModel, original_preview[0])
-            assert (
-                applied.id,
-                applied.public_id,
-                applied.source_fingerprint,
-                applied.proposal_json,
-                applied.schema_version,
-                applied.model_calls,
-            ) == original_preview
-            assert applied.status == "applied"
-            assert (
-                await reader.scalar(select(func.count()).select_from(MemoryDreamOperationModel))
-                == 1
-            )
-        current = [await cold_facts.get_fact(row.id) for row in rows]
-        assert sorted(row.status.value for row in current) == ["active", "superseded"]
-        active = next(row for row in current if row.status.value == "active")
-        assert cold_service._mutations._dream_partition(
-            active
-        ) == cold_service._mutations._dream_partition(rows[0])
-        assert {item.event_id for item in await cold_facts.list_evidence(active.id)} == {
-            item.event_id for sources in evidence for item in sources
-        }
-    finally:
-        await cold_database.close()

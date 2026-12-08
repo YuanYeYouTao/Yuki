@@ -38,7 +38,7 @@ async def admitted(test_case):
 
 async def projection(database, row):
     async with database.read_session() as session:
-        works = ClientWorks(SimpleNamespace(database=database), {})
+        works = ClientWorks(SimpleNamespace(database=database), {}, external_agents=None)
         return (await works.public_many(session, [row]))[0]
 
 

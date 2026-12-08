@@ -20,7 +20,7 @@ def test_compact_trigger_environment_and_domain_have_only_positive_bound(
         f"CONTEXT_COMPACT_TRIGGER_TOKENS={value}\n" if value is not None else "",
         encoding="utf-8",
     )
-    settings = Settings(_env_file=env, llm_provider="fake")
+    settings = Settings(_env_file=env)
     expected = 96000 if value is None else value
     assert settings.context_compact_trigger_tokens == expected
     assert settings.conversation.context_compact_trigger_tokens == expected

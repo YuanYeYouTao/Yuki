@@ -4,9 +4,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select, update
+from tests.support.self_initiative_facts import read_self_initiative_facts
 from tests.support.self_initiative_memory_quality_helpers import reflection_fact
 
-from yuki.memory.self_origin import read_self_initiative_facts
 from yuki.persistence.models import MemoryEvidenceModel, MemoryFactModel
 
 pytestmark = pytest.mark.asyncio

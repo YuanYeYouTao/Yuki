@@ -10,14 +10,17 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import event, select
+from tests.support.work_sources import message_source
 from tests.unit.test_admin_api import TOKEN, command
 from tests.unit.test_admin_api import admin as admin_fixture
 from tests.unit.test_admin_operator_access import operator_file
 from tests.unit.test_group_route_recovery import message, stack
 
+from yuki.admin.audit import AdminAuditService
 from yuki.admin.authority.command_types import ControlCommandError
 from yuki.admin.authority.operators import ControlOperatorAccess
 from yuki.admin.control_resolution import ControlAccess
+from yuki.admin.models import ControlAuditRef
 from yuki.admin_api.cli import add_admin_parser, admin_command
 from yuki.conversation.canonical_db_models import (
     CanonicalConversationModel,
@@ -286,7 +289,7 @@ async def test_work_discovery_detail_and_cancel_use_original_revision_and_budget
     original = await repository.accept(
         lease,
         source_key="admin-review-original-work",
-        source={"origin": "user_message", "principal_kind": "person"},
+        source=message_source(principal_kind="person"),
         goal="original managed task",
     )
     listed = (await client.get("/admin/v1/works", params={"state": "running", "limit": 1})).json()[
@@ -370,22 +373,18 @@ async def test_chat_config_original_writer_and_replay_keep_usable_change_identif
 async def test_config_rollback_of_real_failed_change_returns_domain_rejection(database):
     app, bot, *_ = await stack(database)
     try:
-        failed = await app.runtime_config.set_override(
-            "context.compact_trigger_tokens",
-            "invalid",
-            scope_type="global",
-            scope_id="",
-            actor_user_id="9000",
-            trigger_message_id="review-failed-config",
+        # Older releases committed failed runtime_config rows; they stay non-rollbackable.
+        failed = await AdminAuditService(database).record(
+            actor=ControlAuditRef(user_id="9000", trigger_message_id="review-failed-config"),
+            capability="runtime_config",
+            operation="set_override",
+            target_type="config.global",
+            target_id="context.compact_trigger_tokens",
+            after={"attempted": "[REDACTED]"},
+            success=False,
+            error_category="validation_error",
         )
-        assert not failed.success
-        async with database.read_session() as session:
-            failed_id = await session.scalar(
-                select(AdminOperationEventModel.id).where(
-                    AdminOperationEventModel.trigger_message_id == "review-failed-config"
-                )
-            )
-        argument = f"config rollback {failed_id}"
+        argument = f"config rollback {failed.id}"
         request = message("/ai admin " + argument, message_id="review-rollback-failed")
         admitted = await app.canonical_ingress.pre_admit(bot, request)
         appended = await app.canonical_uow.append_inbound(admitted.message, admitted)

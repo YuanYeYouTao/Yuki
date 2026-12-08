@@ -10,14 +10,12 @@ import uuid
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from itertools import product
 from typing import Any
 
-from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
-from yuki.identity.db_models import IdentityBindingModel, SpaceBindingModel
 from yuki.memory.dream.models import (
     DreamAction,
     DreamCluster,
@@ -47,8 +45,7 @@ from yuki.memory.service import MemoryFactService
 from yuki.model_runtime.executor import ModelExecutor
 from yuki.model_runtime.models import ModelTask
 from yuki.model_runtime.request_accounting import before_provider_request
-from yuki.model_runtime.structured import StructuredTaskError, StructuredTaskRunner
-from yuki.services.concurrency import ConcurrencyManager
+from yuki.model_runtime.structured import StructuredTaskRunner
 
 logger = logging.getLogger(__name__)
 
@@ -194,7 +191,6 @@ class DreamService:
     async def rollback_operation(self, public_id: str) -> bool:
         mutation_id = str(uuid.uuid4())
         async with self._facts.repository.database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             prepared = await self._mutations.prepare_dream_rollback(public_id, session=reader)
         if prepared is None:
             return False
@@ -319,18 +315,9 @@ class DreamService:
             await self._repository.stale_previews(cluster.id)
             return 0, 0, False
         payload, ref_map, input_fingerprint = await self._input(facts)
-        stored_fingerprints = await self._repository.ready_preview_fingerprints(cluster.id)
-        legacy_fingerprints = (
-            await self._legacy_preview_fingerprints(
-                facts, frozenset(stored_fingerprints) - {input_fingerprint}
-            )
-            if any(value != input_fingerprint for value in stored_fingerprints)
-            else frozenset()
-        )
         ready_preview = await self._repository.ready_preview(
             cluster_id=cluster.id,
             source_fingerprint=input_fingerprint,
-            compatible_fingerprints=legacy_fingerprints,
         )
         preview_id: int | None = None
         if ready_preview is not None:
@@ -361,7 +348,6 @@ class DreamService:
         operation_public_ids = tuple(str(uuid.uuid4()) for _ in output.actions)
         mutation_ids = tuple(str(uuid.uuid4()) for _ in output.actions)
         async with self._facts.repository.database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             prepared = await self._facts.prepare_write(
                 tuple(fact.id for fact in ref_map.values()),
                 targets=tuple(ref_map.values()),
@@ -408,7 +394,7 @@ class DreamService:
             await self._facts.schedule_embedding(fact_id)
         return calls, operation_count, True
 
-    async def _commit_cluster_decision(
+    async def _commit_cluster_decision(  # noqa: C901
         self,
         *,
         run: DreamRun,
@@ -553,7 +539,7 @@ class DreamService:
             self._cluster_candidates, loaded, checkpoints=checkpoints, incremental=incremental
         )
 
-    def _cluster_candidates(
+    def _cluster_candidates(  # noqa: C901, PLR0912
         self,
         loaded: DreamCandidateLoad,
         *,
@@ -692,12 +678,10 @@ class DreamService:
         facts: tuple[MemoryFact, ...],
         *,
         session: AsyncSession | None = None,
-        legacy_owners: dict[str, str | None] | None = None,
     ) -> tuple[DreamInput, dict[str, MemoryFact], str]:
         if session is None:
             async with self._facts.repository.database.read_session() as owned:
-                await owned.execute(text("BEGIN"))
-                return await self._input(facts, session=owned, legacy_owners=legacy_owners)
+                return await self._input(facts, session=owned)
         await self._facts.repository.prepare_evidence_rows(
             tuple(fact.id for fact in facts), session=session
         )
@@ -752,26 +736,17 @@ class DreamService:
                 )
             )
         first = facts[0]
-        owners = legacy_owners or {}
         payload = DreamInput(
             scope_type=first.scope_type.value,
-            subject_user_id=owners.get("subject_user_id"),
-            group_id=owners.get("group_id"),
             visibility_type=(
                 first.visibility_type.value if first.visibility_type is not None else None
             ),
             kind=first.kind.value,
-            visibility_user_id=owners.get("visibility_user_id"),
-            visibility_group_id=owners.get("visibility_group_id"),
             memories=tuple(rows),
         )
         fitted = self._fit_input(payload)
         proof = {
-            "input": (
-                fitted.model_dump(mode="json")
-                if legacy_owners is not None
-                else self._structured_input(fitted)
-            ),
+            "input": self._structured_input(fitted),
             "evidence": evidence_proofs,
             "facts": tuple(
                 (fact_signature(fact), self._mutations._dream_partition(fact), fact.review_state)
@@ -782,59 +757,6 @@ class DreamService:
             json.dumps(proof, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
         return fitted, ref_map, fingerprint
-
-    async def _legacy_preview_fingerprints(
-        self, facts: tuple[MemoryFact, ...], wanted: frozenset[str]
-    ) -> frozenset[str]:
-        """Read old paid proofs exactly; historical labels never establish an owner."""
-        first = facts[0]
-        # _validate_fact_identity and the persisted scope/self-visibility checks
-        # make subject owners and SELF visibility owners mutually exclusive.
-        person_id = first.canonical_subject_person_id or first.canonical_visibility_person_id
-        space_id = first.canonical_subject_space_id or first.canonical_visibility_space_id
-        async with self._facts.repository.database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
-            persons: set[str | None] = {None}
-            spaces: set[str | None] = {None}
-            if person_id is not None:
-                persons.update(
-                    await reader.scalars(
-                        select(IdentityBindingModel.external_account_id).where(
-                            IdentityBindingModel.person_id == person_id,
-                            IdentityBindingModel.platform == "qq",
-                        )
-                    )
-                )
-            if space_id is not None:
-                spaces.update(
-                    await reader.scalars(
-                        select(SpaceBindingModel.external_space_id).where(
-                            SpaceBindingModel.space_id == space_id,
-                            SpaceBindingModel.platform == "qq",
-                        )
-                    )
-                )
-            matched: set[str] = set()
-            for person, space in product(persons, spaces):
-                _, _, fingerprint = await self._input(
-                    facts,
-                    session=reader,
-                    legacy_owners={
-                        "subject_user_id": person if first.canonical_subject_person_id else None,
-                        "group_id": space if first.canonical_subject_space_id else None,
-                        "visibility_user_id": person
-                        if first.canonical_visibility_person_id
-                        else None,
-                        "visibility_group_id": space
-                        if first.canonical_visibility_space_id
-                        else None,
-                    },
-                )
-                if fingerprint in wanted:
-                    matched.add(fingerprint)
-                    if matched == wanted:
-                        break
-            return frozenset(matched)
 
     @staticmethod
     def _output_characters(output: DreamOutput) -> int:
@@ -926,22 +848,6 @@ class DreamService:
         result = await self._run_model(instruction, payload, before_dispatch=count)
         return result, calls
 
-    @staticmethod
-    def _quality_reason(error: StructuredTaskError | ValueError) -> str:
-        if isinstance(error, StructuredTaskError):
-            return error.reason_code
-        if isinstance(error, DreamQualityError):
-            return error.code
-        return "dream_quality_validation_failed"
-
-    @staticmethod
-    def _quality_detail(error: StructuredTaskError | ValueError) -> str:
-        if isinstance(error, StructuredTaskError):
-            return error.detail
-        if isinstance(error, DreamQualityError):
-            return error.detail
-        return str(error)
-
     def _instruction(self, *, self_memory: bool, payload: DreamInput) -> str:
         instruction = _INSTRUCTION
         if self_memory:
@@ -955,8 +861,7 @@ class DreamService:
     def _structured_input(self, payload: DreamInput) -> dict[str, Any]:
         """The decision references one canonical cluster's local fact aliases.
 
-        Transport owner labels are unnecessary model input. Old paid proofs are
-        read separately by their exact historical codec.
+        Transport owner labels are unnecessary model input.
         """
         return payload.model_dump(
             mode="json",

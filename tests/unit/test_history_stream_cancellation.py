@@ -29,7 +29,6 @@ async def test_repeated_cancel_waits_for_original_stream_open(database, monkeypa
 
     monkeypatch.setattr(AsyncSession, "stream_scalars", observe)
     async with database.read_session() as reader:
-        await reader.execute(text("BEGIN"))
         connection = await reader.connection()
         driver = (await connection.get_raw_connection()).driver_connection
         await driver.create_function("history_owner_wait", 0, blocking_read)
@@ -108,7 +107,6 @@ async def test_repeated_cancel_finishes_actual_cursor_close(database, monkeypatc
     query = None
     if supplied:
         async with database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             await check(reader)
             assert reader.in_transaction()
             assert await reader.scalar(text("SELECT 1")) == 1

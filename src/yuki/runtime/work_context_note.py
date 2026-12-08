@@ -7,13 +7,14 @@ from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.execution_trace.db_models import ExecutionTraceStateModel
 from yuki.identity.person_identity import same_person_id
 from yuki.persistence.models import ChatEventModel, ToolArtifactModel
 from yuki.runtime.work_schema_v1 import effects, inputs, work
+from yuki.runtime.work_source import WorkSource, parse_work_source
 from yuki.tool_results.access import access_from_source
 from yuki.tool_results.artifacts import ToolArtifactRepository
 
@@ -33,7 +34,7 @@ class ContextNote(BaseModel):
     next_steps: list[SourcedFact] = Field(default_factory=list)
 
 
-async def validate_note(
+async def validate_note(  # noqa: C901, PLR0912
     control: WorkControl, value: Any
 ) -> tuple[dict[str, Any], tuple[str, ...], int, int]:
     note = ContextNote.model_validate(value).model_dump()
@@ -45,23 +46,23 @@ async def validate_note(
         raise ValueError("no_active_work")
 
     identity = control.current["id"]
-    source = json.loads(control.current["source_json"])
+    source = parse_work_source(control.current["source_json"])
+    stored_actor = _stored_actor(source)
     selected_events = {
-        source.get("trigger_event_id"),
+        source.trigger_event_id,
         *(control.session.event_ids if control.session is not None else ()),
         *(getattr(control.session, "public_event_ids", ()) if control.session is not None else ()),
     }
     handles = []
     async with control.repository.database.read_session() as reader:
-        await reader.execute(text("BEGIN"))
         if control.context_access is not None and (
-            source.get("principal_kind", "person") != control.context_access.principal_kind
+            (source.principal_kind or "person") != control.context_access.principal_kind
             or (
-                source.get("actor_person_id", "") != control.context_access.actor_person_id
+                stored_actor != control.context_access.actor_person_id
                 and (
-                    not source.get("actor_person_id")
+                    not stored_actor
                     or not await same_person_id(
-                        reader, source["actor_person_id"], control.context_access.actor_person_id
+                        reader, stored_actor, control.context_access.actor_person_id
                     )
                 )
             )
@@ -144,7 +145,7 @@ async def visible_context_note(control: WorkControl) -> dict[str, Any] | None:
     if not isinstance(saved, dict):
         return None
 
-    source = json.loads(control.current["source_json"])
+    source = parse_work_source(control.current["source_json"])
     try:
         access = control.context_access or access_from_source(
             control.lease.conversation_id, control.lease.generation, control.source
@@ -152,7 +153,7 @@ async def visible_context_note(control: WorkControl) -> dict[str, Any] | None:
         payload = ContextNote.model_validate(saved.get("payload")).model_dump()
     except ValueError:
         return None
-    if source.get("principal_kind", "person") != access.principal_kind or any(
+    if (source.principal_kind or "person") != access.principal_kind or any(
         saved.get("access", {}).get(key) != value
         for key, value in asdict(access).items()
         if key != "actor_person_id"
@@ -160,7 +161,7 @@ async def visible_context_note(control: WorkControl) -> dict[str, Any] | None:
         return None
     async with control.repository.database.read_session() as reader:
         for person_id in (
-            source.get("actor_person_id", ""),
+            _stored_actor(source),
             saved.get("access", {}).get("actor_person_id", ""),
         ):
             if person_id != access.actor_person_id and (
@@ -184,3 +185,8 @@ async def visible_context_note(control: WorkControl) -> dict[str, Any] | None:
     ):
         return None
     return payload
+
+
+def _stored_actor(source: WorkSource) -> str | None:
+    # A source stored without an actor reads as no Person (""); a stored null stays null.
+    return source.actor_person_id if "actor_person_id" in source.model_fields_set else ""

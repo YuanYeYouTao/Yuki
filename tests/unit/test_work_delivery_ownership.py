@@ -18,6 +18,7 @@ from tests.support.person_merge import merge_persons
 from tests.support.runtime_wire import install_wire
 from tests.support.social_identity_cases import social_env
 from tests.support.work_runner_helpers import case, run, tool
+from tests.support.work_sources import message_source
 from tests.support.workspace_snapshots import snapshot_bytes
 
 from yuki.domain.conversations import ConversationScope
@@ -28,10 +29,11 @@ from yuki.llm.fake import FakeLLMProvider
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_activation import activate_work
-from yuki.runtime.work_control import WorkControl, work_control_tools
+from yuki.runtime.work_control import WorkControl, WorkDeployment, work_control_tools
 from yuki.runtime.work_queries import WorkQueries
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_session import WorkSession
+from yuki.runtime.work_source import parse_work_source
 from yuki.services.agent_runner import AgentRuntime
 from yuki.services.execution_sources import recover_source
 from yuki.services.turn_transcript import TurnTranscript
@@ -89,16 +91,15 @@ async def test_independent_request_sends_once_and_caption_finishes_without_extra
         original_id = await session.scalar(select(ChatEventModel.id))
         space = await session.get(CanonicalSpaceModel, env.space)
         space.enabled = True
-    source = {
-        "origin": "user_message",
-        "actor_user_id": "10001",
-        "actor_person_id": env.person,
-        "trigger_event_id": original_id,
-        "bot_user_id": "80001",
-        "presence_id": env.presence,
-        "generation": 1,
-        "conversation_id": env.context.conversation_id,
-    }
+    source = message_source(
+        actor_user_id="10001",
+        actor_person_id=env.person,
+        trigger_event_id=original_id,
+        bot_user_id="80001",
+        presence_id=env.presence,
+        generation=1,
+        conversation_id=env.context.conversation_id,
+    )
     lease = await repo.acquire(env.context.conversation_id, 1)
     old = await repo.accept(lease, source_key="original", source=source, goal="draw a banana")
     await repo.checkpoint(lease, old["id"], None, messages=16)
@@ -115,7 +116,7 @@ async def test_independent_request_sends_once_and_caption_finishes_without_extra
         event_id = await session.scalar(
             select(ChatEventModel.id).where(ChatEventModel.origin_key == "new-request")
         )
-    source = {**source, "trigger_event_id": event_id}
+    source = source.model_copy(update={"trigger_event_id": event_id})
     source_key = f"event:{env.context.conversation_id}:{event_id}"
     artifact = snapshot_bytes(env.store, "exam.docx", b"immutable document fixture")
     steps = iter(
@@ -164,7 +165,14 @@ async def test_independent_request_sends_once_and_caption_finishes_without_extra
 
     try:
         async with activate_work(
-            repo, env.context.conversation_id, 1, source_key, source, validate, work_id=old["id"]
+            repo,
+            env.context.conversation_id,
+            1,
+            source_key,
+            source,
+            validate,
+            work_id=old["id"],
+            deployment=WorkDeployment(),
         ) as control:
             assert control.current["id"] == old["id"]
             result = await chat.runtime.runner.run(
@@ -180,7 +188,13 @@ async def test_independent_request_sends_once_and_caption_finishes_without_extra
         assert new["state"] == "queued" and new["model_requests"] == 0
         # A later activation selects the new event's owner, not the old task.
         async with activate_work(
-            repo, env.context.conversation_id, 1, source_key, source, validate
+            repo,
+            env.context.conversation_id,
+            1,
+            source_key,
+            source,
+            validate,
+            deployment=WorkDeployment(),
         ) as control:
             assert control.current["id"] == new_id
             result = await chat.runtime.runner.run(
@@ -191,7 +205,9 @@ async def test_independent_request_sends_once_and_caption_finishes_without_extra
             assert result.suppress_delivery and result.work_state == "completed"
             assert control.accepted_ending() == "completed" and len(captured) == 3
             # Crash after the delivered checkpoint, before the lifecycle transition.
-            recovered = WorkControl(repo, control.lease, source_key, source, validate)
+            recovered = WorkControl(
+                repo, control.lease, source_key, source, validate, deployment=WorkDeployment()
+            )
             recovered.current = await repo.get(new_id)
             again = await chat.runtime.runner.run(
                 (ChatMessage(role="user", content="must not replace history"),),
@@ -248,8 +264,9 @@ async def test_independent_request_sends_once_and_caption_finishes_without_extra
             env.context.conversation_id,
             1,
             f"event:{env.context.conversation_id}:{resend_id}",
-            {**source, "trigger_event_id": resend_id},
+            source.model_copy(update={"trigger_event_id": resend_id}),
             validate,
+            deployment=WorkDeployment(),
         ) as control:
             assert control.current is None
             resend = await chat.runtime.runner.run(
@@ -277,9 +294,9 @@ async def test_accept_handoff_is_atomic_and_recovery_does_not_block_old_work_for
     env = await social_env(database, tmp_path)
     repo = WorkRepository(database)
     lease = await repo.acquire(env.context.conversation_id, 1)
-    old = await repo.accept(lease, source_key="old", source={}, goal="original")
+    old = await repo.accept(lease, source_key="old", source=message_source(), goal="original")
     new = await repo.accept(
-        lease, source_key="new", source={}, goal="independent", handoff_from=old["id"]
+        lease, source_key="new", source=message_source(), goal="independent", handoff_from=old["id"]
     )
     assert new["state"] == "queued"
 
@@ -287,7 +304,9 @@ async def test_accept_handoff_is_atomic_and_recovery_does_not_block_old_work_for
         pass
 
     # Simulate losing the process after acceptance, before the paired checkpoint.
-    recovered = WorkControl(repo, lease, "old", {}, validate)
+    recovered = WorkControl(
+        repo, lease, "old", message_source(), validate, deployment=WorkDeployment()
+    )
     recovered.current = await repo.get(old["id"])
     session = WorkSession(recovered, "fixed-contract")
     await session.restore(TurnTranscript((ChatMessage(role="user", content="original"),)))
@@ -295,7 +314,9 @@ async def test_accept_handoff_is_atomic_and_recovery_does_not_block_old_work_for
     await session.save("paired")
     await recovered.settle(pending_inputs=True)
     assert (await repo.get(old["id"]))["state"] == "queued"  # Later input is not stranded.
-    resumed = WorkControl(repo, lease, "old", {}, validate)
+    resumed = WorkControl(
+        repo, lease, "old", message_source(), validate, deployment=WorkDeployment()
+    )
     resumed.current = await repo.get(old["id"])
     again = WorkSession(resumed, "fixed-contract")
     transcript = await again.restore(TurnTranscript(()))
@@ -331,21 +352,20 @@ async def test_same_person_new_account_keeps_work_scope_and_queues_new_internal_
     )
     latest = appended.event
     assert latest.author_person_id == original.author_person_id == env.person
-    source = {
-        "origin": "user_message",
-        "principal_kind": "person",
-        "actor_person_id": env.person,
-        "actor_user_id": "10001",
-        "trigger_event_id": original.id,
-        "bot_user_id": "80001",
-        "presence_id": env.presence,
-        "generation": 1,
-        "conversation_id": env.context.conversation_id,
-    }
+    source = message_source(
+        principal_kind="person",
+        actor_person_id=env.person,
+        actor_user_id="10001",
+        trigger_event_id=original.id,
+        bot_user_id="80001",
+        presence_id=env.presence,
+        generation=1,
+        conversation_id=env.context.conversation_id,
+    )
     repo = WorkRepository(database)
     lease = await repo.acquire(env.context.conversation_id, 1)
     old = await repo.accept(lease, source_key="binding-original", source=source, goal="original")
-    switched = {**source, "actor_user_id": "11099", "trigger_event_id": latest.id}
+    switched = source.model_copy(update={"actor_user_id": "11099", "trigger_event_id": latest.id})
     assert await WorkQueries(repo).get(lease, switched, old["id"], local=True) is not None
     await repo.release(lease)
 
@@ -360,6 +380,7 @@ async def test_same_person_new_account_keeps_work_scope_and_queues_new_internal_
         switched,
         validate,
         work_id=old["id"],
+        deployment=WorkDeployment(),
     ) as control:
         assert control.current["id"] == old["id"]
         response = json.loads(
@@ -383,17 +404,16 @@ async def test_person_merge_new_work_uses_new_event_identity_without_rewriting_o
     env = await social_env(database, tmp_path)
     async with database.read_session() as reader:
         original = await reader.scalar(select(ChatEventModel))
-    source = {
-        "origin": "user_message",
-        "principal_kind": "person",
-        "actor_person_id": env.person,
-        "actor_user_id": "10001",
-        "trigger_event_id": original.id,
-        "bot_user_id": env.bot.self_id,
-        "presence_id": env.presence,
-        "generation": 1,
-        "conversation_id": env.context.conversation_id,
-    }
+    source = message_source(
+        principal_kind="person",
+        actor_person_id=env.person,
+        actor_user_id="10001",
+        trigger_event_id=original.id,
+        bot_user_id=env.bot.self_id,
+        presence_id=env.presence,
+        generation=1,
+        conversation_id=env.context.conversation_id,
+    )
     repository = WorkRepository(database)
     lease = await repository.acquire(env.context.conversation_id, 1)
     old = await repository.accept(
@@ -403,7 +423,15 @@ async def test_person_merge_new_work_uses_new_event_identity_without_rewriting_o
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, old["source_key"], source, validate, current=old)
+    control = WorkControl(
+        repository,
+        lease,
+        old["source_key"],
+        source,
+        validate,
+        current=old,
+        deployment=WorkDeployment(),
+    )
     session = WorkSession(control, "merged-person")
     control.session = session
     await session.restore(TurnTranscript((ChatMessage(role="user", content=old["goal"]),)))
@@ -452,7 +480,9 @@ async def test_person_merge_new_work_uses_new_event_identity_without_rewriting_o
     assert saved["presence_id"] == event.ingress_presence_id == new_presence
     assert saved["bot_user_id"] == event.bot_user_id == "80002"
     assert saved["trigger_event_id"] == event.id
-    recovered = await recover_source(database, key, saved, request_id=queued["id"])
+    recovered = await recover_source(
+        database, key, parse_work_source(queued["source_json"]), request_id=queued["id"]
+    )
     assert recovered.event_id == event.id
     assert (await repository.get(old["id"]))["source_json"] == old["source_json"]
     async with database.read_session() as reader:
@@ -544,7 +574,12 @@ async def test_file_sent_caption_unknown_can_explain_and_complete_without_reuplo
     result = await run(test_case)
     assert result.work_state == "completed" and len(test_case.provider.requests) == 2
     recovered = WorkControl(
-        control.repository, control.lease, control.source_key, control.source, control.validate
+        control.repository,
+        control.lease,
+        control.source_key,
+        control.source,
+        control.validate,
+        deployment=WorkDeployment(),
     )
     recovered.current = await control.repository.get(control.current["id"])
     await test_case.runner.run(

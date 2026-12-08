@@ -196,6 +196,7 @@ class WakeScene(Scene):
             generate_wakeup=AsyncMock(side_effect=AssertionError("no inbound wakeup")),
             bindings=self.chat.runtime.bindings,
             concurrency=self.chat._concurrency,
+            deployment=self.chat.work_deployment,
         )
         self.scheduler = WorkScheduler(self.works, resumer.resume, chat_admission_enabled=True)
 
@@ -397,12 +398,19 @@ async def test_w4_w5_w6_w11_w13_private_wake_sends_and_remembers(database, tmp_p
             else None
         )
     # W13: an unchanged tick of the timer: constant statements, no writer.
+    from yuki.services.self_wakeup import timer_wakeup
+
+    wakeup = (
+        scene.database,
+        scene.config,
+        scene.host.repository,
+        AsyncMock(side_effect=AssertionError("admitted slot dispatched again")),
+    )
+    slot = await timer_wakeup(*wakeup, now=scene.timer(), done=None)
     engine = database.engine.sync_engine
     sa_event.listen(engine, "before_cursor_execute", count)
     try:
-        from yuki.services.self_wakeup import timer_wakeup
-
-        await timer_wakeup(scene.host)
+        assert await timer_wakeup(*wakeup, now=scene.timer(), done=slot) == slot
     finally:
         sa_event.remove(engine, "before_cursor_execute", count)
     plans = {}
@@ -502,17 +510,21 @@ async def test_w7_w8_same_slot_restart_and_lost_dispatch(database, tmp_path):
     restarted = (len(await scene.runs()), len(await scene.works_rows()), len(scene.self_requests))
     # W8: the next slot's run is admitted, then the process dies before its Work exists.
     scene.timer.now += INTERVAL
-    original = scene.host._dispatch
 
     async def die(run):
         raise RuntimeError("process lost before the Work was created")
 
-    scene.host._dispatch = die
-    with pytest.raises(RuntimeError):
-        from yuki.services.self_wakeup import timer_wakeup
+    from yuki.services.self_wakeup import timer_wakeup
 
-        await timer_wakeup(scene.host)
-    scene.host._dispatch = original
+    with pytest.raises(RuntimeError):
+        await timer_wakeup(
+            scene.database,
+            scene.config,
+            scene.host.repository,
+            die,
+            now=scene.timer(),
+            done=None,
+        )
     lost = (len(await scene.runs()), len(await scene.works_rows()))
     scene.restart_host()
     await scene.wake()
@@ -650,6 +662,7 @@ async def test_w12_private_self_schedules_its_follow_up(database, tmp_path):
         concurrency=scene.chat._concurrency,
         work_repository=scene.works,
         bindings=scene.chat.runtime.bindings,
+        deployment=scene.chat.work_deployment,
     )
     clock.advance(120)
     async for claimed in repository.claim_due(

@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, cast
 from sqlalchemy.exc import SQLAlchemyError
 
 from yuki.admin.config_service import RuntimeConfigService
-from yuki.admin.models import ConversationRuntimeConfig, RuntimeConfigSnapshot
+from yuki.admin.models import RuntimeConfigSnapshot
+from yuki.config import Settings
 from yuki.conversation.features import AdmissionFeatureBuilder
 from yuki.conversation.participation import (
     AdmissionSignalHint,
@@ -27,13 +28,12 @@ from yuki.runtime.observability import (
     new_runtime_turn_id,
 )
 from yuki.runtime.origin import TurnOrigin
-from yuki.services.chat import ChatService
-from yuki.services.plugin_events import content_free_turn_payload, publish_notification
-from yuki.services.turn_coordinator import (
-    ConversationTurnCoordinator,
-    TurnInterruptedError,
-    TurnSupersededError,
+from yuki.services.plugin_events import (
+    LifecycleEventPublisher,
+    content_free_turn_payload,
+    publish_notification,
 )
+from yuki.services.turn_coordinator import TurnInterruptedError, TurnSupersededError
 from yuki_plugin_sdk.events import EventName
 
 if TYPE_CHECKING:
@@ -60,18 +60,18 @@ class AutonomousGroupService:
     def __init__(
         self,
         *,
-        chat: ChatService,
+        settings: Settings,
+        runtime_config: RuntimeConfigService,
         admission_features: AdmissionFeatureBuilder,
-        runtime_config: RuntimeConfigService | None = None,
-        turn_coordinator: ConversationTurnCoordinator | None = None,
+        event_publisher: LifecycleEventPublisher | None,
         admission_signals: PluginAdmissionSignalAdapter | None = None,
         participation: SemanticParticipationService | None = None,
     ) -> None:
         self._participation = participation
-        self._chat = chat
-        self._runtime_config = runtime_config or chat._runtime_config
+        self._settings = settings
+        self._runtime_config = runtime_config
         self._admission_features = admission_features
-        self._coordinator = turn_coordinator or chat._turn_coordinator
+        self._event_publisher = event_publisher
         self._admission_signals = admission_signals
         self._states: dict[str, _GroupState] = {}
         self._closed = False
@@ -165,7 +165,7 @@ class AutonomousGroupService:
         else:
             self._states.pop(scope_key, None)
 
-    async def _after_silence(self, scope_key: str) -> None:
+    async def _after_silence(self, scope_key: str) -> None:  # noqa: C901
         while True:
             revision = -1
             try:
@@ -181,7 +181,7 @@ class AutonomousGroupService:
                     return
                 ordinary = state.ordinary_attempt is not None
                 runtime = await self._runtime_config.snapshot(group_id=state.message.space_id)
-                policy = _conversation_policy(runtime)
+                policy = runtime.conversation_policy()
                 # Ordinary admission is Host policy; only legacy scoring needs autonomy.
                 if not ordinary and not policy.autonomous_enabled:
                     return
@@ -264,7 +264,7 @@ class AutonomousGroupService:
             if self._admission_signals is not None
             else ()
         )
-        policy = _conversation_policy(runtime)
+        policy = runtime.conversation_policy()
         features = await self._admission_features.admission_features(
             inbound=last,
             content=last.text,
@@ -273,13 +273,12 @@ class AutonomousGroupService:
         )
         snapshot = LocalAutonomousParticipationPolicy(
             threshold=policy.autonomous_admission_threshold,
-            bot_aliases=self._chat._settings.character_identity.aliases,
+            bot_aliases=self._settings.character_identity.aliases,
         ).evaluate(features)
         conversation_key = scope_key
-        publisher = getattr(self._chat, "_event_publisher", None)
         if not snapshot.should_participate:
             await publish_notification(
-                publisher,
+                self._event_publisher,
                 EventName.AUTONOMOUS_DECLINED,
                 content_free_turn_payload(
                     origin=TurnOrigin.AUTONOMOUS_GROUP.value,
@@ -312,15 +311,3 @@ class AutonomousGroupService:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._states.clear()
-
-
-def _conversation_policy(runtime: object) -> ConversationRuntimeConfig:
-    getter = getattr(runtime, "conversation_policy", None)
-    if callable(getter):
-        policy = getter()
-        if isinstance(policy, ConversationRuntimeConfig):
-            return policy
-    conversation = getattr(runtime, "conversation", None)
-    if isinstance(conversation, ConversationRuntimeConfig):
-        return conversation
-    raise TypeError("runtime snapshot is missing conversation policy")

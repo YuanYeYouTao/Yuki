@@ -31,6 +31,7 @@ from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.runtime.activation_tasks import ActivationTasks
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_activation import current_work_control
+from yuki.runtime.work_control import WorkDeployment
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_source_guard import WorkSourceGuard
 from yuki.services.agent_runner import (
@@ -70,13 +71,16 @@ class MainAgentTurnService:
         executions: ActivationTasks | None = None,
         processing_status: ProcessingStatusService | None = None,
         projections: PromptProjectionRepository | None = None,
+        deployment: WorkDeployment,
     ) -> None:
         self._composer = composer
         self._runner = runner
         self._processing_status = processing_status
         self.executions = executions if executions is not None else ActivationTasks()
         self._invocations = (
-            DurableInvocations(database, self._run_prepared, self.executions) if database else None
+            DurableInvocations(database, self._run_prepared, self.executions, deployment)
+            if database
+            else None
         )
         self._projections = (
             projections
@@ -101,7 +105,7 @@ class MainAgentTurnService:
             manifest_revision=contract.revision,
         )
 
-    async def compose(
+    async def compose(  # noqa: C901
         self,
         *,
         inbound: InboundMessage | None,
@@ -180,7 +184,7 @@ class MainAgentTurnService:
                 max(observed.visible_event_ids, default=0),
             )
 
-            async def commit_projection() -> None:
+            async def commit_projection() -> None:  # noqa: C901, PLR0912
                 nonlocal projection_closed
                 sequence = dispatch_request()
                 if sequence is None:
@@ -284,7 +288,7 @@ class MainAgentTurnService:
                     await prepared.repository.invalidate_view(view_key, reason="capacity")
                     projection_closed = True
 
-            async def observation_boundary(known: frozenset[int]) -> ContextBoundary | None:
+            async def observation_boundary(known: frozenset[int]) -> ContextBoundary | None:  # noqa: C901
                 # This reader runs only when the original loop already has a next
                 # request to make. It neither wakes a Work nor refreshes its prefix.
                 nonlocal observation_watermark
@@ -364,7 +368,7 @@ class MainAgentTurnService:
                 committed = False
                 committed_inputs: list[OrdinaryContextInput] = []
 
-                async def prepare_boundary(
+                async def prepare_boundary(  # noqa: C901
                     business_inputs: bool = False,
                     inputs: tuple[OrdinaryContextInput, ...] = ordinary_candidates,
                 ) -> PreparedContextBoundary:
@@ -625,7 +629,7 @@ class MainAgentTurnService:
     ) -> AgentRunResult:
         control = runtime.work_control
         if control is not None:
-            control.current_message = messages[-1] if messages else None
+            control.begin_run(messages)
         async with (
             (
                 self._runner._models.foreground_activity()

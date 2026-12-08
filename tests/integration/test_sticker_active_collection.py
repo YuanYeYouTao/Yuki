@@ -32,11 +32,11 @@ from yuki.domain.messages import (
 )
 from yuki.emoji import sticker_index
 from yuki.llm.fake import FakeLLMProvider
+from yuki.media.resolver import MediaResolver
 from yuki.persistence.models import ChatEventModel
 from yuki.sandbox.persistent import PersistentManager
 from yuki.services.image_preprocessor import ImagePreprocessor
 from yuki.services.main_agent_contract import MainAgentContract
-from yuki.services.media_resolver import MediaResolver
 from yuki.workspace.short_state import ShortState
 from yuki.workspace.store import WorkspaceStore
 

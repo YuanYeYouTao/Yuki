@@ -8,8 +8,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 from tests.support.event_seed import seed_scoped_event
+from tests.support.plugin_services import plugin_context
 from tests.support.semantic_participation_host_helpers import _event_and_route, _host, _item
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 from tests.unit.test_plugin_native_media import environment
 from yuki_participation.models import CandidateKind, Proposal
 
@@ -17,8 +19,9 @@ from yuki.capabilities.invocation import ToolInvocationContext, current_invocati
 from yuki.conversation.autonomy_repository import AutonomyRepository
 from yuki.domain.conversations import ScopeType
 from yuki.domain.tool_actor import ToolActor
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
 from yuki.runtime.origin import TurnOrigin
+from yuki.runtime.work_control import WorkDeployment
+from yuki.runtime.work_source import parse_work_source
 from yuki.services.agent_tools import ToolRuntime
 from yuki.social.service import SocialContext
 from yuki_plugin_sdk.models import TurnOrigin as SdkTurnOrigin
@@ -137,17 +140,15 @@ async def test_self_sdk_media_music_and_schedule_use_true_actor_without_inbound(
             )
         )
     )
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="example.plugin",
         approved_permissions=(
             PluginPermission.ONEBOT_SEND,
             PluginPermission.AUTOMATION_MANAGE_SELF,
         ),
-        services=PluginFacadeServices(
-            ledger=SimpleNamespace(_database=database, _writer=env.service.writer),
-            social=env.service,
-            automation=automation,
-        ),
+        social=env.service,
+        automation=automation,
     )
     token = current_invocation.set(
         ToolInvocationContext(runtime=source, invocation_key="original-plugin-call")
@@ -237,15 +238,14 @@ async def test_self_sdk_main_reads_original_result_and_keeps_real_sources_distin
         {"action": "finish", "result": f"SDK result {len(provider.requests)}"},
         "finish",
     )
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.self-main",
         approved_permissions=(PluginPermission.AGENT_RUN,),
-        services=PluginFacadeServices(
-            approval_revision="approved-real-fixture",
-            ledger=harness.ledger,
-            agent_runner=chat.runtime.runner,
-            runtime_config=chat._runtime_config,
-        ),
+        approval_revision="approved-real-fixture",
+        ledger=harness.ledger,
+        agent_runner=chat.runtime.runner,
+        runtime_config=chat._runtime_config,
     )
     actor = await self_actor(database, env)
     source = replace(runtime(actor, env), runtime_config=await chat._runtime_config.snapshot())
@@ -302,14 +302,13 @@ async def test_self_sdk_main_isolates_existing_work_and_reports_actual_scope_lea
         responder=lambda _: _tool("manage_task", {"action": "finish", "result": "done"}, "done")
     )
     env, harness, chat, _, _ = await _scene(database, tmp_path, provider)
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.self-main",
         approved_permissions=(PluginPermission.AGENT_RUN,),
-        services=PluginFacadeServices(
-            ledger=harness.ledger,
-            agent_runner=chat.runtime.runner,
-            runtime_config=chat._runtime_config,
-        ),
+        ledger=harness.ledger,
+        agent_runner=chat.runtime.runner,
+        runtime_config=chat._runtime_config,
     )
     actor = await self_actor(database, env)
     source = replace(runtime(actor, env), runtime_config=await chat._runtime_config.snapshot())
@@ -338,7 +337,13 @@ async def test_self_sdk_main_isolates_existing_work_and_reports_actual_scope_lea
         pass
 
     async with activate_work(
-        repository, private.event.canonical_conversation_id, 1, "independent-caller", {}, validate
+        repository,
+        private.event.canonical_conversation_id,
+        1,
+        "independent-caller",
+        message_source(),
+        validate,
+        deployment=WorkDeployment(),
     ) as outer:
         with host.invocation_scope(host.plugin_id, source):
             result = await host.agent.run("合法独立来源")
@@ -346,7 +351,13 @@ async def test_self_sdk_main_isolates_existing_work_and_reports_actual_scope_lea
         assert current_work_control.get() is outer and outer.current is None
         assert preparations == [result.data["work_id"]]
     async with activate_work(
-        repository, actor.conversation_id, 1, actor.source_key, {}, validate
+        repository,
+        actor.conversation_id,
+        1,
+        actor.source_key,
+        message_source(),
+        validate,
+        deployment=WorkDeployment(),
     ) as occupied:
         with host.invocation_scope(host.plugin_id, source):
             with pytest.raises(WorkConflict, match="conversation_activation_busy"):
@@ -373,15 +384,14 @@ async def test_self_sdk_main_resume_keeps_original_actor_source_and_work(databas
         )
     )
     env, harness, chat, _, _ = await _scene(database, tmp_path, provider)
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.self-main",
         approved_permissions=(PluginPermission.AGENT_RUN,),
-        services=PluginFacadeServices(
-            approval_revision="same-approved-code",
-            ledger=harness.ledger,
-            agent_runner=chat.runtime.runner,
-            runtime_config=chat._runtime_config,
-        ),
+        approval_revision="same-approved-code",
+        ledger=harness.ledger,
+        agent_runner=chat.runtime.runner,
+        runtime_config=chat._runtime_config,
     )
     actor = await self_actor(database, env)
     source = replace(runtime(actor, env), runtime_config=await chat._runtime_config.snapshot())
@@ -390,14 +400,14 @@ async def test_self_sdk_main_resume_keeps_original_actor_source_and_work(databas
     assert first.ok and first.data["state"] == "waiting_external"
     repository = WorkRepository(database)
     row = await repository.get(first.data["work_id"])
-    saved = json.loads(row["source_json"])
+    saved = parse_work_source(row["source_json"])
     waits = WorkWaitRepository(repository)
     wait = await waits.describe(row["id"])
     assert await waits.deliver_due(now=wait["registered_at"] + 2) == 1
     provider._responder = lambda _: _tool(
         "manage_task", {"action": "finish", "result": "same original work"}, "complete"
     )
-    await resume_plugin_work(lambda _: host, harness.ledger, await repository.get(row["id"]), saved)
+    await resume_plugin_work(lambda _: host, await repository.get(row["id"]), saved)
     final = await repository.get(row["id"])
     assert final["state"] == "completed" and final["source_json"] == row["source_json"]
     assert len(provider.requests) == 2

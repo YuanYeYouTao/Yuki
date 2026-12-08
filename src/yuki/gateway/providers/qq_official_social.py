@@ -45,6 +45,10 @@ _WAKEUP_REFUSED = frozenset({40034122, 40034123})
 # Upload hashes cover the first 10002432 bytes for md5_10m (platform convention).
 _MD5_HEAD = 10002432
 _LIST_ITEM = re.compile(r"^\s*([-*+]|\d+[.)])\s+")
+# QQ Markdown turns <qqbot-at-user …/>, <qqbot-at-everyone /> and the other <qqbot-…> tags
+# into live mentions and buttons. Only resolved native mentions may write one; a tag
+# inside plain text stays literal text.
+_QQBOT_TAG = re.compile(r"<(?=\s*/?\s*qqbot-)", re.IGNORECASE)
 
 
 def _chat(target: TransportTarget) -> tuple[str, str]:
@@ -82,10 +86,13 @@ def _with_mentions(text: str, mentions: tuple[TransportMention, ...]) -> str:
         if mention.kind == "all":
             raise ValueError("all_mentions_unavailable")
         pieces.extend(
-            (text[cursor : mention.text_start], f'<qqbot-at-user id="{mention.external_id}" />')
+            (
+                _QQBOT_TAG.sub("&lt;", text[cursor : mention.text_start]),
+                f'<qqbot-at-user id="{mention.external_id}" />',
+            )
         )
         cursor = mention.text_end
-    pieces.append(text[cursor:])
+    pieces.append(_QQBOT_TAG.sub("&lt;", text[cursor:]))
     return "".join(pieces)
 
 

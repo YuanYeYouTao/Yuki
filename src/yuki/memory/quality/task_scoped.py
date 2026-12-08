@@ -22,6 +22,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.memory.dream.repository import fact_signature
 from yuki.memory.enums import (
     MemoryAuthority,
@@ -39,7 +40,6 @@ from yuki.model_runtime.models import ModelTask
 from yuki.model_runtime.structured import StructuredTaskRunner
 from yuki.persistence.database import Database
 from yuki.persistence.models import MemoryFactModel
-from yuki.services.concurrency import ConcurrencyManager
 
 logger = logging.getLogger(__name__)
 

@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from sqlalchemy import and_, case, exists, func, or_, select, text, update
+from sqlalchemy import and_, case, exists, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -147,7 +147,7 @@ async def _read_items(
     return items
 
 
-async def complete_receipts(
+async def complete_receipts(  # noqa: C901, PLR0912
     database: Database,
     public_id: str,
     *,
@@ -159,7 +159,6 @@ async def complete_receipts(
     if item_ids == ():
         return 0
     async with database.read_session() as reader:
-        await reader.execute(text("BEGIN"))
         run = (
             await reader.execute(
                 select(

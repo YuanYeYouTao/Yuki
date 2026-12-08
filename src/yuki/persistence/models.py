@@ -107,8 +107,6 @@ class ChatEventModel(Base):
     __tablename__ = "chat_events"
     __table_args__ = (
         Index("ix_chat_events_scope_time", "scope_type", "occurred_at"),
-        Index("ix_chat_events_group_time", "group_id", "occurred_at"),
-        Index("ix_chat_events_sender_time", "sender_user_id", "occurred_at"),
         Index(
             "ix_chat_events_conversation_message_sender_time",
             "canonical_conversation_id",
@@ -117,15 +115,7 @@ class ChatEventModel(Base):
             "id",
             sqlite_where=text("suppression_status = 'keeper' AND event_kind = 'message'"),
         ),
-        Index("ix_chat_events_private_peer_time", "private_peer_user_id", "occurred_at"),
         Index("ix_chat_events_automation", "automation_id", "automation_run_id"),
-        Index(
-            "ix_chat_events_bot_scope_private_id",
-            "bot_user_id",
-            "scope_type",
-            "private_peer_user_id",
-            "id",
-        ),
         Index(
             "ix_chat_events_bot_scope_group_id",
             "bot_user_id",
@@ -849,6 +839,7 @@ class MemoryFactRelationModel(Base):
         ),
         Index("ix_memory_fact_relations_source", "source_fact_id"),
         Index("ix_memory_fact_relations_target", "target_fact_id"),
+        Index("ix_memory_fact_relations_source_event", "source_event_id"),
         {"sqlite_autoincrement": True},
     )
 
@@ -879,6 +870,7 @@ class MemoryFactStateEventModel(Base):
             name="ck_memory_fact_state_events_action",
         ),
         Index("ix_memory_fact_state_events_fact_created", "fact_id", "created_at"),
+        Index("ix_memory_fact_state_events_source_event", "source_event_id"),
         {"sqlite_autoincrement": True},
     )
 
@@ -1072,6 +1064,7 @@ class MemoryToolReceiptModel(Base):
         Index("ix_memory_tool_receipts_expires", "expires_at"),
         Index("ix_memory_tool_receipts_canonical_person_id", "canonical_person_id"),
         Index("ix_memory_tool_receipts_canonical_space_id", "canonical_space_id"),
+        Index("ix_memory_tool_receipts_trigger_event", "trigger_event_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -1428,6 +1421,7 @@ class MemoryRebuildProposalModel(Base):
         Index("ix_memory_rebuild_proposals_subject", "subject_user_id"),
         Index("ix_memory_rebuild_proposals_canonical_person", "canonical_subject_person_id"),
         Index("ix_memory_rebuild_proposals_group", "group_id"),
+        Index("ix_memory_rebuild_proposals_event", "event_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

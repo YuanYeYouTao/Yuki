@@ -33,7 +33,7 @@ from yuki.llm.openai_compatible import OpenAICompatibleProvider
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.protocol_store import ProtocolStore
-from yuki.runtime.trigger import ExternalEventTurnTrigger, SandboxTaskTurnTrigger
+from yuki.runtime.trigger import ExternalEventTurnTrigger, WorkResumeTrigger
 from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_schema_v1 import journal
 from yuki.runtime.work_source_guard import WorkSourceGuard
@@ -316,7 +316,7 @@ async def test_eventless_activation_does_not_create_public_trigger_after_evictio
         )
 
 
-@pytest.mark.parametrize("entry", ["external", "sandbox"])
+@pytest.mark.parametrize("entry", ["external", "resume"])
 async def test_actorless_main_dispatch_keeps_trigger_temporary_and_original_chat_public(
     database, tmp_path, entry
 ):
@@ -324,7 +324,6 @@ async def test_actorless_main_dispatch_keeps_trigger_temporary_and_original_chat
     env, harness, chat, _, message = await _scene(database, tmp_path, provider)
     scope = ConversationScope.group("80001", "20001")
     intent = "完整  意图\n" * 400 + "INTENT_LAST_LINE"
-    completion = "完成回执  原文\nCOMPLETION_LAST_LINE"
     if entry == "external":
         await approve_background_plugin(
             database,
@@ -370,23 +369,22 @@ async def test_actorless_main_dispatch_keeps_trigger_temporary_and_original_chat
         created = await seed_scoped_event(
             env.service.writer,
             scope=scope,
-            origin_key="original-sandbox-user-source",
+            origin_key="original-resume-user-source",
             sender_user_id="10001",
             direction="inbound",
             content=body,
         )
-        trigger = SandboxTaskTurnTrigger(
+        trigger = WorkResumeTrigger(
             source_event_id=created.event.id,
             target_type="group",
             target_id="20001",
             agent_intent=intent,
-            completion_payload=completion,
         )
         source_runtime = ToolRuntime(
             inbound=replace(
                 message,
-                ingress_key="original-sandbox-user-source",
-                native_message_id="original-sandbox-user-source",
+                ingress_key="original-resume-user-source",
+                native_message_id="original-resume-user-source",
                 text=body,
                 source_event_id=created.event.id,
             ),
@@ -470,11 +468,10 @@ async def test_actorless_main_dispatch_keeps_trigger_temporary_and_original_chat
     if entry == "external":
         assert payload["summary"] == body
     else:
-        assert payload["completion"] == completion and payload["source_event_id"] == event.id
+        assert payload["kind"] == "work_resume" and payload["source_event_id"] == event.id
         assert "summary" not in payload and body not in current
     stored = await _saved(database)
     assert "INTENT_LAST_LINE" not in stored.payload_json
-    assert "COMPLETION_LAST_LINE" not in stored.payload_json
     assert "NOTIFICATION_LAST_LINE" not in stored.payload_json
     if old is not None:
         assert stored.payload_json == old
@@ -514,7 +511,6 @@ async def test_actorless_main_dispatch_keeps_trigger_temporary_and_original_chat
     )
     following = "\n".join(item.content or "" for item in provider.requests[-1].messages)
     assert "INTENT_LAST_LINE" not in following
-    assert "COMPLETION_LAST_LINE" not in following
     assert "NOTIFICATION_LAST_LINE" not in following
     async with database.immediate_session() as writer:
         await writer.execute(

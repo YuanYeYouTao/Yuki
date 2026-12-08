@@ -26,7 +26,7 @@ async def test_old_profile_hot_load_and_explicit_file_update_preserve_overrides(
     host, _ = await _host(database, tmp_path, observer=False)
     try:
         host._refresh_model_parameters()
-        loaded = host.control_model_parameters()
+        loaded = host._model_parameters
         assert host._model_config_error is None
         for key, value in legacy.items():
             if key not in {
@@ -47,9 +47,9 @@ async def test_old_profile_hot_load_and_explicit_file_update_preserve_overrides(
         pending = path.with_suffix(".next")
         pending.write_text(json.dumps(document), encoding="utf-8")
         pending.replace(path)
-        assert host.control_model_parameters().source_interval_seconds == 45
+        assert host._model_parameters.source_interval_seconds == 45
         host._refresh_model_parameters()
-        assert host.control_model_parameters().source_interval_seconds == 60
+        assert host._model_parameters.source_interval_seconds == 60
         saved = json.loads(path.read_text(encoding="utf-8"))
         assert saved == document
 
@@ -57,6 +57,6 @@ async def test_old_profile_hot_load_and_explicit_file_update_preserve_overrides(
         path.write_text(json.dumps({**saved, "continuation_review_spam": 5}), encoding="utf-8")
         host._refresh_model_parameters()
         assert host._model_config_error == "ValidationError"
-        assert host.control_model_parameters().source_interval_seconds == 60
+        assert host._model_parameters.source_interval_seconds == 60
     finally:
         await host.close()

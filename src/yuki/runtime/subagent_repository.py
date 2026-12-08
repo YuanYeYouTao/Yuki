@@ -25,11 +25,13 @@ from yuki.runtime.work_repository import (
     WorkRepository,
     deliver_notices,
     encode_json,
+    move_work,
 )
 from yuki.runtime.work_schema_v1 import effects, inputs, journal, work
+from yuki.runtime.work_source import WorkSource, parse_work_source
 from yuki.runtime.work_tree import ancestors, descendants, rooted_tree
 from yuki.runtime.work_wait_schema import waits
-from yuki.sandbox.resource_cleanup import ResourceCleanupPreparation
+from yuki.sandbox.resource_cleanup import ResourceCleanupPreparation, TaskRetirement
 
 _RESULT_STATES = {"completed", "failed", "cancelled", "suspended", "waiting_user"}
 # A failed root can still resume its tree; only these root states let the tree archive.
@@ -41,7 +43,15 @@ class SubagentRepository:
         self.repository = repository
         self.database = repository.database
 
-    async def start(self, lease: WorkLease, parent_id: str, key: str, brief: dict[str, Any]) -> str:
+    async def start(
+        self,
+        lease: WorkLease,
+        parent_id: str,
+        key: str,
+        brief: dict[str, Any],
+        *,
+        admission_enabled: bool,
+    ) -> str:
         if lease.work_id is not None and lease.work_id != parent_id:
             raise ValueError("subagent_not_owned")
         goal = brief.get("goal")
@@ -53,9 +63,8 @@ class SubagentRepository:
                 (await reader.execute(select(work).where(work.c.id == parent_id))).mappings().one()
             )
         identity = str(uuid4())
-        source = json.loads(snapshot["source_json"])
-        source.update(work_id=identity, parent_work_id=parent_id, worker=True)
-        source_json = encode_json(source)
+        source = parse_work_source(snapshot["source_json"]).for_worker(identity, parent_id)
+        source_json = source.encode()
         async with self.database.immediate_session() as session:
             await self.repository._assert_lease(session, lease)
             root = (
@@ -80,7 +89,7 @@ class SubagentRepository:
                 if actual_parent != parent_id or previous["brief_json"] != encoded:
                     raise WorkConflict("subagent_start_conflict")
                 return str(previous["work_id"])
-            if not self.database.subagents_enabled:
+            if not admission_enabled:
                 raise ValueError("subagent_admission_disabled")
             await self.repository.accept_in_session(
                 session,
@@ -164,7 +173,7 @@ class SubagentRepository:
                 identity,
             )
 
-    async def maintain(self) -> None:
+    async def maintain(self, retirement: TaskRetirement | None) -> None:  # noqa: C901
         """Repair a crash after settlement, then archive trees whose root closed 7 days ago."""
         after: tuple[str, int] | None = None
         while True:
@@ -313,10 +322,9 @@ class SubagentRepository:
             original_ids = tuple(sorted({*original_expired, *original_roots}))
             resources = await ResourceCleanupPreparation.prepare(session, work_ids=original_ids)
         if resources.has_external_resources:
-            client = self.database.external_agents
-            if client is None:
+            if retirement is None:
                 raise ValueError("external_agent_cleanup_unconfirmed")
-            await client.cleanup_tasks(
+            await retirement.cleanup_tasks(
                 resources.tasks, f"work-archive:{','.join(original_ids)}", purge=True
             )
         async with self.database.immediate_session() as session:
@@ -429,7 +437,7 @@ class SubagentRepository:
         parent_id: str | None,
         *,
         lease: WorkLease | None = None,
-        source: dict[str, Any] | None = None,
+        source: WorkSource | None = None,
         limit: int | None = None,
         cursor: str | None = None,
     ) -> list[dict[str, Any]]:
@@ -579,15 +587,12 @@ class SubagentRepository:
                     .values(status="cancelled", updated=time.time())
                 )
                 await session.execute(
-                    update(work)
-                    .where(work.c.id == destination)
-                    .values(
+                    move_work(
+                        work.c.id == destination,
                         state="queued",
-                        revision=work.c.revision + 1,
                         checkpoint_json=func.json_remove(
                             work.c.checkpoint_json, "$.accepted_control"
                         ),
-                        updated=time.time(),
                     )
                 )
             return {
@@ -643,16 +648,13 @@ class SubagentRepository:
             )
             if row["state"] != "running":
                 await session.execute(
-                    update(work)
-                    .where(work.c.id == identity)
-                    .values(
+                    move_work(
+                        work.c.id == identity,
                         state="queued",
                         reason="explicit_resume",
                         checkpoint_json=func.json_remove(
                             work.c.checkpoint_json, "$.accepted_control"
                         ),
-                        revision=work.c.revision + 1,
-                        updated=time.time(),
                     )
                 )
 

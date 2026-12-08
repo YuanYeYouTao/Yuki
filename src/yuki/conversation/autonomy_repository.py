@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal, cast
 from uuid import uuid4
 
-from sqlalchemy import and_, func, literal, or_, select, text, update
+from sqlalchemy import and_, func, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 from sqlalchemy.sql.elements import ColumnElement
@@ -202,7 +202,7 @@ class AutonomyRepository:
                 raise AutonomyConflict("autonomy_binding_changed")
             return desired
 
-    async def accept_host_proposal(
+    async def accept_host_proposal(  # noqa: C901, PLR0912
         self,
         *,
         proposal_id: str,
@@ -257,7 +257,6 @@ class AutonomyRepository:
         prepared_sources_valid = True
         if source_guard:
             async with self._database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 event_ids = tuple(
                     int(ref.source_id)
                     for ref in source_guard

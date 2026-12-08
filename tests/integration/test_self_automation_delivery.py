@@ -7,9 +7,12 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import func, select
 from tests.support.automation_unified_delivery_helpers import sent, setup_run
+from tests.support.plugin_services import plugin_context
 from tests.support.runtime_execution import make_work_resumer
+from tests.support.self_initiative_facts import read_self_initiative_facts
 from tests.support.service_dependencies import workspace_service
 from tests.support.work_runner_helpers import derive_business_child
+from tests.support.work_sources import message_source
 
 from yuki.automation.models import RunStatus
 from yuki.conversation.autonomy_repository import AutonomyRepository
@@ -17,7 +20,6 @@ from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
 from yuki.domain.tool_actor import ToolActor
 from yuki.memory.authorized_scope import AuthorizedMemoryScope
 from yuki.memory.models import MemoryScopeType
-from yuki.memory.self_origin import read_self_initiative_facts
 from yuki.persistence.models import (
     ChatEventModel,
     MemoryMutationReceiptModel,
@@ -210,7 +212,6 @@ async def test_self_schedule_sdk_read_records_its_actual_call_and_original_sourc
 ):
     from yuki.memory.self_origin import resolve_self_origin
     from yuki.plugin_host import main_turn
-    from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
     from yuki.runtime.work_schema_v1 import effects
     from yuki_plugin_sdk.permissions import PluginPermission
 
@@ -227,15 +228,14 @@ async def test_self_schedule_sdk_read_records_its_actual_call_and_original_sourc
     case.chat._tools.sandbox_client = SimpleNamespace(
         execute=AsyncMock(return_value={"ready": True, "workspace": "/workspace"})
     )
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.scheduled-self-read",
         approved_permissions=(PluginPermission.AGENT_RUN,),
-        services=PluginFacadeServices(
-            approval_revision="same-approved-read",
-            ledger=case.harness.ledger,
-            agent_runner=case.chat.runtime.runner,
-            runtime_config=case.chat._runtime_config,
-        ),
+        approval_revision="same-approved-read",
+        ledger=case.harness.ledger,
+        agent_runner=case.chat.runtime.runner,
+        runtime_config=case.chat._runtime_config,
     )
     runtimes, sources = [], []
     original_backend = main_turn.MainAgentBackend
@@ -303,7 +303,7 @@ async def test_self_schedule_sdk_read_records_its_actual_call_and_original_sourc
         assert len(runtimes) == 1
         actual = runtimes[0]
         assert actual.inbound is None and actual.require_actor().principal_kind == "self"
-        assert actual.sandbox_source["parent_execution_id"] == root
+        assert actual.sandbox_source.parent_execution_id == root
         assert actual.execution_id.startswith(f"plugin:{host.plugin_id}:execution:{root}:")
         async with database.read_session() as session:
             receipts = list(
@@ -390,6 +390,7 @@ async def test_self_scheduled_work_memory_keeps_original_version_after_task_upda
     mutations, facts, _, _ = _service(database, self_memory_enabled=True)
     case.chat._tools._memory_mutations = mutations
     case.chat._tool_receipts = ToolReceiptRepository(database)
+
     def parent_response(request):
         calls = (
             ToolCall(
@@ -520,7 +521,10 @@ async def test_self_scheduled_work_memory_keeps_original_version_after_task_upda
     lease = await case.works.acquire(child["conversation_id"], child["generation"])
     for index in range(130):
         recent = await case.works.accept(
-            lease, source_key=f"recent-terminal:{index}", source={}, goal="已完成的工作记录"
+            lease,
+            source_key=f"recent-terminal:{index}",
+            source=message_source(),
+            goal="已完成的工作记录",
         )
         await case.works.transition(lease, recent["id"], recent["revision"], "completed")
     await case.works.release(lease)

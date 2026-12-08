@@ -13,6 +13,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any, cast
 from uuid import uuid4
 
+from nonebot.adapters.onebot.v11 import ActionFailed
+
 from yuki.adapters.onebot.normalizer import forward_nodes
 from yuki.adapters.onebot.sender import parse_onebot_send_receipt
 from yuki.domain.conversations import ConversationScope
@@ -102,7 +104,7 @@ class OneBotSocialOperations:
             except OSError:
                 logging.getLogger(__name__).exception("social_transfer_cleanup_failed")
 
-    async def send(
+    async def send(  # noqa: C901
         self, handle: object, target: TransportTarget, message: TransportMessage
     ) -> TransportReceipt:
         bot = cast(Any, handle)
@@ -174,9 +176,14 @@ class OneBotSocialOperations:
         await cast(Any, handle).call_api("delete_msg", message_id=reference)
 
     async def is_member(self, handle: object, space: str, account: str) -> bool:
-        result = await cast(Any, handle).call_api(
-            "get_group_member_info", group_id=int(space), user_id=int(account), no_cache=True
-        )
+        try:
+            result = await cast(Any, handle).call_api(
+                "get_group_member_info", group_id=int(space), user_id=int(account), no_cache=True
+            )
+        except ActionFailed:
+            # The protocol answered that it has no such member. Timeouts and
+            # disconnects are no answer and propagate as unknown.
+            return False
         return isinstance(result, dict) and str(result.get("user_id")) == account
 
     async def read_forward(self, handle: object, locator: str) -> tuple[ForwardNode, ...]:

@@ -62,7 +62,7 @@ class CanonicalMemberNameProjection:
     person_id: str | None = None
 
 
-async def prepare_message_account_observations(
+async def prepare_message_account_observations(  # noqa: C901, PLR0912
     session: AsyncSession,
     message: InboundMessage,
     *,
@@ -210,7 +210,7 @@ async def prepare_message_account_observations(
         ]
     )
 
-    async def bind(active: AsyncSession) -> Callable[[], None]:
+    async def bind(active: AsyncSession) -> Callable[[], None]:  # noqa: C901
         # Preparation crosses sessions only as original IDs and values. These
         # bounded lookups resolve the writer's own rows before its first mutation.
         accounts = {
@@ -642,21 +642,6 @@ async def load_canonical_group_member_name_projections(
         )
         for account, profile, person_id in rows
     )
-
-
-async def load_canonical_group_members_by_exact_name(
-    session: AsyncSession,
-    name: str,
-    group_id: str,
-) -> tuple[str, ...]:
-    normalized = name.strip()
-    if not normalized:
-        return ()
-    result = []
-    for projection in await load_canonical_group_member_name_projections(session, group_id):
-        if normalized in {projection.nickname, projection.group_card, *projection.aliases}:
-            result.append(projection.user_id)
-    return tuple(sorted(result))
 
 
 async def load_canonical_group(

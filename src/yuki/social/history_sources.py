@@ -55,7 +55,7 @@ def history_delivery_predicates(acp_conversation_ids: tuple[str, ...]) -> tuple[
     )
 
 
-async def history_source_statement(
+async def history_source_statement(  # noqa: C901, PLR0912
     session: AsyncSession,
     *,
     context: SocialContext,

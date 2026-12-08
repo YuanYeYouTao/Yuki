@@ -47,7 +47,7 @@ def children(parent: int) -> set[int]:
     return found
 
 
-def main() -> int:
+def main() -> int:  # noqa: C901, PLR0912
     identity = str(UUID(sys.argv[1]))
     root = Path("/var/lib/yuki-runtime") / identity
     spec = json.loads((root / "spec.json").read_text())
@@ -89,7 +89,7 @@ def main() -> int:
             os.chdir(spec["cwd"])
             argv = spec.get("argv") or ["/bin/bash", "-lc", spec["command"]]
             os.execvpe(argv[0], argv, os.environ)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             os.write(2, (type(exc).__name__ + ": " + str(exc) + "\n").encode())
             os._exit(126)
     if original:

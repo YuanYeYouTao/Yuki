@@ -29,7 +29,7 @@ class AuthorizedMemoryScope(BaseModel):
     resolved_targets: tuple[MemoryEntityTarget, ...] = ()
 
 
-def authorized_fact_condition(scope: AuthorizedMemoryScope) -> Any:
+def authorized_fact_condition(scope: AuthorizedMemoryScope) -> Any:  # noqa: C901
     """Correlated scope filter, shared by FTS, vector and fact hydration queries."""
 
     fact = MemoryFactModel

@@ -189,9 +189,9 @@ async def test_k22_render_statements_constant(scene):
 async def _prepare_statements(scene: EpisodeScene):
     from tests.support.model_executor import InjectedModelExecutor
 
+    from yuki.concurrency import ConcurrencyManager
     from yuki.memory.episode_selection import EpisodeSelection
     from yuki.model_runtime.structured import StructuredTaskRunner
-    from yuki.services.concurrency import ConcurrencyManager
 
     selection = EpisodeSelection(
         settings=scene.settings,
@@ -542,9 +542,9 @@ async def test_scale_paths(scene):
         connection.commit()
     from tests.support.model_executor import InjectedModelExecutor
 
+    from yuki.concurrency import ConcurrencyManager
     from yuki.memory.episode_selection import EpisodeSelection
     from yuki.model_runtime.structured import StructuredTaskRunner
-    from yuki.services.concurrency import ConcurrencyManager
 
     selection = EpisodeSelection(
         settings=scene.settings,

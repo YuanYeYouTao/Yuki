@@ -11,11 +11,7 @@ from yuki.asr.provider import ASRError, ASRProvider
 from yuki.domain.audio import AudioTranscript, serialize_transcripts, transcript_context
 from yuki.domain.messages import AttachmentKind, InboundMessage
 from yuki.gateway.media import PlatformMediaGateway
-from yuki.services.media_resolver import (
-    MediaResolutionError,
-    MediaResolver,
-    read_local_media,
-)
+from yuki.media.resolver import MediaResolutionError, MediaResolver, read_local_media
 from yuki.settings_domains import ASRSettings
 from yuki.vision.models import MediaReference
 

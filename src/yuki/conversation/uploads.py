@@ -22,7 +22,7 @@ from yuki.client_api.identity import ClientIdentityService, ClientPrincipal, fin
 from yuki.conversation.canonical_db_models import ControlCommandReceiptModel
 from yuki.conversation.media_service import ConversationMediaService
 from yuki.identity.person_identity import person_family_condition
-from yuki.services.media_resolver import _media_io
+from yuki.media.io import media_io
 
 
 async def owned_upload(session: AsyncSession, person_id: str, media_id: str) -> dict[str, Any]:
@@ -90,22 +90,22 @@ class ConversationUploads:
         length = 0
         self.media._staging_paths.add(temporary)
         try:
-            output = await _media_io(temporary.open, "wb")
+            output = await media_io(temporary.open, "wb")
             try:
                 async for chunk in chunks:
                     length += len(chunk)
                     if length > size:
                         raise ClientError("validation_error")
                     digest.update(chunk)
-                    await _media_io(output.write, chunk)
+                    await media_io(output.write, chunk)
             finally:
-                await _media_io(output.close)
+                await media_io(output.close)
             if length != size or digest.hexdigest() != sha256:
                 raise ClientError("validation_error")
             async with self.media._lock:
                 destination = self.path(sha256)
                 if not destination.exists():
-                    await _media_io(os.replace, temporary, destination)
+                    await media_io(os.replace, temporary, destination)
                 result: dict[str, JsonValue] = {
                     "media_id": str(
                         uuid5(
@@ -143,6 +143,6 @@ class ConversationUploads:
             return {**result, "replay": False}
         finally:
             try:
-                await _media_io(partial(temporary.unlink, missing_ok=True))
+                await media_io(partial(temporary.unlink, missing_ok=True))
             finally:
                 self.media._staging_paths.discard(temporary)

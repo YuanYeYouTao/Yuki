@@ -7,7 +7,9 @@ import pytest
 from sqlalchemy import select
 from tests.conftest import make_settings
 from tests.integration.test_telegram_runtime import telegram_env as telegram_env
+from tests.support.plugin_services import plugin_context
 from tests.support.runtime_execution import make_child_executor
+from tests.support.work_sources import message_source
 from tests.unit.test_app_messages import app_env as app_env
 from tests.unit.test_app_messages import drain
 from tests.unit.test_client_api import bearer
@@ -20,9 +22,9 @@ from yuki.automation.tools import AutomationToolService
 from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
 from yuki.identity.db_models import CanonicalPersonModel, PresenceModel
 from yuki.persistence.models import AutomationModel
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.work_repository import WorkRepository
+from yuki.runtime.work_source import AutomationWorkSource, SelfWorkSource, parse_work_source
 from yuki.services.main_agent_contract import MainAgentContract
 from yuki.time.service import TimeContextService
 from yuki.workspace.short_state import ShortState
@@ -111,21 +113,20 @@ async def test_app_plugin_main_uses_real_person_without_qq_reinterpretation(
 ):
     env = app_env
     chat, source = await app_source(env, database, monkeypatch)
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.app-original-source",
         approved_permissions=(
             PluginPermission.AGENT_RUN,
             PluginPermission.PERSON_CURRENT_READ,
             PluginPermission.GROUP_CURRENT_READ,
         ),
-        services=PluginFacadeServices(
-            approval_revision="approved",
-            ledger=chat._ledger,
-            people=env.harness.profiles,
-            groups=env.harness.groups,
-            agent_runner=chat.runtime.runner,
-            runtime_config=chat._runtime_config,
-        ),
+        approval_revision="approved",
+        ledger=chat._ledger,
+        people=env.harness.profiles,
+        groups=env.harness.groups,
+        agent_runner=chat.runtime.runner,
+        runtime_config=chat._runtime_config,
     )
     before = len(env.provider.requests)
     try:
@@ -291,27 +292,26 @@ async def test_app_child_keeps_entry_contract_and_runs_without_connection_gate(
     actor = runtime.require_actor()
     repository = WorkRepository(database)
     lease = await repository.acquire(actor.conversation_id, 1)
-    source = {
-        "origin": "user_message",
-        "principal_kind": "person",
-        "actor_person_id": actor.person_id,
-        "actor_user_id": actor.user_id,
-        "trigger_event_id": actor.event_id,
-        "presence_id": actor.presence_id,
-        "bot_user_id": actor.bot_user_id,
-        "conversation_id": actor.conversation_id,
-        "generation": 1,
-    }
+    source = message_source(
+        principal_kind="person",
+        actor_person_id=actor.person_id,
+        actor_user_id=actor.user_id,
+        trigger_event_id=actor.event_id,
+        presence_id=actor.presence_id,
+        bot_user_id=actor.bot_user_id,
+        conversation_id=actor.conversation_id,
+        generation=1,
+    )
     try:
         parent = await repository.accept(
             lease, source_key=f"app-child:{uuid4()}", source=source, goal="original"
         )
-        database.subagents_enabled = True
         child_id = await SubagentRepository(repository).start(
             lease,
             parent["id"],
             f"spawn:{uuid4()}",
             {"goal": "check the original App entry"},
+            admission_enabled=True,
         )
     finally:
         await repository.release(lease)
@@ -350,7 +350,7 @@ async def test_app_child_keeps_entry_contract_and_runs_without_connection_gate(
     async with database.read_session() as reader:
         presence = await reader.get(PresenceModel, actor.presence_id)
     assert presence.enabled and presence.platform == "app"
-    assert json.loads(child["source_json"])["trigger_event_id"] == actor.event_id
+    assert parse_work_source(child["source_json"]).trigger_event_id == actor.event_id
 
 
 async def test_local_sdk_send_does_not_call_a_native_transport(app_env, database, monkeypatch):
@@ -366,10 +366,12 @@ async def test_local_sdk_send_does_not_call_a_native_transport(app_env, database
             raise AssertionError("local ledger publication has no native send")
 
     monkeypatch.setattr(env.social.router, "operations", lambda _: Transport())
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.explicit-calls",
         approved_permissions=(PluginPermission.MESSAGE_PRIVATE_SEND,),
-        services=PluginFacadeServices(ledger=chat._ledger, social=env.social),
+        ledger=chat._ledger,
+        social=env.social,
     )
     try:
         with host.invocation_scope(host.plugin_id, source):
@@ -427,7 +429,8 @@ async def test_telegram_sdk_current_profiles_use_original_person_and_space(
             source_type="automatic",
         )
     )
-    host = HostPluginContext(
+    host = plugin_context(
+        env.harness.database,
         plugin_id="test.tg-profiles",
         approved_permissions=(
             PluginPermission.PERSON_CURRENT_READ,
@@ -439,14 +442,12 @@ async def test_telegram_sdk_current_profiles_use_original_person_and_space(
             PluginPermission.MEMORY_GROUP_READ,
             PluginPermission.MEMORY_SEARCH,
         ),
-        services=PluginFacadeServices(
-            people=env.harness.profiles,
-            groups=env.harness.groups,
-            ledger=chat._ledger,
-            memories=facts,
-            memory_context=chat._memory_context,
-            runtime_config=chat._runtime_config,
-        ),
+        people=env.harness.profiles,
+        groups=env.harness.groups,
+        ledger=chat._ledger,
+        memories=facts,
+        memory_context=chat._memory_context,
+        runtime_config=chat._runtime_config,
     )
     try:
         with host.invocation_scope(host.plugin_id, runtime):
@@ -519,16 +520,15 @@ async def test_group_migration_preserves_original_work_and_native_send(
     record = await env.harness.ledger.get_event(event_id)
     from yuki.services.execution_sources import recover_source
 
-    base = {
-        "origin": "user_message",
-        "principal_kind": "person",
-        "actor_person_id": person,
-        "trigger_event_id": event_id,
-        "conversation_id": conversation_id,
-        "generation": generation,
-        "presence_id": env.gateway.presence_id,
-        "bot_user_id": env.gateway.client.self_id,
-    }
+    base = message_source(
+        principal_kind="person",
+        actor_person_id=person,
+        trigger_event_id=event_id,
+        conversation_id=conversation_id,
+        generation=generation,
+        presence_id=env.gateway.presence_id,
+        bot_user_id=env.gateway.client.self_id,
+    )
     recovered = await recover_source(database, conversation_id, base, request_id="original")
     source = base
     if origin == "self_initiative":
@@ -544,18 +544,18 @@ async def test_group_migration_preserves_original_work_and_native_send(
             sources=(),
             trigger_kind="intrinsic",
         )
-        source = {
-            "origin": origin,
-            "principal_kind": "self",
-            "initiative_run_id": accepted.run.run_id,
-            "conversation_id": conversation_id,
-            "generation": generation,
-            "space_id": space,
-            "presence_id": env.gateway.presence_id,
-            "bot_user_id": env.gateway.client.self_id,
-            "group_id": "-42",
-            "instruction": "original self purpose",
-        }
+        source = SelfWorkSource(
+            origin=origin,
+            principal_kind="self",
+            initiative_run_id=accepted.run.run_id,
+            conversation_id=conversation_id,
+            generation=generation,
+            space_id=space,
+            presence_id=env.gateway.presence_id,
+            bot_user_id=env.gateway.client.self_id,
+            group_id="-42",
+            instruction="original self purpose",
+        )
     elif origin == "scheduled_automation":
         from yuki.domain.tool_actor import ToolActor
 
@@ -579,40 +579,43 @@ async def test_group_migration_preserves_original_work_and_native_send(
         run = await repository.create_run(
             row.id, scheduled_for=row.next_run_at, actual_started_at=datetime.now(UTC)
         )
-        source = {
-            "owner": "automation",
-            "origin": origin,
-            "automation_id": row.id,
-            "automation_run_id": run.id,
-            "script_hash": row.script_hash,
-            "parent_execution_id": f"automation:{run.id}:{row.script_hash}",
-            "conversation_id": conversation_id,
-            "generation": generation,
-            "principal_kind": "person",
-            "actor_person_id": person,
-            "actor_user_id": "42",
-            "presence_id": env.gateway.presence_id,
-            "space_id": space,
-            "bot_user_id": env.gateway.client.self_id,
-            "current_group_id": "-42",
-            "instruction": "original purpose",
-        }
+        source = AutomationWorkSource(
+            owner="automation",
+            origin=origin,
+            automation_id=row.id,
+            automation_run_id=run.id,
+            script_hash=row.script_hash,
+            parent_execution_id=f"automation:{run.id}:{row.script_hash}",
+            conversation_id=conversation_id,
+            generation=generation,
+            principal_kind="person",
+            actor_person_id=person,
+            actor_user_id="42",
+            presence_id=env.gateway.presence_id,
+            space_id=space,
+            bot_user_id=env.gateway.client.self_id,
+            current_group_id="-42",
+            instruction="original purpose",
+        )
     works = WorkRepository(database)
     lease = await works.acquire(conversation_id, generation)
     try:
         parent = await works.accept(
             lease,
             source_key=(
-                f"initiative:{source['initiative_run_id']}"
+                f"initiative:{source.initiative_run_id}"
                 if origin == "self_initiative"
                 else f"original:{origin}"
             ),
             source=source,
             goal="original goal",
         )
-        database.subagents_enabled = True
         child_id = await SubagentRepository(works).start(
-            lease, parent["id"], "original-child", {"goal": "finish original goal"}
+            lease,
+            parent["id"],
+            "original-child",
+            {"goal": "finish original goal"},
+            admission_enabled=True,
         )
     finally:
         await works.release(lease)
@@ -677,7 +680,7 @@ async def test_group_migration_preserves_original_work_and_native_send(
             receipt = (
                 await session.scalars(
                     select(MemoryToolReceiptModel).where(
-                        MemoryToolReceiptModel.initiative_run_id == source["initiative_run_id"]
+                        MemoryToolReceiptModel.initiative_run_id == source.initiative_run_id
                     )
                 )
             ).one()
@@ -692,7 +695,7 @@ async def test_group_migration_preserves_original_work_and_native_send(
             assert (
                 await session.scalars(
                     select(MemoryToolReceiptModel.id).where(
-                        MemoryToolReceiptModel.initiative_run_id == source["initiative_run_id"]
+                        MemoryToolReceiptModel.initiative_run_id == source.initiative_run_id
                     )
                 )
             ).all() == [receipt_id]
@@ -730,10 +733,12 @@ async def test_app_sdk_admin_grants_an_explicit_telegram_topic(
             await session.get(CanonicalPersonModel, source.require_actor().person_id)
         ).is_superuser = True
     repository = await install(database)
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="native-notification",
         approved_permissions=(PluginPermission.NOTIFICATION_PUBLISH,),
-        services=PluginFacadeServices(ledger=chat._ledger, notifications=repository),
+        ledger=chat._ledger,
+        notifications=repository,
     )
     target = NotificationTarget(
         target_type="group", target_id=conversation.space_id, conversation_id=conversation.id

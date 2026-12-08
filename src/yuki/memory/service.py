@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, Protocol, cast
 
-from sqlalchemy import case, or_, select, text
+from sqlalchemy import case, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, load_only
 
@@ -79,7 +79,7 @@ class MemoryFactService:
             await self._embedding_scheduler.schedule(
                 fact_id,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "memory_embedding_schedule_failed fact_id=%d error_category=%s",
                 fact_id,
@@ -103,7 +103,6 @@ class MemoryFactService:
         """Prepare real evidence/copies on a reader, keeping model and writer phases separate."""
         if session is None:
             async with self._repository.database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 return await self.prepare_write(
                     fact_ids, targets=targets, copies=copies, session=reader
                 )
@@ -1093,7 +1092,7 @@ class MemoryFactService:
         )
         return await self._repository.get_fact(target_fact_id, session=session)
 
-    async def resolve_conflicts(
+    async def resolve_conflicts(  # noqa: C901
         self,
         preferred_fact_id: int,
         contested_fact_ids: tuple[int, ...],

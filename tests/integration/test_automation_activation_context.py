@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from tests.integration.test_automation_lifecycle import calls, resumer
 from tests.support.automation_unified_delivery_helpers import sent, setup_run
 from tests.support.event_seed import seed_scoped_event
+from tests.support.plugin_services import plugin_context
 
 from yuki.automation.models import RunStatus
 from yuki.domain.conversations import ConversationScope
@@ -22,7 +23,6 @@ from yuki.identity.canonical_repository import (
 )
 from yuki.identity.db_models import IdentityBindingModel
 from yuki.persistence.models import AutomationModel
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_scheduler import WorkScheduler
 from yuki.runtime.work_schema_v1 import work
@@ -140,15 +140,14 @@ async def test_plugin_main_uses_original_scheduled_source_and_reuses_confirmed_r
     case.worker._generate = capture
     case.clock.advance(2)
     occurrence = await case.dispatch()
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.automation-main",
         approved_permissions=(PluginPermission.AGENT_RUN,),
-        services=PluginFacadeServices(
-            approval_revision="original-automation-plugin",
-            ledger=case.chat._ledger,
-            agent_runner=case.chat.runtime.runner,
-            runtime_config=case.chat._runtime_config,
-        ),
+        approval_revision="original-automation-plugin",
+        ledger=case.chat._ledger,
+        agent_runner=case.chat.runtime.runner,
+        runtime_config=case.chat._runtime_config,
     )
     case.provider._responder = lambda _: calls(
         ("complete-plugin", "manage_task", {"action": "finish", "result": "插件内部工作完成"})

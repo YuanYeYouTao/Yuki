@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Protocol
 
 from sqlalchemy import or_, select
@@ -15,6 +16,7 @@ from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import work
+from yuki.sandbox.resource_cleanup import TaskRetirement
 
 logger = logging.getLogger(__name__)
 
@@ -35,12 +37,14 @@ class SubagentScheduler:
         executor: ChildExecutor,
         *,
         admission_enabled: bool,
+        external_agents: TaskRetirement | None,
         max_concurrency: int = 1,
     ) -> None:
         self.repository = repository
         self.children = children
         self.executor = executor
         self.admission_enabled = admission_enabled
+        self.external_agents = external_agents
         self.max_concurrency = max_concurrency
         if self.max_concurrency < 1:
             raise ValueError("invalid_subagent_concurrency")
@@ -80,7 +84,7 @@ class SubagentScheduler:
             self.last_error = category if isinstance(category, str) else None
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self.last_error = type(exc).__name__
             logger.warning("subagent_run_failed category=%s", self.last_error)
         finally:
@@ -90,12 +94,12 @@ class SubagentScheduler:
         while True:
             try:
                 for phase, maintain in (
-                    ("maintain", self.children.maintain),
+                    ("maintain", partial(self.children.maintain, self.external_agents)),
                     ("cancel_commands", self.executor.cancel_commands),
                 ):
                     try:
                         await maintain()
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001
                         self.last_error = type(exc).__name__
                         logger.warning(
                             "subagent_scheduler_failed phase=%s category=%s",
@@ -134,7 +138,7 @@ class SubagentScheduler:
                     )
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 self.last_error = type(exc).__name__
                 logger.warning("subagent_scheduler_failed category=%s", self.last_error)
             await asyncio.sleep(1)

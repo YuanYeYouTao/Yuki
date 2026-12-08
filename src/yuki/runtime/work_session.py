@@ -9,7 +9,7 @@ from collections.abc import Set
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, select, true
+from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,6 +31,7 @@ from yuki.runtime.effect_outcomes import (
     readonly_call_signature,
 )
 from yuki.runtime.work_journal import (
+    JournalSnapshot,
     JournalUnavailable,
     WorkJournal,
     decode_transcript,
@@ -57,15 +58,15 @@ logger = logging.getLogger(__name__)
 class WorkSession:
     def __init__(self, control: WorkControl, contract: str) -> None:
         self.control = control
-        self.journal = WorkJournal(control.repository)
+        self.journal = WorkJournal(
+            control.repository, storage_policy=control.deployment.storage_policy
+        )
         self.contract = contract
         self.transcript: TurnTranscript | None = None
         self.source_revision = 0
         self.source_guard: WorkSourceGuard | None = None
         self.pending: list[dict[str, Any]] = []
-        # Derived activation-local index into original durable readonly effects.
         # Only this response's exact reuse links live in its pending checkpoint.
-        self.readonly_result_keys: dict[tuple[str, str], str] = {}
         self.pending_readonly_keys: dict[str, str] = {}
         self.event_ids: list[int] = []
         self.source_keys: list[str] = []
@@ -98,7 +99,7 @@ class WorkSession:
             self.progress["portable_search_truncated"] = True
         self.progress["portable_search"] = retained[-16:]
 
-    async def restore(
+    async def restore(  # noqa: C901, PLR0912
         self,
         initial: TurnTranscript,
         *,
@@ -120,8 +121,8 @@ class WorkSession:
                 if source is None or source.generation != control.lease.generation:
                     raise WorkConflict("work_source_generation_changed")
                 self.source_revision = source.prompt_source_revision
-        recovery = control.protocol_recovery_preparation
-        control.protocol_recovery_preparation = None
+        recovery = control.take_protocol_recovery()
+        loaded: JournalSnapshot | None
         if (
             recovery is not None
             and control.current is not None
@@ -378,8 +379,8 @@ class WorkSession:
                     await self.rebase_business(initial)
         if control.current is not None and not self.uses_recovery_transcript:
             await self._append_business_material()
-        trigger = control.source.get("trigger_event_id")
-        if isinstance(trigger, int) and trigger not in self.event_ids:
+        trigger = control.source.trigger_event_id
+        if trigger is not None and trigger not in self.event_ids:
             self.event_ids.append(trigger)
         anchor = self._source_anchor()
         if anchor is not None and anchor not in self.source_keys:
@@ -434,7 +435,7 @@ class WorkSession:
         if not unobserved_round:
             self.progress.pop("model_observations", None)
 
-    def _unobserved_tool_round(self) -> tuple[ChatMessage, ...]:
+    def _unobserved_tool_round(self) -> tuple[ChatMessage, ...]:  # noqa: C901
         """Portable last response/results, derived from the original journal."""
         assert self.transcript is not None
         entries = self.transcript.portable_entries()
@@ -540,23 +541,16 @@ class WorkSession:
         # Read all uncovered original requirements in indexed pages. A page is
         # not a limit on the number of requirements allowed in an active Work.
         task_inputs: list[dict[str, Any]] = []
-        retained_input_ids = {item["input_id"] for item in material.get("recent_inputs", [])}
-        cursor = int(material.get("covered_input_id", 0))
+        cursor = 0
         while page := await self.task_inputs(after_id=cursor):
             task_inputs.extend(
-                item
-                for item in page
-                if item.get("event_id") not in self.public_event_ids
-                and item["input_id"] not in retained_input_ids
+                item for item in page if item.get("event_id") not in self.public_event_ids
             )
             cursor = page[-1]["input_id"]
         note = await visible_context_note(self.control)
         original_request = await self._original_request()
-        original_ref = f"event:{original_request['event_id']}" if original_request else None
         needs_original = bool(
-            original_request
-            and original_request["event_id"] not in self.public_event_ids
-            and material.get("original_request_ref") != original_ref
+            original_request and original_request["event_id"] not in self.public_event_ids
         )
         self.transcript.append(
             ChatMessage(
@@ -584,9 +578,7 @@ class WorkSession:
                 ),
             )
         )
-        media_ids = {
-            item["input_id"] for item in [*task_inputs, *material.get("recent_inputs", [])]
-        }
+        media_ids = {item["input_id"] for item in task_inputs}
         if media_ids:
             async with self.control.repository.database.read_session() as reader:
                 rows = (
@@ -616,8 +608,8 @@ class WorkSession:
 
     async def _original_request(self) -> dict[str, Any] | None:
         """Read the real originating request by its admitted internal identity."""
-        trigger = self.control.source.get("trigger_event_id")
-        if type(trigger) is not int or self.control.source.get("principal_kind") == "self":
+        trigger = self.control.source.trigger_event_id
+        if trigger is None or self.control.source.principal_kind == "self":
             return None
         from yuki.persistence.models import ChatEventModel
 
@@ -635,12 +627,11 @@ class WorkSession:
         anchor = self._source_anchor()
         if anchor is not None:
             return anchor in self.source_keys
-        return self.control.source.get("trigger_event_id") in self.event_ids
+        return self.control.source.trigger_event_id in self.event_ids
 
     def _source_anchor(self) -> str | None:
         """Use the admitted Work identity for actorless initiative and scheduled turns."""
-        source = self.control.source
-        if source.get("origin") not in {"self_initiative", "scheduled_automation"}:
+        if self.control.source.origin not in {"self_initiative", "scheduled_automation"}:
             return None
         current = self.control.current
         if current is None:
@@ -670,21 +661,11 @@ class WorkSession:
             "privacy_generation": privacy,
         }
 
-    async def task_inputs(
-        self,
-        *,
-        recent: bool = False,
-        after_id: int | None = None,
-        through_id: int | None = None,
-    ) -> list[dict[str, Any]]:
-        """Read a bounded delta, while the immutable input ledger retains all originals."""
+    async def task_inputs(self, *, after_id: int) -> list[dict[str, Any]]:
+        """Read one indexed page, while the immutable input ledger retains all originals."""
         if self.control.current is None:
             return []
         result: list[dict[str, Any]] = []
-        watermark = self.progress.get("task_material", {}).get("covered_input_id", 0)
-        if after_id is not None:
-            watermark = after_id
-        limit = 2 if recent else 16
         async with self.control.repository.database.read_session() as reader:
             rows = (
                 (
@@ -696,18 +677,17 @@ class WorkSession:
                             inputs.c.generation == self.control.lease.generation,
                             inputs.c.state.in_(("staged", "consumed")),
                             inputs.c.kind == "message",
-                            inputs.c.id > (0 if recent else watermark),
-                            inputs.c.id <= through_id if through_id is not None else true(),
+                            inputs.c.id > after_id,
                             func.json_extract(inputs.c.payload_json, "$.signal").is_(None),
                         )
-                        .order_by(inputs.c.id.desc() if recent else inputs.c.id)
-                        .limit(limit)
+                        .order_by(inputs.c.id)
+                        .limit(16)
                     )
                 )
                 .mappings()
                 .all()
             )
-        for row in reversed(rows) if recent else rows:
+        for row in rows:
             payload = json.loads(row["payload_json"])
             item = {
                 "input_id": row["id"],
@@ -844,7 +824,7 @@ class WorkSession:
                 paired.add(entry.tool_call_id)
         return paired
 
-    async def _pending_result_key(self, call: dict[str, Any], original: str) -> str:
+    async def _pending_result_key(self, call: dict[str, Any], original: str) -> str:  # noqa: C901
         """Follow only a Host-persisted readonly link owned by this original Work."""
         key = call.get("readonly_result_key")
         if key is None:
@@ -963,7 +943,7 @@ class WorkSession:
             candidate.finalize()
             self.dispatch_boundary = None
 
-    async def _save(
+    async def _save(  # noqa: C901
         self,
         phase: str,
         calls: tuple[ToolCall, ...] = (),
@@ -1005,7 +985,7 @@ class WorkSession:
                         compaction_versions=compaction_versions,
                         publication=publication,
                         source_guard=self.source_guard,
-                        source_actor_person_id=self.control.source.get("actor_person_id"),
+                        source_actor_person_id=self.control.source.actor_person_id,
                         metadata={
                             "sequence": self.sequence,
                             "event_ids": list(

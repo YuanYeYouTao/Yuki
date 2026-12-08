@@ -8,7 +8,7 @@ import json
 from collections.abc import Callable
 from contextlib import AsyncExitStack
 from contextvars import copy_context
-from dataclasses import asdict, replace
+from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
@@ -21,7 +21,7 @@ from yuki.identity.db_models import CanonicalPersonModel, PresenceModel
 from yuki.identity.person_identity import current_person_id
 from yuki.llm.base import LLMInvalidRequestError
 from yuki.memory.enums import MemoryScopeType
-from yuki.persistence.event_repository import EventLedgerRepository
+from yuki.persistence.database import Database
 from yuki.runtime.activation_outcome import ContextBoundaryChanged
 from yuki.runtime.context_preparation import prepare_context
 from yuki.runtime.origin import TurnOrigin
@@ -29,6 +29,13 @@ from yuki.runtime.work_activation import activate_work, current_work_control
 from yuki.runtime.work_control import WorkInputsPreparing
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_source import (
+    PluginInvocationWorkSource,
+    SavedActor,
+    SelfWorkSource,
+    invocation_source,
+    parse_work_source,
+)
 from yuki.services.agent_runner import AgentRunResult, AgentRuntime, AgentToolBackend
 from yuki.services.agent_tools import ToolRuntime
 from yuki.services.durable_invocations import invocation_boundary, project_committed_result
@@ -61,14 +68,14 @@ async def close_plugin_main_tasks(plugin_id: str) -> None:
 
 
 async def _original_plugin_work(
-    ledger: EventLedgerRepository,
+    database: Database,
     conversation_id: str | None,
     plugin_id: str,
     execution_id: str | None,
 ) -> dict[str, Any] | None:
     """Resolve the original durable invocation, independent of retired tool names."""
 
-    async with ledger._database.read_session() as session:
+    async with database.read_session() as session:
         originals = (
             (
                 await session.execute(
@@ -91,7 +98,7 @@ async def _original_plugin_work(
     return dict(originals[0]) if originals else None
 
 
-async def run_plugin_main_turn(
+async def run_plugin_main_turn(  # noqa: C901
     host: HostPluginContext,
     invocation: PluginInvocation,
     *,
@@ -158,48 +165,41 @@ async def run_plugin_main_turn(
     try:
         return await asyncio.wait_for(asyncio.shield(task), timeout=CALLBACK_WAIT_SECONDS)
     except TimeoutError:
-        ledger = host._services.ledger
-        if ledger is not None:
-            row = await _original_plugin_work(
-                ledger, runtime.canonical_conversation_id, host.plugin_id, execution_id
+        database = host._services.database
+        row = await _original_plugin_work(
+            database, runtime.canonical_conversation_id, host.plugin_id, execution_id
+        )
+        if row is not None:
+            return AgentRunResult(
+                text="",
+                tool_calls_used=0,
+                model_requests=0,
+                work_id=row["id"],
+                work_state=row["state"],
+                suppress_delivery=True,
             )
-            if row is not None:
-                return AgentRunResult(
-                    text="",
-                    tool_calls_used=0,
-                    model_requests=0,
-                    work_id=row["id"],
-                    work_state=row["state"],
-                    suppress_delivery=True,
-                )
         # No durable owner exists yet. Stop preparation instead of leaving an
         # unqueryable activation behind a timed-out plugin callback.
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
-        if ledger is not None:
-            row = await _original_plugin_work(
-                ledger, runtime.canonical_conversation_id, host.plugin_id, execution_id
+        row = await _original_plugin_work(
+            database, runtime.canonical_conversation_id, host.plugin_id, execution_id
+        )
+        if row is not None:  # Admission raced with cancellation; keep its original ID.
+            return AgentRunResult(
+                text="",
+                tool_calls_used=0,
+                model_requests=0,
+                work_id=row["id"],
+                work_state=row["state"],
+                suppress_delivery=True,
             )
-            if row is not None:  # Admission raced with cancellation; keep its original ID.
-                return AgentRunResult(
-                    text="",
-                    tool_calls_used=0,
-                    model_requests=0,
-                    work_id=row["id"],
-                    work_state=row["state"],
-                    suppress_delivery=True,
-                )
         raise PluginPermissionError(
             "plugin main Agent preparation timed out; no work accepted"
         ) from None
     except asyncio.CancelledError:
-        ledger = host._services.ledger
-        row = (
-            await _original_plugin_work(
-                ledger, runtime.canonical_conversation_id, host.plugin_id, execution_id
-            )
-            if ledger is not None
-            else None
+        row = await _original_plugin_work(
+            host._services.database, runtime.canonical_conversation_id, host.plugin_id, execution_id
         )
         if row is None:
             task.cancel()
@@ -208,7 +208,7 @@ async def run_plugin_main_turn(
         raise
 
 
-async def _execute_plugin_main_turn(
+async def _execute_plugin_main_turn(  # noqa: C901, PLR0912
     host: HostPluginContext,
     invocation: PluginInvocation,
     *,
@@ -223,11 +223,11 @@ async def _execute_plugin_main_turn(
 ) -> AgentRunResult:
     """Keep SDK reads/effects narrow; never synthesize a user or transport target."""
 
-    runner = host._services.agent_runner
-    contract = runner.main_contract if runner is not None else None
+    contract = host._services.agent_runner.main_contract
     ledger = host._services.ledger
+    database = host._services.database
     inbound = invocation.inbound
-    if contract is None or ledger is None:
+    if contract is None:
         raise PluginPermissionError("Yuki Main Agent services are unavailable")
     with contract.chat.runtime.executions.track():
         from yuki.plugin_host.facades import _invocation_actor
@@ -258,18 +258,20 @@ async def _execute_plugin_main_turn(
             )
         execution_source = invocation.execution_source
         if execution_source is None and actor.principal_kind == "self":
-            execution_source = {
-                "origin": actor.origin.value,
-                "principal_kind": actor.principal_kind,
-                "initiative_run_id": actor.initiative_run_id,
-                "conversation_id": actor.conversation_id,
-                "generation": version.generation,
-                "space_id": invocation.space_id,
-                "presence_id": actor.presence_id,
-                "bot_user_id": actor.bot_user_id,
-                "group_id": actor.group_id,
-                "instruction": actor.instruction,
-            }
+            execution_source = SelfWorkSource.model_validate(
+                {
+                    "origin": actor.origin.value,
+                    "principal_kind": actor.principal_kind,
+                    "initiative_run_id": actor.initiative_run_id,
+                    "conversation_id": actor.conversation_id,
+                    "generation": version.generation,
+                    "space_id": invocation.space_id,
+                    "presence_id": actor.presence_id,
+                    "bot_user_id": actor.bot_user_id,
+                    "group_id": actor.group_id,
+                    "instruction": actor.instruction,
+                }
+            )
 
         activation_context: Callable[[], dict[str, Any]] | None = None
 
@@ -278,7 +280,7 @@ async def _execute_plugin_main_turn(
             if host._require(permission) is not invocation:
                 raise LLMInvalidRequestError("plugin invocation changed before model request")
 
-            async with ledger._database.read_session() as session:
+            async with database.read_session() as session:
                 person = (
                     await session.get(CanonicalPersonModel, actor.person_id)
                     if actor.person_id is not None
@@ -323,7 +325,7 @@ async def _execute_plugin_main_turn(
                     raise PluginPermissionError("plugin event source changed")
             elif execution_source is not None:
                 recovered = await recover_execution_source(
-                    ledger._database,
+                    database,
                     cast(str, version.conversation_id),
                     execution_source,
                     request_id=actor.execution_id,
@@ -342,55 +344,48 @@ async def _execute_plugin_main_turn(
 
         control = current_work_control.get()
         if control is not None:
-            control.validate = validate
+            control.bind_validation(validate)
         main = cast(MainAgentTurnService, contract.chat.runtime.main_turns)
+        requested = PluginInvocationWorkSource(
+            owner="plugin_invocation",
+            actor_person_id=invocation.actor_person_id,
+            principal_kind=actor.principal_kind,
+            actor_user_id=runtime.actor_user_id,
+            actor_source=SavedActor.of(actor),
+            execution_source=execution_source,
+            generation=version.generation,
+            plugin_id=host.plugin_id,
+            approval_revision=host._services.approval_revision,
+            trigger_event_id=invocation.source_event_id,
+            instruction=instruction,
+            context_data=context_data,
+            context_profile=context_profile,
+            conversation_key=invocation.conversation_key,
+            permission=permission.value,
+            # First admission writes these explicit totals to the root Work budget.
+            model_limit=model_limit,
+            tool_limit=tool_limit,
+            person_id=invocation.person_id,
+            space_id=invocation.space_id,
+            presence_id=invocation.presence_id,
+            bot_user_id=invocation.bot_user_id,
+            actor_is_superuser=runtime.actor_is_superuser,
+        )
         previous = None
         if control is None:
             previous = await _original_plugin_work(
-                ledger, version.conversation_id, host.plugin_id, runtime.execution_id
+                database, version.conversation_id, host.plugin_id, runtime.execution_id
             )
         result = await main.read_result(
-            replace(
-                runtime,
-                invocation_source={
-                    "owner": "plugin_invocation",
-                    "plugin_id": host.plugin_id,
-                    "approval_revision": host._services.approval_revision,
-                },
-                before_model_request=validate,
-            ),
+            replace(runtime, invocation_source=requested, before_model_request=validate),
             previous=previous,
         )
         if result is not None:
             return result
 
-        invocation_source = {
-            "owner": "plugin_invocation",
-            "actor_person_id": invocation.actor_person_id,
-            "principal_kind": actor.principal_kind,
-            "actor_source": {**asdict(actor), "origin": actor.origin.value},
-            "execution_source": execution_source,
-            "generation": version.generation,
-            "plugin_id": host.plugin_id,
-            "approval_revision": host._services.approval_revision,
-            "trigger_event_id": invocation.source_event_id,
-            "instruction": instruction,
-            "context_data": context_data,
-            "context_profile": context_profile,
-            "conversation_key": invocation.conversation_key,
-            "permission": permission.value,
-            # First admission writes these explicit totals to the root Work budget.
-            "model_limit": model_limit,
-            "tool_limit": tool_limit,
-            "person_id": invocation.person_id,
-            "space_id": invocation.space_id,
-            "presence_id": invocation.presence_id,
-            "bot_user_id": invocation.bot_user_id,
-            "actor_is_superuser": runtime.actor_is_superuser,
-        }
-        repository = WorkRepository(ledger._database)
+        repository = WorkRepository(database)
         boundary = (
-            json.loads(previous["source_json"])["execution_boundary"]
+            parse_work_source(previous["source_json"]).execution_boundary
             if previous is not None
             else invocation_boundary(runtime)
         )
@@ -401,16 +396,15 @@ async def _execute_plugin_main_turn(
                     previous = await repository.by_source(f"invocation:{boundary}")
                 if contract.chat._settings.runtime_work_enabled or previous is not None:
                     source = (
-                        json.loads(previous["source_json"])
+                        parse_work_source(previous["source_json"])
                         if previous is not None
-                        else {
-                            **invocation_source,
-                            "origin": runtime.origin.value,
-                            "actor_user_id": runtime.actor_user_id,
-                            "execution_boundary": boundary,
-                            "parent_execution_id": runtime.execution_id,
-                            "delivery_contract": "return_to_caller",
-                        }
+                        else invocation_source(
+                            requested,
+                            origin=runtime.origin,
+                            actor_user_id=runtime.actor_user_id,
+                            execution_boundary=boundary,
+                            parent_execution_id=runtime.execution_id,
+                        )
                     )
                     # Hold the conversation lock across this root activation so an
                     # ordinary Main queues for it instead of losing the Work lease.
@@ -428,6 +422,7 @@ async def _execute_plugin_main_turn(
                             f"invocation:{boundary}",
                             source,
                             validate,
+                            deployment=contract.chat.work_deployment,
                             bindings=contract.chat.runtime.bindings,
                             scope_key=invocation.conversation_key,
                         )
@@ -505,8 +500,9 @@ async def _execute_plugin_main_turn(
                 context_plugin_id=host.plugin_id,
                 context_read_contract=hashlib.sha256(
                     json.dumps(
-                        [permission.value, context_profile, control.source["allowed_tools"]]
-                        if control is not None and "allowed_tools" in control.source
+                        [permission.value, context_profile, control.source.allowed_tools]
+                        if control is not None
+                        and "allowed_tools" in control.source.model_fields_set
                         else [permission.value, context_profile],
                         separators=(",", ":"),
                     ).encode()
@@ -542,7 +538,7 @@ async def _execute_plugin_main_turn(
 
                 # An explicit zero tool limit answers without declaring any tool.
                 no_tools = tool_limit == 0 or (
-                    control is not None and control.source.get("tool_limit") == 0
+                    control is not None and control.source.tool_limit == 0
                 )
                 result = await main.run(
                     composition.messages,
@@ -556,7 +552,7 @@ async def _execute_plugin_main_turn(
                         fixed_tools=() if no_tools else None,
                         origin=runtime.origin,
                         invocation_goal=instruction,
-                        invocation_source=invocation_source,
+                        invocation_source=requested,
                         activation_context=activation_context,
                         before_model_request=validate_and_commit,
                         public_compaction=composition.public_compaction,
@@ -575,27 +571,27 @@ async def _execute_plugin_main_turn(
 
 async def resume_plugin_work(
     lookup_host: Callable[[str], HostPluginContext | None],
-    ledger: EventLedgerRepository,
     work: dict[str, Any],
-    source: dict[str, Any],
+    source: PluginInvocationWorkSource,
 ) -> None:
     """Host-owned continuation after the original SDK callback has returned."""
 
     from yuki.plugin_host.facades import PluginInvocation, _agent_dependencies
 
-    host = lookup_host(str(source.get("plugin_id", "")))
+    host = lookup_host(source.plugin_id)
     if host is None:
         raise PluginPermissionError("plugin work owner is no longer enabled")
-    if source.get("approval_revision") != host._services.approval_revision:
+    if source.approval_revision != host._services.approval_revision:
         raise PluginPermissionError("plugin approved version changed")
-    permission = PluginPermission(source["permission"])
+    permission = PluginPermission(source.permission)
+    database = host._services.database
     inbound = None
-    if source.get("trigger_event_id") is not None:
-        event = await ledger.get_event(source["trigger_event_id"])
+    if source.trigger_event_id is not None:
+        event = await host._services.ledger.get_event(source.trigger_event_id)
         if event is None or event.canonical_conversation_id != work["conversation_id"]:
             raise PluginPermissionError("plugin work source is unavailable")
 
-        async with ledger._database.read_session() as session:
+        async with database.read_session() as session:
             presence = await session.get(PresenceModel, event.ingress_presence_id)
         if presence is None:
             raise PluginPermissionError("plugin work source is unavailable")
@@ -610,65 +606,72 @@ async def resume_plugin_work(
             occurred_at=event.occurred_at,
             event_type="message",
             scope_type=event.scope_type,
-            sender=SenderIdentity(source["actor_user_id"]),
+            sender=SenderIdentity(source.actor_user_id),
             text=event.content,
-            bot_user_id=source["bot_user_id"],
+            bot_user_id=source.bot_user_id,
             platform=presence.platform,
             mentioned_person_ids=event.mentioned_person_ids,
             thread_id=event.thread_id,
             group_id=event.group_id,
             received_at=event.occurred_at,
-            person_id=source.get("person_id"),
-            space_id=source.get("space_id"),
-            presence_id=source.get("presence_id"),
+            person_id=source.person_id,
+            space_id=source.space_id,
+            presence_id=source.presence_id,
             conversation_id=work["conversation_id"],
-            legacy_conversation_key=source["conversation_key"],
+            legacy_conversation_key=source.conversation_key,
         )
-    saved_actor = source.get("actor_source")
+    saved = source.actor_source
     actor = (
-        ToolActor(
-            **{
-                **{
-                    key: value for key, value in saved_actor.items() if key != "platform_message_id"
-                },
-                "origin": TurnOrigin(saved_actor["origin"]),
-                "mentioned_user_ids": tuple(saved_actor["mentioned_user_ids"]),
-                "mentioned_person_ids": tuple(saved_actor.get("mentioned_person_ids", ())),
-                **(
-                    {"platform": inbound.platform, "space_id": inbound.space_id}
-                    if inbound is not None
-                    else {}
-                ),
-            }
+        saved.actor(
+            **(
+                {"platform": inbound.platform, "space_id": inbound.space_id}
+                if inbound is not None
+                else {}
+            )
         )
-        if saved_actor is not None
+        if saved is not None
         else ToolActor.from_inbound(inbound)
         if inbound is not None
         else None
     )
-    if actor is not None and source.get("execution_source") is not None:
+    if actor is not None and source.execution_source is not None:
         recovered = await recover_execution_source(
-            ledger._database,
+            database,
             work["conversation_id"],
-            source["execution_source"],
+            source.execution_source,
             request_id=actor.execution_id,
         )
         actor = cast(SelfTaskSource | AutomationTaskSource, recovered).actor(actor.execution_id)
-    invocation = PluginInvocation(
-        plugin_id=source["plugin_id"],
-        origin=TurnOrigin.PLUGIN_SESSION,
-        actor_user_id=actor.user_id if actor is not None else source["actor_user_id"],
-        bot_user_id=source["bot_user_id"],
-        actor_person_id=actor.person_id if actor is not None else source.get("actor_person_id"),
-        actor=actor,
-        execution_source=source.get("execution_source"),
-        inbound=inbound,
-        source_event_id=source.get("trigger_event_id"),
-        person_id=source.get("person_id"),
-        space_id=source.get("space_id"),
-        presence_id=source.get("presence_id"),
-        conversation_id=work["conversation_id"],
-        legacy_conversation_key=source["conversation_key"],
+    actor_user_id = actor.user_id if actor is not None else source.actor_user_id
+    invocation = (
+        PluginInvocation.from_inbound(
+            inbound,
+            plugin_id=source.plugin_id,
+            origin=TurnOrigin.PLUGIN_SESSION,
+            actor_user_id=actor_user_id,
+            bot_user_id=source.bot_user_id,
+            actor=actor,
+            execution_source=source.execution_source,
+            source_event_id=source.trigger_event_id,
+            legacy_conversation_key=source.conversation_key,
+        )
+        if inbound is not None
+        else PluginInvocation(
+            plugin_id=source.plugin_id,
+            origin=TurnOrigin.PLUGIN_SESSION,
+            actor_user_id=actor_user_id,
+            bot_user_id=source.bot_user_id,
+            actor_person_id=actor.person_id if actor is not None else source.actor_person_id,
+            actor=actor,
+            execution_source=source.execution_source,
+            source_event_id=source.trigger_event_id,
+            person_id=source.person_id,
+            space_id=source.space_id,
+            presence_id=source.presence_id,
+            conversation_id=work["conversation_id"],
+            legacy_conversation_key=source.conversation_key,
+            platform=actor.platform if actor is not None else "",
+        )
     )
     async with host.bind(invocation):
         runner, runtime = await _agent_dependencies(host, invocation)
@@ -684,13 +687,14 @@ async def resume_plugin_work(
         async with (
             contract.chat._concurrency.conversation(invocation.conversation_key),
             activate_work(
-                WorkRepository(ledger._database),
+                WorkRepository(database),
                 work["conversation_id"],
                 work["generation"],
                 work["source_key"],
                 source,
                 validate,
                 work_id=work["id"],
+                deployment=contract.chat.work_deployment,
                 bindings=contract.chat.runtime.bindings,
                 scope_key=invocation.conversation_key,
             ) as control,
@@ -701,11 +705,11 @@ async def resume_plugin_work(
                 host,
                 invocation,
                 instruction=work["goal"],
-                context_data=source["context_data"],
-                context_profile=source["context_profile"],
+                context_data=source.context_data,
+                context_profile=source.context_profile,
                 permission=permission,
                 # The root budget already holds any explicit limit; legacy
                 # sources' per-segment max_* fields are no longer applied.
-                runtime=replace(runtime, execution_id=source["parent_execution_id"]),
+                runtime=replace(runtime, execution_id=source.parent_execution_id),
                 tools=None,
             )

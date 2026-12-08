@@ -11,6 +11,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, insert, select, update
 from tests.support.event_seed import seed_scoped_event
+from tests.support.work_sources import message_source
 from tests.unit.test_admin_api import admin as admin_fixture
 from tests.unit.test_app_messages import app_env as app_fixture
 from tests.unit.test_client_api import bearer, pair
@@ -44,7 +45,7 @@ async def test_input_release_failure_keeps_original_commit_or_exception(
     device, _ = await owner(env, database)
     original = await seeded(env, database, state="waiting_user")
     principal = await env.identity.authenticate(device["token"])
-    api = ClientWorks(env.identity, env.gateway)
+    api = ClientWorks(env.identity, env.gateway, external_agents=None)
     request = str(uuid4())
     release = api.repository.release
     writer = database.immediate_session
@@ -104,7 +105,9 @@ async def test_new_input_checks_current_actor_without_decoding_private_work_sour
     env = app_env
     device, _person = await owner(env, database)
     original = await seeded(env, database)
-    source = json.dumps({**original.source, "private_material": "retained private work\n" * 10000})
+    source = json.dumps(
+        original.source.as_json() | {"private_material": "retained private work\n" * 10000}
+    )
     async with database.immediate_session() as writer:
         await writer.execute(
             update(work).where(work.c.id == original.row["id"]).values(source_json=source)
@@ -166,17 +169,16 @@ async def seeded(
     ).event
     repository = WorkRepository(database)
     lease = await repository.acquire(event.canonical_conversation_id, 1)
-    source = {
-        "actor_person_id": event.author_person_id,
-        "actor_user_id": account,
-        "principal_kind": "person",
-        "origin": "user_message",
-        "trigger_event_id": event.id,
-        "bot_user_id": "8000",
-        "presence_id": event.ingress_presence_id,
-        "generation": 1,
-        "conversation_id": event.canonical_conversation_id,
-    }
+    source = message_source(
+        actor_person_id=event.author_person_id,
+        actor_user_id=account,
+        principal_kind="person",
+        trigger_event_id=event.id,
+        bot_user_id="8000",
+        presence_id=event.ingress_presence_id,
+        generation=1,
+        conversation_id=event.canonical_conversation_id,
+    )
     row = await repository.accept(
         lease, source_key=f"original:{uuid4()}", source=source, goal="original goal"
     )
@@ -401,7 +403,7 @@ async def test_failure_after_mailbox_insert_rolls_back_all_facts(app_env, databa
     monkeypatch.setattr(env.identity.receipts, "record_personal_command", fail)
     principal = await env.identity.authenticate(device["token"])
     with pytest.raises(RuntimeError, match="test failure"):
-        await ClientWorks(env.identity, env.gateway).submit(
+        await ClientWorks(env.identity, env.gateway, external_agents=None).submit(
             principal, original.row["id"], str(uuid4()), "rollback this"
         )
     async with database.read_session() as session:
@@ -556,7 +558,7 @@ async def test_home_and_group_work_show_only_this_works_confirmed_question(app_e
     assert home.status_code == 200 and [
         item["work_id"] for item in home.json()["data"]["works"]
     ] == [original.row["id"]]
-    assert person == original.source["actor_person_id"]
+    assert person == original.source.actor_person_id
 
 
 async def guard_for(original, database):
@@ -763,11 +765,10 @@ async def test_plain_app_reply_matches_own_waiting_entry_without_borrowing_qq_wa
     app_work = await qq.repository.accept(
         lease,
         source_key="original-app-wait",
-        source={
-            "actor_person_id": person,
-            "origin": "user_message",
-            "trigger_event_id": started.json()["data"]["event_id"],
-        },
+        source=message_source(
+            actor_person_id=person,
+            trigger_event_id=started.json()["data"]["event_id"],
+        ),
         goal="continue here",
     )
     await qq.repository.transition(lease, app_work["id"], app_work["revision"], "waiting_user")

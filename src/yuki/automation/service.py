@@ -75,7 +75,7 @@ class AutomationService:
     def enabled(self) -> bool:
         return self._settings.automation_enabled
 
-    async def create_task(
+    async def create_task(  # noqa: C901
         self,
         task_payload: object,
         *,

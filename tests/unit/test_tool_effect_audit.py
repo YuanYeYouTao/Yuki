@@ -12,8 +12,10 @@ import pytest
 from sqlalchemy import delete, func, select, update
 from tests.conftest import build_harness, make_settings
 from tests.support.canonical_identity import ensure_person, ensure_space
+from tests.support.person_forget import delete_person
 from tests.support.social_identity_cases import social_env
 from tests.support.work_session import WorkSession, invoke_tool
+from tests.support.work_sources import message_source
 from tests.unit.test_self_initiative_memory import record, seed
 
 from yuki.capabilities import (
@@ -37,7 +39,7 @@ from yuki.memory.partition import MemoryPartitionResolutionError
 from yuki.persistence.models import ChatEventModel, MemoryToolReceiptModel
 from yuki.persistence.people_repository import PeopleRepository
 from yuki.runtime.origin import TurnOrigin
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects
 from yuki.services.agent_runner import AgentRuntime
@@ -59,8 +61,12 @@ async def active_work(database, tmp_path):
     async def validate():
         assert await repo.valid(lease)
 
-    control = WorkControl(repo, lease, "tool-audit", {}, validate)
-    control.current = await repo.accept(lease, source_key="tool-audit", source={}, goal="send")
+    control = WorkControl(
+        repo, lease, "tool-audit", message_source(), validate, deployment=WorkDeployment()
+    )
+    control.current = await repo.accept(
+        lease, source_key="tool-audit", source=control.source, goal="send"
+    )
     work = WorkSession(control, "contract")
     control.session = work
     work.transcript = TurnTranscript((ChatMessage("system", "test"),))
@@ -242,7 +248,7 @@ async def test_deferred_audit_cannot_refill_person_erased_before_accepted(
         if state == "accepted":
             # The audit is registered; privacy erasure in another Conversation
             # cannot authorize this old result, nor erase this Work's receipt.
-            assert await PeopleRepository(database).delete_person("10002")
+            assert await delete_person(PeopleRepository(database), "10002")
         await original(key, state, receipt)
 
     monkeypatch.setattr(work.control.repository, "record_effect", erased_before_accepted)

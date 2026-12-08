@@ -15,9 +15,18 @@ from yuki.llm.base import LLMConfigurationError
 from yuki.llm.fake import FakeLLMProvider
 from yuki.model_runtime.executor import TaskModelExecutor
 from yuki.model_runtime.pool import ModelClientPool
-from yuki.model_runtime.profiles import load_model_profile_catalog
+from yuki.model_runtime.profiles import load_model_profile_catalog, model_profile_environment
 from yuki.model_runtime.routes import ModelRouter
 from yuki.model_runtime.secrets import encode_model_secrets, model_secrets_path
+
+
+def settings_catalog(settings):
+    return load_model_profile_catalog(
+        settings.model_profiles_file,
+        environment=model_profile_environment(settings),
+        web_mode=settings.web.mode,
+        search_backend=settings.web.web_search_backend,
+    )
 
 
 def keyed_profiles(path):
@@ -46,7 +55,6 @@ async def test_flat_values_can_be_empty_when_the_actual_profile_is_configured(
     settings = make_settings(
         database.url,
         model_profiles_file=path,
-        llm_provider="openai",
         llm_base_url="",
         llm_model="",
         llm_api_key="",
@@ -58,9 +66,9 @@ async def test_flat_values_can_be_empty_when_the_actual_profile_is_configured(
     monkeypatch.setattr(httpx.AsyncClient, "send", unexpected_http)
     model = ModelRuntimeModule(
         settings.model_runtime,
+        settings_catalog(settings),
         database,
         lifecycle=LifecycleRegistry(),
-        web_settings=settings.web,
     ).build()
     container = health_container(database, None)
     container.settings, container.models = settings, model.executor
@@ -79,9 +87,9 @@ async def test_missing_profile_key_keeps_the_actual_startup_error(database, tmp_
     with pytest.raises(LLMConfigurationError, match="PROFILE_HEALTH_TEST_KEY"):
         ModelRuntimeModule(
             settings.model_runtime,
+            settings_catalog(settings),
             database,
             lifecycle=LifecycleRegistry(),
-            web_settings=settings.web,
         ).build()
 
 

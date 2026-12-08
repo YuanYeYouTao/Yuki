@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
-from sqlalchemy import select, text
+from sqlalchemy import select
 from tests.support.canonical_identity import ensure_person, ensure_space
 from tests.support.event_seed import seed_scoped_event
 from tests.support.social_history_cases import stored_private_entry
@@ -253,7 +253,6 @@ async def test_person_family_keeps_both_entries_and_filters_original_platform(da
         root = await ensure_person(session, "new-person")
     second = await stored_private_entry(env, "feishu", person_id=root)
     async with database.read_session() as reader:
-        await reader.execute(text("BEGIN"))
         prepared = await prepare_person_merge(reader, env.person, root)
     async with database.immediate_session() as session:
         await merge_persons(session, env.person, root, prepared=prepared)

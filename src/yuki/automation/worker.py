@@ -14,6 +14,7 @@ from yuki.automation.control_context import resolve_execution_identity
 from yuki.automation.models import AutomationRecord, RunStatus
 from yuki.automation.repository import AutomationRepository
 from yuki.automation.task_spec import TaskSpec
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.conversation.scope import ConversationTurnSnapshot
@@ -25,10 +26,10 @@ from yuki.runtime.activation_outcome import recorded_model_requests
 from yuki.runtime.lease_heartbeat import supervise_lease
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_activation import bind_work_activation
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
+from yuki.runtime.work_source import AutomationWorkSource
 from yuki.services.agent_tools import ToolRuntime
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.execution_sources import recover_automation_source
 from yuki.services.turn_coordinator import ConversationTurnCoordinator
 from yuki.time.service import TimeContextService
@@ -50,6 +51,7 @@ class AutomationWorker:
         concurrency: ConcurrencyManager,
         work_repository: WorkRepository,
         bindings: ActiveWorkBindings,
+        deployment: WorkDeployment,
     ) -> None:
         self._settings = settings
         self._repository = repository
@@ -61,6 +63,7 @@ class AutomationWorker:
         self._concurrency = concurrency
         self._works = work_repository
         self._bindings = bindings
+        self._deployment = deployment
         self._stop = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._running: set[asyncio.Task[None]] = set()
@@ -149,7 +152,7 @@ class AutomationWorker:
         finally:
             await self._repository.release_claim(automation.id, worker_id=worker_id)
 
-    async def _process(self, automation: AutomationRecord) -> None:
+    async def _process(self, automation: AutomationRecord) -> None:  # noqa: C901, PLR0912
         try:
             async with self._repository._database.read_session() as session:
                 key, conversation_id = await bind_automation_conversation(session, automation)
@@ -249,24 +252,24 @@ class AutomationWorker:
                         raise ValueError("missing_original_run_version")
                     instruction = TaskSpec.model_validate(original.script).instruction()
                     execution_id = f"automation:{run.id}:{original.script_hash}"
-                    source = {
-                        "owner": "automation",
-                        "origin": TurnOrigin.SCHEDULED_AUTOMATION.value,
-                        "automation_id": automation.id,
-                        "automation_run_id": run.id,
-                        "script_hash": original.script_hash,
-                        "parent_execution_id": execution_id,
-                        "conversation_id": state.id,
-                        "generation": state.generation,
-                        "principal_kind": original.creator_kind,
-                        "actor_person_id": original.canonical_creator_person_id,
-                        "actor_user_id": actor_user_id,
-                        "presence_id": original.canonical_presence_id,
-                        "space_id": conversation.space_id,
-                        "bot_user_id": original.bot_user_id,
-                        "current_group_id": group_id,
-                        "instruction": instruction,
-                    }
+                    source = AutomationWorkSource(
+                        owner="automation",
+                        origin=TurnOrigin.SCHEDULED_AUTOMATION.value,
+                        automation_id=automation.id,
+                        automation_run_id=run.id,
+                        script_hash=original.script_hash,
+                        parent_execution_id=execution_id,
+                        conversation_id=state.id,
+                        generation=state.generation,
+                        principal_kind=original.creator_kind,
+                        actor_person_id=original.canonical_creator_person_id,
+                        actor_user_id=actor_user_id,
+                        presence_id=original.canonical_presence_id,
+                        space_id=conversation.space_id,
+                        bot_user_id=original.bot_user_id,
+                        current_group_id=group_id,
+                        instruction=instruction,
+                    )
                     recovered = await recover_automation_source(
                         self._repository._database,
                         state.id,
@@ -297,7 +300,14 @@ class AutomationWorker:
                         user_id=recovered.actor_person_id,
                         group_id=recovered.target_space_id,
                     )
-                    control = WorkControl(self._works, lease, execution_id, source, validate)
+                    control = WorkControl(
+                        self._works,
+                        lease,
+                        execution_id,
+                        source,
+                        validate,
+                        deployment=self._deployment,
+                    )
                     activation = bind_work_activation(
                         control, bindings=self._bindings, scope_key=key
                     )

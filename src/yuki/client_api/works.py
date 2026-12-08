@@ -7,10 +7,10 @@ import json
 import logging
 import math
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from sqlalchemy import and_, func, literal_column, or_, select, text, tuple_, union
+from sqlalchemy import and_, func, literal_column, or_, select, tuple_, union
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.admin.authority.json_types import JsonValue
@@ -60,7 +60,11 @@ from yuki.runtime.work_management import WorkManagementError, manage_work
 from yuki.runtime.work_recovery_schema import deliveries
 from yuki.runtime.work_repository import TERMINAL, WorkLease, WorkRepository, encode_json
 from yuki.runtime.work_schema_v1 import effects, inputs, work
+from yuki.runtime.work_source import parse_work_source
 from yuki.social.db_models import SocialOperationModel
+
+if TYPE_CHECKING:
+    from yuki.external_agents.service import ExternalAgentService
 
 logger = logging.getLogger(__name__)
 
@@ -206,9 +210,11 @@ class ClientWorks:
         identity: ClientIdentityService,
         gateway: AppGateway | Mapping[str, AppGateway],
         *,
+        external_agents: ExternalAgentService | None,
         computer: Any = None,
     ) -> None:
         self.identity = identity
+        self.external_agents = external_agents
         self.gateways = dict(gateway) if isinstance(gateway, Mapping) else {"app": gateway}
         self.database = identity.database
         self.repository = WorkRepository(self.database)
@@ -270,7 +276,7 @@ class ClientWorks:
         if not rows:
             return []
         ids = tuple(row["id"] for row in rows)
-        sources = {row["id"]: json.loads(row["source_json"]) for row in rows}
+        sources = {row["id"]: parse_work_source(row["source_json"]) for row in rows}
         conversations = {
             row.id: row
             for row in await session.scalars(
@@ -287,9 +293,7 @@ class ClientWorks:
                 select(PresenceModel).where(
                     PresenceModel.id.in_(
                         _values(
-                            source["presence_id"]
-                            for source in sources.values()
-                            if source.get("presence_id")
+                            source.presence_id for source in sources.values() if source.presence_id
                         )
                     )
                 )
@@ -409,7 +413,7 @@ class ClientWorks:
         for row in rows:
             conversation = conversations[row["conversation_id"]]
             source = sources[row["id"]]
-            presence = presences.get(source.get("presence_id"))
+            presence = presences.get(source.presence_id) if source.presence_id else None
             binding: IdentityBindingModel | SpaceBindingModel | None = (
                 bindings.get(conversation.identity_binding_id)
                 if conversation.identity_binding_id
@@ -439,7 +443,7 @@ class ClientWorks:
                 "state": row["state"],
                 "revision": row["revision"],
                 "goal": row["goal"][:240],
-                "trigger_event_id": source.get("trigger_event_id"),
+                "trigger_event_id": source.trigger_event_id,
                 # How the Work was admitted, when recorded: "host_execution" is the Host's own
                 # admission of a private request's tool execution.
                 "admission": json.loads(row["checkpoint_json"]).get("admission"),
@@ -509,7 +513,7 @@ class ClientWorks:
             rows = [dict(row) for row in (await session.execute(query)).mappings()]
             return {"delegations": await self.public_many(session, rows)}
 
-    async def answer(
+    async def answer(  # noqa: C901
         self,
         principal: ClientPrincipal,
         identity: str,
@@ -523,7 +527,7 @@ class ClientWorks:
         The answer is the same original respond registration Yuki would make; the
         connector consumes a native request once, so whoever answers first wins.
         """
-        service = self.database.external_agents
+        service = self.external_agents
         if service is None:
             raise ClientError("unavailable")
         async with self.database.read_session() as session:
@@ -573,8 +577,8 @@ class ClientWorks:
             result = await service.execute(
                 native,
                 request,
-                {
-                    "actor_person_id": principal.person_id,
+                principal.person_id,
+                provenance={
                     "origin": "client_api",
                     "answered_via": "desktop",
                     "answer_request": {"kind": event.kind, "tool": payload.get("tool")},
@@ -597,7 +601,6 @@ class ClientWorks:
 
     async def get(self, principal: ClientPrincipal, identity: str) -> dict[str, Any]:
         async with self.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             principal = await self.identity.require_principal(session, principal)
             row = await personal_work(session, principal.person_id, identity)
             result = (await self.public_many(session, [row]))[0]
@@ -619,7 +622,6 @@ class ClientWorks:
         ):
             raise ClientError("validation_error")
         async with self.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             current = await self.identity.require_principal(session, principal)
             query = root_work_query(current.person_id, group)
             if origin != "all":
@@ -660,7 +662,6 @@ class ClientWorks:
         if limit < 1:
             raise ClientError("validation_error")
         async with self.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             current = await self.identity.require_principal(session, principal)
             row = await personal_work(session, current.person_id, identity)
             # An opaque presentation ID is not a capability. Resource ACL remains above.
@@ -781,7 +782,7 @@ class ClientWorks:
             await input_result(session, principal, identity, previous, request_id, bound)
         return previous
 
-    async def submit(
+    async def submit(  # noqa: C901, PLR0912
         self,
         principal: ClientPrincipal,
         identity: str,
@@ -951,7 +952,7 @@ class ClientWorks:
                         await self.repository.release(lease)
                     except asyncio.CancelledError:
                         raise
-                    except Exception as cleanup_error:
+                    except Exception as cleanup_error:  # noqa: BLE001
                         original_error.add_note(
                             f"client input lease release failed: {type(cleanup_error).__name__}"
                         )

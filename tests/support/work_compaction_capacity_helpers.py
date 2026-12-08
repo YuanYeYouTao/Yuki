@@ -1,6 +1,5 @@
 """Capacity replacement preserves original input and paired execution facts."""
 
-import json
 from dataclasses import replace
 
 from tests.conftest import build_harness, make_settings
@@ -8,13 +7,15 @@ from tests.conftest import build_harness, make_settings
 # P10: fixed typed backend fixture, original assertions retained.
 from tests.support.social_identity_cases import social_env
 from tests.support.work_session import WorkSession
+from tests.support.work_sources import message_source
 
 from yuki.domain.messages import (
     ChatMessage,
 )
 from yuki.runtime.origin import TurnOrigin
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
+from yuki.runtime.work_source import parse_work_source
 from yuki.services.agent_runner import AgentRunner, AgentRuntime
 from yuki.services.main_agent_contract import MainAgentContract
 from yuki.services.turn_transcript import TurnTranscript
@@ -30,12 +31,18 @@ async def _session(database, tmp_path, *, worker=False):
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "capacity-test", {"trigger_event_id": 1}, validate)
+    control = WorkControl(
+        repository,
+        lease,
+        "capacity-test",
+        message_source(trigger_event_id=1),
+        validate,
+        deployment=WorkDeployment(subagents_enabled=True),
+    )
     control.current = await repository.accept(
         lease, source_key="capacity-test", source=control.source, goal="prepare an artifact"
     )
     if worker:
-        database.subagents_enabled = True
         from yuki.runtime.subagent_repository import SubagentRepository
 
         children = SubagentRepository(repository)
@@ -44,6 +51,7 @@ async def _session(database, tmp_path, *, worker=False):
             control.current["id"],
             "capacity-child",
             {"goal": "prepare an artifact"},
+            admission_enabled=True,
         )
         await repository.release(lease)
         child_lease = await children.acquire(identity)
@@ -57,8 +65,9 @@ async def _session(database, tmp_path, *, worker=False):
             repository,
             child_lease,
             current["source_key"],
-            json.loads(current["source_json"]),
+            parse_work_source(current["source_json"]),
             validate_child,
+            deployment=WorkDeployment(subagents_enabled=True),
         )
         control.current = current
     task = ChatMessage("user", "Prepare the artifact and preserve the original instructions.")

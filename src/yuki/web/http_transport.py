@@ -61,11 +61,11 @@ async def _join_cleanup[T](task: asyncio.Future[T]) -> T:
                 await asyncio.shield(task)
             except asyncio.CancelledError:
                 continue
-            except Exception:
+            except Exception:  # noqa: BLE001
                 break
         try:
             task.result()
-        except Exception as cleanup:
+        except Exception as cleanup:  # noqa: BLE001
             original.add_note(f"web_http_cleanup_failed:{type(cleanup).__name__}")
         raise
 

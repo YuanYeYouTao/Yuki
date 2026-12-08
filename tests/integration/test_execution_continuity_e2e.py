@@ -69,8 +69,9 @@ from yuki.llm.fake import FakeLLMProvider
 from yuki.persistence.models import AutomationRunModel, ChatEventModel
 from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_budget_schema import budgets
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_schema_v1 import effects, journal, work
+from yuki.runtime.work_source import parse_work_source
 from yuki.services.main_agent_contract import MainAgentContract
 from yuki.services.rate_limit import SlidingWindowRateLimiter
 from yuki.time.service import TimeContextService
@@ -253,9 +254,9 @@ async def test_incident_private_execution_beyond_24_requests_completes_in_host_w
     assert len(provider.requests) == steps + 2 > 24
     assert len(works) == 1
     admitted = works[0]
-    source = json.loads(admitted["source_json"])
+    source = parse_work_source(admitted["source_json"])
     assert admitted["state"] == "completed"
-    assert source["trigger_event_id"] == trigger and source["origin"] == "user_message"
+    assert source.trigger_event_id == trigger and source.origin == "user_message"
     assert f"event:{trigger}" in admitted["goal"]
     assert "报告" not in admitted["goal"]
     assert admitted["model_requests"] == len(provider.requests)
@@ -505,7 +506,7 @@ async def test_crash_after_admission_before_first_tool_resumes_original_response
     probe = await case(database, tmp_path, [batch, "完成"])
     probe.control.current = None
     probe.control.source_key = "private-admission-crash"
-    probe.control.source = {**probe.control.source, "trigger_event_id": 1}
+    probe.control.source = probe.control.source.model_copy(update={"trigger_event_id": 1})
     execute = probe.runner._tool_coordinator.execute_batch
     armed = True
 
@@ -537,6 +538,7 @@ async def test_crash_after_admission_before_first_tool_resumes_original_response
         probe.control.source,
         probe.control.validate,
         current=await probe.repository.get(crashed["id"]),
+        deployment=WorkDeployment(),
     )
     result = await probe.runner.run(
         (ChatMessage("user", "请修复并报告"),),
@@ -685,6 +687,7 @@ async def _automation(env, chat, settings, database):
         concurrency=chat._concurrency,
         work_repository=chat._work_repository,
         bindings=chat.runtime.bindings,
+        deployment=chat.work_deployment,
     )
 
     async def dispatch():
@@ -726,7 +729,7 @@ async def test_automation_sees_previous_private_execution_and_user_message_queue
     def respond(request):
         number = len(provider.requests)
         control = current_work_control.get()
-        if control is not None and control.source.get("origin") == "scheduled_automation":
+        if control is not None and control.source.origin == "scheduled_automation":
             if phase.setdefault("automation_first", number) == number:
                 return _call("send", {"text": "提醒：检查报告"}, "remind-send")
             return "automation done"

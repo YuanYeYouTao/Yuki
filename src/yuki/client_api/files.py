@@ -9,7 +9,7 @@ import mimetypes
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, literal_column, or_, select, text, tuple_, union_all
+from sqlalchemy import func, literal_column, or_, select, tuple_, union_all
 
 from yuki.client_api.errors import ClientError
 from yuki.client_api.identity import ClientPrincipal
@@ -146,7 +146,6 @@ class ClientFiles:
         next_cursor = None
         while len(items) < limit:
             async with self.identity.database.read_session() as session:
-                await session.execute(text("BEGIN"))
                 current = await self.identity.require_principal(session, principal)
                 query, parts = self._references(current.person_id)
                 if position is not None:
@@ -254,7 +253,6 @@ class ClientFiles:
         self, principal: ClientPrincipal, conversation_id: str, event_id: int
     ) -> str:
         async with self.identity.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             principal = await self.identity.require_principal(session, principal)
             conversation = await personal_conversation(
                 session, principal.person_id, conversation_id
@@ -330,7 +328,6 @@ class ClientFiles:
 
     async def _authorized(self, principal: ClientPrincipal, identity: str, version: str) -> None:
         async with self.identity.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             principal = await self.identity.require_principal(session, principal)
             exact_events = select(ChatEventArtifactRefModel.event_id).where(
                 ChatEventArtifactRefModel.artifact_id == identity,

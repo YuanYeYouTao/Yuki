@@ -390,8 +390,8 @@ def test_legacy_publication_keeps_hash_receipts_and_archives_original_main_work(
                 assert rows(connection, table) == original
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
 
-    # Later upgrades keep original Work/source/budget/paid evidence. The retired
-    # private payload is an archive; current-chain execution has its own tests.
+    # Later upgrades keep original Work/source/budget/paid evidence; current-chain
+    # execution has its own tests. 0173 drops the unread cutover archive column.
     command.upgrade(config, "head")
     command.upgrade(config, "head")
     with sqlite3.connect(path) as connection:
@@ -404,10 +404,6 @@ def test_legacy_publication_keeps_hash_receipts_and_archives_original_main_work(
             "runtime_automation_cursors",
         ):
             assert rows(connection, table) == originals[table]
-        saved = rows(connection, "runtime_work_journal")[0]
-        assert (
-            json.loads(saved.pop("archived_journal_json")) == originals["runtime_work_journal"][0]
-        )
-        assert saved == originals["runtime_work_journal"][0]
+        assert rows(connection, "runtime_work_journal")[0] == originals["runtime_work_journal"][0]
         assert rows(connection, "automation_versions")[:6] == originals["automation_versions"]
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()

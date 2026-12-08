@@ -12,13 +12,14 @@ from tests.support.native_media_cases import (
     telegram_update,
 )
 from tests.support.native_media_cases import native_media_env as native_media_env
+from tests.support.plugin_services import plugin_context
 
 from yuki.gateway.providers.telegram_ingress import normalize_message
+from yuki.media.resolver import MediaResolver
 from yuki.persistence.media_repository import MediaAnalysisRepository
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices, PluginInvocation
+from yuki.plugin_host.facades import PluginInvocation
 from yuki.runtime.origin import TurnOrigin
 from yuki.services.image_preprocessor import ImagePreprocessor
-from yuki.services.media_resolver import MediaResolver
 from yuki.services.vision_rate_limit import VisionRateLimiter
 from yuki.services.vision_service import VisionService
 from yuki.vision.fake import FakeVisionProvider
@@ -45,10 +46,11 @@ async def plugin_vision(database, native_media_env):
         analyses=MediaAnalysisRepository(database),
         rate_limiter=VisionRateLimiter(),
     )
-    context = HostPluginContext(
+    context = plugin_context(
+        database,
         plugin_id="vision-source-test",
         approved_permissions=(PluginPermission.VISION_ANALYZE,),
-        services=PluginFacadeServices(vision=service),
+        vision=service,
     )
 
     async def analyze(raw, event):
@@ -64,12 +66,12 @@ async def plugin_vision(database, native_media_env):
             legacy_conversation_key=event.scope.key,
         )
         with context.bind(
-            PluginInvocation(
+            PluginInvocation.from_inbound(
+                inbound,
                 plugin_id="vision-source-test",
                 origin=TurnOrigin.USER_MESSAGE,
                 actor_user_id="42",
                 bot_user_id=env.gateway.client.self_id,
-                inbound=inbound,
                 runtime_config=runtime,
                 gateway=env.media_gateway,
             )

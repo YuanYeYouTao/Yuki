@@ -135,7 +135,7 @@ class QwenDashScopeEmbeddingProvider:
             ),
         )
 
-    async def _request(
+    async def _request(  # noqa: C901
         self,
         texts: tuple[str, ...],
         *,
@@ -207,7 +207,7 @@ class QwenDashScopeEmbeddingProvider:
                 retryable=False,
             ) from exc
 
-    def _parse(self, payload: Any, *, expected_count: int) -> EmbeddingBatchResult:
+    def _parse(self, payload: Any, *, expected_count: int) -> EmbeddingBatchResult:  # noqa: C901
         if not isinstance(payload, Mapping):
             raise ValueError("response root must be an object")
         output = payload.get("output")

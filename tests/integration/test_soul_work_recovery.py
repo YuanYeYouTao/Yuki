@@ -10,7 +10,7 @@ from tests.support.work_runner_helpers import case, tool
 
 from yuki.domain.messages import ChatMessage, ChatResponse, ProviderContinuation
 from yuki.runtime.work_budget_schema import budgets
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects, journal, work
 from yuki.services.main_agent_contract import MainAgentContract
@@ -107,7 +107,12 @@ async def test_hot_soul_edit_finishes_original_paid_response_after_cold_restore(
     assert "Aurora" in initial()[0].content
     await database.engine.dispose()
     recovered = WorkControl(
-        probe.repository, control.lease, control.source_key, control.source, control.validate
+        probe.repository,
+        control.lease,
+        control.source_key,
+        control.source,
+        control.validate,
+        deployment=WorkDeployment(),
     )
     recovered.current = await probe.repository.get(original_work["id"])
     result = await probe.runner.run(
@@ -170,7 +175,12 @@ async def test_hot_soul_edit_keeps_lost_paid_dispatch_unknown(database, tmp_path
     activate(settings, path, name="Aurora", soul="新人格{{name}}", revision=2)
     await database.engine.dispose()
     recovered = WorkControl(
-        probe.repository, control.lease, control.source_key, control.source, control.validate
+        probe.repository,
+        control.lease,
+        control.source_key,
+        control.source,
+        control.validate,
+        deployment=WorkDeployment(),
     )
     recovered.current = await probe.repository.get(control.current["id"])
     result = await probe.runner.run(

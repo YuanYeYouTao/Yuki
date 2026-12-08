@@ -280,7 +280,7 @@ class PersonalClient:
         ):
             raise ClientProblem("request_conflict")
 
-    async def submit(self, identity: str) -> dict[str, Any]:
+    async def submit(self, identity: str) -> dict[str, Any]:  # noqa: C901
         await self._bind()
         row = self.outbox.get(identity)
         if row["state"] != "draft":
@@ -345,7 +345,7 @@ class PersonalClient:
         )
         return self.outbox.get(identity)
 
-    async def refresh(self) -> dict[str, Any]:
+    async def refresh(self) -> dict[str, Any]:  # noqa: C901
         await self._bind()
         home = await self.get("home")
         previous = (
@@ -404,7 +404,7 @@ class PersonalClient:
                     )
         return home
 
-    async def watch(self, *, reconnect_delay: float = 1) -> AsyncIterator[dict[str, Any]]:
+    async def watch(self, *, reconnect_delay: float = 1) -> AsyncIterator[dict[str, Any]]:  # noqa: C901
         await self._bind()
         last_id = ""
         while True:

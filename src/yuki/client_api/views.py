@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.character.repository import CharacterRepository
@@ -96,7 +96,6 @@ class ClientViews:
 
     async def character_status(self, principal: ClientPrincipal) -> dict[str, Any]:
         async with self.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             current = await self.identity.require_principal(session, principal)
             entries = await self._entries(session, current)
             activities = await self._activities(
@@ -158,7 +157,6 @@ class ClientViews:
 
     async def home(self, principal: ClientPrincipal, *, active: bool = False) -> dict[str, Any]:
         async with self.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             principal = await self.identity.require_principal(session, principal)
             entries = await self._entries(session, principal)
             query = (
@@ -201,7 +199,6 @@ class ClientViews:
         if type(limit) is not int or limit < 1 or after < 0 or (before is not None and before < 1):
             raise ClientError("validation_error")
         async with self.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             principal = await self.identity.require_principal(session, principal)
             conversation = await personal_conversation(session, principal.person_id, identity)
             binding = await session.get(IdentityBindingModel, conversation.identity_binding_id)
@@ -310,7 +307,6 @@ class ClientViews:
 
     async def sync(self, principal: ClientPrincipal, *, active: bool = False) -> dict[str, Any]:
         async with self.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             principal = await self.identity.require_principal(session, principal)
             entries = await self._entries(session, principal)
             query = (
@@ -375,7 +371,7 @@ class ClientViews:
                 result["computer_revision"] = self.computer.revision
             return result
 
-    async def stream(
+    async def stream(  # noqa: C901, PLR0912
         self, principal: ClientPrincipal, *, active: bool = False
     ) -> AsyncIterator[str]:
         queue = self.database.commit_hints.subscribe()

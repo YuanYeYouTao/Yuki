@@ -38,10 +38,11 @@ from yuki.runtime.context_preparation import (
 )
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.work_activation import current_work_control
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_journal import decode_transcript
 from yuki.runtime.work_repository import WorkConflict
 from yuki.runtime.work_schema_v1 import effects
+from yuki.runtime.work_source import parse_work_source
 from yuki.runtime.work_source_guard import WorkSourceGuard
 from yuki.services.context_assembler import ContextAssembler
 from yuki.services.main_agent_contract import MainAgentContract
@@ -51,18 +52,23 @@ from yuki.workspace.store import WorkspaceStore
 
 
 async def as_child(control, original):
-    control.repository.database.subagents_enabled = True
     children = SubagentRepository(control.repository)
     identity = await children.start(
         control.lease,
         control.current["id"],
         "child-case",
         {"goal": "original child"},
+        admission_enabled=True,
     )
     lease = await children.acquire(identity)
     record = await control.repository.get(identity)
     child = WorkControl(
-        control.repository, lease, "child-source", json.loads(record["source_json"]), AsyncMock()
+        control.repository,
+        lease,
+        "child-source",
+        parse_work_source(record["source_json"]),
+        AsyncMock(),
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     child.current = record
     child.session = WorkSession(child, "fixed-contract")
@@ -608,7 +614,12 @@ async def test_paid_current_compact_recovery_prepares_latest_public_history(
         await control.repository.release(control.lease)
         lease = await control.repository.acquire(control.lease.conversation_id, 1)
         resumed = WorkControl(
-            control.repository, lease, control.source_key, control.source, AsyncMock()
+            control.repository,
+            lease,
+            control.source_key,
+            control.source,
+            AsyncMock(),
+            deployment=WorkDeployment(subagents_enabled=True),
         )
         resumed.current = await control.repository.get(control.current["id"])
         current_work_control.set(resumed)

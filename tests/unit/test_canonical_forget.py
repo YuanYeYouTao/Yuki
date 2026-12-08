@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import text
 from tests.support.canonical_identity import ensure_person
+from tests.support.person_forget import delete_person
 
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.persistence.database import Database
@@ -31,7 +32,7 @@ async def test_forget_keeps_shared_sticker_files_without_gallery_provenance(
     metadata.write_text(json.dumps({"description": "共享的大笑图片", "tags": ["大笑"]}))
     files_before = {path: path.read_bytes() for path in (original, metadata)}
 
-    assert await PeopleRepository(database).delete_person("1001") is True
+    assert await delete_person(PeopleRepository(database), "1001") is True
 
     async with database.read_session() as session:
         assert int(await session.scalar(text("PRAGMA foreign_keys")) or 0) == 1

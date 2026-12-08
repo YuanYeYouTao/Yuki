@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from contextlib import AsyncExitStack
@@ -36,6 +35,7 @@ from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.trigger import ExternalEventTurnTrigger
 from yuki.runtime.work_activation import activate_work
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
+from yuki.runtime.work_source import PluginBackgroundWorkSource, parse_work_source
 from yuki.services.chat import ChatService
 from yuki.services.turn_coordinator import (
     ConversationTurnCoordinator,
@@ -110,7 +110,7 @@ class PluginBackgroundTurnWorker:
                     self._last_error = None
                     continue
                 self._last_error = None
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 # Claims and pre-generation admission can fail too. A retained
                 # task exception must not silently abandon the durable queue.
                 self._last_error = type(exc).__name__
@@ -123,7 +123,7 @@ class PluginBackgroundTurnWorker:
                         await self._repository.fail_turn(
                             job.id, attempt=job.attempts, error_category=self._last_error
                         )
-                    except Exception as persist_error:
+                    except Exception as persist_error:  # noqa: BLE001
                         logger.error(
                             "plugin_background_worker_recovery_failed exception_category=%s",
                             type(persist_error).__name__,
@@ -163,13 +163,13 @@ class PluginBackgroundTurnWorker:
         async with AsyncExitStack() as attempt:
             await self._execute_reserved(job, attempt, work_item=work_item)
 
-    async def resume_work(self, item: dict[str, Any], source: dict[str, Any]) -> None:
+    async def resume_work(self, item: dict[str, Any], source: PluginBackgroundWorkSource) -> None:
         """Continue a derived Work through its original external event and grant."""
         async with self._repository._database.read_session() as reader:
             stored = await reader.scalar(
                 select(PluginBackgroundTurnJobModel).where(
-                    PluginBackgroundTurnJobModel.source_event_id == source["trigger_event_id"],
-                    PluginBackgroundTurnJobModel.plugin_id == source["plugin_id"],
+                    PluginBackgroundTurnJobModel.source_event_id == source.trigger_event_id,
+                    PluginBackgroundTurnJobModel.plugin_id == source.plugin_id,
                     PluginBackgroundTurnJobModel.canonical_conversation_id
                     == item["conversation_id"],
                 )
@@ -179,7 +179,7 @@ class PluginBackgroundTurnWorker:
             job = _turn_record(stored, generation=item["generation"])
         await self._execute_admitted(job, work_item=item)
 
-    async def _execute_reserved(
+    async def _execute_reserved(  # noqa: C901, PLR0912
         self,
         job: BackgroundTurnJobRecord,
         attempt: AsyncExitStack,
@@ -311,9 +311,10 @@ class PluginBackgroundTurnWorker:
                     work_item["conversation_id"],
                     work_item["generation"],
                     work_item["source_key"],
-                    json.loads(work_item["source_json"]),
+                    parse_work_source(work_item["source_json"]),
                     validate,
                     work_id=work_item["id"],
+                    deployment=self._chat.work_deployment,
                     bindings=self._chat.runtime.bindings,
                     scope_key=conversation_key,
                 )

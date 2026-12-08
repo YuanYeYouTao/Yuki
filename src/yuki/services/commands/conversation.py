@@ -10,6 +10,7 @@ from yuki import __version__
 from yuki.admin.config_service import RuntimeConfigService
 from yuki.automation.repository import AutomationRepository
 from yuki.automation.worker import AutomationWorker
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.projection_models import PromptProjectionModel
 from yuki.conversation.projections import current_checkpoint_query
@@ -18,7 +19,6 @@ from yuki.domain.conversations import ConversationScope
 from yuki.model_runtime.executor import ModelExecutor
 from yuki.model_runtime.models import ModelTask
 from yuki.persistence.repositories import PeopleRepository
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.vision_service import VisionService
 
 

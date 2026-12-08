@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 from weakref import WeakSet
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -83,13 +83,14 @@ class PreparedRebuildPlan:
 async def prepare_rebuild_core(
     *,
     settings: Settings,
+    repository: MemoryRebuildRepository,
     ledger: EventLedgerRepository,
     selection: MemoryRebuildSelection,
 ) -> PreparedRebuildPlan:
     if not settings.memory_rebuild_enabled:
         raise RuntimeError("MEMORY_REBUILD_ENABLED is false")
     snapshot = await ledger.maximum_event_id()
-    statistics = await ledger.count_rebuild_candidates(
+    statistics = await repository.count_candidates(
         selection,
         snapshot_max_event_id=snapshot,
     )
@@ -110,7 +111,9 @@ async def plan_rebuild_core(
     if prepared is None:
         if session is not None:
             raise ValueError("rebuild plan must be prepared before opening a writer")
-        prepared = await prepare_rebuild_core(settings=settings, ledger=ledger, selection=selection)
+        prepared = await prepare_rebuild_core(
+            settings=settings, repository=repository, ledger=ledger, selection=selection
+        )
     selection_json = canonical_json(selection)
     return await repository.create_run(
         selection=selection,
@@ -137,7 +140,7 @@ def extraction_fingerprint(settings: Settings, *, model_name: str | None = None)
     return hashlib.sha256(canonical_json(payload).encode()).hexdigest()
 
 
-async def manage_rebuild_core(
+async def manage_rebuild_core(  # noqa: C901, PLR0912
     repository: MemoryRebuildRepository,
     run_id: str,
     *,
@@ -523,7 +526,7 @@ class MemoryRebuildService:
             else self.settings.memory_rebuild_scan_batch_size,
         )
         checkpoint_time, checkpoint_event_id = await self.repository.scan_checkpoint(run.public_id)
-        rows = await self.ledger.list_rebuild_candidates(
+        rows = await self.repository.list_candidates(
             run.selection,
             snapshot_max_event_id=run.snapshot_max_event_id,
             after_occurred_at=checkpoint_time,
@@ -547,7 +550,7 @@ class MemoryRebuildService:
             await self.repository.update_scan_checkpoint(run.public_id, source_event)
         return sum(state == "processed" for state in results)
 
-    async def _extract_one(
+    async def _extract_one(  # noqa: C901, PLR0912
         self,
         run: MemoryRebuildRun,
         source_event: Any,
@@ -653,7 +656,7 @@ class MemoryRebuildService:
                 return "deferred"
             return "processed"
 
-    async def process_commit_once(self, run: MemoryRebuildRun) -> int:
+    async def process_commit_once(self, run: MemoryRebuildRun) -> int:  # noqa: C901, PLR0912
         if run.status is not MemoryRebuildRunStatus.COMMITTING:
             return 0
         if not await self._continue_run(run):
@@ -773,7 +776,6 @@ class MemoryRebuildService:
                 )
 
                 async with self.repository.database.read_session() as reader:
-                    await reader.execute(text("BEGIN"))
                     evidence_preparation = await self.processor._facts.prepare_write(
                         (),
                         targets=(validated.fact,),
@@ -853,13 +855,13 @@ class MemoryRebuildService:
                     and "mentioned_person_ids" in data
                     for part in original_event.segments
                 )
-                selection_conditions = self.ledger._rebuild_conditions(
+                selection_conditions = self.repository.candidate_conditions(
                     run.selection,
                     snapshot_max_event_id=run.snapshot_max_event_id,
                     eligible_only=True,
                 )
 
-                async def commit(
+                async def commit(  # noqa: C901, PLR0912
                     owned: AsyncSession,
                     resolution: MemoryClaimResolution = resolution,
                     proposal_id: int = proposal.id,

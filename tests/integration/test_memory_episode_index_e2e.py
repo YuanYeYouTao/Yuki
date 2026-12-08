@@ -103,6 +103,7 @@ from tests.support.memory_resident_scene import (
     tool_call,
     tool_result,
 )
+from tests.support.work_deployment import redeploy
 
 from yuki.domain.messages import ChatResponse
 from yuki.memory.enums import (
@@ -116,6 +117,7 @@ from yuki.persistence.models import (
     MemoryEvidenceModel,
     MemoryToolReceiptModel,
 )
+from yuki.runtime.work_control import WorkDeployment
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "verify_episode_check.py"
 EXPLICIT = {"source_type": MemorySourceType.EXPLICIT, "authority": MemoryAuthority.EXPLICIT}
@@ -1093,7 +1095,7 @@ async def test_g19_scheduled_turns_follow_their_conversation(database, tmp_path)
 
     def respond(request):
         control = current_work_control.get()
-        if control is not None and control.source.get("origin") == "scheduled_automation":
+        if control is not None and control.source.origin == "scheduled_automation":
             text = request_text(request)
             key = "private" if "PRIVATE_SCHEDULE_GOAL" in text else "group"
             scheduled.setdefault(key, request)
@@ -1144,6 +1146,9 @@ async def test_g19_self_initiative_turn_has_the_group_index(database, tmp_path):
     from yuki.domain.conversations import ConversationScope
     from yuki.runtime.origin import TurnOrigin
     from yuki.runtime.trigger import SelfInitiativeTrigger
+    from yuki.runtime.work_activation import activate_work
+    from yuki.runtime.work_repository import WorkRepository
+    from yuki.runtime.work_source import SelfWorkSource
 
     scene, ids = await _entry_scene(database, tmp_path)
     chat = scene.chat
@@ -1167,23 +1172,48 @@ async def test_g19_self_initiative_turn_has_the_group_index(database, tmp_path):
     async def validate():
         assert chat._turn_coordinator.is_current(token)
 
-    await chat.generate_self_initiative(
-        trigger=SelfInitiativeTrigger(
-            run_id=actor.initiative_run_id,
-            conversation_id=scope.id,
-            generation=scope.generation,
-            space_id=scene.env.space,
-            presence_id=scene.env.presence,
-            group_id="20001",
-            bot_user_id="80001",
-            instruction=actor.instruction,
-        ),
-        runtime=config,
-        turn_token=token,
-        turn_snapshot=snapshot,
-        before_model_request=validate,
-        source_runtime=runtime(actor, scene.env),
+    # Production runs SELF under the control work_resume activates with the
+    # persisted SelfWorkSource the participation admission wrote.
+    self_source = SelfWorkSource(
+        origin="self_initiative",
+        principal_kind="self",
+        initiative_run_id=actor.initiative_run_id,
+        conversation_id=scope.id,
+        generation=scope.generation,
+        space_id=scene.env.space,
+        presence_id=scene.env.presence,
+        bot_user_id="80001",
+        actor_user_id="",
+        instruction=actor.instruction,
+        delivery_contract="return_to_caller",
+        group_id="20001",
     )
+    async with activate_work(
+        WorkRepository(database),
+        scope.id,
+        scope.generation,
+        f"initiative:{actor.initiative_run_id}",
+        self_source,
+        validate,
+        deployment=WorkDeployment(),
+    ):
+        await chat.generate_self_initiative(
+            trigger=SelfInitiativeTrigger(
+                run_id=actor.initiative_run_id,
+                conversation_id=scope.id,
+                generation=scope.generation,
+                space_id=scene.env.space,
+                presence_id=scene.env.presence,
+                group_id="20001",
+                bot_user_id="80001",
+                instruction=actor.instruction,
+            ),
+            runtime=config,
+            turn_token=token,
+            turn_snapshot=snapshot,
+            before_model_request=validate,
+            source_runtime=runtime(actor, scene.env),
+        )
     turn = capture_episodes(scene.provider.requests[start : start + 1])
 
     assert turn.index_ids == [ids["g_ep"], ids["s_ep"]]
@@ -1201,7 +1231,7 @@ async def test_g19_subagent_requests_carry_no_index(database, tmp_path):
     from yuki.runtime.work_repository import WorkRepository
 
     scene, ids = await _entry_scene(database, tmp_path)
-    database.subagents_enabled = True
+    redeploy(scene.chat, subagents_enabled=True)
     script = {"phase": "accept", "child": None}
     children: list = []
 
@@ -1370,9 +1400,9 @@ async def test_g21_untitled_and_multiline_titles_and_backfill(scene):
     """Case 21: save_memory episodes render untitled; titles fold; backfill rules hold."""
     from tests.support.model_executor import InjectedModelExecutor
 
+    from yuki.concurrency import ConcurrencyManager
     from yuki.memory.dream.repository import fact_signature
     from yuki.memory.episode_titles import EpisodeTitles
-    from yuki.services.concurrency import ConcurrencyManager
 
     a1 = await scene.event("private:A", "A", "周末去公园散步了", key="a1")
     folded = await scene.episode(

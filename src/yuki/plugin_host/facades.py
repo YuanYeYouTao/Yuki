@@ -22,13 +22,11 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 from uuid import UUID
 
 from pydantic import PrivateAttr
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.adapters.onebot.sender import parse_onebot_send_receipt
 from yuki.admin.config_service import RuntimeConfigService
-from yuki.admin.control_resolution import ControlAccess
-from yuki.admin.models import ControlAuditRef, RuntimeConfigSnapshot
+from yuki.admin.models import RuntimeConfigSnapshot
 from yuki.automation.models import AutomationRecord
 from yuki.automation.service import AutomationService
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
@@ -53,7 +51,7 @@ from yuki.memory.enums import (
 from yuki.memory.models import MemoryEntityTarget
 from yuki.memory.mutation.models import MemoryMutationRequestBasis
 from yuki.memory.service import MemoryFactService
-from yuki.persistence.database import write_failure_committed, write_failure_phase
+from yuki.persistence.database import Database, write_failure_committed, write_failure_phase
 from yuki.persistence.repositories import (
     EventLedgerRepository,
     GroupSettingsRepository,
@@ -153,6 +151,7 @@ from yuki.persistence.scoped_event_uow import prepare_append
 from yuki.plugin_host.main_turn import close_plugin_main_tasks
 from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
+from yuki.runtime.work_source import PluginInvocationWorkSource, WorkSource, parse_work_source
 from yuki.social.confirmed_content import content_sources_retained
 from yuki.social.service import SocialContext
 from yuki_plugin_sdk.results import PluginResult
@@ -262,7 +261,9 @@ def _agent_result(
     return projected
 
 
-def _owned_work_result(row: Mapping[str, Any], source: Mapping[str, Any]) -> _HostWorkResult:
+def _owned_work_result(
+    row: Mapping[str, Any], source: PluginInvocationWorkSource
+) -> _HostWorkResult:
     checkpoint = json.loads(row["checkpoint_json"])
     result = _agent_result(
         AgentRunResult(
@@ -272,7 +273,7 @@ def _owned_work_result(row: Mapping[str, Any], source: Mapping[str, Any]) -> _Ho
             work_id=row["id"],
             work_state=row["state"],
         ),
-        source.get("allowed_tools", ()),
+        source.allowed_tools or (),
         reason=checkpoint.get("reason", row.get("reason")),
     )
     # These are query displays, not new dispatches by this callback.
@@ -295,7 +296,7 @@ class PluginInvocation:
     bot_user_id: str
     actor_person_id: str | None = None
     actor: ToolActor | None = field(default=None, repr=False)
-    execution_source: dict[str, Any] | None = field(default=None, repr=False)
+    execution_source: WorkSource | None = field(default=None, repr=False)
     inbound: InboundMessage | None = field(default=None, repr=False)
     gateway: OneBotFacadeGateway | None = field(default=None, repr=False)
     runtime_config: RuntimeConfigSnapshot | None = field(default=None, repr=False)
@@ -309,31 +310,71 @@ class PluginInvocation:
     # Host-only persisted callback key, never supplied through the public SDK.
     delivery_identity: str | None = None
 
+    @classmethod
+    def from_inbound(
+        cls,
+        inbound: InboundMessage,
+        *,
+        plugin_id: str,
+        origin: TurnOrigin,
+        actor_user_id: str,
+        bot_user_id: str,
+        actor: ToolActor | None = None,
+        execution_source: WorkSource | None = None,
+        gateway: OneBotFacadeGateway | None = None,
+        runtime_config: RuntimeConfigSnapshot | None = None,
+        source_event_id: int | None = None,
+        legacy_conversation_key: str | None = None,
+    ) -> PluginInvocation:
+        """Take the identity the Host stamped on one real inbound event."""
+
+        return cls(
+            plugin_id=plugin_id,
+            origin=origin,
+            actor_user_id=actor_user_id,
+            bot_user_id=bot_user_id,
+            actor_person_id=inbound.person_id,
+            actor=actor,
+            execution_source=execution_source,
+            inbound=inbound,
+            gateway=gateway,
+            runtime_config=runtime_config,
+            source_event_id=inbound.source_event_id if source_event_id is None else source_event_id,
+            legacy_conversation_key=inbound.legacy_conversation_key or legacy_conversation_key,
+            person_id=inbound.person_id,
+            space_id=inbound.space_id,
+            conversation_id=inbound.conversation_id,
+            presence_id=inbound.presence_id,
+            platform=inbound.platform,
+        )
+
     def __post_init__(self) -> None:
         if not self.plugin_id or not self.bot_user_id:
             raise ValueError("plugin invocation identity fields cannot be empty")
-        if self.inbound is not None:
-            object.__setattr__(self, "platform", self.inbound.platform)
-            if self.inbound.sender.user_id != self.actor_user_id:
-                raise ValueError("plugin invocation actor must match the real inbound sender")
-            if self.inbound.bot_user_id and self.inbound.bot_user_id != self.bot_user_id:
-                raise ValueError("plugin invocation bot must match the real inbound event")
-        if self.inbound is not None:
-            anchor = self.inbound.source_event_id
-            if anchor is not None:
-                if self.source_event_id is not None and self.source_event_id != anchor:
-                    raise ValueError("plugin invocation event anchor mismatch")
-                object.__setattr__(self, "source_event_id", anchor)
-            projection = projection_from_inbound(self.inbound)
-            object.__setattr__(self, "actor_person_id", self.inbound.person_id)
-            object.__setattr__(self, "person_id", projection.person_id)
-            object.__setattr__(self, "space_id", projection.space_id)
-            object.__setattr__(self, "conversation_id", projection.conversation_id)
-            object.__setattr__(self, "presence_id", projection.presence_id)
-            if projection.conversation_key:
-                object.__setattr__(self, "legacy_conversation_key", projection.conversation_key)
-        elif self.actor is not None:
-            object.__setattr__(self, "platform", self.actor.platform)
+        inbound = self.inbound
+        if inbound is None:
+            if self.actor is not None and self.platform != self.actor.platform:
+                raise ValueError("plugin invocation platform must match its actor")
+            return
+        if inbound.sender.user_id != self.actor_user_id:
+            raise ValueError("plugin invocation actor must match the real inbound sender")
+        if inbound.bot_user_id and inbound.bot_user_id != self.bot_user_id:
+            raise ValueError("plugin invocation bot must match the real inbound event")
+        if inbound.source_event_id is not None and self.source_event_id != inbound.source_event_id:
+            raise ValueError("plugin invocation event anchor mismatch")
+        if (
+            self.platform != inbound.platform
+            or self.actor_person_id != inbound.person_id
+            or self.person_id != inbound.person_id
+            or self.space_id != inbound.space_id
+            or self.conversation_id != inbound.conversation_id
+            or self.presence_id != inbound.presence_id
+            or (
+                inbound.legacy_conversation_key
+                and self.legacy_conversation_key != inbound.legacy_conversation_key
+            )
+        ):
+            raise ValueError("plugin invocation identity must match the real inbound event")
 
     def scope(self) -> ConversationScope:
         if self.current_group_id is not None:
@@ -380,34 +421,39 @@ class PluginInvocation:
         return self.scope().key
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, kw_only=True)
 class PluginFacadeServices:
-    """Private dependency bundle; never returned through PluginContext."""
+    """Private dependency bundle; never returned through PluginContext.
+
+    ``web_provider`` and ``vision`` are ``None`` when the deployment does not
+    configure web search or vision.
+    """
 
     approval_revision: str = ""
-    ledger: EventLedgerRepository | None = None
-    social: SocialService | None = None
-    people: PeopleRepository | None = None
-    groups: GroupSettingsRepository | None = None
-    memories: MemoryFactService | None = None
-    memory_context: MemoryContextService | None = None
-    memory_admin: MemoryAdminService | None = None
-    runtime_config: RuntimeConfigService | None = None
-    agent_runner: AgentRunner | None = None
-    web_provider: WebSearchProvider | None = None
-    vision: VisionService | None = None
-    automation: AutomationService | None = None
-    storage: BoundStorageFacade | None = None
-    config_factory: ConfigFacadeFactory | None = None
-    secrets: BoundSecretsFacade | None = None
-    http: BoundHttpFacade | None = None
-    agent_sessions_factory: AgentSessionFacadeFactory | None = None
-    events: PluginEventBus | None = None
-    audit: PluginAuditService | None = None
-    notifications: PluginNotificationRepository | None = None
-    notification_wake: Callable[[], None] | None = None
-    media_artifacts: PluginMediaArtifactStore | None = None
-    native_media: NativeMediaPreparer | None = None
+    database: Database
+    ledger: EventLedgerRepository
+    social: SocialService
+    people: PeopleRepository
+    groups: GroupSettingsRepository
+    memories: MemoryFactService
+    memory_context: MemoryContextService
+    memory_admin: MemoryAdminService
+    runtime_config: RuntimeConfigService
+    agent_runner: AgentRunner
+    web_provider: WebSearchProvider | None
+    vision: VisionService | None
+    automation: AutomationService
+    storage: BoundStorageFacade
+    config_factory: ConfigFacadeFactory
+    secrets: BoundSecretsFacade
+    http: BoundHttpFacade
+    agent_sessions_factory: AgentSessionFacadeFactory
+    events: PluginEventBus
+    audit: PluginAuditService
+    notifications: PluginNotificationRepository
+    notification_wake: Callable[[], None]
+    media_artifacts: PluginMediaArtifactStore
+    native_media: NativeMediaPreparer
     media_storage_mb: int = 10
 
 
@@ -503,7 +549,7 @@ class HostPluginContext:
         *,
         plugin_id: str,
         approved_permissions: Iterable[PluginPermission],
-        services: PluginFacadeServices | None = None,
+        services: PluginFacadeServices,
         features: Iterable[str] = DEFAULT_FEATURES,
         scheduler_task_limit: int = 4,
     ) -> None:
@@ -514,7 +560,7 @@ class HostPluginContext:
         self._plugin_id = plugin_id
         self._closed = False
         self._approved_permissions = frozenset(approved_permissions)
-        self._services = services or PluginFacadeServices()
+        self._services = services
         self._logger = logging.getLogger(f"yuki.plugin.{plugin_id}")
         self._features = FeatureRegistry(features)
         self._messages = _MessageFacade(self)
@@ -647,27 +693,46 @@ class HostPluginContext:
 
         inbound = runtime.inbound
         actor = runtime.require_actor()
-        invocation = PluginInvocation(
-            plugin_id=plugin_id,
-            origin=TurnOrigin(runtime.origin),
-            actor_user_id=actor.user_id,
-            actor_person_id=actor.person_id,
-            actor=actor,
-            execution_source=cast(dict[str, Any] | None, getattr(runtime, "sandbox_source", None)),
-            bot_user_id=actor.bot_user_id,
-            inbound=inbound,
-            legacy_conversation_key=getattr(runtime, "conversation_key", None),
-            person_id=getattr(runtime, "person_id", None),
-            space_id=getattr(runtime, "space_id", None),
-            conversation_id=actor.conversation_id,
-            presence_id=actor.presence_id,
-            source_event_id=actor.event_id,
-            runtime_config=cast(
-                RuntimeConfigSnapshot | None,
-                getattr(runtime, "runtime_config", None),
-            ),
+        execution_source = cast(WorkSource | None, getattr(runtime, "sandbox_source", None))
+        runtime_config = cast(
+            RuntimeConfigSnapshot | None,
+            getattr(runtime, "runtime_config", None),
         )
-        return self.bind(invocation)
+        legacy_conversation_key = getattr(runtime, "conversation_key", None)
+        if inbound is not None:
+            return self.bind(
+                PluginInvocation.from_inbound(
+                    inbound,
+                    plugin_id=plugin_id,
+                    origin=TurnOrigin(runtime.origin),
+                    actor_user_id=actor.user_id,
+                    bot_user_id=actor.bot_user_id,
+                    actor=actor,
+                    execution_source=execution_source,
+                    runtime_config=runtime_config,
+                    source_event_id=actor.event_id,
+                    legacy_conversation_key=legacy_conversation_key,
+                )
+            )
+        return self.bind(
+            PluginInvocation(
+                plugin_id=plugin_id,
+                origin=TurnOrigin(runtime.origin),
+                actor_user_id=actor.user_id,
+                actor_person_id=actor.person_id,
+                actor=actor,
+                execution_source=execution_source,
+                bot_user_id=actor.bot_user_id,
+                legacy_conversation_key=legacy_conversation_key,
+                person_id=getattr(runtime, "person_id", None),
+                space_id=getattr(runtime, "space_id", None),
+                conversation_id=actor.conversation_id,
+                presence_id=actor.presence_id,
+                source_event_id=actor.event_id,
+                runtime_config=runtime_config,
+                platform=actor.platform,
+            )
+        )
 
     def _validate_binding(self, invocation: PluginInvocation) -> None:
         if invocation.plugin_id != self._plugin_id:
@@ -687,8 +752,8 @@ class HostPluginContext:
         """Host bridge for an explicitly returned SDK handle under this invocation."""
         invocation = self._require(PluginPermission.MEDIA_ARTIFACT_CREATE)
         assert invocation is not None
-        store = _require_service(self._services.media_artifacts, "plugin media artifacts")
-        preparer = _require_service(self._services.native_media, "native media")
+        store = self._services.media_artifacts
+        preparer = self._services.native_media
         images: list[ChatImage] = []
         for handle in dict.fromkeys(handles):
             original, data = await store.read_owned(
@@ -721,7 +786,7 @@ class HostPluginContext:
     async def _validate_selected_media(self, images: tuple[ChatImage, ...]) -> None:
         """Recheck the original owned dependency, never an archived derivative alone."""
         self._require(PluginPermission.MEDIA_ARTIFACT_CREATE)
-        store = _require_service(self._services.media_artifacts, "plugin media artifacts")
+        store = self._services.media_artifacts
         versions = {}
         for image in images:
             if image.plugin_id != self.plugin_id or not image.plugin_media_handle:
@@ -800,17 +865,8 @@ class HostPluginContext:
     async def _is_real_superuser(
         self, invocation: PluginInvocation, *, session: AsyncSession | None = None
     ) -> bool:
-        ledger = self._services.ledger
-        if ledger is None:
-            return False
-        async with optional_session(ledger._database, session, write=False) as reader:
+        async with optional_session(self._services.database, session, write=False) as reader:
             return await person_is_superuser(reader, invocation.actor_person_id)
-
-    def _control_access(self) -> ControlAccess:
-        people = self._services.people
-        if people is None:
-            raise PluginPermissionError("control principal cannot be resolved")
-        return ControlAccess(people._database)
 
     async def _require_user_scope(
         self,
@@ -827,11 +883,10 @@ class HostPluginContext:
             if invocation.actor
             else ()
         )
-        ledger = self._services.ledger
         same_actor = normalized == invocation.actor_person_id
         same_mentioned = normalized in mentioned
-        if ledger is not None and not same_actor and not same_mentioned:
-            async with optional_session(ledger._database, session, write=False) as reader:
+        if not same_actor and not same_mentioned:
+            async with optional_session(self._services.database, session, write=False) as reader:
                 same_actor = bool(
                     invocation.actor_person_id
                     and await same_person_id(reader, normalized, invocation.actor_person_id)
@@ -871,10 +926,7 @@ class HostPluginContext:
         success: bool,
         error_category: str | None = None,
     ) -> None:
-        audit = self._services.audit
-        if audit is None:
-            return
-        await audit.record(
+        await self._services.audit.record(
             plugin_id=self._plugin_id,
             actor_user_id=invocation.actor_user_id,
             operation=operation,
@@ -942,17 +994,15 @@ class _MessageFacade:
         invocation = self._host._require(PluginPermission.MESSAGE_REPLY_READ)
         assert invocation is not None
         inbound = invocation.inbound
-        ledger = self._host._services.ledger
         if (
             inbound is None
             or inbound.reply_to_event_id is None
             or invocation.conversation_id is None
             or inbound.conversation_id != invocation.conversation_id
-            or ledger is None
         ):
             return None
-        async with ledger._database.read_session() as session:
-            await session.execute(text("BEGIN"))
+        ledger = self._host._services.ledger
+        async with self._host._services.database.read_session() as session:
             conversation = await session.get(CanonicalConversationModel, invocation.conversation_id)
             if conversation is None:
                 return None
@@ -980,12 +1030,11 @@ class _MessageFacade:
     ) -> tuple[CurrentMessage, ...]:
         invocation = self._host._require(PluginPermission.MESSAGE_HISTORY_READ)
         assert invocation is not None
-        ledger = _require_service(self._host._services.ledger, "message history")
+        ledger = self._host._services.ledger
         if limit <= 0 or (cursor is not None and cursor <= 0):
             raise ValueError("history limit and cursor must be positive")
 
-        async with ledger._database.read_session() as session:
-            await session.execute(text("BEGIN"))
+        async with self._host._services.database.read_session() as session:
             conversation = await session.get(CanonicalConversationModel, invocation.conversation_id)
             if conversation is None:
                 raise PluginPermissionError("message conversation is unavailable")
@@ -1105,7 +1154,7 @@ class _PeopleFacade:
         invocation = self._host._require(PluginPermission.PERSON_ALIAS_READ)
         assert invocation is not None
         target = await self._host._require_user_scope(invocation, user_id)
-        people = _require_service(self._host._services.people, "people")
+        people = self._host._services.people
         return await people.aliases(target, limit=20)
 
     async def add_alias(self, user_id: str, alias: str) -> PluginResult:
@@ -1123,7 +1172,7 @@ class _PeopleFacade:
         invocation: PluginInvocation,
         user_id: str,
     ) -> Mapping[str, JsonValue] | None:
-        people = _require_service(self._host._services.people, "people")
+        people = self._host._services.people
         row = await people.get(person_id=user_id, space_id=invocation.space_id)
         if row is None:
             return None
@@ -1161,7 +1210,7 @@ class _GroupFacade:
         invocation = self._host._require(PluginPermission.GROUP_MEMBERS_READ)
         assert invocation is not None
         target = await self._host._require_group_scope(invocation, group_id)
-        social = _require_service(self._host._services.social, "social")
+        social = self._host._services.social
         assert invocation.conversation_id is not None
         actor = _invocation_actor(invocation)
 
@@ -1201,7 +1250,7 @@ class _GroupFacade:
         assert invocation is not None
         await self._host._require_privileged(invocation)
         target = await self._host._require_group_scope(invocation, group_id)
-        groups = _require_service(self._host._services.groups, "group settings")
+        groups = self._host._services.groups
         if not isinstance(value, bool):
             raise ValueError("group setting value must be boolean")
         if key == "enabled":
@@ -1219,7 +1268,7 @@ class _GroupFacade:
         return PluginResult(data={"group": _group_record(row)})
 
     async def _get(self, group_id: str) -> Mapping[str, JsonValue] | None:
-        groups = _require_service(self._host._services.groups, "group settings")
+        groups = self._host._services.groups
         row = await groups.get(group_id)
         return _group_record(row) if row is not None else None
 
@@ -1235,9 +1284,8 @@ class _MemoryFacade:
     ) -> tuple[Mapping[str, JsonValue], ...]:
         invocation = self._host._require(PluginPermission.MEMORY_PERSON_READ)
         assert invocation is not None
-        memories = _require_service(self._host._services.memories, "memory")
+        memories = self._host._services.memories
         async with memories.repository.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             target = await self._host._require_user_scope(invocation, user_id, session=session)
             rows = await memories.list_person(
                 person_id=target, limit=_bounded_limit(limit, maximum=100), session=session
@@ -1251,9 +1299,8 @@ class _MemoryFacade:
     ) -> tuple[Mapping[str, JsonValue], ...]:
         invocation = self._host._require(PluginPermission.MEMORY_GROUP_READ)
         assert invocation is not None
-        memories = _require_service(self._host._services.memories, "memory")
+        memories = self._host._services.memories
         async with memories.repository.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             target = await self._host._require_group_scope(invocation, group_id, session=session)
             rows = await memories.list_group(
                 space_id=target, limit=_bounded_limit(limit, maximum=100), session=session
@@ -1289,7 +1336,7 @@ class _MemoryFacade:
             )
         else:
             raise ValueError("memory search scope_type must be person or group")
-        service = _require_service(self._host._services.memory_context, "memory retrieval")
+        service = self._host._services.memory_context
 
         result = await MemoryQueryPlane(service).read(
             MemoryReadConsumer.PLUGIN,
@@ -1331,7 +1378,7 @@ class _MemoryFacade:
         if scope_type != "person":
             return _unavailable("group memory writes need a reviewed group-memory service")
         target = str(UUID(subject_id))
-        memories = _require_service(self._host._services.memories, "memory")
+        memories = self._host._services.memories
         if await self._host._is_real_superuser(invocation):
             target = await self._host._require_user_scope(invocation, target)
         else:
@@ -1341,7 +1388,7 @@ class _MemoryFacade:
                 raise PluginPermissionError("plugins may only write the current person's memory")
         normalized = _bounded_text(content, maximum=4_000, field_name="content")
         _validate_memory_metadata(invocation, source_type, confidence, source_event_ids)
-        service = _require_service(self._host._services.memory_admin, "memory mutation")
+        service = self._host._services.memory_admin
         row = await service.add_memory(
             _memory_mutation_subject(
                 invocation,
@@ -1376,7 +1423,7 @@ class _MemoryFacade:
         numeric_id = _person_memory_id(memory_id)
         if confidence is not None and not 0 <= confidence <= 1:
             raise ValueError("confidence must be between zero and one")
-        memories = _require_service(self._host._services.memories, "memory")
+        memories = self._host._services.memories
         current = await memories.get_fact(numeric_id)
         corrected = None
         if current is not None and await memories.person_owns_fact(
@@ -1384,7 +1431,7 @@ class _MemoryFacade:
             actor_person_id=invocation.actor_person_id,
         ):
             expected = _bounded_text(content, maximum=4_000, field_name="content")
-            service = _require_service(self._host._services.memory_admin, "memory mutation")
+            service = self._host._services.memory_admin
             corrected = await service.correct_fact(
                 _memory_mutation_subject(
                     invocation,
@@ -1417,7 +1464,7 @@ class _MemoryFacade:
         )
         assert invocation is not None
         numeric_id = _person_memory_id(memory_id)
-        memories = _require_service(self._host._services.memories, "memory")
+        memories = self._host._services.memories
         current = await memories.get_fact(numeric_id)
         if current is None or not await memories.person_owns_fact(
             current,
@@ -1425,7 +1472,7 @@ class _MemoryFacade:
         ):
             changed = False
         else:
-            service = _require_service(self._host._services.memory_admin, "memory mutation")
+            service = self._host._services.memory_admin
             changed = await service.invalidate_fact(
                 _memory_mutation_subject(
                     invocation,
@@ -1458,22 +1505,22 @@ class _AgentFacade:
         if self._host._closed:
             raise PluginPermissionError("plugin Host is closed")
 
-        ledger = _require_service(self._host._services.ledger, "event ledger")
-        row = await WorkRepository(ledger._database).get(work_id)
+        database = self._host._services.database
+        row = await WorkRepository(database).get(work_id)
         if row is None:
             return PluginResult(ok=False, error_code="work_not_found_or_archived")
-        source = json.loads(row["source_json"])
+        source = parse_work_source(row["source_json"])
         if (
-            source.get("owner") != "plugin_invocation"
-            or source.get("plugin_id") != self._host.plugin_id
+            not isinstance(source, PluginInvocationWorkSource)
+            or source.plugin_id != self._host.plugin_id
         ):
             raise PluginPermissionError("plugin does not own this work")
-        if source.get("approval_revision") != self._host._services.approval_revision:
+        if source.approval_revision != self._host._services.approval_revision:
             raise PluginPermissionError("plugin approved version changed")
-        permission = PluginPermission(source["permission"])
+        permission = PluginPermission(source.permission)
         self._host._require(permission, require_invocation=False)
 
-        async with ledger._database.read_session() as session:
+        async with database.read_session() as session:
             conversation = await session.get(CanonicalConversationModel, row["conversation_id"])
         if conversation is None or conversation.generation != row["generation"]:
             return _agent_result(
@@ -1484,14 +1531,14 @@ class _AgentFacade:
                     work_id=work_id,
                     work_state="cancelled",
                 ),
-                source.get("allowed_tools", ()),
+                source.allowed_tools or (),
             )
         checkpoint = json.loads(row["checkpoint_json"])
         if checkpoint.get("archived"):
             return PluginResult(ok=False, error_code="work_archived", data={"work_id": work_id})
         return _owned_work_result(row, source)
 
-    async def resume(self, work_id: str, text: str, *, request_id: str) -> PluginResult:
+    async def resume(self, work_id: str, text: str, *, request_id: str) -> PluginResult:  # noqa: C901
         """Append an owned answer to the same work; never reset its budget/history."""
         current = await self.result(work_id)
         if not current.ok or current.data.get("state") in {"completed", "cancelled", "failed"}:
@@ -1500,8 +1547,7 @@ class _AgentFacade:
             raise ValueError("text must contain 1 to 12000 characters")
         request_id = _bounded_text(request_id, maximum=128, field_name="request_id")
 
-        ledger = _require_service(self._host._services.ledger, "event ledger")
-        repository = WorkRepository(ledger._database)
+        repository = WorkRepository(self._host._services.database)
         row = await repository.get(work_id)
         if row is None:
             return PluginResult(ok=False, error_code="work_not_found_or_archived")
@@ -1525,7 +1571,7 @@ class _AgentFacade:
                 await repository.release(lease)
             except asyncio.CancelledError:
                 raise
-            except Exception as cleanup_error:
+            except Exception as cleanup_error:  # noqa: BLE001
                 original_error.add_note(
                     f"plugin input lease release failed: {type(cleanup_error).__name__}"
                 )
@@ -1544,7 +1590,7 @@ class _AgentFacade:
                 await repository.release(lease)
             except asyncio.CancelledError:
                 raise
-            except Exception as cleanup_error:
+            except Exception as cleanup_error:  # noqa: BLE001
                 self._host.logger.warning(
                     "plugin_work_input_lease_release_failed category=%s",
                     type(cleanup_error).__name__,
@@ -1598,10 +1644,7 @@ class _AgentSessionsFacade:
     def _bound(self) -> BoundAgentSessionFacade:
         invocation = self._host._require(PluginPermission.AGENT_SESSION)
         assert invocation is not None
-        factory = _require_service(
-            self._host._services.agent_sessions_factory,
-            "plugin Agent sessions",
-        )
+        factory = self._host._services.agent_sessions_factory
         return factory(invocation)
 
 
@@ -1612,7 +1655,9 @@ class _WebFacade:
     async def search(self, query: str) -> PluginResult:
         invocation = self._host._require(PluginPermission.WEB_SEARCH)
         assert invocation is not None
-        provider = _require_service(self._host._services.web_provider, "web search")
+        provider = self._host._services.web_provider
+        if provider is None:
+            raise FeatureUnavailableError("web search service is unavailable")
         runtime = await _runtime_snapshot(self._host, invocation)
         try:
             response = await provider.search(
@@ -1638,7 +1683,9 @@ class _WebFacade:
 
     async def read(self, url: str, question: str = "") -> PluginResult:
         self._host._require(PluginPermission.WEB_READ)
-        provider = _require_service(self._host._services.web_provider, "web read")
+        provider = self._host._services.web_provider
+        if provider is None:
+            raise FeatureUnavailableError("web read service is unavailable")
         try:
             source = await provider.extract(
                 normalize_public_url(url),
@@ -1673,7 +1720,7 @@ class _HttpFacade:
             ),
             require_invocation=False,
         )
-        facade = _require_service(self._host._services.http, "plugin HTTP")
+        facade = self._host._services.http
         return await facade.request(
             method,
             url,
@@ -1697,7 +1744,9 @@ class _VisionFacade:
                 error_code="vision.no_current_media",
                 detail="the trusted current event contains no image",
             )
-        service = _require_service(self._host._services.vision, "vision")
+        service = self._host._services.vision
+        if service is None:
+            raise FeatureUnavailableError("vision service is unavailable")
         runtime = await _runtime_snapshot(self._host, invocation)
         try:
             observation = await service.analyze(
@@ -1761,7 +1810,7 @@ class _MediaFacade:
             mutation=True,
             require_invocation=False,
         )
-        store = _require_service(self._host._services.media_artifacts, "plugin media artifacts")
+        store = self._host._services.media_artifacts
         return await store.create(
             plugin_id=self._host.plugin_id,
             data=data,
@@ -1790,13 +1839,9 @@ class _NotificationFacade:
                 PluginPermission.NOTIFICATION_AGENT,
                 require_invocation=False,
             )
-        repository = _require_service(
-            self._host._services.notifications,
-            "plugin notifications",
-        )
+        repository = self._host._services.notifications
         receipt = await repository.publish(plugin_id=self._host.plugin_id, request=request)
-        if self._host._services.notification_wake is not None:
-            self._host._services.notification_wake()
+        self._host._services.notification_wake()
         return receipt
 
     async def grant_target(
@@ -1813,10 +1858,7 @@ class _NotificationFacade:
         await self._host._require_privileged(invocation)
         if bot_user_id and bot_user_id != invocation.bot_user_id:
             raise PluginPermissionError("grant bot must match the current connected bot")
-        repository = _require_service(
-            self._host._services.notifications,
-            "plugin notifications",
-        )
+        repository = self._host._services.notifications
         selected = (
             target.model_copy(update={"conversation_id": invocation.conversation_id})
             if target.conversation_id is None
@@ -1842,10 +1884,7 @@ class _NotificationFacade:
         )
         assert invocation is not None
         await self._host._require_privileged(invocation)
-        repository = _require_service(
-            self._host._services.notifications,
-            "plugin notifications",
-        )
+        repository = self._host._services.notifications
         return await repository.revoke_target(plugin_id=self._host.plugin_id, target=target)
 
     async def list_grants(self) -> tuple[BackgroundTargetGrantView, ...]:
@@ -1853,10 +1892,7 @@ class _NotificationFacade:
             PluginPermission.NOTIFICATION_PUBLISH,
             require_invocation=False,
         )
-        repository = _require_service(
-            self._host._services.notifications,
-            "plugin notifications",
-        )
+        repository = self._host._services.notifications
         return await repository.list_grants(self._host.plugin_id)
 
     async def status(self) -> Mapping[str, int]:
@@ -1864,10 +1900,7 @@ class _NotificationFacade:
             PluginPermission.NOTIFICATION_PUBLISH,
             require_invocation=False,
         )
-        repository = _require_service(
-            self._host._services.notifications,
-            "plugin notifications",
-        )
+        repository = self._host._services.notifications
         return await repository.counts(self._host.plugin_id)
 
 
@@ -1878,7 +1911,7 @@ class _AutomationFacade:
     async def list_current_owner(self) -> tuple[Mapping[str, JsonValue], ...]:
         invocation = self._host._require(PluginPermission.AUTOMATION_READ)
         assert invocation is not None
-        service = _require_service(self._host._services.automation, "automation")
+        service = self._host._services.automation
         rows = await service.list_for_actor(_invocation_actor(invocation))
         return tuple(_automation_record(row) for row in rows)
 
@@ -1894,7 +1927,7 @@ class _AutomationFacade:
             mutation=True,
         )
         assert invocation is not None
-        service = _require_service(self._host._services.automation, "automation")
+        service = self._host._services.automation
         actor = _invocation_actor(invocation)
         request_id = _bounded_text(request_id, maximum=128, field_name="request_id")
         identity = (
@@ -1921,7 +1954,7 @@ class _AutomationFacade:
     ) -> PluginResult:
         invocation = self._host._require(PluginPermission.AUTOMATION_MANAGE_SELF, mutation=True)
         assert invocation is not None
-        service = _require_service(self._host._services.automation, "automation")
+        service = self._host._services.automation
         row = await service.update_task(
             int(task_id),
             dict(task),
@@ -1950,7 +1983,7 @@ class _AutomationFacade:
             numeric_id = int(task_id)
         except ValueError as exc:
             raise ValueError("task_id must be an integer") from exc
-        service = _require_service(self._host._services.automation, "automation")
+        service = self._host._services.automation
         method = {"pause": service.pause, "resume": service.resume, "cancel": service.cancel}[
             operation
         ]
@@ -2002,7 +2035,7 @@ class _ConfigFacade:
         await facade.set(key, value, scope_type=scope_type, scope_id=scope_id)
 
     def _bound(self, invocation: PluginInvocation | None) -> BoundConfigFacade:
-        factory = _require_service(self._host._services.config_factory, "plugin config")
+        factory = self._host._services.config_factory
         return factory(
             invocation.actor_person_id if invocation is not None else None,
             invocation.space_id if invocation is not None else None,
@@ -2014,10 +2047,10 @@ class _SecretsFacade:
         self._host = host
 
     def configured(self, name: str) -> bool:
-        return _require_service(self._host._services.secrets, "plugin secrets").configured(name)
+        return self._host._services.secrets.configured(name)
 
     def get(self, name: str) -> str:
-        return _require_service(self._host._services.secrets, "plugin secrets").get(name)
+        return self._host._services.secrets.get(name)
 
 
 class _StorageFacade:
@@ -2029,7 +2062,7 @@ class _StorageFacade:
             PluginPermission.STORAGE_PRIVATE,
             require_invocation=False,
         )
-        return _require_service(self._host._services.storage, "plugin storage")
+        return self._host._services.storage
 
     async def get(self, namespace: str, key: str) -> JsonValue:
         return await self._bound().get(namespace, key)
@@ -2379,7 +2412,7 @@ class _EventPublisher:
             PluginPermission.EVENT_SUBSCRIBE,
             require_invocation=False,
         )
-        bus = _require_service(self._host._services.events, "plugin events")
+        bus = self._host._services.events
         payload = {"source_plugin_id": self._host.plugin_id, **dict(event.payload)}
         await bus.publish(event.model_copy(update={"payload": payload}))
 
@@ -2390,7 +2423,7 @@ async def _runtime_snapshot(
 ) -> RuntimeConfigSnapshot:
     if invocation.runtime_config is not None:
         return invocation.runtime_config
-    service = _require_service(host._services.runtime_config, "runtime configuration")
+    service = host._services.runtime_config
     return await service.snapshot(
         user_id=invocation.actor_person_id,
         group_id=invocation.space_id,
@@ -2401,7 +2434,7 @@ async def _agent_dependencies(
     host: HostPluginContext,
     invocation: PluginInvocation,
 ) -> tuple[AgentRunner, AgentRuntime]:
-    runner = _require_service(host._services.agent_runner, "LLM/Agent")
+    runner = host._services.agent_runner
     runtime = await _runtime_snapshot(host, invocation)
     return runner, AgentRuntime(
         origin=TurnOrigin.PLUGIN_SESSION,
@@ -2434,7 +2467,7 @@ async def _agent_context(
         raise PluginPermissionError("current_group context requires a real group turn")
     if not invocation.actor_person_id:
         return f" Current Space id={invocation.space_id}." if profile == "current_group" else ""
-    people = _require_service(host._services.people, "people")
+    people = host._services.people
     person = await people.get(
         person_id=invocation.actor_person_id,
         space_id=invocation.space_id if profile == "current_group" else None,
@@ -2450,7 +2483,7 @@ async def _agent_context(
     return context
 
 
-async def _send_social(
+async def _send_social(  # noqa: C901
     host: HostPluginContext,
     invocation: PluginInvocation,
     target_type: str,
@@ -2461,7 +2494,7 @@ async def _send_social(
 ) -> PluginResult:
     """Use the shared Social effect with the original callback/call identity."""
 
-    social = _require_service(host._services.social, "social delivery")
+    social = host._services.social
     state = _CURRENT_DELIVERY.get()
     if state is None or invocation.conversation_id is None:
         return _unavailable("SDK delivery requires a durable canonical invocation")
@@ -2510,7 +2543,7 @@ async def _send_social(
                     raise SocialError("idempotency_conflict")
                 result = await social.replay_send(args, context)
             if result is None:
-                media = _require_service(host._services.media_artifacts, "plugin media artifacts")
+                media = host._services.media_artifacts
                 original, data = await media.read_owned(
                     plugin_id=host.plugin_id,
                     handle_id=media_reference,
@@ -2568,7 +2601,7 @@ async def _send_social(
         return projected
 
 
-async def _send_onebot(
+async def _send_onebot(  # noqa: C901, PLR0912
     host: HostPluginContext,
     invocation: PluginInvocation,
     action: str,
@@ -2578,21 +2611,22 @@ async def _send_onebot(
     privileged: bool = False,
 ) -> PluginResult:
     ledger = host._services.ledger
+    database = host._services.database
     state = _CURRENT_DELIVERY.get()
-    if ledger is None or state is None or not invocation.conversation_id:
+    if state is None or not invocation.conversation_id:
         return _unavailable("SDK delivery requires a durable canonical invocation")
     if invocation.platform != "qq":
         raise PluginPermissionError("OneBot extensions require an original QQ entry")
     # Keep per-callback call ordinals ordered even when plugin code uses gather().
     async with state.lock:
         call_id = state.next_call()
-        prior = await SocialOperationRepository(ledger._database).find(state.identity, call_id)
+        prior = await SocialOperationRepository(database).find(state.identity, call_id)
         if prior is None or prior.status is OperationStatus.PREPARED:
             if privileged:
                 await host._require_privileged(invocation)
             await _validate_onebot_scope(host, invocation, cast(Mapping[str, JsonValue], params))
         repository, receipt, presence_id = await prepare_delivery(
-            ledger,
+            database,
             source_conversation_id=invocation.conversation_id,
             source_event_id=invocation.source_event_id,
             actor_user_id=invocation.actor_user_id,
@@ -2615,7 +2649,7 @@ async def _send_onebot(
         gateway = await _qq_gateway(host, invocation)
         claimed = False
         if receipt.status is OperationStatus.PREPARED:
-            async with ledger._database.immediate_session() as session:
+            async with database.immediate_session() as session:
                 if privileged:
                     await host._require_privileged(invocation, session=session)
                 target, current_presence, current_binding = await validate_delivery_source(
@@ -2667,7 +2701,7 @@ async def _send_onebot(
                     else None,
                 )
             )
-            async with ledger._database.immediate_session() as session:
+            async with database.immediate_session() as session:
                 retained = await content_sources_retained(
                     session,
                     conversation_id=invocation.conversation_id,
@@ -2713,7 +2747,7 @@ async def _send_onebot(
                     if not isinstance(exc, Exception):
                         raise
                     return _delivery_result(persisted)
-                async with ledger._database.immediate_session() as session:
+                async with database.immediate_session() as session:
                     await repository.finish(
                         receipt.operation_id,
                         status=OperationStatus.SUCCEEDED
@@ -2786,7 +2820,7 @@ async def _call_onebot(
     gateway = await _qq_gateway(host, invocation)
     try:
         raw = await gateway.call_api(action, dict(params))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         return PluginResult(
             ok=False,
             error_code="onebot.call_failed",
@@ -2925,21 +2959,6 @@ def _record_message(record: Any) -> CurrentMessage:
     )
 
 
-def _control_audit_ref(invocation: PluginInvocation) -> ControlAuditRef:
-    inbound = invocation.inbound
-    return ControlAuditRef(
-        user_id=invocation.actor_user_id,
-        trigger_message_id=(inbound.native_message_id or "") if inbound else "",
-        trigger_event_id=invocation.source_event_id,
-        canonical_conversation_id=invocation.conversation_id,
-        ingress_presence_id=invocation.presence_id,
-        conversation_key=invocation.conversation_key,
-        bot_user_id=invocation.bot_user_id,
-        decision_actor_type="plugin",
-        decision_actor_id=invocation.plugin_id,
-    )
-
-
 def _invocation_actor(invocation: PluginInvocation) -> ToolActor:
     if invocation.actor is not None:
         return invocation.actor
@@ -3071,8 +3090,7 @@ async def _require_qq_user_scope(
     if invocation.platform != "qq":
         raise PluginPermissionError("OneBot extensions require an original QQ entry")
 
-    ledger = _require_service(host._services.ledger, "ledger")
-    async with ledger._database.read_session() as session:
+    async with host._services.database.read_session() as session:
         binding = await find_identity_binding(session, user_id)
         if binding is None or binding.status != "active":
             raise PluginPermissionError("QQ target is not an active Binding")
@@ -3087,8 +3105,7 @@ async def _require_qq_group_scope(
     if invocation.platform != "qq":
         raise PluginPermissionError("OneBot extensions require an original QQ entry")
 
-    ledger = _require_service(host._services.ledger, "ledger")
-    async with ledger._database.read_session() as session:
+    async with host._services.database.read_session() as session:
         binding = await find_space_binding(session, group_id)
         if binding is None or binding.status != "active":
             raise PluginPermissionError("QQ target is not an active SpaceBinding")
@@ -3103,7 +3120,7 @@ async def _qq_gateway(host: HostPluginContext, invocation: PluginInvocation) -> 
     if invocation.gateway is not None:
         return invocation.gateway
 
-    social = _require_service(host._services.social, "social")
+    social = host._services.social
     if invocation.presence_id is None:
         raise PluginPermissionError("OneBot extension requires its original Presence")
     resolved = await social.router.resolve_presence(invocation.presence_id)
@@ -3205,13 +3222,6 @@ def _outbound_onebot_message(
     return cast(JsonValue, segments), "".join(texts), tuple(segments)
 
 
-def _validated_qq(value: str) -> str:
-    normalized = value.strip()
-    if _QQ_ID.fullmatch(normalized) is None:
-        raise ValueError("QQ or group id is invalid")
-    return normalized
-
-
 def _validated_music_provider(value: str) -> str:
     normalized = value.strip().casefold()
     provider = _MUSIC_PROVIDERS.get(normalized)
@@ -3229,12 +3239,6 @@ def _validated_music_resource_id(value: str) -> str:
 
 def _unavailable(detail: str) -> PluginResult:
     return PluginResult(ok=False, error_code="feature.unavailable", detail=detail)
-
-
-def _require_service[T](value: T | None, name: str) -> T:
-    if value is None:
-        raise FeatureUnavailableError(f"{name} service is unavailable")
-    return value
 
 
 def _assert_plugin_context_contract(context: HostPluginContext) -> PluginContext:

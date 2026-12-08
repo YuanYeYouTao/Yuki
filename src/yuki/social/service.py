@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import ValidationError
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -198,7 +198,7 @@ class SocialService:
                 if not await reader.scalar(select(person_enabled_condition(actor_id))):
                     raise SocialError("permission_denied")
 
-    async def _validate_self_context(
+    async def _validate_self_context(  # noqa: C901
         self, context: SocialContext, *, session: AsyncSession | None = None
     ) -> None:
         if context.proactive_turn_id is not None:
@@ -800,7 +800,7 @@ class SocialService:
             return None
         return event.native_message_id
 
-    async def _send_message_sequence(
+    async def _send_message_sequence(  # noqa: C901, PLR0912
         self,
         args: dict[str, Any],
         context: SocialContext,
@@ -999,7 +999,6 @@ class SocialService:
         self, parent: SocialReceipt, context: SocialContext
     ) -> dict[str, Any]:
         async with self.database.read_session() as session:
-            await session.execute(text("BEGIN"))
             result = await self.receipts.delivery_facts(
                 session,
                 parent.operation_id,
@@ -1055,7 +1054,7 @@ class SocialService:
             target = await self.target("space", space_id, context, validate=False)
         return await self._group_directory(target, args, context)
 
-    async def execute(
+    async def execute(  # noqa: C901, PLR0912
         self, name: str, args: dict[str, Any], context: SocialContext
     ) -> dict[str, Any]:
         from yuki.social.source_keys import social_call_key
@@ -1183,7 +1182,7 @@ class SocialService:
             if deferred_only:
                 try:
                     emoji_source = await self.emoji_delivery.source(context, route)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     emoji_error = str(exc) if isinstance(exc, SocialError) else type(exc).__name__
                 if emoji_source is not None:
                     emoji_source["reply_to_event_id"] = args.get("reply_to")
@@ -1282,7 +1281,7 @@ class SocialService:
                 return await self.emoji_delivery.admit(
                     prepared=self.emoji_delivery.prepare_admission(args, context, target, source)
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 from yuki.persistence.database import write_failure_committed, write_failure_phase
 
                 phase = write_failure_phase(exc)
@@ -1313,7 +1312,7 @@ class SocialService:
         except SQLAlchemyError:
             return {"status": "unknown", "error": "emoji_projection_unavailable"}
 
-    async def _effect(
+    async def _effect(  # noqa: C901, PLR0912
         self,
         name: str,
         args: dict[str, Any],
@@ -1558,7 +1557,7 @@ class SocialService:
             if local and isinstance(exc, Exception):
                 try:
                     current = await self.receipts.get(receipt.operation_id)
-                except Exception as probe:
+                except Exception as probe:  # noqa: BLE001
                     exc.add_note(f"local publication lookup failed: {type(probe).__name__}")
                 else:
                     if current.status is OperationStatus.SUCCEEDED:
@@ -1580,7 +1579,7 @@ class SocialService:
                                 session=session,
                             )
                             await self._record_work_delivery(settled.receipt, session=session)
-                except Exception as cleanup:
+                except Exception as cleanup:  # noqa: BLE001
                     exc.add_note(
                         f"unattempted social settlement deferred: {type(cleanup).__name__}"
                     )
@@ -1685,7 +1684,7 @@ class SocialService:
             space_binding_id=route.binding_id if target.kind == "space" else None,
         )
 
-    async def _dispatch_claimed(
+    async def _dispatch_claimed(  # noqa: C901, PLR0912
         self,
         operation_id: str,
         route: ResolvedSend,
@@ -1778,7 +1777,7 @@ class SocialService:
         except BaseException as exc:
             try:
                 persisted = await self.receipts.get(operation_id)
-            except Exception as probe:
+            except Exception as probe:  # noqa: BLE001
                 exc.add_note(f"local receipt lookup failed: {type(probe).__name__}")
             else:
                 if persisted.status is OperationStatus.SUCCEEDED:
@@ -1900,7 +1899,7 @@ class SocialService:
         except Exception:
             logging.getLogger(__name__).exception("social_work_delivery_record_failed")
 
-    async def _receipt_result(
+    async def _receipt_result(  # noqa: C901
         self, receipt: SocialReceipt, context: SocialContext
     ) -> dict[str, Any]:
         """Read the persisted internal event anchor; never infer it from transport data."""

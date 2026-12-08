@@ -139,7 +139,7 @@ class PluginCapabilityAdapter:
         registration = cast(ToolRegistration, item.registration)
         return registration.metadata.risk is RiskClass.READ
 
-    async def execute(
+    async def execute(  # noqa: C901
         self,
         name: str,
         arguments_json: str,
@@ -202,7 +202,7 @@ class PluginCapabilityAdapter:
                                 images = await context._prepare_selected_media(
                                     result.media_artifacts, tool_name=item.model_name
                                 )
-                            except Exception as exc:
+                            except Exception as exc:  # noqa: BLE001
                                 # Preserve the already accepted plugin effect; an
                                 # unreadable selected image never retries its handler.
                                 result = result.model_copy(
@@ -223,7 +223,7 @@ class PluginCapabilityAdapter:
                     mutation_committed=getattr(result, "mutation_committed", None),
                     images=images,
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 if isinstance(exc, (TimeoutError, OSError)) and attempt + 1 < attempts:
                     continue
                 await self._record(item, runtime, False, type(exc).__name__)

@@ -16,6 +16,7 @@ from tests.integration.test_plugin_frozen_binding import write_plugin
 from tests.support.canonical_ingress import fixture_ingress
 from tests.support.client_identity import client_identity_service
 from tests.support.model_profiles import write_fake_profiles
+from tests.support.work_sources import message_source
 from tests.unit.test_admin_operator_access import operator_file
 
 from yuki import __version__
@@ -27,6 +28,7 @@ from yuki.admin.queries import AdminQueries
 from yuki.admin_api.http import AdminApi, attach_admin_api
 from yuki.conversation.canonical_db_models import ControlCommandReceiptModel
 from yuki.execution_trace.db_models import ExecutionTraceEntryModel
+from yuki.external_agents.service import ExternalAgentService
 from yuki.gateway.platforms import PlatformGateways
 from yuki.gateway.providers import builtin_provider_catalog
 from yuki.gateway.registry import GatewayConnectionRegistry
@@ -44,6 +46,7 @@ from yuki.plugin_host.extension_registry import ExtensionRegistry
 from yuki.plugin_host.loader import PluginLoader
 from yuki.plugin_host.manager import PluginManager
 from yuki.plugin_host.repository import PluginInstallationRepository
+from yuki.sandbox.task_repository import SandboxTaskRepository
 from yuki_plugin_sdk.api import PLUGIN_API_VERSION
 
 TOKEN = "test-admin-" + "a" * 48
@@ -139,6 +142,7 @@ capabilities = ["control.health.read", "control.execution.metadata.read"]
             platforms=PlatformGateways(settings.platforms_file, {}),
             providers=builtin_provider_catalog(),
             registry=GatewayConnectionRegistry(providers=builtin_provider_catalog()),
+            external_agents=ExternalAgentService(database, SandboxTaskRepository(database)),
         ),
         identities,
         AdminQueries(database, manager, files, health),
@@ -339,7 +343,7 @@ async def test_model_apply_uses_original_atomic_hot_reload_and_secret_store(admi
     applied = await client.post("/admin/v1/models/apply", json=body)
     assert applied.status_code == 200, applied.text
     assert applied.json()["data"]["effective_state"]["status"] == "applied"
-    assert api.commands.model.files.loaded_catalog.profiles["main"].model == "changed-fake-model"
+    assert api.commands.model.files._catalog.profiles["main"].model == "changed-fake-model"
     assert (await client.post("/admin/v1/models/apply", json=body)).json() == applied.json()
     secret = "synthetic-model-key-private"
     saved = await client.post(
@@ -352,9 +356,7 @@ async def test_model_apply_uses_original_atomic_hot_reload_and_secret_store(admi
     assert secret not in saved.text
     assert secret not in (await client.get("/admin/v1/models")).text
     assert secret not in profiles.read_text()
-    assert (
-        models._pool.api_key_for(api.commands.model.files.loaded_catalog.profiles["main"]) == secret
-    )
+    assert models._pool.api_key_for(api.commands.model.files._catalog.profiles["main"]) == secret
 
 
 async def test_trace_metadata_and_content_have_separate_permissions(admin, database):
@@ -583,7 +585,7 @@ async def test_work_management_keeps_original_work_and_replays_one_revision(
     row = await repository.accept(
         lease,
         source_key="management-fixture",
-        source={"origin": "user_message"},
+        source=message_source(),
         goal="retain original execution",
     )
     if action == "resume":

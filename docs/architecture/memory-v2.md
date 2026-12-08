@@ -40,7 +40,9 @@ external_event 保持原事件类型，不伪装成人类聊天，不自动进�
 Worker、Main Agent、自省和 Dream 的新事实复用 [变更合同](memory-change.md)。提取保留真实主体、
 实际来源引用、原模型 confidence 和原 evidence；不设 retention/importance 最低价值门槛或待确认
 候选评分队列。无事实可记录时允许正常空输出。
-提取合同为 `memory-v2-extraction-v8` / schema 8（live 批量与 Rebuild 共用，直接生效、无开关）。指令写明：只为当前这件事给出、
+提取合同为 `memory-v2-extraction-v8` / schema 8，直接生效、无开关。live 提取按批调用
+`BATCH_EXTRACTION_INSTRUCTION`，Rebuild 按单事件调用 `EXTRACTION_INSTRUCTION`（`memory/event_extractor.py`）；
+两份指令正文与输入结构不同，只共用版本号和下面的价值、当次任务规则。指令写明：只为当前这件事给出、
 指向某个 PR、issue、分支、文件、任务书、当次交付物或当次会话的要求、决定或安排是当次任务指令，不提取，
 它们留在会话历史与任务记录里；以后都适用或一般做事方式才作为长期偏好；同一批同一个意思只输出一条。
 这是模型按内容判断，不是后端门槛，没有按字段丢弃 claim 的逻辑。跨批的同义条目交给 Dream 现有 merge。
@@ -310,12 +312,13 @@ person_group 事实与经历不进画像。
 - 证据明细及 readable evidence count 共用同一 SQL 来源谓词，按 canonical event、普通
   tool receipt 或无事件 SELF 执行的原回执核验来源、owner、隐藏状态及 SELF 可见范围。
   明细、证据新增与既有 SELF 运行的 Memory 依赖核验共用同一 SQL 来源条件，不逐 evidence 查来源。
-  `read_self_initiative_facts` 只接受明确 fact ID，核验 active、verified、有效时间、当前群或可见 SELF 范围，
-  并要求至少一条当前可读证据；不以最新 32 条证据或 32 个 fact ID 判断可读性。
+  `self_initiative_fact_condition`（`read_self_initiative_revisions` 与参与续接核验共用）只用于明确 fact ID，
+  核验 active、verified、有效时间、当前群或可见 SELF 范围，并要求至少一条当前可读证据；
+  不以最新 32 条证据或 32 个 fact ID 判断可读性。
   后台 Memory 种子扫描、分页游标和无 ID 候选枚举已删除，主 Agent 的按需查询、自省、Dream 与真实 SELF 来源解析保留。
   内部证据聚合读取全部可读来源，不以固定条数截断历史尾部；原始 confidence/authority
   和来源资格保留。无消费者的完整 lineage 装配入口已删除，原 operation/result/source 账本保留。
-  Memory mutation 与 Dream 先用 `Database.read_session()` 的显式只读 BEGIN
+  Memory mutation 与 Dream 先用 `Database.read_session()` 的只读快照
   准备实际证据、复制目标和两跳关系，再关闭 reader，进入统一 FIFO 的 `immediate_session()`。
   writer 在取得连接前排队，不把 reader 升级为 writer，也不再由 Memory 自己重试 BUSY。
   当前事务重新核验原证据 ID/字段、来源资格、复制目标与关系成员，不能只比较条数或 fact.updated_at。

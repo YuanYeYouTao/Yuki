@@ -9,8 +9,8 @@ from tests.unit.test_participation_feedback import setup, social
 
 from yuki.services.participation_feedback import (
     _logical_social_effects,
-    _scope_social_rows,
     _timestamp,
+    scope_social_rows,
     sync_scope_effects,
 )
 from yuki.social.db_models import SocialOperationModel
@@ -45,14 +45,14 @@ async def test_recent_caption_reads_original_parent_without_retiming_logical_sen
         controller_epoch=item.controller.state.epoch,
         host_available=False,
     )
-    rows = await _scope_social_rows(service, run.conversation_id)
+    rows = await scope_social_rows(service.database, run.conversation_id)
     assert {row.id for row in rows} == {parent.id, caption.id}
     expected = _logical_social_effects([parent, caption])
     assert _logical_social_effects(rows) == expected
     effect = next(iter(expected.values()))[1]
     old_success = parent_action == "send_message" and parent_status == "succeeded"
     assert effect.at == _timestamp(parent.updated_at if old_success else caption.updated_at)
-    await sync_scope_effects(service, item, rows=rows)
+    await sync_scope_effects(service.database, item, rows=rows)
     assert (effect.effect_id in item.controller.state.effects) is not old_success
     assert (await service.repository.get_run(run.run_id)).state == "completed"
     service._dispatch.assert_not_awaited()
@@ -89,7 +89,7 @@ async def test_recent_caption_parent_lookup_is_not_cut_off_by_recent_row_limit(d
                 for index in range(2047)
             ]
         )
-    rows = await _scope_social_rows(service, run.conversation_id)
+    rows = await scope_social_rows(service.database, run.conversation_id)
     assert len(rows) == 2049
     assert sum(row.id == parent.id for row in rows) == 1
     assert _logical_social_effects(rows) == _logical_social_effects([parent, caption])
@@ -100,7 +100,7 @@ async def test_recent_independent_send_from_terminal_run_still_updates_scope(dat
     await service.repository.record_feedback(run.run_id, sequence=1, outcome="completed")
     before = await service.work.get(task["id"])
     receipt = await social(database, run, "late-independent-send")
-    await sync_scope_effects(service, item)
+    await sync_scope_effects(service.database, item)
     effects = tuple(item.controller.state.effects.values())
     assert len(effects) == 1 and effects[0].run_ref == run.run_id
     assert effects[0].effect.at == _timestamp(receipt.updated_at)

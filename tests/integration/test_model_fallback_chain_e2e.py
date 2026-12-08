@@ -93,6 +93,7 @@ from sqlalchemy import select
 from tests.conftest import build_harness, make_settings
 from tests.support.agent_backend import StubAgentBackend
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 from tests.unit.test_admin_api import admin as admin_fixture
 from tests.unit.test_admin_api import command
 
@@ -140,7 +141,7 @@ from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_budget import limit
 from yuki.runtime.work_budget_schema import budgets
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import journal
 from yuki.services.agent_runner import AgentRuntime
@@ -671,7 +672,9 @@ async def test_work_chain_follows_the_answering_fallback(database, tmp_path, pha
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "fallback-chain", {}, validate)
+    control = WorkControl(
+        repository, lease, "fallback-chain", message_source(), validate, deployment=WorkDeployment()
+    )
     control.current = await repository.accept(
         lease, source_key="fallback-chain", source=control.source, goal="read fixture"
     )
@@ -897,7 +900,9 @@ async def test_fallback_hop_cannot_exceed_the_work_budget(database, tmp_path):
     async def validate():
         assert await repository.valid(lease)
 
-    control = WorkControl(repository, lease, "budget", {}, validate)
+    control = WorkControl(
+        repository, lease, "budget", message_source(), validate, deployment=WorkDeployment()
+    )
     control.current = await repository.accept(
         lease, source_key="budget", source=control.source, goal="one request only"
     )
@@ -1069,7 +1074,7 @@ async def test_admin_snapshot_round_trips_fallbacks(admin):
     )
     assert applied.status_code == 200, applied.text
     files = api.commands.model.files
-    assert files.loaded_catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ("backup",)
+    assert files._catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ("backup",)
 
     # F18: Desktop reads the snapshot and saves it back unchanged.
     shown = (await client.get("/admin/v1/models")).json()["data"]
@@ -1078,7 +1083,7 @@ async def test_admin_snapshot_round_trips_fallbacks(admin):
         "/admin/v1/models/apply", json=command(shown["revision"], document=shown["document"])
     )
     assert saved.status_code == 200, saved.text
-    assert files.loaded_catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ("backup",)
+    assert files._catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ("backup",)
     assert "[fallbacks]" in files._settings.model_profiles_file.read_text(encoding="utf-8")
 
     # F19 through the management entry: an invalid chain is refused, the file is kept.
@@ -1088,7 +1093,7 @@ async def test_admin_snapshot_round_trips_fallbacks(admin):
         "/admin/v1/models/apply", json=command(latest["revision"], document=invalid)
     )
     assert refused.status_code == 422, refused.text
-    assert files.loaded_catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ("backup",)
+    assert files._catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ("backup",)
     # F28: an older client's document without the field keeps the chain; an explicit
     # empty mapping clears it.
     latest = (await client.get("/admin/v1/models")).json()["data"]
@@ -1097,14 +1102,14 @@ async def test_admin_snapshot_round_trips_fallbacks(admin):
         "/admin/v1/models/apply", json=command(latest["revision"], document=older)
     )
     assert kept.status_code == 200, kept.text
-    assert files.loaded_catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ("backup",)
+    assert files._catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ("backup",)
     latest = (await client.get("/admin/v1/models")).json()["data"]
     cleared = await client.post(
         "/admin/v1/models/apply",
         json=command(latest["revision"], document=dict(latest["document"], fallbacks={})),
     )
     assert cleared.status_code == 200, cleared.text
-    assert files.loaded_catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ()
+    assert files._catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids == ()
     assert "[fallbacks]" not in files._settings.model_profiles_file.read_text(encoding="utf-8")
     RESULTS["F18_admin_snapshot_round_trip"] = {
         "snapshot_fallbacks": shown["document"]["fallbacks"],

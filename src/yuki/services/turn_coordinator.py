@@ -81,7 +81,7 @@ class ConversationTurnCoordinator:
 
         self._interrupt_autonomous = interrupt_autonomous_on_new_message
 
-    async def notify_message(
+    async def notify_message(  # noqa: C901, PLR0912
         self,
         conversation_key: str,
         origin: TurnOrigin = TurnOrigin.USER_MESSAGE,
@@ -98,7 +98,9 @@ class ConversationTurnCoordinator:
         current = asyncio.current_task()
         async with self._guard:
             state = self._states.setdefault(conversation_key, _TurnState())
-            if preserve_active:
+            # Version 0 is "no input yet in this process": nothing to keep, so even a
+            # message for an already bound Work (resumed after a restart) opens version 1.
+            if preserve_active and state.version:
                 return TurnToken(conversation_key, state.version, state.origin)
             if observation and state.protected_version == state.version:
                 return TurnToken(conversation_key, state.version, state.origin)
@@ -186,7 +188,7 @@ class ConversationTurnCoordinator:
         return any(not task.done() for task in (*state.tasks.values(), *state.holders))
 
     @asynccontextmanager
-    async def track(self, token: TurnToken, stage: TurnStage) -> AsyncIterator[None]:
+    async def track(self, token: TurnToken, stage: TurnStage) -> AsyncIterator[None]:  # noqa: C901, PLR0912
         """Register the current coroutine as one observable turn stage."""
 
         task = asyncio.current_task()
@@ -240,13 +242,6 @@ class ConversationTurnCoordinator:
                 if state.version == token.version:
                     state.mutation_started = True
 
-    def can_retry_uncommitted(self, token: TurnToken | None) -> bool:
-        """A fresh chat attempt must not replay a turn that started a mutation."""
-        if token is None:
-            return False
-        state = self._states.get(token.conversation_key)
-        return state is not None and state.version == token.version and not state.mutation_started
-
     async def promote_observation(
         self, token: TurnToken, *, preserve_active: bool = False
     ) -> TurnToken | None:
@@ -273,20 +268,6 @@ class ConversationTurnCoordinator:
             return TurnToken(
                 token.conversation_key, state.version, TurnOrigin.USER_MESSAGE, token.created_at
             )
-
-    async def begin_background(self, conversation_key: str) -> TurnToken | None:
-        """Admit plugin background work only while the conversation is idle.
-
-        Unlike :meth:`notify_message`, this never cancels user work.  Once admitted,
-        the next real message advances the version and cooperatively interrupts the
-        background admission or generation stage.
-        """
-
-        async with self._guard:
-            state = self._states.setdefault(conversation_key, _TurnState())
-            if self._occupied(state):
-                return None
-            return self._background_token(conversation_key, state)
 
     @staticmethod
     def _background_token(

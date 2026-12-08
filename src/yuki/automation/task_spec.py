@@ -41,7 +41,7 @@ def canonical_task_hash(task: TaskSpec) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-def legacy_creation_hash(
+def legacy_creation_hash(  # noqa: C901, PLR0912
     payload: object, original: dict[str, Any], scene: dict[str, Any]
 ) -> str | None:
     """Compare an accepted pre-0151 creation; never translate or execute it.

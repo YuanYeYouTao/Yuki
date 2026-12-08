@@ -9,6 +9,7 @@ from tests.conftest import make_settings
 from tests.support.model_executor import InjectedModelExecutor
 from tests.unit.test_memory_v2 import _append_event, _claim
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.llm.fake import FakeLLMProvider
 from yuki.memory.enums import MemoryRebuildJobOutcome
 from yuki.memory.event_extractor import MemoryEventExtractor
@@ -22,7 +23,6 @@ from yuki.persistence.models import (
     MemoryJobModel,
 )
 from yuki.persistence.repositories import EventLedgerRepository
-from yuki.services.concurrency import ConcurrencyManager
 
 
 @pytest.mark.parametrize("group_id", [None, "3001"])

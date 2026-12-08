@@ -13,8 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuki.conversation.autonomy_db_models import InitiativeRunModel
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.runtime.subagent_schema import children
-from yuki.runtime.work_repository import TERMINAL, deliver_notices, encode_json
+from yuki.runtime.work_repository import TERMINAL, deliver_notices, encode_json, move_work
 from yuki.runtime.work_schema_v1 import inputs, journal, work
+from yuki.runtime.work_source import source_variant
 from yuki.runtime.work_tree import descendant_work_ids
 from yuki.runtime.work_wait_schema import waits
 
@@ -86,18 +87,10 @@ async def resume_blocker(
         if source is None:
             return "state_mismatch"
         # Each queued Work stays with its original scheduler or run/step owner.
-        supported = source.get("owner") in {
-            "plugin_invocation",
-            "plugin_background",
-            "automation",
-        } or source.get("origin") in {
-            "user_message",
-            "autonomous_group",
-            "self_initiative",
-        }
-        if not supported:
+        variant = source_variant(source)
+        if variant is None or variant == "retired":
             return "operation_unavailable"
-        if source.get("origin") == "self_initiative":
+        if source["origin"] == "self_initiative":
             # Continue the retained Work through its original run and scene;
             # run settlement does not erase the Work's recovery authority.
             original_run = await session.scalar(
@@ -122,14 +115,13 @@ async def stop_owned_execution(session: AsyncSession, identity: str, reason: str
     tree = await descendant_work_ids(session, identity, include_self=True)
     now = time.time()
     await session.execute(
-        update(work)
-        .where(work.c.id.in_(tree), work.c.id != identity, work.c.state.not_in(TERMINAL))
-        .values(
+        move_work(
+            work.c.id.in_(tree),
+            work.c.id != identity,
+            work.c.state.not_in(TERMINAL),
             state="cancelled",
             reason=reason,
             checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
-            revision=work.c.revision + 1,
-            updated=now,
         )
     )
     await session.execute(
@@ -213,14 +205,11 @@ async def manage_work(
         state = "cancelled" if action == "cancel" else "failed"
         await stop_owned_execution(session, identity, stopped_reason)
         await session.execute(
-            update(work)
-            .where(work.c.id == identity)
-            .values(
+            move_work(
+                work.c.id == identity,
                 state=state,
                 reason=stopped_reason,
                 checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
-                revision=work.c.revision + 1,
-                updated=now,
             )
         )
         parent_id = row["parent_work_id"]
@@ -285,14 +274,11 @@ async def manage_work(
         .values(status="cancelled", updated=now)
     )
     await session.execute(
-        update(work)
-        .where(work.c.id == identity)
-        .values(
+        move_work(
+            work.c.id == identity,
             state="queued",
             reason="operator_resume",
             checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
-            revision=work.c.revision + 1,
-            updated=now,
         )
     )
     # Keep journal, budgets, inputs, source, failure attempts and not_before.

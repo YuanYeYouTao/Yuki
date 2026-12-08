@@ -13,6 +13,7 @@ from tests.integration.test_telegram_event_edits import media_reader as media_re
 from tests.integration.test_telegram_runtime import drain, update
 from tests.integration.test_telegram_runtime import telegram_env as telegram_env
 from tests.integration.test_telegram_sticker_inputs import TGS, TGS_DATA, original
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.support.service_dependencies import workspace_service
 from tests.support.sticker_delivery import DirectoryBridge
 from tests.unit.test_sticker_library import attach_caption_provider
@@ -20,9 +21,9 @@ from tests.unit.test_sticker_library import attach_caption_provider
 from yuki.conversation.media_service import ConversationMediaError
 from yuki.emoji.library import EmojiLibrary
 from yuki.gateway.providers.telegram_ingress import normalize_message
+from yuki.media.resolver import MediaResolutionError
 from yuki.persistence.models import ConversationMediaItemModel
 from yuki.persistence.people_repository import PeopleRepository
-from yuki.services.media_resolver import MediaResolutionError
 from yuki.workspace.store import WorkspaceError, WorkspaceStore
 
 _TGS = {
@@ -114,7 +115,9 @@ async def test_forgetting_source_cleans_original_and_provided_preview(attachment
     selected = await inspect(case, "before-forget")
     _, path = await case.media.authorized_path(event_id=case.source.id, attachment_index=0)
     preview = next(path.parent.glob("preview-*"))
-    assert await PeopleRepository(database).delete_person_id(case.source.author_person_id)
+    assert await PeopleRepository(database).delete_person_id(
+        case.source.author_person_id, NO_NATIVE_TASKS
+    )
     await case.media.cleanup()
     assert not path.exists() and not preview.exists()
     with pytest.raises(ConversationMediaError, match="attachment_not_found"):

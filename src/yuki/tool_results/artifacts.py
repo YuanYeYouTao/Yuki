@@ -59,8 +59,6 @@ class ToolArtifactRepository:
         self._max_media_frames = max_media_frames
         self._storage_lock = asyncio.Lock()
         self._orphan_iterator: Iterator[Path] | None = None
-        # One application-owned store is also used for durable Work receipts.
-        database.work_result_store = self
 
     @staticmethod
     def _protected() -> Any:
@@ -175,22 +173,23 @@ class ToolArtifactRepository:
             or (original.generation != access.generation)
         ):
             return False
-        source = json.loads(original.source_json)
         from yuki.identity.person_identity import same_person_id
+        from yuki.runtime.work_source import parse_work_source
 
+        stored = parse_work_source(original.source_json)
         return bool(
             (
-                source.get("actor_person_id") == access.actor_person_id
+                stored.actor_person_id == access.actor_person_id
                 or (
                     access.principal_kind == "person"
-                    and source.get("actor_person_id")
+                    and stored.actor_person_id
                     and await same_person_id(
-                        session, source["actor_person_id"], access.actor_person_id
+                        session, stored.actor_person_id, access.actor_person_id
                     )
                 )
             )
-            and source.get("principal_kind", "person") == access.principal_kind
-            and source.get("read_scope", "") == access.read_scope
+            and (stored.principal_kind or "person") == access.principal_kind
+            and (stored.read_scope or "") == access.read_scope
         )
 
     def configure_retention(self, retention_seconds: int) -> None:
@@ -198,7 +197,7 @@ class ToolArtifactRepository:
             raise ValueError("artifact retention must be positive")
         self._retention = retention_seconds
 
-    async def write_artifact(
+    async def write_artifact(  # noqa: C901
         self,
         *,
         provider_id: str,
@@ -388,7 +387,7 @@ class ToolArtifactRepository:
             ):
                 raise ValueError("artifact_media_source_changed")
 
-    async def read(
+    async def read(  # noqa: C901
         self,
         handle_id: str,
         *,
@@ -446,7 +445,7 @@ class ToolArtifactRepository:
         if root not in file_path.parents:
             return None
 
-        def load() -> tuple[bool, dict[str, object]]:
+        def load() -> tuple[bool, dict[str, object]]:  # noqa: C901, PLR0912
             if operation == "text" and not query and media_type != _PRIVATE_MEDIA_TYPE:
                 verified, page = _read_text_file(
                     file_path,
@@ -715,7 +714,7 @@ class ToolArtifactRepository:
         return removed
 
 
-def _read_text_file(
+def _read_text_file(  # noqa: C901
     path: Path,
     byte_size: int,
     digest: str | None,
@@ -1110,7 +1109,7 @@ def _get_json(
     return result
 
 
-def _search_json(
+def _search_json(  # noqa: C901
     value: object,
     *,
     path: tuple[str | int, ...],
@@ -1136,7 +1135,7 @@ def _search_json(
                 "value": record,
             }
 
-    def walk(item: object, key_match: bool = False) -> None:
+    def walk(item: object, key_match: bool = False) -> None:  # noqa: C901
         nonlocal scanned_nodes
         scanned_nodes += 1
         recorded = key_match

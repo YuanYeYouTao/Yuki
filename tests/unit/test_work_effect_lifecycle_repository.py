@@ -10,10 +10,11 @@ import pytest_asyncio
 from sqlalchemy import event, select, update
 from tests.support.semantic_participation_host_helpers import _event_and_route
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 
 from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.runtime.subagent_repository import SubagentRepository
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkConflict, WorkRepository, encode_json
 from yuki.runtime.work_schema_v1 import effects, scope, work
 from yuki.sandbox.task_repository import SandboxTaskRepository
@@ -21,12 +22,13 @@ from yuki.sandbox.task_repository import SandboxTaskRepository
 
 @pytest_asyncio.fixture
 async def owned(database, tmp_path):
-    database.subagents_enabled = True
     env = await social_env(database, tmp_path)
     repo = WorkRepository(database)
     lease = await repo.acquire(env.context.conversation_id, 1)
     assert lease
-    row = await repo.accept(lease, source_key="lifecycle", source={}, goal="preserve originals")
+    row = await repo.accept(
+        lease, source_key="lifecycle", source=message_source(), goal="preserve originals"
+    )
     return repo, lease, row["id"]
 
 
@@ -64,7 +66,9 @@ def finished(**changes):
 async def test_terminal_child_late_execution_receipt_settles_without_reviving_child(owned, state):
     repo, lease, identity = owned
     workers = SubagentRepository(repo)
-    child = await workers.start(lease, identity, "late-child", {"goal": "inspect"})
+    child = await workers.start(
+        lease, identity, "late-child", {"goal": "inspect"}, admission_enabled=True
+    )
     child_lease = await workers.acquire(child)
     run_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     await receipt(
@@ -105,7 +109,14 @@ async def test_terminal_child_late_execution_receipt_settles_without_reviving_ch
     async def validate():
         assert await repo.valid(lease)
 
-    control = WorkControl(repo, lease, "lifecycle", {}, validate)
+    control = WorkControl(
+        repo,
+        lease,
+        "lifecycle",
+        message_source(),
+        validate,
+        deployment=WorkDeployment(subagents_enabled=True),
+    )
     control.current = await repo.get(identity)
     await control.reconcile_completed_children()
     assert (
@@ -420,7 +431,9 @@ async def test_foreign_conversation_effect_cannot_be_settled_by_valid_scope_leas
 async def test_legitimate_root_child_and_child_own_lease_resolution(owned):
     repo, lease, identity = owned
     workers = SubagentRepository(repo)
-    child = await workers.start(lease, identity, "original-child", {"goal": "inspect"})
+    child = await workers.start(
+        lease, identity, "original-child", {"goal": "inspect"}, admission_enabled=True
+    )
     child_lease = await workers.acquire(child)
     assert child_lease
     child_owned = repo, child_lease, child

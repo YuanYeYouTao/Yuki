@@ -165,7 +165,7 @@ async def conversation_for_owner(
     )
 
 
-async def ensure_canonical_conversation(
+async def ensure_canonical_conversation(  # noqa: C901
     session: AsyncSession,
     *,
     kind: str,

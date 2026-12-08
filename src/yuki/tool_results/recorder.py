@@ -61,7 +61,7 @@ class ToolReceiptRepository:
         self._reflection_excerpt_characters = max(1, min(reflection_excerpt_characters, 8000))
         self._reflection_retention_days = max(1, min(reflection_retention_days, 30))
 
-    async def record_receipt(
+    async def record_receipt(  # noqa: C901, PLR0912
         self,
         *,
         provider_id: str,

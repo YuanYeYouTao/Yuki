@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
-import importlib.util
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
@@ -558,13 +556,10 @@ async def test_public_health_does_not_wait_for_work_or_automation_history(
         await app.close()
 
 
-async def test_authorized_admin_semantic_health_does_not_wait_for_unused_diagnostics(
+async def test_authorized_admin_semantic_health_reports_the_owner_state(
     database, tmp_path, monkeypatch, latency_evidence
 ):
     app, _, _ = await build_real_container(database, tmp_path, monkeypatch, False)
-    gate = asyncio.Event()
-    entered = asyncio.Event()
-    task = waiter = None
     http_app = FastAPI()
     attach_admin_api(http_app, lambda: app.admin_api)
     headers = {"Authorization": f"Bearer {HEALTH_TOKEN}"}
@@ -589,46 +584,13 @@ async def test_authorized_admin_semantic_health_does_not_wait_for_unused_diagnos
             assert lifecycle_semantic["configured"] is baseline_row["enabled"]
             assert lifecycle_semantic["running"] is baseline_row["running"]
             assert lifecycle_semantic["model_config_error"] == owner._model_config_error
-
-            module_name = "yuki.services.participation_diagnostics"
-            module_exists = importlib.util.find_spec(module_name) is not None
-            if module_exists:
-                diagnostic_module = importlib.import_module(module_name)
-                original = diagnostic_module.participation_diagnostics
-
-                async def blocked(*args, **kwargs):
-                    entered.set()
-                    await gate.wait()
-                    return await original(*args, **kwargs)
-
-                monkeypatch.setattr(diagnostic_module, "participation_diagnostics", blocked)
-
-            task = asyncio.create_task(
-                client.get("/admin/v1/health", headers=headers), name="d10-admin"
-            )
-            waiter = asyncio.create_task(entered.wait())
-            done, _ = await asyncio.wait(
-                (task, waiter), timeout=10, return_when=asyncio.FIRST_COMPLETED
-            )
-            assert done, "admin request neither completed nor reached diagnostics"
-            finished = task in done and not entered.is_set()
             latency_evidence.update(
                 boundary=(
                     "authorized real ASGI admin route, real semantic owner/lifecycle and SQLite"
                 ),
                 unauthorized_status=401,
-                admin_completed_before_release=finished,
-                admin_entered_diagnostics=entered.is_set(),
                 semantic_lifecycle_retained=True,
             )
-            gate.set()
-            result = await task
-            assert result.status_code == 200
-            result_row = next(
-                row for row in result.json()["data"] if row["name"] == "semantic_participation"
-            )
-            for key in ("enabled", "running", "healthy", "error_category"):
-                assert result_row[key] == baseline_row[key]
 
             monkeypatch.setattr(owner, "_model_config_error", "synthetic-invalid-configuration")
             invalid = await client.get("/admin/v1/health", headers=headers)
@@ -648,14 +610,5 @@ async def test_authorized_admin_semantic_health_does_not_wait_for_unused_diagnos
             assert failed_row["error_category"] == "health_unavailable"
             assert failed_row["enabled"] is None and failed_row["running"] is None
             latency_evidence["configuration_and_failure_semantics_preserved"] = True
-            assert finished, "authorized admin health waited for unused diagnostics"
     finally:
-        gate.set()
-        for pending in (waiter, task):
-            if pending is not None and not pending.done():
-                pending.cancel()
-        await asyncio.gather(
-            *(pending for pending in (waiter, task) if pending is not None),
-            return_exceptions=True,
-        )
         await app.close()

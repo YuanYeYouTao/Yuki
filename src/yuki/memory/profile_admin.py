@@ -24,6 +24,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import aliased
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.identity.db_models import CanonicalPersonModel
@@ -55,7 +56,6 @@ from yuki.model_runtime.executor import ModelExecutor
 from yuki.model_runtime.structured import StructuredTaskRunner
 from yuki.persistence.database import Database
 from yuki.persistence.models import MemorySpaceMemberModel
-from yuki.services.concurrency import ConcurrencyManager
 
 # ---------------------------------------------------------------- window (§5)
 

@@ -39,7 +39,7 @@ class PluginOperations:
         self.receipts = executor.receipts
         self.plugins = plugins
 
-    async def plugin_action(
+    async def plugin_action(  # noqa: C901
         self,
         principal: ControlPrincipal,
         plugin_id: str,

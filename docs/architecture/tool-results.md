@@ -32,7 +32,7 @@ artifact 预览；持久回执保存的就是这份有界文本，恢复按原 c
 预算前写下的旧控制回执按原文本回放，不改写。
 
 预算内直接交付实际正文。Web 搜索／读取保留原来源归档，但归档不再使小结果只剩目录。
-超长原件（即上面的投影本身）保存在 `data/tool_artifacts/`；模型收到有界预览 `data`、
+超长原件（即上面的投影本身）保存在 SQLite 数据库同目录的 `tool_artifacts/`（默认 `data/tool_artifacts/`）；模型收到有界预览 `data`、
 `truncated`、必要执行事实（失败的 `ok/error/message`、`status`、原 ID、`process.succeeded`、
 send 各分条的状态与 event_id）和 `artifact_handle`。`read_more` 是可直接传给 `read_result` 的
 参数列表 `{handle, path, cursor}`，各分支分别给准确 path 与 cursor（字符或子项位置）。字符串按原文 Unicode 字符，数组只展示完整子项，部分字典沿 reader 的稳定键序。
@@ -154,7 +154,7 @@ text／8000 默认不机械修改，原 accepted 调用仍按原合同恢复。H
 
 ## 存储与来源
 
-共享实现位于 `tool_results/`，供 Core、Plugin 与 Work 使用。保留原工具句柄、`data/tool_artifacts` 路径、媒体授权、隐私删除和回收边界。Work 产物沿原 parent 关系查询全部祖先的实际保留状态，祖先仍在执行时不因直属父已结束而过早回收；这只决定保留，不扩大读取授权。工具调用的强制来源证据与可丢诊断分别结算；可丢诊断继续共用有界异步 writer。
+共享实现位于 `tool_results/`，供 Core、Plugin 与 Work 使用。保留原工具句柄、数据库同目录的 `tool_artifacts` 路径、媒体授权、隐私删除和回收边界。Work 产物沿原 parent 关系查询全部祖先的实际保留状态，祖先仍在执行时不因直属父已结束而过早回收；这只决定保留，不扩大读取授权。工具调用的强制来源证据与可丢诊断分别结算；可丢诊断继续共用有界异步 writer。
 
 人物归并后的读取授权使用共同人物语义，仍核原Conversation、generation、实际读取scope及隐私代次；
 ArtifactAccess、context_note和原Memory工具回执的来源字段与hash不重写。原事件分区继续是历史原件，

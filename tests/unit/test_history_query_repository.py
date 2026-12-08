@@ -438,7 +438,6 @@ async def test_cancelling_actual_sqlite_work_releases_reader_and_allows_writer(d
                 return 1
 
             await driver.create_function("history_query_started", 0, signal)
-            await session.execute(text("BEGIN"))
             await ledger.query_history(
                 session=session,
                 conversation_id=original.canonical_conversation_id,
@@ -492,7 +491,6 @@ async def test_cancelling_stream_fetch_or_match_closes_cursor_and_keeps_pool_usa
 
     async def long_query():
         async with database.read_session() as session:
-            await session.execute(text("BEGIN"))
             predicates = ()
             if phase == "fetch":
                 connection = await session.connection()
@@ -572,7 +570,6 @@ async def test_early_stream_exit_keeps_callers_snapshot_and_unflushed_changes(
     rows = [await _event(database, ledger, f"owned-{i}", "source") for i in range(3)]
     streams = _observe_history_streams(monkeypatch)
     async with database.read_session() as session:
-        await session.execute(text("BEGIN"))
         person = await session.get(CanonicalPersonModel, rows[0].author_person_id)
         person.display_name = "pending caller change"
         page = await ledger.query_history(

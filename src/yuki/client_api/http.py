@@ -167,7 +167,7 @@ class ComputerRestoreBody(ComputerRequest):
     confirm_active_work: bool = Field(default=False, strict=True)
 
 
-def attach_client_api(app: FastAPI, resolve: Callable[[], ClientApi]) -> None:
+def attach_client_api(app: FastAPI, resolve: Callable[[], ClientApi]) -> None:  # noqa: C901
     app.extra.setdefault("x-yuki-api-revision", CLIENT_API_REVISION)
     router = APIRouter(prefix="/client/v1")
 

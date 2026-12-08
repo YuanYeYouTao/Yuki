@@ -52,7 +52,6 @@ class CapabilityDescriptor:
     effect: CapabilityEffect
     risk: CapabilityRisk
     trust_source: CapabilityTrustSource
-    required_permissions: frozenset[str]
     uses_external_data: bool
     cancellable: bool
     idempotency: CapabilityIdempotency
@@ -111,11 +110,3 @@ class CapabilityDescriptor:
             schema_version=self.schema_version,
             result_cacheable=self.result_cacheable,
         )
-
-
-@dataclass(frozen=True, slots=True)
-class AuthorityContext:
-    actor_user_id: str
-    is_superuser: bool
-    permissions: frozenset[str] = frozenset()
-    principal_kind: str = "person"

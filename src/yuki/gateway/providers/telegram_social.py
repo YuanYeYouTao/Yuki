@@ -117,9 +117,16 @@ class TelegramSocialOperations:
         )
 
     async def is_member(self, handle: object, space: str, account: str) -> bool:
-        result = await cast(TelegramClient, handle).call(
-            "getChatMember", {"chat_id": space, "user_id": int(account)}
-        )
+        try:
+            result = await cast(TelegramClient, handle).call(
+                "getChatMember", {"chat_id": space, "user_id": int(account)}
+            )
+        except TelegramAPIError as exc:
+            # 400 (chat or member not found) and 403 (the Bot was removed) answer "no";
+            # transport failures, rate limits and server errors stay unknown.
+            if exc.code == "telegram_rejected" and exc.status_code in {400, 403}:
+                return False
+            raise
         return (
             isinstance(result, dict)
             and result.get("status") not in {"left", "kicked"}

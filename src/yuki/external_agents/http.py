@@ -53,7 +53,7 @@ def bearer(authorization: str | None) -> str:
     return authorization[7:]
 
 
-def attach_external_agent_api(app: FastAPI, resolve: Callable[[], ExternalAgentService]) -> None:
+def attach_external_agent_api(app: FastAPI, resolve: Callable[[], ExternalAgentService]) -> None:  # noqa: C901
     install_identity_errors(app)
     router = APIRouter(prefix="/agents/v1")
 
@@ -93,7 +93,7 @@ def attach_external_agent_api(app: FastAPI, resolve: Callable[[], ExternalAgentS
             result = await resolve().execute(
                 {"action": "get", "operation_id": operation_id, "cursor": cursor},
                 f"http-read:{operation_id}:{cursor}",
-                {"actor_person_id": principal.source_person_id},
+                principal.source_person_id,
             )
             return {**result, "operation_id": operation_id}
         except ValueError as error:
@@ -116,7 +116,7 @@ def attach_external_agent_api(app: FastAPI, resolve: Callable[[], ExternalAgentS
             return await resolve().execute(
                 {"action": "list", "instance_id": instance_id, "native_cursor": cursor},
                 f"http-list:{uuid4()}",
-                {"actor_person_id": principal.source_person_id},
+                principal.source_person_id,
             )
         except ValueError as error:
             if str(error) == "external_agent_not_found":
@@ -246,7 +246,7 @@ def attach_external_agent_api(app: FastAPI, resolve: Callable[[], ExternalAgentS
         )
 
     @router.websocket("/connect")
-    async def connect(socket: WebSocket) -> None:
+    async def connect(socket: WebSocket) -> None:  # noqa: C901
         service = resolve()
         try:
             principal = await service.identity.authenticate(

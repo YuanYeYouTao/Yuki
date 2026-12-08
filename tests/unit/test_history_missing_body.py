@@ -114,7 +114,6 @@ async def legacy_missing(
     after = after_event_id
     while after < through_event_id:
         async with ledger._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             version = await _read_version(session, expected.scope)
             assert version == expected
             records = await session.scalars(

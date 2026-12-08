@@ -110,7 +110,6 @@ class Settings(BaseSettings):
     _character_revision: int = PrivateAttr(default=-1)
     _soul_document: SoulDocument = PrivateAttr(default=SoulDocument("", ""))
 
-    llm_provider: str = "openai"
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = ""
     llm_model: str = ""
@@ -563,6 +562,13 @@ class Settings(BaseSettings):
         if not self.database_url.startswith(prefix):
             return None
         return Path(self.database_url.removeprefix(prefix))
+
+    @property
+    def data_directory(self) -> Path:
+        """Local runtime files live beside the SQLite database (default ``data/``)."""
+
+        sqlite_path = self.sqlite_path
+        return sqlite_path.parent if sqlite_path is not None else Path("data")
 
     @property
     def web_configured(self) -> bool:

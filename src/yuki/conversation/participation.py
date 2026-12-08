@@ -126,7 +126,7 @@ class LocalAutonomousParticipationPolicy:
     def threshold(self) -> int:
         return self._threshold
 
-    def evaluate(self, features: AdmissionFeatures) -> AdmissionScoreSnapshot:
+    def evaluate(self, features: AdmissionFeatures) -> AdmissionScoreSnapshot:  # noqa: C901, PLR0912
         """Return the deterministic snapshot for one real-message batch."""
 
         pending = max(0, min(100, int(features.pending_message_count)))

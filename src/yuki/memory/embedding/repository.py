@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select, text
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -125,7 +125,6 @@ class MemoryEmbeddingRepository:
         if kinds:
             fact_conditions.append(MemoryFactModel.kind.in_(kinds))
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             return await self._candidates(
                 session,
                 conditions=fact_conditions,
@@ -240,7 +239,6 @@ class MemoryEmbeddingRepository:
         if kinds:
             conditions.append(MemoryFactModel.kind.in_(kinds))
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             try:
                 owners = await resolve_fact_canonical_owners(session, target)
             except MemoryPartitionResolutionError:
@@ -352,7 +350,6 @@ class MemoryEmbeddingRepository:
             or_(MemoryFactModel.valid_until.is_(None), MemoryFactModel.valid_until > now),
         ]
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             active_count = int(
                 await session.scalar(
                     select(func.count()).select_from(MemoryFactModel).where(*active)

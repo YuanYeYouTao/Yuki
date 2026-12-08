@@ -2,14 +2,13 @@
 """Real Bot + real Connector + Claude driver (real SDK, controlled CLI wire), across versions.
 
 Device protocol 5 is one hard switch (user decision Q4): a Bot and a connector speaking
-different protocol versions never pair. Three pairings, selected by pytest's
+different protocol versions never pair. Two pairings, selected by pytest's
 ``pythonpath`` (CI job ``claude-cross-version``):
 - this Bot with this connector (0.9.0, protocol 5): the silent CLI never holds the Work;
   receipts arrive as events; queue and unowned waits as before;
 - this Bot with the released 0.8.0 connector (``ad59a686`` src, protocol 4): refused at
   the handshake, the connector parks with ``protocol_unsupported`` and the device stays
-  offline (no reconnect loop);
-- the production Bot (``ad59a686`` src, protocol 4) with this connector: same refusal.
+  offline (no reconnect loop).
 Full-access default (2026-11-20 task book), paired only: a delegation that omits scope
 opens Claude without permission_mode "auto", keeps the side-effect ``ask`` override, or
 turns a Bash request into a card for the parent instead of the connector approving it.
@@ -209,7 +208,7 @@ async def test_silent_claude_cli_never_holds_the_work_on_any_connector_version(
                 result = await bridge.service.execute(
                     {"action": "prompt", "instance_id": instance["id"], "prompt": "work"},
                     operation,
-                    bridge.source,
+                    bridge.actor,
                 )
             assert result["operation_id"] == operation and result["pending"] is True
 
@@ -236,7 +235,7 @@ async def test_silent_claude_cli_never_holds_the_work_on_any_connector_version(
             }
             if REPLAYS_INPUT:
                 appended = str(uuid4())
-                await bridge.service.execute(queued, appended, bridge.source)
+                await bridge.service.execute(queued, appended, bridge.actor)
 
                 async def written_again():
                     return bool(wire.queued)
@@ -245,7 +244,7 @@ async def test_silent_claude_cli_never_holds_the_work_on_any_connector_version(
             else:
                 # 0.7.0 declares no queue for Claude: refused before any device round trip.
                 with pytest.raises(ExternalAgentArgumentError, match="unsupported_action"):
-                    await bridge.service.execute(queued, str(uuid4()), bridge.source)
+                    await bridge.service.execute(queued, str(uuid4()), bridge.actor)
         native_session = json.loads(row.result_json)["session_id"]
         await wire.incoming.put(
             {
@@ -294,7 +293,7 @@ async def test_silent_claude_cli_never_holds_the_work_on_any_connector_version(
 
         async def listed():
             view = await bridge.service.execute(
-                {"action": "get", "session_id": session_id}, str(uuid4()), bridge.source
+                {"action": "get", "session_id": session_id}, str(uuid4()), bridge.actor
             )
             return view if view["pending_unowned_requests"] else None
 
@@ -302,7 +301,7 @@ async def test_silent_claude_cli_never_holds_the_work_on_any_connector_version(
             # 0.7.0 never surfaces a wait nobody owns; nothing new reaches the server.
             await asyncio.sleep(0.5)
             view = await bridge.service.execute(
-                {"action": "get", "session_id": session_id}, str(uuid4()), bridge.source
+                {"action": "get", "session_id": session_id}, str(uuid4()), bridge.actor
             )
             assert view["pending_unowned_requests"] == []
             record(
@@ -324,7 +323,7 @@ async def test_silent_claude_cli_never_holds_the_work_on_any_connector_version(
                 "option_id": "deny",
             },
             str(uuid4()),
-            bridge.source,
+            bridge.actor,
         )
 
         async def denied():

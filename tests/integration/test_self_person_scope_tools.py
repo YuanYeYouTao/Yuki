@@ -42,8 +42,9 @@ from yuki.external_agents.local_device import LocalDeviceService
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_activation import current_work_control
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
+from yuki.runtime.work_source import SelfWorkSource
 
 SELF_MISSING = "external_agent_person_source_required"
 
@@ -51,23 +52,32 @@ SELF_MISSING = "external_agent_person_source_required"
 async def _self_control(bridge):
     repository = WorkRepository(bridge.database)
     lease = await repository.acquire(bridge.env.context.conversation_id, 1)
-    source = {
+    source = SelfWorkSource(
         # As a SELF wake stores it: no Person behind the activation.
-        "actor_person_id": "",
-        "actor_user_id": "",
-        "principal_kind": "self",
-        "origin": "self_initiative",
-        "initiative_run_id": str(uuid4()),
-        "generation": 1,
-        "bot_user_id": bridge.env.bot.self_id,
-        "presence_id": bridge.env.presence,
-    }
+        actor_person_id="",
+        actor_user_id="",
+        principal_kind="self",
+        origin="self_initiative",
+        initiative_run_id=str(uuid4()),
+        conversation_id=bridge.env.context.conversation_id,
+        generation=1,
+        instruction="SELF wake",
+        bot_user_id=bridge.env.bot.self_id,
+        presence_id=bridge.env.presence,
+    )
 
     async def valid():
         assert await repository.valid(lease)
 
     # No current Work: the directory and observation calls need none.
-    return WorkControl(repository, lease, "self-wake", source, valid)
+    return WorkControl(
+        repository,
+        lease,
+        "self-wake",
+        source,
+        valid,
+        deployment=WorkDeployment(external_agents=bridge.service),
+    )
 
 
 async def _records(bridge) -> int:
@@ -148,8 +158,9 @@ async def test_owner_unchanged_disabled_person_and_other_person_refused(bridge):
                 control.repository,
                 control.lease,
                 "stranger",
-                {**control.source, "actor_person_id": other},
+                control.source.model_copy(update={"actor_person_id": other}),
                 control.validate,
+                deployment=WorkDeployment(external_agents=bridge.service),
             )
             stranger.current = control.current
             token = current_work_control.set(stranger)

@@ -6,14 +6,18 @@ from dataclasses import replace
 import pytest
 from sqlalchemy import select, update
 from tests.integration.test_self_common_capabilities import runtime, self_actor
+from tests.support.plugin_services import plugin_context, plugin_services
 from tests.support.runtime_execution import make_child_executor
+from tests.support.work_deployment import redeploy
+from tests.support.work_sources import message_source
 from tests.unit.test_history_dispatch_ownership import _scene, _tool
 
 from yuki.llm.fake import FakeLLMProvider
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
+from yuki.plugin_host.facades import HostPluginContext
 from yuki.runtime.work_budget_schema import budgets
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_source import parse_work_source
 from yuki.services.agent_tools import ToolRuntime
 from yuki.services.execution_sources import SelfTaskSource, recover_execution_source
 from yuki_plugin_sdk.permissions import PluginPermission
@@ -25,8 +29,11 @@ async def test_sdk_child_recovers_original_self_source_and_current_plugin_grant(
 ):
     provider = FakeLLMProvider()
     env, harness, chat, _state, _message = await _scene(database, tmp_path, provider)
-    database.subagents_enabled = True
-    services = PluginFacadeServices(
+    redeploy(chat, subagents_enabled=True)
+    services = plugin_services(
+        database,
+        plugin_id="test.sdk-children",
+        approved_permissions=(PluginPermission.AGENT_RUN,),
         approval_revision="original-approval",
         ledger=harness.ledger,
         agent_runner=chat.runtime.runner,
@@ -60,15 +67,15 @@ async def test_sdk_child_recovers_original_self_source_and_current_plugin_grant(
             .mappings()
             .one()
         )
-    source = json.loads(child["source_json"])
-    assert source["owner"] == "plugin_invocation"
-    assert source["actor_source"]["initiative_run_id"] == actor.initiative_run_id
-    assert "allowed_tools" not in source
+    saved = json.loads(child["source_json"])
+    assert saved["owner"] == "plugin_invocation"
+    assert saved["actor_source"]["initiative_run_id"] == actor.initiative_run_id
+    assert "allowed_tools" not in saved
     if legacy_names:
         # Exact pre-454 source format: these names are historical admission
         # metadata, not the live domain approval for this original child.
-        source["allowed_tools"] = ["subagent_start", "workspace_read", "automation_list"]
-        child["source_json"] = json.dumps(source, ensure_ascii=False, separators=(",", ":"))
+        saved["allowed_tools"] = ["subagent_start", "workspace_read", "automation_list"]
+        child["source_json"] = json.dumps(saved, ensure_ascii=False, separators=(",", ":"))
         async with database.immediate_session() as writer:
             await writer.execute(
                 update(work)
@@ -76,6 +83,7 @@ async def test_sdk_child_recovers_original_self_source_and_current_plugin_grant(
                 .values(source_json=child["source_json"])
             )
     original_source = child["source_json"]
+    source = parse_work_source(original_source)
     await host.close_host_resources()
     await database.engine.dispose()
     restored = HostPluginContext(
@@ -137,36 +145,34 @@ async def test_sdk_message_child_keeps_original_plugin_origin_and_delegation(dat
     chat._tools.social_service = env.service
     async with database.immediate_session() as session:
         other_space = await ensure_space(session, "30001")
-    database.subagents_enabled = True
+    redeploy(chat, subagents_enabled=True)
     async with database.read_session() as reader:
         event_id = await reader.scalar(select(ChatEventModel.id))
     event = await harness.ledger.get_event(event_id)
     recovered = await recover_source(
         database,
         env.context.conversation_id,
-        {
-            "origin": "user_message",
-            "generation": 1,
-            "trigger_event_id": event.id,
-            "actor_person_id": env.person,
-            "presence_id": env.presence,
-            "bot_user_id": "80001",
-        },
+        message_source(
+            generation=1,
+            trigger_event_id=event.id,
+            actor_person_id=env.person,
+            presence_id=env.presence,
+            bot_user_id="80001",
+        ),
         request_id="original-message-sdk",
     )
     source_runtime = ToolRuntime(
         inbound=recovered.inbound(event, legacy_conversation_key="bot:80001:group:20001"),
         runtime_config=await chat._runtime_config.snapshot(),
     )
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.message-sdk",
         approved_permissions=(PluginPermission.AGENT_RUN, PluginPermission.MESSAGE_HISTORY_READ),
-        services=PluginFacadeServices(
-            approval_revision="original-approval",
-            ledger=harness.ledger,
-            agent_runner=chat.runtime.runner,
-            runtime_config=chat._runtime_config,
-        ),
+        approval_revision="original-approval",
+        ledger=harness.ledger,
+        agent_runner=chat.runtime.runner,
+        runtime_config=chat._runtime_config,
     )
     results = []
 

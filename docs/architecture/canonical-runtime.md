@@ -284,8 +284,9 @@ operator CLI → Admin API ────────────────┘
 ## 数据库与安全边界
 
 主库通过同一个 Database 的 `immediate_session()` 准入 writer，FIFO 等待发生在连接 checkout
-和 `BEGIN IMMEDIATE` 之前。`read_session()` 不自动 flush、提交或接纳写者；多次查询需要同一
-WAL 快照时显式 `BEGIN`。组合操作传入当前 session，由最外层持有提交，内层不另开 owner。
+和 `BEGIN IMMEDIATE` 之前。`read_session()` 自己发 `BEGIN`，同一 reader 的多次查询读同一
+WAL 快照；它不自动 flush、提交或接纳写者，调用方不再手写 `BEGIN`。等待模型、网络或文件 I/O 前
+先关闭 reader。组合操作传入当前 session，由最外层持有提交，内层不另开 owner。
 已有身份、Conversation 和别名的入站接纳保持纯读，只有缺失的目标才进入短写并复核不存在条件。
 首次消息入账的正文、分词、账号观察和 transient 事件在准入前准备，writer 重绑当前行后，
 原 receipt、事件、媒体索引、FTS 和水位一次提交。重复原 receipt 保纯读回放。
@@ -313,7 +314,9 @@ JSON 候选检查解码后的键和值，脱敏先解析再序列化，数字账
   `0056` 增加持久工作运行时，`0057` 增加子 Agent。
 - secret 永不回读；日志与错误不输出 token、Cookie、完整外部 ID、消息正文或本地敏感路径。
   NoneBot 为每个平台事件打的一行描述（发送者、群号与全文）在 `configure_logging` 里丢弃，
-  任何 `LOG_LEVEL` 都不输出；Compose 给 bot、manager 与 SnowLuma 的 json-file 容器日志设
+  任何 `LOG_LEVEL` 都不输出；`nonebot.init` 的 DEBUG「Loaded Config」行（含 OneBot access token
+  与 NoneBot 从工作目录 `.env` 读到的全部键）同样丢弃，`configure_logging` 先于 `nonebot.init`
+  装好过滤；Compose 给 bot、manager 与 SnowLuma 的 json-file 容器日志设
   10 MB × 5 份轮转。
 
 部署与数据升级分别见 [SnowLuma Provider 部署](../deployment/snowluma.md) 和

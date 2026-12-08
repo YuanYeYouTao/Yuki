@@ -7,6 +7,9 @@ from pathlib import Path
 from uuid import uuid4
 
 from tests.support.soul_reference_server import serve
+from tests.support.work_sources import message_source
+
+from yuki.runtime.work_control import WorkDeployment
 
 
 def load_real_models(source: Path):
@@ -165,23 +168,24 @@ async def seed_work(runtime, artifact_state):
     repository = WorkRepository(database)
     lease = await repository.acquire(conversation.id, generation)
     assert lease is not None
-    source = {
-        "actor_person_id": original.author_person_id,
-        "actor_user_id": original.author_account_id,
-        "principal_kind": "person",
-        "origin": "user_message",
-        "trigger_event_id": original.id,
-        "bot_user_id": "yuki-app",
-        "presence_id": original.ingress_presence_id,
-        "generation": generation,
-        "conversation_id": conversation.id,
-    }
+    source = message_source(
+        actor_person_id=original.author_person_id,
+        actor_user_id=original.author_account_id,
+        principal_kind="person",
+        trigger_event_id=original.id,
+        bot_user_id="yuki-app",
+        presence_id=original.ingress_presence_id,
+        generation=generation,
+        conversation_id=conversation.id,
+    )
 
     async def validate():
         assert await repository.valid(lease)
 
     source_key = f"desktop-fixture:{uuid4()}"
-    control = WorkControl(repository, lease, source_key, source, validate)
+    control = WorkControl(
+        repository, lease, source_key, source, validate, deployment=WorkDeployment()
+    )
     try:
         control.current = await repository.accept(
             lease, source_key=source_key, source=source, goal="Desktop reference work"

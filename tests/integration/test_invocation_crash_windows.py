@@ -19,9 +19,10 @@ from yuki.domain.messages import ChatMessage, ToolCall, ToolFunction
 from yuki.llm.fake import FakeLLMProvider
 from yuki.runtime.work_budget import WorkBudgetExceeded
 from yuki.runtime.work_budget_schema import budgets
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_schema_v1 import effects, journal, work
+from yuki.runtime.work_source import parse_work_source
 from yuki.services.turn_transcript import TurnTranscript
 
 
@@ -128,7 +129,12 @@ async def test_t3_preserves_host_metadata_and_rejects_conflicting_results(
         assert await repository.valid(lease)
 
     control = WorkControl(
-        repository, lease, original["source_key"], json.loads(original["source_json"]), validate
+        repository,
+        lease,
+        original["source_key"],
+        parse_work_source(original["source_json"]),
+        validate,
+        deployment=WorkDeployment(),
     )
     control.current = original
     owner = WorkSession(control, contract)

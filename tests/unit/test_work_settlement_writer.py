@@ -7,15 +7,18 @@ from sqlalchemy import func, select
 from tests.support.runtime_work_helpers import _persisted_tool_receipt
 from tests.support.social_identity_cases import social_env
 from tests.support.work_runner_helpers import derive_business_child
+from tests.support.work_sources import message_source
+from tests.support.work_waits import match_event
 
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
+from yuki.runtime.work_queries import WorkQueries
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import inputs, work
+from yuki.runtime.work_source import parse_work_source
 from yuki.runtime.work_wait import WorkWaitRepository, normalize_conditions
 
 
 async def _running_work(database, tmp_path, *, interactive=False, goal="answer"):
-    database.subagents_enabled = True
     env = await social_env(database, tmp_path)
     repository = WorkRepository(database)
     lease = await repository.acquire(env.context.conversation_id, 1)
@@ -28,13 +31,13 @@ async def _running_work(database, tmp_path, *, interactive=False, goal="answer")
         repository,
         lease,
         "settlement-writer",
-        {
-            "actor_person_id": env.person,
-            "principal_kind": "person",
-            "origin": "user_message",
+        message_source(
+            actor_person_id=env.person,
+            principal_kind="person",
             **({} if interactive else {"delivery_contract": "return_to_caller"}),
-        },
+        ),
         validate,
+        deployment=WorkDeployment(subagents_enabled=True),
     )
     accepted = json.loads(
         await control.execute(
@@ -352,7 +355,7 @@ async def test_private_note_keeps_original_work_without_public_publication(datab
         access_from_source(
             lease.conversation_id,
             lease.generation,
-            {**control.source, "read_scope": json.dumps({"memory": []})},
+            control.source.model_copy(update={"read_scope": json.dumps({"memory": []})}),
         )
     )
     note = {"version": 2, "facts": [{"text": "", "refs": ["goal", "goal"]}], "future": True}
@@ -412,7 +415,12 @@ async def test_explicit_resume_keeps_identity_and_retires_replaced_wait(
     else:
         lease = await repository.acquire(lease.conversation_id, lease.generation)
         control = WorkControl(
-            repository, lease, "explicit-original-resume", control.source, control.validate
+            repository,
+            lease,
+            "explicit-original-resume",
+            control.source,
+            control.validate,
+            deployment=WorkDeployment(subagents_enabled=True),
         )
 
         async def validate():
@@ -475,7 +483,9 @@ async def test_model_stop_accepts_live_descendants_and_preserves_unknown_receipt
         repository, lease, identity, "original-derived-child", "child goal"
     )
     workers = SubagentRepository(repository)
-    worker = await workers.start(lease, child["id"], "original-worker", {"goal": "worker goal"})
+    worker = await workers.start(
+        lease, child["id"], "original-worker", {"goal": "worker goal"}, admission_enabled=True
+    )
     worker_lease = await workers.acquire(worker)
     assert worker_lease and await control.has_owned_execution()
     await _late_input(repository, lease, child["id"], ready=True)
@@ -549,6 +559,7 @@ async def test_existing_timer_can_resolve_all_conditions_without_delay_policy(
             control.current["id"],
             "timer-child",
             {"goal": "wait then answer"},
+            admission_enabled=True,
         )
         lease = await workers.acquire(identity)
         row = await repository.get(identity)
@@ -560,9 +571,10 @@ async def test_existing_timer_can_resolve_all_conditions_without_delay_policy(
             repository,
             lease,
             row["source_key"],
-            json.loads(row["source_json"]),
+            parse_work_source(row["source_json"]),
             validate,
             current=row,
+            deployment=WorkDeployment(subagents_enabled=True),
         )
     conditions = [{"kind": "time_due", "after_seconds": seconds}] * (300 if seconds == 0 else 9)
     if not child and seconds == 0:
@@ -615,9 +627,10 @@ async def test_existing_timer_can_resolve_all_conditions_without_delay_policy(
             repository,
             lease,
             resumed["source_key"],
-            json.loads(resumed["source_json"]),
+            parse_work_source(resumed["source_json"]),
             validate,
             current=await repository.get(resumed["id"]),
+            deployment=WorkDeployment(subagents_enabled=True),
         )
         assert len(await control.take_inputs("timer-wakeup")) == 1
         await control.confirm_inputs()
@@ -681,8 +694,9 @@ async def test_retained_work_and_pending_inputs_do_not_block_new_intents(databas
     target = created[-1]
     control.current = None
     control.source_key = "resume-known-original"
-    assert len(await control.available_work()) == 16
-    assert target["id"] not in {row["work_id"] for row in await control.available_work()}
+    available = await WorkQueries(control.repository).available(control.lease, control.source)
+    assert len(available) == 16
+    assert target["id"] not in {row["work_id"] for row in available}
     resumed = json.loads(
         await control.execute(
             "manage_task", {"action": "resume", "id": target["id"]}, "resume-last"
@@ -694,11 +708,10 @@ async def test_retained_work_and_pending_inputs_do_not_block_new_intents(databas
     foreign = await repository.accept(
         lease,
         source_key="foreign-source",
-        source={**source, "actor_person_id": "foreign-person"},
+        source=source.model_copy(update={"actor_person_id": "foreign-person"}),
         goal="different owner's task",
         initial_state="queued",
     )
-    from yuki.runtime.work_queries import WorkQueries
 
     # The global read directory is still readable, but doesn't grant mutation authority.
     assert await WorkQueries(repository).get(lease, source, foreign["id"]) is not None
@@ -723,7 +736,9 @@ async def test_wait_conditions_follow_mode_with_failed_member(
     branch = await derive_business_child(
         repository, lease, control.current["id"], "wait-branch", "wait for the actual nested result"
     )
-    child = await workers.start(lease, branch["id"], "failed-member", {"goal": "work"})
+    child = await workers.start(
+        lease, branch["id"], "failed-member", {"goal": "work"}, admission_enabled=True
+    )
     child_lease = await workers.acquire(child)
     row = await repository.get(child)
     await repository.transition(child_lease, child, row["revision"], terminal)
@@ -891,7 +906,7 @@ async def test_abandoned_batch_repairs_original_inputs_and_advances_work_once(da
                 canonical_event_id=str(uuid4()),
                 canonical_conversation_id=lease.conversation_id,
                 author_kind="person",
-                author_person_id=control.source["actor_person_id"],
+                author_person_id=control.source.actor_person_id,
                 ingress_presence_id=presence.id,
                 suppression_status="keeper",
             )
@@ -1068,7 +1083,7 @@ async def test_preparing_discard_keeps_original_control_and_unparks(
         await repository.discard_input(input_id)
         if action:
             control.current = await repository.get(identity)
-            control.settled = False
+            control.outcome = None
             control.ending = None
             await control.settle(pending_inputs=False)
     row = await repository.get(identity)
@@ -1107,7 +1122,7 @@ async def test_unsatisfied_wait_survives_settlement_and_auxiliary_activation(dat
     async with database.immediate_session() as writer:
         await writer.execute(update(work).where(work.c.id == identity).values(state="running"))
     control.current = await repository.get(identity)
-    control.settled = False
+    control.outcome = None
     control.ending = None
     await control.settle(pending_inputs=False)
     assert control.current["state"] == "waiting_external"
@@ -1328,8 +1343,8 @@ async def test_late_conversation_delivery_keeps_its_id_and_all_readable_signal_r
         await writer.flush()
         early_id = early.id
     assert late_id < early_id
-    assert await wait.match_event(event_id=early_id, kind="plugin_event") == 0
-    selected = await wait.match_event(event_id=late_id, kind="conversation")
+    assert await match_event(wait, event_id=early_id, kind="plugin_event") == 0
+    selected = await match_event(wait, event_id=late_id, kind="conversation")
     assert selected > 0
     pending = await repository.pending(lease, work_id=control.current["id"])
     assert pending[0]["event_id"] == late_id
@@ -1440,7 +1455,7 @@ async def test_conversation_wait_reprepares_changed_conditions_before_its_only_d
             yield writer
 
     monkeypatch.setattr(database, "immediate_session", changed_before_admission)
-    assert await waiter.match_event(event_id=source.id, kind="conversation") is None
+    assert await match_event(waiter, event_id=source.id, kind="conversation") is None
     assert interleaved
     async with database.read_session() as reader:
         assert (

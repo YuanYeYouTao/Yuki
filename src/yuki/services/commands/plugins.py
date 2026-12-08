@@ -19,7 +19,7 @@ class PluginAdminCommands:
     def __init__(self, operations: AdminOperations, queries: AdminQueries) -> None:
         self.operations, self.queries = operations, queries
 
-    async def execute(
+    async def execute(  # noqa: C901
         self, principal: ControlPrincipal, message: InboundMessage, argument: str
     ) -> Any:
         queries = self.queries

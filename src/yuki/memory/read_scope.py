@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.identity.db_models import (
@@ -117,7 +117,7 @@ class MemoryReadScopeResolver:
         )
         return scopes.get(target, ResolvedReadScope(targets=()))
 
-    async def people(
+    async def people(  # noqa: C901, PLR0912
         self,
         requester: str,
         targets: tuple[str, ...],
@@ -136,7 +136,6 @@ class MemoryReadScopeResolver:
         """
         if session is None:
             async with self._database.read_session() as owned_session:
-                await owned_session.execute(text("BEGIN"))
                 return await self.people(
                     requester,
                     targets,

@@ -26,9 +26,9 @@ from yuki.conversation.media_service import ConversationMediaService
 from yuki.domain.audio import parse_transcripts
 from yuki.domain.conversations import ConversationScope, ScopeType
 from yuki.domain.messages import AttachmentKind, InboundMessage, MessageAttachment, SenderIdentity
+from yuki.media.resolver import MediaResolver
 from yuki.persistence.models import ChatEventModel
 from yuki.services.image_preprocessor import ImagePreprocessor
-from yuki.services.media_resolver import MediaResolver
 
 ARTIFACT_787 = (
     Path(__file__).resolve().parents[2] / "test-results" / "asr-quoted-voice-reuse-e2e.json"

@@ -3,7 +3,6 @@
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.client_api.errors import ClientError
@@ -60,7 +59,7 @@ class ClientLinkCommands:
         ):
             raise ClientError("unauthenticated")
 
-    async def execute(self, bot: object, message: InboundMessage) -> str:
+    async def execute(self, bot: object, message: InboundMessage) -> str:  # noqa: C901, PLR0912
         if message.scope_type is not ScopeType.PRIVATE:
             return "请在私聊中使用 /ai link。"
         parts = message_command_text(message).strip().split(maxsplit=2)
@@ -72,7 +71,6 @@ class ClientLinkCommands:
             while True:
                 connection = self.registry.resolve_by_handle(bot).snapshot
                 async with self.identities.database.read_session() as reader:
-                    await reader.execute(text("BEGIN"))
                     presence = await find_presence(
                         reader, connection.external_account_id, platform=connection.platform
                     )

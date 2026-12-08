@@ -22,11 +22,13 @@ import pytest_asyncio
 from tests.support.model_executor import require_model_executor
 from yuki.admin.config_service import RuntimeConfigService
 from yuki.asr.service import ASRService
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.scope_repository import ConversationScopeRepository
 from yuki.domain.messages import OutboundMessage, OutboundSendReceipt
 from yuki.llm.base import LLMProvider
 from yuki.llm.fake import FakeLLMProvider
+from yuki.media.resolver import MediaResolver
 from yuki.memory.repository import MemoryFactRepository, MemoryJobRepository
 from yuki.memory.runtime.partition_lookup import DatabaseMemoryPartitionLookup
 from yuki.memory.service import MemoryFactService
@@ -43,10 +45,8 @@ from yuki.persistence.scoped_event_uow import ScopedEventLedgerUnitOfWork
 from yuki.services.agent_tools import AgentToolService
 from yuki.services.chat import ChatService
 from yuki.services.command_service import CommandService
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.effect_gate import ConversationEffectGate
 from yuki.services.image_preprocessor import ImagePreprocessor
-from yuki.services.media_resolver import MediaResolver
 from yuki.services.processor import DirectPluginCommandResolver, MessageProcessor
 from yuki.services.prompt_composer import PromptComposer
 from yuki.services.rate_limit import SlidingWindowRateLimiter
@@ -187,7 +187,6 @@ def make_settings(database_url: str, **overrides: object) -> Settings:
         "database_url": database_url,
         "enabled_groups_csv": "2001,2002",
         "ignored_bot_users_csv": "7777",
-        "llm_provider": "fake",
         "llm_model": "fake-model",
         "model_profiles_file": Path("__test_model_profiles_not_present__.toml"),
         "global_llm_concurrency": 4,
@@ -224,7 +223,6 @@ def build_harness(
     )
     scoped_events = ScopedEventLedgerUnitOfWork(database)
     ledger = EventLedgerRepository(database)
-    ledger.set_scoped_writer(scoped_events)
     conversation_scopes = ConversationScopeRepository(database)
     memories = MemoryFactService(MemoryFactRepository(database))
     vision = (
@@ -298,7 +296,6 @@ def build_harness(
     from yuki.admin.config_files import ConfigFileService
     from yuki.admin.control_resolution import ControlAccess
     from yuki.admin.operations import AdminOperations
-    from yuki.admin.permission_catalog import PermissionCatalogService
     from yuki.admin.queries import AdminQueries
     from yuki.application.modules.automation import AutomationModule
     from yuki.gateway.platforms import PlatformGateways
@@ -320,7 +317,6 @@ def build_harness(
     from yuki.plugin_host.manager import PluginManager
     from yuki.plugin_host.repository import PluginInstallationRepository
     from yuki.runtime.work_repository import WorkRepository
-    from yuki.services.admin.config_admin import ConfigAdminService
     from yuki.services.admin.memory_admin import MemoryAdminService
     from yuki.services.admin.preference_admin import PreferenceAdminService
     from yuki.time.service import TimeContextService
@@ -383,6 +379,7 @@ def build_harness(
         platforms=PlatformGateways(settings.platforms_file, {}),
         providers=builtin_provider_catalog(),
         registry=GatewayConnectionRegistry(providers=builtin_provider_catalog()),
+        external_agents=dependencies["external_agent_service"],
     )
 
     async def health():
@@ -415,8 +412,6 @@ def build_harness(
         runtime_config=runtime_config,
         memory_admin=memory_admin,
         preference_admin=PreferenceAdminService(memory_mutations=memory_admin),
-        config_admin=ConfigAdminService(runtime_config),
-        permission_catalog=PermissionCatalogService(config_registry=runtime_config.registry),
         vision_service=vision,
         automation_service=automation.service,
         automation_repository=automation.repository,
@@ -429,6 +424,7 @@ def build_harness(
             direct_commands=plugin_direct_commands,
         ),
         model_invocations=ModelInvocationRepository(database),
+        external_agents=dependencies["external_agent_service"],
     )
     ingress = fixture_ingress(database)
     processor = MessageProcessor(
@@ -495,19 +491,13 @@ def build_harness(
 
 
 @pytest.fixture(autouse=True)
-def _identity_write_settings_isolation() -> Iterator[None]:
+def _identity_write_settings_isolation() -> None:
     from yuki.identity.write_settings import (
         IdentityWriteSettings,
         configure_identity_write_settings,
-        reset_identity_write_settings,
     )
 
-    reset_identity_write_settings()
     configure_identity_write_settings(IdentityWriteSettings())
-    try:
-        yield
-    finally:
-        reset_identity_write_settings()
 
 
 async def _seed_database(db: Database) -> None:
@@ -580,12 +570,10 @@ async def _database_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     from yuki.identity.write_settings import (
         IdentityWriteSettings,
         configure_identity_write_settings,
-        reset_identity_write_settings,
     )
 
     path = tmp_path_factory.mktemp("database-template") / "template.db"
     db = Database(f"sqlite+aiosqlite:///{path.as_posix()}")
-    reset_identity_write_settings()
     configure_identity_write_settings(IdentityWriteSettings())
     try:
         await db.create_schema()
@@ -594,7 +582,6 @@ async def _database_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
             await connection.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
     finally:
         await db.close()
-        reset_identity_write_settings()
     path.chmod(0o444)
     return path
 
@@ -604,18 +591,15 @@ async def database(tmp_path: Path, _database_template: Path) -> Database:
     from yuki.identity.write_settings import (
         IdentityWriteSettings,
         configure_identity_write_settings,
-        reset_identity_write_settings,
     )
 
     path = tmp_path / "test.db"
     await asyncio.to_thread(shutil.copyfile, _database_template, path)
     db = Database(f"sqlite+aiosqlite:///{path.as_posix()}")
-    reset_identity_write_settings()
     configure_identity_write_settings(IdentityWriteSettings())
     try:
         yield db
     finally:
         while _OPEN_ORDINARY_INPUTS:
             await _OPEN_ORDINARY_INPUTS.pop().close()
-        reset_identity_write_settings()
         await db.close()

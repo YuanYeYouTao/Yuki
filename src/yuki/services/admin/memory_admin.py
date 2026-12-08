@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.admin.audit import AdminAuditService
@@ -149,7 +149,6 @@ class MemoryAdminService:
         target_person_id: str | None = None,
     ) -> tuple[MemoryFact, ...]:
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             target_person_id = await self._require_authorized_person_target(
                 actor, target, person_id=target_person_id, session=session
             )
@@ -163,7 +162,6 @@ class MemoryAdminService:
         target_person_id: str,
     ) -> tuple[MemoryFact, ...]:
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             person_id = await self._require_authorized_person_target(
                 actor, target, person_id=target_person_id, session=session
             )
@@ -345,7 +343,6 @@ class MemoryAdminService:
         target_person_id: str | None = None,
     ) -> tuple[MemoryEvidence, ...]:
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             target_person_id = await self._require_authorized_person_target(
                 actor, target, person_id=target_person_id, session=session
             )
@@ -483,14 +480,12 @@ class MemoryAdminService:
 
     async def show_fact(self, actor: AdminActor, fact_id: int) -> MemoryFact | None:
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             fact = await self._fact_audit.get_fact(fact_id, session=session)
             await self._require_fact_access(actor, fact, session=session)
             return fact
 
     async def explain_fact(self, actor: AdminActor, fact_id: int) -> dict[str, object] | None:
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             fact = await self._fact_audit.get_fact(fact_id, session=session)
             await self._require_fact_access(actor, fact, session=session)
             if fact is None:
@@ -512,7 +507,6 @@ class MemoryAdminService:
         self, actor: AdminActor, fact_id: int
     ) -> tuple[MemoryFactStateEvent, ...]:
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             fact = await self._fact_audit.get_fact(fact_id, session=session)
             await self._require_fact_access(actor, fact, session=session)
             return (

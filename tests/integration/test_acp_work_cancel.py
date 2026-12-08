@@ -5,7 +5,7 @@ import json
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests.integration.test_acp_runtime_integration import acp_runtime as acp_runtime
 from tests.integration.test_acp_runtime_integration import new_session, selected, settled
@@ -108,9 +108,12 @@ async def test_cancel_joins_original_work_tree_and_flushes_already_claimed_send(
     if work_kind != "root":
         parent = await repository.get(work_id)
         lease = await repository.acquire(parent["conversation_id"], parent["generation"])
-        database.subagents_enabled = True
         execution_id = await SubagentRepository(repository).start(
-            lease, work_id, str(uuid4()), {"goal": "Send the original ACP child result"}
+            lease,
+            work_id,
+            str(uuid4()),
+            {"goal": "Send the original ACP child result"},
+            admission_enabled=True,
         )
         if work_kind == "completed_parent":
             await repository.accept_control(
@@ -201,9 +204,12 @@ async def test_cancel_completed_parent_stops_only_its_child_model(
         session, request_id, work_id = await prepare_resumable_work(env, queue_input=False)
         parent = await repository.get(work_id)
         lease = await repository.acquire(parent["conversation_id"], parent["generation"])
-        database.subagents_enabled = True
         child_id = await SubagentRepository(repository).start(
-            lease, work_id, str(uuid4()), {"goal": "Keep this original child's model separate"}
+            lease,
+            work_id,
+            str(uuid4()),
+            {"goal": "Keep this original child's model separate"},
+            admission_enabled=True,
         )
         await repository.accept_control(
             lease, work_id, {"action": "complete", "call_key": "parent-done", "result": "retained"}
@@ -290,10 +296,8 @@ async def test_results_use_a_new_snapshot_after_the_original_activation_exits(
     projection = env.app.client_api.prompts.projection
 
     async def finish_after_snapshot(*args, **kwargs):
-        # sqlite3 legacy SELECTs do not open a read transaction by themselves.
         # Exercise an actual retained WAL snapshot before the send can commit.
         reader = args[0]
-        await reader.execute(text("BEGIN"))
         assert await reader.scalar(select(work.c.state).where(work.c.id == work_id)) == "running"
         release.set()
         await asyncio.gather(*owners)

@@ -161,7 +161,7 @@ class DiagnosticWriter:
             if prepared is not None and prepared.failed:
                 prepared.failed()
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             if prepared is not None and prepared.failed:
                 prepared.failed()
             self._failed(item.kind, exc)

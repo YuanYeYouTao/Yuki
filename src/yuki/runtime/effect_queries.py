@@ -7,12 +7,13 @@ import json
 from dataclasses import replace
 from typing import Any
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import or_, select
 
 from yuki.capabilities.results import ToolExecutionResult
 from yuki.persistence.database import Database
 from yuki.runtime.work_recovery_schema import deliveries
 from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_source import parse_work_source
 
 
 class RuntimeEffectQueries:
@@ -65,14 +66,13 @@ class RuntimeEffectQueries:
         from yuki.runtime.effect_outcomes import execution_evidence
 
         async with self._database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             source_json = await reader.scalar(
                 select(work.c.source_json).where(work.c.id == work_id)
             )
             if source_json is None:
                 return None
-            actor = json.loads(source_json).get("actor_person_id")
-            if not isinstance(actor, str):
+            actor = parse_work_source(source_json).actor_person_id
+            if actor is None:
                 return None
             original = await AgentRepository(self._database).work_operation(
                 hashlib.sha256(operation_key.encode()).hexdigest(),
@@ -120,7 +120,6 @@ class RuntimeEffectQueries:
 
         digest = hashlib.sha256(operation_key.encode()).hexdigest()[:32]
         async with self._database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             records = (
                 select(work.c.id)
                 .join(children, children.c.work_id == work.c.id)
@@ -209,7 +208,6 @@ class RuntimeEffectQueries:
 
         operation_id = reference.removeprefix("social:")
         async with self._database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             conversation = await reader.scalar(
                 select(work.c.conversation_id).where(work.c.id == work_id)
             )

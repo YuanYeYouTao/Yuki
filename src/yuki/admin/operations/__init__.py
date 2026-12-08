@@ -19,6 +19,7 @@ from yuki.persistence.database import Database
 from yuki.persistence.people_repository import PeopleRepository
 from yuki.persistence.repositories import GroupSettingsRepository
 from yuki.plugin_host.manager import PluginManager
+from yuki.sandbox.resource_cleanup import TaskRetirement
 
 
 class AdminOperations:
@@ -36,11 +37,14 @@ class AdminOperations:
         platforms: PlatformGateways,
         providers: GatewayProviderCatalog,
         registry: GatewayConnectionRegistry,
+        external_agents: TaskRetirement,
     ) -> None:
         self.executor = CommandExecutor(database)
         self.config = ConfigOperations(self.executor, config)
         self.group = GroupOperations(self.executor, groups)
-        self.identity = IdentityOperations(self.executor, identities, people, router=router)
+        self.identity = IdentityOperations(
+            self.executor, identities, people, router=router, external_agents=external_agents
+        )
         self.plugin = PluginOperations(self.executor, plugins)
         self.model = ModelOperations(self.executor, files)
         self.platform = PlatformOperations(self.executor, platforms, providers, registry)

@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.admin.authority.json_types import JsonValue
@@ -743,7 +743,6 @@ class ClientIdentityService:
     ) -> AccountClaimPreparation:
         if session is None:
             async with self.database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 return await self.prepare_account_claim(
                     raw_code,
                     platform=platform,

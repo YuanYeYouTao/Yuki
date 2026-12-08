@@ -88,6 +88,7 @@ from tests.integration.test_watchdog_capacity_incident_e2e import (
     _tool_results,
 )
 from tests.support.social_identity_cases import social_env
+from tests.support.work_deployment import redeploy
 from tests.unit.test_admin_api import TOKEN, command
 from tests.unit.test_app_messages import admin as admin_fixture
 from tests.unit.test_app_messages import app_env as app_env_fixture
@@ -109,6 +110,7 @@ from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_management import WorkManagementError, manage_work, management_view
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_schema_v1 import inputs, journal, work
+from yuki.runtime.work_source import parse_work_source
 from yuki.runtime.work_wait_schema import waits
 from yuki.services.policies import CommandName
 
@@ -666,7 +668,7 @@ async def test_owner_turn_checks_revision_and_failed_record_is_really_cancelled(
     conversation = await scene.conversation()
     delegated = await _failed_record(database, conversation, scene.env.person)
     recorder = Recorder()
-    database.external_agents = recorder
+    redeploy(scene.chat, external_agents=recorder)
     operations = await _operations(database)
     (record_result,) = await _owner_turn(
         scene,
@@ -1170,7 +1172,9 @@ async def _failed_child(database, parent: str) -> str:
                 conversation_id=row["conversation_id"],
                 generation=row["generation"],
                 source_key=f"child:{identity}",
-                source_json=json.dumps({**json.loads(row["source_json"]), "worker": True}),
+                source_json=parse_work_source(row["source_json"])
+                .model_copy(update={"worker": True})
+                .encode(),
                 goal="SECRET-GOAL 子任务",
                 state="failed",
                 reason="LLMInvalidRequestError",
@@ -1205,7 +1209,7 @@ async def test_a_failed_read_guards_every_manage_path(database, tmp_path):
     """
     scene = await Scene(database, tmp_path).build()
     recorder = Recorder()
-    database.external_agents = recorder
+    redeploy(scene.chat, external_agents=recorder)
     outcome: dict[str, Any] = {}
 
     def moved(identity: str, state: str = "queued"):
@@ -1338,7 +1342,7 @@ async def test_failed_record_opens_only_cancel_and_resume_window_is_closed(
     scene = await Scene(database, tmp_path).build()
     conversation = await scene.conversation()
     service = ReleaseRecorder()
-    database.external_agents = service
+    redeploy(scene.chat, external_agents=service)
     outcome: dict[str, Any] = {}
 
     # F21: releasing a currently failed record is refused before any native call,

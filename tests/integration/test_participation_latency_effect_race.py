@@ -24,7 +24,7 @@ async def test_writer_reprepares_when_associated_effect_changes(
 ):
     host, item, original, _own, receipt = await ordinary_expression(database, tmp_path)
     try:
-        await sync_scope_effects(host, item)
+        await sync_scope_effects(host.database, item)
         checkpoint = ParticipationCheckpoint.model_validate(
             item.controller.state.host_checkpoint["participation_v1"]
         )
@@ -51,7 +51,7 @@ async def test_writer_reprepares_when_associated_effect_changes(
             item.controller._pop("effects", effect_id)
         continuation = await host.prepare_continuation(binding)
         if change == "receipt_replayed":
-            await sync_scope_effects(host, item)
+            await sync_scope_effects(host.database, item)
             assert effect_id in item.controller.state.effects
         else:
             item.controller._pop("effects", effect_id)

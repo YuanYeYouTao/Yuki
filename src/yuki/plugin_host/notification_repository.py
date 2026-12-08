@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import time
 from dataclasses import asdict, dataclass
 from dataclasses import replace as dataclass_replace
 from datetime import UTC, datetime, timedelta
@@ -79,9 +78,10 @@ from yuki.runtime.work_repository import (
     WorkConflict,
     WorkLease,
     WorkRepository,
-    encode_json,
+    move_work,
 )
 from yuki.runtime.work_schema_v1 import scope, work
+from yuki.runtime.work_source import PluginBackgroundWorkSource
 from yuki.runtime.work_tree import descendants
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.runtime.work_wait_schema import waits
@@ -278,7 +278,6 @@ class PluginNotificationRepository:
         presence_id: str | None = None,
     ) -> BackgroundTargetGrantView:
         async with self._database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             await _grant_owners(reader, created_by_user_id=created_by_user_id, target=target)
             prepared_conversation = await _target_conversation(reader, target)
             prepared_presence = await _grant_presence(reader, prepared_conversation, presence_id)
@@ -465,7 +464,7 @@ class PluginNotificationRepository:
         )
         return receipt
 
-    async def _publish_once(
+    async def _publish_once(  # noqa: C901, PLR0912
         self,
         *,
         plugin_id: str,
@@ -1288,7 +1287,7 @@ class PluginNotificationRepository:
             row.lease_until = now + timedelta(seconds=OUTBOX_LEASE_SECONDS)
             row.updated_at = now
 
-    async def require_agent_reply_ready(self, item: OutboxRecord) -> str:
+    async def require_agent_reply_ready(self, item: OutboxRecord) -> str:  # noqa: C901
         """Return the frozen effect-gate key after an exact delivery-time fence."""
 
         category: str | None = None
@@ -1386,7 +1385,7 @@ class PluginNotificationRepository:
                 return None
             return grant.canonical_created_by_person_id
 
-    async def load_background_context(
+    async def load_background_context(  # noqa: C901, PLR0912
         self, job: BackgroundTurnJobRecord, *, work_id: str | None = None
     ) -> QueuedCanonicalContext:
         """Read the original scene under its Job attempt or retained Work ownership."""
@@ -1394,7 +1393,6 @@ class PluginNotificationRepository:
         category: str | None = None
         result: QueuedCanonicalContext | None = None
         async with self._database.read_session() as session:
-            await session.execute(text("BEGIN"))
             stored = await session.get(PluginBackgroundTurnJobModel, job.id)
             if work_id is not None:
                 if stored is None or stored.work_id is None:
@@ -1631,9 +1629,12 @@ async def _close_linked_work(
 
     await stop_owned_execution(session, identity, reason)
     await session.execute(
-        update(work)
-        .where(work.c.id == identity, work.c.state.not_in(tuple(TERMINAL)))
-        .values(state=state, reason=reason, revision=work.c.revision + 1, updated=time.time())
+        move_work(
+            work.c.id == identity,
+            work.c.state.not_in(tuple(TERMINAL)),
+            state=state,
+            reason=reason,
+        )
     )
 
 
@@ -1665,7 +1666,7 @@ async def admit_background_turn_work(
     attempt: int,
     generation: int,
     source_key: str,
-    source: dict[str, Any],
+    source: PluginBackgroundWorkSource,
     goal: str,
 ) -> dict[str, Any]:
     """Admit the first Work and bind it to its Job in one short writer.
@@ -1677,7 +1678,7 @@ async def admit_background_turn_work(
 
     category: str | None = None
     admitted: dict[str, Any] | None = None
-    source_json = encode_json(source)
+    source_json = source.encode()
     async with database.immediate_session() as session:
         now = datetime.now(UTC)
         job = await session.get(PluginBackgroundTurnJobModel, job_id)
@@ -1686,11 +1687,10 @@ async def admit_background_turn_work(
         else:
             assert job is not None
             if (
-                source.get("owner") != "plugin_background"
-                or source.get("plugin_id") != job.plugin_id
-                or source.get("trigger_event_id") != job.source_event_id
-                or source.get("conversation_id") != job.canonical_conversation_id
-                or source.get("generation") != generation
+                source.plugin_id != job.plugin_id
+                or source.trigger_event_id != job.source_event_id
+                or source.conversation_id != job.canonical_conversation_id
+                or source.generation != generation
                 or lease.conversation_id != job.canonical_conversation_id
                 or lease.generation != generation
             ):
@@ -1789,7 +1789,7 @@ async def _turn_fence_category(
     return None
 
 
-async def require_queued_work_readable(session: AsyncSession, row: object) -> None:
+async def require_queued_work_readable(session: AsyncSession, row: object) -> None:  # noqa: C901
     """Authorize the original actor separately from the current receiving subject."""
 
     await require_person_source(session, getattr(row, "source_person_id", None))

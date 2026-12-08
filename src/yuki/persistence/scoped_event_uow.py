@@ -10,7 +10,7 @@ from functools import partial
 from typing import Any, Literal
 from uuid import uuid4
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -298,7 +298,6 @@ class ScopedEventLedgerUnitOfWork:
             return await append(session)
         if scope.conversation_id is not None and scope.presence_id is not None:
             async with self._database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 existing, _ = await self._find_existing_live(reader, scope, row, scope.presence_id)
                 if existing is not None:
                     # Same snapshot: the full path finds and checks this row again.
@@ -313,7 +312,7 @@ class ScopedEventLedgerUnitOfWork:
             raise ValueError("visual_summary must not contain image or Base64 payloads")
         return await self._set_derived_text(event_id, normalized, audio=False)
 
-    async def update_platform_message(
+    async def update_platform_message(  # noqa: C901, PLR0912
         self,
         event_id: int,
         message: InboundMessage,
@@ -493,7 +492,6 @@ class ScopedEventLedgerUnitOfWork:
     ) -> _DerivedTextUpdate | bool:
         # Keep the conditional history scan and all rendering outside the writer.
         async with self._database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             row = await reader.get(ChatEventModel, event_id)
             if row is None:
                 return False
@@ -678,7 +676,7 @@ class ScopedEventLedgerUnitOfWork:
         ):
             raise CanonicalIdentityError("causal_source_invalid")
 
-    async def _append_canonical(
+    async def _append_canonical(  # noqa: C901, PLR0912
         self,
         session: AsyncSession,
         *,

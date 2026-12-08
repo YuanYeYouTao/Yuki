@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from sqlalchemy import Table, func, or_, select, text, update
+from sqlalchemy import Table, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -133,7 +133,7 @@ class DreamRepository:
         self._facts = MemoryFactRepository(database)
         self._codec = Float32VectorCodec()
 
-    async def load_candidates(
+    async def load_candidates(  # noqa: C901, PLR0912
         self,
         *,
         profile_id: int,
@@ -151,8 +151,6 @@ class DreamRepository:
         if maximum_fact_id is not None:
             conditions.append(MemoryFactModel.id <= maximum_fact_id)
         async with optional_session(self.database, session, write=False) as active:
-            if session is None:
-                await active.execute(text("BEGIN"))
             candidates: list[DreamCandidate] = []
             eligible = 0
             missing = 0
@@ -413,7 +411,7 @@ class DreamRepository:
             clusters, tuple(rows), person_roots=await self.person_roots(tuple(rows))
         )
 
-    async def create_run(
+    async def create_run(  # noqa: C901, PLR0912
         self,
         *,
         mode: DreamRunMode,
@@ -1186,25 +1184,11 @@ class DreamRepository:
             )
         return public_id
 
-    async def ready_preview_fingerprints(self, cluster_id: int) -> tuple[str, ...]:
-        async with self.database.read_session() as reader:
-            return tuple(
-                await reader.scalars(
-                    select(MemoryDreamClusterPreviewModel.source_fingerprint).where(
-                        MemoryDreamClusterPreviewModel.cluster_id == cluster_id,
-                        MemoryDreamClusterPreviewModel.status == "ready",
-                        MemoryDreamClusterPreviewModel.schema_version
-                        == _DREAM_PREVIEW_SCHEMA_VERSION,
-                    )
-                )
-            )
-
     async def ready_preview(
         self,
         *,
         cluster_id: int,
         source_fingerprint: str,
-        compatible_fingerprints: frozenset[str] = frozenset(),
         public_id: str | None = None,
     ) -> tuple[int, str, DreamOutput] | None:
         """Return the exact ready proposal, marking incompatible snapshots stale."""
@@ -1237,7 +1221,7 @@ class DreamRepository:
         selected = None
         for row in rows:
             if (
-                row.source_fingerprint not in compatible_fingerprints | {source_fingerprint}
+                row.source_fingerprint != source_fingerprint
                 or row.schema_version != _DREAM_PREVIEW_SCHEMA_VERSION
             ):
                 stale.append(row.id)

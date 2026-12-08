@@ -89,8 +89,7 @@ QQ 管理仍使用 `/ai`。当前范围见[管理 API](architecture/admin-api.md
 - `/healthz` 只返回公开瘦健康载荷。
 - 管理审计、路由和内容查询必须经过对应 Capability。
 
-在 QQ 中使用 `/ai help` 与 `/ai capabilities` 查看当前可用命令和能力；实际结果以当前
-Principal、会话和运行配置为准。
+在 QQ 中使用 `/ai help` 查看当前可用命令；实际授权以执行处的当前 Principal、会话和运行配置为准。
 
 ## Plugin API 9.0
 

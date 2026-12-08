@@ -14,6 +14,7 @@ from tests.integration.test_telegram_runtime import update
 from tests.support.client_identity import client_identity_service
 from tests.support.person_merge import merge_persons
 from tests.support.runtime_execution import make_child_executor
+from tests.support.work_sources import message_source
 from tests.unit.test_app_messages import app_env as app_env
 from tests.unit.test_app_messages import drain
 from tests.unit.test_client_api import bearer
@@ -134,25 +135,27 @@ async def test_queued_child_keeps_original_owner_and_budget_without_an_active_ac
         )
         target = await find_identity_binding(reader, "1002")
     repository = WorkRepository(database)
-    source = {
-        "origin": "user_message",
-        "principal_kind": "person",
-        "actor_person_id": event.author_person_id,
-        "actor_user_id": event.sender_user_id,
-        "trigger_event_id": event.id,
-        "presence_id": event.ingress_presence_id,
-        "bot_user_id": event.bot_user_id,
-        "conversation_id": event.canonical_conversation_id,
-        "generation": 1,
-    }
+    source = message_source(
+        principal_kind="person",
+        actor_person_id=event.author_person_id,
+        actor_user_id=event.sender_user_id,
+        trigger_event_id=event.id,
+        presence_id=event.ingress_presence_id,
+        bot_user_id=event.bot_user_id,
+        conversation_id=event.canonical_conversation_id,
+        generation=1,
+    )
     lease = await repository.acquire(event.canonical_conversation_id, 1)
     try:
         parent = await repository.accept(
             lease, source_key="original-parent", source=source, goal="internal task"
         )
-        database.subagents_enabled = True
         child_id = await SubagentRepository(repository).start(
-            lease, parent["id"], "original-spawn", {"goal": "internal calculation"}
+            lease,
+            parent["id"],
+            "original-spawn",
+            {"goal": "internal calculation"},
+            admission_enabled=True,
         )
         async with database.immediate_session() as writer:
             await charge(writer, parent["id"], models=3, tools=2)

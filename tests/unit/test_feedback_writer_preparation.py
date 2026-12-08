@@ -10,7 +10,6 @@ from tests.unit.test_participation_feedback import set_work, setup, social
 
 from yuki.conversation import autonomy_repository
 from yuki.conversation.autonomy_db_models import InitiativeRunModel
-from yuki.services.participation_feedback import reconcile_page
 
 
 @pytest.mark.parametrize("irrelevant_json", [False, True])
@@ -61,7 +60,7 @@ async def test_feedback_sources_and_payload_are_decoded_before_writer(
             return _original(*args, **kwargs)
 
         monkeypatch.setattr(autonomy_repository, name, checked)
-    await reconcile_page(service, (run,))
+    await service.reconcile((run,))
     settled = await service.repository.get_run(run.run_id)
     assert settled.state == "completed" and settled.feedback_sequence == 1
     assert item.controller.state.feedback[run.run_id].outcome == "completed"

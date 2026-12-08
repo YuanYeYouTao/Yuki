@@ -71,7 +71,6 @@ _REQUIRED_COLUMNS: Mapping[str, frozenset[str]] = {
             "source_key",
             "version",
             "payload_json",
-            "parent_sources_json",
             "summary_view_key",
             "privacy_generation",
         }
@@ -137,7 +136,7 @@ _REQUIRED_COLUMNS: Mapping[str, frozenset[str]] = {
     ),
     "runtime_work_effects": frozenset({"effect_key", "work_id", "state", "receipt_json"}),
     "runtime_work_journal": frozenset(
-        {"archived_journal_json", "work_id", "contract", "source_revision", "phase", "payload_json"}
+        {"work_id", "contract", "source_revision", "phase", "payload_json"}
     ),
     "sandbox_task_runs": frozenset(
         {"request_id", "progress_json", "source_json", "completion_json"}
@@ -306,7 +305,7 @@ async def require_canonical_schema(database_url: str) -> None:
         raise cancellation
 
 
-async def _check_canonical_schema(database_url: str) -> None:
+async def _check_canonical_schema(database_url: str) -> None:  # noqa: C901, PLR0912
 
     if not database_url.startswith("sqlite+aiosqlite:///"):
         raise CanonicalSchemaError("Yuki supports only its canonical SQLite schema")

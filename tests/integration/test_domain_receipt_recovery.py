@@ -146,10 +146,13 @@ async def test_memory_commit_is_consumed_by_original_main_or_worker(
     root = await repository.get(root_id)
     identity = root_id
     if worker:
-        database.subagents_enabled = True
         lease = await repository.acquire(root["conversation_id"], root["generation"])
         identity = await SubagentRepository(repository).start(
-            lease, root_id, "original-memory-child", {"goal": "remember once"}
+            lease,
+            root_id,
+            "original-memory-child",
+            {"goal": "remember once"},
+            admission_enabled=True,
         )
         await repository.release(lease)
 

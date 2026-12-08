@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from yuki.admin.config_service import RuntimeConfigService
-from yuki.admin.models import WorkStorageRuntimeConfig
 from yuki.application.lifecycle import LifecycleRegistry
 from yuki.config import Settings
 from yuki.conversation.scope_repository import ConversationScopeRepository
@@ -79,11 +78,6 @@ class PersistenceModule:
             database=database,
         )
 
-        async def protocol_storage_policy() -> WorkStorageRuntimeConfig:
-            # Physical capacity has one owner: the deployment, never a chat scope.
-            return (await runtime_config.snapshot()).work_storage
-
-        database.protocol_storage_policy = protocol_storage_policy
         memory_rebuilds = MemoryRebuildRepository(database)
         people = PeopleRepository(
             database,
@@ -97,17 +91,14 @@ class PersistenceModule:
             query_builder=MemoryQueryBuilder(MemoryTargetResolver(people)),
             retriever=MemoryRetriever(repository=memory_repository, lexical_index=memory_index),
         )
-        scoped_events = ScopedEventLedgerUnitOfWork(database)
-        ledger = EventLedgerRepository(database)
-        ledger.set_scoped_writer(scoped_events)
         return PersistenceBundle(
             database=database,
             runtime_config=runtime_config,
             groups=GroupSettingsRepository(database),
             private_users=PrivateUserSettingsRepository(database),
             people=people,
-            ledger=ledger,
-            scoped_events=scoped_events,
+            ledger=EventLedgerRepository(database),
+            scoped_events=ScopedEventLedgerUnitOfWork(database),
             conversation_scopes=ConversationScopeRepository(database),
             memories=memories,
             memory_context=memory_context,

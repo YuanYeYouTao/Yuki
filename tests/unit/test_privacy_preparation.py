@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select, update
 from tests.support.event_seed import seed_event
+from tests.support.person_forget import NO_NATIVE_TASKS, delete_person
 from tests.unit.test_rebuild_privacy_preparation import _selection
 from tests.unit.test_rebuild_receipt_finalization import _seed
 
@@ -61,7 +62,7 @@ async def test_forget_redacts_numeric_json_and_keeps_other_person_event(database
                 created_at=datetime.now(UTC),
             )
         )
-    assert await PeopleRepository(database).delete_person("1001")
+    assert await delete_person(PeopleRepository(database), "1001")
     async with database.read_session() as reader:
         remaining = await reader.get(ChatEventModel, event.id)
         assert remaining is not None
@@ -101,11 +102,13 @@ async def test_forget_preserves_unknown_commit_instead_of_repreparing_as_source_
 
     monkeypatch.setattr(database, "immediate_session", lose_ack)
     with pytest.raises(PrivacyPreparationChanged) as caught:
-        await repository.delete_person_id(person_id)
+        await repository.delete_person_id(person_id, NO_NATIVE_TASKS)
     assert caught.value is failure
     assert write_failure_phase(failure) == "commit"
     assert write_failure_committed(failure) is None
-    prepare.assert_awaited_once()
+    # One read finds the native tasks to retire, one prepares the erase; a third would
+    # be the re-preparation this unknown commit must not cause.
+    assert prepare.await_count == 2
     async with database.read_session() as reader:
         assert await reader.get(CanonicalPersonModel, person_id) is None
 
@@ -150,7 +153,7 @@ async def test_forget_reprepares_changed_rebuild_selection_before_atomic_write(
         return plan
 
     monkeypatch.setattr(rebuilds, "prepare_forget_people", race)
-    assert await PeopleRepository(database, memory_rebuilds=rebuilds).delete_person("1001")
+    assert await delete_person(PeopleRepository(database, memory_rebuilds=rebuilds), "1001")
     assert attempts == races + 1
     async with database.read_session() as reader:
         run = await reader.get(MemoryRebuildRunModel, seeded.run_id)
@@ -174,7 +177,7 @@ async def test_invalid_legacy_json_rolls_back_entire_privacy_transaction(databas
             )
         )
     with pytest.raises(json.JSONDecodeError):
-        await PeopleRepository(database).delete_person("1001")
+        await delete_person(PeopleRepository(database), "1001")
     async with database.read_session() as reader:
         assert (
             await reader.scalar(
@@ -193,7 +196,6 @@ async def test_invalid_legacy_json_rolls_back_entire_privacy_transaction(databas
 @pytest.mark.parametrize("change", ["event", "audit", "redaction"])
 async def test_prepared_forget_rejects_actual_new_sources_before_dml(database, change):
     from sqlalchemy import event as sql_event
-    from sqlalchemy import text
 
     from yuki.identity.canonical_repository import find_identity_binding
     from yuki.persistence.people_repository import PrivacyPreparationChanged
@@ -211,7 +213,6 @@ async def test_prepared_forget_rejects_actual_new_sources_before_dml(database, c
         segments=({"type": "at", "data": {"qq": "1001"}},),
     )
     async with database.read_session() as reader:
-        await reader.execute(text("BEGIN"))
         person = (await find_identity_binding(reader, "1001")).person_id
         prepared = await repository.prepare_person_forget(person, session=reader)
     if change == "event":

@@ -296,7 +296,7 @@ class ResidentMemory:
             await session.flush()
             return _resident_set(owner, row)
 
-    async def _render(self, session: AsyncSession, audience: ResidentAudience) -> ResidentRender:
+    async def _render(self, session: AsyncSession, audience: ResidentAudience) -> ResidentRender:  # noqa: C901, PLR0912
         if audience.kind == "private":
             root = await session.scalar(select(person_root_id(audience.person_id)))
             if root is None:

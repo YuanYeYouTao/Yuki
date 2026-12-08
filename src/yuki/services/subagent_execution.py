@@ -31,9 +31,10 @@ from yuki.runtime.observability import RuntimeTurnCorrelation, bind_runtime_turn
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.work_activation import bind_work_activation
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_source import PluginInvocationWorkSource, parse_work_source
 from yuki.sandbox.client import SandboxClient
 from yuki.sandbox.db_models import SandboxTaskRunModel
 from yuki.sandbox.task_repository import SandboxTaskRepository
@@ -67,6 +68,7 @@ class SubagentExecutionDependencies:
     lookup_plugin_host: Callable[[str], Any]
     backend_factory: Callable[[ToolRuntime, Any], AgentToolBackend]
     web_capabilities: Callable[[RuntimeConfigSnapshot], frozenset[str]]
+    deployment: WorkDeployment
 
 
 class SubagentExecution:
@@ -116,18 +118,36 @@ class SubagentExecution:
                 source=json.loads(row.source_json),
             )
 
-    async def run(self, identity: str) -> str | None:
+    async def run(self, identity: str) -> str | None:  # noqa: C901
         with self.services.active_bindings.executions.track():
             lease = await self.children.acquire(identity)
             if lease is None:
                 return None
             memory = None
+            row = await self.repository.get(identity)
+            assert row is not None
+            source = parse_work_source(row["source_json"])
 
             async def validate_lease() -> None:
                 if not await self.repository.valid(lease):
                     raise WorkConflict("worker_lease_obsolete")
 
-            control = WorkControl(self.repository, lease, "recovery", {}, validate_lease)
+            async def command(run_id: str) -> dict[str, Any] | None:
+                record = await self.services.sandbox_tasks.by_run(run_id)
+                if record is None or json.loads(record.source_json).get("work_id") != identity:
+                    return None
+                return {"run_id": run_id, "pending": record.status != "completed"}
+
+            control = WorkControl(
+                self.repository,
+                lease,
+                row["source_key"],
+                source,
+                validate_lease,
+                command,
+                deployment=self.services.deployment,
+                current=row,
+            )
             bindings = ExitStack()
             error_category: str | None = None
 
@@ -142,12 +162,6 @@ class SubagentExecution:
                     bindings=self.services.active_bindings,
                     scope_key=f"worker:{identity}",
                 ):
-                    row = await self.repository.get(identity)
-                    assert row is not None
-                    control.current = row
-                    source = json.loads(row["source_json"])
-                    control.source_key = row["source_key"]
-                    control.source = source
                     recovered = await recover_execution_source(
                         self.repository.database,
                         row["conversation_id"],
@@ -188,17 +202,7 @@ class SubagentExecution:
                         ):
                             raise WorkConflict("worker_authority_changed")
 
-                    async def command(run_id: str) -> dict[str, Any] | None:
-                        record = await self.services.sandbox_tasks.by_run(run_id)
-                        if (
-                            record is None
-                            or json.loads(record.source_json).get("work_id") != identity
-                        ):
-                            return None
-                        return {"run_id": run_id, "pending": record.status != "completed"}
-
-                    control.validate = validate
-                    control.resolve_child = command
+                    control.bind_validation(validate)
                     group_id: str | None
                     if recovered.target_space_id is not None:
                         group_id = recovered.external_target_id
@@ -235,11 +239,11 @@ class SubagentExecution:
                             actor_is_superuser = await person_is_superuser(
                                 session, recovered.actor_person_id
                             )
-                    delegated = source.get("owner") == "plugin_invocation"
+                    delegated = source if isinstance(source, PluginInvocationWorkSource) else None
                     host: Any = None
                     memory_scopes = None
-                    if delegated:
-                        host = self.services.lookup_plugin_host(source["plugin_id"])
+                    if delegated is not None:
+                        host = self.services.lookup_plugin_host(delegated.plugin_id)
                         memory_scopes = (
                             (MemoryScopeType.PERSON, MemoryScopeType.PERSON_GROUP)
                             if PluginPermission.MEMORY_PERSON_READ in host._approved_permissions
@@ -260,13 +264,14 @@ class SubagentExecution:
                         ),
                         runtime_config=config,
                         origin=TurnOrigin.PLUGIN_SESSION
-                        if delegated and inbound is not None
+                        if delegated is not None and inbound is not None
                         else TurnOrigin(recovered.origin),
                         execution_id=identity,
-                        sandbox_source={
-                            **(source.get("execution_source") or source),
-                            "work_id": identity,
-                        },
+                        sandbox_source=(
+                            delegated.execution_source
+                            if delegated is not None and delegated.execution_source is not None
+                            else source
+                        ).with_work(identity),
                         memory_session=memory,
                         conversation_id=recovered.conversation_id,
                         person_id=recovered.actor_person_id,
@@ -292,27 +297,27 @@ class SubagentExecution:
                             conversation_id=recovered.conversation_id,
                         ),
                         read_target_id=(recovered.target_space_id or recovered.actor_person_id)
-                        if delegated
+                        if delegated is not None
                         else None,
                         target_presence_id=recovered.presence_id,
                         before_model_request=validate,
-                        context_plugin_id=source.get("plugin_id") if delegated else None,
+                        context_plugin_id=delegated.plugin_id if delegated is not None else None,
                         memory_allowed_scopes=memory_scopes,
                         context_read_contract=hashlib.sha256(
                             json.dumps(
                                 [
-                                    source["permission"],
-                                    source["context_profile"],
+                                    delegated.permission,
+                                    delegated.context_profile,
                                     *(
-                                        [source["allowed_tools"]]
-                                        if "allowed_tools" in source
+                                        [delegated.allowed_tools]
+                                        if "allowed_tools" in delegated.model_fields_set
                                         else []
                                     ),
                                 ],
                                 separators=(",", ":"),
                             ).encode()
                         ).hexdigest()
-                        if delegated
+                        if delegated is not None
                         else None,
                         activation_context=recovered.activation_context
                         if isinstance(recovered, AutomationTaskSource)
@@ -344,7 +349,7 @@ class SubagentExecution:
                                     if PluginPermission.WEB_SEARCH in host._approved_permissions
                                     else frozenset()
                                 )
-                                if delegated
+                                if delegated is not None
                                 else self.services.web_capabilities(config),
                             ),
                             before_model_request=validate,
@@ -361,7 +366,7 @@ class SubagentExecution:
                     )
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 error_category = type(exc).__name__
                 logger.warning("subagent_run_failed category=%s", type(exc).__name__)
             finally:

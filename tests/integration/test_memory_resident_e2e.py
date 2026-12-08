@@ -91,6 +91,7 @@ from tests.support.memory_resident_scene import (
     turn_record,
     write_artifact,
 )
+from tests.support.work_deployment import redeploy
 
 from yuki.domain.messages import ChatResponse
 from yuki.memory.enums import (
@@ -100,6 +101,7 @@ from yuki.memory.enums import (
 )
 from yuki.memory.resident import ResidentRender, ResidentValidationError
 from yuki.persistence.models import ChatEventModel
+from yuki.runtime.work_control import WorkDeployment
 
 EXPLICIT = {"source_type": MemorySourceType.EXPLICIT, "authority": MemoryAuthority.EXPLICIT}
 PRIVATE_EXPLICIT = "[对方明确要求记住的]"
@@ -979,7 +981,7 @@ async def test_f24_scheduled_turns_follow_their_conversation(database, tmp_path)
 
     def respond(request):
         control = current_work_control.get()
-        if control is not None and control.source.get("origin") == "scheduled_automation":
+        if control is not None and control.source.origin == "scheduled_automation":
             text = request_text(request)
             key = "private" if "PRIVATE_SCHEDULE_GOAL" in text else "group"
             scheduled.setdefault(key, request)
@@ -1037,6 +1039,9 @@ async def test_f24_self_initiative_turn_has_group_core_and_self_only(database, t
     from yuki.domain.conversations import ConversationScope
     from yuki.runtime.origin import TurnOrigin
     from yuki.runtime.trigger import SelfInitiativeTrigger
+    from yuki.runtime.work_activation import activate_work
+    from yuki.runtime.work_repository import WorkRepository
+    from yuki.runtime.work_source import SelfWorkSource
 
     scene, ids = await _entry_scene(database, tmp_path)
     chat = scene.chat
@@ -1060,23 +1065,48 @@ async def test_f24_self_initiative_turn_has_group_core_and_self_only(database, t
     async def validate():
         assert chat._turn_coordinator.is_current(token)
 
-    await chat.generate_self_initiative(
-        trigger=SelfInitiativeTrigger(
-            run_id=actor.initiative_run_id,
-            conversation_id=scope.id,
-            generation=scope.generation,
-            space_id=scene.env.space,
-            presence_id=scene.env.presence,
-            group_id="20001",
-            bot_user_id="80001",
-            instruction=actor.instruction,
-        ),
-        runtime=config,
-        turn_token=token,
-        turn_snapshot=snapshot,
-        before_model_request=validate,
-        source_runtime=runtime(actor, scene.env),
+    # Production runs SELF under the control work_resume activates with the
+    # persisted SelfWorkSource the participation admission wrote.
+    self_source = SelfWorkSource(
+        origin="self_initiative",
+        principal_kind="self",
+        initiative_run_id=actor.initiative_run_id,
+        conversation_id=scope.id,
+        generation=scope.generation,
+        space_id=scene.env.space,
+        presence_id=scene.env.presence,
+        bot_user_id="80001",
+        actor_user_id="",
+        instruction=actor.instruction,
+        delivery_contract="return_to_caller",
+        group_id="20001",
     )
+    async with activate_work(
+        WorkRepository(database),
+        scope.id,
+        scope.generation,
+        f"initiative:{actor.initiative_run_id}",
+        self_source,
+        validate,
+        deployment=WorkDeployment(),
+    ):
+        await chat.generate_self_initiative(
+            trigger=SelfInitiativeTrigger(
+                run_id=actor.initiative_run_id,
+                conversation_id=scope.id,
+                generation=scope.generation,
+                space_id=scene.env.space,
+                presence_id=scene.env.presence,
+                group_id="20001",
+                bot_user_id="80001",
+                instruction=actor.instruction,
+            ),
+            runtime=config,
+            turn_token=token,
+            turn_snapshot=snapshot,
+            before_model_request=validate,
+            source_runtime=runtime(actor, scene.env),
+        )
     turn = capture(scene.provider.requests[start : start + 1])
 
     assert sections(turn.segment) == {
@@ -1098,7 +1128,7 @@ async def test_f24_subagent_requests_carry_no_segment(database, tmp_path):
     from yuki.runtime.work_repository import WorkRepository
 
     scene, ids = await _entry_scene(database, tmp_path)
-    database.subagents_enabled = True
+    redeploy(scene.chat, subagents_enabled=True)
     script = {"phase": "accept", "child": None}
     children: list = []
 

@@ -44,7 +44,6 @@ from yuki.workspace.store import WorkspaceError, WorkspaceStore
 
 LABEL = "io.yuki.sandbox=persistent-v1"
 PROJECT_LABEL = "io.yuki.sandbox.project"
-CONTAINER = "yuki-environment"
 # A package source: the check answers for package downloads as well as the web.
 NETWORK_CHECK_URL = "https://deb.debian.org/"
 # Docker volumes that outlive containers and Compose projects (created by the installer).
@@ -343,9 +342,6 @@ class PersistentManager:
             if line.startswith("MemAvailable:"):
                 return int(line.split()[1]) * 1024
         return 0
-
-    def state_path(self, identity: str) -> Path:
-        return self.runtime_root / identifier(identity) / "state"
 
     def read_state_file(
         self, identity: str, name: str, *, offset: int = 0, limit: int = 32768
@@ -721,7 +717,7 @@ class PersistentManager:
             differs.append("proxy")
         return differs
 
-    async def recover(self) -> None:
+    async def recover(self) -> None:  # noqa: C901, PLR0912
         self.ready = False
         for relative in ("", "workspace", ".local", ".cache", "inputs", "work", "work/outputs"):
             directory = self.home / relative
@@ -944,7 +940,7 @@ class PersistentManager:
             try:
                 async for _message in connection:
                     pass  # Durable output lives in the supervisor's bounded segments.
-            except Exception:
+            except Exception:  # noqa: BLE001
                 pass
             finally:
                 if self.connections.get(identity) is connection:
@@ -1138,7 +1134,7 @@ class PersistentManager:
             return self.media_cache, path.removeprefix(prefix), prefix
         return self.files, path, "/workspace/"
 
-    def file_operation(self, method: str, args: dict[str, Any]) -> dict[str, Any]:
+    def file_operation(self, method: str, args: dict[str, Any]) -> dict[str, Any]:  # noqa: C901
         path = args.get("path", "")
         version = args.get("expected_version")
         if method in {"workspace_media_read", "workspace_media_validate"}:
@@ -1433,7 +1429,7 @@ class PersistentManager:
             unread[0] -= len(data)
         return {**result, "external_untrusted": True}
 
-    async def _file_request(
+    async def _file_request(  # noqa: C901, PLR0912
         self, method: str, args: dict[str, Any], request_id: str
     ) -> dict[str, Any]:
         if method not in {
@@ -1579,7 +1575,7 @@ class PersistentManager:
             ],
         }
 
-    async def service(self, args: dict[str, Any]) -> dict[str, Any]:
+    async def service(self, args: dict[str, Any]) -> dict[str, Any]:  # noqa: C901
         action, name = args.get("action"), args.get("name", "")
         if action == "status" and not name:
             return {"services": self.environment_status()["services"]}
@@ -1660,7 +1656,7 @@ class PersistentManager:
                 continue
             await self.submit("service", spec, f"service:{uuid4()}", service_name=row["name"])
 
-    async def handle(self, request: dict[str, Any]) -> dict[str, Any]:
+    async def handle(self, request: dict[str, Any]) -> dict[str, Any]:  # noqa: C901, PLR0912
         method, args = request.get("method"), request.get("args")
         if not isinstance(method, str) or not isinstance(args, dict):
             return {"error": "invalid_arguments"}
@@ -1758,13 +1754,13 @@ class PersistentManager:
                 "retryable": False,
             }
 
-    async def worker(self) -> None:
+    async def worker(self) -> None:  # noqa: C901, PLR0912
         while True:
             try:
                 # Snapshots and restores run here, so no terminal run is dispatched meanwhile.
                 await self.snapshots.step()
                 await self.desktop.idle_sleep()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 LOGGER.warning("environment_lifecycle_pending category=%s", type(exc).__name__)
             try:
                 identity = self.queue.get_nowait()
@@ -1773,7 +1769,7 @@ class PersistentManager:
             if identity:
                 try:
                     await self.launch(identity)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     LOGGER.warning(
                         "environment_launch_uncertain run_id=%s category=%s",
                         identity,
@@ -1791,7 +1787,7 @@ class PersistentManager:
                 if row["dispatched"]:
                     try:
                         await self.reconcile(row)
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001
                         LOGGER.warning(
                             "environment_reconcile_pending run_id=%s category=%s",
                             row["id"],
@@ -1813,7 +1809,7 @@ class PersistentManager:
             if time.time() - self.last_layer_check > 15:
                 try:
                     await self.check_environment()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     self.last_layer_check = time.time()
                     LOGGER.warning("environment_recovery_pending error=%s", exc)
             if self.ready:
@@ -1862,20 +1858,49 @@ class PersistentManager:
                 )
             await self.recover()
 
-    def prune_logs(self) -> None:
+    def prune_logs(self) -> None:  # noqa: C901
         # Active jobs each retain <= 8 MiB. Reclaim only completed output, never receipts/files.
+        # The environment writes this volume: walk it through checked FDs, never a link, and
+        # pass over anything that is not a real run state directory.
+        files = FileWorkspace(self.runtime_root)
+        root = files.root_fd()
+        try:
+            with os.scandir(root) as entries:
+                runs = [entry.name for entry in entries if entry.is_dir(follow_symlinks=False)]
+        finally:
+            os.close(root)
         logs = []
-        for entry in self.runtime_root.glob("*/state/output-*.log"):
-            if not entry.is_symlink() and entry.is_file():
-                info = entry.stat()
-                logs.append((info.st_mtime, info.st_size, entry))
-        total = sum(size for _, size, _ in logs)
+        for run in runs:
+            try:
+                with files.parent(f"{run}/state") as (parent, name):
+                    state = os.open(
+                        name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent
+                    )
+            except (OSError, WorkspaceError):
+                continue
+            try:
+                with os.scandir(state) as entries:
+                    for entry in entries:
+                        if (
+                            entry.name.startswith("output-")
+                            and entry.name.endswith(".log")
+                            and entry.is_file(follow_symlinks=False)
+                        ):
+                            info = entry.stat(follow_symlinks=False)
+                            logs.append((info.st_mtime, info.st_size, run, entry.name))
+            finally:
+                os.close(state)
+        total = sum(size for _, size, _, _ in logs)
         active = {row["id"] for row in self.active()}
-        for modified, size, path in sorted(logs):
+        for modified, size, run, name in sorted(logs):
             if total <= LOG_BUDGET - 96 * 1024**2 and modified > time.time() - 7 * 86400:
                 break
-            if path.parent.parent.name not in active:
-                path.unlink(missing_ok=True)
+            if run not in active:
+                try:
+                    with files.parent(f"{run}/state/{name}") as (state, leaf):
+                        os.unlink(leaf, dir_fd=state)
+                except (OSError, WorkspaceError):
+                    continue  # Changed since the scan; the next round looks again.
                 total -= size
         for row in self.db.execute(
             "SELECT jobs.id FROM jobs JOIN environment_jobs USING(id) "

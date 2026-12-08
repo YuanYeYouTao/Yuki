@@ -326,7 +326,7 @@ async def test_desktop_answer_while_offline_is_an_error(bridge):
             await until(offline)
             principal = await bridge.chat.authenticate(bridge.chat_device["token"])
             with pytest.raises(ClientError, match="device_offline"):
-                await ClientWorks(bridge.chat, {}).answer(
+                await ClientWorks(bridge.chat, {}, external_agents=bridge.service).answer(
                     principal, identity, card["permission_id"], str(uuid4()), "allow", None
                 )
     finally:
@@ -367,7 +367,7 @@ async def test_desktop_answer_of_an_observed_request_is_refused(bridge):
                 )
             principal = await bridge.chat.authenticate(bridge.chat_device["token"])
             with pytest.raises(ClientError, match="observe_only"):
-                await ClientWorks(bridge.chat, {}).answer(
+                await ClientWorks(bridge.chat, {}, external_agents=bridge.service).answer(
                     principal, identity, str(permission), str(uuid4()), "allow", None
                 )
             assert not any(item["action"] == "respond" for item in computer.commands)
@@ -443,7 +443,7 @@ async def test_parent_initiated_end_does_not_wake_the_parent(bridge):
             )
             assert released.ok, released
             await _set_state(bridge, control.current["id"], "waiting_external")
-            await SubagentRepository(WorkRepository(bridge.database)).maintain()
+            await SubagentRepository(WorkRepository(bridge.database)).maintain(None)
             assert (await _row(bridge, control.current["id"]))["state"] == "waiting_external"
             assert await _inputs(bridge, control.current["id"]) == []
     finally:
@@ -564,7 +564,7 @@ async def test_cleanup_control_refused_before_writing_is_written_on_a_new_connec
                     "prompt": "cleanup",
                 },
                 target,
-                bridge.source,
+                bridge.actor,
             )
             await settled(bridge)
             original = bridge.service.repository.dispatchable
@@ -598,12 +598,12 @@ async def test_another_person_cannot_manage_a_record(bridge):
             identity, _operation = await _delegate(bridge, control, instance, session_id)
             async with bridge.database.immediate_session() as writer:
                 stranger = await ensure_person(writer, "30003")
-            owner = control.source["actor_person_id"]
-            control.source["actor_person_id"] = stranger
+            owner = control.source
+            control.source = owner.model_copy(update={"actor_person_id": stranger})
             refused = await control.tool_outcome(
                 "message_task", {"id": identity, "text": "inject"}, "stranger-message"
             )
-            control.source["actor_person_id"] = owner
+            control.source = owner
             assert not refused.ok and refused.error_code == "subtask_not_owned"
             assert not any(item["action"] == "queue" for item in computer.commands)
     finally:

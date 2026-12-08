@@ -14,6 +14,7 @@ from tests.support.client_identity import client_identity_service
 from tests.support.event_seed import seed_scoped_event
 from tests.support.person_merge import merge_persons
 from tests.support.subagents_helpers import stack
+from tests.support.work_sources import message_source
 
 from yuki.admin.authority.principal import ControlPrincipal, PrincipalSource
 from yuki.admin.operations.base import CommandExecutor
@@ -87,7 +88,7 @@ async def privacy_case(database, *, status="completed", acp=True, run_id=True):
     original = await repository.accept(
         lease,
         source_key="privacy-work",
-        source={"actor_person_id": event.author_person_id},
+        source=message_source(actor_person_id=event.author_person_id),
         goal="original",
     )
     await repository.release(lease)
@@ -128,14 +129,15 @@ class CleanupClient:
         return [{"admitted": True, "pending": True, "peer_id": "original-peer"}]
 
 
-def forget(database, person, entry):
+def forget(database, person, entry, retirement):
     if entry == "personal":
-        return lambda: PeopleRepository(database).delete_person_id(person)
+        return lambda: PeopleRepository(database).delete_person_id(person, retirement)
     commands = IdentityOperations(
         CommandExecutor(database),
         client_identity_service(database, fixture_ingress(database)._router),
         PeopleRepository(database, memory_rebuilds=MemoryRebuildRepository(database)),
         router=fixture_ingress(database)._router,
+        external_agents=retirement,
     )
     principal = ControlPrincipal(
         principal_id=PrincipalId(uuid4()),
@@ -156,8 +158,7 @@ async def test_forget_closes_original_active_or_idle_peers_before_deleting_owner
 ):
     original = await privacy_case(database, status=status)
     client = CleanupClient(database)
-    database.external_agents = client
-    erase = forget(database, original.person, entry)
+    erase = forget(database, original.person, entry, client)
     result = await erase()
     assert result
     assert client.calls == [(("original-prompt",), client.calls[0][1], True)]
@@ -177,8 +178,7 @@ async def test_forget_closes_original_active_or_idle_peers_before_deleting_owner
 async def test_forget_unknown_close_keeps_original_owner_and_same_operation(database, entry):
     original = await privacy_case(database)
     client = CleanupClient(database, fail=True)
-    database.external_agents = client
-    erase = forget(database, original.person, entry)
+    erase = forget(database, original.person, entry, client)
     for _ in range(2):
         with pytest.raises(ValueError, match="external_agent_cleanup_unconfirmed"):
             await erase()
@@ -221,9 +221,8 @@ async def test_forget_does_not_expand_scope_after_original_close_admission(datab
                     await merge_persons(writer, original.person, other)
 
     client = CleanupClient(database, race)
-    database.external_agents = client
     with pytest.raises(ValueError, match=r"cleanup_source_changed|privacy_persons_changed"):
-        await forget(database, original.person, entry)()
+        await forget(database, original.person, entry, client)()
     assert len(client.calls) == 1
     assert client.calls[0][0] == ("original-prompt",)
     async with database.read_session() as reader:
@@ -262,15 +261,14 @@ async def test_forget_accepts_same_request_identity_fill_and_real_progress(datab
             terminal = await writer.get(SandboxTaskRunModel, "ordinary-terminal")
             terminal.progress_json = '{"kind":"terminal_progress","output":"ordinary output"}'
 
-    database.external_agents = CleanupClient(database, progress)
-    assert await PeopleRepository(database).delete_person_id(original.person)
+    retirement = CleanupClient(database, progress)
+    assert await PeopleRepository(database).delete_person_id(original.person, retirement)
 
 
 async def test_plain_terminal_forget_does_not_require_manager_cleanup(database):
     original = await privacy_case(database, acp=False)
     client = CleanupClient(database, fail=True)
-    database.external_agents = client
-    assert await PeopleRepository(database).delete_person_id(original.person)
+    assert await PeopleRepository(database).delete_person_id(original.person, client)
     assert not client.calls
 
 
@@ -280,7 +278,6 @@ async def test_new_acp_after_plain_snapshot_is_seen_on_database_only_retry(
 ):
     original = await privacy_case(database, acp=False)
     client = CleanupClient(database)
-    database.external_agents = client
     prepare = PeopleRepository.prepare_person_forget
     attempts = 0
 
@@ -298,7 +295,7 @@ async def test_new_acp_after_plain_snapshot_is_seen_on_database_only_retry(
 
     monkeypatch.setattr(PeopleRepository, "prepare_person_forget", race)
     with pytest.raises(ValueError, match="external_agent_cleanup_unconfirmed"):
-        await forget(database, original.person, entry)()
+        await forget(database, original.person, entry, client)()
     assert attempts == 3
     assert client.calls == []
     async with database.read_session() as reader:
@@ -313,7 +310,6 @@ async def test_unrelated_name_write_needs_no_reprepare_or_repeat_external_close(
 ):
     original = await privacy_case(database)
     client = CleanupClient(database)
-    database.external_agents = client
     prepare = PeopleRepository.prepare_person_forget
     attempts = 0
 
@@ -331,7 +327,7 @@ async def test_unrelated_name_write_needs_no_reprepare_or_repeat_external_close(
         return plan
 
     monkeypatch.setattr(PeopleRepository, "prepare_person_forget", race)
-    assert await forget(database, original.person, entry)()
+    assert await forget(database, original.person, entry, client)()
     assert attempts == 2
     assert len(client.calls) == 1
 
@@ -357,8 +353,7 @@ async def test_forget_prepares_fresh_redactions_after_external_close(database, e
             )
 
     client = CleanupClient(database, append_private_reference)
-    database.external_agents = client
-    assert await forget(database, original.person, entry)()
+    assert await forget(database, original.person, entry, client)()
     assert len(client.calls) == 1
     async with database.read_session() as reader:
         audit = await reader.scalar(
@@ -394,11 +389,10 @@ async def age_tree(database, parent, child):
 async def test_completion_keeps_peer_and_true_archive_closes_the_original_tree(database, tmp_path):
     _, workers, parent, child = await archive_case(database, tmp_path)
     client = CleanupClient(database)
-    database.external_agents = client
-    await workers.maintain()
+    await workers.maintain(client)
     assert client.calls == []
     await age_tree(database, parent, child)
-    await workers.maintain()
+    await workers.maintain(client)
     assert client.calls[0][0] == ("child-prompt", "root-prompt")
     async with database.read_session() as reader:
         archived = await reader.scalar(
@@ -425,9 +419,8 @@ async def test_archive_keeps_owner_when_close_or_exact_snapshot_is_unconfirmed(
                 )
 
     client = CleanupClient(database, race, fail=change == "unknown")
-    database.external_agents = client
     with pytest.raises(ValueError, match="external_agent_cleanup_"):
-        await workers.maintain()
+        await workers.maintain(client)
     assert len(client.calls) == 1
     async with database.read_session() as reader:
         assert (
@@ -476,11 +469,14 @@ async def test_real_external_service_keeps_legacy_close_admission_boundary(
         return reader, Writer()
 
     monkeypatch.setattr(asyncio, "open_unix_connection", connect, raising=False)
-    database.sandbox_client = (
-        None if receipt == "missing_client" else SandboxClient(tmp_path / "legacy.sock")
+    service = ExternalAgentService(
+        database,
+        SandboxTaskRepository(database),
+        sandbox_client=(
+            None if receipt == "missing_client" else SandboxClient(tmp_path / "legacy.sock")
+        ),
     )
-    database.external_agents = ExternalAgentService(database, SandboxTaskRepository(database))
-    erase = forget(database, original.person, entry)
+    erase = forget(database, original.person, entry, service)
     if receipt == "admitted":
         assert await erase()
     else:

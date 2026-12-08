@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.admin.config_service import RuntimeConfigService
-from yuki.admin.models import RuntimeConfigSnapshot
+from yuki.admin.models import RuntimeConfigSnapshot, WorkStorageRuntimeConfig
 from yuki.capabilities import (
     CapabilityTrustSource,
     InProcessToolProvider,
@@ -24,6 +24,7 @@ from yuki.capabilities import (
     ToolProviderRegistry,
 )
 from yuki.capabilities.results import effective_result_character_budget
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.ordinary_admission import (
     OrdinaryAdmissionRepository,
@@ -73,11 +74,11 @@ from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.origin import TurnOrigin as RuntimeTurnOrigin
 from yuki.runtime.trigger import (
     ExternalEventTurnTrigger,
-    SandboxTaskTurnTrigger,
     SelfInitiativeTrigger,
     WorkResumeTrigger,
 )
 from yuki.runtime.work_activation import current_work_control
+from yuki.runtime.work_source import MessageWorkSource, PluginBackgroundWorkSource, WorkSource
 from yuki.services.agent_runner import (
     AgentRunner,
     AgentRunResult,
@@ -88,7 +89,6 @@ from yuki.services.chat_preparation_timings import (
     emit_chat_preparation,
     preparation_detail,
 )
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.context_assembler import ContextAssembler
 from yuki.services.context_boundary import ContextBoundaryReader, OrdinaryContextReader
 from yuki.services.context_compaction import PublicCompactContext
@@ -272,6 +272,17 @@ class ChatService:
         from yuki.services.main_agent_contract import MainAgentContract
 
         self.main_contract = MainAgentContract(self, short_state)
+        from yuki.runtime.work_control import WorkDeployment
+
+        async def work_storage() -> WorkStorageRuntimeConfig:
+            # Physical capacity has one owner: the deployment, never a chat scope.
+            return (await runtime_config.snapshot()).work_storage
+
+        self.work_deployment = WorkDeployment(
+            external_agents=tools.external_agent_service,
+            subagents_enabled=settings.subagents_enabled,
+            storage_policy=work_storage,
+        )
         runner = AgentRunner(models, concurrency, main_contract=self.main_contract)
         from yuki.runtime.activation_bindings import ActiveWorkBindings
         from yuki.services.yuki_runtime import YukiRuntime
@@ -285,6 +296,7 @@ class ChatService:
                 projections=self._conversation_scopes.projections,
                 executions=active_bindings.executions,
                 processing_status=processing_status,
+                deployment=self.work_deployment,
             ),
             runner,
             active_bindings,
@@ -303,7 +315,7 @@ class ChatService:
 
         self._plugin_tools = service
 
-    def _build_tool_registry(self, runtime: ToolRuntime) -> ToolProviderRegistry:
+    def _build_tool_registry(self, runtime: ToolRuntime) -> ToolProviderRegistry:  # noqa: C901
         """Adapt every domain service once; execution later uses bindings only."""
 
         registry = ToolProviderRegistry()
@@ -610,12 +622,11 @@ class ChatService:
             return matched
         from yuki.identity.person_identity import same_person_id
 
-        if not inbound.person_id or not control.source.get("actor_person_id"):
+        actor = control.source.actor_person_id
+        if not inbound.person_id or not actor:
             return matched
         async with self._ledger._database.read_session() as session:
-            if not await same_person_id(
-                session, control.source["actor_person_id"], inbound.person_id
-            ):
+            if not await same_person_id(session, actor, inbound.person_id):
                 return matched
         from yuki.runtime.work_repository import WorkCapacityError
 
@@ -677,7 +688,7 @@ class ChatService:
             )
             return await self._respond(inbound, identity, profile, content, sender, **arguments)
 
-    async def _respond(
+    async def _respond(  # noqa: C901
         self,
         inbound: InboundMessage,
         identity: ConversationScope,
@@ -759,18 +770,18 @@ class ChatService:
                     work_source_key = (
                         f"event:{inbound.conversation_id}:{turn_snapshot.trigger_event_id}"
                     )
-                    work_source = {
-                        "actor_user_id": inbound.sender.user_id,
-                        "actor_person_id": inbound.person_id,
-                        "principal_kind": "person",
-                        "origin": turn_origin.value,
-                        "trigger_event_id": turn_snapshot.trigger_event_id,
-                        "bot_user_id": inbound.bot_user_id,
-                        "generation": turn_snapshot.generation,
-                        "conversation_id": inbound.conversation_id,
-                        "actor_is_superuser": await self._person_is_superuser(inbound.person_id),
-                        "presence_id": inbound.presence_id,
-                    }
+                    work_source = MessageWorkSource(
+                        actor_user_id=inbound.sender.user_id,
+                        actor_person_id=inbound.person_id,
+                        principal_kind="person",
+                        origin=TurnOrigin.USER_MESSAGE,
+                        trigger_event_id=turn_snapshot.trigger_event_id,
+                        bot_user_id=inbound.bot_user_id,
+                        generation=turn_snapshot.generation,
+                        conversation_id=inbound.conversation_id,
+                        actor_is_superuser=await self._person_is_superuser(inbound.person_id),
+                        presence_id=inbound.presence_id,
+                    )
 
                     async def validate_work() -> None:
                         if not await self.validate_turn_snapshot(turn_snapshot):
@@ -809,6 +820,7 @@ class ChatService:
                                 work_source,
                                 validate_work,
                                 resolve_child,
+                                deployment=self.work_deployment,
                                 bindings=self.runtime.bindings,
                                 scope_key=conversation_key,
                             )
@@ -1146,7 +1158,7 @@ class ChatService:
             )
         return current
 
-    def _context_validator(
+    def _context_validator(  # noqa: C901
         self,
         version: ConversationReadVersion | None,
         upstream: Callable[[], Awaitable[None]] | None = None,
@@ -1162,11 +1174,11 @@ class ChatService:
             trigger_id = (
                 source_event_id
                 if source_event_id is not None
-                else active.source.get("trigger_event_id")
+                else active.source.trigger_event_id
                 if active is not None
                 else None
             )
-            if isinstance(trigger_id, int):
+            if trigger_id is not None:
                 version = replace(
                     version,
                     visible_event_ids=tuple(sorted({*version.visible_event_ids, trigger_id})),
@@ -1232,7 +1244,8 @@ class ChatService:
         runtime: ToolRuntime,
         *,
         invocation_goal: str | None = None,
-        invocation_source: dict[str, Any] | None = None,
+        invocation_source: WorkSource | None = None,
+        plugin_turn: dict[str, Any] | None = None,
     ) -> _CompletedAgentRun:
         config = runtime.runtime_config
         if config is None:
@@ -1247,8 +1260,7 @@ class ChatService:
         backend = MainAgentBackend(self, runtime)
         active_control = current_work_control.get()
         if active_control is not None and (
-            active_control.source.get("actor_person_id")
-            or active_control.source.get("principal_kind") == "self"
+            active_control.source.actor_person_id or active_control.source.principal_kind == "self"
         ):
             from yuki.tool_results.access import access_from_runtime
 
@@ -1285,6 +1297,7 @@ class ChatService:
                 before_model_request=before_model_request,
                 invocation_goal=invocation_goal,
                 invocation_source=invocation_source,
+                plugin_turn=plugin_turn,
             ),
             backend,
         )
@@ -1434,7 +1447,7 @@ class ChatService:
         self,
         *,
         event: EventRecord,
-        trigger: ExternalEventTurnTrigger | SandboxTaskTurnTrigger | WorkResumeTrigger,
+        trigger: ExternalEventTurnTrigger | WorkResumeTrigger,
         identity: ConversationScope,
         runtime: RuntimeConfigSnapshot,
         turn_token: TurnToken,
@@ -1509,8 +1522,8 @@ class ChatService:
                 external_target_id=trigger.target_id,
             )
             if source_runtime is not None:
-                if not isinstance(trigger, (SandboxTaskTurnTrigger, WorkResumeTrigger)):
-                    raise ValueError("source runtime requires a sandbox completion")
+                if not isinstance(trigger, WorkResumeTrigger):
+                    raise ValueError("source runtime requires a work resume")
                 tool_runtime = replace(
                     source_runtime,
                     runtime_config=runtime,
@@ -1524,17 +1537,16 @@ class ChatService:
                     selection_query=tool_runtime.selection_query,
                 )
             external_source = (
-                {
-                    "owner": "plugin_background",
-                    "plugin_id": trigger.plugin_id,
-                    "trigger_event_id": event.id,
-                    "conversation_id": conversation_id,
-                    "generation": turn_snapshot.generation,
-                    "presence_id": presence_id,
-                    "space_id": space_id,
-                    "bot_user_id": event.bot_user_id,
-                    **({"_plugin_turn": plugin_turn} if plugin_turn is not None else {}),
-                }
+                PluginBackgroundWorkSource(
+                    owner="plugin_background",
+                    plugin_id=trigger.plugin_id,
+                    trigger_event_id=event.id,
+                    conversation_id=conversation_id,
+                    generation=turn_snapshot.generation,
+                    presence_id=presence_id,
+                    space_id=space_id,
+                    bot_user_id=event.bot_user_id,
+                )
                 if isinstance(trigger, ExternalEventTurnTrigger)
                 else None
             )
@@ -1546,6 +1558,7 @@ class ChatService:
                 if isinstance(trigger, ExternalEventTurnTrigger)
                 else None,
                 invocation_source=external_source,
+                plugin_turn=plugin_turn,
             )
             result = completed.result
             try:

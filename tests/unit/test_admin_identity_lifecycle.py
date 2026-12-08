@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
+from tests.support.work_sources import message_source
 from tests.unit.test_admin_api import admin as admin_fixture
 from tests.unit.test_admin_api import command, plugin_action
 
@@ -281,7 +282,7 @@ async def test_work_discovery_supplies_actual_revision_for_cancel(admin, databas
     row = await repository.accept(
         lease,
         source_key=f"operator-read:{uuid4()}",
-        source={"origin": "message", "owner": person},
+        source=message_source(actor_person_id=person),
         goal="A real accepted work",
     )
     await repository.release(lease)
@@ -314,7 +315,7 @@ async def test_existing_key_rotates_and_doctor_keeps_diagnostics(admin):
         assert saved.status_code == 200, saved.text
         assert value not in saved.text
     assert (
-        models._pool.api_key_for(api.commands.model.files.loaded_catalog.profiles["main"])
+        models._pool.api_key_for(api.commands.model.files._catalog.profiles["main"])
         == "synthetic-second"
     )
     await plugin_action(client, "approve", permissions=["tool.register"])

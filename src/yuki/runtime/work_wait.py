@@ -23,7 +23,6 @@ from sqlalchemy import (
     func,
     literal,
     select,
-    text,
     tuple_,
     update,
     values,
@@ -41,8 +40,16 @@ from yuki.plugin_host.db_models import (
     PluginInstallationModel,
 )
 from yuki.runtime.subagent_schema import children
-from yuki.runtime.work_repository import WorkConflict, WorkLease, WorkRepository, encode_json
+from yuki.runtime.work_repository import (
+    WorkConflict,
+    WorkLease,
+    WorkRepository,
+    encode_json,
+    move_work,
+    wake_unwaited,
+)
 from yuki.runtime.work_schema_v1 import inputs, work
+from yuki.runtime.work_source import WorkSource
 from yuki.runtime.work_wait_schema import waits
 
 
@@ -145,12 +152,12 @@ class WorkWaitRepository:
                 **({"work": managed} if managed is not None else {}),
             }
 
-    async def register(
+    async def register(  # noqa: C901, PLR0912
         self,
         lease: WorkLease,
         *,
         work_id: str,
-        source: dict[str, Any],
+        source: WorkSource,
         call_key: str,
         mode: str,
         conditions: list[dict[str, Any]],
@@ -165,13 +172,9 @@ class WorkWaitRepository:
             {"mode": mode, "conditions": conditions, "deadline_at": deadline_at}
         )
         deadline = _timestamp(deadline_at) if deadline_at is not None else None
-        principal_kind = source.get("principal_kind", "person")
-        principal_id = "self" if principal_kind == "self" else source.get("actor_person_id")
-        if (
-            principal_kind not in {"person", "self"}
-            or not isinstance(principal_id, str)
-            or not principal_id
-        ):
+        principal_kind = source.principal_kind or "person"
+        principal_id = "self" if principal_kind == "self" else source.actor_person_id
+        if not principal_id:
             raise ValueError("wait_principal_unavailable")
         async with self.repository.database.immediate_session() as session:
             await self.repository._assert_lease(session, lease)
@@ -408,21 +411,23 @@ class WorkWaitRepository:
             .values(status="cancelled", updated=time.time())
         )
         await session.execute(
-            update(work)
-            .where(work.c.id == work_id, work.c.state == "waiting_user")
-            .values(
+            move_work(
+                work.c.id == work_id,
+                work.c.state == "waiting_user",
                 state="queued",
                 reason="external_agent_requires_action",
                 checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
-                revision=work.c.revision + 1,
-                updated=time.time(),
             )
         )
 
     async def signal_external_action(
         self, session: AsyncSession, work_id: str, run_id: str, *, prepared: PreparedWaitAction
     ) -> None:
-        """An original callback interrupts completion waits without satisfying their conditions."""
+        """An original callback interrupts completion waits without satisfying their conditions.
+
+        With no active wait (``prepared`` is current in this writer) the callback is a
+        fact no wait owns, and the common wake rule decides.
+        """
         owner = (
             (await session.execute(select(work.c.state).where(work.c.id == work_id)))
             .mappings()
@@ -437,21 +442,11 @@ class WorkWaitRepository:
         }:
             return
         binding = prepared.binding
-        if binding is not None:
-            conditions = prepared.conditions
-            if any(c["kind"] == "owned_run" and c["run_id"] == run_id for c in conditions):
-                await self._deliver(session, binding, conditions, "requires_action", time.time())
-        elif owner["state"] == "waiting_external":
-            await session.execute(
-                update(work)
-                .where(work.c.id == work_id, work.c.state == "waiting_external")
-                .values(
-                    state="queued",
-                    reason="external_agent_requires_action",
-                    revision=work.c.revision + 1,
-                    updated=time.time(),
-                )
-            )
+        conditions = prepared.conditions
+        if binding is None:
+            await wake_unwaited(session, [work_id], reason="external_agent_requires_action")
+        elif any(c["kind"] == "owned_run" and c["run_id"] == run_id for c in conditions):
+            await self._deliver(session, binding, conditions, "requires_action", time.time())
 
     @staticmethod
     async def _deliver(
@@ -574,47 +569,14 @@ class WorkWaitRepository:
             )
         ).first()
         await session.execute(
-            update(work)
-            .where(
+            move_work(
                 work.c.id == binding["work_id"],
                 work.c.state.in_(("waiting_external", "waiting_user")),
-            )
-            .values(
                 state="queued",
                 reason="wait_signal_arrived",
-                revision=work.c.revision + 1,
-                updated=now,
             )
         )
         return int(entry[0]) if entry else None
-
-    async def match_event(
-        self,
-        *,
-        event_id: int,
-        kind: str,
-        on_delivery: Callable[[AsyncSession, int], Awaitable[None]] | None = None,
-        prepare_source: Callable[[], Awaitable[bool]] | None = None,
-    ) -> int | None:
-        if kind not in {"conversation", "plugin_event"}:
-            raise ValueError("invalid_wait_event_kind")
-        async with self.repository.database.read_session() as reader:
-            conversation_id = await reader.scalar(
-                select(ChatEventModel.canonical_conversation_id).where(
-                    ChatEventModel.id == event_id
-                )
-            )
-            if conversation_id is None:
-                return None
-            prepared = await self.prepare_event_waits(reader, conversation_id)
-        return await self._match_prepared_event(
-            event_id=event_id,
-            kind=kind,
-            conversation_id=conversation_id,
-            prepared=prepared,
-            on_delivery=on_delivery,
-            prepare_source=prepare_source,
-        )
 
     async def _match_prepared_event(
         self,
@@ -659,7 +621,7 @@ class WorkWaitRepository:
                 conversation_id = current_conversation
                 prepared = await self.prepare_event_waits(reader, conversation_id)
 
-    async def apply_event(
+    async def apply_event(  # noqa: C901
         self,
         session: AsyncSession,
         *,
@@ -776,7 +738,6 @@ class WorkWaitRepository:
     ) -> WorkInputMatch | None:
         """Prepare quoted/personal replies and conversation waits in one read view."""
         async with self.repository.database.read_session() as observer:
-            await observer.execute(text("BEGIN"))
             source = (
                 await observer.execute(
                     select(
@@ -1131,7 +1092,7 @@ class WorkWaitRepository:
                 return False
         return True
 
-    async def deliver_due(self, now: float | None = None) -> int:
+    async def deliver_due(self, now: float | None = None) -> int:  # noqa: C901, PLR0912
         """Prepare conditions and completion bodies, then prove their actual source rows."""
         from copy import deepcopy
 

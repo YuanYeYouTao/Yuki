@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import select, update
 from tests.support.event_seed import seed_event, seed_scoped_event
+from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.unit.test_dream_owner_projection import _scene
 from tests.unit.test_memory_rebuild import _admin, _service
 from tests.unit.test_rebuild_receipt_finalization import _seed
@@ -18,7 +19,6 @@ from yuki.identity.canonical_repository import (
 )
 from yuki.llm.fake import FakeLLMProvider
 from yuki.memory.dream.db_models import MemoryDreamClusterPreviewModel
-from yuki.memory.dream.models import DreamOutput
 from yuki.memory.dream.service import DreamBudgetExhausted
 from yuki.memory.rebuild.models import MemoryRebuildSelection
 from yuki.memory.rebuild.repository import MemoryRebuildRepository
@@ -83,7 +83,7 @@ async def test_qq_forget_preserves_same_number_telegram_rebuild_proposal(databas
         assert proposal.canonical_subject_person_id == tg_owner != qq_owner
     await transfer_qq(database)
     assert await PeopleRepository(database, memory_rebuilds=service.repository).delete_person_id(
-        qq_owner
+        qq_owner, NO_NATIVE_TASKS
     )
     async with database.read_session() as reader:
         assert (await reader.get(ChatEventModel, source.id)).author_person_id == tg_owner
@@ -142,7 +142,7 @@ async def test_forget_removes_third_party_proposal_by_its_original_person(
     people = PeopleRepository(
         database, memory_rebuilds=service.repository if inject_rebuilds else None
     )
-    assert await people.delete_person_id(target)
+    assert await people.delete_person_id(target, NO_NATIVE_TASKS)
     async with database.read_session() as reader:
         assert await reader.get(MemoryRebuildProposalModel, proposal_id) is None
         assert (
@@ -192,8 +192,7 @@ async def test_paid_dream_preview_survives_account_transfer_without_another_call
     assert (await dreams.get_run(run.public_id)).model_calls == int(budget_spent)
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-async def test_changed_dream_source_cannot_reuse_paid_preview_at_request_limit(database, legacy):
+async def test_changed_dream_source_cannot_reuse_paid_preview_at_request_limit(database):
     provider = AccountingProvider(
         lambda _: '{"actions":[{"operation":"keep","source_refs":["memory_1","memory_2"]}]}'
     )
@@ -202,24 +201,6 @@ async def test_changed_dream_source_cannot_reuse_paid_preview_at_request_limit(d
     )
     preview = await service.preview_cluster(run.public_id, cluster.id)
     preview_id = preview.preview_public_id
-    if legacy:
-        _, _, legacy_fingerprint = await service._input(
-            rows,
-            legacy_owners={
-                "subject_user_id": rows[0].subject_user_id,
-                "group_id": rows[0].group_id,
-                "visibility_user_id": None,
-                "visibility_group_id": None,
-            },
-        )
-        preview_id = await dreams.save_preview(
-            cluster_id=cluster.id,
-            source_fingerprint=legacy_fingerprint,
-            proposal=DreamOutput(actions=preview.actions),
-            model_calls=1,
-            source_characters=sum(len(row.content) for row in rows),
-            output_characters=0,
-        )
     assert await dreams.reserve_model_call(
         run_public_id=run.public_id, cluster_id=cluster.id, maximum=1
     )

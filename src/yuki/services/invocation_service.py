@@ -72,7 +72,7 @@ class InvocationService:
     service owns the T1 prepare / T2 admit / domain / T3 record ordering.
     """
 
-    async def invoke(
+    async def invoke(  # noqa: C901, PLR0912
         self,
         invocation: Invocation,
         execute: Callable[[], Awaitable[str]],
@@ -176,14 +176,9 @@ class InvocationService:
         )
         try:
             with model_detail("tool_admission"):
-                admitted = await control.repository.admit_dispatch(
-                    control.lease, control.current["id"], key, charge=charged
-                )
+                admitted = await control.admit_dispatch(key, charge=charged)
             if not admitted:
                 return await journal.effect_result(key)
-            if charged:
-                control.current["tool_calls"] += 1
-                control.tools_started += 1
         except WorkBudgetExceeded:
             await journal.record_effect(
                 key,
@@ -264,7 +259,7 @@ class InvocationService:
                     )
                     if isinstance(exc, Exception) and not capture.outcome.uncertain:
                         return MediaResultText(fallback, capture.outcome.images)
-            except Exception as secondary:
+            except Exception as secondary:  # noqa: BLE001
                 exc.add_note(f"effect receipt persistence deferred: {type(secondary).__name__}")
             raise
         finally:
@@ -309,7 +304,7 @@ class InvocationService:
         for audit in audits:
             try:
                 await audit()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "tool_evidence_record_failed category=%s coverage_incomplete=true",
                     type(exc).__name__,

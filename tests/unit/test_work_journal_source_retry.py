@@ -9,6 +9,7 @@ from sqlalchemy import delete, select, update
 from tests.support.canonical_identity import ensure_space
 from tests.support.semantic_participation_host_helpers import _event_and_route
 from tests.support.work_session import WorkSession, invoke_tool
+from tests.support.work_sources import message_source
 from tests.unit.test_work_source_guard import _guard
 
 from yuki.conversation.canonical_db_models import (
@@ -17,7 +18,8 @@ from yuki.conversation.canonical_db_models import (
 from yuki.domain.messages import ChatMessage, ToolCall, ToolFunction
 from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.persistence.models import ChatEventModel
-from yuki.runtime.work_control import WorkControl
+from yuki.runtime.activation_outcome import ActivationOutcome, ExitReason
+from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_journal import decode_transcript
 from yuki.runtime.work_repository import WorkConflict
 from yuki.runtime.work_schema_v1 import journal
@@ -33,9 +35,19 @@ async def _session(database, initial=None):
     async def validate():
         assert await holder.repository.valid(holder.lease)
 
-    control = WorkControl(holder.repository, holder.lease, "journal-retry", {}, validate)
+    control = WorkControl(
+        holder.repository,
+        holder.lease,
+        "journal-retry",
+        message_source(),
+        validate,
+        deployment=WorkDeployment(),
+    )
     control.current = await holder.repository.accept(
-        holder.lease, source_key="journal-retry", source={}, goal="preserve paired results"
+        holder.lease,
+        source_key="journal-retry",
+        source=control.source,
+        goal="preserve paired results",
     )
     session = WorkSession(control, "fixed-contract")
     control.session = session
@@ -219,7 +231,7 @@ async def test_cleanup_preserves_finished_work_and_only_defers_real_database_fai
     from yuki.runtime.work_activation import bind_work_activation
 
     control, _work_session, _selected, _unselected = await _session(database)
-    control.settled = True
+    control.outcome = ActivationOutcome(ExitReason.PAUSED, control.current["id"])
     original_release = control.repository.release
     error = OSError("cleanup acknowledgement lost")
     if database_failure:

@@ -11,7 +11,7 @@ from tests.unit.test_sticker_library import library as library
 from tests.unit.test_sticker_library import seed_cached_sticker
 
 from yuki.emoji.sticker_index import StickerIndex
-from yuki.services.media_resolver import _media_io
+from yuki.media.io import media_io
 
 
 @pytest.mark.skipif(os.name != "posix", reason="File index coordination uses Linux flock")
@@ -42,7 +42,7 @@ async def test_duplicate_native_flag_keeps_metadata_edited_during_original_hash(
 
     monkeypatch.setattr(background, "facts", slow_canonical_hash)
     task = asyncio.create_task(
-        _media_io(
+        media_io(
             lambda: background.catalog("qq", "stickers/qq/files/duplicate.png", is_sticker=True)
         )
     )
@@ -56,7 +56,7 @@ async def test_duplicate_native_flag_keeps_metadata_edited_during_original_hash(
             first.rename(moved)
             edited["relative_path"] = str(moved.relative_to(tmp_path))
         main.write_json(path, edited)
-        await _media_io(main.update, str(path.relative_to(tmp_path)))
+        await media_io(main.update, str(path.relative_to(tmp_path)))
         assert main.search("qq", "newterm")["items"]
         release.set()
         result = await task

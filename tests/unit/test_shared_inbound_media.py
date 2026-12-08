@@ -24,10 +24,10 @@ from yuki.domain.conversations import ConversationScope, ScopeType
 from yuki.domain.messages import AttachmentKind, InboundMessage, MessageAttachment, SenderIdentity
 from yuki.emoji.library import EmojiLibrary
 from yuki.emoji.sticker_index import StickerIndex
+from yuki.media.resolver import MediaResolutionError, MediaResolver, PreparedAttachment
 from yuki.persistence.models import ChatEventModel, ConversationMediaItemModel
 from yuki.persistence.scoped_event_uow import ScopedEventLedgerUnitOfWork
 from yuki.services.image_preprocessor import ImagePreprocessor
-from yuki.services.media_resolver import MediaResolutionError, MediaResolver, PreparedAttachment
 from yuki.vision.models import MediaReference
 
 
@@ -307,7 +307,7 @@ async def test_file_original_has_bounded_copies_and_cleans_own_directory(
         directories.append(Path(result.name))
         return result
 
-    monkeypatch.setattr("yuki.services.media_resolver.TemporaryDirectory", directory)
+    monkeypatch.setattr("yuki.media.resolver.TemporaryDirectory", directory)
     original = PreparedAttachment(
         env.media.resolver,
         MediaReference(url="https://example.test/file.bin"),

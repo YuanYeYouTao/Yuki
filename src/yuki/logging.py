@@ -44,6 +44,14 @@ def _framework_record(record: Record) -> bool:
     # NoneBot's per-event line carries the sender, the group and the whole message body.
     if record["function"] == "handle_event" and record["level"].name == "SUCCESS":
         return False
+    # nonebot.init's DEBUG "Loaded Config" line dumps the whole config: the OneBot
+    # access token and every key NoneBot read from the working directory's .env.
+    if (
+        record["name"] == "nonebot"
+        and record["function"] == "init"
+        and record["level"].name == "DEBUG"
+    ):
+        return False
     return bool(default_filter(record))
 
 

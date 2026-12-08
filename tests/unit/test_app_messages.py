@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from sqlalchemy import func, select
 from tests.conftest import build_harness, make_settings
 from tests.support.service_dependencies import social_service, workspace_service
+from tests.support.work_sources import message_source
 from tests.unit.test_admin_api import admin as admin_fixture
 from tests.unit.test_client_api import bearer, pair, person_and_code
 
@@ -32,10 +33,10 @@ from yuki.identity.canonical_uow import CanonicalIngressUnitOfWork
 from yuki.identity.ingress import CanonicalIngressResolver
 from yuki.identity.routing import PresenceRouter
 from yuki.llm.fake import FakeLLMProvider
+from yuki.media.resolver import MediaResolver
 from yuki.persistence.models import ChatEventModel
 from yuki.services.image_preprocessor import ImagePreprocessor
 from yuki.services.main_agent_contract import MainAgentContract
-from yuki.services.media_resolver import MediaResolver
 from yuki.workspace.short_state import ShortState
 from yuki.workspace.store import WorkspaceStore
 
@@ -96,7 +97,7 @@ async def app_env(database, admin, tmp_path):
         concurrency=harness.concurrency,
     )
     messages = ClientMessages(api.identities, gateway, prompts=prompts)
-    works = ClientWorks(api.identities, gateway)
+    works = ClientWorks(api.identities, gateway, external_agents=None)
     views = ClientViews(api.identities, works)
     files = ClientFiles(ConversationUploads(api.identities, media), views, store)
     messages.files = files
@@ -387,8 +388,7 @@ async def test_app_source_recovers_original_platform_and_memory_owner(app_env, d
             select(MemoryJobModel).where(MemoryJobModel.event_id == event.id)
         )
         assert job is not None and job.canonical_person_id == person
-        source = dict(
-            origin="user_message",
+        source = message_source(
             generation=1,
             trigger_event_id=event.id,
             actor_person_id=person,

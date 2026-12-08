@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from nonebot.adapters.onebot.v11 import ActionFailed
 from sqlalchemy import select
 from tests.support.account_observations import apply_observations, profile_message
 from tests.support.canonical_identity import ensure_person, ensure_presence, ensure_space
@@ -44,7 +45,7 @@ class Bot:
             return self.history
         if action == "get_group_member_info":
             if str(params["user_id"]) in self.missing:
-                raise RuntimeError("not a member")
+                raise ActionFailed(status="failed", retcode=100, msg="not a member")
             return {"user_id": params["user_id"]}
         if action == "get_group_member_list":
             if self.fail_list:

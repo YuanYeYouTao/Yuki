@@ -36,6 +36,7 @@ from yuki.capabilities.validation import JsonSchemaCapabilityValidator
 from yuki.conversation.media_service import ConversationMediaService
 from yuki.domain.conversations import ConversationScope, ScopeType
 from yuki.domain.messages import AttachmentKind, InboundMessage, MessageAttachment, SenderIdentity
+from yuki.media.resolver import MediaResolver
 from yuki.memory.repository import MemoryFactRepository
 from yuki.memory.service import MemoryFactService
 from yuki.persistence.repositories import EventLedgerRepository
@@ -43,7 +44,6 @@ from yuki.sandbox.client import SandboxClient
 from yuki.sandbox.persistent import PersistentManager
 from yuki.services.agent_tools import AgentToolService, ToolRuntime
 from yuki.services.image_preprocessor import ImagePreprocessor
-from yuki.services.media_resolver import MediaResolver
 from yuki.workspace.inspect import WorkspaceInspector
 from yuki.workspace.service import WorkspaceService
 from yuki.workspace.store import WorkspaceError

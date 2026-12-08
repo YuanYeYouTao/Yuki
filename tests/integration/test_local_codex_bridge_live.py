@@ -117,7 +117,7 @@ async def test_real_connector_codex_owner_file_tools_and_original_work(
                 await asyncio.sleep(0.01)
         assert spec.id in connector.drivers, connector.errors
         driver = connector.drivers[spec.id]
-        catalog = await bridge.service.execute({"action": "list"}, str(uuid4()), bridge.source)
+        catalog = await bridge.service.execute({"action": "list"}, str(uuid4()), bridge.actor)
         instance = next(row["id"] for row in catalog["instances"] if row["label"] == spec.label)
         async with accepted_work(bridge) as control:
             async with asyncio.timeout(180):
@@ -140,7 +140,7 @@ async def test_real_connector_codex_owner_file_tools_and_original_work(
                         ),
                     },
                     operation_id,
-                    bridge.source,
+                    bridge.actor,
                 )
                 assert accepted["operation_id"] == operation_id and accepted["run_id"]
                 while True:
@@ -189,7 +189,7 @@ async def test_real_connector_codex_owner_file_tools_and_original_work(
                                 "response": {"decision": "accept"},
                             },
                             f"test-approval:{operation_id}:{event.id}",
-                            bridge.source,
+                            bridge.actor,
                         )
                         assert response.get("response_submitted") or response.get("admitted")
                         approved.add(event.id)
@@ -304,7 +304,7 @@ async def test_real_connector_codex_owner_file_tools_and_original_work(
                         await bridge.service.execute(
                             {"action": "cancel", "operation_id": operation_id},
                             f"test-cleanup:{operation_id}",
-                            bridge.source,
+                            bridge.actor,
                         )
                     if native_session:
                         await driver.rpc.call("thread/archive", {"threadId": native_session})

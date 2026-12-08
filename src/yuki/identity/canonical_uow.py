@@ -12,7 +12,6 @@ from functools import partial
 from typing import Any, cast
 from uuid import uuid4
 
-from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -306,7 +305,6 @@ class CanonicalIngressUnitOfWork:
             return _event_record(row, segments=tuple(segments))
 
         async with self._database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             existing = await _existing_claimed_event(
                 reader,
                 scope=scope,
@@ -331,7 +329,6 @@ class CanonicalIngressUnitOfWork:
         if prepared_terms is None:
             prepared_terms = await asyncio.to_thread(prepare_terms, message.text)
         async with self._database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             return await self._prepare_inbound(
                 reader,
                 message,
@@ -394,7 +391,7 @@ class CanonicalIngressUnitOfWork:
             terms=prepared_terms,
         )
 
-    async def append_inbound(
+    async def append_inbound(  # noqa: C901, PLR0912
         self,
         message: InboundMessage,
         admitted: IngressPreAdmit,
@@ -439,7 +436,7 @@ class CanonicalIngressUnitOfWork:
         if prepared_terms is None:
             prepared_terms = await asyncio.to_thread(prepare_terms, message.text)
 
-        async def append(session: AsyncSession) -> ScopedAppendResult:
+        async def append(session: AsyncSession) -> ScopedAppendResult:  # noqa: C901, PLR0912
             # A rolled-back SQLite write must not retain its allocated integer PK.
             # The original canonical identity, payload and receipt key stay fixed.
             row = current_prepared.event
@@ -593,7 +590,6 @@ class CanonicalIngressUnitOfWork:
             return await append(session)
         while True:
             async with self._database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 existing = await _existing_claimed_event(
                     reader,
                     scope=scope,
@@ -626,6 +622,20 @@ class CanonicalIngressUnitOfWork:
                 if write_failure_committed(exc) is not False:
                     raise
                 continue
+
+    async def inbound_recorded(self, message: InboundMessage, admitted: IngressPreAdmit) -> bool:
+        """Read whether this delivery's ingress receipt already exists (a redelivery)."""
+        if admitted.presence_id is None:
+            raise CanonicalIdentityError("unclassified")
+        async with self._database.read_session() as session:
+            receipt = await _load_receipt(
+                session,
+                scope=admitted.message.scope(bot_user_id=admitted.handle_external_account_id),
+                presence_id=admitted.presence_id,
+                event_type=message.event_type[:64],
+                ingress_key=message.ingress_key,
+            )
+        return receipt is not None
 
     async def append_new_generation(
         self,

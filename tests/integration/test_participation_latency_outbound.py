@@ -33,7 +33,7 @@ async def test_unchanged_sync_does_not_copy_outbound_mapping(database, tmp_path)
         existing = MappingProbe({"event:90000001": "original-thread"})
         item.controller.set_state_entry("host_checkpoint", "outbound_threads", existing)
         item.controller.take_changes()
-        await sync_scope_effects(host, item, rows=[], apply_committed=False)
+        await sync_scope_effects(host.database, item, rows=[], apply_committed=False)
         assert existing.copies == 0, "unchanged sync copied the entire mapping"
         assert item.controller.state.host_checkpoint["outbound_threads"] is existing
         assert item.controller.take_changes() == (False, False)
@@ -75,7 +75,7 @@ async def test_retained_real_receipt_thread_survives_synthetic_1024_other_keys(d
                     event_id=output.id,
                 )
             )
-        await sync_scope_effects(host, item)
+        await sync_scope_effects(host.database, item)
         key = f"event:{output.id}"
         assert item.controller.state.host_checkpoint["outbound_threads"][key] == unit.unit.thread
         before = host._event(output, item)
@@ -88,7 +88,7 @@ async def test_retained_real_receipt_thread_survives_synthetic_1024_other_keys(d
             item.controller.set_host_mapping_entry(
                 "outbound_threads", f"event:{90000000 + index}", f"synthetic-thread-{index}"
             )
-        await sync_scope_effects(host, item, rows=[], apply_committed=False)
+        await sync_scope_effects(host.database, item, rows=[], apply_committed=False)
         after = host._event(output, item)
         assert after is not None and after.thread == unit.unit.thread
         assert item.controller.state.host_checkpoint["outbound_threads"][key] == unit.unit.thread
@@ -153,12 +153,12 @@ async def test_same_output_last_original_receipt_wins_without_false_dirty(databa
                         event_id=output.id,
                     )
                 )
-        await sync_scope_effects(host, item)
+        await sync_scope_effects(host.database, item)
         key = f"event:{output.id}"
         assert item.controller.state.host_checkpoint["outbound_threads"][key] == binding.unit_key
         await host._save(item)
         item.controller.take_changes()
-        await sync_scope_effects(host, item)
+        await sync_scope_effects(host.database, item)
         assert item.controller.state.host_checkpoint["outbound_threads"][key] == binding.unit_key
         assert item.controller.take_changes() == (False, False)
         host._sessions.clear()

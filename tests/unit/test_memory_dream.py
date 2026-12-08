@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import OperationalError
 from tests.conftest import make_settings
 from tests.support.canonical_identity import ensure_presence
@@ -17,6 +17,7 @@ from tests.support.correctness_wire import wire
 from tests.support.event_seed import seed_event
 from tests.support.model_executor import InjectedModelExecutor
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.domain.conversations import ScopeType
 from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
 from yuki.identity.db_models import (
@@ -28,6 +29,7 @@ from yuki.identity.db_models import (
 from yuki.llm.fake import FakeLLMProvider
 from yuki.memory.claim_processor import MemoryClaimProcessor
 from yuki.memory.dream.db_models import (
+    MemoryDreamClusterPreviewModel,
     MemoryDreamOperationModel,
     MemoryDreamOperationResultModel,
 )
@@ -87,7 +89,6 @@ from yuki.persistence.models import (
     MemoryMutationReceiptModel,
 )
 from yuki.persistence.repositories import EventLedgerRepository
-from yuki.services.concurrency import ConcurrencyManager
 
 
 def _resident_wiring(database, settings):
@@ -338,7 +339,6 @@ async def test_candidate_provenance_includes_hidden_bot_and_cluster_preserves_or
     )
     payload, ref_map, fingerprint = await service._input(sources)
     async with database.read_session() as session:
-        await session.execute(text("BEGIN"))
         await facts.repository.prepare_evidence_rows(original_ids, session=session)
         prepared_payload, prepared_map, prepared_fingerprint = await service._input(
             sources, session=session
@@ -350,7 +350,6 @@ async def test_candidate_provenance_includes_hidden_bot_and_cluster_preserves_or
 @asynccontextmanager
 async def _dream_writer(facts, mutations, sources, *, anchor_id, outputs=()):
     async with facts.repository.database.read_session() as reader:
-        await reader.execute(text("BEGIN"))
         prepared = await facts.prepare_write(
             tuple(fact.id for fact in sources), targets=sources, session=reader
         )
@@ -363,7 +362,6 @@ async def _dream_writer(facts, mutations, sources, *, anchor_id, outputs=()):
 
 async def _rollback(facts, mutations, public_id):
     async with facts.repository.database.read_session() as reader:
-        await reader.execute(text("BEGIN"))
         prepared = await mutations.prepare_dream_rollback(public_id, session=reader)
     if prepared is None:
         return ()
@@ -470,7 +468,16 @@ async def test_dream_worker_recovers_disabled_owner_same_run_and_preserves_actua
     cluster_id = before.clusters[0].id
     assert before_run.model_calls == 1 and before.clusters[0].model_calls == 1
     assert before.clusters[0].status.value == "processing" and not before.operations
-    assert len(await dreams.ready_preview_fingerprints(cluster_id)) == 1
+    async with database.read_session() as reader:
+        ready = await reader.scalar(
+            select(func.count())
+            .select_from(MemoryDreamClusterPreviewModel)
+            .where(
+                MemoryDreamClusterPreviewModel.cluster_id == cluster_id,
+                MemoryDreamClusterPreviewModel.status == "ready",
+            )
+        )
+    assert ready == 1
     assert (await facts.get_fact(source.id)).status is MemoryStatus.ACTIVE
     monkeypatch.setattr(facts, "requested_target_owners", resolver)
     worker = DreamWorker(

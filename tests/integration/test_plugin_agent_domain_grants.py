@@ -8,13 +8,16 @@ from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select, update
+from tests.support.plugin_services import plugin_context
+from tests.support.work_sources import message_source
 from tests.unit.test_history_dispatch_ownership import _scene, _tool
 
 from yuki.llm.fake import FakeLLMProvider
 from yuki.persistence.models import ChatEventModel
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
+from yuki.plugin_host.facades import HostPluginContext
 from yuki.runtime.work_repository import WorkConflict, WorkRepository
 from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_source import parse_work_source
 from yuki.services.agent_tools import ToolRuntime
 from yuki.services.execution_sources import recover_source
 from yuki.services.main_agent_backend import MainAgentBackend
@@ -33,29 +36,27 @@ async def source_host(database, tmp_path, provider, permissions):
     recovered = await recover_source(
         database,
         env.context.conversation_id,
-        {
-            "origin": "user_message",
-            "generation": 1,
-            "trigger_event_id": event.id,
-            "actor_person_id": env.person,
-            "presence_id": env.presence,
-            "bot_user_id": "80001",
-        },
+        message_source(
+            generation=1,
+            trigger_event_id=event.id,
+            actor_person_id=env.person,
+            presence_id=env.presence,
+            bot_user_id="80001",
+        ),
         request_id="original-plugin-source",
     )
     source = ToolRuntime(
         inbound=recovered.inbound(event, legacy_conversation_key="bot:80001:group:20001"),
         runtime_config=await chat._runtime_config.snapshot(),
     )
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.main-domain-grants",
         approved_permissions=(PluginPermission.AGENT_RUN, *permissions),
-        services=PluginFacadeServices(
-            approval_revision="one-real-approved-manifest",
-            ledger=harness.ledger,
-            agent_runner=chat.runtime.runner,
-            runtime_config=chat._runtime_config,
-        ),
+        approval_revision="one-real-approved-manifest",
+        ledger=harness.ledger,
+        agent_runner=chat.runtime.runner,
+        runtime_config=chat._runtime_config,
     )
     return env, harness, chat, source, host
 
@@ -235,7 +236,7 @@ async def test_cold_retry_keeps_original_work_after_retired_name_subset_is_remov
             alternative = await repository.accept(
                 lease,
                 source_key=f"invocation:{other['execution_boundary']}",
-                source=other,
+                source=parse_work_source(json.dumps(other)),
                 goal=original["goal"],
                 initial_state="queued",
             )
@@ -345,15 +346,14 @@ async def test_self_main_memory_write_and_delete_keep_existing_sdk_approvals(
     permissions = {PluginPermission.AGENT_RUN, PluginPermission.GROUP_MEMBERS_READ}
     if write_approved:
         permissions.add(PluginPermission.MEMORY_WRITE)
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.main-memory-grants",
         approved_permissions=permissions,
-        services=PluginFacadeServices(
-            approval_revision="original-memory-approval",
-            ledger=harness.ledger,
-            agent_runner=chat.runtime.runner,
-            runtime_config=chat._runtime_config,
-        ),
+        approval_revision="original-memory-approval",
+        ledger=harness.ledger,
+        agent_runner=chat.runtime.runner,
+        runtime_config=chat._runtime_config,
     )
     replies = []
     created = None

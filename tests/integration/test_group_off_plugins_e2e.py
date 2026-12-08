@@ -52,6 +52,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select
 from tests.conftest import build_harness, make_settings
 from tests.integration.test_person_execution_receipts import invocation
+from tests.support.plugin_services import plugin_context
 from tests.support.service_dependencies import social_service
 from tests.support.social_identity_cases import social_env
 
@@ -68,12 +69,10 @@ from yuki.identity.db_models import CanonicalPersonModel, CanonicalSpaceModel, I
 from yuki.identity.ingress import CanonicalIngressResolver
 from yuki.identity.routing import PresenceRouter
 from yuki.llm.fake import FakeLLMProvider
-from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.persistence.models import ChatEventModel
 from yuki.plugin_host.command_adapter import PluginCommandAdapter
 from yuki.plugin_host.direct_command_router import DirectCommandRouter
 from yuki.plugin_host.extension_registry import ExtensionRegistry
-from yuki.plugin_host.facades import HostPluginContext, PluginFacadeServices
 from yuki.services.group_recovery import NativeGroupRecovery
 from yuki.services.main_agent_contract import MainAgentContract
 from yuki.workspace.short_state import ShortState
@@ -373,10 +372,11 @@ async def test_plugin_onebot_group_send_respects_closed_group(database, tmp_path
             calls.append((action, params))
             return {"message_id": f"native-{len(calls)}"}
 
-    host = HostPluginContext(
+    host = plugin_context(
+        database,
         plugin_id="test.group-off-onebot",
         approved_permissions=(PluginPermission.ONEBOT_SEND,),
-        services=PluginFacadeServices(ledger=EventLedgerRepository(database), social=env.service),
+        social=env.service,
     )
     original = await invocation(
         database, host.plugin_id, source, platform="qq", space_id=env.space, gateway=Gateway()

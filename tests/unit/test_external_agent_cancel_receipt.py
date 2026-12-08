@@ -19,13 +19,13 @@ case = work_case
 
 
 async def environment(database, case):
-    env = await register_device(database, case.source["actor_person_id"])
+    env = await register_device(database, case.source.actor_person_id)
     env.service = ExternalAgentService(database, case.tasks)
     env.session = (
         await env.repository.remember_sessions(env.instance, env.actor, ["native-thread"])
     )["native-thread"]
     env.source = {
-        **case.source,
+        **case.source.as_json(),
         "work_id": case.control.current["id"],
         "conversation_id": case.control.lease.conversation_id,
     }
@@ -86,7 +86,10 @@ async def test_cancel_reads_terminal_rewatch_without_reviving_detached_prompt(
     # A new repository/service reads durable facts while the connector is offline.
     service = ExternalAgentService(database, case.tasks)
     view = await service.execute(
-        {"action": "get", "operation_id": cancel.id}, "read-only-cancel", env.source
+        {"action": "get", "operation_id": cancel.id},
+        "read-only-cancel",
+        env.actor,
+        provenance=env.source,
     )
     assert view["operation_id"] == cancel.id
     assert view["status"] == terminal_status and view["pending"] is False

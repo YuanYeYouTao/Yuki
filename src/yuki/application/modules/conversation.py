@@ -11,6 +11,7 @@ from yuki.application.lifecycle import LifecycleRegistry
 from yuki.application.modules.model_runtime import ModelRuntimeBundle
 from yuki.application.modules.persistence import PersistenceBundle
 from yuki.capabilities import ToolArtifactWriter
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.features import AdmissionFeatureBuilder
 from yuki.external_agents.service import ExternalAgentService
@@ -33,7 +34,6 @@ from yuki.memory.worker import MemoryWorker
 from yuki.sandbox.client import SandboxClient
 from yuki.services.agent_tools import AgentToolService, ToolRuntime
 from yuki.services.chat import ChatService, ToolReceiptRecorder
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.services.effect_gate import ConversationEffectGate
 from yuki.services.processing_status import ProcessingStatusService
 from yuki.services.prompt_composer import PromptComposer

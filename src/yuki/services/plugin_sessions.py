@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from yuki.admin.config_service import RuntimeConfigService
+from yuki.concurrency import ConcurrencyManager
 from yuki.domain.messages import ChatMessage
 from yuki.model_runtime.executor import ModelExecutor
 from yuki.model_runtime.models import ModelTask
@@ -18,7 +19,6 @@ from yuki.plugin_host.session_repository import (
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_activation import current_work_control
 from yuki.services.agent_runner import AgentRunner, AgentRuntime
-from yuki.services.concurrency import ConcurrencyManager
 
 _AGENT_SESSION_PERMISSION = "agent.session"
 _CURRENT_USER_PERMISSION = "person.current.read"

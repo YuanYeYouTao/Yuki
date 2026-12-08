@@ -96,7 +96,7 @@ def execution_finished(evidence: dict[str, Any]) -> bool:
     )
 
 
-def execution_evidence(
+def execution_evidence(  # noqa: C901, PLR0912
     outcome: ToolExecutionResult,
     *,
     tool: str,
@@ -137,6 +137,8 @@ def execution_evidence(
     try:
         args = json.loads(arguments)
     except ValueError:
+        # Live calls pass the model's raw argument text. Text that is not JSON was refused
+        # before dispatch, and that refusal still records its evidence here.
         args = {}
     # local_device is retained only to interpret its original durable receipts.
     if reading == "get_coding_agents" or (
@@ -349,7 +351,7 @@ def captured_evidence(
     )
 
 
-def historical_evidence(
+def historical_evidence(  # noqa: C901, PLR0912
     receipt: dict[str, Any],
     *,
     state: str = "accepted",

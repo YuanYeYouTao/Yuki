@@ -9,15 +9,19 @@ from sqlalchemy import select, update
 from tests.support.event_seed import seed_scoped_event
 from tests.support.projection_sql_counts import capture_sql
 from tests.support.social_identity_cases import social_env
+from tests.support.work_sources import message_source
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
+from yuki.runtime.work_control import WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import scope
+from yuki.runtime.work_source import parse_work_source
 
 
 def assert_read_only(statements):
     assert statements
-    assert all(sql.lstrip().upper().startswith("SELECT") for sql, _ in statements)
+    # A reader begins its own deferred snapshot; nothing else may run.
+    assert all(sql == "BEGIN" or sql.lstrip().upper().startswith("SELECT") for sql, _ in statements)
 
 
 async def test_busy_and_obsolete_acquire_do_not_queue_behind_an_unrelated_writer(
@@ -46,7 +50,7 @@ async def test_obsolete_cleanup_and_renew_are_read_only_under_writer(database, t
     lease = await repository.acquire(env.context.conversation_id, 1)
     assert lease
     original = await repository.accept(
-        lease, source_key="scope-original", source={}, goal="original"
+        lease, source_key="scope-original", source=message_source(), goal="original"
     )
     await repository.checkpoint(lease, original["id"], {"original": True}, models=2, tools=3)
     saved = await repository.get(original["id"])
@@ -242,14 +246,13 @@ async def test_busy_scope_with_many_qualified_work_does_not_hide_independent_sco
             return await repository.accept(
                 lease,
                 source_key=key,
-                source={
-                    "origin": "user_message",
-                    "principal_kind": "person",
-                    "actor_person_id": env.person,
-                    "actor_user_id": "10001",
-                    "presence_id": env.presence,
-                    "trigger_event_id": event.id,
-                },
+                source=message_source(
+                    principal_kind="person",
+                    actor_person_id=env.person,
+                    actor_user_id="10001",
+                    presence_id=env.presence,
+                    trigger_event_id=event.id,
+                ),
                 goal=goal,
                 initial_state="queued",
             )
@@ -291,9 +294,10 @@ async def test_busy_scope_with_many_qualified_work_does_not_hide_independent_sco
                 repository,
                 lease,
                 item["source_key"],
-                json.loads(item["source_json"]),
+                parse_work_source(item["source_json"]),
                 validate,
                 current=current,
+                deployment=WorkDeployment(),
             )
             if is_group:
                 active["lease"], active["work_id"] = lease, item["id"]

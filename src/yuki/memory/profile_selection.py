@@ -34,6 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import aliased
 
+from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.identity.db_models import CanonicalPersonModel
@@ -70,7 +71,6 @@ from yuki.persistence.models import (
     MemoryProfileVersionModel,
     MemorySpaceMemberModel,
 )
-from yuki.services.concurrency import ConcurrencyManager
 from yuki.time.formatting import stored_utc
 
 logger = logging.getLogger(__name__)

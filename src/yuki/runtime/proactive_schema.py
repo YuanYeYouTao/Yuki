@@ -4,8 +4,6 @@ import sqlalchemy as sa
 
 from yuki.persistence.models import Base
 
-PROACTIVE_TURN_STATES = ("pending", "running", "finished", "failed", "unknown")
-
 proactive_turns = sa.Table(
     "proactive_turns",
     Base.metadata,

@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import WebSocket, WebSocketDisconnect
-from sqlalchemy import select, text
+from sqlalchemy import select
 from starlette.websockets import WebSocketState
 
 from yuki.client_api import snowluma_display
@@ -367,7 +367,7 @@ class ClientComputer:
         finally:
             self.identity.database.commit_hints.unsubscribe(queue)
 
-    async def _authority_changed(self) -> None:
+    async def _authority_changed(self) -> None:  # noqa: C901
         async with self._authority_lock:
             for socket, principal in tuple(self._streams.items()):
                 try:
@@ -387,7 +387,6 @@ class ClientComputer:
             if control.get("holder") != "human":
                 return
             async with self.identity.database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 device = await reader.get(ClientDeviceModel, control["device_id"])
                 person = await reader.get(
                     CanonicalPersonModel, device.person_id if device else control["person_id"]
@@ -428,7 +427,7 @@ class ClientComputer:
                     request_id=key,
                 )
 
-    async def display(self, socket: WebSocket, ticket: str) -> None:
+    async def display(self, socket: WebSocket, ticket: str) -> None:  # noqa: C901, PLR0912
         if "binary" not in socket.headers.get("sec-websocket-protocol", "").replace(" ", "").split(
             ","
         ):

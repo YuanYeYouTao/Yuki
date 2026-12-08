@@ -66,6 +66,7 @@ from yuki.persistence.repositories import (
 )
 from yuki.runtime.errors import InvalidTurnContextError
 from yuki.runtime.origin import TurnOrigin
+from yuki.runtime.work_source import AutomationWorkSource, WorkSource
 from yuki.sandbox.environment_tools import (
     LIFECYCLE_ACTIONS,
     OWN_COMPUTER_ACTIONS,
@@ -146,7 +147,7 @@ class ToolRuntime:
     turn_snapshot: ConversationTurnSnapshot | None = None
     visible_event_ids: Set[int] = frozenset()
     selection_query: str = ""
-    sandbox_source: dict[str, Any] | None = None
+    sandbox_source: WorkSource | None = None
     execution_id: str = ""
     initiative_run_id: str | None = None
     memory_session: object | None = None
@@ -290,8 +291,8 @@ class ToolRuntime:
                 or (
                     self.origin is TurnOrigin.SCHEDULED_AUTOMATION
                     and (
-                        self.sandbox_source is None
-                        or actor.automation_run_id != self.sandbox_source.get("automation_run_id")
+                        not isinstance(self.sandbox_source, AutomationWorkSource)
+                        or actor.automation_run_id != self.sandbox_source.automation_run_id
                     )
                 )
                 or actor.execution_id != self.execution_id
@@ -334,46 +335,6 @@ class ToolRuntime:
                 raise InvalidTurnContextError("invalid self turn authority")
         elif self.initiative_run_id is not None or self.origin is TurnOrigin.SELF_INITIATIVE:
             raise InvalidTurnContextError("invalid turn principal")
-
-    def require_inbound(self) -> InboundMessage:
-        if self.inbound is None:
-            raise RuntimeError("tool requires a direct message actor")
-        return self.inbound
-
-    def conversation_scope(self) -> ConversationScope:
-        """Resolve the authenticated conversation without inventing a message actor."""
-
-        if self.read_scope is not None:
-            if self.effective_conversation_id is not None:
-                return replace(
-                    self.read_scope,
-                    key=f"conversation:{self.effective_conversation_id}",
-                    conversation_id=self.effective_conversation_id,
-                )
-            return self.read_scope
-        if self.inbound is not None:
-            return self.inbound.scope()
-        bot_user_id = (self.bot_user_id or "").strip()
-        target_id = (self.external_target_id or "").strip()
-        if not bot_user_id or not target_id:
-            raise RuntimeError("tool runtime conversation is unavailable")
-        platform = self.require_actor().platform
-        if self.effective_scope_type is ScopeType.GROUP:
-            group_id = (self.current_group_id or target_id).strip()
-            return ConversationScope.group(
-                bot_user_id,
-                group_id,
-                platform=platform,
-                presence_id=self.effective_presence_id,
-                conversation_id=self.effective_conversation_id,
-            )
-        return ConversationScope.private(
-            bot_user_id,
-            target_id,
-            platform=platform,
-            presence_id=self.effective_presence_id,
-            conversation_id=self.effective_conversation_id,
-        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -642,7 +603,7 @@ class AgentToolService:
             *sandbox_tools(),
         )
 
-    async def execute(
+    async def execute(  # noqa: C901, PLR0912
         self,
         name: str,
         arguments_json: str,
@@ -696,8 +657,8 @@ class AgentToolService:
                     if work_control is not None and work_control.session is not None:
                         request_id = sha256(invocation.invocation_key.encode()).hexdigest()
                     source = (
-                        {**runtime.sandbox_source, **self._work_source()}
-                        if runtime.sandbox_source
+                        {**runtime.sandbox_source.as_json(), **self._work_source()}
+                        if runtime.sandbox_source is not None
                         else {
                             **self._work_source(),
                             "conversation_id": runtime.effective_conversation_id,
@@ -716,7 +677,13 @@ class AgentToolService:
                     )
                     source["actor_person_id"] = runtime.actor_person_id
                     if name in {"computer", "browser"}:
-                        return await self._screen_action(name, arguments, request_id, source)
+                        return await self._screen_action(
+                            name,
+                            arguments,
+                            request_id,
+                            source,
+                            actor_is_superuser=runtime.actor_is_superuser,
+                        )
                     view: Callable[[dict[str, Any]], dict[str, Any]] | None
                     try:
                         from yuki.sandbox.client import MODEL_TOOL_RPC_METHODS
@@ -993,7 +960,7 @@ class AgentToolService:
             return key, item.strip()
         return _ToolFailure("invalid_target", "target 恰含一个键：person_id、space_id 或 self=true")
 
-    async def _search_memory(
+    async def _search_memory(  # noqa: C901, PLR0912
         self,
         arguments: dict[str, Any],
         runtime: ToolRuntime,
@@ -1272,7 +1239,7 @@ class AgentToolService:
             fields["evidence_quote"] = quote
         return fields
 
-    async def _save_memory(
+    async def _save_memory(  # noqa: C901
         self, arguments: dict[str, Any], runtime: ToolRuntime
     ) -> ToolExecutionResult:
         unknown = set(arguments) - {
@@ -1789,7 +1756,13 @@ class AgentToolService:
         )
 
     async def _screen_action(
-        self, name: str, arguments: dict[str, Any], request_id: str, source: dict[str, Any]
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        request_id: str,
+        source: dict[str, Any],
+        *,
+        actor_is_superuser: bool,
     ) -> ToolExecutionResult:
         """``computer``/``browser``: business data plus the source-sized image, unscaled."""
         from yuki.capabilities.media import PreparedMediaData
@@ -1812,6 +1785,9 @@ class AgentToolService:
                 error="device_not_supported",
                 detail=message,
             )
+        if lifecycle and arguments["action"] in {"snapshot", "restore"} and not actor_is_superuser:
+            # The whole own computer's restore points, like Desktop's commands.
+            return self._result(error="permission_denied", detail="整机快照与还原仅限超级管理员")
         # Computer screenshots have their own limit, apart from chat images (vision_*):
         # the source produces this size and no Provider rescales it (task book §6.1).
         computer = self._runtime().computer

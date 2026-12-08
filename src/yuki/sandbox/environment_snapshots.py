@@ -392,7 +392,7 @@ class EnvironmentSnapshots:
                 self.manager.ready = False
                 try:
                     await self.manager.recover()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     # It converges on the same snapshot; the next try follows the
                     # worker's own recovery cadence.
                     self._restore_retry = time.monotonic() + 15
@@ -560,7 +560,7 @@ class EnvironmentSnapshots:
                 "rootfs_bytes": int(current.get("SizeRw") or 0),
                 "home_bytes": await asyncio.to_thread(unique_bytes, final),
             }
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             if paused:
                 # Tried once more; a container left paused is lifted by the worker's
                 # environment check, which runs only while no snapshot is in progress.
@@ -629,7 +629,7 @@ class EnvironmentSnapshots:
 
     # ---- recovery ------------------------------------------------------------------
 
-    async def before_recover(self, current: dict[str, Any] | None) -> dict[str, Any] | None:
+    async def before_recover(self, current: dict[str, Any] | None) -> dict[str, Any] | None:  # noqa: C901
         """Finish what an ended Manager left: a paused container, a snapshot, a restore."""
         if current is not None and current["State"].get("Paused"):
             await self._docker("unpause", self.manager.name)

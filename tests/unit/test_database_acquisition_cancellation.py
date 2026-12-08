@@ -115,7 +115,6 @@ async def test_owned_reader_does_not_exit_before_its_real_rollback(tmp_path):
 
     async def reading():
         async with database.read_session() as reader:
-            await reader.execute(text("BEGIN"))
             await reader.execute(text("SELECT 1"))
             driver = (await (await reader.connection()).get_raw_connection()).driver_connection
             await driver.set_trace_callback(trace)

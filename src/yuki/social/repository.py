@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -94,7 +94,7 @@ class SocialOperationRepository:
 
         return await same_person_id(session, row.target_id, str(target.id))
 
-    async def prepare(
+    async def prepare(  # noqa: C901, PLR0912
         self,
         *,
         source_turn_id: str,
@@ -119,7 +119,6 @@ class SocialOperationRepository:
         original_target = target
         while True:
             async with self.database.read_session() as reader:
-                await reader.execute(text("BEGIN"))
                 existing = await reader.scalar(
                     select(SocialOperationModel).where(
                         SocialOperationModel.source_turn_id == source_turn_id,
@@ -187,7 +186,7 @@ class SocialOperationRepository:
                     )
             return self._receipt(row)
 
-    async def prepare_sequence(
+    async def prepare_sequence(  # noqa: C901
         self,
         *,
         source_turn_id: str,
@@ -526,7 +525,7 @@ class SocialOperationRepository:
             return recovered
 
     @staticmethod
-    async def delivery_facts(
+    async def delivery_facts(  # noqa: C901, PLR0912
         session: AsyncSession,
         operation_id: str,
         *,

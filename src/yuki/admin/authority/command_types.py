@@ -154,7 +154,7 @@ def _binding(value: JsonValue) -> str:
         raise _error() from None
 
 
-def project_replayed_result(
+def project_replayed_result(  # noqa: C901, PLR0912
     *,
     operation: str,
     resource_id: str,

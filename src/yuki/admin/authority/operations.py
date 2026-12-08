@@ -64,7 +64,7 @@ class OperationRef:
     created_at: datetime
     updated_at: datetime
 
-    def __init__(
+    def __init__(  # noqa: C901, PLR0912
         self,
         *,
         operation_id: str,

@@ -21,6 +21,7 @@ from yuki.agent_core import (
 from yuki.capabilities.coordinator import (
     CoordinatedToolResult,
 )
+from yuki.concurrency import RequestCancelledError
 from yuki.domain.messages import (
     ChatImage,
     ChatMessage,
@@ -63,7 +64,6 @@ from yuki.services.agent_runner import (
     AgentToolBackend,
     _RequestNotStarted,
 )
-from yuki.services.concurrency import RequestCancelledError
 from yuki.services.context_boundary import ContextBoundary
 from yuki.services.evidence_observation import EVIDENCE_TOOLS, EvidenceObservation
 from yuki.services.turn_transcript import (
@@ -158,7 +158,7 @@ class _PrimaryDispatch:
         with model_dispatch_guard(self.admit):
             return await self.execute()
 
-    async def admit(self) -> None:
+    async def admit(self) -> None:  # noqa: C901, PLR0912
         self.runner._check_request_media_budget(self.carried_media, self.runtime, self.tools)
         await self.runner._validate_tool_media(self.tools, self.runtime, self.selected_media)
         # The executor invokes this only after real admission.
@@ -269,7 +269,7 @@ class TurnExecution:
             control=runtime.work_control,
         )
 
-    async def activate(self) -> AgentRunResult:
+    async def activate(self) -> AgentRunResult:  # noqa: C901, PLR0912
         if self.runtime.fixed_tools is not None:
             self.state.fixed_definitions = self.runtime.fixed_tools
         elif self.runner.main_contract is not None:
@@ -282,21 +282,19 @@ class TurnExecution:
                 raise LLMError("main_agent_executor_required")
         await self.runner._prepare_tools(self.tools, self.runtime)
         if self.runtime.work_control is not None:
-            from yuki.runtime.work_session import WorkSession
-
             contract = self.runner.work_contract(
                 self.runtime.runtime_config,
                 self.initial_messages,
                 self.state.fixed_definitions,
                 manifest_revision=self.runtime.manifest_revision,
             )
-            self.runtime.work_control.session = WorkSession(self.runtime.work_control, contract)
+            session = self.runtime.work_control.open_session(contract)
             public_count = (
                 len(self.runtime.public_compaction.messages)
                 if self.runtime.public_compaction is not None
                 else 0
             )
-            self.state.transcript = await self.runtime.work_control.session.restore(
+            self.state.transcript = await session.restore(
                 self.state.transcript,
                 visible_event_ids=self.runtime.visible_event_ids,
                 public_compaction=self.runtime.public_compaction,
@@ -306,7 +304,7 @@ class TurnExecution:
                     *self.runtime.public_compaction.messages,
                     *self.initial_messages[public_count:],
                 )
-            pending_response = self.runtime.work_control.session.pending
+            pending_response = session.pending
             if pending_response:
                 # Original undispatched calls finish before an ending can
                 # settle or another model request can be bought.
@@ -321,7 +319,6 @@ class TurnExecution:
                 # _resume_tool_response paired the original response and saved the
                 # chain; this activation continues by appending to it.
                 self.state.calls_used = self.runtime.work_control.tools_started
-            session = self.runtime.work_control.session
             self._execution_checkpoint_summary = session.progress.get("task_material", {}).get(
                 "execution_checkpoint"
             )
@@ -332,7 +329,7 @@ class TurnExecution:
                 session.public_event_ids = observed
                 self.state.observed_event_ids = set(observed)
             self.state.provider_pause_replay = bool(
-                self.runtime.work_control.session.progress.get("provider_pause_replay", False)
+                session.progress.get("provider_pause_replay", False)
             )
             await self.runtime.work_control.retire_fulfilled_wait()
             if self.runtime.work_control.current is not None:
@@ -347,10 +344,10 @@ class TurnExecution:
                     await self.runtime.work_control.retire_accepted()
             if self.runtime.work_control.accepted_ending() is not None:
                 await self.runtime.work_control.validate()
-                await self.runtime.work_control.session.save("paired")
+                await session.save("paired")
                 return self._accepted_result(0)
             if self.runtime.work_control.handoff_work_id is not None:
-                await self.runtime.work_control.session.save("paired")
+                await session.save("paired")
                 return AgentRunResult(
                     text="",
                     tool_calls_used=0,
@@ -369,7 +366,7 @@ class TurnExecution:
         assert isinstance(result, AgentRunResult)
         return result
 
-    async def restore_compact_receipt(self) -> AgentRunResult | None:
+    async def restore_compact_receipt(self) -> AgentRunResult | None:  # noqa: C901, PLR0912
         """Reuse ordinary maintenance by its internal execution owner."""
         from yuki.conversation.frozen_fragments import FrozenFragments
         from yuki.runtime.work_journal import JournalUnavailable, decode_transcript
@@ -487,7 +484,6 @@ class TurnExecution:
                 observed_event_ids=boundary.event_ids if boundary is not None else frozenset(),
             )
         except WorkInputsPreparing:
-            control.ending = "work_input_preparing"
             return AgentRunResult(
                 text="",
                 suppress_delivery=True,
@@ -556,7 +552,7 @@ class TurnExecution:
                 return End(waiting)
         return None
 
-    async def request(self, request_index: int) -> ChatResponse | End:
+    async def request(self, request_index: int) -> ChatResponse | End:  # noqa: C901, PLR0912
 
         if self.tools is not None:
             self.tools.refresh_catalog(self.runtime)
@@ -835,7 +831,7 @@ class TurnExecution:
         self.initial_messages = (*initial[:-1], *hosts, initial[-1], *current_inputs)
         return True
 
-    async def prepare_request(
+    async def prepare_request(  # noqa: C901
         self,
         request_index: int,
         native_definitions: tuple[NativeToolDefinition, ...],
@@ -986,7 +982,7 @@ class TurnExecution:
     def _prepare_capacity(self, request: ChatRequest) -> PreparedModelInput:
         return self.runner._models.prepare_capacity(self.runner._task, self._carry_media(request))
 
-    async def compact_current(
+    async def compact_current(  # noqa: C901, PLR0912
         self,
         request_index: int,
         request: ChatRequest,
@@ -1497,7 +1493,7 @@ class TurnExecution:
             reused_count=self.state.coordinated.reused_count,
         )
 
-    async def finish_tool_turn(
+    async def finish_tool_turn(  # noqa: C901
         self, request_index: int, response: ChatResponse, _outcome: ToolBatchOutcome
     ) -> TurnDecision:
 

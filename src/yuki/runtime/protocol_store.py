@@ -14,9 +14,9 @@ import shutil
 import tempfile
 import time
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -56,21 +56,40 @@ async def _finish_thread[T](call: Callable[..., T], *args: Any) -> T:
                 await asyncio.shield(worker)
             except asyncio.CancelledError:
                 continue
-            except Exception:
+            except Exception:  # noqa: BLE001
                 break  # Retrieve the worker failure below without replacing cancellation.
         try:
             worker.result()
-        except Exception as cleanup:
+        except Exception as cleanup:  # noqa: BLE001
             original.add_note(f"protocol_thread_cleanup_failed:{type(cleanup).__name__}")
         raise
 
 
+@dataclass(slots=True)
+class _ProtocolDirectory:
+    """One database's protocol directory state, shared by every store in this process."""
+
+    storage_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    gc_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    gc_iterator: Iterator[Path] | None = None
+    memory_root: Path | None = None
+
+
+# Every store opened on one Database shares its locks, GC cursor and in-memory root.
+_directories: WeakKeyDictionary[Database, _ProtocolDirectory] = WeakKeyDictionary()
+
+
 class ProtocolStore:
     def __init__(
-        self, database: Database, *, policy: WorkStorageRuntimeConfig | None = None
+        self,
+        database: Database,
+        *,
+        policy: WorkStorageRuntimeConfig | None = None,
+        policy_source: Callable[[], Awaitable[WorkStorageRuntimeConfig]] | None = None,
     ) -> None:
         self.database = database
         self.policy = policy or WorkStorageRuntimeConfig()
+        self._policy_source = policy_source
         self.prepared_refs: set[str] = set()
         self.prepared_sizes: dict[str, int] = {}
         self._prepared_sources: dict[str, Callable[[], bytes]] = {}
@@ -78,29 +97,24 @@ class ProtocolStore:
         self._records: WeakKeyDictionary[ChatMessage | FunctionCallOutput, tuple[str, int]] = (
             WeakKeyDictionary()
         )
-        if getattr(database, "_protocol_storage_lock", None) is None:
-            database._protocol_storage_lock = asyncio.Lock()
-        assert database._protocol_storage_lock is not None
-        self._lock = database._protocol_storage_lock
-        if getattr(database, "_protocol_gc_lock", None) is None:
-            database._protocol_gc_lock = asyncio.Lock()
-        assert database._protocol_gc_lock is not None
-        self._gc_lock = database._protocol_gc_lock
+        directory = _directories.get(database)
+        if directory is None:
+            directory = _directories[database] = _ProtocolDirectory()
+        self._directory = directory
+        self._lock = directory.storage_lock
+        self._gc_lock = directory.gc_lock
         database_path = make_url(database.url).database
         if not database_path or database_path == ":memory:":
-            root = getattr(database, "_protocol_store_path", None)
-            if root is None:
-                root = Path(tempfile.mkdtemp(prefix="yuki-protocol-"))
-                database._protocol_store_path = root
+            if directory.memory_root is None:
+                directory.memory_root = Path(tempfile.mkdtemp(prefix="yuki-protocol-"))
+            self.root = directory.memory_root
         else:
-            root = Path(database_path).resolve().parent / "work-protocol"
-        self.root = Path(root)
+            self.root = Path(database_path).resolve().parent / "work-protocol"
 
     async def refresh_policy(self) -> None:
         """Resolve one global snapshot before file preparation, never per object/write."""
-        resolver = self.database.protocol_storage_policy
-        if resolver is not None:
-            self.policy = await resolver()
+        if self._policy_source is not None:
+            self.policy = await self._policy_source()
 
     def _path(self, digest: str) -> Path:
         if len(digest) != 64 or any(character not in "0123456789abcdef" for character in digest):
@@ -437,13 +451,12 @@ class ProtocolStore:
             )
 
     def _orphan_candidates(self, cutoff: float) -> list[dict[str, Any]]:
-        iterator = getattr(self.database, "_protocol_gc_iterator", None)
+        iterator = self._directory.gc_iterator
         if iterator is None:
-            iterator = self.root.glob("*/*")
-            self.database._protocol_gc_iterator = iterator
+            iterator = self._directory.gc_iterator = self.root.glob("*/*")
         candidates = list(islice(iterator, 128))
         if len(candidates) < 128:
-            self.database._protocol_gc_iterator = None
+            self._directory.gc_iterator = None
         result = []
         for path in candidates:
             digest = path.parent.name + path.name

@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
+from yuki.concurrency import RequestCancelledError
 from yuki.gateway.registry import RegistryClosed
 from yuki.identity.routing import RouteSendError
 from yuki.llm.base import (
@@ -29,7 +30,6 @@ from yuki.persistence.database import (
     write_failure_retryable,
 )
 from yuki.runtime.work_repository import WorkCapacityError, WorkConflict
-from yuki.services.concurrency import RequestCancelledError
 
 _JOURNAL_FAILURE_CODES = frozenset(
     {
@@ -109,7 +109,7 @@ class ActivationOutcome:
     tool_calls: int = 0
 
 
-def classify_failure(exc: BaseException, stage: str = "activation") -> RuntimeFailure:
+def classify_failure(exc: BaseException, stage: str = "activation") -> RuntimeFailure:  # noqa: C901
     if isinstance(exc, (asyncio.CancelledError, RequestCancelledError)):
         return RuntimeFailure(
             "activation_cancelled", "cleanup", True, diagnostics=getattr(exc, "diagnostics", {})
