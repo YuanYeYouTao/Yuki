@@ -344,7 +344,7 @@ async def _execute_plugin_main_turn(
 
         control = current_work_control.get()
         if control is not None:
-            control.validate = validate
+            control.bind_validation(validate)
         main = cast(MainAgentTurnService, contract.chat.runtime.main_turns)
         requested = PluginInvocationWorkSource(
             owner="plugin_invocation",

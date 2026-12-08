@@ -103,5 +103,5 @@ async def prepare_context[T](
     """Select original protocol recovery before fresh public-history preparation."""
     recovery = await select_protocol_recovery(control, recovery_contract)
     if control is not None:
-        control.protocol_recovery_preparation = recovery
+        control.hold_protocol_recovery(recovery)
     return await builder()

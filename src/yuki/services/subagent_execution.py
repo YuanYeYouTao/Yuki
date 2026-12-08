@@ -202,7 +202,7 @@ class SubagentExecution:
                         ):
                             raise WorkConflict("worker_authority_changed")
 
-                    control.validate = validate
+                    control.bind_validation(validate)
                     group_id: str | None
                     if recovered.target_space_id is not None:
                         group_id = recovered.external_target_id

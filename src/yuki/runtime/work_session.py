@@ -31,6 +31,7 @@ from yuki.runtime.effect_outcomes import (
     readonly_call_signature,
 )
 from yuki.runtime.work_journal import (
+    JournalSnapshot,
     JournalUnavailable,
     WorkJournal,
     decode_transcript,
@@ -120,8 +121,8 @@ class WorkSession:
                 if source is None or source.generation != control.lease.generation:
                     raise WorkConflict("work_source_generation_changed")
                 self.source_revision = source.prompt_source_revision
-        recovery = control.protocol_recovery_preparation
-        control.protocol_recovery_preparation = None
+        recovery = control.take_protocol_recovery()
+        loaded: JournalSnapshot | None
         if (
             recovery is not None
             and control.current is not None

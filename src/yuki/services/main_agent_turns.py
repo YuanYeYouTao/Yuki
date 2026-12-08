@@ -629,7 +629,7 @@ class MainAgentTurnService:
     ) -> AgentRunResult:
         control = runtime.work_control
         if control is not None:
-            control.current_message = messages[-1] if messages else None
+            control.begin_run(messages)
         async with (
             (
                 self._runner._models.foreground_activity()

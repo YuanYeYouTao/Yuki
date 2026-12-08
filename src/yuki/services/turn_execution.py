@@ -282,21 +282,19 @@ class TurnExecution:
                 raise LLMError("main_agent_executor_required")
         await self.runner._prepare_tools(self.tools, self.runtime)
         if self.runtime.work_control is not None:
-            from yuki.runtime.work_session import WorkSession
-
             contract = self.runner.work_contract(
                 self.runtime.runtime_config,
                 self.initial_messages,
                 self.state.fixed_definitions,
                 manifest_revision=self.runtime.manifest_revision,
             )
-            self.runtime.work_control.session = WorkSession(self.runtime.work_control, contract)
+            session = self.runtime.work_control.open_session(contract)
             public_count = (
                 len(self.runtime.public_compaction.messages)
                 if self.runtime.public_compaction is not None
                 else 0
             )
-            self.state.transcript = await self.runtime.work_control.session.restore(
+            self.state.transcript = await session.restore(
                 self.state.transcript,
                 visible_event_ids=self.runtime.visible_event_ids,
                 public_compaction=self.runtime.public_compaction,
@@ -306,7 +304,7 @@ class TurnExecution:
                     *self.runtime.public_compaction.messages,
                     *self.initial_messages[public_count:],
                 )
-            pending_response = self.runtime.work_control.session.pending
+            pending_response = session.pending
             if pending_response:
                 # Original undispatched calls finish before an ending can
                 # settle or another model request can be bought.
@@ -321,7 +319,6 @@ class TurnExecution:
                 # _resume_tool_response paired the original response and saved the
                 # chain; this activation continues by appending to it.
                 self.state.calls_used = self.runtime.work_control.tools_started
-            session = self.runtime.work_control.session
             self._execution_checkpoint_summary = session.progress.get("task_material", {}).get(
                 "execution_checkpoint"
             )
@@ -332,7 +329,7 @@ class TurnExecution:
                 session.public_event_ids = observed
                 self.state.observed_event_ids = set(observed)
             self.state.provider_pause_replay = bool(
-                self.runtime.work_control.session.progress.get("provider_pause_replay", False)
+                session.progress.get("provider_pause_replay", False)
             )
             await self.runtime.work_control.retire_fulfilled_wait()
             if self.runtime.work_control.current is not None:
@@ -347,10 +344,10 @@ class TurnExecution:
                     await self.runtime.work_control.retire_accepted()
             if self.runtime.work_control.accepted_ending() is not None:
                 await self.runtime.work_control.validate()
-                await self.runtime.work_control.session.save("paired")
+                await session.save("paired")
                 return self._accepted_result(0)
             if self.runtime.work_control.handoff_work_id is not None:
-                await self.runtime.work_control.session.save("paired")
+                await session.save("paired")
                 return AgentRunResult(
                     text="",
                     tool_calls_used=0,
@@ -487,7 +484,6 @@ class TurnExecution:
                 observed_event_ids=boundary.event_ids if boundary is not None else frozenset(),
             )
         except WorkInputsPreparing:
-            control.ending = "work_input_preparing"
             return AgentRunResult(
                 text="",
                 suppress_delivery=True,

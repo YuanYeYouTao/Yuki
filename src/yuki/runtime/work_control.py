@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     from yuki.capabilities.invocation import Invocation
     from yuki.capabilities.results import ToolExecutionResult
     from yuki.external_agents.service import ExternalAgentService
+    from yuki.runtime.context_preparation import ProtocolRecoveryPreparation
     from yuki.runtime.work_session import WorkSession
 
 
@@ -420,9 +421,8 @@ class WorkControl:
     requests_started: int = 0
     # A predecessor's failure this recovery may commit only on an unchanged Work.
     deferred_failure: WorkRecoveryDeferred | None = None
-    # Set only by the original SELF source when its first scene/Presence
-    # preparation failed before any activation; see work_supervisor.
-    protocol_recovery_preparation: Any = None
+    # Exact recovery chosen by context preparation; the next session restore takes it.
+    protocol_recovery_preparation: ProtocolRecoveryPreparation | None = None
     tools_started: int = 0
     handoff_work_id: str | None = None
     recovery_deferred: bool = False
@@ -452,6 +452,30 @@ class WorkControl:
                 "read_scope": access.read_scope,
             }
         )
+
+    def bind_validation(self, validate: Callable[[], Awaitable[None]]) -> None:
+        """Install the check the entrypoint rebuilt inside this activation; never model input."""
+        self.validate = validate
+
+    def begin_run(self, messages: tuple[ChatMessage, ...]) -> None:
+        """A Main run answers the last of ``messages``; a restored chain lacking it appends it."""
+        self.current_message = messages[-1] if messages else None
+
+    def open_session(self, contract: str) -> WorkSession:
+        """Open this run's journal session under ``contract``, replacing any earlier one."""
+        from yuki.runtime.work_session import WorkSession
+
+        self.session = WorkSession(self, contract)
+        return self.session
+
+    def hold_protocol_recovery(self, recovery: ProtocolRecoveryPreparation | None) -> None:
+        """Context preparation hands its exact recovery choice to the next session restore."""
+        self.protocol_recovery_preparation = recovery
+
+    def take_protocol_recovery(self) -> ProtocolRecoveryPreparation | None:
+        """A session restore consumes the held recovery exactly once."""
+        recovery, self.protocol_recovery_preparation = self.protocol_recovery_preparation, None
+        return recovery
 
     def adopt(self, row: dict[str, Any]) -> None:
         """Own a Work that its entrypoint selected or admitted outside this control."""
@@ -694,6 +718,7 @@ class WorkControl:
     ) -> tuple[ChatMessage, ...]:
         pending = await self.pending()
         if pending and not pending[0]["ready"]:
+            self.ending = "work_input_preparing"
             raise WorkInputsPreparing("work_input_preparing")
         selected: list[int] = []
         messages = []
