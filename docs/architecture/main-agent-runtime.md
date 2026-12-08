@@ -289,8 +289,7 @@ Work.state 的写入由 `runtime/work_repository.py` 的 `move_work` 构造（�
 
 只改 checkpoint、计数、parent、归档清空或只改 reason 的写入直接用 `update(work)`，不推进 revision。
 不经 `move_work` 写 state 的例外：工作者取得租约（`SubagentRepository.acquire`）时置 running
-或按过时 generation 取消，这两处不推进 revision；硬边界取消 `cancel_in_session` 推进 revision，
-但尚未改用 `move_work`。
+或按过时 generation 取消，这两处不推进 revision。
 
 0110 一次升级将有真实高层要求的旧定义发布为干净 Main 任务，固定提醒原文和目标完整
 保留。不能恢复真实目标的多步骤、插件或模板定义停止未来安排并作为原件存档。

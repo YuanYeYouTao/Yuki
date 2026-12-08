@@ -1448,14 +1448,11 @@ class WorkRepository:
             .values(owner=None, lease_until=0, cancel_epoch=children.c.cancel_epoch + 1)
         )
         await session.execute(
-            update(work)
-            .where(work.c.id.in_(cancelled))
-            .values(
+            move_work(
+                work.c.id.in_(cancelled),
                 state="cancelled",
                 reason="hard_boundary",
                 checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
-                revision=work.c.revision + 1,
-                updated=time.time(),
             )
         )
         await session.execute(
