@@ -293,7 +293,7 @@ class VisionService:
         ):
             raise VisionProcessingError("rate_limited", "图片理解请求过于频繁，请稍后再试")
 
-    async def _analyze(
+    async def _analyze(  # noqa: C901, PLR0912
         self,
         message: InboundMessage,
         *,

@@ -142,7 +142,7 @@ class SelfReflectionWorker:
             except asyncio.CancelledError:
                 await self._repository.recover_interrupted(batch.run_id, "interrupted")
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 category = _error_category(exc)
                 await self._repository.recover_interrupted(batch.run_id, category)
                 logger.warning(
@@ -217,7 +217,7 @@ class SelfReflectionWorker:
                         cycle["id"],
                         receipt.get("status", "unknown"),
                     )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "self_reflection_report_delivery_failed cycle_id=%s error_category=%s",
                     cycle["id"],
@@ -231,7 +231,7 @@ class SelfReflectionWorker:
                 await self.process_once()
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "memory_self_reflection_cycle_failed error_category=%s error_detail=%s",
                     type(exc).__name__,

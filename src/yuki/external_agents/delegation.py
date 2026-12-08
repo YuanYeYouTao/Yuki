@@ -35,6 +35,7 @@ from yuki.runtime.work_repository import (
     WorkLease,
     WorkRepository,
     deliver_notices,
+    move_work,
 )
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_source import WorkSource, parse_work_source
@@ -151,13 +152,9 @@ class Delegations:
                 source=record_source,
                 prepared_source_json=record_source.encode(),
                 goal=goal,
-                initial_state="queued",
-            )
-            # No Yuki loop ever runs it: it waits on its native executor from the start.
-            await session.execute(
-                update(work)
-                .where(work.c.id == identity)
-                .values(state="waiting_external", reason="native_executor")
+                # No Yuki loop ever runs it: it waits on its native executor from the start.
+                initial_state="waiting_external",
+                reason="native_executor",
             )
             await session.execute(
                 insert(children).values(
@@ -233,13 +230,11 @@ class Delegations:
         now = time.time()
         if kind in _REQUESTS:
             await session.execute(
-                update(work)
-                .where(work.c.id == record["id"], work.c.state.not_in(TERMINAL))
-                .values(
+                move_work(
+                    work.c.id == record["id"],
+                    work.c.state.not_in(TERMINAL),
                     state="waiting_user",
                     reason="native_request",
-                    revision=work.c.revision + 1,
-                    updated=now,
                 )
             )
             # A re-delivered native request (same id, new event) is told once.
@@ -263,14 +258,12 @@ class Delegations:
                 else func.json_set(work.c.checkpoint_json, "$.reason", card)
             )
             await session.execute(
-                update(work)
-                .where(work.c.id == record["id"], work.c.state.not_in(TERMINAL))
-                .values(
+                move_work(
+                    work.c.id == record["id"],
+                    work.c.state.not_in(TERMINAL),
                     state=ending,
                     reason=None if ending == "completed" else f"native_{native or 'error'}"[:128],
                     checkpoint_json=checkpoint,
-                    revision=work.c.revision + 1,
-                    updated=now,
                 )
             )
             await self._publish_result(session, record["id"], ending, card)
@@ -359,13 +352,11 @@ class Delegations:
         if await pending_requests(session, operation.work_id, "delegate"):
             return
         await session.execute(
-            update(work)
-            .where(work.c.id == operation.work_id, work.c.state == "waiting_user")
-            .values(
+            move_work(
+                work.c.id == operation.work_id,
+                work.c.state == "waiting_user",
                 state="waiting_external",
                 reason="native_executor",
-                revision=work.c.revision + 1,
-                updated=time.time(),
             )
         )
 
@@ -493,14 +484,12 @@ class Delegations:
             .values(status="cancelled", updated=time.time())
         )
         await session.execute(
-            update(work)
-            .where(work.c.id == parent_id, work.c.state.in_(("waiting_external", "waiting_user")))
-            .values(
+            move_work(
+                work.c.id == parent_id,
+                work.c.state.in_(("waiting_external", "waiting_user")),
                 state="queued",
                 reason="delegation_requires_action",
                 checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
-                revision=work.c.revision + 1,
-                updated=time.time(),
             )
         )
 
@@ -526,13 +515,11 @@ class Delegations:
         ):
             # The observed session is gone: the observation ends with it (Q3).
             await session.execute(
-                update(work)
-                .where(work.c.id == record["id"], work.c.state.not_in(TERMINAL))
-                .values(
+                move_work(
+                    work.c.id == record["id"],
+                    work.c.state.not_in(TERMINAL),
                     state="cancelled",
                     reason="observed_session_gone",
-                    revision=work.c.revision + 1,
-                    updated=time.time(),
                 )
             )
         await self._notice(session, record, f"fact:{event_id}", card)

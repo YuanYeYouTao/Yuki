@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import time
 from dataclasses import asdict, dataclass
 from dataclasses import replace as dataclass_replace
 from datetime import UTC, datetime, timedelta
@@ -79,6 +78,7 @@ from yuki.runtime.work_repository import (
     WorkConflict,
     WorkLease,
     WorkRepository,
+    move_work,
 )
 from yuki.runtime.work_schema_v1 import scope, work
 from yuki.runtime.work_source import PluginBackgroundWorkSource
@@ -464,7 +464,7 @@ class PluginNotificationRepository:
         )
         return receipt
 
-    async def _publish_once(
+    async def _publish_once(  # noqa: C901, PLR0912
         self,
         *,
         plugin_id: str,
@@ -1287,7 +1287,7 @@ class PluginNotificationRepository:
             row.lease_until = now + timedelta(seconds=OUTBOX_LEASE_SECONDS)
             row.updated_at = now
 
-    async def require_agent_reply_ready(self, item: OutboxRecord) -> str:
+    async def require_agent_reply_ready(self, item: OutboxRecord) -> str:  # noqa: C901
         """Return the frozen effect-gate key after an exact delivery-time fence."""
 
         category: str | None = None
@@ -1385,7 +1385,7 @@ class PluginNotificationRepository:
                 return None
             return grant.canonical_created_by_person_id
 
-    async def load_background_context(
+    async def load_background_context(  # noqa: C901, PLR0912
         self, job: BackgroundTurnJobRecord, *, work_id: str | None = None
     ) -> QueuedCanonicalContext:
         """Read the original scene under its Job attempt or retained Work ownership."""
@@ -1629,9 +1629,12 @@ async def _close_linked_work(
 
     await stop_owned_execution(session, identity, reason)
     await session.execute(
-        update(work)
-        .where(work.c.id == identity, work.c.state.not_in(tuple(TERMINAL)))
-        .values(state=state, reason=reason, revision=work.c.revision + 1, updated=time.time())
+        move_work(
+            work.c.id == identity,
+            work.c.state.not_in(tuple(TERMINAL)),
+            state=state,
+            reason=reason,
+        )
     )
 
 
@@ -1786,7 +1789,7 @@ async def _turn_fence_category(
     return None
 
 
-async def require_queued_work_readable(session: AsyncSession, row: object) -> None:
+async def require_queued_work_readable(session: AsyncSession, row: object) -> None:  # noqa: C901
     """Authorize the original actor separately from the current receiving subject."""
 
     await require_person_source(session, getattr(row, "source_person_id", None))

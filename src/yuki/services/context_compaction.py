@@ -452,7 +452,7 @@ class _RetainedItem:
     required_from: int | None = None
 
 
-def _native_tail_items(
+def _native_tail_items(  # noqa: C901
     entries: tuple[ChatMessage | FunctionCallOutput | ProviderContinuation, ...],
     recorded: dict[int, ChatMessage],
     last_response: ChatMessage | None,
@@ -623,7 +623,7 @@ class _TailIndex:
         )
 
 
-def execution_compact_plan(
+def execution_compact_plan(  # noqa: C901, PLR0912
     transcript: TurnTranscript,
     initial: tuple[ChatMessage, ...],
     main_request: ChatRequest,

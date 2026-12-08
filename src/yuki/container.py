@@ -1131,7 +1131,7 @@ class ApplicationContainer:
 
         await self.lifecycle.start()
 
-    async def _cleanup_loop(self) -> None:
+    async def _cleanup_loop(self) -> None:  # noqa: C901
         while not self._cleanup_stop.is_set():
             try:
                 runtime = await self.runtime_config.snapshot()

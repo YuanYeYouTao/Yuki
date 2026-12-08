@@ -180,7 +180,7 @@ def add_admin_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentPar
         _mutation(state)
 
 
-async def admin_command(settings: Settings, args: argparse.Namespace) -> int:
+async def admin_command(settings: Settings, args: argparse.Namespace) -> int:  # noqa: C901, PLR0912
     async with admin_client(settings) as client:
         kind = args.admin_command
         data: Any

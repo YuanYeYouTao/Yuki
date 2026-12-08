@@ -27,7 +27,12 @@ from yuki.persistence.database import (
     write_failure_retryable,
 )
 from yuki.persistence.models import ChatEventModel
-from yuki.runtime.activation_outcome import ActivationOutcome, WorkRecoveryDeferred
+from yuki.runtime.activation_outcome import (
+    ActivationOutcome,
+    ExitReason,
+    RuntimeFailure,
+    WorkRecoveryDeferred,
+)
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_budget_schema import budgets
@@ -48,6 +53,7 @@ if TYPE_CHECKING:
     from yuki.capabilities.invocation import Invocation
     from yuki.capabilities.results import ToolExecutionResult
     from yuki.external_agents.service import ExternalAgentService
+    from yuki.runtime.context_preparation import ProtocolRecoveryPreparation
     from yuki.runtime.work_session import WorkSession
 
 
@@ -413,14 +419,14 @@ class WorkControl:
     ending: str | None = None
     known_effects: list[dict[str, Any]] = field(default_factory=list)
     requests_started: int = 0
-    deferred_failure: Any = None
-    # Set only by the original SELF source when its first scene/Presence
-    # preparation failed before any activation; see work_supervisor.
-    protocol_recovery_preparation: Any = None
+    # A predecessor's failure this recovery may commit only on an unchanged Work.
+    deferred_failure: WorkRecoveryDeferred | None = None
+    # Exact recovery chosen by context preparation; the next session restore takes it.
+    protocol_recovery_preparation: ProtocolRecoveryPreparation | None = None
     tools_started: int = 0
     handoff_work_id: str | None = None
-    settled: bool = False
     recovery_deferred: bool = False
+    # Written only by record_exit, together with the row and ending it reports.
     outcome: ActivationOutcome | None = None
     staged_attempt: str | None = None
     context_access: ArtifactAccess | None = None
@@ -447,6 +453,34 @@ class WorkControl:
             }
         )
 
+    def bind_validation(self, validate: Callable[[], Awaitable[None]]) -> None:
+        """Install the check the entrypoint rebuilt inside this activation; never model input."""
+        self.validate = validate
+
+    def begin_run(self, messages: tuple[ChatMessage, ...]) -> None:
+        """A Main run answers the last of ``messages``; a restored chain lacking it appends it."""
+        self.current_message = messages[-1] if messages else None
+
+    def open_session(self, contract: str) -> WorkSession:
+        """Open this run's journal session under ``contract``, replacing any earlier one."""
+        from yuki.runtime.work_session import WorkSession
+
+        self.session = WorkSession(self, contract)
+        return self.session
+
+    def hold_protocol_recovery(self, recovery: ProtocolRecoveryPreparation | None) -> None:
+        """Context preparation hands its exact recovery choice to the next session restore."""
+        self.protocol_recovery_preparation = recovery
+
+    def take_protocol_recovery(self) -> ProtocolRecoveryPreparation | None:
+        """A session restore consumes the held recovery exactly once."""
+        recovery, self.protocol_recovery_preparation = self.protocol_recovery_preparation, None
+        return recovery
+
+    def adopt(self, row: dict[str, Any]) -> None:
+        """Own a Work that its entrypoint selected or admitted outside this control."""
+        self.current = row
+
     async def pending(self) -> list[dict[str, Any]]:
         if self.current is None:
             return []
@@ -462,15 +496,52 @@ class WorkControl:
             return False
         return await self.repository.has_owned_execution(self.lease, self.current["id"])
 
+    @property
+    def settled(self) -> bool:
+        """The Work writer committed this activation's exit; nothing settles it again."""
+        return self.outcome is not None
+
+    def record_exit(
+        self,
+        row: dict[str, Any],
+        reason: ExitReason,
+        failure: RuntimeFailure | None = None,
+    ) -> ActivationOutcome:
+        """Adopt the row the writer committed for this exit; its state is the ending."""
+        session = self.session
+        self.current, self.ending = row, row["state"]
+        self.outcome = ActivationOutcome(
+            reason,
+            row["id"],
+            failure,
+            activation_id=self.lease.owner,
+            checkpoint_id=(
+                session.call_key("checkpoint") if session and session.transcript else None
+            ),
+            pending_execution_ids=tuple(
+                str(e["run_id"]) for e in self.known_effects if e.get("pending") and e.get("run_id")
+            ),
+            model_requests=self.requests_started,
+            tool_calls=self.tools_started,
+        )
+        return self.outcome
+
     async def recover_failure(self, exc: BaseException) -> ActivationOutcome:
         from yuki.runtime.work_supervisor import recover_failure
 
         try:
             return await recover_failure(self, exc)
-        except BaseException as secondary:
+        except BaseException as secondary:  # noqa: BLE001
             self.recovery_deferred = True
             exc.add_note(f"recovery persistence failed: {type(secondary).__name__}")
             raise WorkRecoveryDeferred(type(exc).__name__) from exc
+
+    async def recover_interrupted(self) -> ActivationOutcome:
+        """Fail the Work of an owner that vanished mid-activation, only while unchanged."""
+        self.deferred_failure = WorkRecoveryDeferred(
+            "work_activation_interrupted", work=self.current
+        )
+        return await self.recover_failure(WorkConflict("work_activation_interrupted"))
 
     async def background_state(self) -> str | None:
         """Project background work while no lifecycle decision has been accepted."""
@@ -560,7 +631,7 @@ class WorkControl:
                 {item["effect_key"]: item for item in [*recent, *unresolved]}.values()
             )
 
-    async def reconcile_completed_children(self) -> None:
+    async def reconcile_completed_children(self) -> None:  # noqa: C901
         if self.current is None:
             return
         # Run receipts resolve original effects; no result is copied from a child
@@ -639,7 +710,7 @@ class WorkControl:
                     )
         await self.refresh_effects()
 
-    async def take_inputs(
+    async def take_inputs(  # noqa: C901, PLR0912
         self,
         attempt: str,
         *,
@@ -647,6 +718,7 @@ class WorkControl:
     ) -> tuple[ChatMessage, ...]:
         pending = await self.pending()
         if pending and not pending[0]["ready"]:
+            self.ending = "work_input_preparing"
             raise WorkInputsPreparing("work_input_preparing")
         selected: list[int] = []
         messages = []
@@ -825,6 +897,22 @@ class WorkControl:
         if self.session is not None and not auxiliary:
             self.session.sequence += 1
 
+    async def admit_dispatch(self, key: str, *, charge: bool) -> bool:
+        """Admit one tool dispatch; a charged one also counts toward this activation."""
+        assert self.current is not None
+        admitted = await self.repository.admit_dispatch(
+            self.lease, self.current["id"], key, charge=charge
+        )
+        if admitted and charge:
+            self.current["tool_calls"] += 1
+            self.tools_started += 1
+        return admitted
+
+    def observe_sent_messages(self, total: int) -> None:
+        """Mirror the delivery total the writer committed for the current Work."""
+        assert self.current is not None
+        self.current["sent_messages"] = total
+
     def observe_evidence(self, evidence: dict[str, Any]) -> None:
         """Bounded view of already accepted typed facts, never a result-text decoder."""
         from yuki.runtime.effect_outcomes import recorded_tool
@@ -864,7 +952,7 @@ class WorkControl:
             capture.outcome = outcome
         return json.dumps(outcome.model_payload(), ensure_ascii=False)
 
-    async def tool_outcome(
+    async def tool_outcome(  # noqa: C901
         self,
         name: str,
         args: dict[str, Any],
@@ -1039,7 +1127,7 @@ class WorkControl:
             "next_cursor": page["next_cursor"],
         }
 
-    async def _manage(
+    async def _manage(  # noqa: C901, PLR0912
         self, args: dict[str, Any], call_key: str, *, invocation: Invocation | None = None
     ) -> dict[str, Any]:
         action = args["action"]

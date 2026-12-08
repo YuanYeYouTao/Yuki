@@ -35,7 +35,7 @@ class PluginAuditService:
                 error_category=error_category,
                 detail=dict(detail or {}),
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning("plugin_audit_failed category=%s", type(exc).__name__)
 
 

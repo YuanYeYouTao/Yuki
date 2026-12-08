@@ -62,7 +62,7 @@ class CanonicalMemberNameProjection:
     person_id: str | None = None
 
 
-async def prepare_message_account_observations(
+async def prepare_message_account_observations(  # noqa: C901, PLR0912
     session: AsyncSession,
     message: InboundMessage,
     *,
@@ -210,7 +210,7 @@ async def prepare_message_account_observations(
         ]
     )
 
-    async def bind(active: AsyncSession) -> Callable[[], None]:
+    async def bind(active: AsyncSession) -> Callable[[], None]:  # noqa: C901
         # Preparation crosses sessions only as original IDs and values. These
         # bounded lookups resolve the writer's own rows before its first mutation.
         accounts = {

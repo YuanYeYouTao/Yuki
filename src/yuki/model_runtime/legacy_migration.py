@@ -141,7 +141,7 @@ async def _retire_overrides(database: Database, facts: list[_LegacyOverride]) ->
             raise LegacyMigrationError("legacy_changed")
 
 
-def _migrate_parameters(
+def _migrate_parameters(  # noqa: C901
     document: dict[str, Any], values: dict[str, Any], *, environment: dict[str, str]
 ) -> list[str]:
     profiles, routes = document["profiles"], document["routes"]
@@ -191,7 +191,7 @@ def _migrate_parameters(
     return changed
 
 
-async def migrate_legacy(
+async def migrate_legacy(  # noqa: C901, PLR0912
     settings: Settings, expected_revision: int | None = None
 ) -> dict[str, Any]:
     lock = SQLiteApplicationLock(settings.sqlite_path)

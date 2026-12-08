@@ -94,7 +94,7 @@ class ConfigRegistry:
     def keys(self) -> tuple[str, ...]:
         return tuple(self._specs)
 
-    def convert(self, spec: ConfigSpec, value: object) -> ConfigValue:
+    def convert(self, spec: ConfigSpec, value: object) -> ConfigValue:  # noqa: C901, PLR0912
         """Convert untrusted command/tool input into the registered scalar type."""
 
         if spec.value_type == "boolean":

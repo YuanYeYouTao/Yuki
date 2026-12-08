@@ -778,3 +778,62 @@ async def test_retained_background_plugin_work_resumes_after_job_settles_without
         assert len(list(await reader.scalars(select(work.c.id)))) == (
             1 if path == "failed-root" else 2
         )
+
+
+@pytest.mark.parametrize("case", ["stale-selection", "new-business-input"])
+async def test_orphan_recovery_leaves_moved_work_and_hands_new_input_back(database, tmp_path, case):
+    """An orphan settles from its own facts: a moved row is left, new input waits."""
+    provider = FakeLLMProvider()
+    provider._responder = original_responses(provider)
+    env, harness, chat, _state, message = await _scene(database, tmp_path, provider, yield_after=1)
+    await harness.processor.handle(message, MemorySender())
+    await retry_due_now(database)
+    repository = WorkRepository(database)
+    async with database.read_session() as reader:
+        original = dict((await reader.execute(select(work))).mappings().one())
+    async with database.immediate_session() as writer:
+        await writer.execute(
+            update(work).where(work.c.id == original["id"]).values(state="running")
+        )
+        await writer.execute(
+            update(scope)
+            .where(scope.c.conversation_id == original["conversation_id"])
+            .values(owner="dead-process", lease_until=0)
+        )
+    running = await repository.get(original["id"])
+    selected = running
+    if case == "stale-selection":
+        # The scheduler read the row before another writer moved it.
+        selected = {**running, "revision": running["revision"] - 1}
+    else:
+        await repository.enqueue(
+            original["conversation_id"],
+            original["generation"],
+            "late-business",
+            kind="message",
+            work_id=original["id"],
+        )
+
+    async def recovery_facts():
+        async with database.read_session() as reader:
+            return [
+                dict(row)
+                for row in (
+                    await reader.execute(
+                        select(recovery).where(recovery.c.work_id == original["id"])
+                    )
+                ).mappings()
+            ]
+
+    facts_before = await recovery_facts()
+    requests_before = len(provider.requests)
+    scheduler = original_scheduler(repository, env, harness, chat)
+    assert await scheduler._resume.__self__.resume(selected) is None
+    recovered = await repository.get(original["id"])
+    assert len(provider.requests) == requests_before
+    assert await recovery_facts() == facts_before
+    if case == "stale-selection":
+        assert recovered == running
+    else:
+        assert (recovered["state"], recovered["reason"]) == ("queued", "work_input_arrived")
+        assert recovered["revision"] == running["revision"] + 1

@@ -305,7 +305,7 @@ async def require_canonical_schema(database_url: str) -> None:
         raise cancellation
 
 
-async def _check_canonical_schema(database_url: str) -> None:
+async def _check_canonical_schema(database_url: str) -> None:  # noqa: C901, PLR0912
 
     if not database_url.startswith("sqlite+aiosqlite:///"):
         raise CanonicalSchemaError("Yuki supports only its canonical SQLite schema")

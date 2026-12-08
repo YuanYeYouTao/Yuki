@@ -250,7 +250,7 @@ class ClientMemory:
                 },
             )
 
-    async def correct(
+    async def correct(  # noqa: C901
         self,
         principal: ClientPrincipal,
         fact_id: int,

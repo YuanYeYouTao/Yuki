@@ -166,7 +166,7 @@ class WorkJournal:
             return replace(loaded, reason="lost_response", record=None)
         return JournalSnapshot("resume", loaded.record, loaded.previous_chain)
 
-    async def _load(
+    async def _load(  # noqa: C901, PLR0912
         self, lease: WorkLease, work_id: str, contract: str, *, retain_source: bool
     ) -> JournalSnapshot:
         async with self.repository.database.read_session() as session:
@@ -325,7 +325,7 @@ class WorkJournal:
             )
         return JournalSnapshot("resume", result, row["chain_id"])
 
-    async def save(
+    async def save(  # noqa: C901, PLR0912
         self,
         lease: WorkLease,
         work_id: str,
@@ -500,7 +500,7 @@ class WorkJournal:
                 .values(state="pending", attempt_id=None)
             )
 
-    async def effect_result(self, key: str, *, original_tool: str = "legacy_tool") -> str:
+    async def effect_result(self, key: str, *, original_tool: str = "legacy_tool") -> str:  # noqa: C901, PLR0912
         def recorded_result(result: str, *, recovered: dict[str, Any] | None = None) -> str:
             # This is the original persisted receipt reader, never a live adapter.
             from yuki.runtime.effect_outcomes import (

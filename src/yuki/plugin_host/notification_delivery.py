@@ -473,7 +473,7 @@ class PluginNotificationOutboxWorker:
                 error_category="effect_gate_timeout",
             )
 
-    async def _deliver_ready(
+    async def _deliver_ready(  # noqa: C901, PLR0912
         self,
         item: OutboxRecord,
         *,

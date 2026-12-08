@@ -117,7 +117,7 @@ class MemoryReadScopeResolver:
         )
         return scopes.get(target, ResolvedReadScope(targets=()))
 
-    async def people(
+    async def people(  # noqa: C901, PLR0912
         self,
         requester: str,
         targets: tuple[str, ...],

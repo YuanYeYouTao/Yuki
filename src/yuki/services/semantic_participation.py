@@ -637,7 +637,7 @@ class SemanticParticipationService:
                 reader, conversation, current, event, unit, root, family
             )
 
-    async def continuation_matches(
+    async def continuation_matches(  # noqa: C901
         self,
         binding: OrdinaryParticipationBinding,
         prepared: PreparedContinuation | None,
@@ -737,7 +737,7 @@ class SemanticParticipationService:
             _, item, _, _, _ = found
             await self._save(item)
 
-    async def runtime_context(self, runtime: ToolRuntime) -> dict[str, Any] | None:
+    async def runtime_context(self, runtime: ToolRuntime) -> dict[str, Any] | None:  # noqa: C901, PLR0912
         """Read applied facts for the original admission, without hydration or an observer lock."""
         conversation = runtime.effective_conversation_id
         event_id = runtime.effective_trigger_event_id
@@ -883,7 +883,7 @@ class SemanticParticipationService:
             if item.controller.observe_unit_hint(unit, report, actor_identity=identity):
                 await self._save(item)
 
-    async def _promote_invitations(self, item: ScopeSession) -> None:
+    async def _promote_invitations(self, item: ScopeSession) -> None:  # noqa: C901
         callback = self._promote
         conversation = item.scene.conversation_id
         if conversation in self._promotions:
@@ -924,7 +924,7 @@ class SemanticParticipationService:
                     await callback(event_id, frozen)
                 except asyncio.CancelledError:
                     raise
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning("participation_promotion_failed category=%s", type(exc).__name__)
                 finally:
                     self._promotions.pop(frozen.conversation_id, None)
@@ -1170,7 +1170,7 @@ class SemanticParticipationService:
             external_enabled=desired.external_enabled,
         )
 
-    def _event(
+    def _event(  # noqa: C901, PLR0912
         self,
         row: EventRecord,
         item: ScopeSession,
@@ -1301,7 +1301,7 @@ class SemanticParticipationService:
             ),
         )
 
-    async def _hydrate(
+    async def _hydrate(  # noqa: C901, PLR0912
         self,
         item: ScopeSession,
         direct: dict[int, bool] | None = None,
@@ -1541,7 +1541,7 @@ class SemanticParticipationService:
             and (not semantic.effective.value if legacy else semantic.effective.value)
         )
 
-    async def _admit_proposal(
+    async def _admit_proposal(  # noqa: C901
         self, item: ScopeSession, binding: AutonomyBinding, proposal: Proposal
     ) -> dict[str, object]:
         now = time.time()
@@ -1875,13 +1875,13 @@ class SemanticParticipationService:
                 if item is not None:
                     try:
                         replay(item, fact)
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001
                         failures.append(exc)
                     items[key] = item
             for item in items.values():
                 try:
                     await self._save(item)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     failures.append(exc)
         if failures:
             raise failures[0]
@@ -1892,10 +1892,10 @@ class SemanticParticipationService:
         active = await self.repository.list_active()
         try:
             await self.reconcile(active)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning("participation_reconcile_failed category=%s", type(exc).__name__)
 
-    async def tick(self) -> None:
+    async def tick(self) -> None:  # noqa: C901, PLR0912
         self._refresh_model_parameters()
         # One tick owns all references it will advance, including semaphore waiters.
         # Legacy admission may run concurrently, but cannot evict those controllers.
@@ -1969,14 +1969,14 @@ class SemanticParticipationService:
                     now=self._clock(),
                     done=self._timer_slot,
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.warning("self_timer_wakeup_failed category=%s", type(exc).__name__)
             await self._reconcile_outbox()
         finally:
             for item in pinned.values():
                 item.pins -= 1
 
-    async def _advance_scene(
+    async def _advance_scene(  # noqa: C901, PLR0912
         self, item: ScopeSession, *, direct: dict[int, bool] | None = None
     ) -> None:
         scene = await self._scene(item.scene.conversation_id)
@@ -2108,6 +2108,6 @@ class SemanticParticipationService:
                 await self.tick()
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.warning("participation_tick_failed category=%s", type(exc).__name__)
             await asyncio.sleep(2)

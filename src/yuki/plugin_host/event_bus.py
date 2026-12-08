@@ -69,7 +69,7 @@ class PluginEventBus:
                 self._consumer.result()
             except asyncio.CancelledError:
                 pass
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "plugin_notification_consumer_failed error_category=%s", type(exc).__name__
                 )
@@ -153,7 +153,7 @@ class PluginEventBus:
             except asyncio.CancelledError:
                 self._drop("shutdown")
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 self._drop("consumer_error")
                 logger.warning("plugin_notification_failed error_category=%s", type(exc).__name__)
             finally:
@@ -262,7 +262,7 @@ class PluginEventBus:
             )
         except TimeoutError:
             error_category = "hook_timeout"
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             error_category = type(exc).__name__
         finally:
             active.discard(task)

@@ -63,9 +63,10 @@ async def reserve(
             ):
                 raise WorkConflict("delivery_intent_conflict")
             if prior["state"] == "reserved":
-                control.current["sent_messages"] = await session.scalar(
+                sent = await session.execute(
                     select(work.c.sent_messages).where(work.c.id == identity)
                 )
+                control.observe_sent_messages(sent.scalar_one())
                 return True
             if prior["state"] in {"accepted", "unknown", "dispatching"}:
                 raise WorkConflict("delivery_replay_forbidden")
@@ -92,13 +93,13 @@ async def reserve(
                     updated=now,
                 )
             )
-        total = await session.scalar(
+        total = await session.execute(
             update(work)
             .where(work.c.id == identity)
             .values(sent_messages=work.c.sent_messages + count)
             .returning(work.c.sent_messages)
         )
-        control.current["sent_messages"] = total
+        control.observe_sent_messages(total.scalar_one())
     return True
 
 

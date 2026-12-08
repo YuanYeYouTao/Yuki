@@ -112,7 +112,7 @@ class OpenAICompatibleProvider(JSONHTTPProvider):
             )
         return messages
 
-    def _build_payload(self, request: ChatRequest) -> dict[str, Any]:
+    def _build_payload(self, request: ChatRequest) -> dict[str, Any]:  # noqa: C901, PLR0912
         payload: dict[str, Any] = {
             "model": request.model,
             "messages": self._history(request),
@@ -189,7 +189,7 @@ class OpenAICompatibleProvider(JSONHTTPProvider):
             payload["response_format"] = request.response_format
         return payload
 
-    def _parse(self, response: httpx.Response, request: ChatRequest, payload: Any) -> ChatResponse:
+    def _parse(self, response: httpx.Response, request: ChatRequest, payload: Any) -> ChatResponse:  # noqa: C901
         if not isinstance(payload, dict):
             raise LLMInvalidResponseError("provider returned an invalid response")
         choices = payload.get("choices")

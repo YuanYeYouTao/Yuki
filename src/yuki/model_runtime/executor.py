@@ -520,7 +520,7 @@ class TaskModelExecutor:
         finally:
             current_model_phases.reset(phase_token)
 
-    async def _execute(
+    async def _execute(  # noqa: C901, PLR0912
         self,
         task: ModelTask,
         request: ChatRequest,
@@ -712,7 +712,7 @@ class TaskModelExecutor:
             return LLMUnsupportedFeatureError("request exceeds configured provider input capacity")
         return None
 
-    async def _execute_profile(
+    async def _execute_profile(  # noqa: C901
         self,
         task: ModelTask,
         profile: ModelProfile,
@@ -902,7 +902,7 @@ class TaskModelExecutor:
             return
         try:
             await self._invocations.record(**values)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             # Telemetry is not the durable execution/HTTP budget. A database
             # outage must not discard a successful provider response; when the
             # provider failed, retain that original exception even if auditing
@@ -1137,7 +1137,7 @@ class TaskModelExecutor:
         _route, profile = self._runtime()[0].route(task)
         return _effective_capabilities(profile)
 
-    async def close(self) -> None:
+    async def close(self) -> None:  # noqa: C901
         self._closing = True
         async with self._priority_condition:
             background = self._background_provider_task
@@ -1163,7 +1163,7 @@ class TaskModelExecutor:
             closed.add(id(pool))
             try:
                 await pool.close()
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001
                 errors.append(exc)
         if errors:
             cancellation = next(

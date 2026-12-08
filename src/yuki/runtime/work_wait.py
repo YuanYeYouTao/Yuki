@@ -40,7 +40,14 @@ from yuki.plugin_host.db_models import (
     PluginInstallationModel,
 )
 from yuki.runtime.subagent_schema import children
-from yuki.runtime.work_repository import WorkConflict, WorkLease, WorkRepository, encode_json
+from yuki.runtime.work_repository import (
+    WorkConflict,
+    WorkLease,
+    WorkRepository,
+    encode_json,
+    move_work,
+    wake_unwaited,
+)
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_source import WorkSource
 from yuki.runtime.work_wait_schema import waits
@@ -145,7 +152,7 @@ class WorkWaitRepository:
                 **({"work": managed} if managed is not None else {}),
             }
 
-    async def register(
+    async def register(  # noqa: C901, PLR0912
         self,
         lease: WorkLease,
         *,
@@ -404,21 +411,23 @@ class WorkWaitRepository:
             .values(status="cancelled", updated=time.time())
         )
         await session.execute(
-            update(work)
-            .where(work.c.id == work_id, work.c.state == "waiting_user")
-            .values(
+            move_work(
+                work.c.id == work_id,
+                work.c.state == "waiting_user",
                 state="queued",
                 reason="external_agent_requires_action",
                 checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
-                revision=work.c.revision + 1,
-                updated=time.time(),
             )
         )
 
     async def signal_external_action(
         self, session: AsyncSession, work_id: str, run_id: str, *, prepared: PreparedWaitAction
     ) -> None:
-        """An original callback interrupts completion waits without satisfying their conditions."""
+        """An original callback interrupts completion waits without satisfying their conditions.
+
+        With no active wait (``prepared`` is current in this writer) the callback is a
+        fact no wait owns, and the common wake rule decides.
+        """
         owner = (
             (await session.execute(select(work.c.state).where(work.c.id == work_id)))
             .mappings()
@@ -433,21 +442,11 @@ class WorkWaitRepository:
         }:
             return
         binding = prepared.binding
-        if binding is not None:
-            conditions = prepared.conditions
-            if any(c["kind"] == "owned_run" and c["run_id"] == run_id for c in conditions):
-                await self._deliver(session, binding, conditions, "requires_action", time.time())
-        elif owner["state"] == "waiting_external":
-            await session.execute(
-                update(work)
-                .where(work.c.id == work_id, work.c.state == "waiting_external")
-                .values(
-                    state="queued",
-                    reason="external_agent_requires_action",
-                    revision=work.c.revision + 1,
-                    updated=time.time(),
-                )
-            )
+        conditions = prepared.conditions
+        if binding is None:
+            await wake_unwaited(session, [work_id], reason="external_agent_requires_action")
+        elif any(c["kind"] == "owned_run" and c["run_id"] == run_id for c in conditions):
+            await self._deliver(session, binding, conditions, "requires_action", time.time())
 
     @staticmethod
     async def _deliver(
@@ -570,16 +569,11 @@ class WorkWaitRepository:
             )
         ).first()
         await session.execute(
-            update(work)
-            .where(
+            move_work(
                 work.c.id == binding["work_id"],
                 work.c.state.in_(("waiting_external", "waiting_user")),
-            )
-            .values(
                 state="queued",
                 reason="wait_signal_arrived",
-                revision=work.c.revision + 1,
-                updated=now,
             )
         )
         return int(entry[0]) if entry else None
@@ -627,7 +621,7 @@ class WorkWaitRepository:
                 conversation_id = current_conversation
                 prepared = await self.prepare_event_waits(reader, conversation_id)
 
-    async def apply_event(
+    async def apply_event(  # noqa: C901
         self,
         session: AsyncSession,
         *,
@@ -1098,7 +1092,7 @@ class WorkWaitRepository:
                 return False
         return True
 
-    async def deliver_due(self, now: float | None = None) -> int:
+    async def deliver_due(self, now: float | None = None) -> int:  # noqa: C901, PLR0912
         """Prepare conditions and completion bodies, then prove their actual source rows."""
         from copy import deepcopy
 

@@ -110,7 +110,7 @@ def _origin_source_query(initiative_id: str) -> Select[Any]:
     )
 
 
-async def claim_initiative(
+async def claim_initiative(  # noqa: C901, PLR0912
     database: Database,
     *,
     max_characters: int,

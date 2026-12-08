@@ -44,7 +44,7 @@ from yuki.persistence.models import (
 )
 from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.work_recovery_schema import invocations
-from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_schema_v1 import scope, work
 from yuki.time.formatting import stored_utc
 
 
@@ -511,6 +511,14 @@ class AutomationRepository:
                     AutomationRunModel.scheduled_for == AutomationModel.next_run_at,
                 )
                 .exists(),
+                # The Work lease acquire would refuse: the occurrence stays due and is
+                # claimed once the lease ends, without a claim and release per poll.
+                ~select(scope.c.conversation_id)
+                .where(
+                    scope.c.conversation_id == AutomationModel.canonical_conversation_id,
+                    scope.c.lease_until > (func.julianday("now") - 2440587.5) * 86400,
+                )
+                .exists(),
             )
 
         after: tuple[datetime, int] | None = None
@@ -602,14 +610,7 @@ class AutomationRepository:
                 if identity in by_id:
                     yield _automation_record(by_id[identity], versions[identity])
 
-    async def release_claim(
-        self,
-        automation_id: int,
-        *,
-        worker_id: str,
-        not_before: datetime | None = None,
-    ) -> None:
-        values: dict[str, Any] = {"claimed_by": None, "claimed_until": not_before}
+    async def release_claim(self, automation_id: int, *, worker_id: str) -> None:
         async with self._database.immediate_session() as session:
             await session.execute(
                 update(AutomationModel)
@@ -617,7 +618,7 @@ class AutomationRepository:
                     AutomationModel.id == automation_id,
                     AutomationModel.claimed_by == worker_id,
                 )
-                .values(**values)
+                .values(claimed_by=None, claimed_until=None)
             )
 
     async def claim_expiry(self, automation_id: int, worker_id: str) -> float | None:
@@ -866,7 +867,7 @@ class AutomationRepository:
                 finished_at=datetime.now(UTC),
             )
 
-    async def finish_run(
+    async def finish_run(  # noqa: C901
         self,
         run_id: int,
         *,

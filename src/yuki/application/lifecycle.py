@@ -88,7 +88,7 @@ class LifecycleRegistry:
             if entry.health is not None:
                 try:
                     results[entry.name] = await entry.health()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     results[entry.name] = {
                         "ok": False,
                         "error_category": type(exc).__name__,
@@ -103,7 +103,7 @@ class LifecycleRegistry:
                 continue
             try:
                 await entry.close()
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001
                 errors.append(exc)
         return errors
 

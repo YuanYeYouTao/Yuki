@@ -443,7 +443,7 @@ class SelfReflectionRepository:
             await asyncio.sleep(0)
         return total
 
-    async def _scan_event_batch(self, *, limit: int) -> int:
+    async def _scan_event_batch(self, *, limit: int) -> int:  # noqa: C901
         while True:
             async with self._database.read_session() as reader:
                 runtime = await reader.get(MemorySelfReflectionRuntimeModel, 1)
@@ -617,7 +617,7 @@ class SelfReflectionRepository:
     def database(self) -> Database:
         return self._database
 
-    async def claim_due(
+    async def claim_due(  # noqa: C901, PLR0912
         self,
         *,
         scheduled_slot: str,
@@ -1037,7 +1037,7 @@ class SelfReflectionRepository:
         )
         return len(statuses)
 
-    async def _finish_runs(
+    async def _finish_runs(  # noqa: C901, PLR0912
         self,
         *,
         run_id: int | None = None,
@@ -1262,7 +1262,7 @@ class SelfReflectionRepository:
                 )
             )
 
-    async def save_checkpoint(
+    async def save_checkpoint(  # noqa: C901
         self, run_id: int, value: str, *, expected: str | None = None
     ) -> None:
         event_map: dict[str, EventRecord] = {}

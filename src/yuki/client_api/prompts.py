@@ -225,7 +225,7 @@ class ClientPrompts:
             else None,
         }
 
-    async def cancel(self, principal: ClientPrincipal, request_id: str) -> dict[str, Any]:
+    async def cancel(self, principal: ClientPrincipal, request_id: str) -> dict[str, Any]:  # noqa: C901
         from yuki.client_api.requests import ClientRequests
 
         requests = ClientRequests(self.identity, prompts=self)
@@ -238,7 +238,7 @@ class ClientPrompts:
             principal.conversation_id, request_id
         )
 
-        async def stop_original() -> dict[str, Any]:
+        async def stop_original() -> dict[str, Any]:  # noqa: C901
             cancelled = False
             completions: tuple[asyncio.Future[None], ...] = ()
             model_tasks: tuple[asyncio.Task[Any], ...] = ()

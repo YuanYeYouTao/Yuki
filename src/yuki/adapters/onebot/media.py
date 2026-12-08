@@ -11,7 +11,7 @@ class OneBotMediaHandle(Protocol):
     async def call_api(self, api: str, **params: Any) -> Any: ...
 
 
-async def resolve_media_file(
+async def resolve_media_file(  # noqa: C901, PLR0912
     handle: OneBotMediaHandle,
     file: str,
     kind: MediaKind,

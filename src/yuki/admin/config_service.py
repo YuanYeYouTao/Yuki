@@ -1132,7 +1132,7 @@ class RuntimeConfigService:
                 matches,
             )
 
-    async def rollback(
+    async def rollback(  # noqa: C901, PLR0912
         self,
         change_id: int,
         *,

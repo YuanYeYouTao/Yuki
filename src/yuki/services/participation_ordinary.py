@@ -246,7 +246,7 @@ async def automation_source_ids(session: AsyncSession, evidence_ids: tuple[int, 
     return json.dumps(sorted(identities), separators=(",", ":"))
 
 
-async def freeze_continuation(
+async def freeze_continuation(  # noqa: C901, PLR0912
     reader: AsyncSession,
     conversation: CanonicalConversationModel,
     item: ScopeSession,

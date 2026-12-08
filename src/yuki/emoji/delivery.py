@@ -402,7 +402,7 @@ class EmojiDeliveryService:
                 )
             )
 
-    async def _deliver(self, intent: EmojiIntent) -> None:
+    async def _deliver(self, intent: EmojiIntent) -> None:  # noqa: C901, PLR0912
         started = time.monotonic()
         phase_started = started
         phase = "source_validation"

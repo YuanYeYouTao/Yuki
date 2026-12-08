@@ -33,7 +33,7 @@ class ModelFieldSnapshot:
     value: BaseModel
 
 
-def freeze_payload(value: object, capacity: int) -> tuple[object, int]:
+def freeze_payload(value: object, capacity: int) -> tuple[object, int]:  # noqa: C901
     """Bound BEFORE copying. Reserve snapshot, codec copies and temporary output.
 
     The conservative bound includes six JSON characters per input character,
@@ -45,7 +45,7 @@ def freeze_payload(value: object, capacity: int) -> tuple[object, int]:
     used, nodes = 512 * 1024, 0
     ancestors: set[int] = set()
 
-    def inspect(
+    def inspect(  # noqa: C901, PLR0912
         item: Any, depth: int = 0, path_chars: int = 1, *, model_fields: bool = False
     ) -> None:
         nonlocal used, nodes

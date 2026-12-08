@@ -18,6 +18,7 @@ from yuki.conversation.canonical_db_models import (
 from yuki.domain.messages import ChatMessage, ToolCall, ToolFunction
 from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.persistence.models import ChatEventModel
+from yuki.runtime.activation_outcome import ActivationOutcome, ExitReason
 from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_journal import decode_transcript
 from yuki.runtime.work_repository import WorkConflict
@@ -230,7 +231,7 @@ async def test_cleanup_preserves_finished_work_and_only_defers_real_database_fai
     from yuki.runtime.work_activation import bind_work_activation
 
     control, _work_session, _selected, _unselected = await _session(database)
-    control.settled = True
+    control.outcome = ActivationOutcome(ExitReason.PAUSED, control.current["id"])
     original_release = control.repository.release
     error = OSError("cleanup acknowledgement lost")
     if database_failure:

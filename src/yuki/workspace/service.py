@@ -73,12 +73,12 @@ class WorkspaceService:
             await asyncio.sleep(60)
             try:
                 await asyncio.to_thread(self.store.cleanup)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logging.getLogger(__name__).warning(
                     "workspace_cleanup_failed category=%s", type(exc).__name__
                 )
 
-    async def execute(
+    async def execute(  # noqa: C901
         self,
         name: str,
         args: dict[str, Any],
@@ -186,7 +186,7 @@ class WorkspaceService:
             None, question, runtime=vision, file_metadata=metadata, data=data
         )
 
-    async def copy_file(
+    async def copy_file(  # noqa: C901, PLR0912
         self,
         *,
         destination: str,

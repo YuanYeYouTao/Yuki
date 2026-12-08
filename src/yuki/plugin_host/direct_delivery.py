@@ -101,7 +101,7 @@ async def prepare_delivery(
     return repository, receipt, presence_id
 
 
-async def validate_delivery_source(
+async def validate_delivery_source(  # noqa: C901
     session: AsyncSession,
     *,
     source_conversation_id: str,

@@ -22,7 +22,7 @@ class CardPreview:
     url: str | None = None
 
 
-def parse_card_segment(segment_type: str, data: dict[str, Any]) -> CardPreview | None:
+def parse_card_segment(segment_type: str, data: dict[str, Any]) -> CardPreview | None:  # noqa: C901
     """Parse known JSON cards without treating their payload as trusted instructions."""
 
     if segment_type != "json":

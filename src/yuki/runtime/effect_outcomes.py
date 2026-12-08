@@ -96,7 +96,7 @@ def execution_finished(evidence: dict[str, Any]) -> bool:
     )
 
 
-def execution_evidence(
+def execution_evidence(  # noqa: C901, PLR0912
     outcome: ToolExecutionResult,
     *,
     tool: str,
@@ -351,7 +351,7 @@ def captured_evidence(
     )
 
 
-def historical_evidence(
+def historical_evidence(  # noqa: C901, PLR0912
     receipt: dict[str, Any],
     *,
     state: str = "accepted",

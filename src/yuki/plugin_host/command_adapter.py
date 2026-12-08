@@ -152,7 +152,7 @@ class PluginCommandAdapter:
                     result = await registration.handler(arguments)
         except TimeoutError:
             return "插件命令执行超时。"
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             return f"插件命令执行失败：{type(exc).__name__}"
         if result.data.get("pending") is True:
             work_id = result.data.get("work_id")

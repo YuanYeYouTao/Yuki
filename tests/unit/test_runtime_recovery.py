@@ -115,7 +115,7 @@ async def test_repeated_transient_failure_preserves_retained_boundary_and_can_co
     resumed = WorkSession(control, "contract")
     await resumed.restore(TurnTranscript((ChatMessage("user", "current source"),)))
     control.session = resumed
-    control.settled = False
+    control.outcome = None
     await control.complete_final("finished", "recovered-final")
     await control.settle(pending_inputs=False)
     assert control.current["id"] == identity and control.current["state"] == "completed"
@@ -365,7 +365,7 @@ async def test_source_change_after_accepted_automation_preserves_receipt_without
     assert notice is None
     assert effect == "accepted"
     control.session = resumed
-    control.settled = False
+    control.outcome = None
     await control.complete_final("automation created", "recovered-final")
     await control.settle(pending_inputs=False)
     assert control.current["id"] == original_id and control.current["state"] == "completed"

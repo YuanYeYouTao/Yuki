@@ -437,7 +437,7 @@ async def test_foreground_manages_original_child_without_accepting_another_work(
             goal="unrelated current goal",
         )
     parent.current = unrelated_work
-    parent.settled = False
+    parent.outcome = None
     parent.ending = None
     before = await probe.repository.get(identity)
     async with database.read_session() as reader:

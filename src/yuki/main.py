@@ -45,7 +45,7 @@ def register_health_routes(app: FastAPI) -> None:
     app.add_api_route("/healthz", healthz, methods=["GET"])
 
 
-def bootstrap(settings: Settings | None = None) -> None:
+def bootstrap(settings: Settings | None = None) -> None:  # noqa: C901
     """Configure NoneBot, routes, adapters, plugins, and resource lifecycle."""
 
     load_http_environment()
@@ -116,7 +116,7 @@ def bootstrap(settings: Settings | None = None) -> None:
         try:
             async with framework_lifespan(app) as state:
                 yield state
-        except BaseException as original:
+        except BaseException as original:  # noqa: BLE001
             failure = original
         finally:
             # NoneBot joins its shielded connection hooks after adapter shutdown.
@@ -127,7 +127,7 @@ def bootstrap(settings: Settings | None = None) -> None:
                         await container.close()
                 finally:
                     application_lock.release()
-            except BaseException as cleanup:
+            except BaseException as cleanup:  # noqa: BLE001
                 if failure is None:
                     failure = cleanup
                 else:

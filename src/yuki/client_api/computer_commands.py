@@ -79,7 +79,7 @@ class ComputerCommands:
     def __init__(self, identity: ClientIdentityService, sandbox: SandboxClient) -> None:
         self.identity, self.sandbox = identity, sandbox
 
-    async def execute(
+    async def execute(  # noqa: C901, PLR0912
         self,
         principal: ClientPrincipal,
         request_id: str,

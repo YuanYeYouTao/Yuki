@@ -140,7 +140,7 @@ def extraction_fingerprint(settings: Settings, *, model_name: str | None = None)
     return hashlib.sha256(canonical_json(payload).encode()).hexdigest()
 
 
-async def manage_rebuild_core(
+async def manage_rebuild_core(  # noqa: C901, PLR0912
     repository: MemoryRebuildRepository,
     run_id: str,
     *,
@@ -550,7 +550,7 @@ class MemoryRebuildService:
             await self.repository.update_scan_checkpoint(run.public_id, source_event)
         return sum(state == "processed" for state in results)
 
-    async def _extract_one(
+    async def _extract_one(  # noqa: C901, PLR0912
         self,
         run: MemoryRebuildRun,
         source_event: Any,
@@ -656,7 +656,7 @@ class MemoryRebuildService:
                 return "deferred"
             return "processed"
 
-    async def process_commit_once(self, run: MemoryRebuildRun) -> int:
+    async def process_commit_once(self, run: MemoryRebuildRun) -> int:  # noqa: C901, PLR0912
         if run.status is not MemoryRebuildRunStatus.COMMITTING:
             return 0
         if not await self._continue_run(run):
@@ -861,7 +861,7 @@ class MemoryRebuildService:
                     eligible_only=True,
                 )
 
-                async def commit(
+                async def commit(  # noqa: C901, PLR0912
                     owned: AsyncSession,
                     resolution: MemoryClaimResolution = resolution,
                     proposal_id: int = proposal.id,

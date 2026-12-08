@@ -86,7 +86,7 @@ class PlatformGateways:
             for platform in tuple(self._running):
                 try:
                     await self._replace(platform, None)
-                except BaseException as exc:
+                except BaseException as exc:  # noqa: BLE001
                     failures.append(exc)
             if failures:
                 raise failures[0]
@@ -172,7 +172,7 @@ async def _settle[T](work: Awaitable[T]) -> T:
                 await asyncio.shield(task)
             except asyncio.CancelledError:
                 continue
-            except Exception:
+            except Exception:  # noqa: BLE001
                 break
         if not task.cancelled():
             task.exception()

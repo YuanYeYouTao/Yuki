@@ -87,7 +87,7 @@ def step_operation(receipt: dict[str, Any]) -> str | None:
     return identity if isinstance(identity, str) else None
 
 
-def public_step(
+def public_step(  # noqa: C901, PLR0912
     row: Any, secret: bytes, readable_operations: frozenset[str] = frozenset()
 ) -> dict[str, Any]:
     """Project one original call to a public step.

@@ -243,6 +243,8 @@ scene/include_memories/history_limit/context_profile 读取预设或 creator_pri
 到期扫描按 `(next_run_at, id)` 用 SQL keyset 读取 128 条候选页，每页在原 writer 核验、
 领取并提交后即逐项交给现有并发执行器，不先累积整轮定义或等待前页执行结束。
 竞争使某页没有成功领取项时仍扫描下一页；租约起点认实际取得 writer 后的时间。
+所在 Conversation 的 Work 租约仍有效时不领取（`acquire` 本就会拒绝），这次发生保持到期，
+租约结束后的下一轮扫描再领取，不在等待期间每轮领取又释放。
 到点首次激活使用原版本保存的 hash；同一次发生重扫或重启不购买第二份模型/工具执行，
 不同日期保留不同 run、私有执行身份和效果。时间扫描只负责安排，WorkScheduler 负责
 实际 Work 的等待和恢复，暂停或取消未来安排不停止已经接纳的 Work。暂停期间最后一次发生
@@ -271,6 +273,23 @@ wait ID 的 delivered/expired 及尚待处理的原 signal，将 Work 续回 que
 任何下一条消息都会唤醒。子任务用 `message_task(ask=true, text=问题)` 通过父子通信提问并等待父任务回答（状态 waiting_parent），无需再单独提问。
 恢复先读 accepted_control，配齐原调用后由同一 writer 收尾，不再购买模型确认完成；没有持久响应的丢进程请求不自动重购。真实输入和目标修改沿原边界接续。
 已有 Work 的控制调用使用原 InvocationService 的 T1/T2/T3 保存调用与回执，不扣业务工具预算。原响应中明确未派发的尾部沿原调用键接续；已派发未知调用、旧未执行终结回执不因升级取得重派资格。合同变更在合法新链应用，旧已付请求、公共历史和固定前缀原件保持不变。
+
+Work.state 的写入由 `runtime/work_repository.py` 的 `move_work` 构造（例外见本节末），
+`rg -n "move_work\(" src` 列出这些 writer。每次写入都把 revision 加一并更新 updated；各 writer 保留自己的租约、CAS 和
+允许离开的状态等条件。持本次 activation 租约的结算走 `commit_state`，它把一组结算规则放在
+同一次写入里：晚到业务输入推迟终结、所属执行推迟完成、等待兑现续回 queued、accepted_control
+清理与 sync_result 转存、failed/cancelled 撤销所属执行、子 Work 结束后通知父 Work。其他 writer
+不持该租约，按各自的事实写入，不套用这组规则：
+
+- 管理：`manage_work`、子树撤权 `stop_owned_execution`，以及插件后台 Job 结束时关闭原 Work。
+- 唤醒：辅助通知（`deliver_notices`）与外部执行回调共用 `wake_unwaited`，把没有 active wait 的
+  `waiting_external` Work 入队。等待兑现、原生请求、输入准备与丢弃、`resettle_deferred`、
+  父子业务消息和显式 resume 各有入口。
+- 原生执行者：委派与观察记录按原生事实确定性结算（`Delegations`、接续回合、`manage_external`）。
+
+只改 checkpoint、计数、parent、归档清空或只改 reason 的写入直接用 `update(work)`，不推进 revision。
+不经 `move_work` 写 state 的例外：工作者取得租约（`SubagentRepository.acquire`）时置 running
+或按过时 generation 取消，这两处不推进 revision。
 
 0110 一次升级将有真实高层要求的旧定义发布为干净 Main 任务，固定提醒原文和目标完整
 保留。不能恢复真实目标的多步骤、插件或模板定义停止未来安排并作为原件存档。

@@ -184,7 +184,7 @@ class AutomationToolService:
             ),
         )
 
-    async def execute(
+    async def execute(  # noqa: C901, PLR0912
         self, name: str, arguments_json: str, runtime: ToolRuntime
     ) -> ToolExecutionResult:
         if not self._valid_runtime(runtime):

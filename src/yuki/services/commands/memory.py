@@ -20,7 +20,7 @@ class MemoryCommands:
         self._memory_admin = memory_admin
         self._memory_rebuild = memory_rebuild
 
-    async def memory(self, *, actor: AdminActor, argument: str, admin: bool = False) -> str:
+    async def memory(self, *, actor: AdminActor, argument: str, admin: bool = False) -> str:  # noqa: C901, PLR0912
         operation = argument.strip().split(maxsplit=1)[0].casefold() if argument.strip() else ""
         if operation and operation not in ADMIN_ACTIONS["memory"]:
             return "未知记忆操作，请使用 /ai help。"
@@ -107,7 +107,7 @@ class MemoryCommands:
             "self-reflection。"
         )
 
-    async def _memory_rebuild_command(self, actor: AdminActor, argument: str) -> str:
+    async def _memory_rebuild_command(self, actor: AdminActor, argument: str) -> str:  # noqa: C901
         if actor.person_id is None:
             raise PermissionError("没有找到当前 Person。")
         operation, _, rest = argument.partition(" ")
@@ -183,7 +183,7 @@ class MemoryCommands:
             "approve、reject、commit、retry、purge。"
         )
 
-    async def _memory_diagnostics(self, actor: AdminActor, argument: str) -> str | None:
+    async def _memory_diagnostics(self, actor: AdminActor, argument: str) -> str | None:  # noqa: C901, PLR0912
         parts = argument.split()
         diagnostic_operations = {
             "search",
@@ -437,7 +437,7 @@ class MemoryCommands:
         except (PermissionError, RuntimeError, ValueError) as exc:
             return str(exc)
 
-    async def _memory_dream_command(self, actor: AdminActor, parts: list[str]) -> str:
+    async def _memory_dream_command(self, actor: AdminActor, parts: list[str]) -> str:  # noqa: C901, PLR0912
         if not parts:
             return (
                 "可用操作：plan、start、list、status、show、cancel、resume、retry、"

@@ -594,7 +594,7 @@ def initialize_soul(paths: SetupPaths) -> None:
         _restrict_windows_acl(paths.soul)
 
 
-def commit_configuration(
+def commit_configuration(  # noqa: C901
     paths: SetupPaths,
     document: EnvironmentDocument,
     configuration: SetupConfiguration,
@@ -720,7 +720,7 @@ def _compose_profile_tokens(value: str) -> frozenset[str]:
     return frozenset(item.strip().casefold() for item in value.split(",") if item.strip())
 
 
-def _validate_gateway_configuration(environment: Mapping[str, str]) -> None:
+def _validate_gateway_configuration(environment: Mapping[str, str]) -> None:  # noqa: C901
     providers = selected_gateway_providers(environment)
     if "snowluma" not in providers:
         return
@@ -754,7 +754,7 @@ def _validate_gateway_configuration(environment: Mapping[str, str]) -> None:
             raise SetupValidationError("SnowLuma 额外 QQ HOME 必须位于 /app/qq-accounts 下")
 
 
-async def apply_pending_plugins(paths: SetupPaths, settings: Settings) -> int:
+async def apply_pending_plugins(paths: SetupPaths, settings: Settings) -> int:  # noqa: C901
     if not paths.pending.is_file():
         return 0
     lock = SQLiteApplicationLock(settings.sqlite_path)
@@ -804,7 +804,7 @@ async def apply_pending_plugins(paths: SetupPaths, settings: Settings) -> int:
             lock.release()
 
 
-async def _bootstrap_pending_plugins(paths: SetupPaths, settings: Settings) -> int:
+async def _bootstrap_pending_plugins(paths: SetupPaths, settings: Settings) -> int:  # noqa: C901
     if not paths.pending.is_file():
         return 0
     try:

@@ -141,7 +141,7 @@ async def _initialize_character(settings: Settings, name: str) -> None:
         await database.close()
 
 
-def _render_snowluma_config(settings: Settings, output: Path) -> None:
+def _render_snowluma_config(settings: Settings, output: Path) -> None:  # noqa: C901
     """Merge Yuki's reverse WS client without replacing SnowLuma-owned settings."""
 
     target_url = os.getenv(
@@ -727,7 +727,7 @@ def _resident_set_payload(current: ResidentSet | None) -> dict[str, object] | No
     }
 
 
-async def _resident_command(settings: Settings, args: argparse.Namespace) -> int:
+async def _resident_command(settings: Settings, args: argparse.Namespace) -> int:  # noqa: C901, PLR0912
     action = str(args.resident_command)
     database = Database(str(args.database_url or settings.database_url))
     resident = ResidentMemory(database)
@@ -898,7 +898,7 @@ async def _cli_models(
         await lifecycle.close()
 
 
-async def _episodes_command(settings: Settings, args: argparse.Namespace) -> int:
+async def _episodes_command(settings: Settings, args: argparse.Namespace) -> int:  # noqa: C901, PLR0912
     action = str(args.episodes_command)
     database = Database(str(args.database_url or settings.database_url))
     timezone = settings.memory_dream_timezone
@@ -1090,7 +1090,7 @@ async def _profile_command(settings: Settings, args: argparse.Namespace) -> int:
         await database.close()
 
 
-async def _profile_action(
+async def _profile_action(  # noqa: C901, PLR0912
     settings: Settings,
     database: Database,
     store: ProfileStore,
@@ -1412,7 +1412,7 @@ async def _episodes_status(database: Database, timezone: str) -> dict[str, objec
     return await index_status(database, timezone)
 
 
-def main() -> None:
+def main() -> None:  # noqa: C901, PLR0912
     """Run one explicit administrative subcommand."""
 
     parser = argparse.ArgumentParser(prog="yuki")

@@ -21,7 +21,11 @@ from yuki.identity.authority import person_is_superuser
 from yuki.persistence.database import write_failure_committed, write_failure_phase
 from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.runtime.activation_bindings import ActiveWorkBindings
-from yuki.runtime.activation_outcome import WorkActivationHandled, WorkRecoveryDeferred
+from yuki.runtime.activation_outcome import (
+    ExitReason,
+    WorkActivationHandled,
+    WorkRecoveryDeferred,
+)
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.trigger import WorkResumeTrigger
 from yuki.runtime.work_activation import activate_work, bind_work_activation
@@ -86,7 +90,7 @@ class WorkResumer:
         self.repository = repository
         self.services = services
 
-    async def resume(self, item: dict[str, Any]) -> str | None:
+    async def resume(self, item: dict[str, Any]) -> str | None:  # noqa: C901
         """Run one selected Work; return this run's error category, None on success."""
         if item["state"] not in {"queued", "running"}:
             return None
@@ -113,18 +117,18 @@ class WorkResumer:
             if write_failure_phase(exc) is not None and write_failure_committed(exc) is not False:
                 raise
             return None
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             category = type(exc).__name__
             if isinstance(exc, WorkActivationHandled):
                 return category
             try:
                 await self._recover_preparation_failure(item, source, exc)
-            except BaseException as cleanup:
+            except BaseException as cleanup:  # noqa: BLE001
                 exc.add_note(f"work preparation recovery deferred: {type(cleanup).__name__}")
                 raise exc from exc.__cause__
             return category
 
-    async def _recover_preparation_failure(
+    async def _recover_preparation_failure(  # noqa: C901
         self,
         item: dict[str, Any],
         source: WorkSource,
@@ -148,6 +152,7 @@ class WorkResumer:
             source,
             validate,
             deployment=self.services.deployment,
+            deferred_failure=deferred,
         )
         async with bind_work_activation(control):
             current = await self.repository.get(item["id"])
@@ -158,7 +163,6 @@ class WorkResumer:
                     or current["generation"] != item["generation"]
                     or current["revision"] != item["revision"]
                 ):
-                    control.settled = True
                     return
             failure: BaseException = exc
             if deferred is not None:
@@ -175,13 +179,11 @@ class WorkResumer:
                     or current["revision"] != failed["revision"]
                     or current["state"] != "running"
                 ):
-                    control.settled = True
                     return
-                control.deferred_failure = deferred
                 while isinstance(failure, WorkRecoveryDeferred) and failure.__cause__ is not None:
                     failure = failure.__cause__
             if current and current["state"] in {"queued", "running"}:
-                control.current = current
+                control.adopt(current)
                 if orphan or (deferred is not None and isinstance(failure, WorkConflict)):
                     async with self.repository.database.read_session() as reader:
                         phase = await reader.scalar(
@@ -189,18 +191,18 @@ class WorkResumer:
                         )
                     if phase == "dispatched":
                         failure = JournalUnavailable("work_response_not_persisted")
-                    else:
-                        if await control.has_pending_business_inputs():
-                            # New input continues a retained response/paired boundary.
-                            control.current = await self.repository.transition(
+                    elif await control.has_pending_business_inputs():
+                        # New input continues a retained response/paired boundary.
+                        control.record_exit(
+                            await self.repository.transition(
                                 lease, current["id"], current["revision"], "waiting_external"
-                            )
-                            control.settled = True
-                            return
-                        control.deferred_failure = WorkRecoveryDeferred(
-                            "work_activation_interrupted", work=current
+                            ),
+                            ExitReason.INPUT,
                         )
-                        failure = WorkConflict("work_activation_interrupted")
+                        return
+                    else:
+                        await control.recover_interrupted()
+                        return
                 await control.recover_failure(failure)
 
     @asynccontextmanager

@@ -52,7 +52,7 @@ class CoordinatedToolResult:
 class ToolInvocationCoordinator:
     """Run read-safe stretches concurrently while preserving model call order."""
 
-    async def execute_batch(
+    async def execute_batch(  # noqa: C901
         self,
         calls: tuple[ToolCall, ...],
         backend: CoordinatedToolBackend | None,

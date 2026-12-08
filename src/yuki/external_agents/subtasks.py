@@ -25,7 +25,7 @@ from yuki.external_agents.delegation import (
     waiting_on_parent,
 )
 from yuki.external_agents.errors import ExternalAgentArgumentError
-from yuki.runtime.work_repository import TERMINAL
+from yuki.runtime.work_repository import TERMINAL, move_work
 from yuki.runtime.work_schema_v1 import work
 from yuki.runtime.work_source import parse_work_source
 from yuki.runtime.work_tree import ancestors
@@ -73,7 +73,7 @@ def _actor(control: Any) -> str:
     return actor
 
 
-async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[str, Any]:
+async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[str, Any]:  # noqa: C901, PLR0912
     """Register a delegation (or observation) record, then dispatch its native action."""
     relationship = args.get("relationship", "delegate")
     executor_arg = args.get("executor")
@@ -199,13 +199,11 @@ async def _end_unstarted(control: Any, identity: str, error: BaseException) -> N
     code = getattr(error, "code", None) or str(error) or type(error).__name__
     async with control.repository.database.immediate_session() as writer:
         await writer.execute(
-            update(work)
-            .where(work.c.id == identity, work.c.state.not_in(TERMINAL))
-            .values(
+            move_work(
+                work.c.id == identity,
+                work.c.state.not_in(TERMINAL),
                 state="failed",
                 reason=str(code)[:128],
-                revision=work.c.revision + 1,
-                updated=time.time(),
             )
         )
         # The parent already holds this failure as its tool result.
@@ -226,7 +224,7 @@ async def _latest_operation(control: Any, identity: str) -> AgentOperationModel 
         return operation
 
 
-async def message_external(
+async def message_external(  # noqa: C901
     control: Any, args: dict[str, Any], key: str, identity: str, executor: dict[str, Any]
 ) -> dict[str, Any]:
     """Text joins the native session; reply_to + answer settles one native request."""
@@ -379,7 +377,7 @@ async def unowned_session(database: Any, identity: str, event: Any) -> str | Non
     return session_id if held is not None else None
 
 
-async def manage_external(
+async def manage_external(  # noqa: C901, PLR0912
     control: Any,
     action: str,
     identity: str,
@@ -423,18 +421,13 @@ async def manage_external(
                 await control.repository._assert_lease(writer, control.lease)
                 resumer = await _resumer(writer, control, identity)
                 changed = await writer.execute(
-                    update(work)
-                    .where(
+                    move_work(
                         work.c.id == identity,
                         work.c.state.in_(("completed", "failed")),
                         true() if revision is None else work.c.revision == revision,
-                    )
-                    .values(
                         state="waiting_external",
                         reason="native_executor",
                         parent_work_id=prior["parent_work_id"] if resumer is None else resumer,
-                        revision=work.c.revision + 1,
-                        updated=time.time(),
                     )
                 )
                 if revision is not None and not changed.rowcount:
@@ -496,13 +489,10 @@ async def manage_external(
                 # Ending Yuki's relationship only: the operations are already detached,
                 # so no native cancel follows (taskbook §4.11).
                 await writer.execute(
-                    update(work)
-                    .where(work.c.id == identity)
-                    .values(
+                    move_work(
+                        work.c.id == identity,
                         state="cancelled",
                         reason="released" if action == "release" else "observation_stopped",
-                        revision=work.c.revision + 1,
-                        updated=time.time(),
                     )
                 )
             else:
@@ -578,16 +568,13 @@ async def _unopen(database: Any, prior: Any, request_id: str, reopened_at: datet
         if other is not None:
             return
         restored = await writer.scalar(
-            update(work)
-            .where(work.c.id == prior["id"], work.c.state == "waiting_external")
-            .values(
+            move_work(
+                work.c.id == prior["id"],
+                work.c.state == "waiting_external",
                 state=prior["state"],
                 reason=prior["reason"],
                 parent_work_id=prior["parent_work_id"],
-                revision=work.c.revision + 1,
-                updated=time.time(),
-            )
-            .returning(work.c.revision)
+            ).returning(work.c.revision)
         )
         if restored is not None:
             await writer.execute(

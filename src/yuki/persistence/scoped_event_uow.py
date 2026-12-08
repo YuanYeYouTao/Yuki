@@ -312,7 +312,7 @@ class ScopedEventLedgerUnitOfWork:
             raise ValueError("visual_summary must not contain image or Base64 payloads")
         return await self._set_derived_text(event_id, normalized, audio=False)
 
-    async def update_platform_message(
+    async def update_platform_message(  # noqa: C901, PLR0912
         self,
         event_id: int,
         message: InboundMessage,
@@ -676,7 +676,7 @@ class ScopedEventLedgerUnitOfWork:
         ):
             raise CanonicalIdentityError("causal_source_invalid")
 
-    async def _append_canonical(
+    async def _append_canonical(  # noqa: C901, PLR0912
         self,
         session: AsyncSession,
         *,

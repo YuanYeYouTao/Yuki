@@ -197,7 +197,7 @@ class ToolArtifactRepository:
             raise ValueError("artifact retention must be positive")
         self._retention = retention_seconds
 
-    async def write_artifact(
+    async def write_artifact(  # noqa: C901
         self,
         *,
         provider_id: str,
@@ -387,7 +387,7 @@ class ToolArtifactRepository:
             ):
                 raise ValueError("artifact_media_source_changed")
 
-    async def read(
+    async def read(  # noqa: C901
         self,
         handle_id: str,
         *,
@@ -445,7 +445,7 @@ class ToolArtifactRepository:
         if root not in file_path.parents:
             return None
 
-        def load() -> tuple[bool, dict[str, object]]:
+        def load() -> tuple[bool, dict[str, object]]:  # noqa: C901, PLR0912
             if operation == "text" and not query and media_type != _PRIVATE_MEDIA_TYPE:
                 verified, page = _read_text_file(
                     file_path,
@@ -714,7 +714,7 @@ class ToolArtifactRepository:
         return removed
 
 
-def _read_text_file(
+def _read_text_file(  # noqa: C901
     path: Path,
     byte_size: int,
     digest: str | None,
@@ -1109,7 +1109,7 @@ def _get_json(
     return result
 
 
-def _search_json(
+def _search_json(  # noqa: C901
     value: object,
     *,
     path: tuple[str | int, ...],
@@ -1135,7 +1135,7 @@ def _search_json(
                 "value": record,
             }
 
-    def walk(item: object, key_match: bool = False) -> None:
+    def walk(item: object, key_match: bool = False) -> None:  # noqa: C901
         nonlocal scanned_nodes
         scanned_nodes += 1
         recorded = key_match

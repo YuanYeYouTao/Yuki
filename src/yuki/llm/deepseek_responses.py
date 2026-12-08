@@ -124,7 +124,7 @@ class DeepSeekResponsesProvider(JSONHTTPProvider):
         )
         return payload
 
-    def _convert_messages(
+    def _convert_messages(  # noqa: C901, PLR0912
         self,
         messages: tuple[ChatMessage, ...],
         *,
@@ -288,7 +288,7 @@ class DeepSeekResponsesProvider(JSONHTTPProvider):
             if value is not None
         }
 
-    def _parse_response(
+    def _parse_response(  # noqa: C901, PLR0912
         self,
         payload: Any,
         previous: ProviderContinuation | None,

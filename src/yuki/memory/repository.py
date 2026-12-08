@@ -1713,7 +1713,7 @@ class MemoryJobRepository:
         created, _partition = await self.enqueue_resolved(event_id, conversation_key)
         return created
 
-    async def enqueue_resolved(
+    async def enqueue_resolved(  # noqa: C901, PLR0912
         self,
         event_id: int,
         conversation_key: str,

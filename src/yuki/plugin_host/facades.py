@@ -1538,7 +1538,7 @@ class _AgentFacade:
             return PluginResult(ok=False, error_code="work_archived", data={"work_id": work_id})
         return _owned_work_result(row, source)
 
-    async def resume(self, work_id: str, text: str, *, request_id: str) -> PluginResult:
+    async def resume(self, work_id: str, text: str, *, request_id: str) -> PluginResult:  # noqa: C901
         """Append an owned answer to the same work; never reset its budget/history."""
         current = await self.result(work_id)
         if not current.ok or current.data.get("state") in {"completed", "cancelled", "failed"}:
@@ -1571,7 +1571,7 @@ class _AgentFacade:
                 await repository.release(lease)
             except asyncio.CancelledError:
                 raise
-            except Exception as cleanup_error:
+            except Exception as cleanup_error:  # noqa: BLE001
                 original_error.add_note(
                     f"plugin input lease release failed: {type(cleanup_error).__name__}"
                 )
@@ -1590,7 +1590,7 @@ class _AgentFacade:
                 await repository.release(lease)
             except asyncio.CancelledError:
                 raise
-            except Exception as cleanup_error:
+            except Exception as cleanup_error:  # noqa: BLE001
                 self._host.logger.warning(
                     "plugin_work_input_lease_release_failed category=%s",
                     type(cleanup_error).__name__,
@@ -2483,7 +2483,7 @@ async def _agent_context(
     return context
 
 
-async def _send_social(
+async def _send_social(  # noqa: C901
     host: HostPluginContext,
     invocation: PluginInvocation,
     target_type: str,
@@ -2601,7 +2601,7 @@ async def _send_social(
         return projected
 
 
-async def _send_onebot(
+async def _send_onebot(  # noqa: C901, PLR0912
     host: HostPluginContext,
     invocation: PluginInvocation,
     action: str,
@@ -2820,7 +2820,7 @@ async def _call_onebot(
     gateway = await _qq_gateway(host, invocation)
     try:
         raw = await gateway.call_api(action, dict(params))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         return PluginResult(
             ok=False,
             error_code="onebot.call_failed",

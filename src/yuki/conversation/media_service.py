@@ -70,7 +70,7 @@ async def _gc_io[GCResult](call: Callable[..., GCResult], *args: Any) -> GCResul
             await asyncio.shield(task)
         except asyncio.CancelledError as exc:
             cancelled = exc
-        except BaseException:
+        except BaseException:  # noqa: BLE001
             break
     if cancelled is not None:
         raise cancelled
@@ -704,7 +704,7 @@ class ConversationMediaService:
             finally:
                 self._staging_paths.discard(temporary)
 
-    async def _cache_original(
+    async def _cache_original(  # noqa: C901, PLR0912
         self,
         event_id: int,
         index: int,
@@ -851,7 +851,7 @@ class ConversationMediaService:
             raise ConversationMediaError("attachment_source_changed")
         return live
 
-    async def _inspect(
+    async def _inspect(  # noqa: C901
         self,
         item: ConversationMediaItemModel,
         path: Path,
@@ -1220,7 +1220,7 @@ class ConversationMediaService:
             await asyncio.sleep(60)
             try:
                 await self.cleanup()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logging.getLogger(__name__).warning(
                     "conversation_media_cleanup_failed category=%s", type(exc).__name__
                 )

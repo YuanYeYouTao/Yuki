@@ -396,12 +396,12 @@ class TelegramGateway:
                     # Only the next successful request confirms this update.
                     # Original event receipts handle restart/redelivery.
                     offset = update["update_id"] + 1
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 self._last_error_category = type(exc).__name__
                 logger.error("telegram_poll_failed category=%s", type(exc).__name__)
                 await asyncio.sleep(self.poll_interval)
 
-    async def receive(self, update: dict[str, Any]) -> None:
+    async def receive(self, update: dict[str, Any]) -> None:  # noqa: C901, PLR0912
         raw = update.get("message") or update.get("edited_message")
         if not isinstance(raw, dict):
             return

@@ -190,7 +190,7 @@ class WorkScheduler:
         while True:
             try:
                 await self.dispatch_once()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 self._last_error = type(exc).__name__
                 logger.warning("work_scheduler_failed category=%s", self._last_error)
             await asyncio.sleep(2)
@@ -204,7 +204,7 @@ class WorkScheduler:
         try:
             await self._waits.deliver_due()
             self._last_wait_error = None
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self._last_wait_error = type(exc).__name__
             logger.warning("work_wait_poll_failed category=%s", self._last_wait_error)
 
@@ -221,7 +221,7 @@ class WorkScheduler:
         self._protocol_backlog = False
         self._protocol_backlog = await ProtocolStore(self.repository.database).cleanup() > 0
 
-    async def dispatch_once(self) -> list[asyncio.Task[None]]:
+    async def dispatch_once(self) -> list[asyncio.Task[None]]:  # noqa: C901
         """Maintain, select and dispatch without waiting for any resume to finish."""
 
         with self._timed("repair_inputs"):
@@ -238,7 +238,7 @@ class WorkScheduler:
             try:
                 with self._timed(phase):
                     await maintain()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 self._last_maintenance_error = type(exc).__name__
                 logger.warning(
                     "work_maintenance_failed phase=%s category=%s",
@@ -249,7 +249,7 @@ class WorkScheduler:
         try:
             with self._timed("settle_schedules"):
                 await AutomationRepository(self.repository.database).settle_work_occurrences()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self._last_maintenance_error = type(exc).__name__
             logger.warning(
                 "work_maintenance_failed phase=settle_schedules category=%s",
@@ -363,7 +363,7 @@ class WorkScheduler:
                     category = await self._resume(item)
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 category = type(exc).__name__
                 logger.warning("work_resume_failed category=%s", category)
             # Health reflects only this run's own outcome.

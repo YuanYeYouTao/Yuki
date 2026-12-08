@@ -14,7 +14,7 @@ from yuki.social.models import SocialError
 from yuki.social.service import SocialContext, SocialService
 
 
-async def invoke_social(
+async def invoke_social(  # noqa: C901, PLR0912
     service: SocialService, name: str, arguments: dict[str, Any], runtime: Any
 ) -> dict[str, Any]:
     if runtime.actor_context is not None and runtime.actor_context.principal_kind == "self":

@@ -11,7 +11,7 @@ from urllib.parse import urlsplit, urlunsplit
 from yuki.web.models import WebMode
 
 
-def normalize_model_search_document(
+def normalize_model_search_document(  # noqa: C901, PLR0912
     document: dict[str, Any],
     *,
     environment: Mapping[str, str] | None = None,

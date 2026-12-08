@@ -62,7 +62,7 @@ class MemoryRebuildRepository:
         self.database = database
         self._eligibility = MemoryEventEligibilityPolicy()
 
-    def candidate_conditions(
+    def candidate_conditions(  # noqa: C901
         self,
         selection: MemoryRebuildSelection,
         *,

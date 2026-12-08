@@ -69,7 +69,7 @@ def provider_catalog() -> list[dict[str, Any]]:
     return rows
 
 
-def normalize_semantic_section(raw: Any) -> dict[str, Any] | None:
+def normalize_semantic_section(raw: Any) -> dict[str, Any] | None:  # noqa: C901
     """Return the public section, or None when the operator cleared it."""
 
     if raw is None or raw == {}:
@@ -232,7 +232,7 @@ def runtime_connection(
     )
 
 
-def _normalize_connection(item: Mapping[str, Any]) -> dict[str, Any]:
+def _normalize_connection(item: Mapping[str, Any]) -> dict[str, Any]:  # noqa: C901, PLR0912
     if not set(item).issubset(_CONNECTION_FIELDS):
         raise SemanticConfigError("semantic_connection_invalid")
     provider = item.get("provider")

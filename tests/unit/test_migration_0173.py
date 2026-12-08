@@ -225,6 +225,7 @@ def test_upgrade_drops_dead_schema_keeps_rows_and_indexes_lookups(template, tmp_
         )
         assert "ix_runtime_work_open_scope" in plan and "TEMP B-TREE" not in plan, plan
         assert not connection.execute("PRAGMA foreign_key_check").fetchall()
+    command.upgrade(Config("alembic.ini"), "head")
     asyncio.run(require_canonical_schema(url))
 
     with closing(sqlite3.connect(path)) as connection, connection:

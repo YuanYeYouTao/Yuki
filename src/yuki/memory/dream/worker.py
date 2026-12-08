@@ -148,7 +148,7 @@ class DreamWorker:
                 try:
                     await self._schedule_if_due()
                     await self._drain_active()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning("memory_dream_loop_failed error_category=%s", type(exc).__name__)
             self._wake.clear()
             try:
@@ -228,7 +228,7 @@ class DreamWorker:
 
         try:
             await self._resident.run(run_public_id)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "memory_resident_selection_aborted run_id=%s error_category=%s",
                 run_public_id,

@@ -143,7 +143,7 @@ class SandboxClient:
             except OSError:
                 pass
 
-    async def execute(
+    async def execute(  # noqa: C901, PLR0912
         self,
         name: str,
         args: dict[str, Any],

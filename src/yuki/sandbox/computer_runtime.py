@@ -115,7 +115,7 @@ class ComputerRuntime:
             "browser": "starting",
         }
 
-    async def handle(self, method: str, args: dict[str, Any], key: str) -> dict[str, Any]:
+    async def handle(self, method: str, args: dict[str, Any], key: str) -> dict[str, Any]:  # noqa: C901, PLR0912
         if method == "display_status":
             return self.display_status()
         if method == "tabs_list":

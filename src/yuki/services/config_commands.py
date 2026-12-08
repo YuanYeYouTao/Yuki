@@ -33,7 +33,7 @@ class ConfigCommandHandler:
         self._operations = operations
         self._runtime_config = runtime_config
 
-    async def config(self, actor: AdminActor, argument: str, *, principal: ControlPrincipal) -> str:
+    async def config(self, actor: AdminActor, argument: str, *, principal: ControlPrincipal) -> str:  # noqa: C901, PLR0912
         parts = argument.split()
         if not parts:
             return (

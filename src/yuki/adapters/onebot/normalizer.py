@@ -127,7 +127,7 @@ def _sticker_metadata(data: dict[str, Any]) -> bool:
     )
 
 
-def _extract_segments(
+def _extract_segments(  # noqa: C901, PLR0912
     segments: Iterable[MessageSegment],
     *,
     yuki_account_ids: frozenset[str],
@@ -216,7 +216,7 @@ def _extract_segments(
     )
 
 
-def _sanitize_mention_text(
+def _sanitize_mention_text(  # noqa: C901
     text: str, mentions: list[MessageMention]
 ) -> tuple[str, tuple[MessageMention, ...]]:
     if not mentions:

@@ -265,7 +265,7 @@ class PromptProjectionRepository:
             row = await session.scalar(current_checkpoint_query(conversation_id))
             return await self.read_row(session, row) if row else None
 
-    async def prepare_commit(
+    async def prepare_commit(  # noqa: C901
         self,
         *,
         view_key: str,
@@ -333,7 +333,7 @@ class PromptProjectionRepository:
                 ) != (generation, starts_after_event_id, expected_source_revision):
                     raise ProjectionConflict("projection source changed")
 
-        async def publish(session: AsyncSession) -> ProjectionSnapshot:
+        async def publish(session: AsyncSession) -> ProjectionSnapshot:  # noqa: C901, PLR0912
             source = await session.get(CanonicalConversationModel, conversation_id)
             if source is None or (
                 source.generation,

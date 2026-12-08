@@ -181,7 +181,7 @@ class AnthropicMessagesProvider(JSONHTTPProvider):
                     block["cache_control"] = {"type": "ephemeral"}
                     return
 
-    def _build_payload(self, request: ChatRequest) -> dict[str, Any]:
+    def _build_payload(self, request: ChatRequest) -> dict[str, Any]:  # noqa: C901, PLR0912
         if any(tool.type is not NativeToolType.WEB_SEARCH for tool in request.native_tools):
             raise LLMUnsupportedFeatureError("unsupported Claude native tool")
         if request.native_tools and any(tool.name == "web_search" for tool in request.tools):
@@ -253,7 +253,7 @@ class AnthropicMessagesProvider(JSONHTTPProvider):
             }
         return payload
 
-    def _parse(self, response: httpx.Response, request: ChatRequest, payload: Any) -> ChatResponse:
+    def _parse(self, response: httpx.Response, request: ChatRequest, payload: Any) -> ChatResponse:  # noqa: C901, PLR0912
         if not isinstance(payload, dict):
             raise LLMInvalidResponseError("Claude returned invalid content blocks")
         if not isinstance(payload.get("content"), list):

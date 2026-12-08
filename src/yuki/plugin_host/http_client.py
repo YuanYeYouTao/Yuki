@@ -72,7 +72,7 @@ class SafeHttpClient:
         self._timeout = httpx.Timeout(timeout_seconds)
         self._timeout_seconds = timeout_seconds
 
-    async def request(
+    async def request(  # noqa: C901, PLR0912
         self,
         method: str,
         url: str,

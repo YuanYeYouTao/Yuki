@@ -60,7 +60,7 @@ class RfbInputFilter:
         # that upstream connection; never place key bytes inside its clipboard.
         return self._release() if not self._remaining else b""
 
-    def _need(self) -> int:
+    def _need(self) -> int:  # noqa: C901
         if self._handshake:
             return self._handshake[0]
         if not self._header:

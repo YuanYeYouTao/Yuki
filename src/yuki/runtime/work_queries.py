@@ -119,7 +119,7 @@ class WorkQueries:
             )
         return query
 
-    async def get(
+    async def get(  # noqa: C901
         self,
         lease: WorkLease,
         source: WorkSource,

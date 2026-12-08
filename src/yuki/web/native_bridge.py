@@ -97,7 +97,7 @@ class NativeSearchBridge:
             await asyncio.to_thread(self.state.access, key, result)
         return result
 
-    async def _search(self, request: WebSearchRequest) -> WebSearchResponse:
+    async def _search(self, request: WebSearchRequest) -> WebSearchResponse:  # noqa: C901, PLR0912
         started = time.perf_counter()
         control = current_work_control.get()
         provider_session_id = None
@@ -323,7 +323,7 @@ class NativeSearchBridge:
             closed.add(id(resource))
             try:
                 await resource.close()
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001
                 errors.append(exc)
         if errors:
             cancellation = next(

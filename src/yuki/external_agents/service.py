@@ -163,7 +163,7 @@ class ExternalAgentService:
         errors: list[BaseException] = []
         try:
             await self.connections.close()
-        except BaseException as close_error:
+        except BaseException as close_error:  # noqa: BLE001
             errors.append(close_error)
         # Each owned task's outcome is reported once, even if close() runs again. Tasks
         # created while earlier ones finish are collected too, as drain() does.
@@ -345,7 +345,7 @@ class ExternalAgentService:
             # Protocol 5: the device's answer is a retransmitted receipt event settled
             # in receive_events before its ACK, never an RPC reply awaited here.
             await connection.send(command)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             # Whatever ended the write, delivery is unknown; the original ID stays
             # queryable and is never resent.
             logger.info(
@@ -408,7 +408,7 @@ class ExternalAgentService:
                     "arguments": {"operation_id": identity},
                 }
             )
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             # A failed read records nothing; the persisted receipt stays as it was.
             logger.info(
                 "external_agent_query_unanswered operation=%s error=%s",
@@ -547,7 +547,7 @@ class ExternalAgentService:
             "sessions": [{**row, "id": mapping[row["id"]]} for row in rows],
         }
 
-    async def _get(self, args: dict[str, Any], request_id: str, actor: str) -> dict[str, Any]:
+    async def _get(self, args: dict[str, Any], request_id: str, actor: str) -> dict[str, Any]:  # noqa: C901, PLR0912
         operation = await self._operation_target(args, actor, include_request=True)
         if operation is not None:
             if args.get("device_id") is not None:
@@ -703,7 +703,7 @@ class ExternalAgentService:
                 operation = candidate
         return operation
 
-    async def execute(
+    async def execute(  # noqa: C901, PLR0912
         self,
         args: dict[str, Any],
         request_id: str,
@@ -1042,7 +1042,7 @@ class ExternalAgentService:
         }
     )
 
-    async def _locate(self, args: dict[str, Any], actor: str, action: str) -> _Located:
+    async def _locate(self, args: dict[str, Any], actor: str, action: str) -> _Located:  # noqa: C901
         """The native target one call names, refused when this action cannot address it.
 
         Returns its original operation, explicit turn, native session and instance, plus
@@ -1618,7 +1618,7 @@ class ExternalAgentService:
         )
         return operation
 
-    async def cleanup_tasks(
+    async def cleanup_tasks(  # noqa: C901
         self, tasks: Any, operation_id: str, *, purge: bool = False
     ) -> list[dict[str, Any]]:
         results = []

@@ -37,7 +37,7 @@ from yuki.identity.credentials import require_person
 from yuki.identity.person_identity import person_family_condition, same_person_id
 from yuki.persistence.database import Database
 from yuki.persistence.unit_of_work import optional_session
-from yuki.runtime.work_repository import TERMINAL, WorkLease, WorkRepository
+from yuki.runtime.work_repository import TERMINAL, WorkLease, WorkRepository, move_work
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_wait import PreparedWaitAction, WorkWaitRepository
 from yuki.sandbox.db_models import SandboxTaskContinuationModel, SandboxTaskRunModel
@@ -885,17 +885,15 @@ class AgentRepository:
                 )
                 # The delegation runs again: its owner started a new native turn.
                 await session.execute(
-                    update(work)
-                    .where(work.c.id == owner.work_id, work.c.state.in_(("completed", "failed")))
-                    .values(
+                    move_work(
+                        work.c.id == owner.work_id,
+                        work.c.state.in_(("completed", "failed")),
                         state="waiting_external",
                         reason="native_followup",
-                        revision=work.c.revision + 1,
-                        updated=time.time(),
                     )
                 )
 
-    async def receive_events(self, device_id: str, events: list[dict[str, Any]]) -> None:
+    async def receive_events(self, device_id: str, events: list[dict[str, Any]]) -> None:  # noqa: C901, PLR0912
         await self._followups(device_id, events)
         # Decode/serialize before taking the writer. No model, native RPC or network under it.
         prepared: list[tuple[dict[str, Any], str, str, Any, Any, bool]] = []
@@ -1259,7 +1257,7 @@ class AgentRepository:
                 session, row.work_id, waiting_run, prepared=prepared[row.work_id]
             )
 
-    async def connection_event(self, device_id: str, connection_id: str, online: bool) -> None:
+    async def connection_event(self, device_id: str, connection_id: str, online: bool) -> None:  # noqa: C901
         """Record transport facts in original Work inputs, never in native receipts."""
         query = (
             select(AgentOperationModel)

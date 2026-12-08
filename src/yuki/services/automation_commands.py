@@ -25,7 +25,7 @@ class AutomationCommandHandler:
         self._settings = settings
         self._automation = automation_service
 
-    async def execute(
+    async def execute(  # noqa: C901, PLR0912
         self,
         *,
         message: InboundMessage,

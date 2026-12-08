@@ -204,7 +204,7 @@ class GeminiProvider(JSONHTTPProvider):
             self._index_calls(wire, calls)
         return tail
 
-    def _build_payload(self, request: ChatRequest) -> dict[str, Any]:
+    def _build_payload(self, request: ChatRequest) -> dict[str, Any]:  # noqa: C901, PLR0912
         if any(tool.type is not NativeToolType.WEB_SEARCH for tool in request.native_tools):
             raise LLMUnsupportedFeatureError("unsupported Gemini native tool")
         system: list[dict[str, Any]] = []
@@ -295,7 +295,7 @@ class GeminiProvider(JSONHTTPProvider):
                 function_config["mode"] = "VALIDATED"
         return payload
 
-    def _parse(self, response: httpx.Response, request: ChatRequest, payload: Any) -> ChatResponse:
+    def _parse(self, response: httpx.Response, request: ChatRequest, payload: Any) -> ChatResponse:  # noqa: C901, PLR0912
         if not isinstance(payload, dict):
             raise LLMInvalidResponseError("Gemini returned invalid response")
         candidates = payload.get("candidates")

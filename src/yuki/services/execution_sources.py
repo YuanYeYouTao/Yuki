@@ -560,7 +560,7 @@ async def recover_execution_source(
             )
 
 
-async def recover_source(
+async def recover_source(  # noqa: C901, PLR0912
     database: Database,
     conversation_id: str,
     source: MessageWorkSource,

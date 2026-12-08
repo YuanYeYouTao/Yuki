@@ -47,7 +47,7 @@ class DurableInvocations:
         self.executions = executions
         self.deployment = deployment
 
-    async def run(
+    async def run(  # noqa: C901, PLR0912
         self,
         messages: tuple[ChatMessage, ...],
         runtime: AgentRuntime,
@@ -113,15 +113,17 @@ class DurableInvocations:
                     await validate()
                     if not isinstance(source, PluginBackgroundWorkSource):
                         raise WorkConflict("plugin_turn_source_mismatch")
-                    bounded.current = await admit_background_turn_work(
-                        database,
-                        bounded.lease,
-                        job_id=int(plugin_turn["job_id"]),
-                        attempt=int(plugin_turn["attempt"]),
-                        generation=generation,
-                        source_key=f"invocation:{boundary}",
-                        source=source,
-                        goal=runtime.invocation_goal,
+                    bounded.adopt(
+                        await admit_background_turn_work(
+                            database,
+                            bounded.lease,
+                            job_id=int(plugin_turn["job_id"]),
+                            attempt=int(plugin_turn["attempt"]),
+                            generation=generation,
+                            source_key=f"invocation:{boundary}",
+                            source=source,
+                            goal=runtime.invocation_goal,
+                        )
                     )
                 elif bounded.current is None and runtime.invocation_goal:
                     await bounded.admit_goal(runtime.invocation_goal)

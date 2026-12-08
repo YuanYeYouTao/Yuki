@@ -144,6 +144,49 @@ async def _plugin_result():
     return ToolResult(data={"checked": True})
 
 
+async def test_worker_lifecycle_control_rechecks_its_rebuilt_authority(database, tmp_path):
+    """After the worker rebuilt its source, its own controls revalidate that authority."""
+    from yuki.identity.db_models import CanonicalPersonModel
+
+    case, repository, _parent, child = await _message_child(database, tmp_path)
+    case.provider._responder = lambda _request: ChatResponse(
+        "",
+        0,
+        tool_calls=(
+            ToolCall(
+                "after-revocation",
+                ToolFunction("manage_task", json.dumps({"action": "finish", "result": "late"})),
+            ),
+        ),
+    )
+    complete = case.provider.complete
+
+    async def disable_actor_after_response(request):
+        response = await complete(request)
+        async with database.immediate_session() as writer:
+            await writer.execute(
+                update(CanonicalPersonModel)
+                .where(CanonicalPersonModel.id == case.env.person)
+                .values(enabled=False)
+            )
+        return response
+
+    case.provider.complete = disable_actor_after_response
+    executor = make_child_executor(
+        repository,
+        chat=case.chat,
+        config=case.chat._runtime_config,
+        runner=case.chat.runtime.runner,
+        load_tools=case.chat.runtime.runner.main_contract.definitions,
+        router=case.env.router,
+    )
+    await executor.run(child)
+    settled = await repository.get(child)
+    assert (settled["state"], settled["reason"]) == ("failed", "ValueError")
+    assert "sync_result" not in json.loads(settled["checkpoint_json"])
+    assert len(case.provider.requests) == 1
+
+
 @pytest.mark.parametrize("close_parent", [False, True])
 async def test_real_worker_completion_keeps_original_tail_and_late_parent_mail(
     database, tmp_path, close_parent

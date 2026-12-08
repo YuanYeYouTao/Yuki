@@ -56,7 +56,7 @@ async def publish_notification(
         return
     try:
         publisher.enqueue_notification(EventEnvelope(name=name, payload=payload))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning(
             "plugin_lifecycle_publish_failed event=%s error_category=%s",
             name.value,

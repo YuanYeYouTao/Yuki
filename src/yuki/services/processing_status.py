@@ -89,7 +89,7 @@ class ProcessingStatusService:
         self._tasks.difference_update(tasks)
         self._active.clear()
 
-    async def _run(
+    async def _run(  # noqa: C901
         self,
         conversation_id: str,
         presence_id: str | None,
@@ -132,7 +132,7 @@ class ProcessingStatusService:
                     pass
         except asyncio.CancelledError:
             pass
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "processing_status_failed phase=%s exception_category=%s", phase, type(exc).__name__
             )
@@ -141,7 +141,7 @@ class ProcessingStatusService:
                 try:
                     async with asyncio.timeout(activity.refresh_interval_seconds):
                         await activity.stop()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "processing_status_failed phase=stop exception_category=%s",
                         type(exc).__name__,

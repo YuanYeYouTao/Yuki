@@ -1,22 +1,28 @@
-"""Durable work state; all mutations are fenced by one scope activation lease."""
+"""Durable work state. ``move_work`` builds the statements that change ``Work.state``.
+
+``commit_state`` settles an activation under its lease; the other state writers
+(management, wakes, native executor settlement) hold no activation lease.
+"""
 
 from __future__ import annotations
 
 import json
 import re
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import (
+    ColumnElement,
+    TextClause,
+    Update,
     and_,
     case,
     column,
     delete,
-    false,
     func,
     literal,
     literal_column,
@@ -36,6 +42,7 @@ from yuki.conversation.canonical_db_models import (
 from yuki.domain.messages import ChatImage
 from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.unit_of_work import optional_session
+from yuki.runtime.effect_schema import UNRESOLVED_EFFECT, lifecycle_role_clause
 from yuki.runtime.subagent_schema import children, media, media_refs
 from yuki.runtime.work_query_schema import OPEN_WORK
 from yuki.runtime.work_recovery_schema import recovery
@@ -93,12 +100,26 @@ def encode_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
 
-async def deliver_notices(session: AsyncSession, notices: Sequence[dict[str, Any]]) -> None:
-    """Store auxiliary notices; each newly stored one wakes a Work nothing else will wake.
+def move_work(
+    *conditions: ColumnElement[bool] | TextClause, state: str, **values: Any
+) -> Update:
+    """The statement that changes ``Work.state``.
 
-    The one wake rule for results, completions and progress, which are not business
-    input: a ``waiting_external`` Work without an active wait is queued. An active
-    wait keeps its own conditions, other states keep their owners, and a notice
+    A move always advances ``revision``, the version that management and clients
+    compare, and ``updated``. Each writer keeps its own conditions (lease, CAS, the
+    states it may leave) and the other columns it sets.
+    """
+    return (
+        update(work)
+        .where(*conditions)
+        .values(state=state, revision=work.c.revision + 1, updated=time.time(), **values)
+    )
+
+
+async def deliver_notices(session: AsyncSession, notices: Sequence[dict[str, Any]]) -> None:
+    """Store auxiliary notices (results, completions, progress: not business input).
+
+    Each Work that receives a newly stored notice goes to ``wake_unwaited``; a notice
     already stored under the same source key wakes nothing.
     """
     if not notices:
@@ -112,18 +133,31 @@ async def deliver_notices(session: AsyncSession, notices: Sequence[dict[str, Any
             [{**notice, "ready": True, "created": now} for notice in notices],
         )
     )
-    if delivered:
-        await session.execute(
-            update(work)
-            .where(
-                work.c.id.in_(delivered),
-                work.c.state == "waiting_external",
-                ~select(waits.c.id)
-                .where(waits.c.work_id == work.c.id, waits.c.status == "active")
-                .exists(),
-            )
-            .values(state="queued", revision=work.c.revision + 1, updated=now)
+    await wake_unwaited(session, delivered)
+
+
+async def wake_unwaited(
+    session: AsyncSession, work_ids: Collection[str], *, reason: str | None = None
+) -> None:
+    """The one wake rule for a fact that is not business input and that no wait owns.
+
+    A ``waiting_external`` Work without an active wait is queued, taking ``reason``
+    when one is given. An active wait keeps its own conditions; other states keep
+    their owners.
+    """
+    if not work_ids:
+        return
+    await session.execute(
+        move_work(
+            work.c.id.in_(work_ids),
+            work.c.state == "waiting_external",
+            ~select(waits.c.id)
+            .where(waits.c.work_id == work.c.id, waits.c.status == "active")
+            .exists(),
+            state="queued",
+            **({} if reason is None else {"reason": reason}),
         )
+    )
 
 
 class WorkRepository:
@@ -326,7 +360,7 @@ class WorkRepository:
                 initial_state=initial_state,
             )
 
-    async def accept_in_session(
+    async def accept_in_session(  # noqa: C901, PLR0912
         self,
         session: AsyncSession,
         lease: WorkLease,
@@ -339,6 +373,7 @@ class WorkRepository:
         identity: str | None = None,
         handoff_from: str | None = None,
         initial_state: str = "running",
+        reason: str | None = None,
         checkpoint: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Admit in a writer transaction owned by the caller.
@@ -346,11 +381,12 @@ class WorkRepository:
         Only an owner that must commit its own durable link together with the
         first admission uses this directly; the lease is asserted here.
         ``checkpoint`` records facts of the admission itself, such as how it
-        was admitted; later checkpoint writes only set their own paths.
+        was admitted; later checkpoint writes only set their own paths. A record
+        a native executor runs is admitted ``waiting_external`` on it.
         """
         if not goal.strip() or not source_key:
             raise ValueError("invalid_work_goal")
-        if initial_state not in {"running", "queued"}:
+        if initial_state not in {"running", "queued", "waiting_external"}:
             raise ValueError("invalid_work_initial_state")
         source_json, now = prepared_source_json, time.time()
         await self._assert_lease(session, lease)
@@ -427,6 +463,7 @@ class WorkRepository:
                 parent_work_id=parent_work_id,
                 checkpoint_json=json.dumps(checkpoint or {}, ensure_ascii=False),
                 state="queued" if handoff_from else initial_state,
+                reason=reason,
                 created=now,
                 updated=now,
             )
@@ -622,13 +659,12 @@ class WorkRepository:
         from yuki.runtime.work_tree import ancestors
 
         await session.execute(
-            update(work)
-            .where(
+            move_work(
                 work.c.id.in_(ancestors(identity, include_self=True)),
                 work.c.state == "waiting_external",
                 work.c.reason == "work_owned_execution_pending",
+                state="queued",
             )
-            .values(state="queued", revision=work.c.revision + 1, updated=time.time())
         )
 
     async def has_owned_execution(self, lease: WorkLease, identity: str) -> bool:
@@ -636,7 +672,7 @@ class WorkRepository:
             await self._assert_lease_readonly(session, lease)
             return bool(await session.scalar(select(self._owned_execution_clause(identity))))
 
-    async def commit_state(
+    async def commit_state(  # noqa: C901, PLR0912
         self,
         session: AsyncSession,
         lease: WorkLease,
@@ -653,17 +689,12 @@ class WorkRepository:
 
         Callers own the transaction and lease assertion. Only newly authorized
         input and genuinely active owned execution can defer completion. Writers
-        without this activation's lease keep their own entry points: management
-        (``manage_work``), facts that wake a Work (``deliver_notices``, wait
-        delivery, input preparation, ``resettle_deferred``) and native executor
-        settlement of delegation records.
+        without this activation's lease build their own ``move_work`` without these
+        settlement rules: management (``manage_work``), facts that wake a Work
+        (``wake_unwaited``, wait delivery, input preparation, ``resettle_deferred``)
+        and native executor settlement of delegation records.
         """
-        values: dict[str, Any] = {
-            "state": state,
-            "reason": reason,
-            "revision": work.c.revision + 1 if revision is None else revision + 1,
-            "updated": time.time(),
-        }
+        values: dict[str, Any] = {"state": state, "reason": reason}
         if goal is not None:
             values["goal"] = goal
         business_arrived = False
@@ -799,11 +830,7 @@ class WorkRepository:
         if revision is not None:
             conditions.append(work.c.revision == revision)
         row = (
-            (
-                await session.execute(
-                    update(work).where(*conditions).values(**values).returning(work)
-                )
-            )
+            (await session.execute(move_work(*conditions, **values).returning(work)))
             .mappings()
             .first()
         )
@@ -1055,7 +1082,7 @@ class WorkRepository:
             )
             return dict(row)
 
-    async def enqueue(
+    async def enqueue(  # noqa: C901
         self,
         conversation_id: str,
         generation: int,
@@ -1154,24 +1181,18 @@ class WorkRepository:
                 raise WorkConflict("work_input_conflict")
             if resume is not None and row["state"] == "pending":
                 updated = await session.scalar(
-                    update(work)
-                    .where(
+                    move_work(
                         work.c.id == work_id,
                         work.c.conversation_id == conversation_id,
                         work.c.generation == generation,
                         work.c.state.not_in(("completed", "cancelled")),
                         func.json_extract(work.c.checkpoint_json, "$.archived").is_(None),
-                    )
-                    .values(
                         state="queued",
                         reason="explicit_resume",
                         checkpoint_json=func.json_remove(
                             work.c.checkpoint_json, "$.accepted_control"
                         ),
-                        revision=work.c.revision + 1,
-                        updated=time.time(),
-                    )
-                    .returning(work.c.id)
+                    ).returning(work.c.id)
                 )
                 if updated is None:
                     raise WorkConflict("work_resume_obsolete")
@@ -1281,20 +1302,15 @@ class WorkRepository:
                     [{"work_id": work_id, "sha256": digest} for digest in blobs],
                 )
             await session.execute(
-                update(work)
-                .where(
+                move_work(
                     work.c.id.in_(
                         select(inputs.c.work_id).where(
                             inputs.c.id == identity, inputs.c.ready.is_(True)
                         )
                     ),
                     work.c.state.in_(("waiting_external", "waiting_user")),
-                )
-                .values(
                     state="queued",
                     reason="input_prepared",
-                    updated=time.time(),
-                    revision=work.c.revision + 1,
                 )
             )
         return True
@@ -1423,25 +1439,20 @@ class WorkRepository:
         await session.execute(
             update(scope).where(scope.c.conversation_id == conversation_id).values(**values)
         )
-        # Only the open Work this boundary cancels; finished workers keep their rows.
+        # Only the open Work this boundary cancels, read from the open-Work index;
+        # finished Work and their workers keep their rows.
+        cancelled = select(work.c.id).where(work.c.conversation_id == conversation_id, OPEN_WORK)
         await session.execute(
             update(children)
-            .where(
-                children.c.work_id.in_(
-                    select(work.c.id).where(work.c.conversation_id == conversation_id, OPEN_WORK)
-                )
-            )
+            .where(children.c.work_id.in_(cancelled))
             .values(owner=None, lease_until=0, cancel_epoch=children.c.cancel_epoch + 1)
         )
         await session.execute(
-            update(work)
-            .where(work.c.conversation_id == conversation_id, OPEN_WORK)
-            .values(
+            move_work(
+                work.c.id.in_(cancelled),
                 state="cancelled",
                 reason="hard_boundary",
                 checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
-                revision=work.c.revision + 1,
-                updated=time.time(),
             )
         )
         await session.execute(
@@ -1519,9 +1530,21 @@ class WorkRepository:
             .where(work.c.conversation_id == conversation_id)
             .values(parent_work_id=None)
         )
+        # Deleting the Work cascades its media references; only blobs they held can
+        # become unreferenced here.
+        held = list(
+            await session.scalars(
+                select(media_refs.c.sha256).where(media_refs.c.work_id.in_(identities)).distinct()
+            )
+        )
         await session.execute(delete(work).where(work.c.conversation_id == conversation_id))
         await session.execute(
-            delete(media).where(media.c.sha256.not_in(select(media_refs.c.sha256)))
+            delete(media).where(
+                media.c.sha256.in_(
+                    select(func.json_each(json.dumps(held)).table_valued("value").c.value)
+                ),
+                media.c.sha256.not_in(select(media_refs.c.sha256)),
+            )
         )
         await session.execute(delete(scope).where(scope.c.conversation_id == conversation_id))
 
@@ -1876,7 +1899,7 @@ class WorkRepository:
                 )
             return results
 
-    async def repair_abandoned_inputs(self, process_id: str) -> None:
+    async def repair_abandoned_inputs(self, process_id: str) -> None:  # noqa: C901
         from yuki.conversation.ordinary_admission import (
             OrdinaryAdmissionConflict,
             OrdinaryAdmissionDuplicate,
@@ -2010,17 +2033,12 @@ class WorkRepository:
             if changed is None or changed.work_id is None:
                 return
             await session.execute(
-                update(work)
-                .where(
+                move_work(
                     work.c.id == changed.work_id,
                     work.c.state == "waiting_external",
                     work.c.reason == "work_input_preparing",
-                )
-                .values(
                     state="queued",
                     reason="input_preparation_cleared",
-                    revision=work.c.revision + 1,
-                    updated=time.time(),
                 )
             )
 
@@ -2200,6 +2218,7 @@ class WorkRepository:
                 effects.c.work_id == identity,
                 effects.c.work_id.in_(
                     select(work.c.id).where(
+                        work.c.id == identity,
                         work.c.state.not_in(TERMINAL),
                         work.c.generation
                         == select(CanonicalConversationModel.generation)
@@ -2232,143 +2251,6 @@ class WorkRepository:
 
         return effects.c.work_id.in_(descendants(identity, include_self=True))
 
-    @staticmethod
-    def _lifecycle_role_clause() -> Any:
-        # Only an explicit JSON boolean false proves an observation. Legacy
-        # missing/null roles remain conservative, rather than inventing safety.
-        return (
-            func.coalesce(
-                func.json_type(effects.c.receipt_json, "$.outcome.side_effecting"), "missing"
-            )
-            != "false"
-        )
-
-    @staticmethod
-    def _known_native_final_clause() -> Any:
-        receipt = effects.c.receipt_json
-
-        def field_type(name: str) -> Any:
-            return func.coalesce(func.json_type(receipt, "$." + name), "missing")
-
-        domain = and_(
-            effects.c.kind == "final",
-            field_type("outcome") == "missing",
-            field_type("result") == "missing",
-            field_type("status") == "missing",
-            field_type("ok") == "missing",
-        )
-        accepted = and_(
-            effects.c.state == "accepted",
-            field_type("transport_accepted") == "true",
-            field_type("error") == "missing",
-            field_type("pending").in_(("missing", "false")),
-            field_type("uncertain").in_(("missing", "false")),
-            field_type("executed").in_(("missing", "true")),
-            field_type("mutation_committed").in_(("missing", "true")),
-        )
-        refused = and_(
-            effects.c.state == "failed",
-            field_type("error") == "text",
-            func.coalesce(func.json_extract(receipt, "$.error"), "") == "delivery_not_dispatched",
-            field_type("executed") == "false",
-            field_type("mutation_committed") == "false",
-            field_type("transport_accepted") == "missing",
-            field_type("pending").in_(("missing", "false")),
-            field_type("uncertain").in_(("missing", "false")),
-        )
-        return and_(domain, or_(accepted, refused))
-
-    @staticmethod
-    def _unknown_historical_outcome_clause() -> Any:
-        receipt = effects.c.receipt_json
-        kind = func.coalesce(func.json_type(receipt, "$.outcome"), "missing")
-        value = func.json_extract(receipt, "$.outcome")
-        absent = or_(kind.in_(("missing", "null")), value == "{}")
-        malformed: list[Any] = [~kind.in_(("object", "missing", "null"))]
-        for field in (
-            "ok",
-            "pending",
-            "uncertain",
-            "side_effecting",
-            "executed",
-            "retryable",
-            "mutation_committed",
-        ):
-            allowed = (
-                ("missing", "true", "false", "null")
-                if field == "mutation_committed"
-                else ("missing", "true", "false")
-            )
-            malformed.append(
-                ~func.coalesce(func.json_type(receipt, "$.outcome." + field), "missing").in_(
-                    allowed
-                )
-            )
-        malformed.append(
-            ~func.coalesce(func.json_type(receipt, "$.outcome.status"), "missing").in_(
-                ("missing", "null", "text")
-            )
-        )
-        meaningful = or_(
-            func.coalesce(func.json_type(receipt, "$.outcome.ok"), "missing").in_(
-                ("true", "false")
-            ),
-            func.coalesce(func.json_type(receipt, "$.outcome.pending"), "missing") == "true",
-            func.coalesce(func.json_type(receipt, "$.outcome.uncertain"), "missing") == "true",
-            func.coalesce(func.json_type(receipt, "$.outcome.side_effecting"), "missing")
-            == "false",
-        )
-        malformed.append(and_(~absent, ~meaningful))
-        # Migration 0101 gave every legacy receipt a canonical outcome; one that
-        # is still absent (other than an exact final transport receipt) is unknown.
-        return and_(
-            ~WorkRepository._known_native_final_clause(),
-            or_(*malformed, absent),
-        )
-
-    @staticmethod
-    def _unresolved_clause(*, pending: bool = True, uncertain: bool = True) -> Any:
-        clauses = []
-        if pending:
-            clauses.append(
-                or_(
-                    func.json_extract(effects.c.receipt_json, "$.outcome.pending") == 1,
-                    func.json_extract(effects.c.receipt_json, "$.outcome.status").in_(
-                        ("running", "queued", "waiting")
-                    ),
-                )
-            )
-        if uncertain:
-            clauses.extend(
-                (
-                    func.json_extract(effects.c.receipt_json, "$.outcome.uncertain") == 1,
-                    func.json_extract(effects.c.receipt_json, "$.outcome.status").in_(
-                        ("unknown", "uncertain")
-                    ),
-                    and_(
-                        effects.c.state.in_(("prepared", "unknown")),
-                    ),
-                )
-            )
-        malformed = WorkRepository._unknown_historical_outcome_clause()
-        if uncertain:
-            clauses.append(malformed)
-        unresolved = or_(*clauses) if clauses else false()
-        # A versioned intent whose T2 never committed was never dispatched: it is
-        # not an unknown effect. Legacy prepared rows keep the conservative fence.
-        never_dispatched = and_(
-            effects.c.state == "prepared",
-            # NULL-safe: a legacy row without metadata must stay inside the fence.
-            func.coalesce(func.json_extract(effects.c.receipt_json, "$.invocation.version"), 0)
-            == 1,
-            func.coalesce(
-                func.json_extract(effects.c.receipt_json, "$.invocation.dispatch_started"), 1
-            )
-            == 0,
-        )
-        unresolved = and_(unresolved, ~never_dispatched)
-        return and_(or_(WorkRepository._lifecycle_role_clause(), malformed), unresolved)
-
     async def effect_evidence(
         self,
         lease: WorkLease,
@@ -2378,6 +2260,17 @@ class WorkRepository:
         limit: int | None = None,
     ) -> list[dict[str, Any]]:
         """Exact durable facts; callers must not use a presentation page as completeness."""
+        scope = [self._effect_scope(identity)]
+        if only_unresolved:
+            scope.append(UNRESOLVED_EFFECT)
+        facts = select(
+            effects.c.effect_key,
+            effects.c.work_id,
+            effects.c.state,
+            effects.c.kind,
+            effects.c.receipt_json,
+        )
+        newest = (effects.c.updated.desc(), effects.c.effect_key.desc())
         result: list[dict[str, Any]] = []
         cursor = ""
         async with self.database.read_session() as session:
@@ -2386,22 +2279,19 @@ class WorkRepository:
             ):
                 raise WorkConflict("work_activation_obsolete")
             while True:
-                query = select(
-                    effects.c.effect_key,
-                    effects.c.work_id,
-                    effects.c.state,
-                    effects.c.kind,
-                    effects.c.receipt_json,
-                ).where(self._effect_scope(identity))
-                if only_unresolved:
-                    query = query.where(self._unresolved_clause())
                 if limit is not None:
-                    query = query.order_by(
-                        effects.c.updated.desc(), effects.c.effect_key.desc()
-                    ).limit(limit)
+                    # Rank keys on the covering index; read only the ranked receipts.
+                    ranked = (
+                        select(effects.c.effect_key)
+                        .where(*scope)
+                        .order_by(*newest)
+                        .limit(limit)
+                        .correlate(None)
+                    )
+                    query = facts.where(effects.c.effect_key.in_(ranked)).order_by(*newest)
                 else:
                     query = (
-                        query.where(effects.c.effect_key > cursor)
+                        facts.where(*scope, effects.c.effect_key > cursor)
                         .order_by(effects.c.effect_key)
                         .limit(128)
                     )
@@ -2421,7 +2311,7 @@ class WorkRepository:
                     break
         return result
 
-    async def resolve_run_effects(
+    async def resolve_run_effects(  # noqa: C901, PLR0912
         self,
         lease: WorkLease,
         identity: str,
@@ -2470,7 +2360,7 @@ class WorkRepository:
                             .where(
                                 effects.c.work_id == identity,
                                 target,
-                                self._lifecycle_role_clause(),
+                                lifecycle_role_clause(),
                                 effects.c.effect_key > cursor,
                             )
                             .order_by(effects.c.effect_key)
@@ -2534,7 +2424,7 @@ class WorkRepository:
                         .values(receipt_json=next_json, updated=time.time())
                     )
 
-    async def record_effect(
+    async def record_effect(  # noqa: C901, PLR0912
         self,
         key: str,
         state: str,

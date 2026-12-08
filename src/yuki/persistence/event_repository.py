@@ -345,7 +345,7 @@ class EventLedgerRepository:
             conditions.append(ChatEventModel.event_kind == event_kind)
         return conditions
 
-    async def query_history(
+    async def query_history(  # noqa: C901, PLR0912
         self,
         *,
         conversation_id: str | tuple[str, ...],

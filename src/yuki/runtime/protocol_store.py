@@ -56,11 +56,11 @@ async def _finish_thread[T](call: Callable[..., T], *args: Any) -> T:
                 await asyncio.shield(worker)
             except asyncio.CancelledError:
                 continue
-            except Exception:
+            except Exception:  # noqa: BLE001
                 break  # Retrieve the worker failure below without replacing cancellation.
         try:
             worker.result()
-        except Exception as cleanup:
+        except Exception as cleanup:  # noqa: BLE001
             original.add_note(f"protocol_thread_cleanup_failed:{type(cleanup).__name__}")
         raise
 

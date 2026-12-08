@@ -147,7 +147,7 @@ def calls_by_name(
     return False
 
 
-def evaluate_message(
+def evaluate_message(  # noqa: C901
     message: InboundMessage,
     settings: Settings,
     *,

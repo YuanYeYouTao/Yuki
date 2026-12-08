@@ -447,7 +447,7 @@ class CommandReceiptRepository:
             return _problem(require_cacheable_problem(receipt.problem_code))
         raise ControlCommandError(_problem(ProblemCode.STATE_MISMATCH))
 
-    def _require_receipt_lifecycle(
+    def _require_receipt_lifecycle(  # noqa: C901
         self,
         receipt: ControlCommandReceiptModel,
         *,
@@ -527,7 +527,7 @@ class CommandReceiptRepository:
         except (TypeError, json.JSONDecodeError) as exc:
             raise ControlCommandError(_problem(ProblemCode.STATE_MISMATCH)) from exc
 
-    async def _result_from_success_receipt(
+    async def _result_from_success_receipt(  # noqa: C901
         self,
         session: AsyncSession,
         receipt: ControlCommandReceiptModel,
