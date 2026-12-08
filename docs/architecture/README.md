@@ -2,7 +2,7 @@
 
 开发先读[共同开发约束](development-contract.md)，再读涉及模块。下表是现行源码合同；发现源码不符合合同，记录具体缺口，不把历史设计或验收结论当成现行实现。
 
-本入口跟随当前源码：迁移 head 为 `0173`，Plugin API 为 `9.0`，个人 Client API revision 为 `15`；Main 工具声明以当前完整 manifest 为准。4.0 发行范围见 [4.0.0 发布说明](../releases/v4.0.0.md)、[4.0.2 发布说明](../releases/v4.0.2.md) 与 [4.0.2 升级指南](../upgrade-4.0.2.md)，两套完整评测见 [benchmark 报告](../benchmarks/2026-10-20-yuki-flash-1017/README.md)，前一发行见 [3.9.0 发布说明](../releases/v3.9.0.md) 与[升级指南](../upgrade-3.9.0.md)。
+本入口跟随当前源码：迁移 head 为 `0174`，Plugin API 为 `9.0`，个人 Client API revision 为 `15`；Main 工具声明以当前完整 manifest 为准。4.0 发行范围见 [4.0.0 发布说明](../releases/v4.0.0.md)、[4.0.2 发布说明](../releases/v4.0.2.md) 与 [4.0.2 升级指南](../upgrade-4.0.2.md)，两套完整评测见 [benchmark 报告](../benchmarks/2026-10-20-yuki-flash-1017/README.md)，前一发行见 [3.9.0 发布说明](../releases/v3.9.0.md) 与[升级指南](../upgrade-3.9.0.md)。
 
 | 现行文档 | 范围 |
 | --- | --- |

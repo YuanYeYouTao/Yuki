@@ -23,7 +23,6 @@ from sqlalchemy import (
     case,
     column,
     delete,
-    false,
     func,
     literal,
     literal_column,
@@ -43,6 +42,7 @@ from yuki.conversation.canonical_db_models import (
 from yuki.domain.messages import ChatImage
 from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.unit_of_work import optional_session
+from yuki.runtime.effect_schema import UNRESOLVED_EFFECT, lifecycle_role_clause
 from yuki.runtime.subagent_schema import children, media, media_refs
 from yuki.runtime.work_query_schema import OPEN_WORK
 from yuki.runtime.work_recovery_schema import recovery
@@ -2254,143 +2254,6 @@ class WorkRepository:
 
         return effects.c.work_id.in_(descendants(identity, include_self=True))
 
-    @staticmethod
-    def _lifecycle_role_clause() -> Any:
-        # Only an explicit JSON boolean false proves an observation. Legacy
-        # missing/null roles remain conservative, rather than inventing safety.
-        return (
-            func.coalesce(
-                func.json_type(effects.c.receipt_json, "$.outcome.side_effecting"), "missing"
-            )
-            != "false"
-        )
-
-    @staticmethod
-    def _known_native_final_clause() -> Any:
-        receipt = effects.c.receipt_json
-
-        def field_type(name: str) -> Any:
-            return func.coalesce(func.json_type(receipt, "$." + name), "missing")
-
-        domain = and_(
-            effects.c.kind == "final",
-            field_type("outcome") == "missing",
-            field_type("result") == "missing",
-            field_type("status") == "missing",
-            field_type("ok") == "missing",
-        )
-        accepted = and_(
-            effects.c.state == "accepted",
-            field_type("transport_accepted") == "true",
-            field_type("error") == "missing",
-            field_type("pending").in_(("missing", "false")),
-            field_type("uncertain").in_(("missing", "false")),
-            field_type("executed").in_(("missing", "true")),
-            field_type("mutation_committed").in_(("missing", "true")),
-        )
-        refused = and_(
-            effects.c.state == "failed",
-            field_type("error") == "text",
-            func.coalesce(func.json_extract(receipt, "$.error"), "") == "delivery_not_dispatched",
-            field_type("executed") == "false",
-            field_type("mutation_committed") == "false",
-            field_type("transport_accepted") == "missing",
-            field_type("pending").in_(("missing", "false")),
-            field_type("uncertain").in_(("missing", "false")),
-        )
-        return and_(domain, or_(accepted, refused))
-
-    @staticmethod
-    def _unknown_historical_outcome_clause() -> Any:
-        receipt = effects.c.receipt_json
-        kind = func.coalesce(func.json_type(receipt, "$.outcome"), "missing")
-        value = func.json_extract(receipt, "$.outcome")
-        absent = or_(kind.in_(("missing", "null")), value == "{}")
-        malformed: list[Any] = [~kind.in_(("object", "missing", "null"))]
-        for field in (
-            "ok",
-            "pending",
-            "uncertain",
-            "side_effecting",
-            "executed",
-            "retryable",
-            "mutation_committed",
-        ):
-            allowed = (
-                ("missing", "true", "false", "null")
-                if field == "mutation_committed"
-                else ("missing", "true", "false")
-            )
-            malformed.append(
-                ~func.coalesce(func.json_type(receipt, "$.outcome." + field), "missing").in_(
-                    allowed
-                )
-            )
-        malformed.append(
-            ~func.coalesce(func.json_type(receipt, "$.outcome.status"), "missing").in_(
-                ("missing", "null", "text")
-            )
-        )
-        meaningful = or_(
-            func.coalesce(func.json_type(receipt, "$.outcome.ok"), "missing").in_(
-                ("true", "false")
-            ),
-            func.coalesce(func.json_type(receipt, "$.outcome.pending"), "missing") == "true",
-            func.coalesce(func.json_type(receipt, "$.outcome.uncertain"), "missing") == "true",
-            func.coalesce(func.json_type(receipt, "$.outcome.side_effecting"), "missing")
-            == "false",
-        )
-        malformed.append(and_(~absent, ~meaningful))
-        # Migration 0101 gave every legacy receipt a canonical outcome; one that
-        # is still absent (other than an exact final transport receipt) is unknown.
-        return and_(
-            ~WorkRepository._known_native_final_clause(),
-            or_(*malformed, absent),
-        )
-
-    @staticmethod
-    def _unresolved_clause(*, pending: bool = True, uncertain: bool = True) -> Any:
-        clauses = []
-        if pending:
-            clauses.append(
-                or_(
-                    func.json_extract(effects.c.receipt_json, "$.outcome.pending") == 1,
-                    func.json_extract(effects.c.receipt_json, "$.outcome.status").in_(
-                        ("running", "queued", "waiting")
-                    ),
-                )
-            )
-        if uncertain:
-            clauses.extend(
-                (
-                    func.json_extract(effects.c.receipt_json, "$.outcome.uncertain") == 1,
-                    func.json_extract(effects.c.receipt_json, "$.outcome.status").in_(
-                        ("unknown", "uncertain")
-                    ),
-                    and_(
-                        effects.c.state.in_(("prepared", "unknown")),
-                    ),
-                )
-            )
-        malformed = WorkRepository._unknown_historical_outcome_clause()
-        if uncertain:
-            clauses.append(malformed)
-        unresolved = or_(*clauses) if clauses else false()
-        # A versioned intent whose T2 never committed was never dispatched: it is
-        # not an unknown effect. Legacy prepared rows keep the conservative fence.
-        never_dispatched = and_(
-            effects.c.state == "prepared",
-            # NULL-safe: a legacy row without metadata must stay inside the fence.
-            func.coalesce(func.json_extract(effects.c.receipt_json, "$.invocation.version"), 0)
-            == 1,
-            func.coalesce(
-                func.json_extract(effects.c.receipt_json, "$.invocation.dispatch_started"), 1
-            )
-            == 0,
-        )
-        unresolved = and_(unresolved, ~never_dispatched)
-        return and_(or_(WorkRepository._lifecycle_role_clause(), malformed), unresolved)
-
     async def effect_evidence(
         self,
         lease: WorkLease,
@@ -2400,6 +2263,17 @@ class WorkRepository:
         limit: int | None = None,
     ) -> list[dict[str, Any]]:
         """Exact durable facts; callers must not use a presentation page as completeness."""
+        scope = [self._effect_scope(identity)]
+        if only_unresolved:
+            scope.append(UNRESOLVED_EFFECT)
+        facts = select(
+            effects.c.effect_key,
+            effects.c.work_id,
+            effects.c.state,
+            effects.c.kind,
+            effects.c.receipt_json,
+        )
+        newest = (effects.c.updated.desc(), effects.c.effect_key.desc())
         result: list[dict[str, Any]] = []
         cursor = ""
         async with self.database.read_session() as session:
@@ -2408,22 +2282,19 @@ class WorkRepository:
             ):
                 raise WorkConflict("work_activation_obsolete")
             while True:
-                query = select(
-                    effects.c.effect_key,
-                    effects.c.work_id,
-                    effects.c.state,
-                    effects.c.kind,
-                    effects.c.receipt_json,
-                ).where(self._effect_scope(identity))
-                if only_unresolved:
-                    query = query.where(self._unresolved_clause())
                 if limit is not None:
-                    query = query.order_by(
-                        effects.c.updated.desc(), effects.c.effect_key.desc()
-                    ).limit(limit)
+                    # Rank keys on the covering index; read only the ranked receipts.
+                    ranked = (
+                        select(effects.c.effect_key)
+                        .where(*scope)
+                        .order_by(*newest)
+                        .limit(limit)
+                        .correlate(None)
+                    )
+                    query = facts.where(effects.c.effect_key.in_(ranked)).order_by(*newest)
                 else:
                     query = (
-                        query.where(effects.c.effect_key > cursor)
+                        facts.where(*scope, effects.c.effect_key > cursor)
                         .order_by(effects.c.effect_key)
                         .limit(128)
                     )
@@ -2492,7 +2363,7 @@ class WorkRepository:
                             .where(
                                 effects.c.work_id == identity,
                                 target,
-                                self._lifecycle_role_clause(),
+                                lifecycle_role_clause(),
                                 effects.c.effect_key > cursor,
                             )
                             .order_by(effects.c.effect_key)

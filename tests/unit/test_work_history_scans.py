@@ -12,7 +12,15 @@ Failure cases written before the changes:
   table instead of the purged Work's references;
 * domain receipt binding: an open current Work's dispatched intent is not bound; a finished
   Work's intent is bound; the binding builds the list of every open Work in the database
-  instead of reading its own Work row.
+  instead of reading its own Work row;
+* effect evidence: the unresolved read misses a fact of the tree that is pending, queued,
+  uncertain, unknown, dispatched but unreceipted, a legacy prepared intent, or malformed
+  or absent, or returns a resolved fact, an undispatched intent, an observation, an exact
+  final transport receipt or another tree's fact; it loses or repeats a fact across its
+  128-row pages or changes their order; the recent read returns other facts or another
+  order than the newest by (updated, key); the unresolved read evaluates every historical
+  receipt instead of the unresolved index, and the recent read sorts whole receipts
+  instead of ranking keys on the covering index.
 
 Plans come from the statements the real calls issue, explained on the same database.
 """
@@ -258,3 +266,128 @@ async def test_domain_receipt_binds_through_its_own_work_row(database, tmp_path)
     with pytest.raises(WorkConflict, match="effect_domain_reference_conflict"):
         async with database.immediate_session() as writer:
             await WorkRepository.bind_domain_receipt(writer, root["id"], "late-call", "social:x")
+
+
+_SETTLED = {
+    "ok": True,
+    "pending": False,
+    "uncertain": False,
+    "status": "succeeded",
+    "side_effecting": True,
+    "executed": True,
+    "mutation_committed": True,
+}
+# name: (kind, state, receipt, unresolved)
+EFFECT_CASES = {
+    "settled": ("tool", "accepted", {"outcome": _SETTLED}, False),
+    "observation": ("tool", "accepted", {"outcome": {**_SETTLED, "side_effecting": False}}, False),
+    "pending": (
+        "tool",
+        "accepted",
+        {"outcome": {"ok": False, "pending": True, "status": "running", "side_effecting": True}},
+        True,
+    ),
+    "queued": ("tool", "accepted", {"outcome": {"ok": False, "status": "queued"}}, True),
+    "waiting": ("tool", "accepted", {"outcome": {"ok": False, "status": "waiting"}}, True),
+    "uncertain": (
+        "tool",
+        "accepted",
+        {"outcome": {"ok": False, "uncertain": True, "side_effecting": True}},
+        True,
+    ),
+    "status-unknown": ("tool", "accepted", {"outcome": {"ok": False, "status": "unknown"}}, True),
+    "observed-pending": (
+        "tool",
+        "accepted",
+        {"outcome": {"ok": False, "pending": True, "status": "running", "side_effecting": False}},
+        False,
+    ),
+    "dispatched": (
+        "tool",
+        "prepared",
+        {"invocation": {"version": 1, "revision": 1, "dispatch_started": True}},
+        True,
+    ),
+    "undispatched": (
+        "tool",
+        "prepared",
+        {"invocation": {"version": 1, "revision": 0, "dispatch_started": False}},
+        False,
+    ),
+    "legacy-prepared": ("tool", "prepared", {}, True),
+    "unknown-state": ("tool", "unknown", {"outcome": _SETTLED}, True),
+    "malformed": ("tool", "accepted", {"outcome": {"ok": "yes", "side_effecting": False}}, True),
+    "absent": ("tool", "accepted", {"result": "done"}, True),
+    "empty-outcome": ("tool", "accepted", {"outcome": {}}, True),
+    "meaningless": ("tool", "accepted", {"outcome": {"status": "succeeded"}}, True),
+    "final-transport": ("final", "accepted", {"transport_accepted": True}, False),
+    "final-refused": (
+        "final",
+        "failed",
+        {"error": "delivery_not_dispatched", "executed": False, "mutation_committed": False},
+        False,
+    ),
+}
+
+
+async def test_effect_evidence_reads_only_the_rows_each_caller_needs(database, tmp_path):
+    env = await social_env(database, tmp_path)
+    conversation = env.context.conversation_id
+    repo = WorkRepository(database)
+    lease = await repo.acquire(conversation, 1)
+    assert lease is not None
+    root = (await repo.accept(lease, source_key="tree", source=message_source(), goal="g"))["id"]
+    rows, unresolved, updated = [], set(), {}
+
+    def add(owner, key, case, stamp):
+        kind, state, receipt, open_fact = EFFECT_CASES[case]
+        rows.append(
+            dict(
+                effect_key=key,
+                work_id=owner,
+                kind=kind,
+                state=state,
+                receipt_json=json.dumps(receipt),
+                created=1.0,
+                updated=stamp,
+            )
+        )
+        if owner != "outsider":
+            updated[key] = stamp
+            if open_fact:
+                unresolved.add(key)
+
+    for owner in (root, "child", "outsider"):
+        for n, case in enumerate(EFFECT_CASES):
+            add(owner, f"{owner}:{case}", case, float(1000 + n // 3))
+    for n in range(300):
+        add(root, f"{root}:history:{n:04d}", "settled", float(n // 2))
+    for n in range(150):
+        add("child", f"child:running:{n:04d}", "pending", float(n // 2))
+    async with database.immediate_session() as writer:
+        await writer.execute(
+            insert(work),
+            [
+                _work("child", conversation, 1, "completed", root),
+                _work("outsider", conversation, 1, "running"),
+            ],
+        )
+        await writer.execute(insert(effects), rows)
+
+    history = await repo.effect_evidence(lease, root)
+    assert len(history) == len(updated)
+    with _issued(database) as open_statements:
+        open_facts = await repo.effect_evidence(lease, root, only_unresolved=True)
+    assert [fact["effect_key"] for fact in open_facts] == sorted(unresolved)
+    assert open_facts == [fact for fact in history if fact["effect_key"] in unresolved]
+    newest = sorted(history, key=lambda fact: (updated[fact["effect_key"]], fact["effect_key"]))
+    for limit in (1, 32, 64, 1000):
+        with _issued(database) as recent_statements:
+            recent = await repo.effect_evidence(lease, root, limit=limit)
+        assert recent == newest[::-1][:limit]
+
+    prefix = "WITH RECURSIVE work_descendants"
+    plan = _plan(database, open_statements, prefix)
+    assert any("ix_runtime_effects_work_unresolved" in step for step in plan), plan
+    plan = _plan(database, recent_statements, prefix)
+    assert any("COVERING INDEX" in step and "work_updated" in step for step in plan), plan
