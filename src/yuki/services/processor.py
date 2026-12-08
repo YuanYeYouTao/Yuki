@@ -290,14 +290,15 @@ class OrdinaryParticipationService(Protocol):
 
 
 @dataclass(slots=True)
-class _ObservedHumanTurn:
+class _HumanTurn:
+    """A newly ledgered human message; observed ones also cache their preparation."""
+
     message: InboundMessage
     sender: OutboundSender
     profile: UserProfileSnapshot
     record: EventRecord
     snapshot: ConversationTurnSnapshot
     token: TurnToken
-    created: bool
     has_media_input: bool
     audio: AudioInput | None = None
     ordinary_reason: OrdinaryReason | None = None
@@ -332,6 +333,11 @@ def _input_content(message: InboundMessage, text: str) -> str:
 def _audio_failed(audio: AudioInput, text: str, has_media_input: bool) -> bool:
     """Voice was the only input and none of it was transcribed."""
     return bool(audio.error and not audio.transcript and not has_media_input and not text.strip())
+
+
+def _write_outcome_open(error: BaseException) -> bool:
+    """A failed write that may have committed: its effect is someone else's to settle."""
+    return write_failure_phase(error) is not None and write_failure_committed(error) is not False
 
 
 def _same_input_source(expected: EventRecord, current: EventRecord | None) -> bool:
@@ -402,7 +408,7 @@ class MessageProcessor:
         self._ledger = ledger
         self.ordinary_admissions = OrdinaryAdmissionRepository(database)
         self._participation: OrdinaryParticipationService | None = None
-        self._observed_human_turns: OrderedDict[int, _ObservedHumanTurn] = OrderedDict()
+        self._observed_human_turns: OrderedDict[int, _HumanTurn] = OrderedDict()
         self._ordinary_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         self._people = people
         self._memory_worker = memory_worker
@@ -455,7 +461,7 @@ class MessageProcessor:
 
     async def _promote_observed_input(
         self,
-        observed: _ObservedHumanTurn,
+        observed: _HumanTurn,
         binding: OrdinaryParticipationBinding | None,
         *,
         reason: OrdinaryReason,
@@ -521,30 +527,21 @@ class MessageProcessor:
             )
         if token is None:
             return ProcessResult(False, reason="ordinary_busy_or_superseded")
-        snapshot = replace(observed.snapshot, coordinator_version=token.version)
         with self._chat.pin_model_runtime():
             return await self._prepare_foreground(
-                observed.message,
-                observed.sender,
-                observed.profile,
-                observed.record,
-                snapshot,
+                observed,
                 token,
                 runtime,
                 PolicyDecision(True, observed.message.text, reason=reason),
-                None,
-                observed.created,
-                observed.has_media_input,
                 binding,
                 time.perf_counter(),
                 input_only=input_only,
                 defer_new_main=defer_new_main,
-                observed=observed,
             )
 
     async def _defer_ordinary(
         self,
-        observed: _ObservedHumanTurn,
+        observed: _HumanTurn,
         binding: OrdinaryParticipationBinding | None,
         reason: OrdinaryReason,
     ) -> ProcessResult:
@@ -901,14 +898,13 @@ class MessageProcessor:
                         )
                         return ProcessResult(True, int(sent), "asr_" + audio.error)
                     await self._enqueue_memory(record)
-                observed = _ObservedHumanTurn(
+                observed = _HumanTurn(
                     message,
                     sender,
                     profile,
                     record,
                     turn_snapshot,
                     turn_token,
-                    created,
                     has_media_input,
                     audio=audio if deferred_open else None,
                 )
@@ -959,24 +955,20 @@ class MessageProcessor:
                     record.id, record=record, runtime=runtime_snapshot
                 )
         return await self._prepare_foreground(
-            message,
-            sender,
-            profile,
-            record,
-            turn_snapshot,
+            _HumanTurn(
+                message, sender, profile, record, turn_snapshot, turn_token, has_media_input
+            ),
             turn_token,
             runtime_snapshot,
             decision,
-            direct_match,
-            created,
-            has_media_input,
             binding,
             started,
+            direct_match=direct_match,
         )
 
     async def _prepare_human_input(
         self,
-        observed: _ObservedHumanTurn | None,
+        observed: _HumanTurn | None,
         message: InboundMessage,
         sender: OutboundSender,
         record: EventRecord,
@@ -994,7 +986,7 @@ class MessageProcessor:
             audio = observed.audio
         if audio is None:
             record, audio = await self._prepare_audio_source(message, sender, record, snapshot)
-            if observed is not None and observed.created:
+            if observed is not None:
                 await self._enqueue_memory(record)
         if not content:
             if audio.transcript:
@@ -1177,24 +1169,19 @@ class MessageProcessor:
 
     async def _prepare_foreground(
         self,
-        message: InboundMessage,
-        sender: OutboundSender,
-        profile: UserProfileSnapshot,
-        record: EventRecord,
-        turn_snapshot: ConversationTurnSnapshot,
+        turn: _HumanTurn,
         turn_token: TurnToken,
         runtime_snapshot: RuntimeConfigSnapshot,
         decision: PolicyDecision,
-        direct_match: DirectCommandMatch | None,
-        created: bool,
-        has_media_input: bool,
         binding: OrdinaryParticipationBinding | None,
         started: float,
         *,
+        direct_match: DirectCommandMatch | None = None,
         input_only: bool = False,
         defer_new_main: bool = False,
-        observed: _ObservedHumanTurn | None = None,
     ) -> ProcessResult:
+        message, sender, profile, record = turn.message, turn.sender, turn.profile, turn.record
+        turn_snapshot = replace(turn.snapshot, coordinator_version=turn_token.version)
         async with self._ordinary_locks.setdefault(record.id, asyncio.Lock()):
             if await self.ordinary_admissions.get(record.id) is not None:
                 return ProcessResult(False, reason="ordinary_already_admitted")
@@ -1202,8 +1189,6 @@ class MessageProcessor:
             # It is not a new foreground turn, so newer messages neither cancel nor
             # supersede it; rate, ASR, media and text limits still apply.
             identity = message.scope()
-            if observed is None:
-                observed = self._observed_human_turns.get(record.id)
             coordinator_key = turn_snapshot.scope_key
             event_key = build_event_key(message, identity.key)
             if not defer_new_main:
@@ -1264,23 +1249,9 @@ class MessageProcessor:
             work_input_id: int | None = None
             prepared: PreparedOrdinaryAdmission | None
 
-            async def abandon(exc: Exception) -> ProcessResult:
-                """Drop this unadmitted input; a write whose outcome is open propagates."""
-                if (
-                    write_failure_phase(exc) is not None
-                    and write_failure_committed(exc) is not False
-                ):
-                    raise exc
-                if isinstance(exc, OrdinaryAdmissionDuplicate):
-                    return ProcessResult(False, reason="ordinary_already_admitted")
-                await self._chat.discard_work_input(work_input_id)
-                if isinstance(exc, OrdinaryAdmissionConflict):
-                    return ProcessResult(False, reason="ordinary_source_changed")
-                return ProcessResult(True, reason="turn_interrupted")
-
             async def prepare_source(*, existing_work: bool) -> PreparedOrdinaryAdmission | None:
                 nonlocal record, audio, prepared
-                cached = observed.prepared_input if observed is not None else None
+                cached = turn.prepared_input
                 async with (
                     nullcontext()
                     if existing_work
@@ -1288,12 +1259,8 @@ class MessageProcessor:
                 ):
                     if cached is not None and _same_input_source(cached.record, record):
                         record, audio = cached.record, cached.audio
-                    elif (
-                        observed is not None
-                        and observed.audio is not None
-                        and _same_input_source(observed.record, record)
-                    ):
-                        audio = observed.audio
+                    elif turn.audio is not None and _same_input_source(turn.record, record):
+                        audio = turn.audio
                     else:
                         record, audio = await self._prepare_audio_source(
                             message,
@@ -1302,9 +1269,9 @@ class MessageProcessor:
                             turn_snapshot,
                             turn_token=None if existing_work else turn_token,
                         )
-                if _audio_failed(audio, decision.content or message.text, has_media_input):
+                if _audio_failed(audio, decision.content or message.text, turn.has_media_input):
                     return None
-                if cached is None and created:
+                if cached is None:
                     await self._enqueue_memory(record)
                 if is_overlong:
                     prepared = None
@@ -1314,6 +1281,9 @@ class MessageProcessor:
                 )
                 return prepared
 
+            # The staged input stays this call's until an admission or its Work takes
+            # it over; every other exit, failures included, discards it.
+            owns_input = True
             try:
                 prepared = self.ordinary_admissions.prepare(
                     record, turn_snapshot.generation, turn_token.version, reason=decision.reason
@@ -1332,62 +1302,42 @@ class MessageProcessor:
                         await prepare_source(
                             existing_work=work_input_id is not None or defer_new_main
                         )
-            except (
-                OrdinaryAdmissionConflict,
-                TurnInterruptedError,
-                TurnSupersededError,
-                WorkConflict,
-            ) as exc:
-                return await abandon(exc)
-            except BaseException:
-                await self._chat.discard_work_input(work_input_id)
-                raise
-            if audio is not None and _audio_failed(
-                audio, decision.content or message.text, has_media_input
-            ):
-                try:
+                if audio is not None and _audio_failed(
+                    audio, decision.content or message.text, turn.has_media_input
+                ):
                     sent = await self._send_text(
                         message, sender, audio.failure_message, turn_snapshot=turn_snapshot
                     )
-                finally:
-                    await self._chat.discard_work_input(work_input_id)
-                return ProcessResult(True, int(sent), "asr_" + audio.error)
-            if is_overlong and (not defer_new_main or input_only or prepared is None):
-                try:
+                    return ProcessResult(True, int(sent), "asr_" + audio.error)
+                if is_overlong and (not defer_new_main or input_only or prepared is None):
                     sent = await self._send_text(
                         message,
                         sender,
                         f"消息过长，请控制在 {self._settings.max_input_characters} 个字符以内。",
                         turn_snapshot=turn_snapshot,
                     )
-                finally:
-                    await self._chat.discard_work_input(work_input_id)
-                return ProcessResult(True, int(sent), "input_too_long")
-            if work_input_id == 0:
-                if defer_new_main:
-                    return ProcessResult(True, reason="work_wait_partial")
-                work_input_id = None
-            if defer_new_main and work_input_id is None:
-                return ProcessResult(False, reason="ordinary_deferred")
-            assert prepared is not None
-            try:
+                    return ProcessResult(True, int(sent), "input_too_long")
+                if work_input_id == 0:
+                    if defer_new_main:
+                        return ProcessResult(True, reason="work_wait_partial")
+                    work_input_id = None
+                if defer_new_main and work_input_id is None:
+                    return ProcessResult(False, reason="ordinary_deferred")
+                assert prepared is not None
                 accepted = await self.ordinary_admissions.get(record.id)
-            except BaseException:
-                await self._chat.discard_work_input(work_input_id)
-                raise
-            if accepted is not None:
-                if accepted.activation_id != prepared.admission.activation_id:
-                    return ProcessResult(False, reason="ordinary_already_admitted")
-                await self._record_ordinary_participation(
-                    record.id, accepted.binding, admission=accepted
-                )
-                return ProcessResult(True, reason="work_input_queued")
-            if work_input_id is not None:
-                binding = None
-            assert audio is not None
-            try:
+                if accepted is not None:
+                    owns_input = False
+                    if accepted.activation_id != prepared.admission.activation_id:
+                        return ProcessResult(False, reason="ordinary_already_admitted")
+                    await self._record_ordinary_participation(
+                        record.id, accepted.binding, admission=accepted
+                    )
+                    return ProcessResult(True, reason="work_input_queued")
+                if work_input_id is not None:
+                    binding = None
+                assert audio is not None
                 complete = await self._prepare_human_input(
-                    observed,
+                    turn,
                     message,
                     sender,
                     record,
@@ -1396,38 +1346,29 @@ class MessageProcessor:
                     audio=audio,
                 )
                 record, content, audio = complete.record, complete.content, complete.audio
-            except (TurnInterruptedError, TurnSupersededError, WorkConflict) as exc:
-                return await abandon(exc)
-            except BaseException:
-                await self._chat.discard_work_input(work_input_id)
-                raise
-            if not content:
-                await self._chat.discard_work_input(work_input_id)
-                return ProcessResult(True, reason="empty")
-            if binding is not None and binding.source_revision != str(source_revision(record)):
-                if decision.reason == "semantic_invitation":
-                    await self._chat.discard_work_input(work_input_id)
-                    return ProcessResult(False, reason="ordinary_source_changed")
-                if decision.reason == "continuation":
-                    with turn_detail("participation_binding"):
-                        found = (
-                            await self._participation.continuation_for_event(record.id)
-                            if self._participation is not None
-                            else None
-                        )
-                    if found is None:
-                        await self._chat.discard_work_input(work_input_id)
-                        return ProcessResult(False, reason="ordinary_continuation_closed")
-                    binding, current_reason = found
-                    decision = replace(decision, reason=current_reason)
-                else:
-                    with turn_detail("participation_binding"):
-                        binding = (
-                            await self._participation.binding_for_event(record.id)
-                            if self._participation is not None
-                            else None
-                        )
-            try:
+                if not content:
+                    return ProcessResult(True, reason="empty")
+                if binding is not None and binding.source_revision != str(source_revision(record)):
+                    if decision.reason == "semantic_invitation":
+                        return ProcessResult(False, reason="ordinary_source_changed")
+                    if decision.reason == "continuation":
+                        with turn_detail("participation_binding"):
+                            found = (
+                                await self._participation.continuation_for_event(record.id)
+                                if self._participation is not None
+                                else None
+                            )
+                        if found is None:
+                            return ProcessResult(False, reason="ordinary_continuation_closed")
+                        binding, current_reason = found
+                        decision = replace(decision, reason=current_reason)
+                    else:
+                        with turn_detail("participation_binding"):
+                            binding = (
+                                await self._participation.binding_for_event(record.id)
+                                if self._participation is not None
+                                else None
+                            )
                 prepared = self.ordinary_admissions.prepare(
                     record,
                     turn_snapshot.generation,
@@ -1435,15 +1376,31 @@ class MessageProcessor:
                     binding,
                     reason=decision.reason,
                 )
-            except OrdinaryAdmissionConflict as exc:
-                return await abandon(exc)
-            if (
-                work_input_id is None
-                and not defer_new_main
-                and not self._turn_coordinator.is_current(turn_token)
-            ):
-                await self._chat.discard_work_input(work_input_id)
+                if (
+                    work_input_id is None
+                    and not defer_new_main
+                    and not self._turn_coordinator.is_current(turn_token)
+                ):
+                    return ProcessResult(True, reason="turn_interrupted")
+                owns_input = False
+            except (
+                OrdinaryAdmissionConflict,
+                TurnInterruptedError,
+                TurnSupersededError,
+                WorkConflict,
+            ) as exc:
+                if _write_outcome_open(exc):
+                    owns_input = False
+                    raise
+                if isinstance(exc, OrdinaryAdmissionDuplicate):
+                    owns_input = False
+                    return ProcessResult(False, reason="ordinary_already_admitted")
+                if isinstance(exc, OrdinaryAdmissionConflict):
+                    return ProcessResult(False, reason="ordinary_source_changed")
                 return ProcessResult(True, reason="turn_interrupted")
+            finally:
+                if owns_input:
+                    await self._chat.discard_work_input(work_input_id)
 
             if work_input_id is not None:
                 input_text = "\n\n".join(part for part in (content, audio.context) if part)
@@ -1455,13 +1412,14 @@ class MessageProcessor:
                         admission=prepared,
                     )
                 except OrdinaryAdmissionDuplicate as exc:
-                    return await abandon(exc)
+                    if _write_outcome_open(exc):
+                        raise
+                    return ProcessResult(False, reason="ordinary_already_admitted")
                 if ready:
                     await self._record_ordinary_participation(record.id, binding)
                     return ProcessResult(True, reason="work_input_queued")
             if defer_new_main:
-                # The original owner refused it; drop only this unready preparation.
-                await self._chat.discard_work_input(work_input_id)
+                # The original owner refused it, and refusing already cancelled it.
                 return ProcessResult(False, reason="ordinary_deferred")
 
             if input_only:
@@ -1480,65 +1438,9 @@ class MessageProcessor:
                     reason=decision.reason,
                 )
 
-            while True:
-                continuation = (
-                    await self._participation.prepare_continuation(binding)
-                    if binding is not None
-                    and self._participation is not None
-                    and decision.reason in {"continuation", "semantic_invitation"}
-                    else None
-                )
-
-                selected_prepared = prepared
-
-                async def admission_allowed(
-                    session: AsyncSession,
-                    continuation: PreparedContinuation | None = continuation,
-                    selected: PreparedOrdinaryAdmission = selected_prepared,
-                    reason: str = decision.reason,
-                ) -> bool:
-                    return await self._ordinary_admission_allowed(
-                        selected, reason, session, continuation=continuation
-                    )
-
-                try:
-                    if not await self.ordinary_admissions.commit(
-                        prepared, admission_allowed=admission_allowed
-                    ):
-                        return ProcessResult(False, reason="ordinary_already_admitted")
-                except OrdinaryAdmissionConflict as exc:
-                    if (
-                        str(exc) == "ordinary_participation_preparation_changed"
-                        and write_failure_committed(exc) is False
-                    ):
-                        selected = (
-                            await self._participation.continuation_for_event(
-                                record.id, prepared=continuation
-                            )
-                            if self._participation is not None
-                            else None
-                        )
-                        if selected is None:
-                            return ProcessResult(False, reason="ordinary_continuation_closed")
-                        binding, reason = selected
-                        try:
-                            prepared = self.ordinary_admissions.reprepare(
-                                prepared, binding, reason=reason
-                            )
-                        except OrdinaryAdmissionConflict:
-                            return ProcessResult(False, reason="ordinary_source_changed")
-                        decision = replace(decision, reason=reason)
-                        continue
-                    if (
-                        write_failure_phase(exc) is not None
-                        and write_failure_committed(exc) is not False
-                    ):
-                        raise
-                    return ProcessResult(False, reason="ordinary_source_changed")
-                break
-            await self._record_ordinary_participation(
-                record.id, binding, admission=prepared.admission
-            )
+            admitted = await self._commit_ordinary(prepared, binding, decision.reason)
+            if isinstance(admitted, ProcessResult):
+                return admitted
 
             await publish_notification(
                 self._event_publisher,
@@ -1547,7 +1449,7 @@ class MessageProcessor:
                     origin=TurnOrigin.USER_MESSAGE.value,
                     scope_type=message.scope_type.value,
                     conversation_key=coordinator_key,
-                    reason=decision.reason,
+                    reason=admitted.reason,
                 ),
             )
             result: ProcessResult
@@ -1627,6 +1529,70 @@ class MessageProcessor:
                 ),
             )
             return result
+
+    async def _commit_ordinary(
+        self,
+        prepared: PreparedOrdinaryAdmission,
+        binding: OrdinaryParticipationBinding | None,
+        reason: str,
+    ) -> OrdinaryAdmission | ProcessResult:
+        """Commit the admission, selecting a continuation again if its preparation changed."""
+        event_id = prepared.admission.event_id
+        while True:
+            continuation = (
+                await self._participation.prepare_continuation(binding)
+                if binding is not None
+                and self._participation is not None
+                and reason in {"continuation", "semantic_invitation"}
+                else None
+            )
+
+            selected_prepared = prepared
+
+            async def admission_allowed(
+                session: AsyncSession,
+                continuation: PreparedContinuation | None = continuation,
+                selected: PreparedOrdinaryAdmission = selected_prepared,
+                selected_reason: str = reason,
+            ) -> bool:
+                return await self._ordinary_admission_allowed(
+                    selected, selected_reason, session, continuation=continuation
+                )
+
+            try:
+                if not await self.ordinary_admissions.commit(
+                    prepared, admission_allowed=admission_allowed
+                ):
+                    return ProcessResult(False, reason="ordinary_already_admitted")
+            except OrdinaryAdmissionConflict as exc:
+                if (
+                    str(exc) == "ordinary_participation_preparation_changed"
+                    and write_failure_committed(exc) is False
+                ):
+                    selected = (
+                        await self._participation.continuation_for_event(
+                            event_id, prepared=continuation
+                        )
+                        if self._participation is not None
+                        else None
+                    )
+                    if selected is None:
+                        return ProcessResult(False, reason="ordinary_continuation_closed")
+                    binding, reason = selected
+                    try:
+                        prepared = self.ordinary_admissions.reprepare(
+                            prepared, binding, reason=reason
+                        )
+                    except OrdinaryAdmissionConflict:
+                        return ProcessResult(False, reason="ordinary_source_changed")
+                    continue
+                if _write_outcome_open(exc):
+                    raise
+                return ProcessResult(False, reason="ordinary_source_changed")
+            await self._record_ordinary_participation(
+                event_id, binding, admission=prepared.admission
+            )
+            return prepared.admission
 
     async def _prepare_audio_source(
         self,
