@@ -9,10 +9,9 @@ from typing import Any, cast
 
 from nonebot.adapters.onebot.v11 import Bot, Message, MessageEvent, MessageSegment
 
-from yuki.adapters.onebot.media import OneBotMediaHandle, resolve_media_file
+from yuki.adapters.onebot.media import OneBotMediaAdapter, OneBotMediaHandle
 from yuki.adapters.onebot.message_id import parse_message_id
 from yuki.domain.messages import AttachmentKind, OutboundMessage, OutboundSendReceipt
-from yuki.gateway.media import MediaKind, PlatformMediaFile
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +20,7 @@ class OneBotSendError(RuntimeError):
     """Sanitized outbound transport failure."""
 
 
-class OneBotRouteSender:
+class OneBotRouteSender(OneBotMediaAdapter):
     """Deliver a persisted message on one already verified Presence connection.
 
     The application owns source checks, effect gates and durable receipts. This
@@ -29,6 +28,7 @@ class OneBotRouteSender:
     """
 
     def __init__(self, bot: object, *, group: bool, target_id: str) -> None:
+        super().__init__(cast(OneBotMediaHandle, bot))
         self._route_bot = bot
         self._group = group
         self._target_id = target_id
@@ -39,16 +39,6 @@ class OneBotRouteSender:
         if not callable(call_api):
             raise ValueError("work_gateway_unavailable")
         return await call_api(action, **params)
-
-    async def resolve_media_file(
-        self, file: str, kind: MediaKind, *, max_download_bytes: int | None
-    ) -> PlatformMediaFile:
-        return await resolve_media_file(
-            cast(OneBotMediaHandle, self._route_bot),
-            file,
-            kind,
-            max_download_bytes=max_download_bytes,
-        )
 
     async def send(self, message: OutboundMessage) -> OutboundSendReceipt:
         call_api = getattr(self._route_bot, "call_api", None)
@@ -78,23 +68,17 @@ class OneBotRouteSender:
         return parse_onebot_send_receipt(response)
 
 
-class OneBotSender:
+class OneBotSender(OneBotMediaAdapter):
     """Send plain text, optionally quoting one backend-validated message."""
 
     def __init__(self, bot: Bot, event: MessageEvent) -> None:
+        super().__init__(bot)
         self._bot = bot
         self._event = event
 
     @property
     def bot(self) -> Bot:
         return self._bot
-
-    async def resolve_media_file(
-        self, file: str, kind: MediaKind, *, max_download_bytes: int | None
-    ) -> PlatformMediaFile:
-        return await resolve_media_file(
-            self._bot, file, kind, max_download_bytes=max_download_bytes
-        )
 
     async def send(self, message: OutboundMessage) -> OutboundSendReceipt:  # noqa: C901
         """Send through the original ingress connection."""

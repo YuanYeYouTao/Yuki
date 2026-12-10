@@ -21,6 +21,7 @@ class MediaReference(_FrozenModel):
     segment_index: int | None = Field(default=None, ge=0)
     source: MediaSource = "current"
     file: str | None = Field(default=None, repr=False)
+    platform_file_id: str | None = Field(default=None, repr=False, exclude=True)
     url: str | None = Field(default=None, repr=False)
     summary: str | None = Field(default=None, repr=False)
     sub_type: str | None = None

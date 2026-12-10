@@ -1,4 +1,4 @@
-"""OneBot image lookup and QQ SILK conversion at the transport boundary."""
+"""Look up OneBot media on the original connection."""
 
 import base64
 import binascii
@@ -11,6 +11,18 @@ class OneBotMediaHandle(Protocol):
     async def call_api(self, api: str, **params: Any) -> Any: ...
 
 
+async def _query(handle: OneBotMediaHandle, action: str, params: dict[str, Any]) -> dict[str, Any]:
+    try:
+        payload = await handle.call_api(action, **params)
+    except Exception as exc:
+        raise MediaResolutionError(f"{action}_failed", "平台媒体查询失败") from exc
+    if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
+        payload = payload["data"]
+    if not isinstance(payload, dict):
+        raise MediaResolutionError("resource_unavailable", "平台媒体查询结果无效")
+    return payload
+
+
 async def resolve_media_file(  # noqa: C901, PLR0912
     handle: OneBotMediaHandle,
     file: str,
@@ -21,16 +33,9 @@ async def resolve_media_file(  # noqa: C901, PLR0912
     if kind not in {"image", "audio"}:
         raise MediaResolutionError("resource_unavailable", "该附件缺少平台可下载地址")
     action = "get_record" if kind == "audio" else "get_image"
-    try:
-        payload = await handle.call_api(
-            action, **{"file": file, **({"out_format": "mp3"} if kind == "audio" else {})}
-        )
-    except Exception as exc:
-        raise MediaResolutionError(f"{action}_failed", "平台媒体查询失败") from exc
-    if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
-        payload = payload["data"]
-    if not isinstance(payload, dict):
-        raise MediaResolutionError("resource_unavailable", "平台媒体查询结果无效")
+    payload = await _query(
+        handle, action, {"file": file, **({"out_format": "mp3"} if kind == "audio" else {})}
+    )
     choices = ("base64", "file", "url") if kind == "audio" else ("url", "file", "base64")
     for key in choices:
         value = payload.get(key)
@@ -68,6 +73,31 @@ async def resolve_media_file(  # noqa: C901, PLR0912
 class OneBotMediaAdapter:
     def __init__(self, handle: OneBotMediaHandle) -> None:
         self._handle = handle
+
+    async def resolve_file_segment(
+        self, data: dict[str, Any], *, group_id: str | None, private_peer_user_id: str | None
+    ) -> PlatformMediaFile:
+        file_id = data.get("file_id")
+        if not isinstance(file_id, str) or not file_id:
+            raise MediaResolutionError("resource_unavailable", "该附件缺少平台文件 ID")
+        params: dict[str, Any] = {"file_id": file_id}
+        if group_id is not None:
+            action = "get_group_file_url"
+            params["group_id"] = int(group_id)
+            if data.get("busid") is not None:
+                params["busid"] = data["busid"]
+        elif private_peer_user_id is not None:
+            action = "get_private_file_url"
+            params["user_id"] = int(private_peer_user_id)
+            if data.get("file_hash"):
+                params["file_hash"] = data["file_hash"]
+        else:
+            raise MediaResolutionError("resource_unavailable", "该附件缺少原会话定位")
+        payload = await _query(self._handle, action, params)
+        url = payload.get("url")
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            raise MediaResolutionError(f"{action}_invalid_response", "平台未返回文件下载地址")
+        return PlatformMediaFile(url=url)
 
     async def resolve_media_file(
         self, file: str, kind: MediaKind, *, max_download_bytes: int | None
