@@ -33,7 +33,12 @@ from yuki.conversation.media_index import (
     segment_origin,
 )
 from yuki.domain.messages import AttachmentKind, ChatImage, InboundMessage, MessageAttachment
-from yuki.gateway.media import MediaKind, PlatformMediaFile, PlatformMediaGateway
+from yuki.gateway.media import (
+    MediaKind,
+    PlatformFileLookup,
+    PlatformMediaFile,
+    PlatformMediaGateway,
+)
 from yuki.gateway.registry import GatewayConnectionRegistry, RegistryClosed
 from yuki.media.io import media_io
 from yuki.media.resolver import MediaResolutionError, MediaResolver, PreparedAttachment
@@ -147,23 +152,41 @@ class _EventMediaGateway:
     database: Database
     registry: GatewayConnectionRegistry | None
     event_id: int
+    file_data: dict[str, Any] | None = None
+    ingress_gateway: PlatformMediaGateway | None = None
 
     async def resolve_media_file(
         self, file: str, kind: MediaKind, *, max_download_bytes: int | None
     ) -> PlatformMediaFile:
         async with self.database.read_session() as session:
-            presence_id = await session.scalar(
-                select(ChatEventModel.ingress_presence_id).where(ChatEventModel.id == self.event_id)
-            )
-        if presence_id is None or self.registry is None:
+            event = (
+                await session.execute(
+                    select(
+                        ChatEventModel.ingress_presence_id,
+                        ChatEventModel.group_id,
+                        ChatEventModel.private_peer_user_id,
+                    ).where(ChatEventModel.id == self.event_id)
+                )
+            ).one_or_none()
+        if event is None:
             raise MediaResolutionError("resource_unavailable", "附件原接收连接不可用")
-        try:
-            connection = self.registry.resolve_active(presence_id)
-        except RegistryClosed as exc:
-            raise MediaResolutionError("resource_unavailable", "附件原接收连接不可用") from exc
-        gateway = self.registry.media(connection)
+        gateway = self.ingress_gateway
+        if gateway is None:
+            if self.registry is None or event.ingress_presence_id is None:
+                raise MediaResolutionError("resource_unavailable", "附件原接收连接不可用")
+            try:
+                connection = self.registry.resolve_active(event.ingress_presence_id)
+            except RegistryClosed as exc:
+                raise MediaResolutionError("resource_unavailable", "附件原接收连接不可用") from exc
+            gateway = self.registry.media(connection)
         if gateway is None:
             raise MediaResolutionError("resource_unavailable", "附件缺少原生下载接口")
+        if self.file_data is not None and isinstance(gateway, PlatformFileLookup):
+            return await gateway.resolve_file_segment(
+                self.file_data,
+                group_id=event.group_id,
+                private_peer_user_id=event.private_peer_user_id,
+            )
         return await gateway.resolve_media_file(file, kind, max_download_bytes=max_download_bytes)
 
 
@@ -285,18 +308,38 @@ class ConversationMediaService:
 
     def _attachment_slot(
         self, message: InboundMessage, attachment: MessageAttachment
-    ) -> int | None:
-        """Stable attachment slot. Caption text does not move it."""
+    ) -> tuple[int | None, dict[str, Any]]:
+        """Stable attachment slot and its native segment data."""
         if attachment.source == "reply" and message.reply_to_event_id is None:
             positions = observed_reply_media_segments(message.segments, message.reply_segments)
         elif attachment.source == "reply":
             positions = indexed_media_segments(message.reply_segments)
         else:
             positions = indexed_media_segments(message.segments)
-        for index, position, _kind, _data in positions:
+        for index, position, _kind, data in positions:
             if position == attachment.segment_index:
-                return index
-        return None
+                return index, data
+        return None, {}
+
+    def _download_gateway(
+        self,
+        event_id: int | None,
+        gateway: PlatformMediaGateway | None,
+        file_data: dict[str, Any],
+        *,
+        use_registry: bool,
+    ) -> tuple[str | None, PlatformMediaGateway | None]:
+        raw_id = file_data.get("file_id")
+        file_id = raw_id if isinstance(raw_id, str) else None
+        if event_id is not None and (use_registry or file_id):
+            gateway = _EventMediaGateway(
+                self.database,
+                self.gateway_registry,
+                event_id,
+                file_data if file_id else None,
+                gateway,
+            )
+        return file_id, gateway
 
     def prepare_message(
         self,
@@ -370,16 +413,25 @@ class ConversationMediaService:
         ) -> MessageAttachment:
             if attachment.kind not in kinds:
                 return attachment
+            reply = attachment.source == "reply"
+            original_event = message.reply_to_event_id if reply else None
+            event_id = original_event or message.source_event_id
+            slot, data = self._attachment_slot(message, attachment)
+            file_id, media_gateway = self._download_gateway(
+                event_id,
+                None if original_event is not None else gateway,
+                data if attachment.kind is AttachmentKind.FILE else {},
+                use_registry=original_event is not None,
+            )
             shared = PreparedAttachment(
                 self.resolver,
                 MediaReference(
                     file=attachment.file,
+                    platform_file_id=file_id,
                     url=attachment.url,
                     source="reply" if attachment.source == "reply" else "current",
                 ),
-                _EventMediaGateway(self.database, self.gateway_registry, message.reply_to_event_id)
-                if attachment.source == "reply" and message.reply_to_event_id is not None
-                else gateway,
+                media_gateway,
                 kind=cast(MediaKind, attachment.kind.value),
                 local_source=attachment.local_source,
                 source_segments=segments,
@@ -388,14 +440,6 @@ class ConversationMediaService:
             self._prepared_origin[shared] = segment_origin(
                 segments, attachment.segment_index, preview=not original
             )
-            event_id = (
-                message.reply_to_event_id
-                if attachment.source == "reply"
-                else message.source_event_id
-            )
-            if event_id is None and attachment.source == "reply":
-                event_id = message.source_event_id
-            slot = self._attachment_slot(message, attachment)
             if event_id is not None and slot is not None:
                 self._originals[
                     (
@@ -451,7 +495,7 @@ class ConversationMediaService:
         originals: dict[tuple[str, int], PreparedAttachment] = {}
         if message is not None:
             for attachment in (*message.attachments, *message.reply_attachments):
-                slot = self._attachment_slot(message, attachment)
+                slot, _data = self._attachment_slot(message, attachment)
                 if slot is None or attachment.prepared_media is None:
                     continue
                 source_name = "reply" if attachment.source == "reply" else "current"
@@ -725,13 +769,21 @@ class ConversationMediaService:
         directory = self.root / item.conversation_id / str(event_id)
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         temporary = directory / f"{uuid4().hex}.part"
-        reference = MediaReference(file=data.get("file"), url=data.get("url"), source="current")
-        gateway = gateway or _EventMediaGateway(self.database, self.gateway_registry, event_id)
         self._staging_paths.add(temporary)
         try:
             if prepared_media is not None:
                 await prepared_media.download(temporary)
             else:
+                # A forwarded snapshot need not belong to the enclosing event's native chat.
+                file_id, gateway = self._download_gateway(
+                    event_id,
+                    gateway,
+                    data if item.kind == "file" and item.source_snapshot_json is None else {},
+                    use_registry=gateway is None,
+                )
+                reference = MediaReference(
+                    file=data.get("file"), url=data.get("url"), platform_file_id=file_id
+                )
                 await self.resolver.download_attachment(
                     reference,
                     temporary,

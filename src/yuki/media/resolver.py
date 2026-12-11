@@ -299,9 +299,10 @@ class MediaResolver:
                 )
                 return
             active = gateway or self._gateway
-            if not source or active is None:
+            lookup = source or reference.platform_file_id
+            if not lookup or active is None:
                 raise MediaResolutionError("resource_unavailable", "附件缺少可下载地址")
-            source = await bounded._platform_file(active, source, kind)
+            source = await bounded._platform_file(active, lookup, kind)
         if source.content is not None:
             media = await bounded._read_platform_file(source)
             await media_io(destination.write_bytes, media.content)

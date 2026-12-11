@@ -53,6 +53,8 @@ Bot 是原件缓存的唯一 writer 与清理 owner。Host 的 `data/conversatio
 
 附件工具命中缓存时直接读取原件；未缓存的原生文件按原事件的 `ingress_presence_id` 取得原接收连接，由 Provider 的 `media(handle)` 下载。当前工具所在账号不能替代原接收账号；公共 URL、内联资料和已有缓存不要求原连接在线。
 
+QQ 普通文件缺少下载地址时，OneBot 适配器可用原文件段的 `file_id` 在原私聊或群补查地址。私聊的 `file_hash` 和群文件的 `busid` 随原段提供时传给网关，返回的地址沿同一条 HTTP 下载路径读取。
+
 ## 已观察媒体与历史
 
 合并转发在外层原事件保留标记、原 segments 和内部事件 ID。公共历史只读已入账事件，明确

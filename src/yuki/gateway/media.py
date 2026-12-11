@@ -2,7 +2,7 @@
 
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass, field
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol, runtime_checkable
 
 MediaKind = Literal["image", "audio", "video", "file"]
 
@@ -28,3 +28,11 @@ class PlatformMediaGateway(Protocol):
         self, file: str, kind: MediaKind, *, max_download_bytes: int | None
     ) -> PlatformMediaFile:
         """Resolve on this connection; credential-bearing URLs remain inside the adapter."""
+
+
+@runtime_checkable
+class PlatformFileLookup(Protocol):
+    async def resolve_file_segment(
+        self, data: dict[str, Any], *, group_id: str | None, private_peer_user_id: str | None
+    ) -> PlatformMediaFile:
+        """Look up the file using the selected event's native segment and original conversation."""
