@@ -266,6 +266,7 @@ class Connector:
         resource, action = command["resource"], command["action"]
         args = command.get("arguments", {})
         if resource == "terminal" and action == "status":
+            self.desk.refresh()
             screen = await asyncio.to_thread(self.desk.facts)
             return {
                 "full_access": self.config.full_access is True,

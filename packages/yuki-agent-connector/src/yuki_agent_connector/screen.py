@@ -226,6 +226,9 @@ class Target(Surface, Protocol):
 class Backend(Surface, Protocol):
     """One platform's screen. Every method blocks; the caller runs it off the event loop."""
 
+    def refresh(self) -> None:
+        """Pump main-thread OS display notifications before reading display state."""
+
     def permissions(self) -> tuple[bool, bool]:
         """(screen capture, input posting) as the operating system's preflight reports."""
 

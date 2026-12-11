@@ -34,7 +34,9 @@ from .screen import EVENT_TAG, Display, Refused, Stale, Window
 
 assert sys.platform == "darwin"
 
+import AppKit  # noqa: E402
 import ApplicationServices as AX  # noqa: E402
+import Foundation  # noqa: E402
 import objc  # noqa: E402
 import Quartz  # noqa: E402
 
@@ -425,6 +427,11 @@ class Keys:
 
 class MacScreen(Keys):
     def __init__(self) -> None:
+        self._app: Any | None = None
+        # Open a background AppKit connection and drain its queue before CoreGraphics
+        # populates gDisplayList, so SkyLight binds hotplug notifications to the real
+        # WindowServer Mach port rather than port 0.
+        self.refresh()
         # CoreGraphics must be initialised before ScreenCaptureKit builds a window filter,
         # or the process aborts in CGS_REQUIRE_INIT (spike R1), which nothing can catch.
         Quartz.CGMainDisplayID()
@@ -435,12 +442,30 @@ class MacScreen(Keys):
         # messaging timeout would change every accessibility call, AXPress included.
         self.system = AX.AXUIElementCreateSystemWide()
 
+    def refresh(self) -> None:
+        """Drain pending WindowServer events on the main thread so SkyLight updates
+        ``gDisplayList`` (used by ``CGDisplayCopyDisplayMode``) after monitor hotplugs
+        or virtual-display switches."""
+        if threading.current_thread() is not threading.main_thread():
+            return
+        if self._app is None:
+            self._app = AppKit.NSApplication.sharedApplication()
+            self._app.setActivationPolicy_(AppKit.NSApplicationActivationPolicyProhibited)
+        past = Foundation.NSDate.distantPast()
+        while (
+            event := self._app.nextEventMatchingMask_untilDate_inMode_dequeue_(
+                AppKit.NSEventMaskAny, past, Foundation.NSDefaultRunLoopMode, True
+            )
+        ) is not None:
+            self._app.sendEvent_(event)
+
     def permissions(self) -> tuple[bool, bool]:
         return bool(Quartz.CGPreflightScreenCaptureAccess()), bool(
             Quartz.CGPreflightPostEventAccess()
         )
 
     def displays(self) -> list[Display]:
+        self.refresh()
         _, identities, count = Quartz.CGGetActiveDisplayList(32, None, None)
         main = Quartz.CGMainDisplayID()
         result = []

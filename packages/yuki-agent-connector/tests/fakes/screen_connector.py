@@ -78,6 +78,9 @@ class FakeScreen:
                 # The test rewrites the file while the Connector reads it.
                 time.sleep(0.01)
 
+    def refresh(self) -> None:
+        return
+
     def permissions(self) -> tuple[bool, bool]:
         script = self.script()
         return script.get("screen", True), script.get("input", True)
@@ -330,4 +333,6 @@ if __name__ == "__main__":
     if facts.get("features") is not None:
         # An older Connector: the same screen, fewer published capabilities.
         desk.FEATURES = frozenset(facts["features"])
+    if facts.get("watch_seconds") is not None:
+        desk.PERMISSION_SECONDS = float(facts["watch_seconds"])
     raise SystemExit(cli.main(sys.argv[2:]))

@@ -166,12 +166,17 @@ class Desk:
         # screenshot or computer input (or resume): the yield baseline, in the backend's clock.
         self.observed: float | None = None
         self.permissions: tuple[bool, bool] | None = None
+        self.displays: list[dict[str, Any]] | None = None
         self.permission_lock = threading.Lock()
         self.dirty = False
         # The latest ``elements`` list of each window: its tag and nodes, in memory only.
         self.nodes: dict[str, tuple[str, list[Node]]] = {}
 
     # Facts and Desktop lines
+
+    def refresh(self) -> None:
+        if self.screen is not None:
+            self.screen.refresh()
 
     def check_permissions(self) -> tuple[bool, bool]:
         assert self.screen is not None
@@ -184,14 +189,26 @@ class Desk:
                 self.dirty = announced
         return current
 
+    def _poll(self) -> None:
+        assert self.screen is not None
+        self.check_permissions()
+        displays = [display.fact() for display in self.screen.displays()]
+        with self.permission_lock:
+            if self.displays is not None and displays != self.displays:
+                self.displays = displays
+                self.dirty = True
+
     def facts(self) -> dict[str, Any] | None:
         if self.screen is None:
             return None
         screen, granted = self.check_permissions()
+        displays = [display.fact() for display in self.screen.displays()]
+        with self.permission_lock:
+            self.displays = displays
         return {
             "screen": screen,
             "input": granted,
-            "displays": [display.fact() for display in self.screen.displays()],
+            "displays": displays,
             # Phase 3b: ``window`` is captured alone and its input delivered in the background.
             "windows": True,
             "features": sorted(FEATURES),
@@ -224,7 +241,8 @@ class Desk:
             return
         while True:
             await asyncio.sleep(PERMISSION_SECONDS)
-            await asyncio.to_thread(self.check_permissions)
+            self.refresh()
+            await asyncio.to_thread(self._poll)
             self._publish()
 
     async def close(self) -> None:
@@ -235,6 +253,7 @@ class Desk:
     async def execute(self, command: dict[str, Any]) -> dict[str, Any]:
         if command["resource"] == "browser":
             return await self.browser.execute(command)
+        self.refresh()
         result = await asyncio.to_thread(self._computer, command)
         self._publish()
         return result

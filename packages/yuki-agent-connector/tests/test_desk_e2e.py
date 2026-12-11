@@ -496,3 +496,62 @@ async def test_no_display_now_is_a_plain_failure_never_an_unknown_result(tmp_pat
         finally:
             await process.kill()
     write_artifact("no-display", {"results": results})
+
+
+async def test_display_change_publishes_updated_catalog_without_a_computer_call(
+    tmp_path: Path,
+) -> None:
+    """Display topology changes while idle must refresh the server's device_capabilities.
+
+    Failure cases, written before the code:
+
+    - ``Desk.watch()`` polls only permissions, never displays, so after a monitor disconnects
+      or switches to a virtual display while idle, ``device_capabilities.computer.displays`` on
+      the server stays stale until reconnect or an explicit ``get_environment``.
+    - A display change emits spurious ``permissions`` lines to Desktop stdout even though
+      permissions did not change.
+    """
+    state, data = tmp_path / "state", tmp_path / "data"
+    state.mkdir()
+    script(state, displays=[RETINA], watch_seconds=0.05)
+    cloud = Cloud()
+    async with serve(cloud.handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        Config(f"ws://127.0.0.1:{port}/", "original-device", "fixture", full_access=True).save(
+            data / "config.json"
+        )
+        process = ConnectorProcess(state, data)
+        await process.start()
+        try:
+            await cloud.connected.wait_for(1)
+            await process.wait_for(lambda line: line.get("type") == "permissions")
+            initial_displays = cloud.hello[0]["device_capabilities"]["computer"]["displays"]
+            assert [d["id"] for d in initial_displays] == ["1"]
+            permission_lines_before = [
+                line for line in desktop_lines(process) if line.get("type") == "permissions"
+            ]
+
+            script(state, displays=[])
+            empty_catalog = await cloud.catalog_where(
+                lambda value: value["device_capabilities"]["computer"]["displays"] == []
+            )
+            assert empty_catalog["device_capabilities"]["computer"]["displays"] == []
+
+            virtual = {**LEFT, "id": "13", "x": 0, "y": 0, "primary": True}
+            script(state, displays=[virtual])
+            swapped_catalog = await cloud.catalog_where(
+                lambda value: (
+                    [d["id"] for d in value["device_capabilities"]["computer"]["displays"]]
+                    == ["13"]
+                )
+            )
+            assert swapped_catalog["device_capabilities"]["computer"]["displays"] == [
+                Display(**virtual).fact()
+            ]
+            permission_lines_after = [
+                line for line in desktop_lines(process) if line.get("type") == "permissions"
+            ]
+            assert permission_lines_after == permission_lines_before
+        finally:
+            await process.kill()
+    write_artifact("display-catalog", {"catalogs": cloud.catalogs})

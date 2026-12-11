@@ -2,7 +2,7 @@
 
 Yuki 继续运行在服务器，Codex、Claude Code 或 ACP Agent 留在用户电脑。电脑主动连接原 Yuki HTTP 服务上的 `/agents/v1/connect`，不用开放电脑入站端口，不上传原生登录文件，也不用在服务器安装 Codex。
 
-连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.2`，设备协议为 `5`（与 Bot 一次硬切：协议不同的一端在握手时被拒，连接器停在 `protocol_unsupported`，不循环重连；更新较旧的一端）。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
+连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.3`，设备协议为 `5`（与 Bot 一次硬切：协议不同的一端在握手时被拒，连接器停在 `protocol_unsupported`，不循环重连；更新较旧的一端）。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
 
 ## 本机完整访问
 
@@ -205,7 +205,7 @@ stdout 新增三种行，不改变状态行的形状：
 
 - `control`：启动时写一次（`holder:"none"`、`reason:"start"`），之后每次变化写一行。`reason` 为 `desktop`（stdin）或 `resume`（模型调用 `computer(action=resume, device)`）；本人在电脑上的输入只让 Yuki 让出，不改 holder、不写行。`since` 是 UTC ISO-8601。
 - `activity`：`computer`／`browser` 每个真正执行的非读动作前后各一行，失败或异常也有 `end`；读动作（截图、快照、`resume`）和执行前就被拒绝的动作（`control_held`、`owner_active`、权限、锁屏、参数错误等）不写。0.6.0 起 `computer` 的行带 `mode`：`background` 为按窗口后台投递（不动本人光标与前台），`foreground` 为整屏全局输入；没有 `mode` 的旧行按前台理解。0.7.0 起 `end` 行另带 `route`（这次实际走过的投递途径：`global_input`、`window_events`、`accessibility`，按发生顺序去重）。Desktop 据此显示“Yuki 正在操作（背景／前台）”。
-- `permissions`：启动时写一次，此后预检结果变化时写（每次 `computer` 动作与每 5 秒各读一次预检）。macOS 为 `CGPreflightScreenCaptureAccess`／`CGPreflightPostEventAccess` 的结果，Windows 两项恒为 `true`；不支持屏幕的平台（Linux、macOS 14 以下）不写。变化时同时把新的 `device_capabilities.computer` 发给服务端。
+- `permissions`：启动时写一次，此后预检结果变化时写（每次 `computer` 动作与每 5 秒各读一次预检）。macOS 为 `CGPreflightScreenCaptureAccess`／`CGPreflightPostEventAccess` 的结果，Windows 两项恒为 `true`；不支持屏幕的平台（Linux、macOS 14 以下）不写。权限或显示器列表变化时（0.10.3 起含显示器热切换）同时把新的 `device_capabilities.computer` 发给服务端。
 
 ## 屏幕与 Yuki 专用浏览器
 
@@ -300,6 +300,14 @@ python -m pytest tests/integration/test_local_codex_bridge_live.py -q -s
 
 2026-10-23 在 Windows 上以 `codex-cli 0.163.0` 和连接器 `0.1.0` 完成一次真实模型全链路验收：原生审批经内部问题 ID 回答，隔离目录写入和读回各有一条成功命令回执，最终标记与文件内容一致，原执行终态进入原 Work 的 continuation；测试通过，耗时 34.98 秒。9 条重要事件中含 3 条工具回执，其中首次沙盒执行失败、随后精确授权后的写入与读回成功，失败事实仍保留。该次缓存字段未提供，记录为 unknown。测试只归档自己的新原生会话，未停止用户 daemon；这份记录不涵盖生产上线、真实 QQ 投递、Claude 付费执行或其他 OS 的实机服务验收。
 
+
+## 0.10.3：macOS 显示器热切换后连接器不再永久报 `display_unavailable`
+
+- 问题：2026-12-10–12-11 所有者的 Mac mini 在实体外接屏（ID `1`）断开并切到虚拟显示器（ID `12`、`13`，UU 远程可正常看到桌面）后，已运行中的连接器 `get_environment` 返回 `displays: []`，`computer` 截图连续返回 `display_unavailable`；同一份连接器运行时新起进程却能立刻读到虚拟显示器 `13`，切回原 ID `1` 后同一个旧进程又恢复正常。
+- 原因：连接器是长驻 `asyncio` 进程，没有 macOS 主线程事件泵。`SkyLight` 中 `CGDisplayCopyDisplayMode`（`SLDisplayCopyDisplayMode` → `findDirectDisplay` → `findDisplay`）在首次调用时经 `initDisplays` 建一次进程内链表 `gDisplayList`，并在 `ProcessNotifier` 注册热插拔回调；既没有先建好主连接的 WindowServer Mach port，也没有在主线程消费事件队列时，进程启动后新分配的显示器 ID 永远不会进入 `gDisplayList`，`CGDisplayCopyDisplayMode` 对新 ID 恒返回 `None`，被 0.10.1 的空模式过滤跳过，导致 `displays()` 为空、`computer` 报 `display_unavailable`。另外，`Desk.watch()` 原本每 5 秒只轮询权限变化，不感知显示器列表变化，导致空闲期间切换显示器后服务端的 `device_capabilities.computer.displays` 滞后。
+- 修复：`MacScreen` 初始化时即在主线程以 `NSApplicationActivationPolicyProhibited` 建立后台 AppKit 连接并做一次非阻塞事件排空（早于 `initDisplays`），随后在主线程每次 `computer`、`terminal/status`、`watch` 及主线程 `displays()` 读取前调用 `refresh()`（零等待 `distantPast()` 排空待处理事件），让 `SkyLight` 实时更新 `gDisplayList`；`Desk.watch()` 同时检测显示器列表变化并在变更时发布新的 `catalog`（不重发 `permissions` 行）。
+- 验证：先写失败情况再实现。[`test_screen_native.py`](../../packages/yuki-agent-connector/tests/test_screen_native.py) 在真实 macOS 上由独立子进程热插拔一块 HiDPI（2x）`CGVirtualDisplay` 再销毁，走 `Desk.execute()`（`asyncio.to_thread`）与 `Desk.facts()`：修复前新显示器不在 `displays()` 中且截图报 `display_unavailable`，修复后热插拔与销毁后的新显示器均能读出正确尺寸与倍率并成功截图；产物 `test-results/device-computer/native-display-hotplug.json` 与截图。[`test_desk_e2e.py`](../../packages/yuki-agent-connector/tests/test_desk_e2e.py) 的真实连接器进程在空闲期间切换显示器（`[RETINA]` → `[]` → `[虚拟屏 13]`），修复前超时收不到 `catalog`，修复后自动发布更新后的 `device_capabilities.computer.displays` 且不误发 `permissions` 行；产物 `test-results/device-computer/display-catalog-<platform>.json`。
+- 不涉及 Bot 与设备协议（仍为 5）；在 Desktop 随附新连接器并点「更新连接器」后生效。
 
 ## 0.10.2：Codex 线程设置先记入 journal，各退出路径都恢复（#781）
 
