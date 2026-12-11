@@ -352,17 +352,56 @@ async def test_m3_mode_updates_start_no_followup_and_yuki_ends_followups_termina
         await driver.execute(
             {**prompt("again", {"after": [tool]}), "session_id": first["session_id"]}
         )
-        _, begun = await acp_until(events, lambda kind, value: "followup_execution" in value)
-        await driver.execute({**prompt("third", {}), "session_id": first["session_id"]})
+        await acp_until(
+            events,
+            lambda kind, value: (
+                kind == "progress" and value["payload"].get("native", {}).get("toolCallId") == "bg"
+            ),
+        )
+        # Out-of-turn updates never open a running followup that ACP cannot end.
+        assert driver.sessions[first["session_id"]].followup is None
+        # Only a live out-of-turn permission wait opens a followup, and answering it
+        # closes that followup terminally with native_turn_end_not_reported.
+        wait_step = {
+            "permission": {
+                "toolCall": {"toolCallId": "bg-wait", "title": "bg", "kind": "execute"},
+                "options": [
+                    {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+                ],
+            }
+        }
+        await driver.execute(
+            {**prompt("third", {"after": [wait_step]}), "session_id": first["session_id"]}
+        )
+        _, waiting = await acp_until(events, lambda kind, value: kind == "permission")
+        followup = waiting["followup_execution"]
+        assert followup and driver.sessions[first["session_id"]].followup == followup
+        await driver.execute(
+            {
+                "id": "answer-m3",
+                "action": "respond",
+                "session_id": first["session_id"],
+                "execution_id": followup,
+                "arguments": {
+                    "operation_id": f"followup:third:{followup}",
+                    "owner_operation_id": "third",
+                    "connection_id": driver.owner,
+                    "permission_id": waiting["payload"]["permission_id"],
+                    "option_id": "allow",
+                },
+            }
+        )
         kind, ended = await acp_until(
             events,
             lambda kind, value: (
-                value.get("followup_execution") == begun["followup_execution"]
+                value.get("followup_execution") == followup
                 and value["payload"].get("pending") is False
             ),
         )
-        assert kind == "completed" and ended["payload"]["status"] == "cancelled"
+        assert kind == "completed" and ended["payload"]["status"] == "completed"
         assert ended["payload"]["reason"] == "native_turn_end_not_reported"
+        assert driver.sessions[first["session_id"]].followup is None
     finally:
         await driver.stop()
 

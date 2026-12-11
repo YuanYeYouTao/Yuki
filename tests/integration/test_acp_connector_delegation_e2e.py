@@ -188,12 +188,323 @@ async def test_acp_delegation_steers_its_turn_and_resumes_in_its_own_cwd(
                             "receipt": {
                                 key: value
                                 for key, value in json.loads(row.result_json or "{}").items()
-                                if key
-                                in {"status", "admitted", "pending", "text", "cwd", "error"}
+                                if key in {"status", "admitted", "pending", "text", "cwd", "error"}
                             },
                         }
                         for row in final
                     ],
+                    "agent_trace": [
+                        json.loads(line)
+                        for line in trace.read_text().splitlines()
+                        if json.loads(line)["method"] != "started"
+                    ],
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
+    finally:
+        running.cancel()
+        if connector.stream is not None:
+            await connector.stream.close()
+        await asyncio.gather(running, return_exceptions=True)
+        await asyncio.gather(
+            *(driver.stop() for driver in connector.drivers.values()), return_exceptions=True
+        )
+        connector.journal.close()
+
+
+async def test_acp_background_continuation_stays_idle_and_resumes(bridge, tmp_path, monkeypatch):
+    """Real Bot + real Connector + ACP driver (Antigravity-like: no steering, list/resume/close).
+
+    Failure cases verified end-to-end:
+    - F1/F2: out-of-turn background updates and scope-auto-approved permissions after
+      a completed prompt revive the delegation into a permanent ``running`` state
+      (``waiting_external`` / ``native_followup``) with a dangling pending followup;
+    - F3: out-of-turn tool progress is dropped from the delegation timeline;
+    - F4: ``manage_task(action="resume")`` cannot continue cleanly on the same session;
+    - F5/F6/F7: an out-of-turn permission outside scope is not delivered to the parent
+      or leaves the delegation stuck in ``running`` after the parent answers it.
+
+    Artifact: ``test-results/acp-connector-delegation/followup-idle.json``.
+    """
+    from yuki.external_agents.delegation import Delegations
+
+    project = tmp_path / "project"
+    project.mkdir()
+    trace = tmp_path / "agent-trace.jsonl"
+    monkeypatch.setattr(
+        connector_module,
+        "connect",
+        lambda url, **kw: connect(url, ssl=bridge.ssl, proxy=None, **kw),
+    )
+    connector = Connector(
+        Config(
+            bridge.websocket_url,
+            bridge.device["device_id"],
+            bridge.device["token"],
+            instances=[
+                Instance(
+                    "acp-agy-like",
+                    "acp",
+                    "ACP",
+                    sys.executable,
+                    args=[str(AGENT)],
+                    cwd=str(tmp_path),
+                    env={
+                        "FAKE_ACP_TRACE": str(trace),
+                        "FAKE_ACP_MODES": "default,auto",
+                    },
+                )
+            ],
+        ),
+        Journal(tmp_path / "journal-followup.sqlite3", namespace=bridge.device["device_id"]),
+    )
+    running = asyncio.create_task(connector.run())
+    try:
+
+        async def online():
+            catalog = await bridge.service.catalog(bridge.env.person)
+            return next((item for item in catalog["instances"] if item["online"]), None)
+
+        instance = await until(online)
+        assert "steer" not in instance.get("capabilities", [])
+        assert "queue" not in instance.get("capabilities", [])
+
+        delegations = Delegations(bridge.database)
+
+        async def operations(record):
+            async with bridge.database.read_session() as reader:
+                return list(
+                    await reader.scalars(
+                        select(AgentOperationModel)
+                        .where(AgentOperationModel.work_id == record)
+                        .order_by(AgentOperationModel.created_at, AgentOperationModel.id)
+                    )
+                )
+
+        async def card_of(record):
+            async with bridge.database.read_session() as reader:
+                return await delegations.card(reader, record)
+
+        async def timeline_of(record):
+            async with bridge.database.read_session() as reader:
+                return await delegations.timeline(reader, record, 0, 100)
+
+        async def work_row(record):
+            async with bridge.database.read_session() as reader:
+                return (
+                    (await reader.execute(select(work).where(work.c.id == record))).mappings().one()
+                )
+
+        async with accepted_work(bridge) as control:
+            # Scenario 1: full-scope background continuation with updates + auto-approved permission
+            bg_script = {
+                "during": [{"say": "initial complete"}],
+                "after": [
+                    {"tool": {"toolCallId": "bg-cmd", "title": "bg", "kind": "execute"}},
+                    {
+                        "permission": {
+                            "toolCall": {
+                                "toolCallId": "bg-perm",
+                                "title": "echo",
+                                "kind": "execute",
+                                "rawInput": {"command": "echo ok"},
+                            },
+                            "options": [
+                                {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                                {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+                            ],
+                        }
+                    },
+                    {
+                        "update": {
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": "bg-cmd",
+                            "status": "completed",
+                        }
+                    },
+                    {"say": "background finished"},
+                    {"update": {"sessionUpdate": "usage_update", "used": 42, "size": 1000}},
+                ],
+            }
+            started = await control.tool_outcome(
+                "start_subtask",
+                {
+                    "goal": json.dumps(bg_script),
+                    "executor": {"agent": instance["id"]},
+                    "cwd": str(project),
+                    "scope": {"write_paths": ["/"], "network": True, "commands": ["*"]},
+                },
+                "bg-start",
+            )
+            assert started.ok, started
+            record_bg = started.data["id"]
+
+            async def bg_done():
+                tl = await timeline_of(record_bg)
+                return any(
+                    isinstance(ev.get("payload"), dict)
+                    and ev["payload"].get("native", {}).get("sessionUpdate") == "usage_update"
+                    for ev in tl["events"]
+                )
+
+            await until(bg_done)
+            bg_row = await work_row(record_bg)
+            bg_card = await card_of(record_bg)
+            bg_ops = await operations(record_bg)
+            assert bg_row["state"] == "completed", bg_row
+            assert bg_card["state"] == "completed", bg_card
+            assert [op.action for op in bg_ops] == ["prompt"]
+            assert all(json.loads(op.result_json or "{}").get("pending") is False for op in bg_ops)
+
+            # Resuming after background continuation uses the same ACP session cleanly.
+            resumed = await control.tool_outcome(
+                "manage_task",
+                {
+                    "action": "resume",
+                    "id": record_bg,
+                    "text": json.dumps({"during": [{"say": "second turn"}]}),
+                },
+                "bg-resume",
+            )
+            assert resumed.ok, resumed
+
+            async def bg_resumed_done():
+                ops = await operations(record_bg)
+                return (
+                    len(ops) == 2
+                    and json.loads(ops[1].result_json or "{}").get("status") == "completed"
+                )
+
+            await until(bg_resumed_done)
+            assert (await card_of(record_bg))["state"] == "completed"
+            assert len(traced(trace, "session/new")) == 1
+
+            # Scenario 2: narrowed-scope out-of-turn permission outside scope waits
+            # for parent, then settles idle after the parent answers.
+            perm_script = {
+                "during": [{"say": "first done"}],
+                "after": [
+                    {
+                        "permission": {
+                            "toolCall": {
+                                "toolCallId": "bg-need-user",
+                                "title": "make",
+                                "kind": "execute",
+                                "rawInput": {"command": "make deploy"},
+                            },
+                            "options": [
+                                {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                                {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+                            ],
+                        }
+                    },
+                    {"say": "after allow"},
+                ],
+            }
+            started2 = await control.tool_outcome(
+                "start_subtask",
+                {
+                    "goal": json.dumps(perm_script),
+                    "executor": {"agent": instance["id"]},
+                    "cwd": str(project),
+                    "scope": {
+                        "write_paths": [str(project)],
+                        "network": False,
+                        "commands": ["git status"],
+                    },
+                },
+                "perm-start",
+            )
+            assert started2.ok, started2
+            record_perm = started2.data["id"]
+
+            async def perm_waiting():
+                card = await card_of(record_perm)
+                return card["pending"][0] if card and card["pending"] else None
+
+            pending_req = await until(perm_waiting)
+            assert (await card_of(record_perm))["state"] == "waiting"
+            assert pending_req["answer_at"] == "yuki_or_user"
+
+            answered = await control.tool_outcome(
+                "message_task",
+                {
+                    "id": record_perm,
+                    "reply_to": pending_req["permission_id"],
+                    "answer": "allow",
+                    "text": "approved",
+                },
+                "perm-allow",
+            )
+            assert answered.ok, answered
+
+            async def perm_settled():
+                card = await card_of(record_perm)
+                return card is not None and card["state"] == "completed" and not card["pending"]
+
+            await until(perm_settled)
+            perm_ops = await operations(record_perm)
+            assert all(
+                json.loads(op.result_json or "{}").get("pending") is False for op in perm_ops
+            )
+
+            # Subsequent resume on the same session succeeds.
+            resumed2 = await control.tool_outcome(
+                "manage_task",
+                {
+                    "action": "resume",
+                    "id": record_perm,
+                    "text": json.dumps({"during": [{"say": "post-permission resume"}]}),
+                },
+                "perm-resume",
+            )
+            assert resumed2.ok, resumed2
+
+            async def perm_resumed_done():
+                ops = await operations(record_perm)
+                prompts = [op for op in ops if op.action == "prompt"]
+                return (
+                    len(prompts) == 2
+                    and json.loads(prompts[1].result_json or "{}").get("status") == "completed"
+                )
+
+            await until(perm_resumed_done)
+            final_bg = await operations(record_bg)
+            final_perm = await operations(record_perm)
+            final_bg_card = await card_of(record_bg)
+            final_perm_card = await card_of(record_perm)
+
+        ARTIFACT.mkdir(parents=True, exist_ok=True)
+        (ARTIFACT / "followup-idle.json").write_text(
+            json.dumps(
+                {
+                    "connector_protocol": PROTOCOL_VERSION,
+                    "declared": instance.get("capabilities"),
+                    "scenario_background_updates": {
+                        "card_state": final_bg_card["state"],
+                        "operations": [
+                            {
+                                "action": row.action,
+                                "status": json.loads(row.result_json or "{}").get("status"),
+                                "pending": json.loads(row.result_json or "{}").get("pending"),
+                            }
+                            for row in final_bg
+                        ],
+                    },
+                    "scenario_background_permission": {
+                        "card_state": final_perm_card["state"],
+                        "operations": [
+                            {
+                                "action": row.action,
+                                "status": json.loads(row.result_json or "{}").get("status"),
+                                "pending": json.loads(row.result_json or "{}").get("pending"),
+                            }
+                            for row in final_perm
+                        ],
+                    },
                     "agent_trace": [
                         json.loads(line)
                         for line in trace.read_text().splitlines()

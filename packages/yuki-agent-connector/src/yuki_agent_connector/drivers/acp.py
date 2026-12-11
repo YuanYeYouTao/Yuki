@@ -45,9 +45,6 @@ from . import DriverError, Emit
 # writes the whole working directory without asking only fits a scope covering it.
 ASKING_MODES = ("default", "read-only")
 WORKSPACE_MODE = "workspace-write"
-# Only turn content starts an agent-initiated turn; mode/command/config updates
-# (for example after session/set_mode) and usage reports do not.
-TURN_CONTENT = {"agent_message_chunk", "tool_call", "tool_call_update", "plan"}
 ONE_TIME_KINDS = {"allow_once", "reject_once"}
 # A diagnostic handshake ends here; a live agent answers `initialize` in well under it.
 HANDSHAKE_SECONDS = 20.0
@@ -393,8 +390,10 @@ class ACPDriver:
     ) -> set[str]:
         """Send to the turn's receivers; return who may answer it.
 
-        ``turn`` is ``prompt`` (Yuki's prompt in flight), ``followup`` (an
-        agent-initiated turn of the held owner) or ``unowned`` (watches only).
+        ``turn`` is ``prompt`` (Yuki's prompt in flight), ``followup`` (a live
+        out-of-turn permission wait of the held owner), ``owner`` (out-of-turn
+        progress on a held owner whose prompt already finished) or ``unowned``
+        (watches only).
         """
         if payload.get("status") != "unknown":
             payload.setdefault("admitted", True)
@@ -406,6 +405,8 @@ class ACPDriver:
         }
         if turn == "prompt" and session.operation:
             operations.add(session.operation)
+        elif turn == "owner" and session.owner_operation:
+            operations.add(session.owner_operation)
         request = kind == "permission"
         answerers = set()
         if turn == "followup" and session.owner_operation and session.followup:
@@ -453,33 +454,37 @@ class ACPDriver:
             )
         return answerers
 
-    async def _turn(self, session: Session, prompting: bool, starts: bool = True) -> str:
-        """Which turn a session update or request belongs to."""
+    def _turn(self, session: Session, prompting: bool) -> str:
+        """Which turn a session update or callback belongs to.
+
+        ACP v1 reports no end of an agent-initiated turn: out-of-turn updates
+        never open a running followup that could not close when the session
+        becomes idle. Only a live out-of-turn permission wait opens a followup
+        so the held owner can answer it.
+        """
         if prompting:
             return "prompt"
         if session.followup is not None:
             return "followup"
-        if session.owner_operation is None or not starts:
-            return "unowned"
-        if session.followup is None:
-            session.followup = f"{self.owner}:self:{uuid4()}"
-            await self._publish(
-                session,
-                "progress",
-                {"status": "running", "pending": True, "self_started": True},
-                turn="followup",
-            )
-        return "followup"
+        if session.owner_operation is not None:
+            return "owner"
+        return "unowned"
 
-    async def _end_followup(self, session: Session) -> None:
+    def _has_pending_requests(self, session_id: str) -> bool:
+        return any(
+            item.session_id == session_id and not item.answer.done()
+            for item in self.requests.values()
+        )
+
+    async def _end_followup(self, session: Session, *, status: str = "cancelled") -> None:
         if session.followup is None:
             return
-        # ACP reports no end of an agent-initiated turn. Yuki ends it here (a new
-        # prompt or release); it is not claimed to have completed.
+        # ACP reports no end of an agent-initiated turn. Close the permission-wait
+        # followup once answered (completed) or when superseded/released (cancelled).
         await self._publish(
             session,
             "completed",
-            {"status": "cancelled", "pending": False, "reason": "native_turn_end_not_reported"},
+            {"status": status, "pending": False, "reason": "native_turn_end_not_reported"},
             turn="followup",
         )
         session.followup = None
@@ -487,7 +492,11 @@ class ACPDriver:
     @staticmethod
     def _scope_of(session: Session, turn: str) -> Scope | None:
         """The scope that may auto-approve a request: only while a delegation owns the turn."""
-        owner = {"prompt": session.operation, "followup": session.owner_operation}.get(turn)
+        owner = {
+            "prompt": session.operation,
+            "followup": session.owner_operation,
+            "owner": session.owner_operation,
+        }.get(turn)
         return session.scope if owner else None
 
     @staticmethod
@@ -553,7 +562,7 @@ class ACPDriver:
         if session.admitted and not session.admitted.done():
             session.admitted.set_result(True)
         kind = payload.get("sessionUpdate")
-        turn = await self._turn(session, prompting, kind in TURN_CONTENT)
+        turn = self._turn(session, prompting)
         if kind == "agent_message_chunk":
             content = payload.get("content", {})
             if content.get("type") == "text" and turn == "prompt":
@@ -574,7 +583,7 @@ class ACPDriver:
         original_request = self.permission_refs.pop((session_id, tool_call.tool_call_id))
         identity = str(original_request)
         prompting = session.arrivals.popleft() if session.arrivals else session.prompting
-        turn = await self._turn(session, prompting)
+        turn = self._turn(session, prompting)
         scope = self._scope_of(session, turn)
         allowed = self._decide(session, tool_call, options, scope) if scope else None
         if allowed is not None:
@@ -585,6 +594,11 @@ class ACPDriver:
             return RequestPermissionResponse(
                 outcome=AllowedOutcome(outcome="selected", option_id=allowed)
             )
+        if turn == "owner":
+            # Only a live out-of-turn permission wait opens a followup so the held
+            # owner can answer it; it closes once the wait is answered or withdrawn.
+            session.followup = f"{self.owner}:self:{uuid4()}"
+            turn = "followup"
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         waiting = Waiting(session_id, options, future, dump(tool_call).get("kind"))
         self.requests[identity] = waiting
@@ -626,6 +640,20 @@ class ACPDriver:
                         },
                     },
                 )
+            elif (
+                not future.done()
+                and self.connection is not None
+                and not session.prompting
+                and session.followup is not None
+                and not self._has_pending_requests(session.id)
+            ):
+                await self._publish(
+                    session,
+                    "progress",
+                    {"permission_resolved": identity, "outcome": "withdrawn"},
+                    turn="followup",
+                )
+                await self._end_followup(session, status="completed")
 
     async def _prompt(self, session: Session, prompt: str, operation_id: str) -> None:
         finished = False
@@ -1065,9 +1093,20 @@ class ACPDriver:
                 await delivered
             finally:
                 self.responses.pop(key, None)
+            execution = (
+                session.followup
+                if not session.prompting and session.followup is not None
+                else session.execution
+            )
+            if (
+                not session.prompting
+                and session.followup is not None
+                and not self._has_pending_requests(session.id)
+            ):
+                await self._end_followup(session, status="completed")
             return {
                 "session_id": identity,
-                "execution_id": session.execution,
+                "execution_id": execution,
                 "status": "response_submitted",
                 "pending": False,
                 "response_submitted": True,
@@ -1081,7 +1120,7 @@ class ACPDriver:
             session,
             "progress",
             {"scope_refused": method},
-            turn=await self._turn(session, session.prompting),
+            turn=self._turn(session, session.prompting),
         )
         raise RequestError.invalid_params({"reason": "outside_delegated_scope"})
 
