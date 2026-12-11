@@ -354,8 +354,13 @@ holds go back when it ends). Codex
 always lets a workspace-write turn write the thread's cwd, so a scope that does
 not cover it is refused (`scope_unsupported`). Owner answers are one-time only
 (`one_time_only` for session/policy-wide options). Codex requests of turns Yuki did not start reach
-Yuki as metadata only. Turns a native agent starts by itself inside an owner
-Yuki holds carry `owner_operation_id` and `followup_execution`.
+Yuki as metadata only. Turns Claude starts by itself inside an owner Yuki holds carry `owner_operation_id`
+and `followup_execution` until its native `ResultMessage` arrives. ACP v1 reports no
+end of agent-initiated turns, so out-of-turn updates and scope-auto-approved
+permissions record progress on the held owner without opening a running followup;
+only a live out-of-turn permission wait opens a followup, and closes it once answered
+or withdrawn (`native_turn_end_not_reported`) so an idle ACP session is never left
+marked running.
 
 Operation receipts, native progress and Work settlement remain distinct. Codex
 get returns the latest summary turn by default. include_history returns one

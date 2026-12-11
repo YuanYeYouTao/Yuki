@@ -302,13 +302,13 @@ async def test_agent_initiated_turn_belongs_to_the_held_owner(tmp_path: Path) ->
     try:
         await driver.execute(prompt("owner", script))
         await until(events, lambda kind, value: kind == "work_finished")
-        _, begun = await until(events, lambda kind, value: kind == "progress")
-        assert begun["operation_id"] is None and begun["owner_operation_id"] == "owner"
-        followup = begun["followup_execution"]
-        assert followup and begun["execution_id"] == followup
+        _, progress = await until(events, lambda kind, value: kind == "progress")
+        assert progress["operation_id"] == "owner"
+        assert "followup_execution" not in progress
         _kind, waiting = await until(events, lambda kind, value: kind == "permission")
         assert waiting["owner_operation_id"] == "owner"
-        assert waiting["followup_execution"] == followup
+        followup = waiting["followup_execution"]
+        assert followup and waiting["execution_id"] == followup
         assert waiting["payload"].get("unowned") is not True
         await driver.execute(
             {
@@ -325,6 +325,14 @@ async def test_agent_initiated_turn_belongs_to_the_held_owner(tmp_path: Path) ->
                 },
             }
         )
+        _, ended = await until(
+            events,
+            lambda kind, value: kind == "completed" and value.get("followup_execution") == followup,
+        )
+        assert ended["payload"]["status"] == "completed"
+        assert ended["payload"]["pending"] is False
+        assert ended["payload"]["reason"] == "native_turn_end_not_reported"
+        assert driver.sessions[waiting["session_id"]].followup is None
         [row] = await traced_until(trace, "session/request_permission")
         assert row["outcome"] == {"outcome": "selected", "optionId": "allow"}
     finally:
