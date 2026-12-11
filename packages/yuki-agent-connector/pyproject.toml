@@ -1,6 +1,6 @@
 [project]
 name = "yuki-agent-connector"
-version = "0.10.2"
+version = "0.10.3"
 description = "Connect local native coding agents to Yuki"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -54,7 +54,16 @@ mypy_path = "src"
 
 [[tool.mypy.overrides]]
 # pyobjc and comtypes ship no type information; only the screen backends import them.
-module = ["Quartz", "ScreenCaptureKit", "ApplicationServices", "objc", "comtypes", "comtypes.*"]
+module = [
+    "AppKit",
+    "Foundation",
+    "Quartz",
+    "ScreenCaptureKit",
+    "ApplicationServices",
+    "objc",
+    "comtypes",
+    "comtypes.*",
+]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

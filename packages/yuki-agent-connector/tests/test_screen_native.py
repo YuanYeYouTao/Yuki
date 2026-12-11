@@ -247,3 +247,167 @@ async def test_macos_display_that_has_left_is_not_a_display(
         (ARTIFACTS / "native-departed-display.json").write_text(
             json.dumps(record, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
         )
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS SkyLight display hotplug")
+async def test_macos_display_hotplug_updates_displays_and_screenshot(tmp_path: Path) -> None:
+    """Hotplugging a new display (e.g. a virtual display for remote control replacing a
+    physical monitor) gives it a new CGDirectDisplayID. On macOS, SkyLight's
+    ``CGDisplayCopyDisplayMode`` walks ``gDisplayList``, which only learns about new IDs
+    when a WindowServer connection exists and the main thread pumps pending events.
+
+    Failure cases, written before the code:
+
+    - After ``MacScreen`` has read ``displays()`` once, a newly created display ID is
+      missing from ``gDisplayList``, so ``CGDisplayCopyDisplayMode`` returns ``None``,
+      ``displays()`` skips it (returning ``[]`` when it replaced the prior display), and
+      ``computer(action=screenshot)`` returns ``display_unavailable``.
+    - Calling ``Desk.execute()`` or ``Desk.facts()`` off the event loop via
+      ``asyncio.to_thread`` fails to refresh because pumping on a worker thread does not
+      drain the main queue / WindowServer datagram stream.
+    - A HiDPI (2x) hotplugged display reports wrong backing pixels/scale or is dropped.
+    - After the virtual display is destroyed and macOS assigns yet another display ID,
+      ``displays()`` and ``computer(action=screenshot)`` stay stuck on ``display_unavailable``.
+    """
+    import asyncio
+    import time
+
+    from yuki_agent_connector.screen_macos import MacScreen, Quartz
+
+    screen = MacScreen()
+    desk = Desk(tmp_path, screen, lambda line: None, lambda: None)
+    before_facts = desk.facts()
+    assert before_facts is not None
+
+    child_code = """
+import objc, sys
+desc = objc.lookUpClass("CGVirtualDisplayDescriptor").alloc().init()
+desc.setName_("YukiHotplugTest")
+desc.setMaxPixelsWide_(1600)
+desc.setMaxPixelsHigh_(1200)
+desc.setSizeInMillimeters_((200, 150))
+desc.setProductID_(0x1239)
+desc.setVendorID_(0x5678)
+desc.setSerialNum_(0x0006)
+mode = objc.lookUpClass("CGVirtualDisplayMode").alloc().initWithWidth_height_refreshRate_(
+    800, 600, 60.0
+)
+settings = objc.lookUpClass("CGVirtualDisplaySettings").alloc().init()
+settings.setHiDPI_(1)
+settings.setModes_([mode])
+disp = objc.lookUpClass("CGVirtualDisplay").alloc().initWithDescriptor_(desc)
+ok = disp.applySettings_(settings) if disp else False
+print(f"CREATED {disp.displayID() if disp else 0} {int(bool(ok))}", flush=True)
+sys.stdin.readline()
+"""
+    record: dict[str, Any] = {"before_displays": before_facts["displays"]}
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        child_code,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        raw_line = await proc.stdout.readline() if proc.stdout is not None else b""
+        line = raw_line.decode().strip()
+        if not line.startswith("CREATED"):
+            stderr = (await proc.stderr.read()).decode() if proc.stderr is not None else ""
+            pytest.skip(f"CGVirtualDisplay unavailable in this macOS environment: {stderr!r}")
+        _, raw_id, raw_ok = line.split()
+        new_id = int(raw_id)
+        if not new_id or raw_ok != "1":
+            pytest.skip(f"CGVirtualDisplay failed to apply settings: {line}")
+        record["created_display_id"] = str(new_id)
+
+        # Wait until WindowServer exposes the newly created display in CGGetActiveDisplayList.
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            _, active_ids, active_count = Quartz.CGGetActiveDisplayList(32, None, None)
+            if new_id in active_ids[:active_count]:
+                break
+            await asyncio.sleep(0.05)
+        else:
+            pytest.skip(f"WindowServer did not activate virtual display {new_id}")
+
+        # Exercise the real Desk.execute() path (which runs _computer inside asyncio.to_thread).
+        hotplug_shot = await desk.execute(
+            {
+                "id": "hotplug-shot",
+                "resource": "computer",
+                "action": "screenshot",
+                "arguments": {**LIMITS, "display": str(new_id)},
+            }
+        )
+        hotplug_facts = desk.facts()
+        assert hotplug_facts is not None
+        record["hotplug_displays"] = hotplug_facts["displays"]
+        record["hotplug_shot"] = hotplug_shot
+
+        found = next(
+            (item for item in hotplug_facts["displays"] if item["id"] == str(new_id)), None
+        )
+        assert found is not None, record
+        assert found["bounds"]["width"] == 800.0 and found["bounds"]["height"] == 600.0, found
+        assert found["scale"] == 2.0, found
+
+        unavailable = screen.unavailable()
+        if unavailable is None and hotplug_facts["screen"]:
+            assert hotplug_shot["status"] == "succeeded", hotplug_shot
+            assert hotplug_shot["display"] == str(new_id), hotplug_shot
+            capture = Path(hotplug_shot["image"]["path"])
+            assert jpeg_size(capture.read_bytes()) == (  # noqa: ASYNC240
+                hotplug_shot["width"],
+                hotplug_shot["height"],
+            )
+            ARTIFACTS.mkdir(parents=True, exist_ok=True)
+            shutil.copy(capture, ARTIFACTS / "native-display-hotplug-virtual.jpg")
+        else:
+            assert hotplug_shot.get("error") != "display_unavailable", hotplug_shot
+    finally:
+        if proc.stdin is not None:
+            proc.stdin.write(b"done\n")
+            await proc.stdin.drain()
+        await asyncio.wait_for(proc.wait(), timeout=5.0)
+
+    try:
+        # Wait for WindowServer to remove the virtual display and settle the remaining/restored one.
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            _, active_ids, active_count = Quartz.CGGetActiveDisplayList(32, None, None)
+            if active_count > 0 and new_id not in active_ids[:active_count]:
+                break
+            await asyncio.sleep(0.05)
+
+        after_shot = await desk.execute(
+            {
+                "id": "after-hotplug-shot",
+                "resource": "computer",
+                "action": "screenshot",
+                "arguments": LIMITS,
+            }
+        )
+        after_facts = desk.facts()
+        assert after_facts is not None
+        record["after_displays"] = after_facts["displays"]
+        record["after_shot"] = after_shot
+        assert after_facts["displays"], record
+        assert all(item["id"] != str(new_id) for item in after_facts["displays"]), record
+        if screen.unavailable() is None and after_facts["screen"]:
+            assert after_shot["status"] == "succeeded", after_shot
+            capture = Path(after_shot["image"]["path"])
+            assert jpeg_size(capture.read_bytes()) == (
+                after_shot["width"],
+                after_shot["height"],
+            )
+            ARTIFACTS.mkdir(parents=True, exist_ok=True)
+            shutil.copy(capture, ARTIFACTS / "native-display-hotplug-restored.jpg")
+        else:
+            assert after_shot.get("error") != "display_unavailable", after_shot
+    finally:
+        await desk.close()
+        ARTIFACTS.mkdir(parents=True, exist_ok=True)
+        (ARTIFACTS / "native-display-hotplug.json").write_text(
+            json.dumps(record, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
+        )

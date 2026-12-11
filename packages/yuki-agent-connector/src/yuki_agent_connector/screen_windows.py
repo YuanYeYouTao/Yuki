@@ -379,6 +379,9 @@ class WindowsScreen:
         if status:
             raise OSError(f"GdiplusStartup failed: {status}")
 
+    def refresh(self) -> None:
+        return
+
     def permissions(self) -> tuple[bool, bool]:
         # No user-granted capture or input permission exists on Windows.
         return True, True
