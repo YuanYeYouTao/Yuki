@@ -101,6 +101,7 @@ class MessageWorkSource(_WorkSourceFields):
     """A person's message admitted the Work; recovery reads that original event."""
 
     origin: Literal[TurnOrigin.USER_MESSAGE, TurnOrigin.AUTONOMOUS_GROUP]
+    direct: bool = False
     principal_kind: Literal["person"] | None = None
 
 

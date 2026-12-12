@@ -7,12 +7,12 @@ import json
 from dataclasses import replace
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 
 from yuki.capabilities.results import ToolExecutionResult
 from yuki.persistence.database import Database
 from yuki.runtime.work_recovery_schema import deliveries
-from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_schema_v1 import effects, work
 from yuki.runtime.work_source import parse_work_source
 
 
@@ -109,41 +109,79 @@ class RuntimeEffectQueries:
     async def inspect_delegation_operation(
         self, *, work_id: str, operation_key: str
     ) -> ToolExecutionResult | None:
-        """Read the native operation a subtask tool registered for one of this Work's
-        delegations under its call key (``delegation:<record>:<purpose>:<digest>``).
-
-        The receipt is read, never re-dispatched (contract 40 delegation controls).
-        """
-        from yuki.external_agents.db_models import AgentOperationModel
+        """Read every operation registered by the original call, even after reparenting."""
+        from yuki.external_agents.db_models import AgentOperationModel, AgentReleaseModel
         from yuki.external_agents.repository import AgentRepository
-        from yuki.runtime.subagent_schema import children
 
-        digest = hashlib.sha256(operation_key.encode()).hexdigest()[:32]
         async with self._database.read_session() as reader:
-            records = (
-                select(work.c.id)
-                .join(children, children.c.work_id == work.c.id)
-                .where(
-                    children.c.executor_json.is_not(None),
-                    or_(work.c.parent_work_id == work_id, work.c.id == work_id),
+            selection = await reader.scalar(
+                select(AgentReleaseModel).where(
+                    AgentReleaseModel.issuer_work_id == work_id,
+                    AgentReleaseModel.host_call_key == operation_key,
                 )
             )
-            operation = await reader.scalar(
-                select(AgentOperationModel).where(
-                    AgentOperationModel.work_id.in_(records),
-                    AgentOperationModel.id.like(f"delegation:%:%:{digest}"),
+            operations = list(
+                await reader.scalars(
+                    select(AgentOperationModel)
+                    .where(
+                        AgentOperationModel.issuer_work_id == work_id,
+                        AgentOperationModel.host_call_key == operation_key,
+                    )
+                    .order_by(AgentOperationModel.created_at, AgentOperationModel.id)
                 )
             )
-            if operation is None:
-                return None
-            view = await AgentRepository(self._database).operation_view(operation, session=reader)
-        error = view.get("error")
-        uncertain = bool(view.get("uncertain"))
+            if not operations and selection is None:
+                # Before 0175 the original call's digest was part of the operation id.
+                # A unique exact digest proves a call, today's parent does not.
+                digest = hashlib.sha256(operation_key.encode()).hexdigest()[:32]
+                operations = list(
+                    await reader.scalars(
+                        select(AgentOperationModel)
+                        .where(
+                            select(effects.c.effect_key)
+                            .where(
+                                effects.c.effect_key == operation_key,
+                                effects.c.work_id == work_id,
+                            )
+                            .exists(),
+                            AgentOperationModel.host_call_key.is_(None),
+                            AgentOperationModel.id.like(f"delegation:%:%:{digest}"),
+                        )
+                        .limit(2)
+                    )
+                )
+                if len(operations) != 1:
+                    return None
+            repository = AgentRepository(self._database)
+            views = [
+                {**await repository.operation_view(op, session=reader), "action": op.action}
+                for op in operations
+            ]
+        missing: list[str] = []
+        if selection is not None:
+            registered = set()
+            for op, item in zip(operations, views, strict=True):
+                target = json.loads(op.command_json)["arguments"]["operation_id"]
+                item["target_operation_id"] = target
+                registered.add(target)
+            missing = [t for t in json.loads(selection.targets_json) if t not in registered]
+        data = (
+            views[0]
+            if selection is None and len(views) == 1
+            else {
+                "action": "release" if selection is not None else operations[0].action,
+                "operations": views,
+                "undispatched": missing,
+                "pending": any(item.get("pending") for item in views),
+            }
+        )
+        error = next((view["error"] for view in views if view.get("error")), None)
+        uncertain = bool(missing) or any(view.get("uncertain") for view in views)
         return ToolExecutionResult(
             ok=not error,
-            data={**view, "action": operation.action},
+            data=data,
             error_code=str(error) if error else None,
-            uncertain=uncertain and not error,
+            uncertain=uncertain,
             mutation_committed=None if uncertain else not bool(error),
         )
 

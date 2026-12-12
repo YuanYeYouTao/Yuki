@@ -16,7 +16,7 @@ C02 admission
 - calls of one parallel batch are bound to different owners (accept barrier split);
 - an explicit ``accept`` after the Host admission creates a second Work;
 - ``RUNTIME_WORK_ENABLED=false`` still creates a Work, or is truncated at 24;
-- a group direct turn is admitted as Work.
+- a group direct turn loses its tool receipts.
 C03 segments
 - more than 24 model requests / 32 tool calls ends with
   ``agent_segment_budget_exhausted`` and no reply;
@@ -314,7 +314,7 @@ async def test_work_disabled_private_execution_is_not_truncated_and_creates_no_w
     }
 
 
-async def test_group_direct_turn_is_not_admitted_and_runs_beyond_24(database, tmp_path):
+async def test_group_direct_turn_is_admitted_and_runs_beyond_24(database, tmp_path):
     def respond(request):
         number = len(provider.requests)
         if number <= 26:
@@ -328,12 +328,15 @@ async def test_group_direct_turn_is_not_admitted_and_runs_beyond_24(database, tm
     result = await harness.processor.handle(_group(env, "群里长任务", "group-long"), MemorySender())
     assert result.reason == "chat", result
     assert len(provider.requests) == 28
-    assert set(provider.ownership) == {None}
-    assert await _rows(database, work) == []
-    RESULTS["group_direct_not_admitted"] = {
+    [admitted] = await _rows(database, work)
+    assert admitted["state"] == "completed"
+    assert admitted["model_requests"] == 28
+    assert admitted["tool_calls"] >= 26
+    assert set(provider.ownership[1:]) == {admitted["id"]}
+    RESULTS["group_direct_admitted"] = {
         "processor_reason": result.reason,
         "model_requests_observed": len(provider.requests),
-        "works": 0,
+        "works": 1,
     }
 
 
@@ -592,6 +595,8 @@ async def test_interjection_joins_admitted_execution_without_second_main(databas
         if number == 2:
             return _call("set_short_note", {"slot": 1, "text": "mac-write"}, "write")
         if number == 3:
+            return _call("manage_task", {"action": "update", "event_id": correction}, "adopt")
+        if number == 4:
             return _call("send", {"text": "已按补充改用正确路径"}, "deliver")
         return "done"
 
@@ -607,6 +612,7 @@ async def test_interjection_joins_admitted_execution_without_second_main(databas
         ),
         10,
     )
+    correction = await _event_id(database, "interject-2")
     provider.release[2].set()
     result = await asyncio.wait_for(first, 10)
     works = await _rows(database, work)
@@ -614,7 +620,8 @@ async def test_interjection_joins_admitted_execution_without_second_main(databas
     assert result.reason == "chat"
     assert second.reason == "work_input_queued", second
     assert len(works) == 1 and works[0]["state"] == "completed"
-    assert len(provider.requests) == 4
+    assert len(provider.requests) == 5
+    assert _tool_results(provider.requests[3])["adopt"]["id"] == works[0]["id"]
     assert "放到 Documents 目录" in _plain(provider.requests[2])
     assert refused["error"] == "new_input_before_execution"
     assert refused["executed"] is False

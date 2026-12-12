@@ -1,7 +1,25 @@
-"""Personal request facts converge through actual HTTP, SQLite, Runtime and stdio."""
+"""Personal request facts converge through actual HTTP, SQLite, Runtime and stdio.
+
+Failure cases for a real follow-up using the original Work:
+
+* A second ACP message owns the host solely because it arrived in its entry,
+  inherits the original question, or revokes the host when withdrawn.
+  Withdrawing before dispatch may leave a spurious wake that purchases
+  another model request and consumes A's original single-message wait.
+* An explicit update(event_id) is lost. The second prompt ends before its
+  answer or receives the first question. The first prompt is sent that answer
+  as well, or the Work detail drops a legitimate business result.
+* After a cold restart an explicit continuation discards original receipts,
+  completes a different Work or replays the second request's tool effects.
+  The attached stdio peer and a fresh request reader must see the same result.
+
+Run this file with -k standard_stdio. Successful cases write
+test-results/work-rewrite/stdio-followup-*.json.
+"""
 
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
@@ -36,6 +54,7 @@ from yuki.llm.fake import FakeLLMProvider
 from yuki.model_runtime.pool import ModelClientPool
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects, journal
+from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.social.service import SocialContext
 
 
@@ -345,6 +364,46 @@ async def test_request_projection_keeps_running_when_receipt_commits_during_read
         await asyncio.gather(*tuple(env.app.app_gateway.tasks), return_exceptions=True)
 
 
+async def _check_followup(env, session, original, followup, case, answer):
+    selected = {"session_id": session.session_id}
+    before = await settled(env, selected, original)
+    after = await settled(env, selected, followup)
+    owner = before["work"]["work_id"]
+    assert after["works"] == [] and after["work"] is None
+    assert after["input_disposition"] == ("adopted" if answer else "withdrawn")
+    if answer:
+        assert after["adopted_work"]["work_id"] == owner
+    else:
+        assert after.get("adopted_work") is None
+    response = await env.http.get(
+        f"/client/v1/works/{owner}",
+        headers={**bearer(env.device["token"]), "X-Yuki-Conversation": session.session_id},
+    )
+    response.raise_for_status()
+    deliveries = response.json()["data"]["results"]
+    assert len(deliveries) == (2 if answer else 1)
+    assert before["result_event_ids"] == [deliveries[0]["event_id"]]
+    assert after["result_event_ids"] == ([deliveries[1]["event_id"]] if answer else [])
+    if answer:
+        assert deliveries[1]["text"] == answer
+    artifact = Path("test-results/work-rewrite") / f"stdio-followup-{case}.json"
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    artifact.write_text(
+        json.dumps(
+            {
+                "original": deliveries[0]["text"],
+                "supplement": after["input_disposition"],
+                "confirmed_answer": answer,
+                "work_state": before["work"]["state"],
+                "request_ids_isolated": True,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n"
+    )
+
+
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_standard_stdio_answer_resumes_original_work_and_controls_its_outputs(
     acp_runtime, database, tmp_path, cancel
@@ -378,6 +437,7 @@ async def test_standard_stdio_answer_resumes_original_work_and_controls_its_outp
             work_id = initial["work"]["work_id"]
             assert initial["work"]["state"] == "waiting_user"
             original = await repository.get(work_id)
+            waiting = await WorkWaitRepository(repository).describe(work_id)
             second_id = str(uuid4())
             pending = asyncio.create_task(
                 connection.prompt(
@@ -387,7 +447,8 @@ async def test_standard_stdio_answer_resumes_original_work_and_controls_its_outp
                 )
             )
             continuation = await settled(env, selected, second_id)
-            assert continuation["work"]["work_id"] == work_id
+            assert continuation["work"] is None and continuation["input_disposition"] == "open"
+            assert continuation["result_event_ids"] == []
             queued = await repository.get(work_id)
             assert queued["state"] == "queued"
             async with database.read_session() as reader:
@@ -396,10 +457,18 @@ async def test_standard_stdio_answer_resumes_original_work_and_controls_its_outp
             if cancel:
                 await connection.cancel(session_id=session.session_id)
                 assert (await asyncio.wait_for(pending, 5)).stop_reason == "cancelled"
-                assert (await repository.get(work_id))["state"] == "cancelled"
+                env.provider._responder = scripted([("wait", {"for": [{"message": True}]})])
+                await env.app.work_scheduler.drain_once()
+                assert len(env.provider.requests) == 3
+                assert (await repository.get(work_id))["state"] == "waiting_user"
+                restored = await WorkWaitRepository(repository).describe(work_id)
+                assert restored["status"] == "active" and restored["wait_id"] == waiting["wait_id"]
+                assert restored["conditions"] == waiting["conditions"]
+                await _check_followup(env, session, first_id, second_id, "withdraw", None)
             else:
                 env.provider._responder = scripted(
                     [
+                        ("manage_task", {"action": "update", "event_id": continuation["event_id"]}),
                         ("send", {"text": "Taipei result"}),
                         ("manage_task", {"action": "finish", "result": "City task completed"}),
                     ]
@@ -414,6 +483,7 @@ async def test_standard_stdio_answer_resumes_original_work_and_controls_its_outp
                     "Which city?",
                     "Taipei result",
                 ]
+                await _check_followup(env, session, first_id, second_id, "warm", "Taipei result")
 
 
 async def test_standard_stdio_answer_keeps_original_work_across_cold_runtime(
@@ -466,14 +536,7 @@ async def test_standard_stdio_answer_keeps_original_work_across_cold_runtime(
     assert not await env.app.lifecycle._close_entries(env.app.lifecycle._entries)
 
     restored = ApplicationContainer(env.app.settings, database=database)
-    provider = FakeLLMProvider(
-        scripted(
-            [
-                ("send", {"text": "Taipei result after restart"}),
-                ("manage_task", {"action": "finish", "result": "Original city task completed"}),
-            ]
-        )
-    )
+    provider = FakeLLMProvider(scripted([]))
     restored.models.apply_catalog(
         _catalog(_profile()), ModelClientPool(injected_profiles={"main": provider})
     )
@@ -505,7 +568,20 @@ async def test_standard_stdio_answer_keeps_original_work_across_cold_runtime(
                     continuation = await settled(
                         observed, {"session_id": session.session_id}, second_id
                     )
-                    assert continuation["work"]["work_id"] == original["id"]
+                    assert continuation["work"] is None
+                    assert continuation["input_disposition"] == "open"
+                    assert continuation["result_event_ids"] == []
+                    event = continuation["event_id"]
+                    provider._responder = scripted(
+                        [
+                            ("manage_task", {"action": "update", "event_id": event}),
+                            ("send", {"text": "Taipei result after restart", "reply_to": event}),
+                            (
+                                "manage_task",
+                                {"action": "finish", "result": "Original city task completed"},
+                            ),
+                        ]
+                    )
                     queued = await repository.get(original["id"])
                     assert queued["state"] == "queued"
                     for key in (
@@ -530,8 +606,8 @@ async def test_standard_stdio_answer_keeps_original_work_across_cold_runtime(
                     assert (await asyncio.wait_for(pending, 5)).stop_reason == "end_turn"
                     completed = await repository.get(original["id"])
                     assert completed["id"] == original["id"] and completed["state"] == "completed"
-                    assert completed["model_requests"] == original["model_requests"] + 2
-                    assert len(provider.requests) == 2 and len(env.provider.requests) == 3
+                    assert completed["model_requests"] == original["model_requests"] + 3
+                    assert len(provider.requests) == len(env.provider.requests) == 3
                     assert [update.content.text for _, update in second_peer.updates] == [
                         "Taipei result after restart"
                     ]
@@ -548,12 +624,20 @@ async def test_standard_stdio_answer_keeps_original_work_across_cold_runtime(
                             .all()
                         )
                     assert kept == original_effects
+                    await _check_followup(
+                        observed,
+                        session,
+                        identity,
+                        second_id,
+                        "cold",
+                        "Taipei result after restart",
+                    )
                     repeated = await connection.prompt(
                         session_id=session.session_id,
                         prompt=[text("Use Taipei after restart")],
                         **{"yuki.requestId": second_id},
                     )
-                    assert repeated.stop_reason == "end_turn" and len(provider.requests) == 2
+                    assert repeated.stop_reason == "end_turn" and len(provider.requests) == 3
     finally:
         assert not await restored.lifecycle._close_entries(restored.lifecycle._entries)
 

@@ -45,7 +45,8 @@ Client API revision 7 退出 `/client/v1/executors`、`/executor/v1` 和 `local_
 
 ## 角色资料与单 SOUL
 
-`GET /meta` 公开当前角色名称、API revision `15` 和实际能力声明，不推断未实现的客户端功能。
+`GET /meta` 公开当前角色名称、API revision `16` 和实际能力声明，不推断未实现的客户端功能。
+revision 16 新增个人 Work 移动、位置变化及原请求的多目标与待处理输入投影。
 revision 15 只加 `POST /devices/{id}/delete`（见[配对与账号绑定](#配对与账号绑定)），Desktop 按实际 revision 决定是否显示删除入口，最低修订不变。
 revision 14 只加字段与两个端点：Work 增 `parent_work_id` 与 `delegation`（委派或观察记录的卡片：`executor{device_id, agent, label, session}`、`relationship`、`state`（running／waiting／unknown／终态）、`status_line`、`pending[]`（`permission_id`、`kind`、`tool`、`options`、`operation_id`、`received_at`、`answer_at`：`yuki_or_user` 或观察记录的 `native_terminal`）、`last_event_at`）；`GET /delegations?group=active|ended` 列出本人所有设备上的委派与观察（Work 投影）；`/works/{id}/steps` 中 `start_subtask`／`message_task`／`manage_task` 步骤的 `detail` 增 `subtask_id`（及委派的 `relationship`），供步骤跳到子任务并显示其实时状态；`POST /works/{id}/native-requests/{permission_id}/answer` 见上文。取消委派沿原 `POST /works/{id}/cancel`（取消原生回合并结束关系，观察记录即停止观察）。旧 Desktop 仍可用：委派与观察作为普通 Work 显示，`agent_target` 继续接受、按新工具术语渲染；Desktop 最低修订不变。
 revision 13 为 `/works/{id}/steps` 的每步新增 `kind`、`tool`、`action`、`detail`（见上文），只加字段；旧字段 `category`／`label` 保留，缺少新字段的旧服务端由 Desktop 退回旧分类显示，Desktop 最低修订不变。
@@ -194,9 +195,11 @@ QQ 已派发消息也按派发时的绑定记录事实，发送途中转移不�
 `GET /home` 列出本人发起的私聊／群 Work，`GET /works/{id}` 返回来源入口、结果投递
 位置、状态、revision、目标摘要、等待类型、该 Work 已确认发送的问题／结果、子 Work 数
 与原预算。群聊其他消息、工具参数、checkpoint 和 journal 不进入个人投影。唯一例外是接纳方式
-`admission`：私聊请求首次调用 send 以外的工具时由程序自己接纳的 Work 为 `host_execution`，
+`admission`：私聊及直接群请求在首段业务工具前由程序自己接纳的 Work 为 `host_execution`，
 `manage_task` start、SELF、自动化与子 Work 等其余来源为 `null`；该事实在接纳时写入，改写目标不改变它，
-此前已接纳的 Work 没有记录、照旧为 `null`。客户端可据此决定是否在聊天主界面显示其卡片。
+此前已接纳的 Work 没有记录、照旧为 `null`。创建方式仅说明接纳经过，自动登记的 Work 也可能需要答复、暂停或继续。
+
+`POST /works/{id}/move {request_id,conversation_id,previous_id}` 只接纳同人有效私聊之间的个人根任务移动。初次 previous_id 为空，之后传最近 move.id。位置用独立的 move.id 比较版本，冲突可按原 UUID 查询。快照和 SSE 的 Work 变化含 move_id，详情中的 `source` 保留原执行来源，`move` 与 `result_delivery` 指示当前位置。SDK 使用 `prepare_move` 准备同一命令。群任务、子项和他人的会话不能作为移动对象。移动保留运行状态和原预算，已受理的投递与点名的其他目标保持原计划。
 
 `POST /works/{id}/inputs {request_id,text}` 接受与原发起者当前为同一 Person 的设备。App 的 `work_input`
 事件、原 mailbox 的 ready 正文与 `client.work_input` 原回执在同一短事务写入。
@@ -334,7 +337,7 @@ ACP 消息号、Work input source key、上传 UUID 与查询同时携带该真�
 Python 参考客户端可用 `entry_conversation_id=` 选择 ACP 会话，每个会话使用独立原 Outbox 文件。
 
 GET 原消息请求仍返回入账与已确认的 Social 结果，另有 `turn.state`（running、ended、unknown）
-与真实 `turn.outcome`；精确关联的原 Work 另以 `work_id/state/revision/reason/active` 返回。Main 结束、
+与真实 `turn.outcome`；由该事件发起的全部独立根在 `works` 返回各自的 `work_id/state/revision/reason/active`。只有唯一根时才同时返回 `work`。暂由其他任务处理的请求可见 `input_disposition`，open 和 sending 期间适配器继续等待，withdrawn 表示该输入已撤回。明确采用补充后，`adopted_work` 表示承接这份要求的工作。它可以影响答复等待与结果归集，不进入该请求的取消范围。观察通知和借用消息来源的其他调用也不算该消息新建的目标。Main 结束、
 Work 完成和消息已发出是不同事实。`work.active` 只反映原 Work 及其后代尚未退出的现场 activation，终态也要等该原执行收拢、读取已准入的尾部发送回执后再结束 ACP prompt。没有现场任务且缺持久结束事实时保持 unknown；入账 ACK、
 模型 final、无 activity 或静默时间都不当作完成，不补跑原模型。普通轮结束投影复用原命令回执，
 不建第二套任务、请求日志或完成计数器。
@@ -369,7 +372,7 @@ App/ACP 与其他 Main 入口共用当前 Main 固定工具合同，执行处核
 
 Person 的管理员资格直接保存于人物，但个人设备正文仍不解析 `/ai admin` 或插件直达命令。真正管理走既有 operator/平台命令入口。鉴权不再写设备 last_used_at；GET/事件读取与初始 SSE sync 的调用链为只读，仍即时核当前撤销、人物启停与入口归属。
 
-ACP 用户回答等待问题时，经原 ordinary admission 进入同一 Work；第二请求投影、live 输出与取消均关联该原 Work 及其子树。原请求结束与 Work 是否完成独立。已知失败重放仍能展示先前已确认输出，沿原 UUID 查证，不重新购买模型请求。
+ACP 只把已确认属于该请求的出站作为 live 输出。取消按原事件创建的根及后代生效，未接管的输入撤回本条，暂时处理这条消息的原任务保留。首次取消的作用集合与撤回事实持久化，重复取消不会扩大范围。原请求结束与 Work 是否完成独立。已知失败重放仍能展示先前已确认输出，沿原 UUID 查证，不重新购买模型请求。
 
 
 ### 可选配对链接与真实参考服务

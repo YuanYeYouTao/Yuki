@@ -100,9 +100,7 @@ def encode_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, allow_nan=False)
 
 
-def move_work(
-    *conditions: ColumnElement[bool] | TextClause, state: str, **values: Any
-) -> Update:
+def move_work(*conditions: ColumnElement[bool] | TextClause, state: str, **values: Any) -> Update:
     """The statement that changes ``Work.state``.
 
     A move always advances ``revision``, the version that management and clients
@@ -585,9 +583,29 @@ class WorkRepository:
         child_kind = func.json_extract(
             case((func.json_valid(child_text), child_text), else_="{}"), "$.kind"
         )
+        # An exact answer is already in the mailbox but an all-of wait can
+        # still be waiting on the corresponding execution's result.
+        conditions = func.json_each(waits.c.conditions_json).table_valued("value")
+        held = (
+            select(waits.c.id)
+            .select_from(waits.join(conditions, true()))
+            .where(
+                waits.c.work_id == inputs.c.work_id,
+                waits.c.status == "active",
+                waits.c.mode == "all",
+                func.json_extract(conditions.c.value, "$.matched.kind") == "question",
+                func.json_extract(conditions.c.value, "$.matched.event_id") == inputs.c.event_id,
+            )
+            .correlate(inputs)
+            .exists()
+        )
         return and_(
             or_(
-                inputs.c.kind == "message",
+                and_(
+                    inputs.c.kind == "message",
+                    ~held,
+                    or_(inputs.c.disposition.is_(None), inputs.c.disposition == "adopted"),
+                ),
                 and_(
                     inputs.c.kind == "subagent",
                     or_(
@@ -603,7 +621,12 @@ class WorkRepository:
         )
 
     async def has_pending_business_inputs(
-        self, lease: WorkLease, work_id: str, *, input_ids: tuple[int, ...] | None = None
+        self,
+        lease: WorkLease,
+        work_id: str,
+        *,
+        input_ids: tuple[int, ...] | None = None,
+        include_foreground: bool = False,
     ) -> bool:
         async with self.database.read_session() as session:
             await self._assert_lease_readonly(session, lease)
@@ -612,7 +635,9 @@ class WorkRepository:
                 inputs.c.conversation_id == lease.conversation_id,
                 inputs.c.generation == lease.generation,
                 inputs.c.state.in_(("pending", "staged")),
-                self._business_input_clause(),
+                or_(self._business_input_clause(), inputs.c.disposition == "open")
+                if include_foreground
+                else self._business_input_clause(),
             )
             if input_ids is not None:
                 query = query.where(inputs.c.id.in_(input_ids))
@@ -695,6 +720,19 @@ class WorkRepository:
         and native executor settlement of delegation records.
         """
         values: dict[str, Any] = {"state": state, "reason": reason}
+        if (
+            state == "suspended"
+            and await session.scalar(
+                select(
+                    func.json_extract(work.c.checkpoint_json, "$.accepted_control.action")
+                ).where(work.c.id == identity)
+            )
+            == "pause"
+        ):
+            from yuki.runtime.work_management import pause_workers
+
+            await pause_workers(session, identity, include_self=False)
+            values["reason"] = "operator_paused"
         if goal is not None:
             values["goal"] = goal
         business_arrived = False
@@ -1092,6 +1130,7 @@ class WorkRepository:
         event_id: int | None = None,
         work_id: str | None = None,
         ready: bool = True,
+        foreground: bool = False,
         resume: tuple[WorkLease, dict[str, Any]] | None = None,
         resume_revision: int | None = None,
         payload: dict[str, Any] | None = None,
@@ -1166,6 +1205,7 @@ class WorkRepository:
                     ready=ready,
                     payload_json=serialized,
                     prepare_owner=None if ready else PROCESS_ID,
+                    disposition="open" if foreground else None,
                     created=time.time(),
                 )
                 .on_conflict_do_nothing(index_elements=[inputs.c.source_key])
@@ -2026,7 +2066,14 @@ class WorkRepository:
                         inputs.c.state == "pending",
                         inputs.c.ready.is_(False),
                     )
-                    .values(state="cancelled", payload_json="{}")
+                    .values(
+                        state="cancelled",
+                        payload_json="{}",
+                        disposition=case(
+                            (inputs.c.disposition == "open", "withdrawn"),
+                            else_=inputs.c.disposition,
+                        ),
+                    )
                     .returning(inputs.c.work_id)
                 )
             ).first()
@@ -2134,7 +2181,15 @@ class WorkRepository:
             raise WorkConflict("invocation_content_conflict")
 
     async def admit_dispatch(
-        self, lease: WorkLease, identity: str, key: str, *, charge: bool = True
+        self,
+        lease: WorkLease,
+        identity: str,
+        key: str,
+        *,
+        charge: bool = True,
+        response_key: str | None = None,
+        answer: dict[str, Any] | None = None,
+        presented: tuple[int, ...] = (),
     ) -> bool:
         """T2: one dispatch marker and all root/run usage commit together.
 
@@ -2172,6 +2227,16 @@ class WorkRepository:
 
         async with self.database.immediate_session() as writer:
             await self._assert_lease(writer, lease)
+            from yuki.runtime.foreground import bind_answer, check_dispatch
+
+            if response_key is not None:
+                pending = select(inputs.c.id).where(
+                    inputs.c.conversation_id == lease.conversation_id,
+                    inputs.c.work_id == identity,
+                    inputs.c.state == "pending",
+                    or_(inputs.c.disposition == "open", self._business_input_clause()),
+                )
+                await check_dispatch(writer, response_key, pending)
             changed = await writer.scalar(
                 update(effects)
                 .where(
@@ -2185,6 +2250,8 @@ class WorkRepository:
             )
             if changed is None:
                 return False
+            if answer is not None:
+                await bind_answer(writer, identity, key, answer, presented)
             if not charge:
                 return True
             await charge_budget(writer, identity, models=0, tools=1)
@@ -2549,6 +2616,10 @@ class WorkRepository:
                     .values(state=state, receipt_json=serialized, updated=time.time())
                     .returning(effects.c.effect_key)
                 )
+                if changed is not None and candidate.get("invocation", {}).get("tool_id") == "send":
+                    from yuki.runtime.foreground import record_answer
+
+                    await record_answer(writer, existing["work_id"], key, history_source)
                 if changed is not None and prepared_protocol:
                     from yuki.runtime.protocol_store import ProtocolStore
 

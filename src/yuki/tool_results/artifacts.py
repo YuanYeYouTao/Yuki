@@ -62,33 +62,53 @@ class ToolArtifactRepository:
 
     @staticmethod
     def _protected() -> Any:
-        from yuki.runtime.work_schema_v1 import work
+        from yuki.runtime.work_schema_v1 import journal, work
         from yuki.runtime.work_tree import ancestors
         from yuki.tool_results.schema import artifact_refs
 
         cutoff = datetime.now(UTC).timestamp() - 7 * 86400
-        retained = or_(
-            work.c.state.not_in(("completed", "failed", "cancelled")), work.c.updated >= cutoff
+        # A failed root can still resume after the archive grace period (#771).
+        # A failed descendant inherits that protection from the root. It cannot
+        # keep a closed tree alive on its own. A reset or a released paid journal
+        # also ends recovery, as in work_management.resume_blocker.
+        recoverable = and_(
+            work.c.state == "failed",
+            work.c.parent_work_id.is_(None),
+            select(CanonicalConversationModel.id)
+            .where(
+                CanonicalConversationModel.id == work.c.conversation_id,
+                CanonicalConversationModel.generation == work.c.generation,
+            )
+            .exists(),
+            or_(
+                work.c.model_requests == 0,
+                select(journal.c.work_id).where(journal.c.work_id == work.c.id).exists(),
+            ),
         )
-        ownership = (
-            select(work.c.id)
-            .where(work.c.id.in_(ancestors(ToolArtifactModel.work_id, include_self=True)), retained)
-            .exists()
-        )
+
+        def retained(identity: Any) -> Any:
+            return (
+                select(work.c.id)
+                .where(
+                    work.c.id.in_(ancestors(identity, include_self=True)),
+                    or_(
+                        work.c.state.not_in(("completed", "failed", "cancelled")),
+                        work.c.updated >= cutoff,
+                        recoverable,
+                    ),
+                )
+                .exists()
+            )
+
         references = (
             select(artifact_refs.c.handle_id)
             .where(
                 artifact_refs.c.handle_id == ToolArtifactModel.handle_id,
-                or_(
-                    artifact_refs.c.owner_kind != "work_note",
-                    select(work.c.id)
-                    .where(work.c.id == artifact_refs.c.owner_id, retained)
-                    .exists(),
-                ),
+                or_(artifact_refs.c.owner_kind != "work_note", retained(artifact_refs.c.owner_id)),
             )
             .exists()
         )
-        return or_(ownership, references)
+        return or_(retained(ToolArtifactModel.work_id), references)
 
     @staticmethod
     async def add_refs(

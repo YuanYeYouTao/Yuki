@@ -326,7 +326,7 @@ Social 回执来源键保留旧键；较长的完整内部身份沿共同 SHA256
 
 只汇报：这个来源不绑定 WorkControl（`MainAgentTurnService.run` 对它不走持久调用接纳），
 所以 `get_tasks/manage_task/start_subtask/message_task/wait` 都返回 `work_control_unavailable`；
-私聊 Host 接纳本就只对 `user_message`。目录工具在 `MainAgentBackend.execute_call` 按实际参数的
+Host 自动接纳只对 `user_message`。目录工具在 `MainAgentBackend.execute_call` 按实际参数的
 风险判断，除 `send` 外凡非只读调用一律 `report_only_source`、不执行；`send` 不能带 `target`（`permission_denied`），只发当前私聊，每次模型请求与发送前核回合仍在运行、会话人物仍属收件人人物族且收件人仍是超管。事实投影只含内部 ID、状态、原因／类别代码（自由文本记 `other`）、计数与时间，原生请求只给工具名。工具声明与系统提示不变。
 管理动作只在主人随后的普通轮里以主人自己的授权执行。本回合不建 Work、不写协议检查点，
 因此在协议存储满时仍能发出消息。失败回合由调用方在一个检查周期后重试一次；进程丢失时按
@@ -554,7 +554,7 @@ Host 对原 run 独立对账真实效果；终态迟到回执保留，但不复�
 只有真实终态根 Work 才终结原 run，参与控制器不自行启动新任务。首次连接准备失败继续沿
 原 Work 重排，不因三次重试或未开始执行另判终结失败。
 WorkScheduler 始终启动；`RUNTIME_WORK_ENABLED` 控制普通聊天及 Host 调用的新 Work 接纳，
-包括私聊多步执行的 Host 接纳。关闭时私聊执行不登记 Work，也没有按段截断。
+包括私聊和群内直接委托的 Host 接纳。关闭时不自动登记 Work，也没有按段截断。
 关闭开关不停止 WorkScheduler 所管理的已有 Work，也不阻断原定时 Work 的恢复与发生结算。SELF 接纳继续使用这套持久恢复机制，不能产生无人调度的执行记录。
 SubagentScheduler 同样启动以恢复原子任务；新子任务接纳关闭不等于停止已有子任务的恢复。
 
@@ -576,7 +576,7 @@ SubagentScheduler 同样启动以恢复原子任务；新子任务接纳关闭�
 
 Desktop「等你回答」中设备所属人物的回答由服务端直接结算到原生请求（`POST /client/v1/works/{id}/native-requests/{permission_id}/answer`），不经 Main、不花模型调用；观察记录的请求只显示“在终端处理”。
 
-每次子任务工具调用计入原 Work 工具预算；原生内部轮数、usage、cache 只记实际报告字段，缺失保持未知。原生完整上下文和工具留在原生 Agent，Yuki 只接收卡片与按 ID 读取的时间线。部署前已登记的旧编码 Agent 操作沿原 run 与回执结算，旧名调用按未声明工具拒绝。
+业务工具在实际派发时计入所属根的工具预算。Work 控制工具（包括 start_subtask、message_task 和 wait）及 read_result 不扣业务工具次数。原生内部轮数、usage、cache 只记实际报告字段，缺失保持未知。原生完整上下文和工具留在原生 Agent，Yuki 只接收卡片与按 ID 读取的时间线。部署前已登记的旧编码 Agent 操作沿原 run 与回执结算，旧名调用按未声明工具拒绝。
 
 旧服务器 ACP 不再接纳新 peer 或 prompt；legacy reader 仅保原 request／run／peer／cursor／permission／completion 的查询、原活动精准取消和结算，不作为后备设备 runtime。确认丢失查原 ID，unknown 不重发；历史回执不改名、不清空，也不声称擦除供应商或用户电脑上的资料。
 
@@ -621,21 +621,13 @@ Executor 不在同一物理 attempt 前重复调用它。原 Work source guard �
 
 根 Work 的精确协议恢复（尚未结清的原调用、Provider 暂停重放）保留原私有前缀、签名和工具配对；原调用配对后，在下一次真实模型派发前沿同一公共观察边界追加该 Conversation 的新片段。可回收投影缺失时按原内部 Conversation 准备公共历史与摘要，不以空基线代替，也不改写已付输入。原 Work 只增加本次实际交给模型的事件依赖，共享投影中别轮新增的片段不成为它的来源门槛。插件原本未获历史读取时，恢复也不装载公共观察入口。
 
-私聊（含 App 私聊）Main 收到首个含 `send` 以外调用的工具批次后、执行该批次之前，Host 先标记该轮已开始效果，再按 `validate_turn_snapshot` 核对版本；
-版本有效时，以预生成的 Work ID 在同一 writer 中提交接纳、接纳前已付模型计量与首份
-`phase=response` journal，然后才为整批绑定调用身份。goal 只引用原触发事件，模型可用
-update 改写。版本已失效则按下述抢占处理，不接纳。只由 `send` 与 Work 控制
-（`get_tasks`、`manage_task`、`start_subtask`、`message_task`、`wait`）组成的批次、无工具的轮次和群聊不接纳；
-批次中有模型自己的 `manage_task` start 或 resume 时同样不接纳，让 resume 沿中性前台把用户消息交回原 Work 原链。
-接纳后新消息经 `preserve_active` 进入该 Work（本进程该会话尚无输入版本时，例如重启后恢复的
-插件或 SDK Work 已绑定，第一条消息照常开出版本 1，没有可保留的旧版本）：同批尚未执行的副作用调用返回
-`new_input_before_execution`，下一次请求前接入新输入，收尾回复遇新输入重做，不另开 Main。
-版本核对与接纳提交之间到达的新输入已推进版本，但不取消已受保护的旧轮，它在旧轮结束后
-作为独立 Main 处理。插话只在激活期间进入同一执行：Work 处于 queued、waiting_external
-或 suspended 时，新消息另起 Main，经 `recent_work` 看到原 Work。接纳后可重试失败按
-2/10/30 秒自动重排，未作决定即退出记为 suspended 或 waiting_external；私聊此前失败即
-静默，现在由 WorkScheduler 后台沿原 journal 继续。接纳后再 `manage_task(action=start)` 会得到
-`work_already_active_use_update`，有新输入时才另排独立 Work。
+直接私聊和群内直接委托在首段业务工具派发前获得执行归属。只含 `send` 或 Work 控制的批次不触发 Host 自动登记。显式 start 可先接纳，resume 可交回原 Work。排在业务工具之后的控制不改变前段归属，前置控制未接纳时仍核下一段。首次接纳在同一 writer 保存 Work、已付模型计量和本次 response，Host 自动登记时记 `admission=host_execution`，goal 引用触发事件。原调用按自己的 effect key 配对。未派发的旧调用在声明已变时如实返回未执行。旁听消息保留群观察语义。
+
+直接输入可暂交活动 Main。原邮箱分别记录读取进度与处理决定。临时回答按发送回执确认，指定补充由 `manage_task(action=update,event_id=…)` 采用，转交和撤回在对应操作中落账。新的直接来话在首个执行者发布前后都能阻止尚未派发的旧动作。只取消 A 后，调度器继续处理仍有效且没有处理结果的独立 B。已撤回、已答复或已转交的输入不重复执行。
+
+`manage_task(action=start, goal=…, event_id=…)` 以可见入站事件和本次调用登记独立目标。多个候选须指定事件。一次请求可以有多个独立根，控制回执记原执行与目标。引用具体问题用 `wait` 的 `question_event_id`，按该出站实际回执查归属。无引用的个人客户端回复只在等待项唯一时投给它。跨入口分工保留原文和分工内容。已暂停的工作保留到达事实，显式恢复才重新调度。
+
+同人私聊可通过 `get_tasks(id=…)` 查看入口，使用 `manage_task(action=move,id=…,conversation_id=…,previous_id=…)` 指定后续个人投递位置。详见[个人接口](client-api.md#原-work-的个人访问与补充)。原执行继续沿原会话读取公共材料，目标窗口的无关历史不并入。移动不唤醒模型，原已受理的发送、附件与分条跟随原计划。
 
 输入版本只在入站事件首次入账后推进：同一入口回执的平台重投（飞书 WS、QQ 官方 resume 至少一次投递）或 App 重发返回 `duplicate_delivery`，不推进版本、不抢占或作废回答原事件的在途轮次，也不再执行命令。`/ai new` 在入账前先取消在途阶段，所以先在 reader 查同一入口回执：已有回执的重投不取消任何轮次（包括之后新消息的轮次），按普通重投去重。
 普通私聊的新用户输入可抢占尚未接纳 Work、尚未开始本地效果且尚未派发原生工具的旧轮。
@@ -680,7 +672,7 @@ LOCKED 不当外部 writer 繁忙；心跳不重放模型、工具或计量。�
 work_id 或 usage 不授予恢复、控制或预算权。查询不重计旧累计，不重新执行原工具。
 原效果未知时保留未知，同一原调用不得重新派发，独立新调用仍沿普通执行合同处理。
 
-普通回答无需接纳 Work；私聊执行工具时由 Host 接纳（见上）。模型最终文字可结束内部循环，但不触发发送；
+普通回答无需接纳 Work。直接委托执行首段业务工具时由 Host 接纳（见上）。模型最终文字可结束内部循环，但不触发发送；
 工作完成由 Agent 提交决定，原 writer 收拢实际所属执行。发送是否成功只看显式发送回执，
 不自动把工具 JSON 或固定成功句发到聊天中。
 分条 `send` 在首条网关调用前持久记录计划段数，并按原调用的确定性子调用 ID

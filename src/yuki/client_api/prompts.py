@@ -7,7 +7,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, insert, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.admin.authority.json_types import JsonValue
@@ -22,7 +22,8 @@ from yuki.identity.person_identity import same_person_condition, same_person_id
 from yuki.persistence.models import AdminOperationEventModel, ChatEventModel
 from yuki.runtime.activation_bindings import ActiveWorkBindings
 from yuki.runtime.work_management import manage_work
-from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_query_schema import user_request_root
+from yuki.runtime.work_schema_v1 import inputs, prompt_cancellations, work
 from yuki.runtime.work_tree import descendant_work_ids
 
 if TYPE_CHECKING:
@@ -56,34 +57,88 @@ def message_payload(event: ChatEventModel) -> dict[str, Any]:
     }
 
 
-async def associated_work(
+async def request_roots(
     session: AsyncSession, principal: ClientPrincipal, event: ChatEventModel
-) -> dict[str, Any] | None:
+) -> list[dict[str, Any]]:
+    """Only goals created by this event, never the Work that happened to read it."""
     admission = await session.get(OrdinaryTurnAdmissionModel, event.id)
-    if admission is not None and admission.work_id is not None:
-        query = select(work).where(
-            work.c.id == admission.work_id,
-            work.c.conversation_id == event.canonical_conversation_id,
-            work.c.generation == admission.generation,
-        )
-    else:
-        query = select(work).where(
-            work.c.source_key == f"event:{event.canonical_conversation_id}:{event.id}",
-            work.c.conversation_id == event.canonical_conversation_id,
-            func.json_extract(work.c.source_json, "$.trigger_event_id") == event.id,
-            func.json_extract(work.c.source_json, "$.conversation_id")
-            == event.canonical_conversation_id,
-        )
-    query = query.where(
-        func.json_type(work.c.source_json, "$.actor_person_id") == "text",
+    query = select(work.c.id, work.c.state, work.c.revision, work.c.reason).where(
+        func.json_extract(work.c.source_json, literal_column("'$.trigger_event_id'")) == event.id,
+        work.c.conversation_id == event.canonical_conversation_id,
+        func.json_extract(work.c.source_json, "$.conversation_id")
+        == event.canonical_conversation_id,
+        user_request_root(),
         same_person_condition(
             func.json_extract(work.c.source_json, "$.actor_person_id"), principal.person_id
         ),
     )
-    found = (await session.execute(query)).mappings().first()
-    if found is None:
-        return None
-    return dict(found)
+    if admission is not None:
+        query = query.where(work.c.generation == admission.generation)
+    rows = await session.execute(query.order_by(work.c.created, work.c.id))
+    return [dict(row) for row in rows.mappings()]
+
+
+async def cancel_scoped(
+    writer: AsyncSession, principal: ClientPrincipal, event: ChatEventModel
+) -> tuple[list[str], bool]:
+    from yuki.runtime.foreground import resolve_event
+
+    previous = (
+        await writer.execute(
+            select(prompt_cancellations).where(prompt_cancellations.c.event_id == event.id)
+        )
+    ).first()
+    if previous is not None:
+        return json.loads(previous.affected_json), previous.withdrawn
+    linked = await request_roots(writer, principal, event)
+    tree: list[str] = []
+    for root in linked:
+        tree.extend(await descendant_work_ids(writer, root["id"], include_self=True))
+    admission = await writer.get(OrdinaryTurnAdmissionModel, event.id)
+    withdrawn = False
+    if admission is not None and admission.work_id:
+        if admission.input_id is not None:
+            from yuki.runtime.work_replies import restore_unread_wait
+
+            await restore_unread_wait(writer, admission.work_id, admission.input_id, event.id)
+        withdrawn = await resolve_event(writer, admission.work_id, event.id, "withdrawn")
+        if not withdrawn and not linked and admission.input_id is not None:
+            # An explicitly quoted reply is not an open foreground input.
+            # A still-pending one can be withdrawn without revoking its parent.
+            from sqlalchemy import update
+
+            withdrawn = bool(
+                await writer.scalar(
+                    update(inputs)
+                    .where(
+                        inputs.c.id == admission.input_id,
+                        inputs.c.event_id == event.id,
+                        inputs.c.state == "pending",
+                        inputs.c.disposition.is_(None),
+                    )
+                    .values(state="cancelled", disposition="withdrawn")
+                    .returning(inputs.c.id)
+                )
+            )
+    affected = []
+    for identity in tree:
+        status = (
+            await writer.execute(select(work.c.state, work.c.revision).where(work.c.id == identity))
+        ).one()
+        if status.state not in _TERMINAL_WORK:
+            await manage_work(
+                writer, identity, status.revision, "cancel", reason="client_prompt_cancelled"
+            )
+        if status.state not in {"completed", "failed"}:
+            affected.append(identity)
+    await writer.execute(
+        insert(prompt_cancellations).values(
+            event_id=event.id,
+            affected_json=json.dumps(affected),
+            withdrawn=withdrawn,
+        )
+    )
+    return affected, withdrawn
 
 
 class ClientPrompts:
@@ -210,20 +265,54 @@ class ClientPrompts:
                 turn["error_category"] = saved["error_category"]
         else:
             turn = {"state": "unknown", "outcome": None}
-        linked = await associated_work(session, principal, event)
-        tree = await descendant_work_ids(session, linked["id"], include_self=True) if linked else ()
-        return {
-            "turn": turn,
-            "work": {
-                "work_id": linked["id"],
-                "state": linked["state"],
-                "revision": linked["revision"],
-                "reason": linked["reason"],
-                "active": bool(self._work_completions(tree)),
-            }
-            if linked is not None
-            else None,
-        }
+        links = []
+        for linked in await request_roots(session, principal, event):
+            tree = await descendant_work_ids(session, linked["id"], include_self=True)
+            links.append(
+                {
+                    "work_id": linked["id"],
+                    "state": linked["state"],
+                    "revision": linked["revision"],
+                    "reason": linked["reason"],
+                    "active": bool(self._work_completions(tree)),
+                }
+            )
+        projection = {"turn": turn, "work": links[0] if len(links) == 1 else None, "works": links}
+        admission = await session.get(OrdinaryTurnAdmissionModel, event.id)
+        if admission is not None and admission.input_id is not None:
+            disposition = await session.scalar(
+                select(inputs.c.disposition).where(
+                    inputs.c.id == admission.input_id, inputs.c.event_id == event.id
+                )
+            )
+            if disposition is not None:
+                projection["input_disposition"] = disposition
+            if disposition == "adopted":
+                # An actual supplement participates in A's next response.
+                # It did not create A and cannot cancel it via request_roots.
+                owner = (
+                    await session.execute(
+                        select(work.c.id, work.c.state, work.c.reason, work.c.revision).where(
+                            work.c.id == admission.work_id,
+                            work.c.parent_work_id.is_(None),
+                            work.c.conversation_id == event.canonical_conversation_id,
+                            work.c.generation == admission.generation,
+                            same_person_condition(
+                                func.json_extract(work.c.source_json, "$.actor_person_id"),
+                                principal.person_id,
+                            ),
+                        )
+                    )
+                ).first()
+                if owner:
+                    projection["adopted_work"] = {
+                        "work_id": owner.id,
+                        "state": owner.state,
+                        "revision": owner.revision,
+                        "reason": owner.reason,
+                        "active": bool(self._work_completions((owner.id,))),
+                    }
+        return projection
 
     async def cancel(self, principal: ClientPrincipal, request_id: str) -> dict[str, Any]:  # noqa: C901
         from yuki.client_api.requests import ClientRequests
@@ -238,7 +327,7 @@ class ClientPrompts:
             principal.conversation_id, request_id
         )
 
-        async def stop_original() -> dict[str, Any]:  # noqa: C901
+        async def stop_original() -> dict[str, Any]:
             cancelled = False
             completions: tuple[asyncio.Future[None], ...] = ()
             model_tasks: tuple[asyncio.Task[Any], ...] = ()
@@ -252,28 +341,10 @@ class ClientPrompts:
                 original = await requests.message(writer, current, request_id)
                 if original is None:
                     raise ClientError("not_found")
-                linked = await associated_work(writer, current, original)
-                if linked is not None:
-                    tree = await descendant_work_ids(writer, linked["id"], include_self=True)
-                    completions = self._work_completions(tree)
-                    model_tasks = self.concurrency.request_tasks(self.active_bindings.owners(tree))
-                    for identity in tree:
-                        status = (
-                            await writer.execute(
-                                select(work.c.state, work.c.revision).where(work.c.id == identity)
-                            )
-                        ).one()
-                        if status.state == "cancelled":
-                            cancelled = True
-                        elif status.state not in _TERMINAL_WORK:
-                            await manage_work(
-                                writer,
-                                identity,
-                                status.revision,
-                                "cancel",
-                                reason="client_prompt_cancelled",
-                            )
-                            cancelled = True
+                tree, withdrawn = await cancel_scoped(writer, current, original)
+                cancelled = bool(tree) or withdrawn
+                completions = self._work_completions(tree)
+                model_tasks = self.concurrency.request_tasks(self.active_bindings.owners(tree))
             # Provider owners are captured before revocation. Social effects and
             # their activation owners remain alive to settle original receipts.
             for task in model_tasks:
@@ -289,7 +360,7 @@ class ClientPrompts:
                 await asyncio.gather(*(asyncio.shield(completed) for completed in completions))
             result = await requests.get(principal, request_id)
             cancelled = cancelled or result["turn"].get("outcome") == "cancelled"
-            return {**result, "cancelled": cancelled}
+            return {**result, "cancelled": cancelled, "cancelled_work_ids": tree}
 
         operation = asyncio.create_task(stop_original())
         try:

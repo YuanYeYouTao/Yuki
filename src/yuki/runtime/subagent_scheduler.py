@@ -11,7 +11,7 @@ from typing import Any, Protocol
 from sqlalchemy import or_, select
 
 from yuki.domain.messages import ChatTool
-from yuki.runtime.subagent_repository import SubagentRepository
+from yuki.runtime.subagent_repository import SubagentRepository, explicitly_paused_workers
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_repository import WorkRepository
@@ -126,6 +126,7 @@ class SubagentScheduler:
                                 # A native executor runs delegation/observation records;
                                 # Main never starts for them.
                                 children.c.executor_json.is_(None),
+                                children.c.work_id.not_in(explicitly_paused_workers()),
                                 children.c.work_id.not_in(tuple(self.running)),
                             )
                             .order_by(work.c.updated)

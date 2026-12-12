@@ -302,35 +302,43 @@ class YukiAgent:
                         await self._event_update(client, session_id, event)
                         sent.add(event["event_id"])
             turn, work = result["turn"], result["work"]
+            linked = result.get("works") or ([work] if work else [])
+            adopted = result.get("adopted_work")
+            observed = [*linked, adopted] if adopted else linked
             if turn["state"] == "unknown":
                 raise RequestError(
                     -32001, "Yuki turn outcome unknown", {"request_id": active.request_id}
                 )
-            if turn["state"] == "ended" and (
-                work is None
-                or (
-                    not work.get("active", False)
-                    and work["state"]
+            disposition = result.get("input_disposition")
+            if (
+                turn["state"] == "ended"
+                and disposition not in {"open", "sending"}
+                and all(
+                    not item.get("active", False)
+                    and item["state"]
                     in {"completed", "failed", "cancelled", "waiting_user", "suspended"}
+                    for item in observed
                 )
             ):
                 cancelled = (
                     active.cancelled
                     or turn["outcome"] == "cancelled"
-                    or (work is not None and work["state"] == "cancelled")
+                    or disposition == "withdrawn"
+                    or (bool(linked) and all(item["state"] == "cancelled" for item in linked))
                 )
                 if cancelled:
                     return PromptResponse(stop_reason="cancelled")
-                if turn["outcome"] in _FAILED_OUTCOMES or (
-                    work is not None and work["state"] in {"failed", "suspended"}
-                ):
+                failed = next(
+                    (item for item in linked if item["state"] in {"failed", "suspended"}), None
+                )
+                if turn["outcome"] in _FAILED_OUTCOMES or failed is not None:
                     raise RequestError(
                         -32001,
                         "Yuki execution did not complete",
                         {
                             "request_id": active.request_id,
                             "outcome": turn["outcome"],
-                            "work_state": work["state"] if work is not None else None,
+                            "work_state": failed["state"] if failed is not None else None,
                         },
                     )
                 return PromptResponse(stop_reason="end_turn")

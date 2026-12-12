@@ -11,7 +11,7 @@ from types import MappingProxyType
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import String, cast, func, literal, or_, select, update
+from sqlalchemy import func, literal, or_, select, update
 
 from yuki.client_api.errors import ClientError
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
@@ -20,9 +20,10 @@ from yuki.external_agents.db_models import (
     AgentExecutionModel,
     AgentInstanceModel,
     AgentOperationModel,
+    AgentReleaseModel,
     AgentSessionModel,
 )
-from yuki.external_agents.delegation import answer_taken, release_in_effect
+from yuki.external_agents.delegation import release_in_effect
 from yuki.external_agents.errors import ExternalAgentArgumentError
 from yuki.external_agents.identity import ConnectorIdentityService
 from yuki.external_agents.repository import (
@@ -38,6 +39,7 @@ from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_control import WorkControl
 from yuki.runtime.work_repository import TERMINAL
 from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_tree import budget_root_id
 from yuki.sandbox.client import SandboxClient
 from yuki.sandbox.db_models import SandboxTaskRunModel
 from yuki.sandbox.task_repository import SandboxTaskRepository
@@ -711,6 +713,7 @@ class ExternalAgentService:
         *,
         provenance: Mapping[str, Any] | None = None,
         owner_work_id: str | None = None,
+        host_call_key: str | None = None,
     ) -> dict[str, Any]:
         """Register one native action. ``owner_work_id`` is set only by trusted callers.
 
@@ -756,6 +759,11 @@ class ExternalAgentService:
             await control.validate()
             if not await control.repository.valid(control.lease):
                 raise ValueError("external_agent_source_obsolete")
+        issuer_work_id = (
+            control.current["id"]
+            if host_call_key and control is not None and control.current is not None
+            else None
+        )
         if owner_work_id is not None:
             async with self.database.read_session() as reader:
                 record = (
@@ -763,6 +771,9 @@ class ExternalAgentService:
                     .mappings()
                     .first()
                 )
+                if record is not None and record["parent_work_id"] is not None:
+                    recorded["delegation_parent_id"] = record["parent_work_id"]
+                    recorded["delegation_root_id"] = await budget_root_id(reader, owner_work_id)
             if record is None or (record["state"] in TERMINAL and action != "detach"):
                 # Ending a relationship (release of a finished delegation) is still allowed;
                 # new input to a finished delegation continues it with resume.
@@ -809,7 +820,16 @@ class ExternalAgentService:
                 and json.loads(owned.result_json or "{}").get("pending") is not False
             ):
                 # An explicit end of the Work relationship cannot wait for the device.
-                return await self._release(owned, instance, args, request_id, actor, recorded)
+                return await self._release(
+                    owned,
+                    instance,
+                    args,
+                    request_id,
+                    actor,
+                    recorded,
+                    issuer_work_id,
+                    host_call_key,
+                )
             return {"error": "device_offline", "executed": False, "pending": False}
         target = owned
         if target is None and execution is not None and action in {"cancel", "steer"}:
@@ -871,6 +891,8 @@ class ExternalAgentService:
             arguments=args,
             command=command,
             source=recorded,
+            issuer_work_id=issuer_work_id,
+            host_call_key=host_call_key,
             # A fork's receipt names its new native session; the original is only its source.
             session_id=None if args.get("fork") else session_id,
             native_execution_id=native_execution,
@@ -994,34 +1016,6 @@ class ExternalAgentService:
                     "reply_to 必须是这个子任务的权限请求或提问的 permission_id。",
                 )
             native_question = event_data["payload"]["native_request_id"]
-            if owned is not None:
-                earlier = await session.scalar(
-                    select(AgentOperationModel.id).where(
-                        AgentOperationModel.instance_id == owned.instance_id,
-                        AgentOperationModel.action == "respond",
-                        AgentOperationModel.id != request_id,
-                        # Codex request ids are integers; compare their text form.
-                        cast(
-                            func.json_extract(
-                                AgentOperationModel.command_json,
-                                "$.arguments.native_request_id",
-                            ),
-                            String,
-                        )
-                        == str(native_question),
-                        func.json_extract(
-                            AgentOperationModel.command_json, "$.arguments.operation_id"
-                        )
-                        == owned.id,
-                        answer_taken(),
-                    )
-                )
-                if earlier is not None:
-                    # The native request is consumed once: the first answer wins.
-                    raise ExternalAgentArgumentError(
-                        "request_already_answered",
-                        "这个请求已经有人回答（先答者生效），本次未派发；结果见该子任务的时间线。",
-                    )
             question_execution = event_data.get("execution_id")
             if execution is not None and execution.native_id != question_execution:
                 raise ValueError("external_agent_target_mismatch")
@@ -1206,7 +1200,8 @@ class ExternalAgentService:
         *,
         request_id: str,
         close_owner: bool,
-    ) -> list[dict[str, Any]]:
+        host_call_key: str,
+    ) -> AgentReleaseModel:
         """End Yuki's relationship with every live operation of one record.
 
         Each operation is detached (offline: released without the device). With
@@ -1214,31 +1209,30 @@ class ExternalAgentService:
         process Yuki opened for it once the current turn ends, so the user can take
         the session back without a fork (G9). Nothing native is cancelled.
         """
+        selection = await self._release_selection(work_id, request_id, host_call_key)
         async with self.database.read_session() as reader:
             live = list(
                 await reader.scalars(
                     select(AgentOperationModel)
-                    .where(
-                        # Finished operations too: an idle owner still holds the session.
-                        AgentOperationModel.work_id == work_id,
-                        AgentOperationModel.run_id.is_not(None),
-                        AgentOperationModel.detached_at.is_(None),
-                    )
+                    .where(AgentOperationModel.id.in_(json.loads(selection.targets_json)))
                     .order_by(AgentOperationModel.created_at, AgentOperationModel.id)
                 )
             )
-        results = []
         for operation in live:
             arguments: dict[str, Any] = {"action": "detach", "operation_id": operation.id}
             if close_owner:
                 arguments["release"] = True
-            results.append(
-                await self.execute(
-                    arguments,
-                    f"{request_id}:{operation.id}"[:256],
-                    actor,
-                    owner_work_id=work_id,
-                )
+            detach_id = f"{request_id}:{operation.id}"
+            if len(detach_id) > 256:
+                from hashlib import sha256
+
+                detach_id = f"{request_id}:{sha256(operation.id.encode()).hexdigest()}"
+            await self.execute(
+                arguments,
+                detach_id,
+                actor,
+                owner_work_id=work_id,
+                host_call_key=host_call_key,
             )
             # The relationship ends now, a server fact; the device's detach follows in
             # the background, so no later cleanup mistakes it for work to cancel and no
@@ -1254,7 +1248,50 @@ class ExternalAgentService:
                     )
                     .values(detached_at=datetime.now(UTC))
                 )
-        return results
+        return selection
+
+    async def _release_selection(
+        self, work_id: str, request_id: str, host_call_key: str
+    ) -> AgentReleaseModel:
+        """Freeze the operations to give back before the first detach is registered."""
+        control = current_work_control.get()
+        assert control is not None
+        # Idle owners also keep their native session. Read history before the writer.
+        candidates = select(AgentOperationModel.id).where(
+            AgentOperationModel.work_id == work_id,
+            AgentOperationModel.run_id.is_not(None),
+            AgentOperationModel.detached_at.is_(None),
+        )
+        async with self.database.read_session() as reader:
+            existing = await reader.get(AgentReleaseModel, request_id)
+            if existing is not None:
+                return existing
+            revision = await reader.scalar(select(work.c.revision).where(work.c.id == work_id))
+            selected = list(
+                await reader.scalars(
+                    candidates.order_by(AgentOperationModel.created_at, AgentOperationModel.id)
+                )
+            )
+        selection = AgentReleaseModel(
+            id=request_id,
+            work_id=work_id,
+            issuer_work_id=control.current["id"] if control.current is not None else None,
+            host_call_key=host_call_key,
+            revision=revision,
+            targets_json=encode(selected),
+        )
+        async with self.database.immediate_session() as writer:
+            await control.repository._assert_lease(writer, control.lease)
+            existing = await writer.get(AgentReleaseModel, request_id)
+            if existing is not None:
+                return existing
+            current = await writer.scalar(select(work.c.revision).where(work.c.id == work_id))
+            if current != revision or await writer.scalar(
+                candidates.where(AgentOperationModel.id.not_in(selected)).limit(1)
+            ):
+                raise ValueError("version_conflict")
+            writer.add(selection)
+        return selection
 
     async def _release(
         self,
@@ -1264,6 +1301,8 @@ class ExternalAgentService:
         request_id: str,
         actor: str,
         source: dict[str, Any],
+        issuer_work_id: str | None,
+        host_call_key: str | None,
     ) -> dict[str, Any]:
         """End only the Work relationship while the device is offline.
 
@@ -1289,6 +1328,8 @@ class ExternalAgentService:
                 },
             },
             source=source,
+            issuer_work_id=issuer_work_id,
+            host_call_key=host_call_key,
             session_id=target.session_id,
             native_execution_id=None,
             lease=None,
@@ -1569,46 +1610,53 @@ class ExternalAgentService:
         native_request = payload["native_request_id"]
         execution = stored.get("execution_id")
         identity = f"release:{work_id}:deny:{event.id}:{attempt}"
-        operation, _ = await self.repository.prepare(
-            identity=identity,
-            instance_id=instance.id,
-            actor=release.actor_person_id,
-            action="respond",
-            arguments={
-                "action": "respond",
-                "session_id": session_id,
-                "permission_id": str(event.id),
-                "option_id": "deny",
-            },
-            command={
-                "type": "command",
-                "id": identity,
-                "action": "respond",
-                "instance_id": instance.local_id,
-                "arguments": {
+        try:
+            operation, _ = await self.repository.prepare(
+                identity=identity,
+                instance_id=instance.id,
+                actor=release.actor_person_id,
+                action="respond",
+                arguments={
+                    "action": "respond",
+                    "session_id": session_id,
+                    "permission_id": str(event.id),
                     "option_id": "deny",
-                    "permission_id": native_request,
-                    "native_request_id": native_request,
-                    "connection_id": payload.get("connection_id"),
                 },
-                "session_id": native_session,
-                **({"execution_id": execution} if isinstance(execution, str) else {}),
-            },
-            source={
-                "actor_person_id": release.actor_person_id,
-                "work_id": work_id,
-                "conversation_id": record.conversation_id,
-                "generation": record.generation,
-                "settled_by": "release",
-                "release_operation_id": release.id,
-                "answered_via": "release",
-                "answer_reason": RELEASE_REASON,
-                "answer_request": {"kind": wait["kind"], "tool": wait["tool"]},
-            },
-            session_id=session_id,
-            native_execution_id=execution if isinstance(execution, str) else None,
-            lease=None,
-        )
+                command={
+                    "type": "command",
+                    "id": identity,
+                    "action": "respond",
+                    "instance_id": instance.local_id,
+                    "arguments": {
+                        "option_id": "deny",
+                        "permission_id": native_request,
+                        "native_request_id": native_request,
+                        "connection_id": payload.get("connection_id"),
+                    },
+                    "session_id": native_session,
+                    **({"execution_id": execution} if isinstance(execution, str) else {}),
+                },
+                source={
+                    "actor_person_id": release.actor_person_id,
+                    "work_id": work_id,
+                    "conversation_id": record.conversation_id,
+                    "generation": record.generation,
+                    "settled_by": "release",
+                    "release_operation_id": release.id,
+                    "answered_via": "release",
+                    "answer_reason": RELEASE_REASON,
+                    "answer_request": {"kind": wait["kind"], "tool": wait["tool"]},
+                },
+                session_id=session_id,
+                native_execution_id=execution if isinstance(execution, str) else None,
+                lease=None,
+            )
+        except ExternalAgentArgumentError as exc:
+            # A previous holder or a different event may have already
+            # answered this callback. Other waits still need settlement.
+            if exc.code == "request_already_answered":
+                return None
+            raise
         logger.info(
             "external_agent_release_answer work=%s session=%s wait=%s attempt=%d",
             work_id,

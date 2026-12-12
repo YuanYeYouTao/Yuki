@@ -1319,7 +1319,8 @@ class ReleaseRecorder:
     def __init__(self) -> None:
         self.calls: list[tuple[str, bool]] = []
 
-    async def release(self, work_id, source, *, request_id, close_owner):
+    async def release(self, work_id, source, *, request_id, close_owner, host_call_key):
+        assert host_call_key
         self.calls.append((work_id, close_owner))
         return []
 

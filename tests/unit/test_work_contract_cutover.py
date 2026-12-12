@@ -1,4 +1,9 @@
-"""A retired manifest leaves original facts and resumes the same Work on a new chain."""
+"""A retired manifest preserves original receipts, including lost private responses.
+
+Failure boundary: a child with dispatched but unpersisted output must not buy a
+replacement solely due to a changed manifest. A paired old delivery and settled
+hashed tool result must remain readable on an otherwise legal fresh chain.
+"""
 
 import json
 
@@ -43,6 +48,11 @@ async def test_retired_checkpoint_resumes_original_work_without_old_protocol(
             ChatMessage("user", "current legal public input"),
         )
     )
+    if phase == "dispatched":
+        with pytest.raises(JournalUnavailable, match="work_response_not_persisted"):
+            await resumed.restore(current)
+        assert (await control.repository.get(original["id"]))["model_requests"] == 3
+        return
     actual = await resumed.restore(current)
     rendered = repr(actual.request())
     assert "current legal public input" in rendered

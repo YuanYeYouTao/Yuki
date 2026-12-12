@@ -31,6 +31,7 @@ ACCEPTED_REASONS = {
     "completed": ExitReason.COMPLETED,
     "failed": ExitReason.FAILED,
     "cancelled": ExitReason.CANCELLED,
+    "suspended": ExitReason.PAUSED,
     "waiting_user": ExitReason.INPUT,
     "waiting_external": ExitReason.EXTERNAL,
 }
@@ -192,15 +193,19 @@ async def settle(control: WorkControl, *, pending_inputs: bool) -> None:  # noqa
         pending_inputs = bool(await control.pending())
     proposed = control.accepted_ending()
     state: str | None
-    if proposed in {"failed", "cancelled"}:
+    if proposed is not None:
         state, reason = proposed, ACCEPTED_REASONS[proposed]
     elif control.handoff_work_id is not None:
-        state = "queued" if pending_inputs else await control.background_state()
+        state = (
+            "queued"
+            if pending_inputs or control.admission_calls
+            else await control.background_state()
+        )
         if state is None:
             state = "waiting_external" if await control.has_owned_execution() else "suspended"
         reason = ExitReason.INPUT
-    elif proposed is not None:
-        state, reason = proposed, ACCEPTED_REASONS[proposed]
+    elif control.ending == "foreground_yield":
+        state, reason = "queued", ExitReason.INPUT
     elif pending_inputs:
         pending = await control.pending()
         ready = bool(pending and pending[0]["ready"])

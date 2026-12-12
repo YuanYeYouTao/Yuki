@@ -475,13 +475,17 @@ async def test_ordinary_compact_keeps_its_goal_beside_real_waiting_work(
         assert execution_requests, "Exercise E after actual P maintenance and private tool progress"
         question_event = next(row["id"] for row in evidence["events"] if row["content"] == question)
         assert all(question_event in identities for identities in evidence["normal_sources"])
+        (ordinary,) = (r for r in evidence["works"] if r["id"] != background_id)
+        assert ordinary["goal"] == f"处理请求 event:{question_event}"
         for request in execution_requests:
             focus_line = request.messages[-1].content.rsplit("\n", 1)[-1]
             focus = json.loads(focus_line[focus_line.index("{") :])
-            assert focus["current_work"] is None
+            assert focus["current_work"] == {"id": ordinary["id"], "goal": ordinary["goal"]}
             assert focus["source_event_id"] == question_event
         assert after_execution
-        assert all(identity is None for identity in ordinary_ownership)
+        first = ordinary_ownership.index(ordinary["id"])
+        assert first > 0 and all(owner is None for owner in ordinary_ownership[:first])
+        assert set(ordinary_ownership[first:]) == {ordinary["id"]}
         following = after_execution[-1]
         assert question in str(following.messages)
         assert "WRONG_SUMMARY_GOAL" in str(following.messages)
@@ -489,7 +493,7 @@ async def test_ordinary_compact_keeps_its_goal_beside_real_waiting_work(
         after = next(row for row in evidence["works"] if row["id"] == background_id)
         assert {key: after[key] for key in before} == before
         assert after["state"] == "waiting_external"
-        assert len(evidence["works"]) == 1
+        assert len(evidence["works"]) == 2
     finally:
         await capture_compact_facts(database, directory, evidence)
         await client.aclose()

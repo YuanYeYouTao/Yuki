@@ -73,6 +73,7 @@ from yuki.client_api.responses import (
     UploadReceipt,
     Work,
     WorkCancelReceipt,
+    WorkMove,
 )
 from yuki.client_api.routes import ClientProactiveRoute
 from yuki.client_api.sessions import ClientSessions
@@ -127,6 +128,13 @@ class WorkInputBody(BaseModel):
     request_id: UUID4
     text: str
     agent_target: AgentTarget | None = None
+
+
+class WorkMoveBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID4
+    conversation_id: UUID4
+    previous_id: UUID4 | None = None
 
 
 class WorkCancelBody(BaseModel):
@@ -602,6 +610,21 @@ def attach_client_api(app: FastAPI, resolve: Callable[[], ClientApi]) -> None:  
         }
 
     @router.post(
+        "/works/{identity}/move",
+        response_model=Envelope[WorkMove],
+        response_model_exclude_unset=True,
+    )
+    async def work_move(identity: UUID4, body: WorkMoveBody, actor: Actor) -> Any:
+        result = await works().move(
+            actor,
+            str(identity),
+            str(body.request_id),
+            str(body.conversation_id),
+            str(body.previous_id) if body.previous_id else None,
+        )
+        return {"data": result}
+
+    @router.post(
         "/works/{identity}/cancel",
         response_model=Envelope[WorkCancelReceipt],
         response_model_exclude_unset=True,
@@ -672,9 +695,7 @@ def attach_client_api(app: FastAPI, resolve: Callable[[], ClientApi]) -> None:  
 
     @router.post("/devices/{identity}/delete")
     async def delete_device(identity: UUID4, actor: Actor, body: PersonalRequest) -> Any:
-        return {
-            "data": await resolve().identity.delete(actor, str(identity), str(body.request_id))
-        }
+        return {"data": await resolve().identity.delete(actor, str(identity), str(body.request_id))}
 
     def computer() -> ClientComputer:
         service = resolve().computer

@@ -160,6 +160,27 @@ class PersonalClient:
         )
         return identity
 
+    async def prepare_move(
+        self,
+        work_id: str,
+        conversation_id: str,
+        previous_id: str | None = None,
+        *,
+        request_id: str | None = None,
+    ) -> str:
+        await self._bind()
+        identity = request_id or str(uuid4())
+        self.outbox.prepare(
+            identity,
+            f"works/{work_id}/move",
+            {
+                "request_id": identity,
+                "conversation_id": conversation_id,
+                "previous_id": previous_id,
+            },
+        )
+        return identity
+
     async def prepare_cancel(
         self, work_id: str, revision: int, *, request_id: str | None = None
     ) -> str:
@@ -269,7 +290,11 @@ class PersonalClient:
             return
         else:
             _, target, action = row["path"].split("/")
-            operation = "client.work_input" if action == "inputs" else "client.work_cancel"
+            operation = {
+                "inputs": "client.work_input",
+                "cancel": "client.work_cancel",
+                "move": "client.work_move",
+            }[action]
         digest = hashlib.sha256(
             json.dumps([operation, target, body], sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -338,7 +363,7 @@ class PersonalClient:
             identity,
             "result"
             if row["path"] == "uploads"
-            or row["path"].endswith("/cancel")
+            or row["path"].endswith(("/cancel", "/move"))
             or row["path"].startswith("character/soul")
             else "accepted",
             result,

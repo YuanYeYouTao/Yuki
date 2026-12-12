@@ -523,10 +523,11 @@ async def test_private_observations_extend_only_unchanged_original_guard(databas
         builder.assert_not_awaited()
 
 
+@pytest.mark.parametrize("changed_contract", [False, True])
 async def test_paid_current_compact_recovery_prepares_latest_public_history(
-    database, tmp_path, monkeypatch
+    database, tmp_path, monkeypatch, changed_contract
 ):
-    """The real preparation/composer must supply H, not the exact-replay placeholder."""
+    """Fresh history cannot discard a paid E or replace it with another model call."""
     control, session, selected, _ = await _session(database)
     provider = FakeLLMProvider(lambda request: "Continue the original task with verified findings.")
     harness = build_harness(
@@ -611,6 +612,8 @@ async def test_paid_current_compact_recovery_prepares_latest_public_history(
             ready=False,
         )
         assert await control.repository.prepare_input(pending, {"text": steer_text})
+        if changed_contract:
+            monkeypatch.setattr(runner, "work_contract", lambda *_, **__: "revised-contract")
         await control.repository.release(control.lease)
         lease = await control.repository.acquire(control.lease.conversation_id, 1)
         resumed = WorkControl(
@@ -623,7 +626,11 @@ async def test_paid_current_compact_recovery_prepares_latest_public_history(
         )
         resumed.current = await control.repository.get(control.current["id"])
         current_work_control.set(resumed)
-        context = await prepare_context(assemble, resumed, recovery_contract=session.contract)
+        context = await prepare_context(
+            assemble,
+            resumed,
+            recovery_contract="revised-contract" if changed_contract else session.contract,
+        )
         assert ambient_text in "\n".join(
             message.content or "" for message in context.history_messages
         )

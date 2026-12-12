@@ -83,12 +83,48 @@ inputs = sa.Table(
     sa.Column("attempt_id", sa.String(36)),
     sa.Column("ready", sa.Boolean, nullable=False, server_default="1"),
     sa.Column("prepare_owner", sa.String(36)),
+    sa.Column("disposition", sa.String(16)),
+    sa.Column("effect_key", sa.String(256)),
+    sa.Index(
+        "ix_work_inputs_foreground",
+        "disposition",
+        "work_id",
+        "event_id",
+        sqlite_where=sa.text("disposition IS NOT NULL"),
+    ),
     sa.Column("payload_json", sa.Text, nullable=False, server_default="{}"),
     sa.Column("created", sa.Float, nullable=False),
     sa.CheckConstraint(
         "state IN ('pending','staged','consumed','cancelled')", name="ck_runtime_work_input_state"
     ),
     sa.Index("ix_runtime_work_inputs_pending", "conversation_id", "state", "id"),
+)
+
+moves = sa.Table(
+    "runtime_work_moves",
+    Base.metadata,
+    sa.Column("id", sa.String(36), primary_key=True),
+    sa.Column("work_id", sa.ForeignKey("runtime_work.id", ondelete="CASCADE"), nullable=False),
+    sa.Column(
+        "conversation_id",
+        sa.ForeignKey("canonical_conversations.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("generation", sa.Integer, nullable=False),
+    sa.Column("after_event_id", sa.Integer, nullable=False),
+    sa.Column("actor_person_id", sa.String(36), nullable=False),
+    sa.Column("previous_id", sa.String(36)),
+    sa.Column("command_key", sa.String(256), nullable=False, unique=True),
+    sa.Index("ix_runtime_moves_destination", "conversation_id", "generation", "work_id"),
+    sa.Index("ix_runtime_moves_work", "work_id"),
+)
+
+prompt_cancellations = sa.Table(
+    "runtime_prompt_cancellations",
+    Base.metadata,
+    sa.Column("event_id", sa.ForeignKey("chat_events.id", ondelete="CASCADE"), primary_key=True),
+    sa.Column("affected_json", sa.Text, nullable=False),
+    sa.Column("withdrawn", sa.Boolean, nullable=False),
 )
 
 effects = sa.Table(

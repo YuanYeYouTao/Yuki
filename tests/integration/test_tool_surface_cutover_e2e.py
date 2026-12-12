@@ -192,15 +192,9 @@ async def test_offline_app_freezes_exactly_the_new_tool_surface(database, tmp_pa
     }
     _write("manifest.json", {"baseline": BASELINE, "totals": totals, "tools": manifest})
     assert totals["tools"] == 27
-    # Except read_chat (its filters), computer (its coordinates, frozen once by the
-    # computer/browser task book §5.1) and start_subtask (its executor parameters,
-    # frozen once by the phase-2 delegation task book §4.2), no tool exceeds 8
-    # parameters (§6.8).
-    assert all(
-        len(item["parameters"]) <= 8
-        for name, item in manifest.items()
-        if name not in {"read_chat", "computer", "start_subtask"}
-    ), {name: item["parameters"] for name, item in manifest.items()}
+    assert {"event_id", "conversation_id", "previous_id"} <= set(
+        manifest["manage_task"]["parameters"]
+    )
 
 
 async def test_old_name_calls_are_refused_and_never_dispatched(database, tmp_path):

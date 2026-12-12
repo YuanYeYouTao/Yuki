@@ -46,6 +46,44 @@ class WorkQueries:
         self.repository = repository
 
     @staticmethod
+    def native_access(source: WorkSource) -> Select[Any]:
+        """Native records follow the device owner's Person across conversations."""
+        return (
+            select(work.c.id)
+            .join(children, children.c.work_id == work.c.id)
+            .where(
+                children.c.executor_json.is_not(None),
+                same_person_condition(
+                    source_scope_column("actor_person_id"), source.actor_person_id
+                ),
+            )
+        )
+
+    def _result_revisions(
+        self, lease: WorkLease, source: WorkSource, page: list[str]
+    ) -> Select[Any]:
+        """Published child results on this page, under the single-item read scopes."""
+        local = (
+            self._query(lease, source, local=True, include_workers=True)
+            .with_only_columns(work.c.id)
+            .where(work.c.id.in_(page))
+        )
+        native = self.native_access(source).where(work.c.id.in_(page))
+        return (
+            select(children.c.work_id, children.c.notified_revision)
+            .join(work, work.c.id == children.c.work_id)
+            .where(
+                children.c.work_id.in_(page),
+                children.c.notified_revision == work.c.revision,
+                children.c.result_json != "{}",
+                or_(
+                    children.c.executor_json.is_(None) & children.c.work_id.in_(local),
+                    children.c.work_id.in_(native),
+                ),
+            )
+        )
+
+    @staticmethod
     def _query(
         lease: WorkLease,
         source: WorkSource,
@@ -366,6 +404,20 @@ class WorkQueries:
                 rows.extend(dict(row) for row in result.mappings().all())
             rows.sort(key=lambda row: (row["updated_at"], row["work_id"]), reverse=True)
             items = rows[:limit]
+            if parent_work_id is not None and items:
+                revisions = {
+                    identity: revision
+                    for identity, revision in await session.execute(
+                        self._result_revisions(lease, source, [row["work_id"] for row in items])
+                    )
+                }
+                for item in items:
+                    child = item["work_id"]
+                    if child in revisions:
+                        item["result_ref"] = {
+                            "revision": revisions[child],
+                            "get_tasks": {"id": child},
+                        }
         next_cursor = None
         if len(rows) > limit:
             last = items[-1]

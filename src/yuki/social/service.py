@@ -60,6 +60,7 @@ from yuki.persistence.scoped_event_uow import (
     ScopedEventPreparation,
 )
 from yuki.persistence.unit_of_work import optional_session
+from yuki.runtime.work_moves import DeliveryChoice, MoveChanged, delivery_choice
 from yuki.services.message_splitter import OutboundMessageSplitter
 from yuki.services.renderer import sanitize_model_output
 from yuki.social.content import prepare_for_entry
@@ -113,6 +114,7 @@ class SocialContext:
     media_metadata: dict[str, Any] | None = None
     target_presence_id: str | None = None
     prepared_content: dict[str, Any] | None = None
+    delivery_choice: DeliveryChoice | None = None
 
 
 def _self_scene(context: SocialContext) -> bool:
@@ -760,7 +762,13 @@ class SocialService:
         if (
             event is None
             or event.event_kind != "message"
-            or event.canonical_conversation_id != context.conversation_id
+            or event.suppression_status != "keeper"
+            or event.canonical_conversation_id
+            != (
+                context.delivery_choice.conversation
+                if context.delivery_choice and context.delivery_choice.conversation
+                else context.conversation_id
+            )
             or (
                 route.conversation_id is not None
                 and event.canonical_conversation_id != route.conversation_id
@@ -951,6 +959,7 @@ class SocialService:
                 "artifact": _attachment_snapshot(ledger),
             },
             work_effect=capture if context.parent_operation_id is None else None,
+            choice=context.delivery_choice,
         )
         if dispatch:
             prefix = sequence_prefix(context.call_id)
@@ -1054,7 +1063,42 @@ class SocialService:
             target = await self.target("space", space_id, context, validate=False)
         return await self._group_directory(target, args, context)
 
-    async def execute(  # noqa: C901, PLR0912
+    async def execute(
+        self, name: str, args: dict[str, Any], context: SocialContext
+    ) -> dict[str, Any]:
+        while True:
+            try:
+                return await self._execute(name, args, context)
+            except MoveChanged:
+                # The plan transaction rolled back. Resolve the new destination
+                # outside the writer without changing the original operation.
+                continue
+
+    async def _default_choice(
+        self, args: dict[str, Any], context: SocialContext
+    ) -> DeliveryChoice | None:
+        from yuki.runtime.effect_outcomes import current_result_capture
+
+        capture = current_result_capture.get()
+        selection = args.get("target") or {}
+        if (
+            not capture
+            or not capture.work_id
+            or not capture.effect_key
+            or context.space_id
+            or context.parent_operation_id
+            or context.deferred_emoji_id
+            or not isinstance(selection, dict)
+            or selection.keys() - {"person_id"}
+        ):
+            return None
+        recipient = selection.get("person_id") or context.person_refs.get("current_speaker")
+        if not recipient:
+            return None
+        async with self.database.read_session() as session:
+            return await delivery_choice(session, capture.work_id, capture.effect_key, recipient)
+
+    async def _execute(  # noqa: C901, PLR0912
         self, name: str, args: dict[str, Any], context: SocialContext
     ) -> dict[str, Any]:
         from yuki.social.source_keys import social_call_key
@@ -1083,9 +1127,14 @@ class SocialService:
                             "emoji": illustration,
                         }
                 await self._validate_person_context(context)
-                choice = await self._binding_choice(args, context)
-                if choice is not None:
-                    return choice
+                if prior is None:
+                    location = await self._default_choice(args, context)
+                    if location is not None:
+                        context = replace(context, delivery_choice=location)
+                    if location is None or location.conversation is None:
+                        choice = await self._binding_choice(args, context)
+                        if choice is not None:
+                            return choice
         await self._validate_self_context(context)
         if name not in {"send", "read_chat"}:
             await self._validate_person_context(context)
@@ -1106,6 +1155,8 @@ class SocialService:
             raise SocialError("invalid_target")
         with model_detail("social_preparation"):
             target, selected_entry, selected_binding = await self.send_target(selected, context)
+            if context.delivery_choice is not None and context.delivery_choice.conversation:
+                selected_entry = context.delivery_choice.conversation
         with model_detail("social_preparation"):
             known_event_id = await self.check_target(target)
             original_route = (
@@ -1278,9 +1329,14 @@ class SocialService:
     ) -> dict[str, Any]:
         if source is not None:
             try:
-                return await self.emoji_delivery.admit(
-                    prepared=self.emoji_delivery.prepare_admission(args, context, target, source)
-                )
+                prepared = self.emoji_delivery.prepare_admission(args, context, target, source)
+                if context.delivery_choice is not None:
+                    async with self.database.immediate_session() as writer:
+                        await context.delivery_choice.check(writer)
+                        return await self.emoji_delivery.admit(prepared=prepared, session=writer)
+                return await self.emoji_delivery.admit(prepared=prepared)
+            except MoveChanged:
+                raise
             except Exception as exc:  # noqa: BLE001
                 from yuki.persistence.database import write_failure_committed, write_failure_phase
 
@@ -1341,6 +1397,7 @@ class SocialService:
                 target=target,
                 payload=args,
                 work_effect=capture if context.parent_operation_id is None else None,
+                choice=context.delivery_choice if context.parent_operation_id is None else None,
                 prepared={
                     "parts": [transport_payload(params["message"])],
                     "route": self._route_payload(route),
@@ -1867,6 +1924,8 @@ class SocialService:
     @staticmethod
     async def _record_work_delivery(receipt: Any, *, session: AsyncSession | None = None) -> None:
         from yuki.runtime.delivery_intents import record
+        from yuki.runtime.effect_outcomes import current_result_capture
+        from yuki.runtime.foreground import settle_answer
         from yuki.runtime.work_activation import current_work_control
 
         control = current_work_control.get()
@@ -1880,6 +1939,16 @@ class SocialService:
             else "unknown"
         )
         if session is not None:
+            # The tool journal is published later. Settle the foreground input
+            # with the physical receipt, under the original (possibly split) call.
+            capture = current_result_capture.get()
+            if capture is not None and receipt.action == "send_message" and state != "unknown":
+                await settle_answer(
+                    session,
+                    capture.work_id,
+                    capture.effect_key,
+                    "answered" if state == "accepted" else "open",
+                )
             await record(
                 control,
                 receipt.operation_id,

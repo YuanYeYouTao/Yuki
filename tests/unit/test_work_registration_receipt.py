@@ -21,7 +21,7 @@ from yuki.persistence.models import ChatEventModel
 from yuki.runtime.effect_outcomes import current_result_capture
 from yuki.runtime.work_budget_schema import budgets
 from yuki.runtime.work_control import WorkControl, WorkDeployment
-from yuki.runtime.work_schema_v1 import effects, work
+from yuki.runtime.work_schema_v1 import effects, journal, work
 from yuki.runtime.work_session import WorkSession
 from yuki.services.turn_transcript import TurnTranscript
 
@@ -175,7 +175,7 @@ async def test_registration_commit_retains_original_paid_model_usage_before_next
         0,
         tool_calls=(tool("manage_task", {"action": "start", "goal": "new goal"}, "accept"),),
     )
-    probe = await case(database, tmp_path, [response])
+    probe = await case(database, tmp_path, [response, "done"])
     probe.control.current = None
     probe.control.source_key = "paid-registration"
     original_writer = database.immediate_session
@@ -210,8 +210,15 @@ async def test_registration_commit_retains_original_paid_model_usage_before_next
         assert (
             await reader.scalar(select(budgets.c.models).where(budgets.c.root_id == row["id"])) == 1
         )
-    # This crash lost the in-memory response before journal publication. Its
-    # already paid request must not become a fresh, uncharged model purchase.
+        assert (
+            await reader.scalar(select(journal.c.phase).where(journal.c.work_id == row["id"]))
+            == "response"
+        )
+        original_key = await reader.scalar(
+            select(effects.c.effect_key).where(effects.c.work_id == row["id"])
+        )
+    # Admission now commits the paid response and its first receipt together.
+    # Only the follow-up request consuming that receipt can be purchased.
     recovered = WorkControl(
         probe.repository,
         probe.control.lease,
@@ -226,8 +233,16 @@ async def test_registration_commit_retains_original_paid_model_usage_before_next
         replace(probe.runtime, work_control=recovered),
         probe.backend,
     )
-    assert len(probe.provider.requests) == 1
-    assert recovered.current["model_requests"] == 1
+    first, followup = probe.provider.requests
+    assert original_key not in repr(first) and original_key in repr(followup)
+    assert "work_unobserved_tool_round" in repr(followup)
+    async with database.read_session() as reader:
+        assert (
+            await reader.scalar(select(budgets.c.models).where(budgets.c.root_id == row["id"])) == 2
+        )
+        assert (
+            await reader.scalars(select(effects.c.effect_key).where(effects.c.work_id == row["id"]))
+        ).all() == [original_key]
 
 
 async def test_new_response_may_reuse_provider_id_without_losing_its_undispatched_call(

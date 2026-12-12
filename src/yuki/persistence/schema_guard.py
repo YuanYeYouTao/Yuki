@@ -52,6 +52,7 @@ _REQUIRED_COLUMNS: Mapping[str, frozenset[str]] = {
             "presence_id",
             "activation_id",
             "coordinator_version",
+            "interrupted_request",
             "unit_key",
             "target_hint",
             "basis_json",
@@ -131,8 +132,30 @@ _REQUIRED_COLUMNS: Mapping[str, frozenset[str]] = {
     "runtime_work_scopes": frozenset(
         {"conversation_id", "generation", "cancel_epoch", "fence", "owner", "lease_until"}
     ),
+    "runtime_work_moves": frozenset(
+        {
+            "id",
+            "work_id",
+            "conversation_id",
+            "generation",
+            "after_event_id",
+            "actor_person_id",
+            "previous_id",
+            "command_key",
+        }
+    ),
+    "runtime_prompt_cancellations": frozenset({"event_id", "affected_json", "withdrawn"}),
     "runtime_work_inputs": frozenset(
-        {"id", "work_id", "state", "ready", "prepare_owner", "payload_json"}
+        {
+            "id",
+            "work_id",
+            "state",
+            "ready",
+            "prepare_owner",
+            "payload_json",
+            "disposition",
+            "effect_key",
+        }
     ),
     "runtime_work_effects": frozenset({"effect_key", "work_id", "state", "receipt_json"}),
     "runtime_work_journal": frozenset(
@@ -203,8 +226,13 @@ _REQUIRED_COLUMNS: Mapping[str, frozenset[str]] = {
     "external_agent_instances": frozenset({"id", "device_id", "local_id", "catalog_json"}),
     "external_agent_sessions": frozenset({"id", "instance_id", "native_id"}),
     "external_agent_executions": frozenset({"id", "session_id", "native_id"}),
+    "external_agent_releases": frozenset(
+        {"id", "work_id", "issuer_work_id", "host_call_key", "revision", "targets_json"}
+    ),
     "external_agent_operations": frozenset(
         {
+            "issuer_work_id",
+            "host_call_key",
             "id",
             "instance_id",
             "session_id",

@@ -9,10 +9,11 @@ from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.conversation.observations import validate_observations
+from yuki.conversation.ordinary_admission import identity_allowed_condition
 from yuki.domain.conversations import ConversationScope, ScopeType
 from yuki.execution_trace.db_models import ExecutionTraceStateModel
 from yuki.execution_trace.phases import model_detail
@@ -21,7 +22,7 @@ from yuki.persistence.database import Database
 from yuki.persistence.event_repository import ConversationReadVersion
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.work_repository import WorkConflict
-from yuki.runtime.work_schema_v1 import inputs
+from yuki.runtime.work_schema_v1 import inputs, moves
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -117,11 +118,33 @@ class WorkSourceGuard:
             .where(
                 inputs.c.work_id == work_id,
                 ChatEventModel.id.in_(cross_ids),
-                func.json_extract(inputs.c.payload_json, "$.origin") == "client_input",
-                func.json_extract(inputs.c.payload_json, "$.text") == ChatEventModel.content,
+                or_(
+                    and_(
+                        func.json_extract(inputs.c.payload_json, "$.origin") == "client_input",
+                        func.json_extract(inputs.c.payload_json, "$.text")
+                        == ChatEventModel.content,
+                        ChatEventModel.origin == "work_input",
+                    ),
+                    and_(
+                        func.json_extract(inputs.c.payload_json, "$.origin") == "work_reply",
+                        identity_allowed_condition(),
+                        func.json_extract(inputs.c.payload_json, "$.source_text")
+                        == ChatEventModel.content,
+                        select(moves.c.id)
+                        .where(
+                            moves.c.id == func.json_extract(inputs.c.payload_json, "$.move_id"),
+                            moves.c.work_id == work_id,
+                            moves.c.conversation_id == ChatEventModel.canonical_conversation_id,
+                            moves.c.generation == CanonicalConversationModel.generation,
+                            moves.c.after_event_id < ChatEventModel.id,
+                            same_person_condition(moves.c.actor_person_id, actor),
+                        )
+                        .correlate(inputs, CanonicalConversationModel, ChatEventModel)
+                        .exists(),
+                    ),
+                ),
                 func.json_extract(inputs.c.payload_json, "$.source_conversation_id")
                 == ChatEventModel.canonical_conversation_id,
-                ChatEventModel.origin == "work_input",
                 ChatEventModel.direction == "inbound",
                 ChatEventModel.suppression_status == "keeper",
                 ChatEventModel.author_kind == "person",

@@ -300,6 +300,7 @@ class _HumanTurn:
     snapshot: ConversationTurnSnapshot
     token: TurnToken
     has_media_input: bool
+    direct: bool = False
     audio: AudioInput | None = None
     ordinary_reason: OrdinaryReason | None = None
     binding: OrdinaryParticipationBinding | None = None
@@ -311,6 +312,10 @@ class _PreparedHumanInput:
     record: EventRecord
     content: str
     audio: AudioInput
+
+    @property
+    def work_text(self) -> str:
+        return "\n\n".join(part for part in (self.content, self.audio.context) if part)
 
 
 def _input_content(message: InboundMessage, text: str) -> str:
@@ -956,7 +961,14 @@ class MessageProcessor:
                 )
         return await self._prepare_foreground(
             _HumanTurn(
-                message, sender, profile, record, turn_snapshot, turn_token, has_media_input
+                message,
+                sender,
+                profile,
+                record,
+                turn_snapshot,
+                turn_token,
+                has_media_input,
+                direct=direct_turn,
             ),
             turn_token,
             runtime_snapshot,
@@ -1281,6 +1293,15 @@ class MessageProcessor:
                 )
                 return prepared
 
+            async def prepare_reply_media() -> str:
+                # Exact replies publish during matching. Keep the quoted
+                # question as a reference and carry only this answer's body.
+                assert audio is not None
+                reply = await self._prepare_human_input(
+                    None, message, sender, record, turn_snapshot, record.content, audio=audio
+                )
+                return reply.work_text
+
             # The staged input stays this call's until an admission or its Work takes
             # it over; every other exit, failures included, discards it.
             owns_input = True
@@ -1296,7 +1317,11 @@ class MessageProcessor:
                         message,
                         record.id,
                         admission=prepared,
+                        direct=turn.direct,
                         prepare_source=lambda: prepare_source(existing_work=True),
+                        prepare_reply_media=prepare_reply_media
+                        if message.attachments or message.reply_attachments
+                        else None,
                     )
                     if audio is None and (work_input_id is not None or not defer_new_main):
                         await prepare_source(
@@ -1403,12 +1428,11 @@ class MessageProcessor:
                     await self._chat.discard_work_input(work_input_id)
 
             if work_input_id is not None:
-                input_text = "\n\n".join(part for part in (content, audio.context) if part)
                 try:
                     ready = await self._chat.ready_work_input(
                         coordinator_key,
                         work_input_id,
-                        input_text,
+                        complete.work_text,
                         admission=prepared,
                     )
                 except OrdinaryAdmissionDuplicate as exc:
@@ -1438,7 +1462,13 @@ class MessageProcessor:
                     reason=decision.reason,
                 )
 
-            admitted = await self._commit_ordinary(prepared, binding, decision.reason)
+            # If another Main already owns a response, bind this competing
+            # admission to that response only. A later activation is unaffected.
+            active = self._chat.runtime.bindings.get(coordinator_key) if turn.direct else None
+            interrupted = active.response_key() if active is not None else None
+            admitted = await self._commit_ordinary(
+                prepared, binding, decision.reason, interrupted_request=interrupted
+            )
             if isinstance(admitted, ProcessResult):
                 return admitted
 
@@ -1470,6 +1500,7 @@ class MessageProcessor:
                         turn_token=turn_token,
                         turn_snapshot=turn_snapshot,
                         ordinary_inputs=self._ordinary_context_inputs,
+                        direct=turn.direct,
                     )
             except (TurnInterruptedError, TurnSupersededError, WorkConflict):
                 result = ProcessResult(True, reason="turn_interrupted")
@@ -1535,6 +1566,8 @@ class MessageProcessor:
         prepared: PreparedOrdinaryAdmission,
         binding: OrdinaryParticipationBinding | None,
         reason: str,
+        *,
+        interrupted_request: str | None = None,
     ) -> OrdinaryAdmission | ProcessResult:
         """Commit the admission, selecting a continuation again if its preparation changed."""
         event_id = prepared.admission.event_id
@@ -1561,7 +1594,9 @@ class MessageProcessor:
 
             try:
                 if not await self.ordinary_admissions.commit(
-                    prepared, admission_allowed=admission_allowed
+                    prepared,
+                    admission_allowed=admission_allowed,
+                    interrupted_request=interrupted_request,
                 ):
                     return ProcessResult(False, reason="ordinary_already_admitted")
             except OrdinaryAdmissionConflict as exc:

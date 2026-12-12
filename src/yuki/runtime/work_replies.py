@@ -1,0 +1,484 @@
+"""Resolve private replies by the original successful send and Work effect."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from sqlalchemy import func, literal_column, select, update
+
+from yuki.conversation.canonical_db_models import CanonicalConversationModel as Conversation
+from yuki.conversation.ordinary_admission import identity_allowed_condition
+from yuki.identity.person_identity import same_person_condition, same_person_id
+from yuki.persistence.models import ChatEventModel as Event
+from yuki.runtime.foreground import is_withdrawn, resolve_event
+from yuki.runtime.work_moves import current_move
+from yuki.runtime.work_query_schema import user_request_root
+from yuki.runtime.work_recovery_schema import deliveries
+from yuki.runtime.work_reply_receipts import part_of
+from yuki.runtime.work_repository import WorkConflict, encode_json, move_work
+from yuki.runtime.work_schema_v1 import effects, inputs, prompt_cancellations, work
+from yuki.runtime.work_wait_schema import waits
+from yuki.social.db_models import SocialOperationModel as Social
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from yuki.runtime.work_control import WorkControl
+    from yuki.runtime.work_repository import WorkRepository
+
+
+@dataclass(frozen=True, slots=True)
+class Question:
+    owner: str
+    conversation: str
+    event_id: int
+    receipt: str
+
+
+async def question_owner(reader: AsyncSession, event_id: int) -> Question | None:
+    """A part is evidence of its own success even if another part failed."""
+    receipts = (
+        await reader.execute(
+            select(Social, Event.canonical_conversation_id)
+            .join(Event, Event.id == Social.event_id)
+            .where(
+                Social.event_id == event_id,
+                Social.status == "succeeded",
+                Event.direction == "outbound",
+                Event.author_kind == "yuki",
+                Event.suppression_status == "keeper",
+            )
+        )
+    ).all()
+    if not receipts:
+        return None
+    refs = {receipt.id for receipt, _ in receipts}
+    for receipt, _ in receipts:
+        if not receipt.tool_call_id.startswith("seq:"):
+            continue
+        parents = await reader.scalars(
+            select(Social).where(
+                Social.source_turn_id == receipt.source_turn_id,
+                Social.action == "send_message_sequence",
+                Social.target_kind == receipt.target_kind,
+                Social.target_id == receipt.target_id,
+                Social.source_conversation_id == receipt.source_conversation_id,
+            )
+        )
+        for parent in parents:
+            if part_of(parent, receipt):
+                refs.add(parent.id)
+    ref = func.json_extract(
+        effects.c.receipt_json, literal_column("'$.invocation.original_domain_ref'")
+    )
+    links = (
+        select(effects.c.work_id)
+        .where(ref.in_([f"social:{i}" for i in refs]))
+        .union(select(deliveries.c.work_id).where(deliveries.c.id.in_(refs)))
+    )
+    owners = list(await reader.scalars(links))
+    if len(owners) != 1:
+        return None
+    receipt, conversation = receipts[0]
+    return Question(owners[0], conversation, event_id, receipt.id)
+
+
+@dataclass(frozen=True, slots=True)
+class ReplyPlan:
+    target: str
+    conversation: str
+    generation: int
+    event_id: int
+    source_conversation: str
+    source_generation: int
+    person: str
+    body: str
+    move_id: str | None
+    question: Question | None
+    wait_id: str | None
+    wait_conditions: str | None
+    mode: str | None
+    state: str
+
+    def payload(self, text: str | None = None) -> dict[str, Any]:
+        return {
+            "origin": "work_reply",
+            "source_conversation_id": self.source_conversation,
+            "source_generation": self.source_generation,
+            "source_text": self.body,
+            "text": text or self.body,
+            "move_id": self.move_id,
+            "wait_id": self.wait_id,
+            "question_event_id": self.question.event_id if self.question else None,
+        }
+
+
+def _answers_wait(row: Any, event: Event, question: Question | None) -> bool:
+    if question and (
+        question.conversation != event.canonical_conversation_id
+        or question.event_id != event.reply_to_event_id
+    ):
+        return False
+    if row.wait_id is None:
+        # A reply can arrive between the successful send and registration.
+        return row.state in {"running", "waiting_user"}
+    conditions = json.loads(row.conditions_json)
+    asks = [c for c in conditions if c["kind"] == "question"]
+    if asks:
+        return question is not None and any(
+            c["question_event_id"] == question.event_id and c["matched"] is None for c in asks
+        )
+    # An older outbound message is not a subscription to this Work. A
+    # conversation wait observes only events after its registration watermark.
+    return any(
+        c["kind"] == "conversation" and c["matched"] is None and event.id > c["after_event_id"]
+        for c in conditions
+    )
+
+
+async def prepare_reply(
+    session: AsyncSession,
+    event_id: int,
+    *,
+    question: Question | None = None,
+    target: str | None = None,
+) -> ReplyPlan | None:
+    """Read the actual source. An unquoted personal client reply needs a unique waiter."""
+    event = await session.get(Event, event_id)
+    if event is None or not event.canonical_conversation_id or not event.author_person_id:
+        return None
+    inbound = await session.get(Conversation, event.canonical_conversation_id)
+    if inbound is None or (target is not None and inbound.kind != "private"):
+        return None
+    actor = event.author_person_id
+    query = (
+        select(
+            work.c.id,
+            work.c.conversation_id,
+            work.c.generation,
+            work.c.state,
+            func.json_extract(work.c.checkpoint_json, "$.move_id").label("move_id"),
+            waits.c.id.label("wait_id"),
+            waits.c.conditions_json,
+            waits.c.mode,
+        )
+        .join(Conversation, Conversation.id == work.c.conversation_id)
+        .outerjoin(waits, (waits.c.work_id == work.c.id) & (waits.c.status == "active"))
+        .where(
+            work.c.generation == Conversation.generation,
+            user_request_root(),
+            func.json_type(work.c.source_json, "$.trigger_event_id") == "integer",
+            same_person_condition(
+                func.json_extract(work.c.source_json, "$.actor_person_id"), actor
+            ),
+        )
+    )
+    if target is not None:
+        query = query.where(
+            work.c.id == target,
+            Conversation.kind == "private",
+            work.c.state.not_in(("completed", "cancelled", "failed")),
+        )
+    elif question:
+        query = query.where(
+            work.c.id == question.owner,
+            work.c.state.in_(("running", "waiting_user", "waiting_external", "suspended")),
+            ~select(inputs.c.id)
+            .where(
+                inputs.c.work_id == question.owner,
+                func.json_extract(inputs.c.payload_json, "$.question_event_id")
+                == question.event_id,
+            )
+            .exists(),
+        )
+    else:
+        query = query.where(
+            work.c.state == "waiting_user",
+            work.c.conversation_id == inbound.id,
+            func.json_extract(work.c.checkpoint_json, "$.move_id").is_(None),
+        )
+    rows = (await session.execute(query.limit(2))).all()
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    if row.move_id:
+        move = await current_move(session, row.id)
+        if (
+            not move
+            or move["conversation_id"] != inbound.id
+            or move["generation"] != inbound.generation
+            or inbound.kind != "private"
+            or event.id <= move["after_event_id"]
+            or (question and question.event_id <= move["after_event_id"])
+        ):
+            return None
+    elif row.conversation_id != inbound.id:
+        return None
+    if target is None and not _answers_wait(row, event, question):
+        return None
+    return ReplyPlan(
+        row.id,
+        row.conversation_id,
+        row.generation,
+        event.id,
+        inbound.id,
+        inbound.generation,
+        actor,
+        event.content,
+        row.move_id,
+        question,
+        row.wait_id,
+        row.conditions_json,
+        row.mode,
+        row.state,
+    )
+
+
+async def _current(writer: AsyncSession, plan: ReplyPlan) -> bool:
+    # Recheck only the selected records, never scan a conversation in a writer.
+    event = (
+        select(Event.id)
+        .join(Conversation, Conversation.id == Event.canonical_conversation_id)
+        .where(
+            Event.id == plan.event_id,
+            Event.canonical_conversation_id == plan.source_conversation,
+            Conversation.generation == plan.source_generation,
+            Event.id > Conversation.starts_after_event_id,
+            Event.direction == "inbound",
+            Event.event_kind == "message",
+            Event.author_kind == "person",
+            Event.author_person_id == plan.person,
+            Event.content == plan.body,
+            Event.suppression_status == "keeper",
+            identity_allowed_condition(),
+            ~select(prompt_cancellations.c.event_id)
+            .where(prompt_cancellations.c.event_id == plan.event_id)
+            .exists(),
+        )
+    )
+    if plan.question:
+        event = event.where(
+            Event.reply_to_event_id == plan.question.event_id,
+            select(Social.id)
+            .where(
+                Social.id == plan.question.receipt,
+                Social.event_id == plan.question.event_id,
+                Social.status == "succeeded",
+            )
+            .exists(),
+        )
+    owner = (
+        select(work.c.id)
+        .join(Conversation, Conversation.id == work.c.conversation_id)
+        .outerjoin(waits, (waits.c.work_id == work.c.id) & (waits.c.status == "active"))
+        .where(
+            work.c.id == plan.target,
+            work.c.generation == plan.generation,
+            work.c.state == plan.state,
+            work.c.conversation_id == plan.conversation,
+            Conversation.generation == plan.generation,
+            func.json_extract(work.c.checkpoint_json, "$.move_id") == plan.move_id,
+            same_person_condition(
+                func.json_extract(work.c.source_json, "$.actor_person_id"), plan.person
+            ),
+            waits.c.id == plan.wait_id,
+            waits.c.conditions_json == plan.wait_conditions,
+        )
+    )
+    if plan.move_id:
+        owner = owner.join(
+            Event, Event.id == func.json_extract(work.c.source_json, "$.trigger_event_id")
+        ).where(
+            Event.canonical_conversation_id == plan.conversation,
+            Event.suppression_status == "keeper",
+            identity_allowed_condition(),
+        )
+    return bool(await writer.scalar(select(event.exists() & owner.exists())))
+
+
+async def _wake(writer: AsyncSession, plan: ReplyPlan, *, explicit: bool) -> None:
+    if plan.wait_id:
+        now = time.time()
+        conditions = json.loads(plan.wait_conditions or "[]")
+        for condition in conditions:
+            if condition["matched"] is not None:
+                continue
+            if (
+                condition["kind"] == "conversation" and plan.event_id > condition["after_event_id"]
+            ) or (plan.question and condition.get("question_event_id") == plan.question.event_id):
+                condition["matched"] = {
+                    "event_id": plan.event_id,
+                    "kind": "question" if plan.question else "conversation",
+                    "at": now,
+                }
+        partial = (
+            not explicit and plan.mode == "all" and any(c["matched"] is None for c in conditions)
+        )
+        if not partial and not explicit and len(conditions) > 1:
+            from yuki.runtime.work_wait import WorkWaitRepository
+
+            binding = (
+                (await writer.execute(select(waits).where(waits.c.id == plan.wait_id)))
+                .mappings()
+                .one()
+            )
+            await WorkWaitRepository._deliver(writer, dict(binding), conditions, "signal", now)
+            return
+        await writer.execute(
+            update(waits)
+            .where(waits.c.id == plan.wait_id)
+            .values(
+                status="active" if partial else "cancelled" if explicit else "delivered",
+                delivered=None if partial or explicit else now,
+                conditions_json=encode_json(conditions),
+                updated=now,
+            )
+        )
+        if partial:
+            return
+    if plan.state in {"waiting_user", "waiting_external"} or (
+        explicit and plan.state == "suspended"
+    ):
+        await writer.execute(
+            move_work(
+                work.c.id == plan.target,
+                state="queued",
+                reason="input_prepared",
+                checkpoint_json=func.json_remove(work.c.checkpoint_json, "$.accepted_control"),
+            )
+        )
+
+
+async def publish_reply(
+    repository: WorkRepository,
+    writer: AsyncSession,
+    plan: ReplyPlan,
+    *,
+    source_key: str,
+    payload: str,
+    explicit: bool = False,
+) -> int | None:
+    if not await _current(writer, plan):
+        return None
+    identity = await repository.enqueue(
+        plan.conversation,
+        plan.generation,
+        source_key,
+        kind="message",
+        event_id=plan.event_id,
+        work_id=plan.target,
+        # A unique waiting App/ACP Main can host an unquoted request. It
+        # becomes a business supplement only when that Main actually adopts it.
+        foreground=plan.question is None and not explicit,
+        prepared_payload=payload,
+        session=writer,
+    )
+    await _wake(writer, plan, explicit=explicit)
+    return identity
+
+
+async def restore_unread_wait(
+    writer: AsyncSession, owner: str, input_id: int, event_id: int
+) -> None:
+    """Undo only the unclaimed wake of a single chat wait in this withdrawal writer."""
+    wait_id = await writer.scalar(
+        select(func.json_extract(inputs.c.payload_json, "$.wait_id"))
+        .join(work, work.c.id == inputs.c.work_id)
+        .where(
+            inputs.c.id == input_id,
+            inputs.c.work_id == owner,
+            inputs.c.event_id == event_id,
+            inputs.c.state == "pending",
+            inputs.c.disposition == "open",
+            work.c.state == "queued",
+            work.c.reason == "input_prepared",
+        )
+    )
+    if not wait_id:
+        return
+    other = select(inputs.c.id).where(
+        inputs.c.work_id == owner,
+        inputs.c.conversation_id == waits.c.conversation_id,
+        inputs.c.id != input_id,
+        inputs.c.state.in_(("pending", "staged")),
+    )
+    restored = await writer.scalar(
+        update(waits)
+        .where(
+            waits.c.id == wait_id,
+            waits.c.work_id == owner,
+            waits.c.status == "delivered",
+            func.json_array_length(waits.c.conditions_json) == 1,
+            func.json_extract(waits.c.conditions_json, "$[0].kind") == "conversation",
+            func.json_extract(waits.c.conditions_json, "$[0].matched.event_id") == event_id,
+            ~other.exists(),
+        )
+        .values(
+            status="active",
+            delivered=None,
+            updated=time.time(),
+            conditions_json=func.json_set(waits.c.conditions_json, "$[0].matched", None),
+        )
+        .returning(waits.c.id)
+    )
+    if restored:
+        await writer.execute(move_work(work.c.id == owner, state="waiting_user", reason=None))
+
+
+async def forward_input(
+    control: WorkControl, target: str, event_id: int, text: str, call_key: str
+) -> dict[str, Any]:
+    """An explicit request transfers only its selected part, with its original event."""
+    if (
+        (event_id != control.source.trigger_event_id and event_id not in control.presented_events)
+        or control.source.origin != "user_message"
+        or not control.source.actor_person_id
+        or control.lease.work_id
+        or not text.strip()
+    ):
+        raise ValueError("resume_work_not_authorized")
+    repo = control.repository
+    parent = control.current["id"] if control.current else None
+    key = (
+        "forward:"
+        + hashlib.sha256(f"{parent or control.source_key}:{call_key}".encode()).hexdigest()
+    )
+    async with repo.database.read_session() as reader:
+        prior = (
+            (await reader.execute(select(inputs).where(inputs.c.source_key == key)))
+            .mappings()
+            .first()
+        )
+        if prior:
+            if (
+                prior["work_id"] != target
+                or prior["event_id"] != event_id
+                or json.loads(prior["payload_json"])["text"] != text
+            ):
+                raise WorkConflict("work_input_conflict")
+            return {"id": target, "status": "queued", "input_id": prior["id"], "event_id": event_id}
+        plan = await prepare_reply(reader, event_id, target=target)
+        if (
+            plan is None
+            or plan.source_conversation != control.lease.conversation_id
+            or plan.source_generation != control.lease.generation
+            or not await same_person_id(reader, control.source.actor_person_id, plan.person)
+        ):
+            raise ValueError("resume_work_not_authorized")
+    payload = encode_json(plan.payload(text))
+    async with repo.database.immediate_session() as writer:
+        await repo._assert_lease(writer, control.lease)
+        if parent and await is_withdrawn(writer, parent, event_id):
+            raise ValueError("work_input_withdrawn")
+        result = await publish_reply(
+            repo, writer, plan, source_key=key, payload=payload, explicit=True
+        )
+        if result is None:
+            raise ValueError("resume_work_not_authorized")
+        if parent:
+            await resolve_event(writer, parent, event_id, "transferred", effect_key=call_key)
+    return {"id": target, "status": "queued", "input_id": result, "event_id": event_id}

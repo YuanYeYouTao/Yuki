@@ -322,7 +322,13 @@ class ClientViews:
                 )
             )
             rows = (
-                await session.execute(query.with_only_columns(work.c.id, work.c.revision))
+                await session.execute(
+                    query.with_only_columns(
+                        work.c.id,
+                        work.c.revision,
+                        func.json_extract(work.c.checkpoint_json, "$.move_id").label("move_id"),
+                    )
+                )
             ).all()
             requested_works = func.json_each(json.dumps([row.id for row in rows])).table_valued(
                 "value"
@@ -345,6 +351,7 @@ class ClientViews:
                         "work_id": row.id,
                         "revision": row.revision,
                         "steps_token": step_tokens.get(row.id, "0:0"),
+                        **({"move_id": row.move_id} if row.move_id else {}),
                     }
                     for row in rows
                 ],

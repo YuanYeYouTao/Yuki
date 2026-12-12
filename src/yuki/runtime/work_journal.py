@@ -111,6 +111,24 @@ class JournalSnapshot:
     pending_calls: tuple[dict[str, str], ...] = ()
     pending_sequence: int = 0
     task_material: dict[str, Any] | None = None
+    handoff_work_id: str | None = None
+    provider_paused: bool = False
+
+
+def _requires_settlement(payload: dict[str, Any]) -> bool:
+    """An incompatible transcript may settle old calls, never start a new request."""
+    metadata = payload["metadata"]
+    if payload.get("pending"):
+        return bool(metadata.get("pending_manifest"))
+    progress = metadata.get("progress", {})
+    if not isinstance(progress, dict):
+        return False
+    compact = progress.get("context_compaction")
+    observations = progress.get("model_observations")
+    return bool(
+        (compact and compact.get("phase") != "paired")
+        or (observations and observations[-1].get("results"))
+    )
 
 
 class WorkJournal:
@@ -155,15 +173,15 @@ class WorkJournal:
             raise JournalUnavailable("work_journal_corrupt") from exc
         if not await guard.check(source_control):
             return replace(loaded, record=None)
+        if loaded.record["phase"] == "dispatched":
+            # The original sources still hold; the lost response stays unbought.
+            return replace(loaded, reason="lost_response", record=None)
         if loaded.record["contract"] != contract:
             return replace(
                 loaded,
                 reason="contract_changed",
-                record=None,
+                record=loaded.record if _requires_settlement(payload) else None,
             )
-        if loaded.record["phase"] == "dispatched":
-            # The original sources still hold; the lost response stays unbought.
-            return replace(loaded, reason="lost_response", record=None)
         return JournalSnapshot("resume", loaded.record, loaded.previous_chain)
 
     async def _load(  # noqa: C901, PLR0912
@@ -187,7 +205,7 @@ class WorkJournal:
                 return JournalSnapshot("fresh")
             # A dispatched response that never persisted is never bought again. New
             # business input continues the Work on a new chain with its own material.
-            lost_response = row["phase"] == "dispatched" and row["contract"] == contract
+            lost_response = row["phase"] == "dispatched"
             if lost_response and not await self.repository.has_pending_business_inputs(
                 lease, work_id
             ):
@@ -248,9 +266,9 @@ class WorkJournal:
                 for call in raw_pending
             )
         progress = payload["metadata"].get("progress", {})
-        portable_search = (
-            progress.get("portable_search", []) if isinstance(progress, dict) else []
-        )
+        handoff = payload["metadata"].get("handoff_work_id")
+        paused = bool(isinstance(progress, dict) and progress.get("provider_pause_replay"))
+        portable_search = progress.get("portable_search", []) if isinstance(progress, dict) else []
         if not isinstance(portable_search, list):
             portable_search = []
         portable_search = tuple(
@@ -268,7 +286,10 @@ class WorkJournal:
         retain_original = (
             source_changed and retain_source and bool(payload["metadata"].get("source_guard"))
         )
-        if (contract_changed or source_changed or lost_response) and not retain_original:
+        settle = contract_changed and not lost_response and _requires_settlement(payload)
+        if (contract_changed or source_changed or lost_response) and not (
+            retain_original or settle
+        ):
             payload = None
         try:
             refs = references(payload)
@@ -298,6 +319,8 @@ class WorkJournal:
             return JournalSnapshot(
                 "source_changed",
                 record=result if retain_original else None,
+                handoff_work_id=handoff,
+                provider_paused=paused,
                 previous_chain=row["chain_id"],
                 pending_calls=pending_calls,
                 pending_sequence=pending_sequence,
@@ -305,13 +328,14 @@ class WorkJournal:
                 portable_search_truncated=bool(progress.get("portable_search_truncated", False))
                 if isinstance(progress, dict)
                 else False,
-                task_material=progress.get("task_material")
-                if isinstance(progress, dict)
-                else None,
+                task_material=progress.get("task_material") if isinstance(progress, dict) else None,
             )
         if contract_changed or lost_response:
             return JournalSnapshot(
                 "lost_response" if lost_response else "contract_changed",
+                record=result if settle else None,
+                handoff_work_id=handoff,
+                provider_paused=paused,
                 previous_chain=row["chain_id"],
                 portable_search=portable_search,
                 portable_search_truncated=bool(progress.get("portable_search_truncated", False))
@@ -319,9 +343,7 @@ class WorkJournal:
                 else False,
                 pending_calls=pending_calls,
                 pending_sequence=pending_sequence,
-                task_material=progress.get("task_material")
-                if isinstance(progress, dict)
-                else None,
+                task_material=progress.get("task_material") if isinstance(progress, dict) else None,
             )
         return JournalSnapshot("resume", result, row["chain_id"])
 
@@ -500,7 +522,51 @@ class WorkJournal:
                 .values(state="pending", attempt_id=None)
             )
 
-    async def effect_result(self, key: str, *, original_tool: str = "legacy_tool") -> str:  # noqa: C901, PLR0912
+    async def _direct_delivery(self, control: WorkControl, key: str) -> str | None:
+        """Look up a direct send by its original internal source and exact call."""
+        from yuki.runtime.work_source import parse_work_source
+        from yuki.social.repository import SocialOperationRepository
+
+        assert control.current is not None
+        source = parse_work_source(control.current["source_json"])
+        if source.trigger_event_id is None:
+            return None
+        conversation = control.current["conversation_id"]
+        operation = await SocialOperationRepository(self.repository.database).find(
+            f"{conversation}:event:{source.trigger_event_id}", key
+        )
+        if operation is None:
+            return None
+        # Read the original plan, including missing child parts. There is no
+        # Work-owned reservation to synthesize for this pre-admission action.
+        async with self.repository.database.read_session() as reader:
+            original = await SocialOperationRepository.delivery_facts(
+                reader,
+                operation.operation_id,
+                conversation_id=conversation,
+                tool_call_id=key,
+                planned_file_parts=None,
+            )
+        if original is None:
+            return None
+        return json.dumps(
+            {
+                "ok": original["status"] in {"succeeded", "accepted"},
+                "data": original,
+                "original_domain_ref": f"social:{operation.operation_id}",
+                "uncertain": original["status"] == "uncertain",
+                "replay_forbidden": True,
+            },
+            ensure_ascii=False,
+        )
+
+    async def effect_result(  # noqa: C901, PLR0912
+        self,
+        key: str,
+        *,
+        original_tool: str = "legacy_tool",
+        direct_source: WorkControl | None = None,
+    ) -> str:
         def recorded_result(result: str, *, recovered: dict[str, Any] | None = None) -> str:
             # This is the original persisted receipt reader, never a live adapter.
             from yuki.runtime.effect_outcomes import (
@@ -561,9 +627,36 @@ class WorkJournal:
                 return recorded_result(
                     json.dumps({"ok": True, "receipt": value, "replay_forbidden": True})
                 )
-        if row is None or (
-            row["state"] == "failed"
-            and json.loads(row["receipt_json"]).get("error") == "never_dispatched"
+        from yuki.runtime.effect_outcomes import execution_evidence, recorded_tool
+
+        if row is None and direct_source is not None:
+            if recorded_tool(original_tool) == "send":
+                delivery = await self._direct_delivery(direct_source, key)
+                if delivery is not None:
+                    return recorded_result(delivery)
+            # A direct call could run before the first Work existed. Missing
+            # Work evidence alone therefore proves neither success nor failure.
+            return recorded_result(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error": "execution_outcome_unknown",
+                        "uncertain": True,
+                        "replay_forbidden": True,
+                        "effect_key": key,
+                    }
+                )
+            )
+        if (
+            row is None
+            or (
+                row["state"] == "failed"
+                and json.loads(row["receipt_json"]).get("error") == "never_dispatched"
+            )
+            or (
+                row["state"] == "prepared"
+                and await self.repository.undispatched_intent(row["work_id"], key)
+            )
         ):
             return recorded_result(
                 json.dumps(
@@ -575,8 +668,6 @@ class WorkJournal:
                     }
                 )
             )
-        from yuki.runtime.effect_outcomes import execution_evidence, recorded_tool
-
         value = json.loads(row["receipt_json"])
         invocation = value.get("invocation", {})
         reference = invocation.get("original_domain_ref")
@@ -598,6 +689,37 @@ class WorkJournal:
             ):
                 outcome = await queries.inspect_native_operation(
                     work_id=row["work_id"], operation_key=key, action=invocation["action"]
+                )
+            elif isinstance(reference, str) and reference.startswith("move:"):
+                from yuki.runtime.work_moves import move_view, moves
+
+                async with self.repository.database.read_session() as reader:
+                    location = (
+                        (
+                            await reader.execute(
+                                select(moves).where(
+                                    moves.c.id == reference.removeprefix("move:"),
+                                    moves.c.command_key == key,
+                                )
+                            )
+                        )
+                        .mappings()
+                        .one_or_none()
+                    )
+                if location:
+                    return recorded_result(json.dumps(move_view(location)))
+            elif isinstance(reference, str) and reference.startswith("assignment:"):
+                # The reference was committed with this exact original start.
+                # Later completion or cancellation cannot undo its admission.
+                return recorded_result(
+                    json.dumps(
+                        {
+                            "id": reference.removeprefix("assignment:"),
+                            "status": "queued",
+                            "current_task": row["work_id"],
+                            "replay_forbidden": True,
+                        }
+                    )
                 )
             elif recorded_tool(str(invocation.get("tool_id"))) in {
                 "start_subtask",
