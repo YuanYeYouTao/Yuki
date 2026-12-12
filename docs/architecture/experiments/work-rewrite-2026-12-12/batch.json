@@ -1,0 +1,630 @@
+{
+  "cases": {
+    "group": {
+      "retry: search start tail": {
+        "before_retry": {
+          "effects": [
+            "start"
+          ],
+          "journal": "response",
+          "state": "queued"
+        },
+        "dispatch_order": [
+          {
+            "name": "search",
+            "owned": false
+          },
+          {
+            "name": "search",
+            "owned": true
+          },
+          {
+            "name": "tail",
+            "owned": true
+          }
+        ],
+        "final_state": "completed",
+        "first_result_in_final_effect": false,
+        "first_result_visible": false,
+        "processor_reason": "chat",
+        "root_models": 2,
+        "root_tools": 2,
+        "search_owner_changed": true,
+        "search_same_operation_key_if_repeated": true,
+        "second_result_in_final_effect": true,
+        "second_result_visible": true
+      },
+      "retry: start search update tail": {
+        "before_retry": {
+          "effects": [
+            "search",
+            "start",
+            "update"
+          ],
+          "journal": "response",
+          "state": "queued"
+        },
+        "dispatch_order": [
+          {
+            "name": "search",
+            "owned": true
+          },
+          {
+            "name": "tail",
+            "owned": true
+          }
+        ],
+        "final_state": "completed",
+        "first_result_in_final_effect": true,
+        "first_result_visible": true,
+        "processor_reason": "chat",
+        "root_models": 2,
+        "root_tools": 2,
+        "search_owner_changed": false,
+        "search_same_operation_key_if_repeated": null,
+        "second_result_in_final_effect": false,
+        "second_result_visible": false
+      },
+      "search": {
+        "dispatch": {
+          "search": {
+            "active_work": false,
+            "invocation_owner_is_work": false,
+            "journal": null,
+            "journal_pending": [],
+            "request_sequence": 1,
+            "requests_started": 1,
+            "root_models": null,
+            "root_tools": null,
+            "work_effect": null
+          }
+        },
+        "final": {
+          "host_admitted": false,
+          "model_requests": 2,
+          "root_models": null,
+          "root_tools": null,
+          "searches": {
+            "search": {
+              "file_has_work": false,
+              "file_with_original": true,
+              "result_seen_by_model": "FIXTURE-search-RESULT",
+              "work_effect": null
+            }
+          },
+          "start_result": null,
+          "work_effects": {},
+          "work_model_requests": null,
+          "work_state": null,
+          "work_tool_calls": null
+        }
+      },
+      "search start": {
+        "dispatch": {
+          "search": {
+            "active_work": false,
+            "invocation_owner_is_work": false,
+            "journal": null,
+            "journal_pending": [],
+            "request_sequence": 1,
+            "requests_started": 1,
+            "root_models": null,
+            "root_tools": null,
+            "work_effect": null
+          }
+        },
+        "final": {
+          "host_admitted": false,
+          "model_requests": 2,
+          "root_models": 2,
+          "root_tools": 0,
+          "searches": {
+            "search": {
+              "file_has_work": false,
+              "file_with_original": true,
+              "result_seen_by_model": "FIXTURE-search-RESULT",
+              "work_effect": null
+            }
+          },
+          "start_result": "running",
+          "work_effects": {
+            "start": "accepted"
+          },
+          "work_model_requests": 2,
+          "work_state": "completed",
+          "work_tool_calls": 0
+        }
+      },
+      "search start tail": {
+        "dispatch": {
+          "search": {
+            "active_work": false,
+            "invocation_owner_is_work": false,
+            "journal": null,
+            "journal_pending": [],
+            "request_sequence": 1,
+            "requests_started": 1,
+            "root_models": null,
+            "root_tools": null,
+            "work_effect": null
+          },
+          "tail": {
+            "active_work": true,
+            "invocation_owner_is_work": true,
+            "journal": "response",
+            "journal_pending": [
+              "search",
+              "start",
+              "tail"
+            ],
+            "request_sequence": 1,
+            "requests_started": 1,
+            "root_models": 1,
+            "root_tools": 1,
+            "work_effect": "prepared"
+          }
+        },
+        "final": {
+          "host_admitted": false,
+          "model_requests": 2,
+          "root_models": 2,
+          "root_tools": 1,
+          "searches": {
+            "search": {
+              "file_has_work": false,
+              "file_with_original": true,
+              "result_seen_by_model": "FIXTURE-search-RESULT",
+              "work_effect": null
+            },
+            "tail": {
+              "file_has_work": true,
+              "file_with_original": true,
+              "result_seen_by_model": "FIXTURE-tail-RESULT",
+              "work_effect": "accepted"
+            }
+          },
+          "start_result": "running",
+          "work_effects": {
+            "start": "accepted",
+            "tail": "accepted"
+          },
+          "work_model_requests": 2,
+          "work_state": "completed",
+          "work_tool_calls": 1
+        }
+      },
+      "search/start": {
+        "dispatch": {
+          "search": {
+            "active_work": false,
+            "invocation_owner_is_work": false,
+            "journal": null,
+            "journal_pending": [],
+            "request_sequence": 1,
+            "requests_started": 1,
+            "root_models": null,
+            "root_tools": null,
+            "work_effect": null
+          }
+        },
+        "final": {
+          "host_admitted": false,
+          "model_requests": 3,
+          "root_models": 3,
+          "root_tools": 0,
+          "searches": {
+            "search": {
+              "file_has_work": false,
+              "file_with_original": true,
+              "result_seen_by_model": "FIXTURE-search-RESULT",
+              "work_effect": null
+            }
+          },
+          "start_result": "running",
+          "work_effects": {
+            "start": "accepted"
+          },
+          "work_model_requests": 3,
+          "work_state": "completed",
+          "work_tool_calls": 0
+        }
+      },
+      "start search": {
+        "dispatch": {
+          "search": {
+            "active_work": true,
+            "invocation_owner_is_work": true,
+            "journal": "response",
+            "journal_pending": [
+              "start",
+              "search"
+            ],
+            "request_sequence": 1,
+            "requests_started": 1,
+            "root_models": 1,
+            "root_tools": 1,
+            "work_effect": "prepared"
+          }
+        },
+        "final": {
+          "host_admitted": false,
+          "model_requests": 2,
+          "root_models": 2,
+          "root_tools": 1,
+          "searches": {
+            "search": {
+              "file_has_work": true,
+              "file_with_original": true,
+              "result_seen_by_model": "FIXTURE-search-RESULT",
+              "work_effect": "accepted"
+            }
+          },
+          "start_result": "running",
+          "work_effects": {
+            "search": "accepted",
+            "start": "accepted"
+          },
+          "work_model_requests": 2,
+          "work_state": "completed",
+          "work_tool_calls": 1
+        }
+      },
+      "start/search": {
+        "dispatch": {
+          "search": {
+            "active_work": true,
+            "invocation_owner_is_work": true,
+            "journal": "response",
+            "journal_pending": [
+              "search"
+            ],
+            "request_sequence": 2,
+            "requests_started": 2,
+            "root_models": 2,
+            "root_tools": 1,
+            "work_effect": "prepared"
+          }
+        },
+        "final": {
+          "host_admitted": false,
+          "model_requests": 3,
+          "root_models": 3,
+          "root_tools": 1,
+          "searches": {
+            "search": {
+              "file_has_work": true,
+              "file_with_original": true,
+              "result_seen_by_model": "FIXTURE-search-RESULT",
+              "work_effect": "accepted"
+            }
+          },
+          "start_result": "running",
+          "work_effects": {
+            "search": "accepted",
+            "start": "accepted"
+          },
+          "work_model_requests": 3,
+          "work_state": "completed",
+          "work_tool_calls": 1
+        }
+      }
+    },
+    "private": {
+      "retry: search start tail": {
+        "before_retry": {
+          "effects": [
+            "start"
+          ],
+          "journal": "response",
+          "state": "queued"
+        },
+        "dispatch_order": [
+          {
+            "name": "search",
+            "owned": false
+          },
+          {
+            "name": "search",
+            "owned": true
+          },
+          {
+            "name": "tail",
+            "owned": true
+          }
+        ],
+        "final_state": "completed",
+        "first_result_in_final_effect": false,
+        "first_result_visible": false,
+        "processor_reason": "chat",
+        "root_models": 2,
+        "root_tools": 2,
+        "search_owner_changed": true,
+        "search_same_operation_key_if_repeated": true,
+        "second_result_in_final_effect": true,
+        "second_result_visible": true
+      },
+      "retry: start search update tail": {
+        "before_retry": {
+          "effects": [
+            "search",
+            "start",
+            "update"
+          ],
+          "journal": "response",
+          "state": "queued"
+        },
+        "dispatch_order": [
+          {
+            "name": "search",
+            "owned": true
+          },
+          {
+            "name": "tail",
+            "owned": true
+          }
+        ],
+        "final_state": "completed",
+        "first_result_in_final_effect": true,
+        "first_result_visible": true,
+        "processor_reason": "chat",
+        "root_models": 2,
+        "root_tools": 2,
+        "search_owner_changed": false,
+        "search_same_operation_key_if_repeated": null,
+        "second_result_in_final_effect": false,
+        "second_result_visible": false
+      },
+      "search": {
+        "dispatch": {
+          "search": {
+            "active_work": true,
+            "invocation_owner_is_work": true,
+            "journal": "response",
+            "journal_pending": [
+              "search"
+            ],
+            "request_sequence": 1,
+            "requests_started": 1,
+            "root_models": 1,
+            "root_tools": 1,
+            "work_effect": "prepared"
+          }
+        },
+        "final": {
+          "host_admitted": true,
+          "model_requests": 2,
+          "root_models": 2,
+          "root_tools": 1,
+          "searches": {
+            "search": {
+              "file_has_work": true,
+              "file_with_original": true,
+              "result_seen_by_model": "FIXTURE-search-RESULT",
+              "work_effect": "accepted"
+            }
+          },
+          "start_result": null,
+          "work_effects": {
+            "search": "accepted"
+          },
+          "work_model_requests": 2,
+          "work_state": "completed",
+          "work_tool_calls": 1
+        }
+      },
+      "search start": {
+        "dispatch": {
+          "search": {
+            "active_work": false,
+            "invocation_owner_is_work": false,
+            "journal": null,
+            "journal_pending": [],
+            "request_sequence": 1,
+            "requests_started": 1,
+            "root_models": null,
+            "root_tools": null,
+            "work_effect": null
+          }
+        },
+        "final": {
+          "host_admitted": false,
+          "model_requests": 2,
+          "root_models": 2,
+          "root_tools": 0,
+          "searches": {
+            "search": {
+              "file_has_work": false,
+              "file_with_original": true,
+              "result_seen_by_model": "FIXTURE-search-RESULT",
+              "work_effect": null
+            }
+          },
+          "start_result": "running",
+          "work_effects": {
+            "start": "accepted"
+          },
+          "work_model_requests": 2,
+          "work_state": "completed",
+          "work_tool_calls": 0
+        }
+      },
+      "search start tail": {
+        "dispatch": {
+          "search": {
+            "active_work": false,
+            "invocation_owner_is_work": false,
+            "journal": null,
+            "journal_pending": [],
+            "request_sequence": 1,
+            "requests_started": 1,
+            "root_models": null,
+            "root_tools": null,
+            "work_effect": null
+          },
+          "tail": {
+            "active_work": true,
+            "invocation_owner_is_work": true,
+            "journal": "response",
+            "journal_pending": [
+              "search",
+              "start",
+              "tail"
+            ],
+            "request_sequence": 1,
+            "requests_started": 1,
+            "root_models": 1,
+            "root_tools": 1,
+            "work_effect": "prepared"
+          }
+        },
+        "final": {
+          "host_admitted": false,
+          "model_requests": 2,
+          "root_models": 2,
+          "root_tools": 1,
+          "searches": {
+            "search": {
+              "file_has_work": false,
+              "file_with_original": true,
+              "result_seen_by_model": "FIXTURE-search-RESULT",
+              "work_effect": null
+            },
+            "tail": {
+              "file_has_work": true,
+              "file_with_original": true,
+              "result_seen_by_model": "FIXTURE-tail-RESULT",
+              "work_effect": "accepted"
+            }
+          },
+          "start_result": "running",
+          "work_effects": {
+            "start": "accepted",
+            "tail": "accepted"
+          },
+          "work_model_requests": 2,
+          "work_state": "completed",
+          "work_tool_calls": 1
+        }
+      },
+      "search/start": {
+        "dispatch": {
+          "search": {
+            "active_work": true,
+            "invocation_owner_is_work": true,
+            "journal": "response",
+            "journal_pending": [
+              "search"
+            ],
+            "request_sequence": 1,
+            "requests_started": 1,
+            "root_models": 1,
+            "root_tools": 1,
+            "work_effect": "prepared"
+          }
+        },
+        "final": {
+          "host_admitted": true,
+          "model_requests": 3,
+          "root_models": 3,
+          "root_tools": 1,
+          "searches": {
+            "search": {
+              "file_has_work": true,
+              "file_with_original": true,
+              "result_seen_by_model": "FIXTURE-search-RESULT",
+              "work_effect": "accepted"
+            }
+          },
+          "start_result": "work_already_active_use_update",
+          "work_effects": {
+            "search": "accepted",
+            "start": "accepted"
+          },
+          "work_model_requests": 3,
+          "work_state": "completed",
+          "work_tool_calls": 1
+        }
+      },
+      "start search": {
+        "dispatch": {
+          "search": {
+            "active_work": true,
+            "invocation_owner_is_work": true,
+            "journal": "response",
+            "journal_pending": [
+              "start",
+              "search"
+            ],
+            "request_sequence": 1,
+            "requests_started": 1,
+            "root_models": 1,
+            "root_tools": 1,
+            "work_effect": "prepared"
+          }
+        },
+        "final": {
+          "host_admitted": false,
+          "model_requests": 2,
+          "root_models": 2,
+          "root_tools": 1,
+          "searches": {
+            "search": {
+              "file_has_work": true,
+              "file_with_original": true,
+              "result_seen_by_model": "FIXTURE-search-RESULT",
+              "work_effect": "accepted"
+            }
+          },
+          "start_result": "running",
+          "work_effects": {
+            "search": "accepted",
+            "start": "accepted"
+          },
+          "work_model_requests": 2,
+          "work_state": "completed",
+          "work_tool_calls": 1
+        }
+      },
+      "start/search": {
+        "dispatch": {
+          "search": {
+            "active_work": true,
+            "invocation_owner_is_work": true,
+            "journal": "response",
+            "journal_pending": [
+              "search"
+            ],
+            "request_sequence": 2,
+            "requests_started": 2,
+            "root_models": 2,
+            "root_tools": 1,
+            "work_effect": "prepared"
+          }
+        },
+        "final": {
+          "host_admitted": false,
+          "model_requests": 3,
+          "root_models": 3,
+          "root_tools": 1,
+          "searches": {
+            "search": {
+              "file_has_work": true,
+              "file_with_original": true,
+              "result_seen_by_model": "FIXTURE-search-RESULT",
+              "work_effect": "accepted"
+            }
+          },
+          "start_result": "running",
+          "work_effects": {
+            "search": "accepted",
+            "start": "accepted"
+          },
+          "work_model_requests": 3,
+          "work_state": "completed",
+          "work_tool_calls": 1
+        }
+      }
+    }
+  },
+  "notation": "Spaces separate calls in one model response. Slash separates responses. Search and tail are distinct web_search calls. Each case ends with a final model response."
+}

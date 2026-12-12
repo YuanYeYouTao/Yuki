@@ -1,0 +1,284 @@
+{
+  "cases": {
+    "group/explicit/done": {
+      "initial": {
+        "artifact_access_matches_person": true,
+        "artifact_work_effect": "accepted",
+        "host_admission": false,
+        "journal_phases": [
+          "paired"
+        ],
+        "memory_excerpt_has_handle": true,
+        "memory_excerpt_has_tail": false,
+        "memory_excerpt_present": true,
+        "receipt_has_handle": true,
+        "state": "completed",
+        "works": 1
+      },
+      "reopened": {
+        "after_ttl": "readable",
+        "first_fresh_input_has_handle": false,
+        "first_fresh_input_has_work": true,
+        "get_tasks_all_count": 1,
+        "other_conversation": "artifact_not_authorized",
+        "other_history": {
+          "get_tasks_has_handle": false,
+          "get_tasks_has_id": true,
+          "get_tasks_has_search": false
+        },
+        "read_result_new_work": 0,
+        "read_result_sha256": "f4ffabf2beaee894beb942d6dd2ad874f43a12f238d231974421795d5a0aadb6",
+        "resume": {
+          "refused": "resume_work_not_authorized"
+        },
+        "same_history": {
+          "get_tasks_has_handle": true,
+          "get_tasks_has_id": true,
+          "get_tasks_has_search": true
+        }
+      },
+      "web_calls": 1
+    },
+    "group/explicit/fail": {
+      "initial": {
+        "artifact_access_matches_person": true,
+        "artifact_work_effect": "accepted",
+        "host_admission": false,
+        "journal_phases": [
+          "paired"
+        ],
+        "memory_excerpt_has_handle": true,
+        "memory_excerpt_has_tail": false,
+        "memory_excerpt_present": true,
+        "receipt_has_handle": true,
+        "state": "failed",
+        "works": 1
+      },
+      "reopened": {
+        "after_ttl": "readable",
+        "first_fresh_input_has_handle": false,
+        "first_fresh_input_has_work": true,
+        "get_tasks_all_count": 1,
+        "other_conversation": "artifact_not_authorized",
+        "other_history": {
+          "get_tasks_has_handle": false,
+          "get_tasks_has_id": true,
+          "get_tasks_has_search": false
+        },
+        "read_result_new_work": 0,
+        "read_result_sha256": "f4ffabf2beaee894beb942d6dd2ad874f43a12f238d231974421795d5a0aadb6",
+        "resume": {
+          "model_requests": [
+            3,
+            4
+          ],
+          "original_handle_at_next_request": false,
+          "original_owner_at_next_request": true,
+          "state_after_resume_call": "queued",
+          "state_after_scheduler": "completed"
+        },
+        "same_history": {
+          "get_tasks_has_handle": true,
+          "get_tasks_has_id": true,
+          "get_tasks_has_search": true
+        }
+      },
+      "web_calls": 1
+    },
+    "group/ordinary/done": {
+      "initial": {
+        "artifact_access_matches_person": true,
+        "artifact_work_effect": null,
+        "host_admission": false,
+        "journal_phases": [],
+        "memory_excerpt_has_handle": true,
+        "memory_excerpt_has_tail": false,
+        "memory_excerpt_present": true,
+        "receipt_has_handle": false,
+        "state": null,
+        "works": 0
+      },
+      "reopened": {
+        "after_ttl": "artifact_not_found",
+        "first_fresh_input_has_handle": false,
+        "first_fresh_input_has_work": false,
+        "get_tasks_all_count": 0,
+        "other_conversation": "artifact_not_authorized",
+        "read_result_new_work": 0,
+        "read_result_sha256": "f4ffabf2beaee894beb942d6dd2ad874f43a12f238d231974421795d5a0aadb6"
+      },
+      "web_calls": 1
+    },
+    "private/explicit/done": {
+      "initial": {
+        "artifact_access_matches_person": true,
+        "artifact_work_effect": "accepted",
+        "host_admission": false,
+        "journal_phases": [
+          "paired"
+        ],
+        "memory_excerpt_has_handle": true,
+        "memory_excerpt_has_tail": false,
+        "memory_excerpt_present": true,
+        "receipt_has_handle": true,
+        "state": "completed",
+        "works": 1
+      },
+      "reopened": {
+        "after_ttl": "readable",
+        "first_fresh_input_has_handle": false,
+        "first_fresh_input_has_work": true,
+        "get_tasks_all_count": 1,
+        "other_conversation": "artifact_not_authorized",
+        "other_history": {
+          "get_tasks_has_handle": false,
+          "get_tasks_has_id": true,
+          "get_tasks_has_search": false
+        },
+        "read_result_new_work": 1,
+        "read_result_sha256": "f4ffabf2beaee894beb942d6dd2ad874f43a12f238d231974421795d5a0aadb6",
+        "resume": {
+          "refused": "resume_work_not_authorized"
+        },
+        "same_history": {
+          "get_tasks_has_handle": true,
+          "get_tasks_has_id": true,
+          "get_tasks_has_search": true
+        }
+      },
+      "web_calls": 1
+    },
+    "private/explicit/fail": {
+      "initial": {
+        "artifact_access_matches_person": true,
+        "artifact_work_effect": "accepted",
+        "host_admission": false,
+        "journal_phases": [
+          "paired"
+        ],
+        "memory_excerpt_has_handle": true,
+        "memory_excerpt_has_tail": false,
+        "memory_excerpt_present": true,
+        "receipt_has_handle": true,
+        "state": "failed",
+        "works": 1
+      },
+      "reopened": {
+        "after_ttl": "readable",
+        "first_fresh_input_has_handle": false,
+        "first_fresh_input_has_work": true,
+        "get_tasks_all_count": 1,
+        "other_conversation": "artifact_not_authorized",
+        "other_history": {
+          "get_tasks_has_handle": false,
+          "get_tasks_has_id": true,
+          "get_tasks_has_search": false
+        },
+        "read_result_new_work": 1,
+        "read_result_sha256": "f4ffabf2beaee894beb942d6dd2ad874f43a12f238d231974421795d5a0aadb6",
+        "resume": {
+          "model_requests": [
+            3,
+            4
+          ],
+          "original_handle_at_next_request": false,
+          "original_owner_at_next_request": true,
+          "state_after_resume_call": "queued",
+          "state_after_scheduler": "completed"
+        },
+        "same_history": {
+          "get_tasks_has_handle": true,
+          "get_tasks_has_id": true,
+          "get_tasks_has_search": true
+        }
+      },
+      "web_calls": 1
+    },
+    "private/ordinary/done": {
+      "initial": {
+        "artifact_access_matches_person": true,
+        "artifact_work_effect": "accepted",
+        "host_admission": true,
+        "journal_phases": [
+          "paired"
+        ],
+        "memory_excerpt_has_handle": true,
+        "memory_excerpt_has_tail": false,
+        "memory_excerpt_present": true,
+        "receipt_has_handle": true,
+        "state": "completed",
+        "works": 1
+      },
+      "reopened": {
+        "after_ttl": "readable",
+        "first_fresh_input_has_handle": false,
+        "first_fresh_input_has_work": true,
+        "get_tasks_all_count": 1,
+        "other_conversation": "artifact_not_authorized",
+        "other_history": {
+          "get_tasks_has_handle": false,
+          "get_tasks_has_id": true,
+          "get_tasks_has_search": false
+        },
+        "read_result_new_work": 1,
+        "read_result_sha256": "f4ffabf2beaee894beb942d6dd2ad874f43a12f238d231974421795d5a0aadb6",
+        "resume": {
+          "refused": "resume_work_not_authorized"
+        },
+        "same_history": {
+          "get_tasks_has_handle": true,
+          "get_tasks_has_id": true,
+          "get_tasks_has_search": true
+        }
+      },
+      "web_calls": 1
+    },
+    "private/ordinary/fail": {
+      "initial": {
+        "artifact_access_matches_person": true,
+        "artifact_work_effect": "accepted",
+        "host_admission": true,
+        "journal_phases": [
+          "paired"
+        ],
+        "memory_excerpt_has_handle": true,
+        "memory_excerpt_has_tail": false,
+        "memory_excerpt_present": true,
+        "receipt_has_handle": true,
+        "state": "failed",
+        "works": 1
+      },
+      "reopened": {
+        "after_ttl": "readable",
+        "first_fresh_input_has_handle": false,
+        "first_fresh_input_has_work": true,
+        "get_tasks_all_count": 1,
+        "other_conversation": "artifact_not_authorized",
+        "other_history": {
+          "get_tasks_has_handle": false,
+          "get_tasks_has_id": true,
+          "get_tasks_has_search": false
+        },
+        "read_result_new_work": 1,
+        "read_result_sha256": "f4ffabf2beaee894beb942d6dd2ad874f43a12f238d231974421795d5a0aadb6",
+        "resume": {
+          "model_requests": [
+            2,
+            3
+          ],
+          "original_handle_at_next_request": false,
+          "original_owner_at_next_request": true,
+          "state_after_resume_call": "queued",
+          "state_after_scheduler": "completed"
+        },
+        "same_history": {
+          "get_tasks_has_handle": true,
+          "get_tasks_has_id": true,
+          "get_tasks_has_search": true
+        }
+      },
+      "web_calls": 1
+    }
+  },
+  "fixture_content_sha256": "f4ffabf2beaee894beb942d6dd2ad874f43a12f238d231974421795d5a0aadb6"
+}

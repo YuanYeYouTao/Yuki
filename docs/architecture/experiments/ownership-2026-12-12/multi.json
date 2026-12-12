@@ -1,0 +1,323 @@
+{
+  "lookup": {
+    "final_state": "completed",
+    "main_requests": 12,
+    "mode": "scripted Main and device, loopback App, real scheduler and wait store",
+    "native_answers": 2,
+    "native_prompts": 3,
+    "parent_resumes": 2,
+    "requests": [
+      {
+        "step": "start root",
+        "visible_child_ids": [],
+        "visible_questions": [],
+        "visible_results": [],
+        "wait_refusal_in_context": false
+      },
+      {
+        "step": "start A",
+        "visible_child_ids": [],
+        "visible_questions": [],
+        "visible_results": [],
+        "wait_refusal_in_context": false
+      },
+      {
+        "step": "start B",
+        "visible_child_ids": [
+          "A"
+        ],
+        "visible_questions": [],
+        "visible_results": [],
+        "wait_refusal_in_context": false
+      },
+      {
+        "step": "wait A+B",
+        "visible_child_ids": [
+          "A",
+          "B"
+        ],
+        "visible_questions": [],
+        "visible_results": [],
+        "wait_refusal_in_context": false
+      },
+      {
+        "step": "answer ProbeOne",
+        "visible_child_ids": [
+          "A",
+          "B"
+        ],
+        "visible_questions": [
+          "ProbeOne",
+          "ProbeTwo"
+        ],
+        "visible_results": [
+          "B"
+        ],
+        "wait_refusal_in_context": false
+      },
+      {
+        "step": "wait A",
+        "visible_child_ids": [
+          "A",
+          "B"
+        ],
+        "visible_questions": [
+          "ProbeOne",
+          "ProbeTwo"
+        ],
+        "visible_results": [
+          "B"
+        ],
+        "wait_refusal_in_context": false
+      },
+      {
+        "step": "answer ProbeTwo",
+        "visible_child_ids": [
+          "A",
+          "B"
+        ],
+        "visible_questions": [
+          "ProbeOne",
+          "ProbeTwo"
+        ],
+        "visible_results": [
+          "B"
+        ],
+        "wait_refusal_in_context": true
+      },
+      {
+        "step": "start C",
+        "visible_child_ids": [
+          "A",
+          "B"
+        ],
+        "visible_questions": [
+          "ProbeOne",
+          "ProbeTwo"
+        ],
+        "visible_results": [
+          "B"
+        ],
+        "wait_refusal_in_context": true
+      },
+      {
+        "step": "wait A+C",
+        "visible_child_ids": [
+          "A",
+          "B",
+          "C"
+        ],
+        "visible_questions": [
+          "ProbeOne",
+          "ProbeTwo"
+        ],
+        "visible_results": [
+          "B"
+        ],
+        "wait_refusal_in_context": true
+      },
+      {
+        "step": "list children",
+        "visible_child_ids": [
+          "A",
+          "C"
+        ],
+        "visible_questions": [],
+        "visible_results": [
+          "A",
+          "C"
+        ],
+        "wait_refusal_in_context": true
+      },
+      {
+        "step": "read B",
+        "visible_child_ids": [
+          "A",
+          "B",
+          "C"
+        ],
+        "visible_questions": [],
+        "visible_results": [
+          "A",
+          "C"
+        ],
+        "wait_refusal_in_context": true
+      },
+      {
+        "step": "finish",
+        "visible_child_ids": [
+          "A",
+          "B",
+          "C"
+        ],
+        "visible_questions": [],
+        "visible_results": [
+          "A",
+          "B",
+          "C"
+        ],
+        "wait_refusal_in_context": true
+      }
+    ],
+    "stored_cards": 5,
+    "waits": [
+      "cancelled",
+      "delivered"
+    ]
+  },
+  "note": {
+    "final_state": "completed",
+    "main_requests": 11,
+    "mode": "scripted Main and device, loopback App, real scheduler and wait store",
+    "native_answers": 2,
+    "native_prompts": 3,
+    "parent_resumes": 2,
+    "requests": [
+      {
+        "step": "start root",
+        "visible_child_ids": [],
+        "visible_questions": [],
+        "visible_results": [],
+        "wait_refusal_in_context": false
+      },
+      {
+        "step": "start A",
+        "visible_child_ids": [],
+        "visible_questions": [],
+        "visible_results": [],
+        "wait_refusal_in_context": false
+      },
+      {
+        "step": "start B",
+        "visible_child_ids": [
+          "A"
+        ],
+        "visible_questions": [],
+        "visible_results": [],
+        "wait_refusal_in_context": false
+      },
+      {
+        "step": "wait A+B",
+        "visible_child_ids": [
+          "A",
+          "B"
+        ],
+        "visible_questions": [],
+        "visible_results": [],
+        "wait_refusal_in_context": false
+      },
+      {
+        "step": "answer ProbeOne",
+        "visible_child_ids": [
+          "A",
+          "B"
+        ],
+        "visible_questions": [
+          "ProbeOne",
+          "ProbeTwo"
+        ],
+        "visible_results": [
+          "B"
+        ],
+        "wait_refusal_in_context": false
+      },
+      {
+        "step": "wait A",
+        "visible_child_ids": [
+          "A",
+          "B"
+        ],
+        "visible_questions": [
+          "ProbeOne",
+          "ProbeTwo"
+        ],
+        "visible_results": [
+          "B"
+        ],
+        "wait_refusal_in_context": false
+      },
+      {
+        "step": "answer ProbeTwo",
+        "visible_child_ids": [
+          "A",
+          "B"
+        ],
+        "visible_questions": [
+          "ProbeOne",
+          "ProbeTwo"
+        ],
+        "visible_results": [
+          "B"
+        ],
+        "wait_refusal_in_context": true
+      },
+      {
+        "step": "start C",
+        "visible_child_ids": [
+          "A",
+          "B"
+        ],
+        "visible_questions": [
+          "ProbeOne",
+          "ProbeTwo"
+        ],
+        "visible_results": [
+          "B"
+        ],
+        "wait_refusal_in_context": true
+      },
+      {
+        "step": "save B",
+        "visible_child_ids": [
+          "A",
+          "B",
+          "C"
+        ],
+        "visible_questions": [
+          "ProbeOne",
+          "ProbeTwo"
+        ],
+        "visible_results": [
+          "B"
+        ],
+        "wait_refusal_in_context": true
+      },
+      {
+        "step": "wait A+C",
+        "visible_child_ids": [
+          "A",
+          "B",
+          "C"
+        ],
+        "visible_questions": [
+          "ProbeOne",
+          "ProbeTwo"
+        ],
+        "visible_results": [
+          "B"
+        ],
+        "wait_refusal_in_context": true
+      },
+      {
+        "step": "finish",
+        "visible_child_ids": [
+          "A",
+          "B",
+          "C"
+        ],
+        "visible_questions": [],
+        "visible_results": [
+          "A",
+          "B",
+          "C"
+        ],
+        "wait_refusal_in_context": true
+      }
+    ],
+    "stored_cards": 5,
+    "waits": [
+      "cancelled",
+      "delivered"
+    ]
+  }
+}

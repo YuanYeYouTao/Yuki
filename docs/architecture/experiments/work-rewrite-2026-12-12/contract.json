@@ -1,0 +1,22 @@
+{
+  "handler_calls_per_fixture_including_setup": 1,
+  "results": {
+    "hashed_direct": {
+      "changed": "audit_recorded",
+      "same": "paired_original_result"
+    },
+    "hashed_legacy_alias": {
+      "changed": "work_readonly_reuse_corrupt",
+      "same": "paired_original_result"
+    },
+    "short_direct": {
+      "changed": "audit_recorded",
+      "same": "paired_original_result"
+    },
+    "short_legacy_alias": {
+      "changed": "work_readonly_reuse_corrupt",
+      "same": "paired_original_result"
+    }
+  },
+  "scope": "Synthetic WorkSession restore with one accepted, unchanged read receipt per case"
+}

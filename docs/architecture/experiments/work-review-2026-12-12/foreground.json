@@ -1,0 +1,497 @@
+{
+  "admission/after_publish": {
+    "A_ingress": "chat",
+    "B_ingress": "work_input_queued",
+    "B_route_before_A_released": "work",
+    "note_result": "new_input_before_execution",
+    "note_written_after_B": false,
+    "requests_with_B": [
+      {
+        "owned": true,
+        "request": 2
+      }
+    ],
+    "work_count_at_B_admission": 1,
+    "work_states": [
+      "completed"
+    ]
+  },
+  "admission/after_validate": {
+    "A_ingress": "chat",
+    "B_ingress": "chat",
+    "B_route_before_A_released": "ordinary",
+    "note_result": "success",
+    "note_written_after_B": true,
+    "requests_with_B": [
+      {
+        "owned": true,
+        "request": 2
+      },
+      {
+        "owned": false,
+        "request": 3
+      }
+    ],
+    "work_count_at_B_admission": 0,
+    "work_states": [
+      "completed"
+    ]
+  },
+  "admission/before_validate": {
+    "A_ingress": "turn_interrupted",
+    "B_ingress": "chat",
+    "B_route_before_A_released": "ordinary",
+    "note_result": null,
+    "note_written_after_B": false,
+    "requests_with_B": [
+      {
+        "owned": false,
+        "request": 2
+      }
+    ],
+    "work_count_at_B_admission": 0,
+    "work_states": []
+  },
+  "direct_group/no_cancel": {
+    "A_ingress": "chat",
+    "A_send_effects": [
+      "accepted"
+    ],
+    "B_ingress": "work_input_queued",
+    "B_redelivery": "duplicate_delivery",
+    "after_redelivery": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": true,
+          "state": "consumed"
+        }
+      ],
+      "ordinary_links_A": true,
+      "ordinary_reason": "group_triggered",
+      "ordinary_route": "work"
+    },
+    "at_boundary": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": true,
+          "state": "pending"
+        }
+      ],
+      "ordinary_links_A": true,
+      "ordinary_reason": "group_triggered",
+      "ordinary_route": "work"
+    },
+    "cancel_only_A": null,
+    "outbound_count": 1,
+    "requests_with_B": [
+      {
+        "owned_by_A": true,
+        "request": 3
+      },
+      {
+        "owned_by_A": true,
+        "request": 4
+      },
+      {
+        "owned_by_A": true,
+        "request": 5
+      }
+    ],
+    "work_states": [
+      "completed"
+    ]
+  },
+  "direct_group/ready": {
+    "A_ingress": "chat",
+    "A_send_effects": [],
+    "B_ingress": "work_input_queued",
+    "B_redelivery": "duplicate_delivery",
+    "after_redelivery": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": true,
+          "state": "cancelled"
+        }
+      ],
+      "ordinary_links_A": true,
+      "ordinary_reason": "group_triggered",
+      "ordinary_route": "work"
+    },
+    "at_boundary": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": true,
+          "state": "pending"
+        }
+      ],
+      "ordinary_links_A": true,
+      "ordinary_reason": "group_triggered",
+      "ordinary_route": "work"
+    },
+    "cancel_only_A": "cancelled",
+    "outbound_count": 0,
+    "requests_with_B": [],
+    "work_states": [
+      "cancelled"
+    ]
+  },
+  "private/answer_sent": {
+    "A_ingress": "chat",
+    "A_send_effects": [
+      "accepted"
+    ],
+    "B_ingress": "work_input_queued",
+    "B_redelivery": "duplicate_delivery",
+    "after_redelivery": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": true,
+          "state": "consumed"
+        }
+      ],
+      "ordinary_links_A": true,
+      "ordinary_reason": "private_allowed",
+      "ordinary_route": "work"
+    },
+    "at_boundary": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": true,
+          "state": "consumed"
+        }
+      ],
+      "ordinary_links_A": true,
+      "ordinary_reason": "private_allowed",
+      "ordinary_route": "work"
+    },
+    "cancel_only_A": "cancelled",
+    "outbound_count": 1,
+    "requests_with_B": [
+      {
+        "owned_by_A": true,
+        "request": 3
+      },
+      {
+        "owned_by_A": true,
+        "request": 4
+      },
+      {
+        "owned_by_A": true,
+        "request": 5
+      }
+    ],
+    "work_states": [
+      "cancelled"
+    ]
+  },
+  "private/before_publish": {
+    "A_ingress": "chat",
+    "A_send_effects": [],
+    "B_ingress": "chat",
+    "B_redelivery": "duplicate_delivery",
+    "after_redelivery": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": false,
+          "state": "cancelled"
+        }
+      ],
+      "ordinary_links_A": false,
+      "ordinary_reason": "private_allowed",
+      "ordinary_route": "ordinary"
+    },
+    "at_boundary": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": false,
+          "state": "pending"
+        }
+      ],
+      "ordinary_links_A": false,
+      "ordinary_reason": null,
+      "ordinary_route": null
+    },
+    "cancel_only_A": "cancelled",
+    "outbound_count": 1,
+    "requests_with_B": [
+      {
+        "owned_by_A": false,
+        "request": 3
+      },
+      {
+        "owned_by_A": false,
+        "request": 4
+      }
+    ],
+    "work_states": [
+      "cancelled"
+    ]
+  },
+  "private/directory_returned": {
+    "A_ingress": "chat",
+    "A_send_effects": [],
+    "B_ingress": "work_input_queued",
+    "B_redelivery": "duplicate_delivery",
+    "after_redelivery": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": true,
+          "state": "consumed"
+        }
+      ],
+      "ordinary_links_A": true,
+      "ordinary_reason": "private_allowed",
+      "ordinary_route": "work"
+    },
+    "at_boundary": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": true,
+          "state": "consumed"
+        }
+      ],
+      "ordinary_links_A": true,
+      "ordinary_reason": "private_allowed",
+      "ordinary_route": "work"
+    },
+    "cancel_only_A": "cancelled",
+    "outbound_count": 0,
+    "requests_with_B": [
+      {
+        "owned_by_A": true,
+        "request": 3
+      },
+      {
+        "owned_by_A": true,
+        "request": 4
+      }
+    ],
+    "work_states": [
+      "cancelled"
+    ]
+  },
+  "private/model_in_flight": {
+    "A_ingress": "chat",
+    "A_send_effects": [],
+    "B_ingress": "work_input_queued",
+    "B_redelivery": "duplicate_delivery",
+    "after_redelivery": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": true,
+          "state": "cancelled"
+        }
+      ],
+      "ordinary_links_A": true,
+      "ordinary_reason": "private_allowed",
+      "ordinary_route": "work"
+    },
+    "at_boundary": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": true,
+          "state": "staged"
+        }
+      ],
+      "ordinary_links_A": true,
+      "ordinary_reason": "private_allowed",
+      "ordinary_route": "work"
+    },
+    "cancel_only_A": "cancelled",
+    "outbound_count": 0,
+    "requests_with_B": [
+      {
+        "owned_by_A": true,
+        "request": 3
+      }
+    ],
+    "work_states": [
+      "cancelled"
+    ]
+  },
+  "private/no_cancel": {
+    "A_ingress": "chat",
+    "A_send_effects": [
+      "accepted"
+    ],
+    "B_ingress": "work_input_queued",
+    "B_redelivery": "duplicate_delivery",
+    "after_redelivery": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": true,
+          "state": "consumed"
+        }
+      ],
+      "ordinary_links_A": true,
+      "ordinary_reason": "private_allowed",
+      "ordinary_route": "work"
+    },
+    "at_boundary": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": true,
+          "state": "pending"
+        }
+      ],
+      "ordinary_links_A": true,
+      "ordinary_reason": "private_allowed",
+      "ordinary_route": "work"
+    },
+    "cancel_only_A": null,
+    "outbound_count": 1,
+    "requests_with_B": [
+      {
+        "owned_by_A": true,
+        "request": 3
+      },
+      {
+        "owned_by_A": true,
+        "request": 4
+      },
+      {
+        "owned_by_A": true,
+        "request": 5
+      }
+    ],
+    "work_states": [
+      "completed"
+    ]
+  },
+  "private/ready": {
+    "A_ingress": "chat",
+    "A_send_effects": [],
+    "B_ingress": "work_input_queued",
+    "B_redelivery": "duplicate_delivery",
+    "after_redelivery": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": true,
+          "state": "cancelled"
+        }
+      ],
+      "ordinary_links_A": true,
+      "ordinary_reason": "private_allowed",
+      "ordinary_route": "work"
+    },
+    "at_boundary": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": true,
+          "state": "pending"
+        }
+      ],
+      "ordinary_links_A": true,
+      "ordinary_reason": "private_allowed",
+      "ordinary_route": "work"
+    },
+    "cancel_only_A": "cancelled",
+    "outbound_count": 0,
+    "requests_with_B": [],
+    "work_states": [
+      "cancelled"
+    ]
+  },
+  "unmentioned/idle": {
+    "B_ingress": "group_observed",
+    "B_model_requests": 0,
+    "ordinary_admitted": false
+  },
+  "unmentioned/no_cancel": {
+    "A_ingress": "chat",
+    "A_send_effects": [],
+    "B_ingress": "work_input_queued",
+    "B_redelivery": "duplicate_delivery",
+    "after_redelivery": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": true,
+          "state": "consumed"
+        }
+      ],
+      "ordinary_links_A": true,
+      "ordinary_reason": "group_open",
+      "ordinary_route": "work"
+    },
+    "at_boundary": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": true,
+          "state": "pending"
+        }
+      ],
+      "ordinary_links_A": true,
+      "ordinary_reason": "group_open",
+      "ordinary_route": "work"
+    },
+    "cancel_only_A": null,
+    "outbound_count": 0,
+    "requests_with_B": [
+      {
+        "owned_by_A": true,
+        "request": 3
+      },
+      {
+        "owned_by_A": true,
+        "request": 4
+      }
+    ],
+    "work_states": [
+      "completed"
+    ]
+  },
+  "unmentioned/ready": {
+    "A_ingress": "chat",
+    "A_send_effects": [],
+    "B_ingress": "work_input_queued",
+    "B_redelivery": "duplicate_delivery",
+    "after_redelivery": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": true,
+          "state": "cancelled"
+        }
+      ],
+      "ordinary_links_A": true,
+      "ordinary_reason": "group_open",
+      "ordinary_route": "work"
+    },
+    "at_boundary": {
+      "inputs": [
+        {
+          "owned_by_A": true,
+          "ready": true,
+          "state": "pending"
+        }
+      ],
+      "ordinary_links_A": true,
+      "ordinary_reason": "group_open",
+      "ordinary_route": "work"
+    },
+    "cancel_only_A": "cancelled",
+    "outbound_count": 0,
+    "requests_with_B": [],
+    "work_states": [
+      "cancelled"
+    ]
+  }
+}

@@ -1,0 +1,66 @@
+{
+  "cases": {
+    "input_changed": {
+      "chain_reasons": [
+        "contract_changed"
+      ],
+      "failure": null,
+      "final_work": "waiting_external",
+      "journal_head": "paired",
+      "late_input_mentions_per_main": [
+        1
+      ],
+      "recovery_requests": [
+        "main"
+      ],
+      "work_meter_delta": 1
+    },
+    "input_same": {
+      "chain_reasons": [
+        "lost_response"
+      ],
+      "failure": null,
+      "final_work": "waiting_external",
+      "journal_head": "paired",
+      "late_input_mentions_per_main": [
+        1
+      ],
+      "recovery_requests": [
+        "main"
+      ],
+      "work_meter_delta": 1
+    },
+    "no_input_changed": {
+      "chain_reasons": [
+        "contract_changed"
+      ],
+      "failure": null,
+      "final_work": "waiting_external",
+      "journal_head": "paired",
+      "late_input_mentions_per_main": [
+        0
+      ],
+      "recovery_requests": [
+        "main"
+      ],
+      "work_meter_delta": 1
+    },
+    "no_input_same": {
+      "chain_reasons": [
+        "compact",
+        "compact",
+        "business_resume",
+        "compact"
+      ],
+      "failure": "work_response_not_persisted",
+      "final_work": "failed",
+      "journal_head": "dispatched",
+      "late_input_mentions_per_main": [],
+      "recovery_requests": [],
+      "work_meter_delta": 0
+    }
+  },
+  "change": "Append one sentence to manage_task description only at recovery",
+  "scope": "Synthetic Responses HTTP mock and scheduler restart after dispatched Main",
+  "social_receipts_changed": false
+}
