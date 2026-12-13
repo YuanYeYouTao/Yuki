@@ -66,7 +66,7 @@ async def invoke_social(  # noqa: C901, PLR0912
             raise SocialError(exc.category) from exc
         except ValidationError as exc:
             raise SocialError(validation_code(exc)) from exc
-    if name == "send" and runtime.origin is TurnOrigin.PLUGIN_BACKGROUND:
+    if runtime.origin is TurnOrigin.PLUGIN_BACKGROUND and name in {"send", "find_contacts"}:
         from yuki.conversation.canonical_db_models import CanonicalConversationModel
 
         invocation = current_invocation.get()
@@ -79,7 +79,7 @@ async def invoke_social(  # noqa: C901, PLR0912
             or runtime.tools_closed
             or not isinstance(event_id, int)
             or not conversation_id
-            or arguments.get("target") is not None
+            or (runtime.space_id and (name != "send" or arguments.get("target") is not None))
         ):
             raise SocialError("permission_denied")
         async with service.database.read_session() as session:

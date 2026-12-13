@@ -47,6 +47,7 @@ from yuki.identity.person_identity import (
     current_person_id,
     person_enabled_condition,
     person_family_condition,
+    same_person_condition,
     same_person_id,
 )
 from yuki.identity.routing import PresenceRouter, ResolvedSend
@@ -193,6 +194,65 @@ class SocialService:
         from yuki.emoji.delivery import EmojiDeliveryService
 
         self.emoji_delivery = EmojiDeliveryService(self, emoji_library)
+
+    @staticmethod
+    async def require_notification_recipient(
+        session: AsyncSession, context: SocialContext, target_kind: str, target_id: str
+    ) -> None:
+        """Keep the publication grant at its source even when Yuki selects another entry."""
+        from yuki.plugin_host.notification_repository import background_authority_live
+
+        segments = func.json_each(ChatEventModel.segments_json).table_valued("key", "value")
+        source_person = (
+            select(func.json_extract(segments.c.value, "$.data.source_person_id"))
+            .where(
+                func.json_extract(segments.c.value, "$.type") == "yuki_context",
+                func.json_type(segments.c.value, "$.data.publication").is_not(None),
+            )
+            .order_by(segments.c.key)
+            .limit(1)
+            .correlate(ChatEventModel)
+            .scalar_subquery()
+        )
+        original = (
+            await session.execute(
+                select(
+                    ChatEventModel.source_plugin_id,
+                    source_person.label("source_person_id"),
+                    CanonicalConversationModel.person_id,
+                    CanonicalConversationModel.space_id,
+                )
+                .join(
+                    CanonicalConversationModel,
+                    CanonicalConversationModel.id == ChatEventModel.canonical_conversation_id,
+                )
+                .where(
+                    ChatEventModel.id == context.caused_by_event_id,
+                    ChatEventModel.suppression_status == "keeper",
+                    CanonicalConversationModel.id == context.conversation_id,
+                    same_person_condition(CanonicalConversationModel.person_id, target_id)
+                    if target_kind == "person"
+                    else CanonicalConversationModel.space_id == target_id,
+                )
+            )
+        ).first()
+        if (
+            original is None
+            or not original.source_plugin_id
+            or not await background_authority_live(
+                session,
+                plugin_id=original.source_plugin_id,
+                source_person_id=(
+                    str(original.source_person_id)
+                    if original.source_person_id is not None
+                    else None
+                ),
+                conversation_id=context.conversation_id,
+                person_id=original.person_id,
+                space_id=original.space_id,
+            )
+        ):
+            raise SocialError("permission_denied")
 
     async def _validate_person_context(
         self, context: SocialContext, *, session: AsyncSession | None = None
@@ -384,6 +444,9 @@ class SocialService:
     async def _binding_choice(
         self, args: dict[str, Any], context: SocialContext
     ) -> dict[str, Any] | None:
+        # A notification already has an original private entry, including on App.
+        if context.origin == "plugin_background":
+            return None
         selected = args.get("target")
         if not isinstance(selected, dict) or set(selected) != {"person_id"}:
             return None
@@ -1159,6 +1222,11 @@ class SocialService:
             raise SocialError("invalid_target")
         with model_detail("social_preparation"):
             target, selected_entry, selected_binding = await self.send_target(selected, context)
+            if selected and context.origin == "plugin_background":
+                async with self.database.read_session() as reader:
+                    await self.require_notification_recipient(
+                        reader, context, target.kind, str(target.id)
+                    )
             if context.delivery_choice is not None and context.delivery_choice.conversation:
                 selected_entry = context.delivery_choice.conversation
         with model_detail("social_preparation"):
@@ -1470,64 +1538,10 @@ class SocialService:
                         await self.emoji_delivery.validate_claim(
                             session, context.deferred_emoji_id, target, route
                         )
-                    if (
-                        context.origin == "plugin_background"
-                        and context.caused_by_event_id is not None
-                    ):
-                        from yuki.plugin_host.notification_repository import (
-                            background_authority_live,
+                    if context.origin == "plugin_background":
+                        await self.require_notification_recipient(
+                            session, context, target.kind, str(target.id)
                         )
-
-                        segments = func.json_each(ChatEventModel.segments_json).table_valued(
-                            "key", "value"
-                        )
-                        source_person = (
-                            select(func.json_extract(segments.c.value, "$.data.source_person_id"))
-                            .where(
-                                func.json_extract(segments.c.value, "$.type") == "yuki_context",
-                                func.json_type(segments.c.value, "$.data.publication").is_not(None),
-                            )
-                            .order_by(segments.c.key)
-                            .limit(1)
-                            .correlate(ChatEventModel)
-                            .scalar_subquery()
-                        )
-                        original = (
-                            await session.execute(
-                                select(
-                                    ChatEventModel.source_plugin_id,
-                                    source_person.label("source_person_id"),
-                                    CanonicalConversationModel.person_id,
-                                    CanonicalConversationModel.space_id,
-                                )
-                                .join(
-                                    CanonicalConversationModel,
-                                    CanonicalConversationModel.id
-                                    == ChatEventModel.canonical_conversation_id,
-                                )
-                                .where(
-                                    ChatEventModel.id == context.caused_by_event_id,
-                                    CanonicalConversationModel.id == context.conversation_id,
-                                )
-                            )
-                        ).first()
-                        if (
-                            original is None
-                            or not original.source_plugin_id
-                            or not await background_authority_live(
-                                session,
-                                plugin_id=original.source_plugin_id,
-                                source_person_id=(
-                                    str(original.source_person_id)
-                                    if original.source_person_id is not None
-                                    else None
-                                ),
-                                conversation_id=context.conversation_id,
-                                person_id=original.person_id,
-                                space_id=original.space_id,
-                            )
-                        ):
-                            raise SocialError("permission_denied")
                     if capture is not None:
                         from yuki.runtime.work_repository import TERMINAL, WorkConflict
                         from yuki.runtime.work_schema_v1 import work

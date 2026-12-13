@@ -63,6 +63,7 @@ async def history_source_statement(  # noqa: C901, PLR0912
     source: HistorySource | None = None,
     runtime: Any = None,
     conversation_id: str | None = None,
+    contact_entries: bool = False,
 ) -> Select[Any]:
     """Select original entries; current sendability does not decide historical ownership."""
     invocation = current_invocation.get()
@@ -158,6 +159,13 @@ async def history_source_statement(  # noqa: C901, PLR0912
         granted = getattr(runtime, "read_scope", None)
         if granted is not None and granted.conversation_id:
             statement = statement.where(entry.id == granted.conversation_id)
+    elif contact_entries and context.origin == "plugin_background" and target and target.person_id:
+        # Only current private entry metadata. History reads stay on the source conversation.
+        statement = statement.where(
+            entry.kind == "private",
+            personal.status == "active",
+            person_family_condition(personal.person_id, str(target.person_id)),
+        )
     elif runtime is not None and getattr(runtime, "origin", None) == "plugin_background":
         statement = statement.where(entry.id == context.conversation_id)
     if source is not None:

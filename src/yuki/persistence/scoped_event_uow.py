@@ -44,6 +44,7 @@ from yuki.identity.db_models import (
 )
 from yuki.identity.errors import CanonicalIdentityError
 from yuki.identity.mentions import resolve_message_mentions
+from yuki.identity.person_identity import same_person_id
 from yuki.identity.receipt_compat import (
     load_claimed_keeper,
     normalize_live_json,
@@ -637,12 +638,14 @@ class ScopedEventLedgerUnitOfWork:
             raise CanonicalIdentityError("receipt_conflict")
         return rows[0] if rows else None
 
-    async def _require_causal_source(self, session: AsyncSession, row: ChatEventModel) -> None:
+    async def _require_causal_source(
+        self, session: AsyncSession, row: ChatEventModel, destination: CanonicalConversationModel
+    ) -> None:
         """Validate durable causality before appending a caused Yuki message.
 
-        A plugin reply answers an external event of its own Conversation. Any other
-        Yuki message may name the kept inbound message that requested it, including one
-        in another Conversation (a relay keeps its request as provenance).
+        A plugin reply stays in its source Conversation or another private entry of
+        the same recipient. Other Yuki messages can reference the kept inbound
+        request, including a request from another Conversation.
         """
 
         plugin_outbound = (
@@ -663,8 +666,7 @@ class ScopedEventLedgerUnitOfWork:
             or (
                 plugin_outbound
                 and (
-                    source.canonical_conversation_id != row.canonical_conversation_id
-                    or source.event_kind != "external_event"
+                    source.event_kind != "external_event"
                     or source.direction != "external"
                     or source.origin != "plugin_background"
                 )
@@ -675,6 +677,17 @@ class ScopedEventLedgerUnitOfWork:
             )
         ):
             raise CanonicalIdentityError("causal_source_invalid")
+        if plugin_outbound and source.canonical_conversation_id != destination.id:
+            original = await session.get(
+                CanonicalConversationModel, source.canonical_conversation_id
+            )
+            if (
+                original is None
+                or not original.person_id
+                or not destination.person_id
+                or not await same_person_id(session, original.person_id, destination.person_id)
+            ):
+                raise CanonicalIdentityError("causal_source_invalid")
 
     async def _append_canonical(  # noqa: C901, PLR0912
         self,
@@ -796,7 +809,7 @@ class ScopedEventLedgerUnitOfWork:
         conversation = await session.get(CanonicalConversationModel, hydrated.conversation_id)
         if conversation is None:
             raise CanonicalIdentityError("unclassified")
-        await self._require_causal_source(session, row)
+        await self._require_causal_source(session, row, conversation)
         plugin_external = (
             row.event_kind == "external_event"
             or row.direction == "external"

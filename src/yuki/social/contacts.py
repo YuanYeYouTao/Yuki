@@ -131,6 +131,18 @@ async def contact_subject(session: AsyncSession, target: HistoryTarget) -> tuple
     raise SocialError("target_not_found")
 
 
+def _contact_query(arguments: dict[str, Any], context: SocialContext) -> ContactsQuery:
+    request = ContactsQuery.model_validate(arguments)
+    if context.origin != "plugin_background":
+        return request
+    recipient = context.person_refs.get("current_speaker")
+    if not recipient or context.space_id or request.type == "group":
+        raise SocialError("permission_denied")
+    if request.target is None:
+        request.target = HistoryTarget.model_validate({"person_id": recipient})
+    return request
+
+
 async def read_contacts(
     service: SocialService, arguments: dict[str, Any], context: SocialContext
 ) -> dict[str, Any]:
@@ -139,12 +151,14 @@ async def read_contacts(
     An explicit target is read as itself: historic conversations stay discoverable
     without the name search's current-contact filter, as entry discovery always was.
     """
-    request = ContactsQuery.model_validate(arguments)
+    request = _contact_query(arguments, context)
     source = HistorySource(platform=request.platform) if request.platform else None
     async with service.database.read_session() as session:
         has_more = False
         if request.target is not None:
             kind, raw = await contact_subject(session, request.target)
+            if context.origin == "plugin_background":
+                await service.require_notification_recipient(session, context, kind, raw)
             if kind == "person":
                 raw = await current_person_id(session, raw)
                 subject = await session.get(CanonicalPersonModel, raw)
@@ -198,6 +212,7 @@ async def read_contacts(
             statement = await history_source_statement(
                 session,
                 context=context,
+                contact_entries=True,
                 target=HistoryTarget.model_validate(
                     {"person_id" if kind == "person" else "space_id": row["target_id"]}
                 ),
