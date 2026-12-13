@@ -154,6 +154,7 @@ class ToolRuntime:
     memory_allowed_scopes: tuple[MemoryScopeType, ...] | None = None
     preparation_model_requests: int = 0
     before_model_request: Callable[[], Awaitable[None]] | None = None
+    before_delivery: Callable[[], None] | None = None
     observation_boundary: ContextBoundaryReader | None = None
     public_compaction: PublicCompactContext | None = None
     compact_focus: str | None = None

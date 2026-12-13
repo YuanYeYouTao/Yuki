@@ -9,6 +9,9 @@ Failure matrix, before implementation:
   the association or resends the already visible part.
 * Unknown gateway delivery must stay unresolved. Neither a lookup nor a
   redelivered inbound may open the input for an automatic retry.
+* A different, explicitly quoted follow-up may be confirmed even when the
+  first delivery is unknown. Its success belongs to B. Its failure cannot
+  erase the original uncertainty or reopen B for a retry.
 * A definitive rejection reopens B but rejection of a later part cannot
   erase the successful answer already attributed to the original call.
 * Running the normal handler to completion, reading receipts twice, and
@@ -27,6 +30,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from sqlalchemy import select
 from tests.conftest import MemorySender
 from tests.integration import test_execution_continuity_e2e as scene
 from tests.integration import test_work_foreground_e2e as foreground
@@ -36,6 +40,7 @@ from yuki.runtime.work_journal import WorkJournal
 from yuki.runtime.work_reply_receipts import temporary_answers
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects, inputs, work
+from yuki.social.db_models import SocialOperationModel
 
 
 def _checkpoint(source, destination):
@@ -66,8 +71,12 @@ async def _observe(database, event):
     }
 
 
-@pytest.mark.parametrize("case", ["single", "split", "partial", "unknown", "failed"])
+@pytest.mark.parametrize(
+    "case", ["single", "split", "partial", "unknown", "failed", "unknown_sent", "unknown_rejected"]
+)
 async def test_foreground_social_boundary(database, tmp_path, monkeypatch, case):
+    followup = case in {"unknown_sent", "unknown_rejected"}
+
     def respond(_):
         match len(provider.entered):
             case 1:
@@ -75,16 +84,18 @@ async def test_foreground_social_boundary(database, tmp_path, monkeypatch, case)
             case 2:
                 return scene._call("get_tasks", {}, "check")
             case 3:
-                args = {"text": foreground.ANSWER}
+                args = {"text": foreground.ANSWER, "reply_to": event}
                 if case in {"split", "partial"}:
-                    args.update(text="第一句\n第二句", reply_to=event)
+                    args.update(text="第一句\n第二句")
                 return scene._call("send", args, "answer")
+            case 4 if followup:
+                return scene._call("send", {"text": "More details", "reply_to": event}, "extra")
             case _:
                 return "done"
 
     provider = scene.ScriptedProvider(respond, pauses={2})
     env, harness, _, settings = await scene._private_scene(database, tmp_path, provider)
-    if case in {"unknown", "failed", "partial"}:
+    if case in {"unknown", "failed", "partial"} or followup:
         api = env.bot.call_api
 
         class Rejected(RuntimeError):
@@ -93,9 +104,9 @@ async def test_foreground_social_boundary(database, tmp_path, monkeypatch, case)
         async def lose_confirmation(action, **params):
             result = await api(action, **params)
             if action == "send_private_msg":
-                if case == "unknown":
+                if case == "unknown" or (followup and foreground._outbound(env) == 1):
                     raise TimeoutError
-                if case == "failed" or foreground._outbound(env) > 1:
+                if case == "failed" or (case != "unknown_sent" and foreground._outbound(env) > 1):
                     raise Rejected
             return result
 
@@ -148,17 +159,32 @@ async def test_foreground_social_boundary(database, tmp_path, monkeypatch, case)
             "gateway_calls": foreground._outbound(env),
             "duplicate": duplicate.reason,
         }
+        if followup:
+            async with resumed.read_session() as reader:
+                facts["receipts"] = sorted(
+                    await reader.scalars(select(SocialOperationModel.status))
+                )
     finally:
         await resumed.close()
     output = Path(os.environ.get("YUKI_FOREGROUND_RECEIPTS", tmp_path))
     await asyncio.to_thread(output.mkdir, parents=True, exist_ok=True)
     (output / f"{case}.json").write_text(json.dumps(facts, sort_keys=True, indent=2) + "\n")
-    expected = {"unknown": "sending", "failed": "open"}.get(case, "answered")
+    expected = {"failed": "open", "unknown": "sending"}.get(case, "answered")
+    if followup:
+        expected = "sending"
+        assert facts["receipts"] == [
+            "succeeded" if case == "unknown_sent" else "failed",
+            "uncertain",
+        ]
     assert gap["effect"] != "accepted" and gap["replay_forbidden"]
     assert gap["answers"] == int(expected == "answered")
     assert gap["disposition"] == expected
-    if case != "failed":
+    if case == "unknown_sent":
+        assert facts["after_restart"] == "answered"
+    elif case != "failed":
         assert facts["after_restart"] == expected
     assert facts["duplicate"] == "duplicate_delivery"
-    assert facts["gateway_calls"] == (2 if case in {"split", "partial"} else 1)
-    assert facts["confirmed"] == {"single": 1, "split": 2, "partial": 1}.get(case, 0)
+    assert facts["gateway_calls"] == (2 if case in {"split", "partial"} or followup else 1)
+    assert facts["confirmed"] == {"single": 1, "split": 2, "partial": 1, "unknown_sent": 1}.get(
+        case, 0
+    )

@@ -11,7 +11,7 @@ from copy import deepcopy
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -391,16 +391,17 @@ class WorkSession:
                 control.observe_evidence(recovered_evidence)
             if self.pending:
                 self.pending = list(value["pending"])
-                # The paid response saw these inputs before a withdrawal or
-                # adoption. The dispatch writer checks their current facts.
+            else:
+                self.transcript.append_tool_media(tuple(recovered_results))
+            if self.pending or self.progress.get("provider_pause_replay"):
+                # Original calls and provider continuations keep the exact
+                # input selection. Dispatch still checks current dispositions.
                 presented = metadata.get("presented_events")
                 if presented is None:
                     presented = set(self.event_ids).intersection(
                         await control.pending_foreground_events()
                     )
                 control.presented_events.update(presented)
-            else:
-                self.transcript.append_tool_media(tuple(recovered_results))
             if not self._source_present():
                 if control.current_message is not None:
                     self.transcript.append(control.current_message)
@@ -592,14 +593,34 @@ class WorkSession:
         # Read all uncovered original requirements in indexed pages. A page is
         # not a limit on the number of requirements allowed in an active Work.
         task_inputs: list[dict[str, Any]] = []
+        open_inputs: list[dict[str, Any]] = []
         cursor = 0
         while page := await self.task_inputs(after_id=cursor):
-            task_inputs.extend(
-                item
-                for item in page
-                if item["event_id"] not in self.public_event_ids or item.get("assigned")
-            )
+            for item in page:
+                event_id = item["event_id"]
+                if item.pop("open", False):
+                    # This is still a separate decision. Re-present its ID on
+                    # rebase without staging or charging a second delivery.
+                    self.control.presented_events.add(event_id)
+                    if event_id not in self.event_ids:
+                        self.event_ids.append(event_id)
+                    if event_id in self.public_event_ids:
+                        item.pop("text")
+                    open_inputs.append(item)
+                elif event_id not in self.public_event_ids or item.get("assigned"):
+                    task_inputs.append(item)
             cursor = page[-1]["input_id"]
+        foreground = (
+            {
+                "open_inputs": open_inputs,
+                "open_inputs_instruction": (
+                    "这些前台插话尚未归属，按 event_id 分别处理。"
+                    "同组补充可用 manage_task(update, event_ids) 一并采纳。"
+                ),
+            }
+            if open_inputs
+            else {}
+        )
         note = await visible_context_note(self.control)
         original_request = await self._original_request()
         needs_original = bool(
@@ -614,6 +635,7 @@ class WorkSession:
                         "work_id": self.control.current["id"],
                         "task_material": material,
                         "original_inputs": task_inputs,
+                        **foreground,
                         "original_request": original_request if needs_original else None,
                         "context_note": note,
                         "execution_evidence": await self.execution_evidence(),
@@ -622,7 +644,7 @@ class WorkSession:
                             "这份工作材料和上一段尚未观察的回执，不恢复此前整段工具往返。"
                             "按需用 manage_task(action=update, note=…) 保存必要发现和下一步，"
                             "沿原来源 refs 留下资料。目标仍需跟进时用 wait 登记等待，"
-                            "确需真人补充时先 send 提问再 wait 新消息；"
+                            "等本人补充时先 send 提问，再用 wait 的 question_event_id 等回复。"
                             "整个目标结束才 manage_task(action=finish)。"
                             "没有新变化或无需发言，不等于持续目标已经结束。"
                         ),
@@ -632,6 +654,8 @@ class WorkSession:
             )
         )
         media_ids = {item["input_id"] for item in task_inputs}
+        open_media = {item["input_id"] for item in open_inputs if "text" in item}
+        media_ids.update(open_media)
         if media_ids:
             async with self.control.repository.database.read_session() as reader:
                 rows = (
@@ -651,10 +675,11 @@ class WorkSession:
             for row in rows:
                 images = await self.control.repository.input_images(dict(row))
                 if images:
+                    label = "前台插话" if row["id"] in open_media else "原要求"
                     self.transcript.append(
                         ChatMessage(
                             "user",
-                            f"[原要求附件 input:{row['id']}]",
+                            f"[{label}附件 input:{row['id']}]",
                             images=images,
                         )
                     )
@@ -730,7 +755,10 @@ class WorkSession:
                             inputs.c.generation == self.control.lease.generation,
                             inputs.c.state.in_(("staged", "consumed")),
                             inputs.c.kind == "message",
-                            self.control.repository._business_input_clause(),
+                            or_(
+                                self.control.repository._business_input_clause(),
+                                inputs.c.disposition == "open",
+                            ),
                             inputs.c.id > after_id,
                             func.json_extract(inputs.c.payload_json, "$.signal").is_(None),
                         )
@@ -746,9 +774,12 @@ class WorkSession:
             item = {
                 "input_id": row["id"],
                 "event_id": row["event_id"],
-                "source_key": row["source_key"],
                 "text": payload.get("text", ""),
             }
+            if row["disposition"] == "open":
+                item["open"] = True
+            else:
+                item["source_key"] = row["source_key"]
             # One event can carry several instructions. Its appearance in
             # public history does not convey this Work's explicit assignment.
             if payload.get("origin") == "work_reply" and item["text"] != payload.get("source_text"):
@@ -1096,7 +1127,9 @@ class WorkSession:
             for call in calls
         ]
         pending_metadata: dict[str, Any] = (
-            {"presented_events": sorted(self.control.presented_events)} if self.pending else {}
+            {"presented_events": sorted(self.control.presented_events)}
+            if self.pending or self.progress.get("provider_pause_replay")
+            else {}
         )
         if self.pending and self.manifest_revision:
             pending_metadata["pending_manifest"] = {

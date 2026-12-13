@@ -221,7 +221,8 @@ class DeliveryChoice:
 async def delivery_choice(
     session: AsyncSession, owner: str, key: str, recipient: str
 ) -> DeliveryChoice | None:
-    from yuki.runtime.work_schema_v1 import inputs
+    from yuki.runtime.work_reply_receipts import temporary_reply
+    from yuki.runtime.work_schema_v1 import effects, inputs
     from yuki.runtime.work_tree import budget_root_id
     from yuki.social.models import SocialError
 
@@ -241,9 +242,9 @@ async def delivery_choice(
         return DeliveryChoice(root, None, None, None, actor)
     # Answering a separate question in the old chat belongs to that request.
     if await session.scalar(
-        select(inputs.c.id).where(
-            inputs.c.work_id == owner, inputs.c.effect_key == key, inputs.c.disposition == "sending"
-        )
+        select(inputs.c.id)
+        .join_from(inputs, effects, temporary_reply())
+        .where(effects.c.work_id == owner, effects.c.effect_key == key)
     ):
         return None
     row = await current_move(session, root)

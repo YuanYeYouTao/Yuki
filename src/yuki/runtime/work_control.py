@@ -294,7 +294,8 @@ def work_control_tools() -> tuple[ChatTool, ...]:
                 "start 逐项登记可单独交付的目标，一句可派生多项。"
                 "插话交办新事项时用 event_id 指明那条输入。原目标改要求或命名用 update。"
                 "临时问答不结束原目标，也不把其他工作的要求写进原目标。"
-                "采纳插话用 update 和 event_id。给另一工作补充用 resume、id、event_id 与 text。"
+                "采纳插话用 update 和 event_id，同组多条用 event_ids 一次采纳。"
+                "给另一工作补充用 resume、id、event_id 与 text。"
                 "用户要换地方跟进时查 get_tasks(id)，用 move 指定原 id 和真实 conversation_id。"
                 "finish 结束并可在 result 给出内部结果；fail、cancel 终止 id 指定的任务"
                 "（默认当前任务，text 写原因；对编码 Agent 子任务即取消原生回合并结束关系）；"
@@ -331,6 +332,11 @@ def work_control_tools() -> tuple[ChatTool, ...]:
                     "event_id": {
                         "type": "integer",
                         "description": "本次已看到的内部用户事件 ID。多条输入时选实际委托的那条。",
+                    },
+                    "event_ids": {
+                        "type": "array",
+                        "items": {"type": "integer", "minimum": 1},
+                        "description": "update 一次采纳的同组插话，填写已看到的内部用户事件 ID。",
                     },
                     "note": {
                         **note_schema,
@@ -817,6 +823,12 @@ class WorkControl:
                         if isinstance(matched, dict):
                             matched.pop("text", None)
                             event_id = matched.get("event_id")
+                            if matched.get("kind") == "direct_request":
+                                signal["observation"] = (
+                                    "直接请求另行处理。本信号只供观察，按需 read_chat 查原文，"
+                                    "不要因观察重复答复。"
+                                )
+                                continue
                             if (
                                 matched.get("kind") != "question"
                                 and isinstance(event_id, int)
@@ -896,8 +908,9 @@ class WorkControl:
             if item["disposition"] == "open":
                 content = (
                     f"[前台插话 event_id={item['event_id']}，尚未归入原目标。"
-                    "临时问题直接答复，修改原要求用 manage_task(update, event_id)，"
-                    "另立目标用 start。只答插话不会结束原目标。]\n"
+                    "只答插话用 send(reply_to=该事件 ID)，不指定引用的发送归原任务。"
+                    "补充原目标用 manage_task(update, event_id)，同组材料可用 event_ids 一并采用。"
+                    "独立目标用 start。只答插话不会结束原目标。]\n"
                     + ("" if already_visible else text)
                 )
             if size + len(content.encode()) > 8192 and selected:
@@ -999,7 +1012,9 @@ class WorkControl:
                 arguments = None
             if isinstance(arguments, dict):
                 answer = arguments
-        check = call is not None and call.function.name not in WORK_CONTROL_NAMES
+        check = call is not None and (
+            call.function.name == "wait" or call.function.name not in WORK_CONTROL_NAMES
+        )
         admitted = await self.repository.admit_dispatch(
             self.lease,
             self.current["id"],
@@ -1418,8 +1433,10 @@ class WorkControl:
                 from yuki.runtime.work_context_note import validate_note
 
                 note_plan = await validate_note(self, args["note"])
-            selected = args.get("event_id")
-            if goal is not None or selected is not None:
+            selected = set(args.get("event_ids", ()))
+            if args.get("event_id") is not None:
+                selected.add(args["event_id"])
+            if goal is not None or selected:
                 await self._adopt_request(goal, selected, call_key)
             if "note" in args:
                 await self.update_context_note(args["note"], call_key, note_plan)
@@ -1475,20 +1492,27 @@ class WorkControl:
             raise ValueError(exc.code) from exc
         return result
 
-    async def _adopt_request(self, goal: str | None, selected: int | None, key: str) -> None:
-        from yuki.runtime.foreground import resolve_event
-
+    async def _adopt_request(self, goal: str | None, selected: set[int], key: str) -> None:
         assert self.current is not None
         if goal is not None and not goal.strip():
             raise ValueError("work_goal_required")
-        if selected is not None and selected not in self.presented_events:
+        if not selected.issubset(self.presented_events):
             raise ValueError("independent_work_source_invalid")
         async with self.repository.database.immediate_session() as writer:
             await self.repository._assert_lease(writer, self.lease)
-            if selected is not None and not await resolve_event(
-                writer, self.current["id"], selected, "adopted", effect_key=key
-            ):
-                raise ValueError("work_input_not_open")
+            if selected:
+                adopted = await writer.scalars(
+                    update(inputs)
+                    .where(
+                        inputs.c.work_id == self.current["id"],
+                        inputs.c.event_id.in_(selected),
+                        inputs.c.disposition == "open",
+                    )
+                    .values(disposition="adopted", effect_key=key)
+                    .returning(inputs.c.event_id)
+                )
+                if set(adopted) != selected:
+                    raise ValueError("work_input_not_open")
             row = await self.repository.commit_state(
                 writer,
                 self.lease,

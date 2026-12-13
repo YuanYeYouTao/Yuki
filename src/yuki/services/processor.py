@@ -51,7 +51,7 @@ from yuki.domain.messages import (
     sanitize_input,
 )
 from yuki.domain.profiles import UserProfileSnapshot, sanitize_profile_name
-from yuki.emoji.library import EmojiLibrary
+from yuki.emoji.library import EmojiLibrary, sticker_index_candidate
 from yuki.execution_trace.phases import turn_detail
 from yuki.gateway.local_clients import LOCAL_CLIENT_PLATFORMS
 from yuki.gateway.media import PlatformMediaGateway
@@ -236,6 +236,10 @@ async def _attachment_metadata(
         root = "/inputs/media-cache/v1"
         reference["cache_status"] = item.cache_status
         reference["cache_directory"] = f"{root}/{item.conversation_id}/{item.source_event_id}/"
+        if reference["source"] == "current" and reference.get("is_sticker") and item.content_sha256:
+            reference["sticker_index_candidate"] = sticker_index_candidate(
+                message.platform, item.content_sha256
+            )
         if item.cache_status == "cached" and item.cache_name:
             reference["cache_path"] = (
                 f"{root}/uploads/{item.cache_name.removeprefix('upload-')}"
@@ -1194,7 +1198,12 @@ class MessageProcessor:
     ) -> ProcessResult:
         message, sender, profile, record = turn.message, turn.sender, turn.profile, turn.record
         turn_snapshot = replace(turn.snapshot, coordinator_version=turn_token.version)
-        async with self._ordinary_locks.setdefault(record.id, asyncio.Lock()):
+        # A direct message may wake an observer before its own admission.
+        # Keep the existing foreground reservation across that scheduling gap.
+        async with (
+            self._ordinary_locks.setdefault(record.id, asyncio.Lock()),
+            self._turn_coordinator.hold(turn_snapshot.scope_key) if turn.direct else nullcontext(),
+        ):
             if await self.ordinary_admissions.get(record.id) is not None:
                 return ProcessResult(False, reason="ordinary_already_admitted")
             # defer_new_main: offer the raw source to the original Work/wait only.

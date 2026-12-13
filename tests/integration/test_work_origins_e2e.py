@@ -110,11 +110,17 @@ async def test_split(case, scope, database, tmp_path, monkeypatch, results):
                 mentions_bot=False,
             )
         admission = await app.processor.handle(request, sender)
-        if case == "later":
+        if case == "later" and scope == "group":
+            # Passive group speech goes directly to its observer.
             assert admission.reason == "work_input_queued"
             [queued] = await roots()
             assert queued["state"] == "queued" and queued["id"] == old["id"]
             assert await app.work_resumer.resume(queued) is None
+        elif case == "later":
+            # A private request has its own admission. OLD receives the
+            # observation signal and cannot own A's and B's dispatch.
+            assert admission.reason == "chat"
+            assert (await roots())[0]["state"] == "queued"
         rows = await roots()
         assert all(row["parent_work_id"] is None for row in rows)
         expected = ["A", "B"] if case == "first" else ["OLD", "A", "B"]
@@ -135,7 +141,8 @@ async def test_split(case, scope, database, tmp_path, monkeypatch, results):
             ).one()
         assert all(json.loads(r["source_json"])["trigger_event_id"] == event for r in rows[-2:])
         assert len({captured[k][0] for k in ids}) == len(ids)
-        assert all(captured[k][1] == owners[captured[k][0]] == rows[0]["id"] for k in ids)
+        processor = rows[0] if scope == "group" else rows[-2]
+        assert all(captured[k][1] == owners[captured[k][0]] == processor["id"] for k in ids)
         # Running either new request cannot change the other's state.
         await app.work_resumer.resume(dict(rows[-1]))
         final = await roots()

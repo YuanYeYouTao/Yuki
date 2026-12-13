@@ -153,7 +153,7 @@ async def test_cancel_only_host(database, tmp_path, scope, phase, monkeypatch):
                 return scene._call("manage_task", {"action": "update", "event_id": event}, "adopt")
             return scene._call("get_tasks", {"status": "all"}, "second-check")
         if B in scene._plain(request) and "answer" not in scene._tool_results(request):
-            return scene._call("send", {"text": ANSWER}, "answer")
+            return scene._call("send", {"text": ANSWER, "reply_to": event}, "answer")
         return "internal end"
 
     provider = scene.ScriptedProvider(respond, pauses={2, pause})
@@ -317,7 +317,7 @@ async def test_foreground_final(database, tmp_path, kind):
         if index == 3 and kind == "correction":
             return scene._call("manage_task", {"action": "update", "event_id": event}, "adopt")
         if index == 3 and kind == "aside":
-            return scene._call("send", {"text": ANSWER}, "answer")
+            return scene._call("send", {"text": ANSWER, "reply_to": event}, "answer")
         return "internal end"
 
     provider = scene.ScriptedProvider(respond, pauses={2})

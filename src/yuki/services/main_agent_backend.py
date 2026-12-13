@@ -223,7 +223,9 @@ class MainAgentBackend(AgentToolBackend):
         call = invocation.call
         name, arguments_json = call.function.name, call.function.arguments
         runtime: AgentRuntime = invocation.context.runtime
-        if name != "send" and self._runtime.before_model_request is not None:
+        if self._runtime.before_model_request is not None and (
+            name != "send" or self._runtime.origin is RuntimeTurnOrigin.PROACTIVE_PRIVATE
+        ):
             await self._runtime.before_model_request()
         contract = self._service.runtime.runner.main_contract
         if contract is not None and not contract.plugin_binding_current(name):
@@ -232,12 +234,8 @@ class MainAgentBackend(AgentToolBackend):
         # Provider IDs are response-local for every origin. The domain receipt
         # follows the original Host operation, including ordinary direct sends.
         receipt_call_id = invocation.identity.operation_id
-        if (
-            name != "send"
-            and control is not None
-            and self.is_side_effecting(name, arguments_json, runtime)
-            and await control.has_interrupting_inputs()
-        ):
+        interruptible = name != "send" and self.is_side_effecting(name, arguments_json, runtime)
+        if interruptible and control is not None and await control.has_interrupting_inputs():
             return _refused_result(name, "new_input_before_execution")
 
         async def invoke_effect(
@@ -247,7 +245,7 @@ class MainAgentBackend(AgentToolBackend):
 
             work = current_work_control.get()
             if work is not None:
-                if name != "send" and await work.has_interrupting_inputs():
+                if interruptible and await work.has_interrupting_inputs():
                     return ToolExecutionResult(
                         ok=False,
                         data={"executed": False},
@@ -266,11 +264,7 @@ class MainAgentBackend(AgentToolBackend):
             return _refused_result(
                 name, "tools_closed", detail="本轮只声明会话前缀工具 schema，不允许真实调用。"
             )
-        if (
-            self._runtime.origin is RuntimeTurnOrigin.PROACTIVE_PRIVATE
-            and name != "send"
-            and self.is_side_effecting(name, arguments_json, runtime)
-        ):
+        if self._runtime.origin is RuntimeTurnOrigin.PROACTIVE_PRIVATE and interruptible:
             # A proactive private turn only reports: reads and send, nothing else.
             return _refused_result(
                 name,

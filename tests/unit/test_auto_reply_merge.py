@@ -466,9 +466,9 @@ async def test_original_wait_prepares_voice_and_memory_before_publication(
                 ),
             )
         result = await harness.processor.handle(incoming, MemorySender())
-        assert result.reason == "work_input_queued" and not provider.requests
         admission = (await _admissions(database))[0]
-        assert admission.work_id == control.current["id"]
+        assert result.reason == ("chat" if mention else "work_input_queued")
+        assert (admission.work_id == control.current["id"]) is not mention
         event = await harness.ledger.get_event(admission.event_id)
         assert VOICE_REQUIREMENT in event.audio_transcript
         current = await harness.processor.ordinary_admissions.current(event.id)
@@ -479,14 +479,21 @@ async def test_original_wait_prepares_voice_and_memory_before_publication(
             )
             payload = json.loads(
                 await reader.scalar(
-                    select(inputs.c.payload_json).where(inputs.c.id == admission.input_id)
+                    select(inputs.c.payload_json).where(inputs.c.work_id == control.current["id"])
                 )
             )
         assert json.loads(payload["text"])["wait_id"] == registered["id"]
         selected = await control.take_inputs("voice-signal")
-        assert VOICE_REQUIREMENT in selected[0].content
+        if mention:
+            assert VOICE_REQUIREMENT not in selected[0].content
+            (request,) = provider.requests
+            submitted = "\n".join(item.content or "" for item in request.messages)
+        else:
+            assert not provider.requests
+            submitted = selected[0].content
+        assert VOICE_REQUIREMENT in submitted
         if source == "reply":
-            assert "回复消息中的语音转写" in selected[0].content
+            assert "回复消息中的语音转写" in submitted
             assert VOICE_REQUIREMENT not in event.evidence_content
         assert service.prepare.await_count == 1
     finally:

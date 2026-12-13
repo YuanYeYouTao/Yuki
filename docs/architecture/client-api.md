@@ -199,6 +199,8 @@ QQ 已派发消息也按派发时的绑定记录事实，发送途中转移不�
 `manage_task` start、SELF、自动化与子 Work 等其余来源为 `null`；该事实在接纳时写入，改写目标不改变它，
 此前已接纳的 Work 没有记录、照旧为 `null`。创建方式仅说明接纳经过，自动登记的 Work 也可能需要答复、暂停或继续。
 
+普通发送的每个已确认分段保留在原 Work 的结果中。明确引用未采纳插话的临时答复按发送操作归给对应请求，不混入原 Work 的结果，跨激活的再次引用也按原输入查证。采纳补充后对它的答复仍属于业务结果。Work 移动后，原窗口的临时答复留在该窗口，普通业务交付沿当前投递位置。
+
 `POST /works/{id}/move {request_id,conversation_id,previous_id}` 只接纳同人有效私聊之间的个人根任务移动。初次 previous_id 为空，之后传最近 move.id。位置用独立的 move.id 比较版本，冲突可按原 UUID 查询。快照和 SSE 的 Work 变化含 move_id，详情中的 `source` 保留原执行来源，`move` 与 `result_delivery` 指示当前位置。SDK 使用 `prepare_move` 准备同一命令。群任务、子项和他人的会话不能作为移动对象。移动保留运行状态和原预算，已受理的投递与点名的其他目标保持原计划。
 
 `POST /works/{id}/inputs {request_id,text}` 接受与原发起者当前为同一 Person 的设备。App 的 `work_input`

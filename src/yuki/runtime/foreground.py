@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, case, func, select, update
+from sqlalchemy import and_, case, func, or_, select, true, update
 from sqlalchemy.sql import ColumnElement
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
@@ -27,6 +27,7 @@ from yuki.persistence.repository_helpers import _event_record
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_schema_v1 import effects, inputs, prompt_cancellations, work
 from yuki.runtime.work_source import MessageWorkSource
+from yuki.runtime.work_wait_schema import waits
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -103,13 +104,19 @@ async def bind_answer(
     arguments: dict[str, Any],
     presented: tuple[int, ...],
 ) -> None:
-    """Do not infer the recipient of an explicitly targeted cross-chat send."""
-    if arguments.get("target"):
-        return
+    """Attribute local sends before Social validates the raw tool arguments."""
     reply_to = arguments.get("reply_to")
-    # Withdrawal competes with the send in this writer. A later activation
-    # does not inherit the original pending response's input selection.
-    addressed = tuple(event for event in presented if reply_to is None or event == reply_to)
+    if reply_to is None:
+        if arguments.get("target"):
+            return
+        addressed = presented
+    elif type(reply_to) in (int, float) and 1 <= reply_to < 2**63:
+        # The quoted input survives a rebase. Social still requires the
+        # actual route, even an explicit target, to contain that event.
+        addressed = (reply_to,)
+    else:
+        # This is not a SQLite event key. Leave validation to the tool.
+        return
     if addressed and await writer.scalar(
         select(inputs.c.id).where(
             inputs.c.work_id == work_id,
@@ -118,33 +125,34 @@ async def bind_answer(
         )
     ):
         raise InputArrived(separate_turn=True)
+    # A bare send remains the Work's delivery, even with only one open aside.
     candidates = await pending_events(writer, work_id)
-    if reply_to is None and len(candidates) == 1:
-        reply_to = candidates[0]
     if reply_to in candidates:
         await resolve_event(writer, work_id, reply_to, "sending", effect_key=key)
     elif addressed and (reply_to is not None or not candidates):
-        # This answer belongs to the Work as business material. Retain the
-        # adoption's own effect key, and associate this send with the exact
-        # request in the same transaction as its dispatch marker.
-        adopted = list(
-            await writer.scalars(
-                select(inputs.c.event_id)
+        # Retain the adoption or first answer's effect key. A further explicit
+        # reply has its own delivery plan, including any physical parts.
+        eligible = ("adopted", "sending", "answered") if reply_to is not None else ("adopted",)
+        linked = (
+            await writer.execute(
+                select(inputs.c.event_id, inputs.c.disposition)
                 .where(
                     inputs.c.work_id == work_id,
-                    inputs.c.disposition == "adopted",
+                    inputs.c.disposition.in_(eligible),
                     inputs.c.event_id.in_(addressed),
                 )
                 .limit(2)
             )
-        )
-        if len(adopted) == 1:
+        ).all()
+        if len(linked) == 1:
+            event, disposition = linked[0]
+            field = "adopted_event_id" if disposition == "adopted" else "answered_event_id"
             await writer.execute(
                 update(effects)
                 .where(effects.c.work_id == work_id, effects.c.effect_key == key)
                 .values(
                     receipt_json=func.json_set(
-                        effects.c.receipt_json, "$.invocation.adopted_event_id", adopted[0]
+                        effects.c.receipt_json, f"$.invocation.{field}", event
                     )
                 )
             )
@@ -169,12 +177,19 @@ async def record_answer(
 
 async def settle_answer(writer: AsyncSession, work_id: str, key: str, disposition: str) -> None:
     """The first delivered part settles its input, even if a later part fails."""
+    from yuki.runtime.work_reply_receipts import temporary_reply
+
+    # A separate confirmed reply can answer the same input. Its rejection
+    # cannot reopen a request still awaiting the first operation's receipt.
+    target = inputs.c.effect_key == key
+    if disposition == "answered":
+        target = and_(effects.c.effect_key == key, temporary_reply())
     await writer.execute(
         update(inputs)
         .where(
             inputs.c.work_id == work_id,
             inputs.c.disposition == "sending",
-            inputs.c.effect_key == key,
+            target,
         )
         .values(disposition=disposition)
     )
@@ -188,11 +203,35 @@ async def check_dispatch(writer: AsyncSession, request: str, pending: Any) -> No
         raise InputArrived(separate_turn=ordinary)
 
 
+def _timed_wait() -> ColumnElement[bool]:
+    # Only an explicit timer can return an already shown request to this Main
+    # without another event. For an all-of wait every unmet condition must be a
+    # timer. A fallback deadline alone is not a request to revisit the inputs.
+    conditions = func.json_each(waits.c.conditions_json).table_valued("value")
+    timer = func.json_extract(conditions.c.value, "$.kind") == "time_due"
+    timed_return = (
+        select(waits.c.id)
+        .select_from(waits.join(conditions, true()))
+        .where(
+            waits.c.work_id == work.c.id,
+            waits.c.status == "active",
+            func.json_extract(conditions.c.value, "$.matched").is_(None),
+        )
+        .group_by(waits.c.id)
+        .having(case((waits.c.mode == "all", func.min(timer)), else_=func.max(timer)))
+        .correlate(work)
+        .exists()
+    )
+    return and_(work.c.state == "waiting_external", timed_return)
+
+
 def _unhandled() -> ColumnElement[bool]:
+    unread = and_(inputs.c.state == "pending", inputs.c.ready)
     return and_(
         inputs.c.disposition == "open",
         inputs.c.work_id == work.c.id,
         work.c.state.not_in(("running", "queued")),
+        or_(unread, ~_timed_wait()),
         work.c.reason.is_distinct_from("work_input_preparing"),
         work.c.reason.is_distinct_from("hard_boundary"),
     )
@@ -225,6 +264,8 @@ async def repair_foreground(repository: WorkRepository) -> None:
 
 
 async def _continue(repository: WorkRepository, row: Any) -> None:
+    from yuki.runtime.work_repository import move_work
+
     admissions = OrdinaryAdmissionRepository(repository.database)
     scope, generation, event_id = row["conversation_id"], row["generation"], row["event_id"]
     event, conversation = ChatEventModel, CanonicalConversationModel
@@ -270,29 +311,41 @@ async def _continue(repository: WorkRepository, row: Any) -> None:
         return
     try:
         async with repository.database.immediate_session() as writer:
-            if not await writer.scalar(
-                select(inputs.c.id).where(_unhandled(), inputs.c.id == row["id"])
-            ):
+            current = (
+                await writer.execute(
+                    select(inputs.c.ready, _timed_wait().label("timed")).where(
+                        _unhandled(), inputs.c.id == row["id"]
+                    )
+                )
+            ).first()
+            if current is None:
                 return
             prior = await writer.get(OrdinaryTurnAdmissionModel, event_id)
-            if (prior is None and row["ready"]) or await writer.scalar(
+            if (prior is None and current.ready) or await writer.scalar(
                 select(prompt_cancellations.c.event_id).where(
                     prompt_cancellations.c.event_id == event_id
                 )
             ):
                 await resolve_event(writer, row["work_id"], event_id, "withdrawn")
                 return
-            if prior is None:
-                if not await admissions.commit(prepared, session=writer):
-                    return
-            elif prior.input_id != row["id"]:
+            if prior is None and not await admissions.commit(prepared, session=writer):
+                return
+            if prior is not None and prior.input_id != row["id"]:
                 # The still-live ingress already took the ordinary fallback.
                 await resolve_event(writer, row["work_id"], event_id, "transferred")
                 return
-            elif not await admissions.current_admissions(
+            if prior is not None and not await admissions.current_admissions(
                 scope, generation, (event_id,), session=writer
             ):
                 await resolve_event(writer, row["work_id"], event_id, "withdrawn")
+                return
+            if current.timed:
+                # Preparation won the writer before wait settlement. Match the
+                # opposite ordering in prepare_input without moving the deadline.
+                await repository._assert_lease(writer, lease)
+                await writer.execute(
+                    move_work(work.c.id == row["work_id"], state="queued", reason="input_prepared")
+                )
                 return
             await repository.accept_in_session(
                 writer,

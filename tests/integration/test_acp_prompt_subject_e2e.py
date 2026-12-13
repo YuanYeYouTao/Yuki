@@ -18,6 +18,19 @@ Failures to examine before any product changes:
   detail and event links wrongly claim them as results. A's own split sends
   must retain each actual successful event in order, including after restart
   or a failed later part. No synthetic parent event or duplicate child.
+- B briefly interrupts A. An unquoted business send is stolen by B, so A's
+  linked events, Work results and original request all lose the delivery.
+- Two explicit sends answer B. The second falls through to A after the
+  first closes B. If A moved, either reply can leak into the new session,
+  or unquoted business output can go to the old one. Explicitly naming B's
+  own conversation must not sever the link or bypass withdrawal.
+- A adopts B. The combined answer vanishes from A's Work or is emitted
+  twice by the two prompts.
+- After a timer wakes A, the same explicit reference to B may lose its
+  disposition. A stale quote of a withdrawn request or another session's
+  message must not become a valid delivery. A quoted integral JSON number
+  can be written as 3.0. Invalid tool arguments, including IDs outside
+  SQLite's rowid range, must reach tool validation without failing the Work.
 
 Use synthetic sessions, devices, prompts and a scripted model. Exercise the real
 ASGI routes, gateway, SQLite, WorkResumer and cancellation service. Resume the
@@ -27,6 +40,7 @@ transport. This captures the current implementation, not desired user intent.
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -43,6 +57,7 @@ from yuki.acp_adapter.agent import YukiAgent, _Prompt
 from yuki.conversation.ordinary_admission_db_models import OrdinaryTurnAdmissionModel
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_wait import WorkWaitRepository
 
 OUTPUT = Path("test-results/work-rewrite/acp-request-owner.json")
 
@@ -354,7 +369,10 @@ async def test_unassigned_prompt_stays_live(
                     (await env.http.post(url, headers=selected(env, session))).raise_for_status()
                 else:
                     env.provider._responder = scripted(
-                        [("send", {"text": answer}), ("wait", {"for": [{"message": True}]})]
+                        [
+                            ("send", {"text": answer, "reply_to": initial["event_id"]}),
+                            ("wait", {"for": [{"message": True}]}),
+                        ]
                     )
                     queued = await WorkRepository(database).get(a)
                     await env.app.work_resumer.resume(queued)
@@ -377,6 +395,157 @@ async def test_unassigned_prompt_stays_live(
         evidence[case] = {"chunks": chunks, "status": outcome.stop_reason, "isolated": True}
     finally:
         await adapter.close()
+
+
+@pytest.mark.parametrize("case", ["business", "separate", "moved", "adopted", "targeted"])
+@pytest.mark.parametrize("after_wait", [False, True])
+async def test_followup_and_business_deliveries(database, acp_runtime, case, after_wait, evidence):
+    """Check the actual requests, visible histories and linked results, by physical event."""
+    env = acp_runtime
+    session, first, owner = await prepare_resumable_work(env, queue_input=False)
+    headers = selected(env, session)
+    second = str(uuid4())
+    message = {"request_id": second, "text": "OK" if case == "business" else "One more thing"}
+    (await env.http.post("/client/v1/messages", headers=headers, json=message)).raise_for_status()
+    admission = await settled(env, session, second)
+    assert admission["input_disposition"] == "open"
+    event = admission["event_id"]
+    destination = session
+    if case == "moved":
+        destination = await new_session(env)
+        moved = await env.http.post(
+            f"/client/v1/works/{owner}/move",
+            headers=headers,
+            json={
+                "request_id": str(uuid4()),
+                "conversation_id": destination["session_id"],
+                "previous_id": None,
+            },
+        )
+        moved.raise_for_status()
+    business = ["Report part one", "Report part two"]
+    prompts = [("send", {"text": "\n".join(business)})]
+    aside = []
+    if case in {"separate", "moved", "targeted"}:
+        aside = ["First brief answer", "More detail", "Last detail"]
+        quote = {"reply_to": event}
+        if case == "targeted":
+            quote["target"] = {"conversation_id": session["session_id"]}
+            quote["reply_to"] = float(event)
+        prompts.extend(
+            [
+                ("send", {"text": aside[0], **quote}),
+                ("send", {"text": "\n".join(aside[1:]), **quote}),
+            ]
+        )
+    if case == "adopted":
+        prompts = [
+            ("manage_task", {"action": "update", "event_id": event}),
+            ("send", {"text": "\n".join(business), "reply_to": event}),
+        ]
+    repo = WorkRepository(database)
+    if after_wait:
+        # The last send is a new operation in the same Work after a rebase.
+        await _sleep_and_wake(env, repo, owner, prompts[:-1])
+        prompts = prompts[-1:]
+    prompts.append(("manage_task", {"action": "finish", "result": "Done"}))
+    env.provider._responder = scripted(prompts)
+    await env.app.work_resumer.resume(await repo.get(owner))
+    original = await settled(env, session, first)
+    followup = await settled(env, session, second)
+    detail, source = await _delivered(env, session, owner)
+    destination_events = []
+    if case == "moved":
+        _, destination_events = await _delivered(env, destination, owner)
+    events = sorted([*source, *destination_events], key=lambda item: item["event_id"])
+    primary = [item["event_id"] for item in events if item["text"] in business]
+    temporary = [item["event_id"] for item in events if item["text"] in aside]
+    evidence[f"business/{case}" + ("/wake" if after_wait else "")] = {
+        "original": original["result_event_ids"],
+        "followup": followup["result_event_ids"],
+        "disposition": followup["input_disposition"],
+        "results": [item["event_id"] for item in detail],
+        "links": [item["event_id"] for item in events if owner in item["work_ids"]],
+        "source": [item["event_id"] for item in source],
+        "destination": [item["event_id"] for item in destination_events],
+    }
+    assert original["work"]["state"] == "completed"
+    assert [item["text"] for item in events] == business + aside
+    assert [item["event_id"] for item in detail] == primary
+    assert all(item["work_ids"] == ([owner] if item["text"] in business else []) for item in events)
+    assert original["result_event_ids"] == ([] if case in {"adopted", "moved"} else primary)
+    assert followup["result_event_ids"] == (primary if case == "adopted" else temporary)
+    if case == "moved":
+        assert [item["event_id"] for item in destination_events] == primary
+        assert [item["event_id"] for item in source] == temporary
+
+
+async def _sleep_and_wake(env, repo, owner, prompts):
+    env.provider._responder = scripted([*prompts, ("wait", {"for": [{"seconds": 60}]})])
+    await env.app.work_resumer.resume(await repo.get(owner))
+    assert (await repo.get(owner))["state"] == "waiting_external"
+    assert await WorkWaitRepository(repo).deliver_due(now=time.time() + 61) == 1
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["withdrawn", "withdrawn_targeted", "different_session", "different_target", "invalid", "huge"],
+)
+async def test_stale_quote_after_wake(database, acp_runtime, case, evidence):
+    env = acp_runtime
+    session, first, owner = await prepare_resumable_work(env, queue_input=False)
+    headers = selected(env, session)
+    second = str(uuid4())
+    posted = await env.http.post(
+        "/client/v1/messages",
+        headers=headers,
+        json={"request_id": second, "text": "Brief aside"},
+    )
+    posted.raise_for_status()
+    event = (await settled(env, session, second))["event_id"]
+    repo = WorkRepository(database)
+    await _sleep_and_wake(env, repo, owner, [])
+    quote = {"reply_to": event}
+    if case in {"withdrawn", "withdrawn_targeted"}:
+        cancelled = await env.http.post(
+            f"/client/v1/acp/sessions/{session['session_id']}/requests/{second}/cancel",
+            headers=headers,
+        )
+        cancelled.raise_for_status()
+        assert (await settled(env, session, second))["input_disposition"] == "withdrawn"
+        if case == "withdrawn_targeted":
+            quote["target"] = {"conversation_id": session["session_id"]}
+    elif case == "different_session":
+        other, request, _ = await prepare_resumable_work(env, queue_input=False)
+        quote["reply_to"] = (await settled(env, other, request))["event_id"]
+    elif case == "different_target":
+        other = await new_session(env)
+        quote["target"] = {"conversation_id": other["session_id"]}
+    elif case == "huge":
+        quote["reply_to"] = 2**63
+    else:
+        quote["reply_to"] = {"id": event}
+    env.provider._responder = scripted(
+        [
+            ("send", {"text": "Stale reply", **quote}),
+            ("manage_task", {"action": "finish", "result": "Done"}),
+        ]
+    )
+    await env.app.work_resumer.resume(await repo.get(owner))
+    detail, source = await _delivered(env, session, owner)
+    original = await settled(env, session, first)
+    evidence[f"stale/{case}"] = {
+        "state": original["work"]["state"],
+        "original": original["result_event_ids"],
+        "source": [row["event_id"] for row in source],
+        "results": [row["event_id"] for row in detail],
+    }
+    assert not detail and not source and not original["result_event_ids"]
+    if case in {"different_session", "different_target"}:
+        assert not (await _delivered(env, other, owner))[1]
+        assert (await settled(env, session, second))["input_disposition"] == "open"
+    if case in {"invalid", "huge"}:
+        assert original["work"]["state"] == "completed"
 
 
 @pytest.mark.parametrize("operation", ["move", "cancel"])

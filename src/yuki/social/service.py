@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import random
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -63,6 +63,7 @@ from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.work_moves import DeliveryChoice, MoveChanged, delivery_choice
 from yuki.services.message_splitter import OutboundMessageSplitter
 from yuki.services.renderer import sanitize_model_output
+from yuki.services.turn_coordinator import TurnSupersededError
 from yuki.social.content import prepare_for_entry
 from yuki.social.models import (
     OperationStatus,
@@ -73,6 +74,7 @@ from yuki.social.models import (
 )
 from yuki.social.repository import (
     SocialOperationRepository,
+    check_new_plan,
     payload_hash,
     sequence_prefix,
 )
@@ -106,6 +108,7 @@ class SocialContext:
     initiative_run_id: str | None = None
     automation_run_id: int | None = None
     proactive_turn_id: str | None = None
+    before_delivery: Callable[[], None] | None = None
     presence_id: str | None = None
     # Host-owned Social parent; split parts and captions cannot replace the
     # Work effect's original domain reference with one of their own receipts.
@@ -946,6 +949,7 @@ class SocialService:
             capture = None
         part_arguments = tuple(arguments(part, index) for index, part in enumerate(planned))
         parent, dispatch = await self.receipts.prepare_sequence(
+            before_delivery=context.before_delivery,
             source_turn_id=context.turn_id,
             tool_call_id=context.call_id,
             source_conversation_id=context.conversation_id,
@@ -1330,12 +1334,13 @@ class SocialService:
         if source is not None:
             try:
                 prepared = self.emoji_delivery.prepare_admission(args, context, target, source)
-                if context.delivery_choice is not None:
-                    async with self.database.immediate_session() as writer:
-                        await context.delivery_choice.check(writer)
-                        return await self.emoji_delivery.admit(prepared=prepared, session=writer)
-                return await self.emoji_delivery.admit(prepared=prepared)
-            except MoveChanged:
+                if context.delivery_choice is None and context.before_delivery is None:
+                    # Keep ordinary intent commits and their acknowledgement with the owner.
+                    return await self.emoji_delivery.admit(prepared=prepared)
+                async with self.database.immediate_session() as writer:
+                    await check_new_plan(writer, context.delivery_choice, context.before_delivery)
+                    return await self.emoji_delivery.admit(prepared=prepared, session=writer)
+            except (MoveChanged, TurnSupersededError):
                 raise
             except Exception as exc:  # noqa: BLE001
                 from yuki.persistence.database import write_failure_committed, write_failure_phase
@@ -1390,6 +1395,9 @@ class SocialService:
             capture = None
         with model_detail("social_preparation"):
             receipt = await self.receipts.prepare(
+                before_delivery=context.before_delivery
+                if context.parent_operation_id is None
+                else None,
                 source_turn_id=context.turn_id,
                 tool_call_id=context.call_id,
                 source_conversation_id=context.conversation_id,

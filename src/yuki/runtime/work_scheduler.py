@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Iterator
@@ -44,6 +45,9 @@ class WorkScheduler:
         # One task per conversation scope; it resumes that scope's selected items in order.
         self._in_flight: dict[str, asyncio.Task[None]] = {}
         self._selection_cursor: str | None = None
+        # A scope that just skipped its oldest runnable root gives it the
+        # next slot. Like the cursor, this only affects order, never eligibility.
+        self._oldest_next: set[str] = set()
         self._accepting = True
         self._chat_admission_enabled = chat_admission_enabled
         self._waits = WorkWaitRepository(repository)
@@ -263,6 +267,8 @@ class WorkScheduler:
             return []
         with self._timed("selection"):
             async with self.repository.database.read_session() as session:
+                runnable = text("(runtime_work.state IN ('queued', 'running')) = 1")
+                oldest = func.json_each(json.dumps(tuple(self._oldest_next))).table_valued("value")
                 query = (
                     select(
                         work.c.id,
@@ -276,7 +282,7 @@ class WorkScheduler:
                     )
                     .outerjoin(recovery, recovery.c.work_id == work.c.id)
                     .where(
-                        text("(runtime_work.state IN ('queued', 'running')) = 1"),
+                        runnable,
                         or_(
                             func.json_extract(work.c.source_json, "$.owner").in_(
                                 ("plugin_invocation", "automation", "plugin_background")
@@ -301,7 +307,7 @@ class WorkScheduler:
                     minimum = select(
                         func.min(work.c.conversation_id).label("conversation_id")
                     ).where(
-                        text("(runtime_work.state IN ('queued', 'running')) = 1"),
+                        runnable,
                         work.c.conversation_id.not_in(tuple(self._in_flight)),
                     )
                     if cursor is not None:
@@ -318,7 +324,7 @@ class WorkScheduler:
                             .scalar_subquery()
                         ).where(scopes.c.conversation_id.is_not(None))
                     )
-                    head = (
+                    eligible = (
                         query.with_only_columns(work.c.id)
                         .where(
                             work.c.conversation_id == scopes.c.conversation_id,
@@ -326,19 +332,35 @@ class WorkScheduler:
                         )
                         .correlate(scopes, scope)
                         .limit(1)
+                    )
+                    head = eligible.scalar_subquery()
+                    # Seek only this scope's pending mailbox, never the input
+                    # history. Direct messages outrank signals on a priority turn.
+                    ready = (
+                        eligible.join_from(work, inputs, inputs.c.work_id == work.c.id)
+                        .where(
+                            scopes.c.conversation_id.not_in(select(oldest.c.value)),
+                            inputs.c.conversation_id == scopes.c.conversation_id,
+                            inputs.c.state == "pending",
+                            inputs.c.ready.is_(True),
+                            inputs.c.kind.in_(("message", "control", "subagent")),
+                        )
+                        .order_by(None)
+                        .order_by((inputs.c.kind == "message").desc(), inputs.c.id)
                         .scalar_subquery()
                     )
                     rows.extend(
                         (
                             await session.execute(
-                                select(*query.selected_columns)
+                                select(
+                                    *query.selected_columns, (head != work.c.id).label("advanced")
+                                )
                                 .select_from(
                                     scopes.outerjoin(
                                         scope,
                                         scope.c.conversation_id == scopes.c.conversation_id,
-                                    ).outerjoin(work, work.c.id == head)
+                                    ).join(work, work.c.id == func.coalesce(ready, head))
                                 )
-                                .where(head.is_not(None))
                                 .limit(capacity - len(rows))
                             )
                         )
@@ -349,11 +371,28 @@ class WorkScheduler:
                         break
                 if rows:
                     self._selection_cursor = rows[-1]["conversation_id"]
+                if self._oldest_next and len(rows) < capacity:
+                    # A busy lease can hide a backlog from this pass. Drop a
+                    # preference only when its queue has actually drained.
+                    backlog = select(work.c.id).where(
+                        runnable, work.c.conversation_id == oldest.c.value
+                    )
+                    self._oldest_next.intersection_update(
+                        await session.scalars(select(oldest.c.value).where(backlog.exists()))
+                    )
+        return self._dispatch(rows)
+
+    def _dispatch(self, rows: list[RowMapping]) -> list[asyncio.Task[None]]:
         started: list[asyncio.Task[None]] = []
         for row in rows:
             conversation_id = row["conversation_id"]
+            item = dict(row)
+            if item.pop("advanced"):
+                self._oldest_next.add(conversation_id)
+            else:
+                self._oldest_next.discard(conversation_id)
             task = asyncio.create_task(
-                self._run_scope(conversation_id, dict(row)), name=f"runtime-work:{conversation_id}"
+                self._run_scope(conversation_id, item), name=f"runtime-work:{conversation_id}"
             )
             self._in_flight[conversation_id] = task
             started.append(task)

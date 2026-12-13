@@ -609,6 +609,7 @@ class ChatService:
         with turn_detail("wait_matching"):
             match = await WorkWaitRepository(self._work_repository).match_input(
                 event_id,
+                direct=direct,
                 on_delivery=publish if admission else None,
                 prepare_source=prepare if prepare_source is not None else None,
                 prepare_reply_media=prepare_reply_media,

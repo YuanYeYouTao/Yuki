@@ -576,7 +576,7 @@ class WorkRepository:
             )
 
     @staticmethod
-    def _business_input_clause() -> Any:
+    def _business_input_clause() -> ColumnElement[bool]:
         # Child instructions and questions are business input. Progress and
         # completion notices remain auxiliary, including receipts saved before upgrade.
         child_text = func.json_extract(inputs.c.payload_json, "$.text")
@@ -805,7 +805,9 @@ class WorkRepository:
         if (
             values["state"] != "running"
             and not draining
-            and values["reason"] != "work_input_preparing"
+            # Preparation can finish just before settlement. In either order
+            # the next activation reads the input before revising an active wait.
+            and "work_input_preparing" not in (reason, values["reason"])
         ):
             # A wait remains the accepted decision while its original binding is
             # active. Settlement of this activation must not erase that decision
@@ -2180,6 +2182,19 @@ class WorkRepository:
         if any(previous.get(k) != v for k, v in stable.items()):
             raise WorkConflict("invocation_content_conflict")
 
+    def _interrupting_input_clause(self, tool: str, outcome: dict[str, Any]) -> ColumnElement[bool]:
+        # A wait should see a pending direct request, but an existing completion
+        # must not prevent registering the wait that consumes it.
+        foreground = inputs.c.disposition == "open"
+        if tool == "wait":
+            return foreground
+        # A temporary aside does not invalidate a read. New business inputs
+        # and the separate ordinary turn boundary still take precedence.
+        business = self._business_input_clause()
+        if tool == "send" or outcome.get("side_effecting") is not False:
+            return or_(foreground, business)
+        return business
+
     async def admit_dispatch(
         self,
         lease: WorkLease,
@@ -2234,7 +2249,9 @@ class WorkRepository:
                     inputs.c.conversation_id == lease.conversation_id,
                     inputs.c.work_id == identity,
                     inputs.c.state == "pending",
-                    or_(inputs.c.disposition == "open", self._business_input_clause()),
+                    self._interrupting_input_clause(
+                        invocation["tool_id"], receipt.get("outcome", {})
+                    ),
                 )
                 await check_dispatch(writer, response_key, pending)
             changed = await writer.scalar(

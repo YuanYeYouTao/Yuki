@@ -6,8 +6,9 @@ Failure matrix before implementation, with and without explicit reply_to:
   processor is down. A restart dispatches a cancelled answer or cancels A.
 * A adopted B before answering. Reconstructing recipients only from open
   inputs silently reassigns the answer to A's original client request.
-* An untouched B still needs the original send once. The refusal path or
-  a later scheduler pass buys a replacement answer or duplicates a delivery.
+* A send with no reply target and an untouched B still belongs to A.
+  A quoted answer belongs to B. After restart either can be misattributed
+  or a later scheduler pass can buy a replacement or duplicate a delivery.
 * Resumption loses the actual user event selected at the paid boundary,
   or later business on A reuses the previous selection.
 
@@ -118,8 +119,10 @@ async def test_pending_reply_recovers_its_original_input(
         }
         expected = int(scenario != "withdrawn")
         assert outbound == expected
-        assert list(answers.values()) == [event] * expected
-        assert item["disposition"] == ("answered" if scenario == "open" else scenario)
+        attributed = expected and (scenario == "adopted" or anchored)
+        assert list(answers.values()) == ([event] if attributed else [])
+        expected_open = "answered" if anchored else "closed"
+        assert item["disposition"] == (expected_open if scenario == "open" else scenario)
         assert owner["state"] == "completed"
         assert owner["model_requests"] == len(provider.entered)
     finally:

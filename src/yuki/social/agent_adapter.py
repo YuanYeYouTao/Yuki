@@ -53,6 +53,7 @@ async def invoke_social(  # noqa: C901, PLR0912
             initiative_run_id=actor.initiative_run_id,
             automation_run_id=scheduled_run,
             proactive_turn_id=actor.proactive_turn_id,
+            before_delivery=runtime.before_delivery,
             presence_id=actor.presence_id,
             actor=actor,
             runtime_snapshot=getattr(runtime, "runtime_config", None),
