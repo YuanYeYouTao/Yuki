@@ -1334,6 +1334,9 @@ class SocialService:
         if source is not None:
             try:
                 prepared = self.emoji_delivery.prepare_admission(args, context, target, source)
+                if context.delivery_choice is None and context.before_delivery is None:
+                    # Keep ordinary intent commits and their acknowledgement with the owner.
+                    return await self.emoji_delivery.admit(prepared=prepared)
                 async with self.database.immediate_session() as writer:
                     await check_new_plan(writer, context.delivery_choice, context.before_delivery)
                     return await self.emoji_delivery.admit(prepared=prepared, session=writer)
