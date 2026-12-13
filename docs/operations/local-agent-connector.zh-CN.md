@@ -57,7 +57,7 @@ journal 按原 `device_id` 归属。新版本沿原初始化路径识别属于�
 安装本次构建的独立 wheel；正式包是否已发布应查发行回执，不把源码版本当成公开发行：
 
 ```sh
-python -m pip install /path/to/yuki_agent_connector-0.7.0-py3-none-any.whl
+python -m pip install --upgrade /path/to/yuki_agent_connector-0.10.3-py3-none-any.whl
 yuki-agent-connector --version
 ```
 

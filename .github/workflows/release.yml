@@ -187,11 +187,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/yuki-existing-assets"
           while IFS= read -r -d '' asset; do
             name="$(basename "$asset")"
-            if [[ "$name" == '.env.example' ]]; then
-              name='default.env.example'
-              cp "$asset" "$RUNNER_TEMP/$name"
-              asset="$RUNNER_TEMP/$name"
-            fi
             if grep -Fxq "$name" <<< "$existing"; then
               gh release download "$tag" --pattern "$name" --dir "$RUNNER_TEMP/yuki-existing-assets"
               cmp "$asset" "$RUNNER_TEMP/yuki-existing-assets/$name"
