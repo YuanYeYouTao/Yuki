@@ -19,6 +19,7 @@ def missing_receipt_source():
     source_id, destination_id, operation_id = (str(uuid4()) for _ in range(3))
     operation = SimpleNamespace(
         id=operation_id,
+        action="send_message",
         source_conversation_id=source_id,
         event_id=None,
         original_event_id=912,
