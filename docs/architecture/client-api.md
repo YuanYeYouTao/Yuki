@@ -13,7 +13,7 @@
 
 Connector 的 hello 与 catalog 都是当前完整实例清单：缺席的实例退出当前目录，暂时不可用的实例仍在目录，断线不等于删除；保留原实例 ID、操作和事件，旧连接不能覆盖当前连接的清单。设备撤销后退出当前目录，但本人仍可读取服务器已存的原操作和终端历史；新的远程效果仍要求有效设备授权。
 
-设备连接使用协议 `4`。完整访问的授权开关只保存在本机 Connector 配置，默认关闭；云端目录中的 `device_capabilities` 是当前连接的能力事实，不充当派发授权。`GET /agents/v1/devices/{device_id}` 主动刷新本机当前能力，包含本机实际系统与 Shell 信息；不宣称随附浏览器 CLI 或代替外部工具查浏览器状态。无 Agent instance 的电脑也可以运行 Shell。原 Agent-only 授权和整设备撤销仍各认原含义。
+设备连接使用协议 `5`。完整访问的授权开关只保存在本机 Connector 配置，默认关闭；云端目录中的 `device_capabilities` 是当前连接的能力事实，不充当派发授权。`GET /agents/v1/devices/{device_id}` 主动刷新本机当前能力，包含本机实际系统与 Shell 信息；不宣称随附浏览器 CLI 或代替外部工具查浏览器状态。无 Agent instance 的电脑也可以运行 Shell。原 Agent-only 授权和整设备撤销仍各认原含义。
 
 `GET /agents/v1/terminals?device_id=...&cursor=...&limit=...` 返回本人原本机终端调用，按原 request ID 续页；`GET /agents/v1/terminals/{run_id}?cursor=...` 读取原设备的增量字节游标与稳定 completion。原生操作列表另支持 `device_id`，过滤原 instance 的设备，不以当前在线实例裁掉旧历史。`POST /agents/v1/terminals/{run_id}/control` 以原 `request_id` 提交 cancel；丢失返回时用 `GET /agents/v1/terminals/{run_id}/controls/{request_id}` 查同一控制回执，不重新取消。未知、原控制接纳和原进程退出分别呈现。关闭完整访问后，原查询和定向取消仍可使用；退出 App 不等于停止独立 Connector。
 
