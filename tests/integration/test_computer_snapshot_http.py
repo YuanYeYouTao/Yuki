@@ -9,6 +9,7 @@ Artifact: ``test-results/computer-snapshot-http.json``.
 import asyncio
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -21,7 +22,15 @@ ARTIFACT = Path(__file__).resolve().parents[2] / "test-results" / "computer-snap
 
 
 @pytest_asyncio.fixture
-async def backend(tmp_path):
+async def backend(tmp_path, request):
+    paths = list(sys.path)
+    if hasattr(request, "param"):
+        # The real image stamps the installed package. Keep the source checkout untouched.
+        package = tmp_path / "installed" / "yuki"
+        shutil.copytree(Path(__file__).parents[2] / "src/yuki", package, symlinks=True)
+        (package / "build-revision").write_text(request.param + "\n", encoding="utf-8")
+        paths.insert(0, str(package.parent))
+
     state_file = tmp_path / "state.json"
     log_file = tmp_path / "server.log"
     with log_file.open("wb") as log:
@@ -35,7 +44,7 @@ async def backend(tmp_path):
             str(state_file),
             env={
                 **os.environ,
-                "PYTHONPATH": os.pathsep.join(sys.path),
+                "PYTHONPATH": os.pathsep.join(paths),
                 "YUKI_DESKTOP_COMPUTER_FIXTURE": "1",
                 "YUKI_DESKTOP_IDLE_MINUTES": "30",
                 # Restores an earlier snapshot after taking a newer one: keep both.
@@ -78,7 +87,8 @@ async def test_snapshot_restore_and_idle_sleep_over_client_api(backend):
     client, headers = backend
     record = {}
     meta = (await client.get("client/v1/meta")).json()["data"]
-    assert meta["api_revision"] == 16 and "computer_snapshots" in meta["capabilities"]
+    assert meta["api_revision"] == 17 and "computer_snapshots" in meta["capabilities"]
+    assert meta["server_revision"] is None and meta["connector_protocol"] == 5
     view = (await client.get("client/v1/computer", headers=headers)).json()["data"]
     assert view["snapshots"] == [] and view["snapshot_keep"] == 3
     assert view["idle_sleep_minutes"] == 30 and view["last_restore"] is None
@@ -180,3 +190,34 @@ async def test_snapshot_restore_and_idle_sleep_over_client_api(backend):
     record["rotated_retry"] = rotated.json()["data"]
     ARTIFACT.parent.mkdir(parents=True, exist_ok=True)
     ARTIFACT.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+# Same version, distinct commits. A build argument that is not a commit must not
+# be published as a revision. The public route must not depend on pairing.
+@pytest.mark.parametrize(
+    ("backend", "expected"),
+    [("a" * 40, "a" * 40), ("b" * 40, "b" * 40), ("unknown", None)],
+    indirect=["backend"],
+    ids=["first", "second", "unidentified"],
+)
+async def test_installed_build_identity(backend, expected, request):
+    from yuki import __version__
+    from yuki.external_agents.service import CONNECTOR_PROTOCOL
+
+    client, _ = backend
+    response = await client.get("client/v1/meta")
+    response.raise_for_status()
+    data = response.json()["data"]
+    observed = {
+        k: data[k]
+        for k in ("api_revision", "server_version", "connector_protocol", "server_revision")
+    }
+    path = ARTIFACT.with_name(f"server-build-{request.node.callspec.id}.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(observed, indent=2) + "\n", encoding="utf-8")
+    assert observed == {
+        "api_revision": 17,
+        "server_version": __version__,
+        "connector_protocol": CONNECTOR_PROTOCOL,
+        "server_revision": expected,
+    }

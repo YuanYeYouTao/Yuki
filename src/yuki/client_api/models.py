@@ -30,6 +30,8 @@ class MinimumClient(BaseModel):
 class Meta(BaseModel):
     api_revision: int
     server_version: str
+    server_revision: str | None
+    connector_protocol: int
     character: PublicCharacter
     min_client: MinimumClient
     capabilities: list[str]

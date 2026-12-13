@@ -77,9 +77,10 @@ from yuki.client_api.responses import (
 )
 from yuki.client_api.routes import ClientProactiveRoute
 from yuki.client_api.sessions import ClientSessions
-from yuki.client_api.version import CLIENT_API_REVISION
+from yuki.client_api.version import CLIENT_API_REVISION, SERVER_REVISION
 from yuki.client_api.views import ClientViews
 from yuki.client_api.works import ClientWorks
+from yuki.external_agents.service import CONNECTOR_PROTOCOL
 from yuki.identity.credentials import CredentialPurpose
 
 
@@ -215,7 +216,13 @@ def attach_client_api(app: FastAPI, resolve: Callable[[], ClientApi]) -> None:  
 
     @router.get("/meta", response_model=Envelope[Meta])
     async def meta() -> Any:
-        return {"data": await character().meta()}
+        return {
+            "data": {
+                **await character().meta(),
+                "server_revision": SERVER_REVISION,
+                "connector_protocol": CONNECTOR_PROTOCOL,
+            }
+        }
 
     @router.get(
         "/character", response_model=Envelope[CharacterProfile], response_model_exclude_unset=True

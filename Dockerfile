@@ -54,6 +54,8 @@ RUN chmod +x /app/scripts/start.sh \
     && mkdir -p /app/data /app/character /app/snowluma-data/config
 ARG YUKI_VERSION=dev
 ARG VCS_REF=unknown
+# Record the same build input as the OCI label, outside the mounted deployment data.
+RUN python -c 'import os, pathlib, yuki; pathlib.Path(yuki.__file__).with_name("build-revision").write_text(os.environ["VCS_REF"])'
 LABEL org.opencontainers.image.title="Yuki" \
       org.opencontainers.image.source="https://github.com/YuanYeYouTao/Yuki" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \

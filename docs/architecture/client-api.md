@@ -45,7 +45,9 @@ Client API revision 7 退出 `/client/v1/executors`、`/executor/v1` 和 `local_
 
 ## 角色资料与单 SOUL
 
-`GET /meta` 公开当前角色名称、API revision `16` 和实际能力声明，不推断未实现的客户端功能。
+`GET /meta` 公开当前角色名称、API revision `17` 和实际能力声明，不推断未实现的客户端功能。
+revision 17 增加 `connector_protocol`，与设备握手使用同一个协议版本。镜像构建时将 OCI 标签使用的完整提交写入安装包，
+`server_revision` 读取该记录。未标记的部署和源码运行返回 null。客户端不能只凭 `server_version` 相同就认定是同一构建，也不能据此推断部署权限。
 revision 16 新增个人 Work 移动、位置变化及原请求的多目标与待处理输入投影。
 revision 15 只加 `POST /devices/{id}/delete`（见[配对与账号绑定](#配对与账号绑定)），Desktop 按实际 revision 决定是否显示删除入口，最低修订不变。
 revision 14 只加字段与两个端点：Work 增 `parent_work_id` 与 `delegation`（委派或观察记录的卡片：`executor{device_id, agent, label, session}`、`relationship`、`state`（running／waiting／unknown／终态）、`status_line`、`pending[]`（`permission_id`、`kind`、`tool`、`options`、`operation_id`、`received_at`、`answer_at`：`yuki_or_user` 或观察记录的 `native_terminal`）、`last_event_at`）；`GET /delegations?group=active|ended` 列出本人所有设备上的委派与观察（Work 投影）；`/works/{id}/steps` 中 `start_subtask`／`message_task`／`manage_task` 步骤的 `detail` 增 `subtask_id`（及委派的 `relationship`），供步骤跳到子任务并显示其实时状态；`POST /works/{id}/native-requests/{permission_id}/answer` 见上文。取消委派沿原 `POST /works/{id}/cancel`（取消原生回合并结束关系，观察记录即停止观察）。旧 Desktop 仍可用：委派与观察作为普通 Work 显示，`agent_target` 继续接受、按新工具术语渲染；Desktop 最低修订不变。
