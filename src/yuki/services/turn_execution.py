@@ -328,17 +328,20 @@ class TurnExecution:
                 session.progress.get("provider_pause_replay", False)
             )
             await self.runtime.work_control.retire_fulfilled_wait()
-            if self.runtime.work_control.current is not None:
-                pending = await self.runtime.work_control.pending()
-                if (
-                    pending
-                    and pending[0]["ready"]
-                    and await self.runtime.work_control.repository.has_pending_business_inputs(
-                        self.runtime.work_control.lease, self.runtime.work_control.current["id"]
-                    )
-                ):
-                    await self.runtime.work_control.retire_accepted()
-            if self.runtime.work_control.accepted_ending() is not None:
+            pending = await self.runtime.work_control.pending()
+            if (
+                pending
+                and pending[0]["ready"]
+                and await self.runtime.work_control.has_pending_business_inputs()
+            ):
+                await self.runtime.work_control.retire_accepted()
+            ending = self.runtime.work_control.accepted_ending()
+            # A pending aside can wake a timer's owner without adopting the
+            # request or cancelling the original wait.
+            if ending is not None and not (
+                ending == "waiting_external"
+                and any(item["disposition"] == "open" for item in pending)
+            ):
                 await self.runtime.work_control.validate()
                 await session.save("paired")
                 return self._accepted_result(0)
@@ -1399,13 +1402,20 @@ class TurnExecution:
         if self.tools is not None:
             content = self.tools.finalize(content, self.runtime)
         control = self.state.control
-        if control is not None and control.current is not None and control.ending is None:
+        if (
+            control is not None
+            and control.current is not None
+            and control.ending is None
+            and control.accepted_ending() is None
+        ):
             # The sanitized internal final uses the original complete decision.
             await control.complete_final(content, f"final-answer:{request_index}")
         if self.state.control is not None and self.state.control.session is not None:
             if response.continuation is None and not assistant_recorded:
                 self.state.transcript.append(assistant_message)
             await self.state.control.session.save("paired")
+            if self.state.control.accepted_ending() == "waiting_external":
+                return End(self._accepted_result(request_index + 1))
         return End(
             AgentRunResult(
                 text=content,
@@ -1559,7 +1569,9 @@ class TurnExecution:
             control = self.runtime.work_control
             assert control.session is not None
             await self.runtime.work_control.session.save("paired")
-            if self.runtime.work_control.accepted_ending() is not None:
+            # Only a decision made in this activation ends its tool loop.
+            # An older wait may still be active while Main answers an aside.
+            if control.ending is not None and control.accepted_ending() is not None:
                 return End(self._accepted_result(request_index + 1))
             if self.runtime.work_control.handoff_work_id is not None:
                 return End(
@@ -1568,7 +1580,6 @@ class TurnExecution:
                         tool_calls_used=self.state.calls_used,
                         model_requests=request_index + 1,
                         suppress_delivery=True,
-                        work_state="suspended",
                     )
                 )
             if self.runtime.work_control.ending in {

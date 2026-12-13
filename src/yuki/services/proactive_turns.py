@@ -38,6 +38,7 @@ from yuki.identity.routing import RouteSendError
 from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.proactive_schema import proactive_turns
+from yuki.services.turn_coordinator import TurnSupersededError
 from yuki.social.db_models import SocialOperationModel
 
 if TYPE_CHECKING:
@@ -233,10 +234,8 @@ class ProactivePrivateTurns:
             person_id = await current_person_id(reader, row["person_id"])
             route = await reader.get(PersonActiveRouteModel, person_id)
         # Only an already-set route, resolved without provisioning one (§9-3).
-        if route is None:
-            return await self._note(turn_id, "route_none")
-        if route.paused:
-            return await self._note(turn_id, "route_paused")
+        if route is None or route.paused:
+            return await self._note(turn_id, "route_none" if route is None else "route_paused")
         try:
             resolved = await self._router.resolve_send_for_binding(
                 person_id, route.identity_binding_id, preferred_presence_id=route.presence_id
@@ -282,6 +281,8 @@ class ProactivePrivateTurns:
                     result = await self._run(
                         turn_id, source, material, identity, state, key, token, resolved
                     )
+                except TurnSupersededError:
+                    return await self._fail(turn_id, conversation.id, "superseded")
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "proactive_turn_failed turn=%s category=%s",
@@ -342,10 +343,17 @@ class ProactivePrivateTurns:
         )
         presence_id = resolved.presence_id
 
+        def check_turn() -> None:
+            # A later human turn owns the next answer. Already accepted sends
+            # still settle from the proactive turn's own Social receipts.
+            if not self._turns.is_current(token):
+                raise TurnSupersededError("proactive turn superseded")
+
         async def validate() -> None:
             await validate_proactive_turn(
                 self.database, turn_id, conversation_id=state.id, presence_id=presence_id
             )
+            check_turn()
 
         context = {"origin": TurnOrigin.PROACTIVE_PRIVATE.value, "proactive_turn_id": turn_id}
         context.update(material)
@@ -366,6 +374,7 @@ class ProactivePrivateTurns:
                 conversation_id=state.id,
                 scope_type=ScopeType.PRIVATE,
                 external_target_id=resolved.external_target_id,
+                before_delivery=check_turn,
                 activation_context=lambda: context,
             ),
         )

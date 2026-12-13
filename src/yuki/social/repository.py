@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
@@ -77,6 +78,16 @@ class SocialSettlement:
         )
 
 
+async def check_new_plan(
+    session: AsyncSession, choice: DeliveryChoice | None, before_delivery: Callable[[], None] | None
+) -> None:
+    """Check only the first acceptance. Existing plans keep their original delivery."""
+    if choice is not None:
+        await choice.check(session)
+    if before_delivery is not None:
+        before_delivery()
+
+
 class SocialOperationRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -105,6 +116,7 @@ class SocialOperationRepository:
         target: SocialTarget,
         payload: dict[str, Any],
         planned_parts: int | None = None,
+        before_delivery: Callable[[], None] | None = None,
         work_effect: ResultCapture | None = None,
         choice: DeliveryChoice | None = None,
         prepared: dict[str, Any] | None = None,
@@ -139,14 +151,14 @@ class SocialOperationRepository:
                     if work_effect is None:
                         return self._receipt(existing)
             async with self.database.immediate_session() as session:
-                if choice is not None and existing is None:
-                    await choice.check(session)
                 target_row = await session.get(
                     CanonicalPersonModel if target.kind == "person" else CanonicalSpaceModel,
                     str(target.id),
                 )
                 if target_row is None:
                     raise SocialError("target_not_found")
+                if existing is None:
+                    await check_new_plan(session, choice, before_delivery)
                 now = datetime.now(UTC)
                 await session.execute(
                     insert(SocialOperationModel)
@@ -199,6 +211,7 @@ class SocialOperationRepository:
         target: SocialTarget,
         payload: dict[str, Any],
         parts: tuple[dict[str, Any], ...],
+        before_delivery: Callable[[], None] | None = None,
         work_effect: ResultCapture | None = None,
         choice: DeliveryChoice | None = None,
         prepared: dict[str, Any] | None = None,
@@ -249,8 +262,7 @@ class SocialOperationRepository:
                 )
                 children_by_key = {item.tool_call_id: item for item in children}
                 if row is None:
-                    if choice is not None:
-                        await choice.check(session)
+                    await check_new_plan(session, choice, before_delivery)
                     now = datetime.now(UTC)
                     row = SocialOperationModel(
                         id=str(uuid4()),

@@ -202,7 +202,9 @@ async def settle(control: WorkControl, *, pending_inputs: bool) -> None:  # noqa
             else await control.background_state()
         )
         if state is None:
-            state = "waiting_external" if await control.has_owned_execution() else "suspended"
+            # The paired journal acknowledges the handoff. Yield this activation
+            # so the independent request can run, then continue the original goal.
+            state = "waiting_external" if await control.has_owned_execution() else "queued"
         reason = ExitReason.INPUT
     elif control.ending == "foreground_yield":
         state, reason = "queued", ExitReason.INPUT
@@ -232,7 +234,7 @@ async def settle(control: WorkControl, *, pending_inputs: bool) -> None:  # noqa
         state,
         reason=(
             "work_input_preparing"
-            if control.ending == "work_input_preparing" and proposed is None
+            if control.ending == "work_input_preparing" and proposed in {None, "waiting_external"}
             else reason.value
         ),
         exit_reason=reason.value,

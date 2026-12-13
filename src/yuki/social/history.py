@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.capabilities.invocation import current_invocation
@@ -18,13 +19,14 @@ from yuki.conversation.media_index import (
     observe_media_slots,
     segment_snapshot,
 )
+from yuki.emoji.library import sticker_index_candidate
 from yuki.execution_trace.db_models import ExecutionTraceStateModel
 from yuki.gateway.registry import RegistryClosed, require_capability
 from yuki.gateway.social import ForwardNode
 from yuki.identity.routing import PresenceRouter, RouteSendError
 from yuki.persistence.database import Database
 from yuki.persistence.event_view import attachment_facts, event_view
-from yuki.persistence.models import ChatEventModel
+from yuki.persistence.models import ChatEventModel, ConversationMediaItemModel
 from yuki.persistence.repositories import EventLedgerRepository
 from yuki.persistence.repository_helpers import _event_record
 from yuki.persistence.repository_records import EventRecord
@@ -309,6 +311,33 @@ async def _receipt_record(scope: _Scope, receipt: _Receipt, window: _Window) -> 
     return record
 
 
+async def _sticker_candidates(
+    session: AsyncSession, records: tuple[EventRecord, ...], events: dict[int, dict[str, Any]]
+) -> None:
+    """Read hashes for the already visible page, without fetching any media."""
+    stickers = {
+        (row.id, item["attachment"]): (row.platform, item)
+        for row in records
+        if row.direction == "inbound" and row.platform
+        for item in events[row.id].get("attachments", ())
+        if item.get("sticker")
+    }
+    if not stickers:
+        return
+    ids = list({event_id for event_id, _ in stickers})
+    event_ids = func.json_each(json.dumps(ids)).table_valued("value")
+    media = ConversationMediaItemModel
+    rows = await session.execute(
+        select(media.source_event_id, media.attachment_index, media.content_sha256).where(
+            media.source_event_id.in_(select(event_ids.c.value)),
+        )
+    )
+    for event_id, index, digest in rows:
+        if digest and (entry := stickers.get((event_id, index))):
+            platform, attachment = entry
+            attachment["sticker_index_candidate"] = sticker_index_candidate(platform, digest)
+
+
 async def _result(scope: _Scope, window: _Window, receipt: _Receipt | None) -> HistoryResult:
     """The model payload with its returned sources, and the Host-only source evidence."""
     shown = (*window.records, *window.neighbours)
@@ -346,13 +375,11 @@ async def _result(scope: _Scope, window: _Window, receipt: _Receipt | None) -> H
             }
 
     several = len(returned_ids) > 1
-
-    def render(row: EventRecord) -> dict[str, Any]:
-        return chat_event(row, with_conversation=several)
-
-    result = HistoryResult(events=[render(row) for row in window.records], **window.payload)
+    events = {row.id: chat_event(row, with_conversation=several) for row in source_records}
+    await _sticker_candidates(scope.session, source_records, events)
+    result = HistoryResult(events=[events[row.id] for row in window.records], **window.payload)
     if window.neighbours:
-        result["context"] = [render(row) for row in window.neighbours]
+        result["context"] = [events[row.id] for row in window.neighbours]
     if window.matched_fields:
         result["matched_fields"] = {
             str(key): list(value) for key, value in window.matched_fields.items()
@@ -369,7 +396,7 @@ async def _result(scope: _Scope, window: _Window, receipt: _Receipt | None) -> H
             ),
         }
         if joined is not None:
-            receipt_view["event"] = render(joined)
+            receipt_view["event"] = events[joined.id]
         result["receipt"] = {key: value for key, value in receipt_view.items() if value}
     result["sources"] = [sources[identity] for identity in returned_ids]
     result.source_event_ids = tuple(dict.fromkeys(row.id for row in source_records))

@@ -8,7 +8,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, cast
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import uuid4
 
 from yuki.admin.models import VisionRuntimeConfig
 from yuki.conversation.media_index import indexed_media_segments
@@ -16,6 +16,8 @@ from yuki.conversation.media_service import ConversationMediaError
 from yuki.domain.messages import InboundMessage, MessageAttachment
 from yuki.emoji.media import extension, header_facts, inspect_content
 from yuki.emoji.models import EmojiAsset
+from yuki.emoji.sticker_index import StickerIndex
+from yuki.emoji.sticker_index import identity as snapshot_identity
 from yuki.media.io import media_io
 from yuki.media.resolver import MediaResolutionError, read_local_media
 from yuki.services.image_preprocessor import ImagePreprocessor
@@ -36,8 +38,10 @@ def _naming_facts(path: Path) -> dict[str, Any]:
     return facts
 
 
-def snapshot_identity(platform: str, digest: str) -> str:
-    return str(uuid5(NAMESPACE_URL, f"yuki:sticker:{platform}:{digest}"))
+def sticker_index_candidate(platform: str, digest: str) -> str:
+    """Workspace locator only. The index and its original may not exist yet."""
+    asset_id = snapshot_identity(platform, digest)
+    return StickerIndex(Path()).metadata_path(platform, asset_id).as_posix()
 
 
 class EmojiLibrary:

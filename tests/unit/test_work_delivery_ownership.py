@@ -181,9 +181,10 @@ async def test_independent_request_sends_once_and_caption_finishes_without_extra
                 backend,
             )
             assert result.suppress_delivery and not result.text
+            assert result.work_state != "suspended"
             assert not backend.owners and len(captured) == 1
             new_id = control.handoff_work_id
-        assert (await repo.get(old["id"]))["state"] == "suspended"
+        assert (await repo.get(old["id"]))["state"] == "queued"
         new = await repo.get(new_id)
         assert new["state"] == "queued" and new["model_requests"] == 0
         # A later activation selects the new event's owner, not the old task.

@@ -6,7 +6,7 @@ import json
 from collections.abc import Iterable
 from typing import Any
 
-from sqlalchemy import ColumnElement, func, literal_column, select, union_all
+from sqlalchemy import ColumnElement, and_, func, literal_column, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.runtime.work_schema_v1 import effects, inputs
@@ -25,6 +25,19 @@ def part_of(parent: Any, child: Any) -> bool:
         and index.isdecimal()
         and int(index) < (parent.planned_parts or 0)
         and child.tool_call_id == f"{prefix}{int(index)}"
+    )
+
+
+def temporary_reply() -> ColumnElement[bool]:
+    """The input records its first reply. Later explicit sends record the input."""
+    return and_(
+        inputs.c.work_id == effects.c.work_id,
+        inputs.c.disposition.in_(("sending", "answered")),
+        or_(
+            effects.c.effect_key == inputs.c.effect_key,
+            inputs.c.event_id
+            == func.json_extract(effects.c.receipt_json, "$.invocation.answered_event_id"),
+        ),
     )
 
 
@@ -64,9 +77,7 @@ async def temporary_answers(
         .join(Social, Social.id == func.substr(domain, 8))
         .where(selected, effects.c.work_id == inputs.c.work_id, domain.like("social:%"))
     )
-    temporary = original.join_from(
-        effects, inputs, effects.c.effect_key == inputs.c.effect_key
-    ).where(inputs.c.disposition.in_(("sending", "answered")))
+    temporary = original.join_from(effects, inputs, temporary_reply())
     # Business answers stay visible as Work results but still belong only
     # to the specific follow-up when queried through the prompt API.
     adopted = original.join_from(

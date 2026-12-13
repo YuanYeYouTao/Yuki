@@ -566,7 +566,7 @@ class WorkWaitRepository:
             c["matched"]["event_id"]
             for c in conditions
             if isinstance(c.get("matched"), dict)
-            and c["matched"].get("kind") != "question"
+            and c["matched"].get("kind") not in {"question", "direct_request"}
             and isinstance(c["matched"].get("event_id"), int)
         ]
         entry = (
@@ -616,6 +616,7 @@ class WorkWaitRepository:
         prepared: PreparedEventWaits,
         on_delivery: Callable[[AsyncSession, int], Awaitable[None]] | None,
         prepare_source: Callable[[], Awaitable[bool]] | None,
+        direct_request: bool = False,
     ) -> int | None:
         source_prepared = False
         while True:
@@ -632,13 +633,17 @@ class WorkWaitRepository:
                 source_prepared = True
             async with self.repository.database.immediate_session() as writer:
                 if await self.event_waits_current(writer, conversation_id, prepared):
-                    return await self.apply_event(
+                    matched = await self.apply_event(
                         writer,
                         event_id=event_id,
                         kind=kind,
+                        direct_request=direct_request,
                         prepared=prepared,
-                        on_delivery=on_delivery,
+                        on_delivery=None if direct_request else on_delivery,
                     )
+                    # The observation cannot claim the direct request's ordinary
+                    # admission, even when this event woke the observer.
+                    return None if direct_request else matched
             async with self.repository.database.read_session() as reader:
                 current_conversation = await reader.scalar(
                     select(ChatEventModel.canonical_conversation_id).where(
@@ -657,6 +662,7 @@ class WorkWaitRepository:
         event_id: int,
         kind: str,
         prepared: PreparedEventWaits,
+        direct_request: bool = False,
         on_delivery: Callable[[AsyncSession, int], Awaitable[None]] | None = None,
     ) -> int | None:
         event = (
@@ -725,7 +731,7 @@ class WorkWaitRepository:
                     continue
                 condition["matched"] = {
                     "event_id": event.id,
-                    "kind": kind,
+                    "kind": "direct_request" if direct_request else kind,
                     "at": now,
                 }
                 changed = True
@@ -745,7 +751,9 @@ class WorkWaitRepository:
                         conditions,
                         "signal",
                         now,
-                        source_event_id=event.id if kind == "conversation" else None,
+                        source_event_id=event.id
+                        if kind == "conversation" and not direct_request
+                        else None,
                     )
                     or delivered_input
                 )
@@ -763,6 +771,7 @@ class WorkWaitRepository:
         self,
         event_id: int,
         *,
+        direct: bool = False,
         on_delivery: Callable[[AsyncSession, int], Awaitable[None]] | None = None,
         prepare_source: Callable[[], Awaitable[bool]] | None = None,
         prepare_reply_media: Callable[[], Awaitable[str]] | None = None,
@@ -828,6 +837,7 @@ class WorkWaitRepository:
         matched = await self._match_prepared_event(
             event_id=event_id,
             kind="conversation",
+            direct_request=direct,
             conversation_id=conversation_id,
             prepared=prepared,
             on_delivery=on_delivery,
