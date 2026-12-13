@@ -1,6 +1,12 @@
 # 更新日志
 
-## 未发布
+## 4.1.0
+
+从 4.0.2 到本版的 [120 个 PR 与功能说明](docs/releases/v4.1.0.md) 涵盖外部 Agent 委派、整机快照、记忆分层、QQ 官方 Bot、主动参与、模型回退和任务续跑。数据库升到 `0174`，连接器采用设备协议 5，升级前请阅读[迁移指南](docs/upgrade-4.1.0.md)。
+
+See the [4.1.0 release notes](docs/releases/v4.1.0.en.md) and [upgrade guide](docs/upgrade-4.1.0.en.md). The entries below record changes in development order, including intermediate connector and API revisions.
+
+### 开发记录
 
 - 聊天里的整机快照与还原只限超级管理员（#816，安全修复）：聊天路径的 `computer(action=snapshot|restore)` 此前只看工具是否关闭，任何能让 Yuki 回复的群成员都可让她给整台电脑建还原点或回滚（默认 `YUKI_SANDBOX_SNAPSHOT_KEEP=1`，可先破坏再覆盖唯一还原点）；能力引擎的 `required_permissions` 只对已不存在的 `qq.` namespace 生效，是一层空转的权限门。现在执行处按当前 actor Person 核超管，与 Desktop 同一操作一致，不是超管返回 `permission_denied` 且不发往 Manager；SELF 自主轮次没有超管人物，同样不能快照或还原。删除 `required_permissions`、`AuthorityContext`、`qq.` 规则、权限目录 `permission_catalog` 与只展示它的 `/ai capabilities`（现按未知命令回复）。工具声明不变；无迁移、无配置。
 - Whole-computer snapshot and restore from chat are superuser-only (#816, security fix): chat-path `computer(action=snapshot|restore)` only checked whether tools were closed, so any group member who could get a reply could make Yuki take or roll back the whole computer's restore point (with the default `YUKI_SANDBOX_SNAPSHOT_KEEP=1`, break things first and then overwrite the only restore point); the capability engine's `required_permissions` applied only to a `qq.` namespace that no longer exists, a permission gate that did nothing. The execution point now checks that the current actor Person is a superuser, as Desktop does for the same operation; otherwise it returns `permission_denied` and sends nothing to Manager. SELF turns carry no superuser Person and cannot snapshot or restore either. Removed `required_permissions`, `AuthorityContext`, the `qq.` rule, the `permission_catalog` directory and `/ai capabilities`, which only displayed it (now answered as an unknown command). Tool declarations are unchanged; no migration, no configuration.

@@ -1,6 +1,6 @@
 # Versioned Docker Release
 
-应用版本以 `pyproject.toml` 为源，数据库目标以随包 Alembic 单一 head 为源。4.0.0 对应 `v4.0.0`：数据库 head `0156`、Plugin API `9.0`，变化见[发布说明](../releases/v4.0.0.md)，升级见[升级指南](../upgrade-4.0.2.md)。历史版本的发布物与说明保持各自的版本归属。
+应用版本以 `pyproject.toml` 为源，数据库目标以随包 Alembic 单一 head 为源。4.1.0 对应 `v4.1.0`，数据库 head `0174`、Plugin API `9.0`，变化见[发布说明](../releases/v4.1.0.md)，升级见[升级指南](../upgrade-4.1.0.md)。历史版本的发布物与说明保持各自的版本归属。
 
 ## 仓库与 CI
 
@@ -23,7 +23,7 @@ Python 发行包／模块为 `yuki`，命令为 `yuki` 与 `yuki-bot`，镜像�
 
 发布任务通过 `setup-docker-action` 安装当前 Docker Engine，使用 `docker image inspect --platform` 检查目标架构；[该检查](https://docs.docker.com/reference/cli/docker/image/inspect/)需要 Docker API 1.49 或更新版本，仅作用于发布验证，不改变安装器的用户端要求。
 
-发布资产包括 `yuki-X.Y.Z-deploy.zip`、`yuki-X.Y.Z-deploy.tar.gz`、`docker-compose.yml`、`install.sh`、`install.ps1` 与 `SHA256SUMS`。独立下载的环境模板名为 `default.env.example`，压缩包内仍是 `.env.example`；校验单保留构建时的 `.env.example` 文件名。下载后比较实际校验和，不以 Release 页面或源码版本号代替附件验证。部署包含 `deploy/sandbox/prepare.sh`（创建沙箱数据卷）与 `deploy/sandbox/migrate-host-manager.sh`（从宿主 Manager 一次性迁移）。
+发布资产包括 `yuki-X.Y.Z-deploy.zip`、`yuki-X.Y.Z-deploy.tar.gz`、`docker-compose.yml`、`install.sh`、`install.ps1` 与 `SHA256SUMS`。独立下载的环境模板与校验单使用 `default.env.example`，压缩包内仍是 `.env.example`。校验单覆盖上述两个部署包、Compose 文件、两个安装器、独立环境模板和升级指南。平台 wheel 另行构建。下载后比较实际校验和，不以 Release 页面或源码版本号代替附件验证。部署包含 `deploy/sandbox/prepare.sh`（创建沙箱数据卷）与 `deploy/sandbox/migrate-host-manager.sh`（从宿主 Manager 一次性迁移）。
 
 ## 新部署配置
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import tarfile
 import zipfile
 from pathlib import Path
@@ -27,6 +28,18 @@ def test_source_free_release_archives_match_the_loose_assets(tmp_path):
     version = project_version(ROOT)
     assets = build_release_bundle(ROOT, tmp_path, version)
     archive_root = f"yuki-{version}-deploy"
+    # A dotfile can disappear between CI jobs. The checksum list must name
+    # the downloadable asset, and both archives must keep the installer path.
+    template = (tmp_path / "default.env.example").read_bytes()
+    assert template == (ROOT / ".env.example").read_bytes()
+    assert f"YUKI_VERSION={version}".encode() in template.splitlines()
+    checksums = (tmp_path / "SHA256SUMS").read_text().splitlines()
+    assert checksums == [
+        f"{hashlib.sha256(asset.read_bytes()).hexdigest()}  {asset.name}"
+        for asset in assets
+        if asset.name != "SHA256SUMS"
+    ]
+    assert f"{hashlib.sha256(template).hexdigest()}  default.env.example" in checksums
     compose = (tmp_path / "docker-compose.yml").read_bytes()
     assert b"name: yuki\n" in compose
     assert b"image: ghcr.io/yuanyeyoutao/yuki:" in compose
@@ -37,6 +50,7 @@ def test_source_free_release_archives_match_the_loose_assets(tmp_path):
         assert b"ghcr.io/yuanyeyoutao/yuki" in installer
         assert b"--entrypoint yuki" in installer
     with zipfile.ZipFile(tmp_path / f"{archive_root}.zip") as archive:
+        assert archive.read(f"{archive_root}/.env.example") == template
         assert archive.read(f"{archive_root}/docker-compose.yml") == compose
         assert not any(name.startswith(f"{archive_root}/src/") for name in archive.namelist())
         assert f"{archive_root}/.env" not in archive.namelist()
@@ -56,6 +70,8 @@ def test_source_free_release_archives_match_the_loose_assets(tmp_path):
         ):
             assert archive.read(f"{archive_root}/{path}") == (ROOT / path).read_bytes()
     with tarfile.open(tmp_path / f"{archive_root}.tar.gz", "r:gz") as archive:
+        member = archive.extractfile(f"{archive_root}/.env.example")
+        assert member is not None and member.read() == template
         member = archive.extractfile(f"{archive_root}/docker-compose.yml")
         assert member is not None and member.read() == compose
         member = archive.extractfile(f"{archive_root}/deploy/sandbox/prepare.sh")

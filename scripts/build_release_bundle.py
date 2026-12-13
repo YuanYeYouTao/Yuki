@@ -168,7 +168,7 @@ def build_release_bundle(
         _write_tar_gz(archive_root, tar_path, epoch)
 
     compose_asset = output_directory / "docker-compose.yml"
-    env_asset = output_directory / ".env.example"
+    env_asset = output_directory / "default.env.example"
     upgrade_asset = output_directory / f"Yuki-{version}-Upgrade.md"
     shell_installer = output_directory / "install.sh"
     powershell_installer = output_directory / "install.ps1"
