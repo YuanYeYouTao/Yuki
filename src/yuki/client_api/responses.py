@@ -150,7 +150,17 @@ class Delegation(PublicProjection):
     last_event_at: str | None = None
 
 
+class WorkMove(PublicProjection):
+    id: str
+    work_id: str
+    conversation_id: str
+    generation: int
+    previous_id: str | None
+    replay: bool | None = None
+
+
 class Work(PublicProjection):
+    move: WorkMove | None = None
     work_id: str
     conversation_id: str
     generation: int
@@ -313,6 +323,9 @@ class RequestReceipt(PublicProjection):
     status: str | None = None
     turn: TurnState | None = None
     work: LinkedWork | None = None
+    works: list[LinkedWork] | None = None
+    input_disposition: str | None = None
+    adopted_work: LinkedWork | None = None
     result_event_ids: list[int] | None = None
 
 

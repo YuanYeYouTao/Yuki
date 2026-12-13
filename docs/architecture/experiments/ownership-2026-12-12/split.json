@@ -1,0 +1,120 @@
+{
+  "first": {
+    "batch_distinct_effect_keys": 3,
+    "list_in_same_batch": [
+      {
+        "goal": "A",
+        "id": "A",
+        "status": "running"
+      }
+    ],
+    "mode": "MessageProcessor, scripted Main, synthetic QQ, explicit resume",
+    "ordered_call_ids": [
+      "start-A",
+      "start-B",
+      "list"
+    ],
+    "receipt_owner_by_call": {
+      "finish": "A",
+      "list": "A",
+      "start-A": "A",
+      "start-B": "A"
+    },
+    "roots_after_batch_activation": [
+      {
+        "goal": "A",
+        "model_requests": 2,
+        "state": "completed"
+      }
+    ],
+    "roots_after_finish": [
+      {
+        "goal": "A",
+        "model_requests": 2,
+        "state": "completed"
+      }
+    ],
+    "start_results": {
+      "start-A": {
+        "id": "A",
+        "status": "running"
+      },
+      "start-B": {
+        "error": "work_already_active_use_update",
+        "message": "当前已有任务；同一目标用 update 修改，不重复 start。",
+        "ok": false
+      }
+    },
+    "target_source_is_inbound_event": true
+  },
+  "later": {
+    "batch_distinct_effect_keys": 3,
+    "list_in_same_batch": [
+      {
+        "goal": "A",
+        "id": "A",
+        "status": "queued"
+      },
+      {
+        "goal": "OLD",
+        "id": "OLD",
+        "status": "running"
+      }
+    ],
+    "mode": "MessageProcessor, scripted Main, synthetic QQ, explicit resume",
+    "ordered_call_ids": [
+      "start-A",
+      "start-B",
+      "list"
+    ],
+    "receipt_owner_by_call": {
+      "finish": "A",
+      "list": "OLD",
+      "start-A": "OLD",
+      "start-B": "OLD"
+    },
+    "roots_after_batch_activation": [
+      {
+        "goal": "OLD",
+        "model_requests": 3,
+        "state": "suspended"
+      },
+      {
+        "goal": "A",
+        "model_requests": 0,
+        "state": "queued"
+      }
+    ],
+    "roots_after_finish": [
+      {
+        "goal": "OLD",
+        "model_requests": 3,
+        "state": "suspended"
+      },
+      {
+        "goal": "A",
+        "model_requests": 1,
+        "state": "completed"
+      }
+    ],
+    "start_results": {
+      "start-A": {
+        "current_task": "OLD",
+        "id": "A",
+        "note": "新任务从它自己的原始请求开始执行和交付；当前任务不要代做或代发。",
+        "status": "queued"
+      },
+      "start-B": {
+        "current_task": "OLD",
+        "id": "A",
+        "note": "新任务从它自己的原始请求开始执行和交付；当前任务不要代做或代发。",
+        "status": "queued"
+      }
+    },
+    "target_source_is_inbound_event": true
+  },
+  "matched_scopes": [
+    "group",
+    "private"
+  ]
+}

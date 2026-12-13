@@ -618,7 +618,7 @@ async def test_accepted_input_is_not_reactivated_after_failure_or_cancellation(
 
 
 @pytest.mark.parametrize("other_person", [False, True])
-async def test_work_accepted_during_original_round_keeps_real_mailbox_authorization(
+async def test_open_group_observation_keeps_ordinary_admission_even_for_same_author(
     database, tmp_path, other_person
 ):
     provider = _PausedProvider(
@@ -648,28 +648,22 @@ async def test_work_accepted_during_original_round_keeps_real_mailbox_authorizat
             incoming = replace(incoming, sender=SenderIdentity("10002"), person_id=person)
         result = await harness.processor.handle(incoming, sender)
         c = await _event(database, C)
-        assert result.reason == ("ordinary_deferred" if other_person else "work_input_queued")
-        admission = await harness.processor.ordinary_admissions.get(c.id)
-        if other_person:
-            assert admission is None
-        else:
-            assert admission.route == "work" and admission.work_id == work_id
-            assert admission.input_id is not None
+        assert result.reason == "ordinary_deferred"
+        assert await harness.processor.ordinary_admissions.get(c.id) is None
         provider.release[2].set()
         await provider.wait(3)
         assert provider.controls[2][1]["id"] == work_id
         assert C in _plain(provider.entered[2])
-        if other_person:
-            assert await harness.processor.ordinary_admissions.get(c.id) is None
+        assert await harness.processor.ordinary_admissions.get(c.id) is None
         provider.release[3].set()
         await asyncio.wait_for(_wait_for_worker(worker, key), 10)
         async with database.read_session() as reader:
             rows = (await reader.execute(select(work))).mappings().all()
         assert len(rows) == 1 and rows[0]["id"] == work_id and rows[0]["state"] == "completed"
         admission = await harness.processor.ordinary_admissions.get(c.id)
-        assert admission.route == ("ordinary" if other_person else "work")
+        assert admission.route == "ordinary" and admission.input_id is None
         chains = {request.request_chain_id for request in provider.requests}
-        assert len(chains) == (2 if other_person else 1)
+        assert len(chains) == 2
         assert sender.calls == 0
     finally:
         await worker.close()

@@ -1,0 +1,683 @@
+{
+  "cases": {
+    "acp_plain": {
+      "kind": "reply",
+      "matched": {
+        "admitted": {},
+        "mail": [
+          [
+            "A",
+            "W2",
+            "message",
+            false
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [],
+            "state": "waiting_user",
+            "wait": "active"
+          },
+          "W2": {
+            "matched": [],
+            "state": "waiting_user",
+            "wait": "active"
+          }
+        }
+      },
+      "published": {
+        "admitted": {
+          "A": "W2"
+        },
+        "mail": [
+          [
+            "A",
+            "W2",
+            "message",
+            true
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [],
+            "state": "waiting_user",
+            "wait": "active"
+          },
+          "W2": {
+            "matched": [],
+            "state": "queued",
+            "wait": "active"
+          }
+        }
+      }
+    },
+    "app_plain": {
+      "kind": "reply",
+      "matched": {
+        "admitted": {},
+        "mail": [
+          [
+            "A",
+            "W2",
+            "message",
+            false
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [],
+            "state": "waiting_user",
+            "wait": "active"
+          },
+          "W2": {
+            "matched": [],
+            "state": "waiting_user",
+            "wait": "active"
+          }
+        }
+      },
+      "published": {
+        "admitted": {
+          "A": "W2"
+        },
+        "mail": [
+          [
+            "A",
+            "W2",
+            "message",
+            true
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [],
+            "state": "waiting_user",
+            "wait": "active"
+          },
+          "W2": {
+            "matched": [],
+            "state": "queued",
+            "wait": "active"
+          }
+        }
+      }
+    },
+    "qq_other_group_member": {
+      "kind": "wait",
+      "matched": {
+        "admitted": {
+          "A": "W2"
+        },
+        "mail": [
+          [
+            "A",
+            "W1",
+            "control",
+            true
+          ],
+          [
+            "A",
+            "W2",
+            "control",
+            true
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [
+              "A"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          },
+          "W2": {
+            "matched": [
+              "A"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          }
+        }
+      }
+    },
+    "qq_plain": {
+      "kind": "wait",
+      "matched": {
+        "admitted": {
+          "A": "W2"
+        },
+        "mail": [
+          [
+            "A",
+            "W1",
+            "control",
+            true
+          ],
+          [
+            "A",
+            "W2",
+            "control",
+            true
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [
+              "A"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          },
+          "W2": {
+            "matched": [
+              "A"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          }
+        }
+      }
+    },
+    "qq_quote": {
+      "kind": "reply",
+      "matched": {
+        "admitted": {},
+        "mail": [
+          [
+            "A",
+            "W1",
+            "message",
+            false
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [],
+            "state": "waiting_user",
+            "wait": "active"
+          },
+          "W2": {
+            "matched": [],
+            "state": "waiting_user",
+            "wait": "active"
+          }
+        }
+      },
+      "published": {
+        "admitted": {
+          "A": "W1"
+        },
+        "mail": [
+          [
+            "A",
+            "W1",
+            "message",
+            true
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [],
+            "state": "queued",
+            "wait": "active"
+          },
+          "W2": {
+            "matched": [],
+            "state": "waiting_user",
+            "wait": "active"
+          }
+        }
+      }
+    },
+    "qq_quote_follow_preparing": {
+      "between": {
+        "admitted": {
+          "B": "W2"
+        },
+        "mail": [
+          [
+            "A",
+            "W1",
+            "message",
+            false
+          ],
+          [
+            "B",
+            "W1",
+            "control",
+            true
+          ],
+          [
+            "B",
+            "W2",
+            "control",
+            true
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [
+              "B"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          },
+          "W2": {
+            "matched": [
+              "B"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          }
+        }
+      },
+      "follow_kind": "wait",
+      "kind": "reply",
+      "matched": {
+        "admitted": {},
+        "mail": [
+          [
+            "A",
+            "W1",
+            "message",
+            false
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [],
+            "state": "waiting_user",
+            "wait": "active"
+          },
+          "W2": {
+            "matched": [],
+            "state": "waiting_user",
+            "wait": "active"
+          }
+        }
+      },
+      "published": {
+        "admitted": {
+          "A": "W1",
+          "B": "W2"
+        },
+        "mail": [
+          [
+            "A",
+            "W1",
+            "message",
+            true
+          ],
+          [
+            "B",
+            "W1",
+            "control",
+            true
+          ],
+          [
+            "B",
+            "W2",
+            "control",
+            true
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [
+              "B"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          },
+          "W2": {
+            "matched": [
+              "B"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          }
+        }
+      }
+    },
+    "qq_quote_follow_ready": {
+      "between": {
+        "admitted": {
+          "A": "W1"
+        },
+        "mail": [
+          [
+            "A",
+            "W1",
+            "message",
+            true
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [],
+            "state": "queued",
+            "wait": "active"
+          },
+          "W2": {
+            "matched": [],
+            "state": "waiting_user",
+            "wait": "active"
+          }
+        }
+      },
+      "follow_kind": "wait",
+      "kind": "reply",
+      "matched": {
+        "admitted": {},
+        "mail": [
+          [
+            "A",
+            "W1",
+            "message",
+            false
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [],
+            "state": "waiting_user",
+            "wait": "active"
+          },
+          "W2": {
+            "matched": [],
+            "state": "waiting_user",
+            "wait": "active"
+          }
+        }
+      },
+      "published": {
+        "admitted": {
+          "A": "W1",
+          "B": "W2"
+        },
+        "mail": [
+          [
+            "A",
+            "W1",
+            "message",
+            true
+          ],
+          [
+            "B",
+            "W1",
+            "control",
+            true
+          ],
+          [
+            "B",
+            "W2",
+            "control",
+            true
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [
+              "B"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          },
+          "W2": {
+            "matched": [
+              "B"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          }
+        }
+      }
+    },
+    "qq_quote_follow_repeat_quote": {
+      "between": {
+        "admitted": {
+          "A": "W1"
+        },
+        "mail": [
+          [
+            "A",
+            "W1",
+            "message",
+            true
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [],
+            "state": "queued",
+            "wait": "active"
+          },
+          "W2": {
+            "matched": [],
+            "state": "waiting_user",
+            "wait": "active"
+          }
+        }
+      },
+      "follow_kind": "wait",
+      "kind": "reply",
+      "matched": {
+        "admitted": {},
+        "mail": [
+          [
+            "A",
+            "W1",
+            "message",
+            false
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [],
+            "state": "waiting_user",
+            "wait": "active"
+          },
+          "W2": {
+            "matched": [],
+            "state": "waiting_user",
+            "wait": "active"
+          }
+        }
+      },
+      "published": {
+        "admitted": {
+          "A": "W1",
+          "B": "W2"
+        },
+        "mail": [
+          [
+            "A",
+            "W1",
+            "message",
+            true
+          ],
+          [
+            "B",
+            "W1",
+            "control",
+            true
+          ],
+          [
+            "B",
+            "W2",
+            "control",
+            true
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [
+              "B"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          },
+          "W2": {
+            "matched": [
+              "B"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          }
+        }
+      }
+    },
+    "qq_quote_mixed_all": {
+      "kind": "wait",
+      "matched": {
+        "admitted": {
+          "A": "W2"
+        },
+        "mail": [
+          [
+            "A",
+            "W2",
+            "control",
+            true
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [
+              "A"
+            ],
+            "state": "waiting_external",
+            "wait": "active"
+          },
+          "W2": {
+            "matched": [
+              "A"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          }
+        }
+      }
+    },
+    "qq_quote_mixed_any": {
+      "kind": "wait",
+      "matched": {
+        "admitted": {
+          "A": "W2"
+        },
+        "mail": [
+          [
+            "A",
+            "W1",
+            "control",
+            true
+          ],
+          [
+            "A",
+            "W2",
+            "control",
+            true
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [
+              "A"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          },
+          "W2": {
+            "matched": [
+              "A"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          }
+        }
+      }
+    },
+    "qq_unrelated_quote": {
+      "kind": "wait",
+      "matched": {
+        "admitted": {
+          "A": "W2"
+        },
+        "mail": [
+          [
+            "A",
+            "W1",
+            "control",
+            true
+          ],
+          [
+            "A",
+            "W2",
+            "control",
+            true
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [
+              "A"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          },
+          "W2": {
+            "matched": [
+              "A"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          }
+        }
+      }
+    },
+    "telegram_plain": {
+      "kind": "wait",
+      "matched": {
+        "admitted": {
+          "A": "W2"
+        },
+        "mail": [
+          [
+            "A",
+            "W1",
+            "control",
+            true
+          ],
+          [
+            "A",
+            "W2",
+            "control",
+            true
+          ]
+        ],
+        "roots": {
+          "W1": {
+            "matched": [
+              "A"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          },
+          "W2": {
+            "matched": [
+              "A"
+            ],
+            "state": "queued",
+            "wait": "delivered"
+          }
+        }
+      }
+    }
+  },
+  "mail_fields": [
+    "event",
+    "work",
+    "kind",
+    "ready"
+  ]
+}

@@ -91,6 +91,7 @@ class InvocationService:
             execution_finished,
             readonly_call_signature,
         )
+        from yuki.runtime.foreground import InputArrived
         from yuki.runtime.work_budget import WorkBudgetExceeded
         from yuki.runtime.work_control import WORK_CONTROL_NAMES
         from yuki.runtime.work_repository import WorkConflict
@@ -138,8 +139,6 @@ class InvocationService:
                 return await journal.effect_result(key)
         if control.current is None:
             return await execute()
-        if not allow_pending and await control.has_pending_business_inputs():
-            return refuse("new_input_before_execution")
         if not allow_pending:
             await control.validate()
         if not await control.repository.prepare_effect(
@@ -176,9 +175,30 @@ class InvocationService:
         )
         try:
             with model_detail("tool_admission"):
-                admitted = await control.admit_dispatch(key, charge=charged)
+                admitted = await control.admit_dispatch(key, charge=charged, call=call)
             if not admitted:
                 return await journal.effect_result(key)
+        except InputArrived as arrival:
+            if arrival.separate_turn:
+                control.ending = "foreground_yield"
+            result = refuse("new_input_before_execution")
+            await journal.record_effect(
+                key,
+                "accepted",
+                {
+                    "result": result,
+                    "outcome": {
+                        "tool": call.function.name,
+                        "side_effecting": side_effecting,
+                        "ok": False,
+                        "executed": False,
+                        "uncertain": False,
+                        "pending": False,
+                        "error_code": "new_input_before_execution",
+                    },
+                },
+            )
+            return result
         except WorkBudgetExceeded:
             await journal.record_effect(
                 key,

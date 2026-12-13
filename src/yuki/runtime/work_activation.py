@@ -34,10 +34,19 @@ def _select_work_candidate(
     *,
     work_id: str | None = None,
 ) -> dict[str, Any] | None:
+    assignments = []
     for candidate in sorted(candidates, key=lambda item: item["source_key"] != source_key):
         if work_id is not None and candidate["id"] != work_id:
             continue
         if work_id is None and candidate["source_key"] != source_key:
+            if candidate["source_key"].startswith("handoff:"):
+                assigned = parse_work_source(candidate["source_json"])
+                if (
+                    source_key == f"event:{assigned.conversation_id}:{assigned.trigger_event_id}"
+                    and assigned.trigger_event_id == source.trigger_event_id
+                    and assigned.scope() == source.scope()
+                ):
+                    assignments.append(candidate)
             continue
         if work_id is None and json.loads(candidate["checkpoint_json"]).get("handoff_work_id"):
             # Explicit execution wakeups retain their ID; later messages cannot
@@ -45,7 +54,7 @@ def _select_work_candidate(
             continue
         if parse_work_source(candidate["source_json"]).scope() == source.scope():
             return candidate
-    return None
+    return assignments[0] if len(assignments) == 1 else None
 
 
 async def work_candidate_available(

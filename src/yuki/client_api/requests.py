@@ -5,9 +5,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import Select, and_, func, literal_column, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql.elements import ColumnElement
 
 from yuki.client_api.db_models import ClientDeviceModel
 from yuki.client_api.errors import ClientError
@@ -18,12 +17,14 @@ from yuki.conversation.canonical_db_models import (
     CanonicalConversationModel,
     ControlCommandReceiptModel,
 )
+from yuki.conversation.ordinary_admission_db_models import OrdinaryTurnAdmissionModel
 from yuki.domain.conversations import ConversationScope
 from yuki.identity.db_models import IdentityBindingModel, PresenceModel
 from yuki.identity.person_identity import person_family_condition, same_person_id
 from yuki.identity.receipt_compat import transport_receipt
 from yuki.persistence.models import AdminOperationEventModel, ChatEventModel
 from yuki.runtime.work_recovery_schema import deliveries
+from yuki.runtime.work_reply_receipts import temporary_answers
 from yuki.runtime.work_schema_v1 import effects
 from yuki.social.db_models import SocialOperationModel
 
@@ -136,7 +137,11 @@ class ClientRequests:
                     if command.effective_state_json
                     else None
                 )
-                if command.operation_kind in {"client.work_input", "client.work_cancel"}:
+                if command.operation_kind in {
+                    "client.work_input",
+                    "client.work_cancel",
+                    "client.work_move",
+                }:
                     assert command.operation_ref is not None
                     await personal_work(session, principal.person_id, command.operation_ref)
                     if command.operation_kind == "client.work_input" and result is not None:
@@ -173,68 +178,12 @@ class ClientRequests:
             if event.origin == "work_input":
                 raise ClientError("not_found")
 
-            status = (
+            status: dict[str, Any] = (
                 await self.prompts.projection(session, principal, event, command, running=running)
                 if self.prompts is not None
                 else {"turn": {"state": "unknown", "outcome": None}, "work": None}
             )
-            sources: list[ColumnElement[bool]] = [
-                SocialOperationModel.source_turn_id.in_(
-                    (
-                        f"{principal.conversation_id}:event:{event.id}",
-                        f"{principal.platform}:{principal.binding_id}:"
-                        + (f"{principal.conversation_id}:" if principal.platform == "acp" else "")
-                        + request_id,
-                    )
-                )
-            ]
-            if status["work"] is not None:
-                work_id = status["work"]["work_id"]
-                sources.extend(
-                    (
-                        select(deliveries.c.id)
-                        .where(
-                            deliveries.c.work_id == work_id,
-                            deliveries.c.id == SocialOperationModel.id,
-                        )
-                        .exists(),
-                        select(effects.c.effect_key)
-                        .where(
-                            effects.c.work_id == work_id,
-                            func.json_extract(
-                                effects.c.receipt_json, "$.invocation.original_domain_ref"
-                            )
-                            == "social:" + SocialOperationModel.id,
-                        )
-                        .exists(),
-                    )
-                )
-            result_query = (
-                select(ChatEventModel.id)
-                .join(SocialOperationModel, SocialOperationModel.event_id == ChatEventModel.id)
-                .join(
-                    CanonicalConversationModel,
-                    CanonicalConversationModel.id == ChatEventModel.canonical_conversation_id,
-                )
-                .where(
-                    SocialOperationModel.source_conversation_id == principal.conversation_id,
-                    or_(*sources),
-                    SocialOperationModel.status == "succeeded",
-                    ChatEventModel.direction == "outbound",
-                    ChatEventModel.suppression_status == "keeper",
-                    CanonicalConversationModel.kind == "private",
-                    person_family_condition(
-                        CanonicalConversationModel.person_id, principal.person_id
-                    ),
-                    *(
-                        (ChatEventModel.canonical_conversation_id == principal.conversation_id,)
-                        if principal.platform == "acp"
-                        else ()
-                    ),
-                )
-                .order_by(ChatEventModel.id)
-            )
-
+            work_ids = [item["work_id"] for item in status.get("works", ())]
             problem = None
             if command is not None and command.problem_code:
                 audit = await session.get(AdminOperationEventModel, command.audit_id)
@@ -258,5 +207,68 @@ class ClientRequests:
         # A live activation can finish after the first SQLite snapshot began.
         # Read its confirmed sends in a fresh snapshot after observing its exit.
         async with self.identity.database.read_session() as reader:
-            result_ids = list(await reader.scalars(result_query))
+            result_ids = await _confirmed_results(reader, principal, event.id, request_id, work_ids)
         return {**facts, "result_event_ids": result_ids}
+
+
+async def _confirmed_results(
+    session: AsyncSession,
+    principal: ClientPrincipal,
+    event_id: int,
+    request_id: str,
+    work_ids: list[str],
+) -> list[int]:
+    """Follow original sends only. Temporary answers belong to their own request."""
+    conversation = principal.conversation_id
+    admission = await session.get(OrdinaryTurnAdmissionModel, event_id)
+    answers = await temporary_answers(
+        session, work_ids, input_id=admission.input_id if admission else None, include_adopted=True
+    )
+    turns = (
+        f"{conversation}:event:{event_id}",
+        f"{principal.platform}:{principal.binding_id}:"
+        + (f"{conversation}:" if principal.platform == "acp" else "")
+        + request_id,
+    )
+    social = SocialOperationModel
+    sources: list[Select[Any]] = [select(social.id).where(social.source_turn_id.in_(turns))]
+    if work_ids:
+        domain = func.json_extract(
+            effects.c.receipt_json, literal_column("'$.invocation.original_domain_ref'")
+        )
+        sources.extend(
+            (
+                select(deliveries.c.id).where(deliveries.c.work_id.in_(work_ids)),
+                select(func.substr(domain, 8)).where(
+                    effects.c.work_id.in_(work_ids), domain.like("social:%")
+                ),
+            )
+        )
+    direct = [outbound for outbound, request in answers.items() if request == event_id]
+    if direct:
+        sources.append(select(social.id).where(social.event_id.in_(direct)))
+    query = (
+        select(ChatEventModel.id)
+        .join(social, social.event_id == ChatEventModel.id)
+        .join(
+            CanonicalConversationModel,
+            CanonicalConversationModel.id == ChatEventModel.canonical_conversation_id,
+        )
+        .where(
+            social.id.in_(union_all(*sources)),
+            social.source_conversation_id == conversation,
+            social.status == "succeeded",
+            ChatEventModel.direction == "outbound",
+            ChatEventModel.suppression_status == "keeper",
+            CanonicalConversationModel.kind == "private",
+            person_family_condition(CanonicalConversationModel.person_id, principal.person_id),
+        )
+        .order_by(ChatEventModel.id)
+    )
+    if principal.platform == "acp":
+        query = query.where(ChatEventModel.canonical_conversation_id == conversation)
+    return [
+        outbound
+        for outbound in await session.scalars(query)
+        if answers.get(outbound, event_id) == event_id
+    ]

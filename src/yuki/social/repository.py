@@ -19,6 +19,7 @@ from yuki.identity.db_models import CanonicalPersonModel, CanonicalSpaceModel
 from yuki.persistence.database import Database
 from yuki.persistence.models import ChatEventModel
 from yuki.persistence.unit_of_work import optional_session
+from yuki.runtime.work_moves import DeliveryChoice
 from yuki.social.db_models import SocialEmojiIntentModel, SocialOperationModel
 from yuki.social.models import OperationStatus, SocialError, SocialReceipt, SocialTarget
 from yuki.social.source_keys import social_call_key, social_source_key
@@ -105,6 +106,7 @@ class SocialOperationRepository:
         payload: dict[str, Any],
         planned_parts: int | None = None,
         work_effect: ResultCapture | None = None,
+        choice: DeliveryChoice | None = None,
         prepared: dict[str, Any] | None = None,
     ) -> SocialReceipt:
         if action not in _ACTIONS or not source_turn_id or not tool_call_id:
@@ -137,6 +139,8 @@ class SocialOperationRepository:
                     if work_effect is None:
                         return self._receipt(existing)
             async with self.database.immediate_session() as session:
+                if choice is not None and existing is None:
+                    await choice.check(session)
                 target_row = await session.get(
                     CanonicalPersonModel if target.kind == "person" else CanonicalSpaceModel,
                     str(target.id),
@@ -196,6 +200,7 @@ class SocialOperationRepository:
         payload: dict[str, Any],
         parts: tuple[dict[str, Any], ...],
         work_effect: ResultCapture | None = None,
+        choice: DeliveryChoice | None = None,
         prepared: dict[str, Any] | None = None,
     ) -> tuple[SocialReceipt, bool]:
         """Freeze the physical plan once; later callers read the same original parts."""
@@ -244,6 +249,8 @@ class SocialOperationRepository:
                 )
                 children_by_key = {item.tool_call_id: item for item in children}
                 if row is None:
+                    if choice is not None:
+                        await choice.check(session)
                     now = datetime.now(UTC)
                     row = SocialOperationModel(
                         id=str(uuid4()),

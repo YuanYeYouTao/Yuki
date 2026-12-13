@@ -32,7 +32,6 @@ from yuki.domain.messages import (
     NativeToolDefinition,
     NativeToolEvent,
     ResponseCitation,
-    ToolCall,
 )
 from yuki.llm.base import (
     LLMEmptyResponseError,
@@ -234,17 +233,6 @@ class _PrimaryDispatch:
         self.prepared = True
 
 
-def _needs_neutral_foreground(call: ToolCall) -> bool:
-    """The model's own start/resume use the original control path, not a Host Work."""
-    if call.function.name != "manage_task":
-        return False
-    try:
-        arguments = json.loads(call.function.arguments)
-    except ValueError:
-        return False
-    return isinstance(arguments, dict) and arguments.get("action") in {"start", "resume"}
-
-
 class TurnExecution:
     """Typed model, invocation and settlement boundaries for one core activation."""
 
@@ -289,6 +277,13 @@ class TurnExecution:
                 manifest_revision=self.runtime.manifest_revision,
             )
             session = self.runtime.work_control.open_session(contract)
+            main = self.runner.main_contract
+            session.manifest_revision = self.runtime.manifest_revision or (
+                main.revision if main else ""
+            )
+            if main is not None:
+                session.plugin_contracts = main.plugin_contracts
+            session.definitions = self.state.fixed_definitions or ()
             public_count = (
                 len(self.runtime.public_compaction.messages)
                 if self.runtime.public_compaction is not None
@@ -315,9 +310,10 @@ class TurnExecution:
                     self.runtime,
                     self.state.fixed_definitions,
                 )
-            if pending_response:
-                # _resume_tool_response paired the original response and saved the
-                # chain; this activation continues by appending to it.
+                # A changed contract settles the old call but presents its
+                # portable result only on the freshly prepared chain.
+                assert session.transcript is not None
+                self.state.transcript = session.transcript
                 self.state.calls_used = self.runtime.work_control.tools_started
             self._execution_checkpoint_summary = session.progress.get("task_material", {}).get(
                 "execution_checkpoint"
@@ -346,7 +342,10 @@ class TurnExecution:
                 await self.runtime.work_control.validate()
                 await session.save("paired")
                 return self._accepted_result(0)
-            if self.runtime.work_control.handoff_work_id is not None:
+            if (
+                self.runtime.work_control.handoff_work_id is not None
+                or self.runtime.work_control.ending == "foreground_yield"
+            ):
                 await session.save("paired")
                 return AgentRunResult(
                     text="",
@@ -397,7 +396,9 @@ class TurnExecution:
             self.state.fixed_definitions,
             manifest_revision=self.runtime.manifest_revision,
         )
-        if saved["main_contract"] != contract:
+        # A valid summary is already portable. An invalid result may need the
+        # original provider's opaque input, which cannot cross a contract.
+        if saved["main_contract"] != contract and not saved["valid"]:
             from yuki.runtime.work_repository import WorkConflict
 
             raise WorkConflict("context_compaction_contract_changed")
@@ -1385,16 +1386,13 @@ class TurnExecution:
             reasoning_content=response.reasoning_content,
         )
         self.state.control = self.runtime.work_control
-        if (
-            self.state.control is not None
-            and await self.state.control.has_pending_business_inputs()
-        ):
+        if self.state.control is not None and await self.state.control.has_interrupting_inputs():
             if response.continuation is None and not assistant_recorded:
                 self.state.transcript.append(assistant_message)
             self.state.transcript.append(
                 ChatMessage(
                     role="system",
-                    content="收到新的输入，请结合原目标处理后继续。",
+                    content="收到新的输入，请区分临时问题和对原目标的补充。",
                 )
             )
             return Continue()
@@ -1419,35 +1417,31 @@ class TurnExecution:
             )
         )
 
-    async def admit_private_execution(self, response: ChatResponse) -> None:
-        """Host-admit a private multi-step execution before its first tool batch.
-
-        Only a private Main without a current Work and with a call that is neither
-        ``send`` nor a Work control is admitted. The Work, the requests already
-        paid by this activation and the first response journal commit in one
-        writer before any call identity is bound, so the whole batch and its
-        recovery belong to the admitted Work. A batch carrying the model's own
-        ``accept`` or ``resume`` keeps that original control path.
-        """
+    async def admit_execution(self, response: ChatResponse) -> None:
+        """Journal the first business segment before binding any of its calls."""
         control = self.runtime.work_control
         if (
             control is None
             or control.current is not None
             or control.lease.work_id
             or self.runtime.origin is not TurnOrigin.USER_MESSAGE
-            or self.runtime.current_group_id is not None
-            or all(
-                call.function.name == "send" or call.function.name in WORK_CONTROL_NAMES
-                for call in response.tool_calls
-            )
-            or any(_needs_neutral_foreground(call) for call in response.tool_calls)
         ):
             return
-        # Once admitted, new input joins this Work instead of cancelling it.
-        protect = getattr(self.tools, "protect_dispatch", None)
-        if callable(protect):
-            await protect(self.runtime)
-        await control.admit_execution(response.tool_calls)
+        calls = response.tool_calls
+        control.admission_calls = calls
+        # An explicit first start owns its paid response. A later control cannot
+        # take ownership of a preceding tool, even if the control succeeds.
+        for call in calls:
+            if call.function.name == "manage_task":
+                try:
+                    args = json.loads(call.function.arguments)
+                except ValueError:
+                    continue
+                if isinstance(args, dict) and args.get("action") in {"start", "resume"}:
+                    return
+            if call.function.name != "send" and call.function.name not in WORK_CONTROL_NAMES:
+                await control.admit_business_segment(self.tools, self.runtime, calls)
+                return
 
     async def execute_tools(self, request_index: int, response: ChatResponse) -> ToolBatchOutcome:
 
@@ -1461,7 +1455,7 @@ class TurnExecution:
                     reasoning_content=response.reasoning_content,
                 )
             )
-        await self.admit_private_execution(response)
+        await self.admit_execution(response)
         tooling = self.runtime.runtime_config.tooling
         self.state.coordinated = await self.runner._execute_tool_batch(
             response.tool_calls,
@@ -1565,6 +1559,8 @@ class TurnExecution:
             control = self.runtime.work_control
             assert control.session is not None
             await self.runtime.work_control.session.save("paired")
+            if self.runtime.work_control.accepted_ending() is not None:
+                return End(self._accepted_result(request_index + 1))
             if self.runtime.work_control.handoff_work_id is not None:
                 return End(
                     AgentRunResult(
@@ -1575,12 +1571,8 @@ class TurnExecution:
                         work_state="suspended",
                     )
                 )
-            if self.runtime.work_control.accepted_ending() is not None:
-                # An accepted complete/fail/wait/need_input, direct or nested in
-                # Code, ends this activation once its call is paired. The writer
-                # commits the actual state; no further model request is bought.
-                return End(self._accepted_result(request_index + 1))
             if self.runtime.work_control.ending in {
+                "foreground_yield",
                 "waiting_user",
                 "waiting_external",
             }:
@@ -1590,7 +1582,9 @@ class TurnExecution:
                         tool_calls_used=self.state.calls_used,
                         model_requests=request_index + 1,
                         suppress_delivery=True,
-                        work_state=self.runtime.work_control.ending,
+                        work_state="queued"
+                        if self.runtime.work_control.ending == "foreground_yield"
+                        else self.runtime.work_control.ending,
                     )
                 )
         if self.state.coordinated.reused_count == len(batch) and batch:

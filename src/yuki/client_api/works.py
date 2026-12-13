@@ -58,6 +58,7 @@ from yuki.runtime.subagent_schema import children as executor_records
 from yuki.runtime.work_budget_schema import budgets
 from yuki.runtime.work_management import WorkManagementError, manage_work
 from yuki.runtime.work_recovery_schema import deliveries
+from yuki.runtime.work_reply_receipts import temporary_answers
 from yuki.runtime.work_repository import TERMINAL, WorkLease, WorkRepository, encode_json
 from yuki.runtime.work_schema_v1 import effects, inputs, work
 from yuki.runtime.work_source import parse_work_source
@@ -265,9 +266,12 @@ class ClientWorks:
             .where(work_access(person_id))
             .order_by(links.c.event_id, work.c.created, work.c.id)
         )
+        linked = rows.all()
+        answers = await temporary_answers(session, (item[1] for item in linked))
         result: dict[int, list[str]] = {identity: [] for identity in ids}
-        for event_id, work_id in rows:
-            result[event_id].append(work_id)
+        for event_id, work_id in linked:
+            if event_id not in answers:
+                result[event_id].append(work_id)
         return result
 
     async def public_many(
@@ -346,6 +350,33 @@ class ClientWorks:
                 )
             ).all()
         }
+        from yuki.runtime.work_moves import move_view, moves
+
+        location_rows = (
+            await session.execute(
+                select(moves, CanonicalConversationModel, IdentityBindingModel)
+                .join_from(
+                    moves,
+                    work,
+                    work.c.id == moves.c.work_id,
+                )
+                .join_from(
+                    moves,
+                    CanonicalConversationModel,
+                    CanonicalConversationModel.id == moves.c.conversation_id,
+                )
+                .outerjoin_from(
+                    CanonicalConversationModel,
+                    IdentityBindingModel,
+                    CanonicalConversationModel.identity_binding_id == IdentityBindingModel.id,
+                )
+                .where(
+                    moves.c.work_id.in_(_values(roots.values())),
+                    moves.c.id == func.json_extract(work.c.checkpoint_json, "$.move_id"),
+                )
+            )
+        ).mappings()
+        locations = {item["work_id"]: item for item in location_rows}
         root_budgets = {
             row["root_id"]: row
             for row in (
@@ -390,7 +421,10 @@ class ClientWorks:
             )
         ).all()
         results: dict[str, dict[int, dict[str, Any]]] = {}
+        answers = await temporary_answers(session, ids)
         for work_id, event in result_rows:
+            if event.id in answers:
+                continue
             results.setdefault(work_id, {})[event.id] = {
                 "event_id": event.id,
                 "conversation_id": event.canonical_conversation_id,
@@ -471,6 +505,19 @@ class ClientWorks:
                 "results": delivered,
                 "updated_at": row["updated"],
             }
+            if root in locations:
+                chosen = locations[root]
+                projection["move"] = move_view(chosen)
+                entry = chosen[CanonicalConversationModel]
+                target_binding = chosen[IdentityBindingModel]
+                projection["result_delivery"] = {
+                    "conversation_id": entry.id,
+                    "kind": entry.kind,
+                    "binding_id": entry.identity_binding_id,
+                    "platform": target_binding.platform if target_binding else None,
+                    "display_name": target_binding.display_name if target_binding else "",
+                    "space_id": None,
+                }
             if self.computer is not None:
                 projection["help_requested"] = self.computer.help_for(row["id"])
             projection["parent_work_id"] = row["parent_work_id"]
@@ -581,6 +628,7 @@ class ClientWorks:
                 provenance={
                     "origin": "client_api",
                     "answered_via": "desktop",
+                    **({"unowned_work_id": identity} if unowned is not None else {}),
                     "answer_request": {"kind": event.kind, "tool": payload.get("tool")},
                 },
                 owner_work_id=None if unowned is not None else identity,
@@ -981,6 +1029,65 @@ class ClientWorks:
                     raise outcome
                 if outcome is not None:
                     return outcome
+
+    async def move(
+        self,
+        principal: ClientPrincipal,
+        identity: str,
+        request_id: str,
+        conversation_id: str,
+        previous_id: str | None,
+    ) -> dict[str, Any]:
+        from yuki.runtime.work_moves import commit_move, prepare_move
+
+        operation = "client.work_move"
+        bound = fingerprint(
+            operation, identity, {"conversation_id": conversation_id, "previous_id": previous_id}
+        )
+        async with self.database.read_session() as reader:
+            principal = await self.identity.require_principal(reader, principal)
+            prior = await self.identity.replay(
+                reader, principal.device_id, request_id, bound, principal=principal
+            )
+            if prior is not None:
+                return prior
+            plan = await prepare_move(
+                reader,
+                identity=identity,
+                actor=principal.person_id,
+                destination=conversation_id,
+                previous=previous_id,
+                command_key=f"client:{principal.request_scope}:{request_id}",
+            )
+        async with self.database.immediate_session() as writer:
+            principal = await self.identity.require_principal(writer, principal)
+            prior = await self.identity.replay(
+                writer, principal.device_id, request_id, bound, principal=principal
+            )
+            if prior is not None:
+                return prior
+            failure = None
+            try:
+                result = await commit_move(writer, plan)
+            except ClientError as exc:
+                if exc.code != "version_conflict":
+                    raise
+                result = {"work_id": identity}
+                failure = exc
+            await self._record(
+                writer,
+                principal,
+                request_id,
+                operation,
+                identity,
+                bound,
+                result,
+                resource=identity,
+                problem=failure.code if failure else None,
+            )
+        if failure:
+            raise failure
+        return {**result, "replay": False}
 
     async def cancel(
         self, principal: ClientPrincipal, identity: str, request_id: str, revision: int

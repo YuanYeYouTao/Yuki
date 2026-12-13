@@ -16,7 +16,7 @@ from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_repository import TERMINAL, deliver_notices, encode_json, move_work
 from yuki.runtime.work_schema_v1 import inputs, journal, work
 from yuki.runtime.work_source import source_variant
-from yuki.runtime.work_tree import descendant_work_ids
+from yuki.runtime.work_tree import descendant_work_ids, descendants
 from yuki.runtime.work_wait_schema import waits
 
 ManagementCode = Literal[
@@ -106,6 +106,23 @@ async def resume_blocker(
     return None
 
 
+async def pause_workers(session: AsyncSession, identity: str, *, include_self: bool) -> None:
+    """Retire current Yuki worker leases, keeping all waits, inputs and executions.
+
+    Descendants retain their own states. They can run again once this ancestor is
+    resumed, except when explicitly paused in their own right.
+    """
+    await session.execute(
+        update(children)
+        .where(
+            children.c.work_id.in_(descendants(identity, include_self=include_self)),
+            children.c.executor_json.is_(None),
+            children.c.owner.is_not(None),
+        )
+        .values(owner=None, lease_until=0, fence=children.c.fence + 1)
+    )
+
+
 async def stop_owned_execution(session: AsyncSession, identity: str, reason: str | None) -> None:
     """Withdraw the selected subtree's authority, preserving original effect receipts.
 
@@ -159,9 +176,9 @@ async def manage_work(
     original source and authority before any model or effect.
     """
     require_work_id(identity)
-    if action not in {"cancel", "fail", "resume"}:
-        raise WorkManagementError("validation_error")
-    if reason is not None and not isinstance(reason, str):
+    if action not in {"cancel", "fail", "resume", "pause"} or (
+        reason is not None and not isinstance(reason, str)
+    ):
         raise WorkManagementError("validation_error")
     row = (
         (
@@ -191,9 +208,17 @@ async def manage_work(
     if row["revision"] != revision:
         raise WorkManagementError("version_conflict")
     # A failed Work can still be resumed, or cancelled to give up its recovery.
-    if row["state"] in TERMINAL and not (action != "fail" and row["state"] == "failed"):
+    if row["state"] in TERMINAL and not (
+        action in {"resume", "cancel"} and row["state"] == "failed"
+    ):
         raise WorkManagementError("precondition_failed")
     now = time.time()
+    if action == "pause":
+        await pause_workers(session, identity, include_self=True)
+        await session.execute(
+            move_work(work.c.id == identity, state="suspended", reason="operator_paused")
+        )
+        return revision + 1, "suspended"
     if action in {"cancel", "fail"}:
         stopped_reason = (
             reason

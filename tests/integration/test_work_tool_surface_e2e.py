@@ -171,9 +171,12 @@ def test_declarations_are_the_new_work_and_schedule_tools():
     assert manifest["wait"]["parameters"] == ["all", "deadline", "for"]
     assert manifest["manage_task"]["parameters"] == [
         "action",
+        "conversation_id",
+        "event_id",
         "goal",
         "id",
         "note",
+        "previous_id",
         "result",
         "text",
     ]

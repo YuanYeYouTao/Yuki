@@ -19,6 +19,10 @@ from yuki.client_api.errors import ClientError
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.external_agents.cards import encode_card, external_agent_card, wake_event
 from yuki.external_agents.db_models import (
+    ANSWER_COMMAND,
+    ANSWER_CONNECTION,
+    ANSWER_OPERATION,
+    ANSWER_REQUEST,
     AgentEventModel,
     AgentExecutionModel,
     AgentInstanceModel,
@@ -27,11 +31,14 @@ from yuki.external_agents.db_models import (
 )
 from yuki.external_agents.delegation import (
     Delegations,
+    answer_taken,
     executor_of,
     final_receipt,
+    holds_session_wait,
     release_answer,
     release_reference,
 )
+from yuki.external_agents.errors import ExternalAgentArgumentError
 from yuki.external_agents.identity import ConnectorIdentityService
 from yuki.identity.credentials import require_person
 from yuki.identity.person_identity import person_family_condition, same_person_id
@@ -61,6 +68,28 @@ def session_key(instance_id: str, native_id: str) -> str:
 
 def execution_key(session_id: str, native_id: str) -> str:
     return str(uuid5(UUID(session_id), f"execution:{native_id}"))
+
+
+async def _check_answer(
+    writer: AsyncSession, instance: str, session_id: str | None, arguments: dict[str, Any]
+) -> None:
+    """The first registered answer wins, whether sent by Main or the Desktop."""
+    operation = arguments.get("operation_id")
+    claimed = select(AgentOperationModel.id).where(
+        ANSWER_COMMAND,
+        AgentOperationModel.instance_id == instance,
+        ANSWER_OPERATION == operation,
+        ANSWER_REQUEST == str(arguments["native_request_id"]),
+        ANSWER_CONNECTION == arguments.get("connection_id"),
+        answer_taken(),
+    )
+    if operation is None:
+        claimed = claimed.where(AgentOperationModel.session_id == session_id)
+    if await writer.scalar(claimed.limit(1)) is not None:
+        raise ExternalAgentArgumentError(
+            "request_already_answered",
+            "这个请求已经有人回答（先答者生效），本次未派发；结果见该子任务的时间线。",
+        )
 
 
 def session_observation(operation: AgentOperationModel) -> bool:
@@ -505,6 +534,8 @@ class AgentRepository:
         session_id: str | None,
         native_execution_id: str | None,
         lease: WorkLease | None,
+        issuer_work_id: str | None = None,
+        host_call_key: str | None = None,
     ) -> tuple[AgentOperationModel, bool]:
         digest = hashlib.sha256(encode(arguments).encode()).hexdigest()
         source_json = encode(source)
@@ -544,8 +575,25 @@ class AgentRepository:
                 if owner is None or (owner["state"] in TERMINAL and action != "detach"):
                     # Only ending a relationship may name an ended record.
                     raise ValueError("external_agent_source_obsolete")
+                if (
+                    "delegation_parent_id" in source
+                    and owner["parent_work_id"] != source["delegation_parent_id"]
+                ):
+                    raise ValueError("version_conflict")
+            if (
+                session_id
+                and source.get("unowned_work_id")
+                and not await holds_session_wait(session, session_id, source["unowned_work_id"])
+            ):
+                raise ValueError("external_agent_question_not_found")
+            # Historical control receipts may have no native callback identity.
+            callback = command.get("arguments", {})
+            if action == "respond" and "native_request_id" in callback:
+                await _check_answer(session, instance_id, session_id, callback)
             row = AgentOperationModel(
                 id=identity,
+                issuer_work_id=issuer_work_id,
+                host_call_key=host_call_key,
                 instance_id=instance_id,
                 session_id=session_id,
                 actor_person_id=actor,
@@ -808,29 +856,31 @@ class AgentRepository:
             owners = {
                 row.id: row
                 for row in await reader.scalars(
-                    select(AgentOperationModel).where(
-                        AgentOperationModel.id.in_(set(wanted.values()))
+                    select(AgentOperationModel)
+                    .join(
+                        AgentInstanceModel, AgentInstanceModel.id == AgentOperationModel.instance_id
+                    )
+                    .where(
+                        AgentInstanceModel.device_id == device_id,
+                        AgentOperationModel.id.in_(set(wanted.values())),
                     )
                 )
             }
         missing = {key: value for key, value in wanted.items() if key not in existing}
-        for event in events:
-            followup = event.get("operation_id")
-            owner_row = owners.get(wanted.get(followup, "")) if isinstance(followup, str) else None
-            if followup in missing and (owner_row is None or owner_row.detached_at is not None):
-                # No live owner to attribute to: the turn stays unowned (metadata only).
-                event["operation_id"] = None
-        creatable = {
-            key: owners[value]
-            for key, value in missing.items()
-            if value in owners and owners[value].detached_at is None
-        }
-        if not creatable:
+        if not missing:
             return
         now = datetime.now(UTC)
         async with self.database.immediate_session() as session:
             await self.identity.require_device(session, device_id)
-            for identity, owner in creatable.items():
+            for identity, owner_id in missing.items():
+                owner = owners.get(owner_id)
+                # A native owner can report a late turn after its session has been
+                # taken over or released. Preserve the event without claiming a run.
+                if owner is None or not await self.delegations.can_follow(session, owner):
+                    for event in events:
+                        if event.get("operation_id") == identity:
+                            event["operation_id"] = None
+                    continue
                 run_id = str(uuid5(NAMESPACE_URL, f"yuki:external-agent:{identity}"))
                 command = encode(
                     {
@@ -1155,12 +1205,16 @@ class AgentRepository:
             row = await reader.get(AgentOperationModel, identity)
             if row is None or row.result_json is not None:
                 return False
-            if row.work_id is not None and (
-                row.action == "detach" or await release_answer(reader, row)
-            ):
-                # Ending a relationship (release, stopping an observation), and the
-                # release's deny of a wait nobody else can answer (#645), are written even
-                # though the record ended right after registering them.
+            if row.action == "respond" and row.session_id is not None:
+                holder = json.loads(row.source_json).get("unowned_work_id")
+                if holder and not await holds_session_wait(reader, row.session_id, holder):
+                    return False
+            if row.work_id is not None and await release_reference(reader, row):
+                # Reopening the same record cannot authorize an old release's denial.
+                return await release_answer(reader, row)
+            if row.work_id is not None and row.action == "detach":
+                # Ending a relationship (release, stopping an observation) is written
+                # even though the record ended right after registering it.
                 return True
             if row.detached_at is not None:
                 return False
@@ -1233,15 +1287,19 @@ class AgentRepository:
             # A release's own answer is the record's fact: the settlement retries a
             # failure at the next fact; it is never handed to the parent.
             elif result.get("error") is not None and not await release_reference(session, row):
-                record = (
-                    (await session.execute(select(work).where(work.c.id == row.work_id)))
-                    .mappings()
-                    .first()
-                )
-                if record is not None:
-                    await self.delegations._tell_parent(
-                        session, record, f"control:{row.id}", input_json
+                source = json.loads(row.source_json)
+                issuer = row.issuer_work_id or source.get("delegation_parent_id")
+                if issuer is None and row.host_call_key is None:
+                    issuer = await session.scalar(
+                        select(work.c.parent_work_id).where(work.c.id == row.work_id)
                     )
+                await self.delegations._tell_parent(
+                    session,
+                    {"id": row.work_id, "parent_work_id": issuer},
+                    f"control:{row.id}",
+                    input_json,
+                    wake=target is None or waiting_run is not None,
+                )
             return
         await self._input(
             session,

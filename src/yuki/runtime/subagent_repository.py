@@ -38,6 +38,14 @@ _RESULT_STATES = {"completed", "failed", "cancelled", "suspended", "waiting_user
 _CLOSED_ROOT = ("completed", "cancelled")
 
 
+def explicitly_paused_workers() -> Select[Any]:
+    """Explicit operator pauses block independent worker leases in that subtree only."""
+    tree = rooted_tree(
+        select(work.c.id).where(work.c.state == "suspended", work.c.reason == "operator_paused")
+    )
+    return select(tree.c.work_id)
+
+
 class SubagentRepository:
     def __init__(self, repository: WorkRepository) -> None:
         self.repository = repository
@@ -115,7 +123,7 @@ class SubagentRepository:
                 (
                     await session.execute(
                         select(work.c.conversation_id, work.c.generation, work.c.state).where(
-                            work.c.id == identity
+                            work.c.id == identity, work.c.id.not_in(explicitly_paused_workers())
                         )
                     )
                 )
@@ -503,6 +511,7 @@ class SubagentRepository:
         ask: bool = False,
         reply_to: str | None = None,
         to_parent: bool = False,
+        resume: bool = False,
         revision: int | None = None,
     ) -> dict[str, Any]:
         if text is not None and not text.strip():
@@ -580,6 +589,11 @@ class SubagentRepository:
                 target["state"] in {"waiting_external", "waiting_user"}
                 if to_parent
                 else target["state"] != "running"
+                and (
+                    resume
+                    or target["state"] != "suspended"
+                    or target["reason"] != "operator_paused"
+                )
             ):
                 await session.execute(
                     update(waits)
@@ -615,7 +629,9 @@ class SubagentRepository:
         A child moved on since the caller read it at ``revision`` is a version_conflict.
         """
         if instruction:
-            await self.message(lease, parent_id, identity, key, instruction, revision=revision)
+            await self.message(
+                lease, parent_id, identity, key, instruction, revision=revision, resume=True
+            )
             return
         async with self.database.immediate_session() as session:
             await self.repository._assert_lease(session, lease)

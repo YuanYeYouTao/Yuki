@@ -461,7 +461,7 @@ async def test_person_merge_new_work_uses_new_event_identity_without_rewriting_o
     chat = harness.processor._chat
     key = env.context.conversation_id
     with chat.runtime.bindings.bind(key, control):
-        item = await chat.stage_work_input(key, message, event.id)
+        item = await chat.stage_work_input(key, message, event.id, direct=True)
         assert item is not None
         assert await chat.ready_work_input(key, item, event.content)
         assert await control.take_inputs("actual-merged-input")

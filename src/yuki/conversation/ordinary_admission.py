@@ -371,8 +371,24 @@ class OrdinaryAdmissionRepository:
                 await session.execute(
                     select(
                         inputs.c.work_id,
-                        inputs.c.conversation_id,
-                        inputs.c.generation,
+                        case(
+                            (
+                                func.json_extract(inputs.c.payload_json, "$.origin")
+                                == "work_reply",
+                                func.json_extract(
+                                    inputs.c.payload_json, "$.source_conversation_id"
+                                ),
+                            ),
+                            else_=inputs.c.conversation_id,
+                        ).label("conversation_id"),
+                        case(
+                            (
+                                func.json_extract(inputs.c.payload_json, "$.origin")
+                                == "work_reply",
+                                func.json_extract(inputs.c.payload_json, "$.source_generation"),
+                            ),
+                            else_=inputs.c.generation,
+                        ).label("generation"),
                         inputs.c.event_id,
                     ).where(inputs.c.id == input_id)
                 )
@@ -442,6 +458,7 @@ class OrdinaryAdmissionRepository:
         work_id: str | None = None,
         input_id: int | None = None,
         admission_allowed: Callable[[AsyncSession], Awaitable[bool]] | None = None,
+        interrupted_request: str | None = None,
     ) -> bool:
         if session is None:
             if await self.get(prepared.event.id) is not None:
@@ -453,6 +470,7 @@ class OrdinaryAdmissionRepository:
                     work_id=work_id,
                     input_id=input_id,
                     admission_allowed=admission_allowed,
+                    interrupted_request=interrupted_request,
                 )
         a, e = prepared.admission, prepared.event
         event, conversation = ChatEventModel, CanonicalConversationModel
@@ -512,6 +530,7 @@ class OrdinaryAdmissionRepository:
                 presence_id=a.presence_id,
                 activation_id=a.activation_id,
                 coordinator_version=a.coordinator_version,
+                interrupted_request=interrupted_request,
                 unit_key=binding.unit_key if binding else None,
                 target_hint=binding.target_hint if binding else None,
                 basis_json=prepared.basis_json,

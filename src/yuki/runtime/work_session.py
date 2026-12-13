@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 from collections.abc import Set
 from copy import deepcopy
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select
@@ -19,8 +21,10 @@ from yuki.capabilities.invocation import (
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.messages import (
     ChatMessage,
+    ChatTool,
     FunctionCallOutput,
     ToolCall,
+    ToolFunction,
 )
 from yuki.execution_trace.phases import model_detail
 from yuki.llm.request_media import is_tool_media_observation
@@ -62,6 +66,14 @@ class WorkSession:
             control.repository, storage_policy=control.deployment.storage_policy
         )
         self.contract = contract
+        self.manifest_revision = ""
+        self.definitions: tuple[ChatTool, ...] = ()
+        self.plugin_contracts: dict[str, str] = {}
+        # Only for settling an old response before the fresh chain starts.
+        self.prior_manifest: dict[str, Any] | None = None
+        self.cutover_initial: TurnTranscript | None = None
+        self.settling_contract: str | None = None
+        self.before_admission: set[str] = set()
         self.transcript: TurnTranscript | None = None
         self.source_revision = 0
         self.source_guard: WorkSourceGuard | None = None
@@ -141,6 +153,12 @@ class WorkSession:
             )
         self.uses_recovery_transcript = False
         row = loaded.record if loaded else None
+        if loaded:
+            self.handoff_work_id = loaded.handoff_work_id
+            if loaded.reason == "contract_changed" and loaded.provider_paused:
+                # The only safe continuation is the actual paused provider's
+                # private checkpoint. Preserve it until that contract returns.
+                raise JournalUnavailable("work_provider_pause_contract_changed")
         if loaded and loaded.reason in {"contract_changed", "source_changed", "lost_response"}:
             self.progress["chain_links"] = [
                 {"from": loaded.previous_chain, "to": initial.chain_id, "reason": loaded.reason}
@@ -193,6 +211,7 @@ class WorkSession:
             )
         if (
             loaded
+            and not row
             and loaded.reason in {"contract_changed", "source_changed"}
             and loaded.pending_calls
         ):
@@ -201,16 +220,25 @@ class WorkSession:
             # acquires permission to dispatch again.
             pending_audit: list[dict[str, Any]] = []
             assert loaded.previous_chain is not None
+            await self._check_original_admission(
+                loaded.pending_calls, loaded.previous_chain, loaded.pending_sequence
+            )
             for call in loaded.pending_calls:
                 key = await self._pending_result_key(
                     call,
                     direct_operation_id(loaded.previous_chain, loaded.pending_sequence, call["id"]),
+                    chain_id=loaded.previous_chain,
+                    sequence=loaded.pending_sequence,
                 )
                 state = await self.journal.effect_state(key)
                 capture = ResultCapture(control.current["id"] if control.current else "", key)
                 token = current_result_capture.set(capture)
                 try:
-                    await self.journal.effect_result(key, original_tool=call["name"])
+                    await self.journal.effect_result(
+                        key,
+                        original_tool=call["name"],
+                        direct_source=control if call["id"] in self.before_admission else None,
+                    )
                 finally:
                     current_result_capture.reset(token)
                 if capture.evidence is None:
@@ -226,7 +254,7 @@ class WorkSession:
                     status = "unknown"
                 elif outcome.get("executed") is False:
                     status = "not_dispatched"
-                elif state == "accepted":
+                elif state == "accepted" or outcome.get("operation_id"):
                     status = "recorded"
                 else:
                     status = "unknown"
@@ -237,7 +265,7 @@ class WorkSession:
                         "run_id": run_id,
                         **{
                             key: outcome[key]
-                            for key in ("request_id", "resource_request_id")
+                            for key in ("request_id", "resource_request_id", "operation_id")
                             if key in outcome
                         },
                         "status": status,
@@ -273,6 +301,14 @@ class WorkSession:
 
                 self.source_guard = WorkSourceGuard.restore(metadata["source_guard"])
             self.sequence = int(metadata.get("sequence", 0))
+            if value["pending"]:
+                await self._check_original_admission(
+                    value["pending"], self.transcript.chain_id, self.sequence
+                )
+            if row["contract"] != self.contract:
+                self.cutover_initial = initial
+                self.settling_contract = row["contract"]
+                self.prior_manifest = metadata.get("pending_manifest")
             self.event_ids = list(metadata.get("event_ids", []))
             self.source_keys = list(metadata.get("source_keys", []))
             self.input_ids = list(metadata.get("input_ids", []))
@@ -311,6 +347,8 @@ class WorkSession:
                     # first item after the old public prefix.
                     extras = extras[1:]
                     initial = TurnTranscript((*adopted, *extras))
+                    if self.cutover_initial is not None:
+                        self.cutover_initial = initial
             await control.refresh_effects()
             # Pair recorded/unknown outcomes. A definitely undispatched call
             # still belongs to the original paid response; retain the whole
@@ -327,23 +365,19 @@ class WorkSession:
                 key = await self._pending_result_key(call, self.call_key(call["id"]))
                 if self.pending or (
                     row["phase"] == "response"
-                    and "readonly_result_key" not in call
-                    and (
-                        await self.journal.effect_state(key) is None
-                        or (
-                            control.current is not None
-                            and await control.repository.undispatched_intent(
-                                control.current["id"], key
-                            )
-                        )
-                    )
+                    and call["id"] not in paired
+                    and await self.pending_dispatch(call, key)
                 ):
                     self.pending.append(call)
                     continue
                 capture = ResultCapture(control.current["id"] if control.current else "", key)
                 token = current_result_capture.set(capture)
                 try:
-                    result = await self.journal.effect_result(key, original_tool=call["name"])
+                    result = await self.journal.effect_result(
+                        key,
+                        original_tool=call["name"],
+                        direct_source=control if call["id"] in self.before_admission else None,
+                    )
                 finally:
                     current_result_capture.reset(token)
                 if capture.evidence is None:
@@ -357,6 +391,14 @@ class WorkSession:
                 control.observe_evidence(recovered_evidence)
             if self.pending:
                 self.pending = list(value["pending"])
+                # The paid response saw these inputs before a withdrawal or
+                # adoption. The dispatch writer checks their current facts.
+                presented = metadata.get("presented_events")
+                if presented is None:
+                    presented = set(self.event_ids).intersection(
+                        await control.pending_foreground_events()
+                    )
+                control.presented_events.update(presented)
             else:
                 self.transcript.append_tool_media(tuple(recovered_results))
             if not self._source_present():
@@ -369,9 +411,13 @@ class WorkSession:
             ):
                 # Resolve the old response against its original call keys. No old
                 # tool is executed again.
-                if value["pending"]:
+                if value["pending"] and self.cutover_initial is None:
                     await self.save("paired")
-                if not control.lease.work_id:
+                if self.cutover_initial is not None:
+                    await self.rebase_business(initial, reason="contract_changed")
+                    if value["pending"]:
+                        await self.save("paired")
+                elif not control.lease.work_id:
                     # A paired root Work continues on the current public composition:
                     # the original unobserved round is presented once as portable
                     # evidence. Never copy the creation-time chat or opaque provider
@@ -403,7 +449,9 @@ class WorkSession:
             )
         return self.transcript
 
-    async def rebase_business(self, initial: TurnTranscript) -> None:
+    async def rebase_business(
+        self, initial: TurnTranscript, *, reason: str = "business_resume"
+    ) -> None:
         """Continue a fully paired root Work on the current public composition."""
         assert self.transcript is not None
         unobserved_round = self._unobserved_tool_round()
@@ -421,6 +469,9 @@ class WorkSession:
             and all(image.source in {"history", "workspace", "tool"} for image in message.images)
         )
         self.transcript = initial
+        self.prior_manifest = None
+        self.cutover_initial = None
+        self.settling_contract = None
         for message in selected_media:
             self.transcript.append(message)
         for message in unobserved_round:
@@ -428,7 +479,7 @@ class WorkSession:
         self.uses_recovery_transcript = False
         self.source_guard = None
         self.progress.setdefault("chain_links", []).append(
-            {"from": previous_chain, "to": initial.chain_id, "reason": "business_resume"}
+            {"from": previous_chain, "to": initial.chain_id, "reason": reason}
         )
         # Protocol objects remain the evidence owner. Historical full
         # outputs are no longer a second copy of current working data.
@@ -544,7 +595,9 @@ class WorkSession:
         cursor = 0
         while page := await self.task_inputs(after_id=cursor):
             task_inputs.extend(
-                item for item in page if item.get("event_id") not in self.public_event_ids
+                item
+                for item in page
+                if item["event_id"] not in self.public_event_ids or item.get("assigned")
             )
             cursor = page[-1]["input_id"]
         note = await visible_context_note(self.control)
@@ -677,6 +730,7 @@ class WorkSession:
                             inputs.c.generation == self.control.lease.generation,
                             inputs.c.state.in_(("staged", "consumed")),
                             inputs.c.kind == "message",
+                            self.control.repository._business_input_clause(),
                             inputs.c.id > after_id,
                             func.json_extract(inputs.c.payload_json, "$.signal").is_(None),
                         )
@@ -695,6 +749,10 @@ class WorkSession:
                 "source_key": row["source_key"],
                 "text": payload.get("text", ""),
             }
+            # One event can carry several instructions. Its appearance in
+            # public history does not convey this Work's explicit assignment.
+            if payload.get("origin") == "work_reply" and item["text"] != payload.get("source_text"):
+                item["assigned"] = True
             result.append(item)
         return result
 
@@ -807,6 +865,63 @@ class WorkSession:
         assert self.transcript is not None
         return direct_operation_id(self.transcript.chain_id, self.sequence, call_id)
 
+    async def _check_original_admission(
+        self, calls: list[dict[str, Any]] | tuple[dict[str, str], ...], chain: str, sequence: int
+    ) -> None:
+        """Direct calls can precede a successful start, even in one response."""
+        assert self.control.current is not None
+        checkpoint = json.loads(self.control.current["checkpoint_json"])
+        if self.control.lease.work_id or checkpoint.get("admission") == "host_execution":
+            return
+        for index, call in enumerate(calls):
+            if call["name"] not in {"manage_task", "task_control"}:
+                continue
+            try:
+                args = json.loads(call.get("arguments", ""))
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(args, dict) or args.get("action") not in {"start", "accept"}:
+                continue
+            key = direct_operation_id(chain, sequence, call["id"])
+            if checkpoint.get("admission_call") == key and self.uses_recovery_transcript:
+                # This exact paid response admitted the owner. Its remaining
+                # starts still refer to the same user event after a restart.
+                self.control.admission_calls = tuple(
+                    ToolCall(item["id"], ToolFunction(item["name"], item["arguments"]))
+                    for item in calls
+                )
+            if await self.journal.effect_state(key) == "accepted":
+                self.before_admission = {prior["id"] for prior in calls[:index]}
+                return
+
+    async def pending_dispatch(self, call: dict[str, Any], key: str) -> bool:
+        """Only a missing post-admission effect or an unspent T1 may run."""
+        if "readonly_result_key" in call:
+            return False
+        state = await self.journal.effect_state(key)
+        if state is None:
+            return call["id"] not in self.before_admission
+        assert self.control.current is not None
+        return state == "prepared" and await self.control.repository.undispatched_intent(
+            self.control.current["id"], key
+        )
+
+    async def finish_cutover(self) -> None:
+        if self.cutover_initial is not None:
+            await self.rebase_business(self.cutover_initial, reason="contract_changed")
+            await self._append_business_material()
+
+    def declaration_hashes(self, calls: tuple[ToolCall, ...]) -> dict[str, str]:
+        """Ignore help edits, retain schemas, Host policy and plugin bindings."""
+        names = {call.function.name for call in calls}
+        return {
+            tool.name: hashlib.sha256(
+                repr((replace(tool, description=""), self.plugin_contracts.get(tool.name))).encode()
+            ).hexdigest()
+            for tool in self.definitions
+            if tool.name in names
+        }
+
     def paired_call_ids(self) -> set[str]:
         """Read only this response's pairing; Provider IDs may repeat later."""
         from yuki.domain.messages import ProviderContinuation
@@ -824,7 +939,14 @@ class WorkSession:
                 paired.add(entry.tool_call_id)
         return paired
 
-    async def _pending_result_key(self, call: dict[str, Any], original: str) -> str:  # noqa: C901
+    async def _pending_result_key(  # noqa: C901
+        self,
+        call: dict[str, Any],
+        original: str,
+        *,
+        chain_id: str | None = None,
+        sequence: int | None = None,
+    ) -> str:
         """Follow only a Host-persisted readonly link owned by this original Work."""
         key = call.get("readonly_result_key")
         if key is None:
@@ -832,6 +954,8 @@ class WorkSession:
         if not isinstance(key, str) or not key:
             raise JournalUnavailable("work_readonly_reuse_corrupt")
         assert self.transcript is not None
+        expected_chain = self.transcript.chain_id if chain_id is None else chain_id
+        maximum = self.sequence if sequence is None else sequence
         hashed = key.startswith("invocation:v1:")
         try:
             if hashed:
@@ -842,10 +966,10 @@ class WorkSession:
                 # Provider IDs after these two Host fields stay opaque. The
                 # current alias may itself use a hash, so read its trusted
                 # chain/sequence from the restored journal, not its key text.
-                chain, sequence, identity = key.split(":", 2)
+                chain, original_sequence, identity = key.split(":", 2)
                 if (
-                    chain != self.transcript.chain_id
-                    or not 0 <= int(sequence) <= self.sequence
+                    chain != expected_chain
+                    or not 0 <= int(original_sequence) <= maximum
                     or not identity
                 ):
                     raise ValueError("invalid readonly source")
@@ -881,9 +1005,9 @@ class WorkSession:
                 or metadata.get("version") != 1
                 or metadata.get("operation_id") != key
                 or metadata.get("owner_execution_id") != self.control.current["id"]
-                or metadata.get("chain_id") != self.transcript.chain_id
+                or metadata.get("chain_id") != expected_chain
                 or type(metadata.get("request_sequence")) is not int
-                or not 0 <= metadata["request_sequence"] <= self.sequence
+                or not 0 <= metadata["request_sequence"] <= maximum
                 or not isinstance(metadata.get("provider_call_id"), str)
                 or not metadata["provider_call_id"]
                 or direct_operation_id(
@@ -971,13 +1095,21 @@ class WorkSession:
             }
             for call in calls
         ]
+        pending_metadata: dict[str, Any] = (
+            {"presented_events": sorted(self.control.presented_events)} if self.pending else {}
+        )
+        if self.pending and self.manifest_revision:
+            pending_metadata["pending_manifest"] = {
+                "revision": self.manifest_revision,
+                "declarations": self.declaration_hashes(calls),
+            }
         try:
             while True:
                 try:
                     await self.journal.save(
                         self.control.lease,
                         work_id,
-                        self.contract,
+                        self.settling_contract or self.contract,
                         self.transcript,
                         phase=phase,
                         pending=self.pending,
@@ -987,6 +1119,7 @@ class WorkSession:
                         source_guard=self.source_guard,
                         source_actor_person_id=self.control.source.actor_person_id,
                         metadata={
+                            **pending_metadata,
                             "sequence": self.sequence,
                             "event_ids": list(
                                 dict.fromkeys(self.event_ids[:1] + self.event_ids[-255:])

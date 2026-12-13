@@ -588,7 +588,9 @@ class ChatService:
         event_id: int,
         *,
         admission: PreparedOrdinaryAdmission | None = None,
+        direct: bool = False,
         prepare_source: Callable[[], Awaitable[PreparedOrdinaryAdmission | None]] | None = None,
+        prepare_reply_media: Callable[[], Awaitable[str]] | None = None,
     ) -> int | None:
         from yuki.runtime.work_wait import WorkWaitRepository
 
@@ -609,13 +611,16 @@ class ChatService:
                 event_id,
                 on_delivery=publish if admission else None,
                 prepare_source=prepare if prepare_source is not None else None,
+                prepare_reply_media=prepare_reply_media,
             )
         if match is not None and match.kind == "reply":
             return match.input_id
         matched = match.input_id if match is not None else None
         if prepare_source is not None and admission is None:
             return None
-        if matched is not None and matched > 0:
+        # A wait may opt into observing the conversation. Otherwise a passive
+        # group message never becomes work merely because the author is busy.
+        if not direct or (matched is not None and matched > 0):
             return matched
         control = self.runtime.bindings.get(conversation_key)
         if control is None or control.current is None:
@@ -639,6 +644,7 @@ class ChatService:
                 event_id=event_id,
                 work_id=control.current["id"],
                 ready=False,
+                foreground=True,
             )
         except WorkCapacityError:
             # Preserve a partial wait match when mailbox capacity is unavailable.
@@ -676,6 +682,7 @@ class ChatService:
         turn_token: TurnToken | None = None,
         turn_snapshot: ConversationTurnSnapshot | None = None,
         ordinary_inputs: OrdinaryContextReader | None = None,
+        direct: bool = False,
     ) -> int:
         """Coalesce unowned chat retries; accepted work keeps its own recovery."""
         with self.runtime.executions.track():
@@ -685,6 +692,7 @@ class ChatService:
                 turn_token=turn_token,
                 turn_snapshot=turn_snapshot,
                 ordinary_inputs=ordinary_inputs,
+                direct=direct,
             )
             return await self._respond(inbound, identity, profile, content, sender, **arguments)
 
@@ -701,6 +709,7 @@ class ChatService:
         turn_token: TurnToken | None = None,
         turn_snapshot: ConversationTurnSnapshot | None = None,
         ordinary_inputs: OrdinaryContextReader | None = None,
+        direct: bool = False,
     ) -> int:
         """Run one ordered Agent turn and return the sent message count."""
 
@@ -771,6 +780,7 @@ class ChatService:
                         f"event:{inbound.conversation_id}:{turn_snapshot.trigger_event_id}"
                     )
                     work_source = MessageWorkSource(
+                        direct=direct,
                         actor_user_id=inbound.sender.user_id,
                         actor_person_id=inbound.person_id,
                         principal_kind="person",

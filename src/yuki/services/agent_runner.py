@@ -478,6 +478,12 @@ class AgentRunner:
             ToolCall(item["id"], ToolFunction(item["name"], item["arguments"])) for item in pending
         )
         paired = session.paired_call_ids()
+        prior = session.prior_manifest
+        if prior:
+            # Keep the original invocation identity. The backend still uses
+            # today's actor, authority and declarations for actual execution.
+            runtime = replace(runtime, manifest_revision=prior["revision"])
+        current = session.declaration_hashes(calls) if prior else {}
         results = []
         facts: dict[str, dict[str, Any]] = {}
 
@@ -486,7 +492,11 @@ class AgentRunner:
             capture = ResultCapture("", key)
             token = current_result_capture.set(capture)
             try:
-                return await session.journal.effect_result(key, original_tool=call.function.name)
+                return await session.journal.effect_result(
+                    key,
+                    original_tool=call.function.name,
+                    direct_source=control if call.id in session.before_admission else None,
+                )
             finally:
                 current_result_capture.reset(token)
                 if capture.evidence is not None:
@@ -495,15 +505,26 @@ class AgentRunner:
         for item in pending:
             call = ToolCall(item["id"], ToolFunction(item["name"], item["arguments"]))
             key = await session._pending_result_key(item, session.call_key(call.id))
-            if call.id in paired:
+            if call.id in paired or not await session.pending_dispatch(item, key):
                 result = await recorded(call, key)
-            elif "readonly_result_key" not in item and (
-                await session.journal.effect_state(key) is None
-                or (
-                    control.current is not None
-                    and await control.repository.undispatched_intent(control.current["id"], key)
-                )
-            ):
+            else:
+                if prior and current.get(call.function.name) != prior["declarations"].get(
+                    call.function.name
+                ):
+                    # This call has no dispatch marker. The new declaration
+                    # does not describe what the original provider selected.
+                    result = json.dumps(
+                        {
+                            "ok": False,
+                            "executed": False,
+                            "status": "not_dispatched",
+                            "error": "tool_contract_changed",
+                            "message": "工具合同已变化，原调用未派发。按当前工具继续判断。",
+                        },
+                        ensure_ascii=False,
+                    )
+                    results.append((call, result, False))
+                    continue
                 coordinated = await self._execute_tool_batch(
                     (call,),
                     tools,
@@ -517,8 +538,6 @@ class AgentRunner:
                 if fact is not None:
                     facts[call.id] = fact
                     control.observe_evidence(fact)
-            else:
-                result = await recorded(call, key)
             results.append((call, result, True))
 
         results = list(self._budget_tool_media(tuple(results), transcript, runtime, tools, facts))
@@ -527,6 +546,7 @@ class AgentRunner:
                 transcript.append_result(call.id, result)
         transcript.append_tool_media(tuple((call.id, result) for call, result, _ in results))
 
+        await session.finish_cutover()
         await session.save("paired")
 
     async def _execute_control_call(
@@ -591,9 +611,24 @@ class AgentRunner:
         session = getattr(control, "session", None)
         if session is not None and batch_calls is None:
             session.pending_readonly_keys = {}
+        if (
+            control is not None
+            and control.current is None
+            and batch_calls
+            and control.admission_calls == batch_calls
+            and any(
+                c.function.name not in WORK_CONTROL_NAMES and c.function.name != "send"
+                for c in calls
+            )
+        ):
+            # A preceding explicit start/resume may have failed. Never dispatch
+            # the next business segment on the strength of a requested control.
+            await control.admit_business_segment(tools, runtime, batch_calls)
 
         async def save_response() -> None:
-            if session is not None:
+            # A paid response being settled already has a durable checkpoint.
+            # A second interruption must reload its original declaration.
+            if session is not None and session.cutover_initial is None:
                 await session.save("response", batch_calls if batch_calls is not None else calls)
 
         if batch_calls is None and BatchPlan.prepare(calls).conflicting_ids:
@@ -736,8 +771,7 @@ class AgentRunner:
                 continue
             unique_calls.append(call)
 
-        if session is not None:
-            await session.save("response", batch_calls if batch_calls is not None else calls)
+        await save_response()
         coordinated = await self._tool_coordinator.execute_batch(
             tuple(unique_calls),
             tools,

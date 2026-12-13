@@ -1,0 +1,94 @@
+{
+  "cases": [
+    {
+      "admitted_to": "A",
+      "fixture": "distinct_triggers",
+      "last_updated": "A",
+      "misrouted": false,
+      "quoted_receipt_owner": "A",
+      "states": {
+        "A": "queued",
+        "B": "waiting_user"
+      }
+    },
+    {
+      "admitted_to": "B",
+      "fixture": "distinct_triggers",
+      "last_updated": "A",
+      "misrouted": false,
+      "quoted_receipt_owner": "B",
+      "states": {
+        "A": "waiting_user",
+        "B": "queued"
+      }
+    },
+    {
+      "admitted_to": "A",
+      "fixture": "distinct_triggers",
+      "last_updated": "B",
+      "misrouted": false,
+      "quoted_receipt_owner": "A",
+      "states": {
+        "A": "queued",
+        "B": "waiting_user"
+      }
+    },
+    {
+      "admitted_to": "B",
+      "fixture": "distinct_triggers",
+      "last_updated": "B",
+      "misrouted": false,
+      "quoted_receipt_owner": "B",
+      "states": {
+        "A": "waiting_user",
+        "B": "queued"
+      }
+    },
+    {
+      "admitted_to": "A",
+      "fixture": "future_split",
+      "last_updated": "A",
+      "misrouted": false,
+      "quoted_receipt_owner": "A",
+      "states": {
+        "A": "queued",
+        "B": "waiting_user"
+      }
+    },
+    {
+      "admitted_to": "A",
+      "fixture": "future_split",
+      "last_updated": "A",
+      "misrouted": true,
+      "quoted_receipt_owner": "B",
+      "states": {
+        "A": "queued",
+        "B": "waiting_user"
+      }
+    },
+    {
+      "admitted_to": "B",
+      "fixture": "future_split",
+      "last_updated": "B",
+      "misrouted": true,
+      "quoted_receipt_owner": "A",
+      "states": {
+        "A": "waiting_user",
+        "B": "queued"
+      }
+    },
+    {
+      "admitted_to": "B",
+      "fixture": "future_split",
+      "last_updated": "B",
+      "misrouted": false,
+      "quoted_receipt_owner": "B",
+      "states": {
+        "A": "waiting_user",
+        "B": "queued"
+      }
+    }
+  ],
+  "future_split": "One trigger, two admission keys. Current ordinary start cannot create this pair.",
+  "scope": "Synthetic QQ private SQLite fixture, internal quote through mailbox publication."
+}

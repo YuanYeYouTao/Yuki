@@ -56,7 +56,7 @@ async def test_short_state_cannot_write_under_obsolete_or_closed_execution(
         work_control=owner.control,
     )
     control_type = type(owner.control)
-    pending = control_type.has_pending_business_inputs
+    pending = control_type.has_interrupting_inputs
     checks = 0
 
     async def pending_then_expire(control):
@@ -76,7 +76,7 @@ async def test_short_state_cannot_write_under_obsolete_or_closed_execution(
                 )
         return result
 
-    monkeypatch.setattr(control_type, "has_pending_business_inputs", pending_then_expire)
+    monkeypatch.setattr(control_type, "has_interrupting_inputs", pending_then_expire)
     call = ToolCall(
         "short-state",
         ToolFunction("set_short_note", json.dumps({"slot": 1, "text": "actual write"})),

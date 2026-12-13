@@ -547,7 +547,13 @@ async def test_f16_self_started_turn_belongs_to_the_delegation_that_owns_the_pro
         instance, session_id = await directory(bridge)
         async with accepted_work(bridge) as control:
             identity, operation = await _delegate(bridge, control, instance, session_id)
+            # A new native process in another workspace has its own session. A true
+            # takeover of the first session is covered in test_delegation_ownership_e2e.
+            original = computer.native_session
+            computer.native_session = "other-workspace"
             other, other_op = await _delegate(bridge, control, instance, key="call-other", cwd="/o")
+            computer.native_session = original
+            assert other_op.session_id != operation.session_id
             await computer.event(operation.id, "completed", {"status": "completed", "text": "ok"})
             assert (await _row(bridge, identity))["state"] == "completed"
             await _set_state(bridge, control.current["id"], "waiting_external")

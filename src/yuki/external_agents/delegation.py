@@ -10,13 +10,14 @@ original conversation for an observation.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from datetime import UTC
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from sqlalchemy import ColumnElement, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -195,6 +196,26 @@ class Delegations:
         )
         return str(bound) if bound is not None else None
 
+    @classmethod
+    async def can_follow(cls, session: AsyncSession, owner: AgentOperationModel) -> bool:
+        """Only the original, still attached session owner can start a follow-up."""
+        current = await session.get(AgentOperationModel, owner.id)
+        if current is None or current.detached_at is not None:
+            return False
+        if owner.session_id is None:
+            return True
+        holder = await cls.session_owner(session, owner.session_id)
+        if holder is not None and holder != owner.work_id:
+            return False
+        latest = await session.scalar(_session_input(owner.session_id))
+        if latest is None:
+            return True
+        return bool(
+            latest.work_id == owner.work_id
+            and json.loads(latest.source_json).get("delegation_parent_id")
+            == json.loads(owner.source_json).get("delegation_parent_id")
+        )
+
     async def executor(self, work_id: str) -> dict[str, Any] | None:
         async with self.database.read_session() as reader:
             return await executor_of(reader, work_id)
@@ -222,9 +243,23 @@ class Delegations:
         )
         if record is None or record["state"] in TERMINAL:
             return  # Late facts never revive an ended record.
+        if record["state"] == "suspended" and not final_receipt(state):
+            # The original fact remains on the execution. Resume reads pending
+            # decisions again without sending another prompt or opening a new turn.
+            return
+        parent_id = json.loads(operation.source_json).get("delegation_parent_id")
+        if parent_id and parent_id != record["parent_work_id"]:
+            return
+        scope = (
+            hashlib.sha256(
+                json.dumps([operation.id, payload.get("connection_id"), request_key]).encode()
+            ).hexdigest()
+            if request_key is not None
+            else None
+        )
         if executor["relationship"] == "observe":
             await self._observed(
-                session, record, executor, kind, payload, state, card, event_id, request_key
+                session, record, executor, kind, payload, state, card, event_id, scope
             )
             return
         now = time.time()
@@ -241,7 +276,7 @@ class Delegations:
             await self._tell_parent(
                 session,
                 record,
-                f"delegation:{record['id']}:request:{request_key or event_id}"[:256],
+                f"delegation:{record['id']}:{scope}:request:{request_key or event_id}"[:256],
                 card,
             )
             return
@@ -378,7 +413,7 @@ class Delegations:
             return
         record = (await session.execute(select(work).where(work.c.id == last))).mappings().first()
         executor = await executor_of(session, last)
-        if record is None or executor is None:
+        if record is None or executor is None or record["state"] == "suspended":
             return
         observe = executor["relationship"] == "observe"
         payload = event["payload"]
@@ -407,7 +442,7 @@ class Delegations:
             .mappings()
             .first()
         )
-        if record is None or record["state"] in TERMINAL:
+        if record is None or record["state"] in TERMINAL or record["state"] == "suspended":
             return
         executor = await executor_of(session, record["id"])
         await session.execute(
@@ -447,7 +482,7 @@ class Delegations:
         )
 
     async def _tell_parent(
-        self, session: AsyncSession, record: Any, source_key: str, card: str
+        self, session: AsyncSession, record: Any, source_key: str, card: str, *, wake: bool = True
     ) -> None:
         """Deliver a card to the parent as the child's own question would be."""
         parent_id = record["parent_work_id"]
@@ -476,7 +511,11 @@ class Delegations:
             .returning(inputs.c.id)
         )
         # A suspended or ended parent keeps the card without being revived (§4.6).
-        if created is None or parent["state"] not in {"waiting_external", "waiting_user"}:
+        if (
+            not wake
+            or created is None
+            or parent["state"] not in {"waiting_external", "waiting_user"}
+        ):
             return
         await session.execute(
             update(waits)
@@ -550,6 +589,8 @@ class Delegations:
 
     async def _notice(self, session: AsyncSession, record: Any, key: str, card: str) -> None:
         """One ordinary Main in the original conversation tells the user (no loop here)."""
+        if record["state"] == "suspended":
+            return
         source = parse_work_source(record["source_json"]).for_notice(record["id"])
         source_key = f"observe-notice:{record['id']}:{key}"[:256]
         identity = str(uuid5(NAMESPACE_URL, f"yuki:{source_key}"))
@@ -757,63 +798,71 @@ def operation_entry(item: AgentOperationModel) -> dict[str, Any]:
     return {key: value for key, value in entry.items() if value is not None}
 
 
-async def last_holder(reader: AsyncSession, session_id: str) -> str | None:
-    """The delegation or observation record that most recently acted on this session.
-
-    Answering a request (``respond``) acts on the holder's own wait; it never makes
-    the answering record the holder.
-    """
-    return await reader.scalar(
-        select(AgentOperationModel.work_id)
+def _session_input(
+    session_id: str, *, observations: bool = False
+) -> Select[tuple[AgentOperationModel]]:
+    """The input which acquired this session. Late controls never acquire it."""
+    query = (
+        select(AgentOperationModel)
         .join(children, children.c.work_id == AgentOperationModel.work_id)
         .where(
             AgentOperationModel.session_id == session_id,
-            AgentOperationModel.action != "respond",
+            AgentOperationModel.action.in_(("prompt", "queue", "watch")),
             children.c.executor_json.is_not(None),
         )
-        .order_by(AgentOperationModel.created_at.desc())
+        .order_by(AgentOperationModel.created_at.desc(), AgentOperationModel.id.desc())
         .limit(1)
     )
+    if not observations:
+        query = query.where(
+            func.json_extract(children.c.executor_json, "$.relationship") != "observe"
+        )
+    return query
+
+
+async def last_holder(reader: AsyncSession, session_id: str) -> str | None:
+    """Last delegation or observation, independent of responses and old detaches."""
+    live = await Delegations.session_owner(reader, session_id)
+    if live is not None:
+        return live
+    holder = await reader.scalar(_session_input(session_id, observations=True))
+    return holder.work_id if holder else None
 
 
 async def release_in_effect(reader: AsyncSession, session_id: str) -> AgentOperationModel | None:
-    """The release that still governs this session, if any (#645).
+    """A release governs only the session input it actually detaches (#645).
 
-    The latest detach carrying ``release``, unless a record that can answer (a
-    delegation or takeover, not an observation) gave the session input after it: a
-    resume of the same record or another delegation ends it. Answers, including the
-    release's own, and observations never do. A release detach is registered before
-    it is sent, and a connector turns a wait unowned only after it arrives.
+    A late detach of a previous prompt cannot give back a later prompt, even
+    on the same record. Observations never acquire the right to answer.
     """
-    release = (
-        await reader.scalars(
-            select(AgentOperationModel)
-            .where(
-                AgentOperationModel.session_id == session_id,
-                AgentOperationModel.action == "detach",
-                func.json_extract(AgentOperationModel.command_json, "$.arguments.release") == 1,
-            )
-            .order_by(AgentOperationModel.created_at.desc(), AgentOperationModel.id.desc())
-            .limit(1)
-        )
-    ).first()
-    if release is None:
+    current = await reader.scalar(_session_input(session_id))
+    if current is None:
         return None
-    relationship = func.coalesce(
-        func.json_extract(children.c.executor_json, "$.relationship"), "delegate"
-    )
-    later = await reader.scalar(
-        select(AgentOperationModel.id)
-        .join(children, children.c.work_id == AgentOperationModel.work_id)
+    live = await Delegations.session_owner(reader, session_id)
+    if live is not None and live != current.work_id:
+        return None
+    result: AgentOperationModel | None = await reader.scalar(
+        select(AgentOperationModel)
         .where(
             AgentOperationModel.session_id == session_id,
-            AgentOperationModel.action.in_(("prompt", "queue", "steer", "watch")),
-            AgentOperationModel.created_at > release.created_at,
-            relationship != "observe",
+            AgentOperationModel.action == "detach",
+            AgentOperationModel.work_id == current.work_id,
+            func.json_extract(AgentOperationModel.command_json, "$.arguments.release") == 1,
+            func.json_extract(AgentOperationModel.command_json, "$.arguments.operation_id")
+            == current.id,
         )
+        .order_by(AgentOperationModel.created_at.desc(), AgentOperationModel.id.desc())
         .limit(1)
     )
-    return release if later is None else None
+    return result
+
+
+async def holds_session_wait(reader: AsyncSession, session_id: str, identity: str) -> bool:
+    """An unanswered session wait belongs to its actual holder or to the release."""
+    return (
+        await last_holder(reader, session_id) == identity
+        and await release_in_effect(reader, session_id) is None
+    )
 
 
 async def release_reference(reader: AsyncSession, row: AgentOperationModel) -> bool:
@@ -859,7 +908,7 @@ async def release_answer(reader: AsyncSession, row: AgentOperationModel) -> bool
     ):
         return False
     release = await release_in_effect(reader, row.session_id)
-    return release is not None and release.work_id == row.work_id
+    return release is not None and release.id == json.loads(row.source_json)["release_operation_id"]
 
 
 async def waiting_on_parent(reader: AsyncSession, work_id: str) -> list[dict[str, Any]]:
@@ -869,6 +918,14 @@ async def waiting_on_parent(reader: AsyncSession, work_id: str) -> list[dict[str
     observation's waits are handled at the native terminal and are never included.
     """
     executor = await executor_of(reader, work_id)
+    if executor is None:
+        record = await reader.scalar(
+            select(AgentOperationModel.work_id).where(AgentOperationModel.run_id == work_id)
+        )
+        if record is None:
+            return []
+        work_id = record
+        executor = await executor_of(reader, record)
     if executor is None or executor["relationship"] == "observe":
         return []
     state = await reader.scalar(select(work.c.state).where(work.c.id == work_id))
@@ -917,13 +974,13 @@ async def pending_requests(
         )
     )
     answered = await _answered(reader, AgentOperationModel.work_id == work_id)
-    pending: dict[str, dict[str, Any]] = {}
+    pending: dict[tuple[str, str, str], dict[str, Any]] = {}
     for identity, kind, payload_json, created, operation_id in rows:
         payload = json.loads(payload_json).get("payload") or {}
         if not isinstance(payload, dict):
             continue
         if kind in _REQUESTS:
-            native = str(payload.get("native_request_id"))
+            native = _request_identity(operation_id, payload)
             if native in answered:
                 continue
             pending[native] = {
@@ -937,10 +994,17 @@ async def pending_requests(
                 "answer_at": "native_terminal" if relationship == "observe" else "yuki_or_user",
             }
         elif (resolved := resolution_key(payload)) is not None:
-            pending.pop(resolved, None)
+            for key in list(pending):
+                if (
+                    key[0] == operation_id
+                    and key[2] == resolved
+                    and ("connection_id" not in payload or key[1] == str(payload["connection_id"]))
+                ):
+                    pending.pop(key)
+    requests = list(pending.values())
     if relationship != "observe":
-        pending.update(await _unowned_waits(reader, work_id, answered))
-    return list(pending.values())
+        requests.extend((await _unowned_waits(reader, work_id)).values())
+    return requests
 
 
 def answer_taken() -> ColumnElement[bool]:
@@ -958,20 +1022,26 @@ def answer_taken() -> ColumnElement[bool]:
     )
 
 
-async def _answered(reader: AsyncSession, scope: ColumnElement[bool]) -> set[str]:
-    return {
-        str(json.loads(command).get("arguments", {}).get("native_request_id"))
-        for command in await reader.scalars(
-            select(AgentOperationModel.command_json).where(
-                scope, AgentOperationModel.action == "respond", answer_taken()
-            )
+def _request_identity(operation_id: str, payload: dict[str, Any]) -> tuple[str, str, str]:
+    return operation_id, str(payload.get("connection_id")), str(payload.get("native_request_id"))
+
+
+async def _answered(reader: AsyncSession, scope: ColumnElement[bool]) -> set[tuple[str, str, str]]:
+    commands = await reader.scalars(
+        select(AgentOperationModel.command_json).where(
+            scope, AgentOperationModel.action == "respond", answer_taken()
         )
+    )
+    return {
+        _request_identity(arguments.get("operation_id", ""), arguments)
+        for command in commands
+        for arguments in [json.loads(command).get("arguments", {})]
     }
 
 
 async def _unowned_waits(
-    reader: AsyncSession, work_id: str, answered: set[str]
-) -> dict[str, dict[str, Any]]:
+    reader: AsyncSession, work_id: str
+) -> dict[tuple[str, str, str], dict[str, Any]]:
     """Waits no operation received on the sessions this record held (deny only).
 
     Read through the session index (migration 0159), never by scanning payloads.
@@ -991,11 +1061,13 @@ async def _unowned_waits(
         ).all()
     )
     # The parent's deny of such a wait names the session, not one of this record's operations.
-    answered = answered | await _answered(
+    answered = await _answered(
         reader, AgentOperationModel.session_id.in_([row[0] for row in sessions])
     )
-    waits_found: dict[str, dict[str, Any]] = {}
-    for _, instance_id, native_session in sessions:
+    waits_found: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for session_id, instance_id, native_session in sessions:
+        if not await holds_session_wait(reader, session_id, work_id):
+            continue
         rows = (
             await reader.execute(
                 select(
@@ -1017,7 +1089,7 @@ async def _unowned_waits(
             if not isinstance(payload, dict):
                 continue
             if kind in _REQUESTS and payload.get("unowned") is True:
-                native = str(payload.get("native_request_id"))
+                native = _request_identity("", payload)
                 if native not in answered:
                     waits_found[native] = {
                         "permission_id": str(identity),
@@ -1028,7 +1100,11 @@ async def _unowned_waits(
                         "answer_at": "deny_only",
                     }
             elif (resolved := resolution_key(payload)) is not None:
-                waits_found.pop(resolved, None)
+                for key in list(waits_found):
+                    if key[2] == resolved and (
+                        "connection_id" not in payload or key[1] == str(payload["connection_id"])
+                    ):
+                        waits_found.pop(key)
     return waits_found
 
 

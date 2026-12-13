@@ -224,8 +224,11 @@ class WorkScheduler:
     async def dispatch_once(self) -> list[asyncio.Task[None]]:  # noqa: C901
         """Maintain, select and dispatch without waiting for any resume to finish."""
 
+        from yuki.runtime.foreground import repair_foreground
+
         with self._timed("repair_inputs"):
             await self.repository.repair_abandoned_inputs(PROCESS_ID)
+            await repair_foreground(self.repository)
         maintenance: list[tuple[str, Callable[[], Awaitable[object]]]] = []
         if time.monotonic() - self._last_reclaim > 600:
             self._last_reclaim = time.monotonic()

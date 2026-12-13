@@ -321,6 +321,8 @@ async def test_signal_with_visible_anchor_keeps_wait_payload(database) -> None:
             "payload_json": json.dumps({"text": "原文"}),
         },
     ]
+    for row in rows:
+        row["disposition"] = None
     repository = _Repository(database, rows)
 
     class _Control(WorkControl):

@@ -236,7 +236,7 @@ class MainAgentBackend(AgentToolBackend):
             name != "send"
             and control is not None
             and self.is_side_effecting(name, arguments_json, runtime)
-            and await control.has_pending_business_inputs()
+            and await control.has_interrupting_inputs()
         ):
             return _refused_result(name, "new_input_before_execution")
 
@@ -247,11 +247,7 @@ class MainAgentBackend(AgentToolBackend):
 
             work = current_work_control.get()
             if work is not None:
-                if name != "send":
-                    await work.validate()
-                if not await work.repository.valid(work.lease):
-                    raise TurnSupersededError("work activation changed")
-                if name != "send" and await work.has_pending_business_inputs():
+                if name != "send" and await work.has_interrupting_inputs():
                     return ToolExecutionResult(
                         ok=False,
                         data={"executed": False},
@@ -260,6 +256,10 @@ class MainAgentBackend(AgentToolBackend):
                         retryable=True,
                         mutation_committed=False,
                     )
+                if name != "send":
+                    await work.validate()
+                if not await work.repository.valid(work.lease):
+                    raise TurnSupersededError("work activation changed")
             return await action()
 
         if self._runtime.tools_closed:

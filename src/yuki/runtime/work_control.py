@@ -37,8 +37,9 @@ from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_budget_schema import budgets
 from yuki.runtime.work_management import WorkManagementError, manage_work
+from yuki.runtime.work_query_schema import user_request_root
 from yuki.runtime.work_repository import WorkConflict, WorkLease, WorkRepository
-from yuki.runtime.work_schema_v1 import effects, work
+from yuki.runtime.work_schema_v1 import effects, inputs, work
 from yuki.runtime.work_source import WorkSource, parse_work_source
 from yuki.runtime.work_tree import budget_root_id, descendants
 from yuki.runtime.work_wait import WorkWaitRepository, normalize_conditions
@@ -70,6 +71,7 @@ ACCEPTED_ENDINGS = {
     "complete": "completed",
     "fail": "failed",
     "cancel": "cancelled",
+    "pause": "suspended",
     "need_input": "waiting_user",
     "wait": "waiting_external",
 }
@@ -81,12 +83,14 @@ _ERROR_MESSAGES = {
     "worker_already_registered": "子任务已经登记，直接推进；修改目标用 update。",
     "resume_requires_neutral_foreground": "当前已有任务；恢复另一项任务请在没有当前任务时调用。",
     "resume_work_not_authorized": "该任务已结束或无权恢复。",
+    "work_input_event_required": "有多个候选输入，请用 event_id 指明实际交办的那一条。",
     "work_already_active_use_update": "当前已有任务；同一目标用 update 修改，不重复 start。",
     "independent_work_requires_new_user_input": "只有新的用户消息才能另起一项独立任务。",
     "independent_work_source_invalid": "找不到能另起任务的新用户消息。",
     "waiting_requires_owned_execution": "for 中的 run 必须是自己的子任务或自己运行的命令 id。",
     "wait_time_requires_timezone": "at 和 deadline 必须是带时区的 ISO-8601 时间。",
     "invalid_wait_time": "at 和 deadline 必须是带时区的 ISO-8601 时间。",
+    "wait_question_unavailable": "请用当前任务已送达的问题事件 ID 登记等待。",
     "invalid_wait_delay": "seconds 必须是有限数字。",
     "subtask_requires_current_task": (
         "start_subtask 需要当前任务；先用 manage_task(action=start) 登记。"
@@ -217,6 +221,8 @@ def _wait_conditions(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             conditions.append({"kind": "owned_run", "run_id": value})
         elif key == "message":
             conditions.append({"kind": "conversation"})
+        elif key == "question_event_id":
+            conditions.append({"kind": "question", "question_event_id": value})
         elif key == "seconds":
             conditions.append({"kind": "time_due", "after_seconds": value})
         elif key == "at":
@@ -285,9 +291,14 @@ def work_control_tools() -> tuple[ChatTool, ...]:
             name="manage_task",
             result_cacheable=False,
             description=(
-                "登记或推进需要跨轮持续的任务。start 登记新目标；update 修改目标或保存 note；"
+                "start 逐项登记可单独交付的目标，一句可派生多项。"
+                "插话交办新事项时用 event_id 指明那条输入。原目标改要求或命名用 update。"
+                "临时问答不结束原目标，也不把其他工作的要求写进原目标。"
+                "采纳插话用 update 和 event_id。给另一工作补充用 resume、id、event_id 与 text。"
+                "用户要换地方跟进时查 get_tasks(id)，用 move 指定原 id 和真实 conversation_id。"
                 "finish 结束并可在 result 给出内部结果；fail、cancel 终止 id 指定的任务"
                 "（默认当前任务，text 写原因；对编码 Agent 子任务即取消原生回合并结束关系）；"
+                "pause 暂停指定任务及其 Yuki 工作者的自主推进，保留在途运行和等待；"
                 "resume 恢复 id 指定的任务，子任务可在 text 附新要求；"
                 "release 只结束对编码 Agent 子任务的拥有，在回合结束后交还会话，不取消原生"
                 "工作。对观察，cancel 与 release 都只是停止观察。"
@@ -301,15 +312,26 @@ def work_control_tools() -> tuple[ChatTool, ...]:
                         "enum": [
                             "start",
                             "update",
+                            "move",
                             "finish",
                             "fail",
                             "cancel",
+                            "pause",
                             "resume",
                             "release",
                         ],
                     },
                     "id": {"type": "string", "maxLength": 36},
                     "goal": string,
+                    "conversation_id": {"type": "string", "description": "move 选定本人私聊入口"},
+                    "previous_id": {
+                        "type": "string",
+                        "description": "从 get_tasks 读到的上次 move.id，首次省略",
+                    },
+                    "event_id": {
+                        "type": "integer",
+                        "description": "本次已看到的内部用户事件 ID。多条输入时选实际委托的那条。",
+                    },
                     "note": {
                         **note_schema,
                         "description": (
@@ -329,7 +351,8 @@ def work_control_tools() -> tuple[ChatTool, ...]:
             result_cacheable=False,
             description=(
                 "暂停当前任务，直到 for 中的信号到达再继续：run 等子任务或命令结束，"
-                "message 等当前会话的新消息，seconds 或 at 等到时间，plugin_event 等插件事件。"
+                "message 观察当前会话，question_event_id 等本人回复指定的已送达问题，"
+                "seconds 或 at 等到时间，plugin_event 等插件事件。"
                 "默认任一信号即唤醒，all=true 等全部；deadline 为最晚唤醒时间。"
             ),
             parameters={
@@ -350,6 +373,14 @@ def work_control_tools() -> tuple[ChatTool, ...]:
                                     "type": "object",
                                     "properties": {"message": {"const": True}},
                                     "required": ["message"],
+                                    "additionalProperties": False,
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "question_event_id": {"type": "integer", "minimum": 1}
+                                    },
+                                    "required": ["question_event_id"],
                                     "additionalProperties": False,
                                 },
                                 {
@@ -425,6 +456,10 @@ class WorkControl:
     protocol_recovery_preparation: ProtocolRecoveryPreparation | None = None
     tools_started: int = 0
     handoff_work_id: str | None = None
+    admission_calls: tuple[ToolCall, ...] = ()
+    # Events actually presented in this activation. Replaying a response also
+    # restores its source IDs from the durable journal.
+    presented_events: set[int] = field(default_factory=set)
     recovery_deferred: bool = False
     # Written only by record_exit, together with the row and ending it reports.
     outcome: ActivationOutcome | None = None
@@ -485,6 +520,26 @@ class WorkControl:
         if self.current is None:
             return []
         return await self.repository.pending(self.lease, work_id=self.current["id"])
+
+    def response_key(self) -> str | None:
+        if self.session is None or self.session.transcript is None:
+            return None
+        return f"{self.session.transcript.chain_id}:{self.session.sequence}"
+
+    async def pending_foreground_events(self) -> list[int]:
+        from yuki.runtime.foreground import pending_events
+
+        if self.current is None:
+            return []
+        async with self.repository.database.read_session() as reader:
+            return await pending_events(reader, self.current["id"])
+
+    async def has_interrupting_inputs(self) -> bool:
+        if self.current is None:
+            return False
+        return await self.repository.has_pending_business_inputs(
+            self.lease, self.current["id"], include_foreground=True
+        )
 
     async def has_pending_business_inputs(self) -> bool:
         if self.current is None:
@@ -606,8 +661,28 @@ class WorkControl:
             )
 
     async def complete_final(self, text: str, call_key: str) -> None:
-        """An ordinary final records the same completion decision as complete(result)."""
+        """A final for a temporary question ends that exchange, not the original goal."""
         await self.validate()
+        if self.presented_events and self.current is not None:
+            selection = (
+                inputs.c.work_id == self.current["id"],
+                inputs.c.event_id.in_(self.presented_events),
+                inputs.c.disposition.is_not(None),
+            )
+            async with self.repository.database.immediate_session() as writer:
+                await self.repository._assert_lease(writer, self.lease)
+                dispositions = set(
+                    await writer.scalars(select(inputs.c.disposition).where(*selection))
+                )
+                if "open" in dispositions:
+                    await writer.execute(
+                        update(inputs)
+                        .where(*selection, inputs.c.disposition == "open")
+                        .values(disposition="closed")
+                    )
+                if dispositions and "adopted" not in dispositions:
+                    self.ending = "foreground_yield"
+                    return
         await self._accept("complete", call_key, result=text)
 
     async def effect_evidence(self) -> list[dict[str, Any]]:
@@ -742,7 +817,11 @@ class WorkControl:
                         if isinstance(matched, dict):
                             matched.pop("text", None)
                             event_id = matched.get("event_id")
-                            if isinstance(event_id, int) and event_id not in ids:
+                            if (
+                                matched.get("kind") != "question"
+                                and isinstance(event_id, int)
+                                and event_id not in ids
+                            ):
                                 ids.append(event_id)
 
                     async with self.repository.database.read_session() as reader:
@@ -780,6 +859,7 @@ class WorkControl:
                     ]
                     text = json.dumps(signal, ensure_ascii=False)
                     if self.session is not None:
+                        self.presented_events.update(bodies)
                         self.session.event_ids.extend(
                             identity for identity in ids if identity in bodies
                         )
@@ -789,6 +869,9 @@ class WorkControl:
             signal_like = item["kind"] == "completion" or bool(payload.get("signal"))
             already_visible = (
                 not signal_like
+                and not (
+                    payload.get("origin") == "work_reply" and text != payload.get("source_text")
+                )
                 and item["event_id"] is not None
                 and (
                     item["event_id"] in observed_event_ids
@@ -810,6 +893,13 @@ class WorkControl:
                     f"{text}"
                 )
             )
+            if item["disposition"] == "open":
+                content = (
+                    f"[前台插话 event_id={item['event_id']}，尚未归入原目标。"
+                    "临时问题直接答复，修改原要求用 manage_task(update, event_id)，"
+                    "另立目标用 start。只答插话不会结束原目标。]\n"
+                    + ("" if already_visible else text)
+                )
             if size + len(content.encode()) > 8192 and selected:
                 break
             # This is a batching quantum, not permission to erase a user's
@@ -820,6 +910,7 @@ class WorkControl:
             if self.session is not None:
                 self.session.input_ids.append(item["id"])
                 if item["event_id"] is not None:
+                    self.presented_events.add(item["event_id"])
                     self.session.event_ids.append(item["event_id"])
                     self.session.public_event_ids.add(item["event_id"])
             images = await self.repository.input_images(item)
@@ -897,11 +988,26 @@ class WorkControl:
         if self.session is not None and not auxiliary:
             self.session.sequence += 1
 
-    async def admit_dispatch(self, key: str, *, charge: bool) -> bool:
+    async def admit_dispatch(self, key: str, *, charge: bool, call: ToolCall | None = None) -> bool:
         """Admit one tool dispatch; a charged one also counts toward this activation."""
         assert self.current is not None
+        answer = None
+        if call is not None and call.function.name == "send":
+            try:
+                arguments = json.loads(call.function.arguments)
+            except ValueError:
+                arguments = None
+            if isinstance(arguments, dict):
+                answer = arguments
+        check = call is not None and call.function.name not in WORK_CONTROL_NAMES
         admitted = await self.repository.admit_dispatch(
-            self.lease, self.current["id"], key, charge=charge
+            self.lease,
+            self.current["id"],
+            key,
+            charge=charge,
+            response_key=self.response_key() if check else None,
+            answer=answer,
+            presented=tuple(self.presented_events),
         )
         if admitted and charge:
             self.current["tool_calls"] += 1
@@ -1065,6 +1171,36 @@ class WorkControl:
                 self.lease, refreshed["id"], expected, note
             )
 
+    async def _destinations(self, identity: str) -> dict[str, Any]:
+        from yuki.runtime.work_moves import current_move, move_view, personal_destinations
+
+        if (
+            not self.source.actor_person_id
+            or self.source.origin != "user_message"
+            or self.lease.work_id
+        ):
+            return {}
+        async with self.repository.database.read_session() as reader:
+            choices = await personal_destinations(reader, self.source.actor_person_id)
+            entries = {choice["conversation_id"] for choice in choices}
+            if self.lease.conversation_id not in entries:
+                return {}
+            allowed = await reader.scalar(
+                select(work.c.id).where(
+                    work.c.id == identity,
+                    work.c.conversation_id.in_(entries),
+                    user_request_root(),
+                    same_person_condition(
+                        func.json_extract(work.c.source_json, "$.actor_person_id"),
+                        self.source.actor_person_id,
+                    ),
+                )
+            )
+            if not allowed:
+                return {}
+            location = await current_move(reader, identity)
+        return {"move": move_view(location) if location else None, "destinations": choices}
+
     async def _get_tasks(self, args: dict[str, Any]) -> dict[str, Any]:
         from yuki.runtime.work_queries import WorkQueries
 
@@ -1080,8 +1216,15 @@ class WorkControl:
             from yuki.external_agents.delegation import Delegations
 
             delegations = Delegations(self.repository.database)
+            native = {}
             async with self.repository.database.read_session() as reader:
-                card = await delegations.card(reader, identity)
+                if await reader.scalar(
+                    queries.native_access(self.source).where(work.c.id == identity)
+                ):
+                    native["card"] = await delegations.card(reader, identity)
+                    native["timeline"] = await delegations.timeline(
+                        reader, identity, int(cursor) if cursor else 0, limit
+                    )
             # A delegation record has no Yuki loop: its cursor pages its timeline only.
             row = await queries.get(
                 self.lease,
@@ -1089,7 +1232,7 @@ class WorkControl:
                 identity,
                 include_progress=True,
                 limit=limit,
-                cursor=None if card is not None else cursor,
+                cursor=None if native else cursor,
             )
             if row is None:
                 raise ValueError("work_not_found_or_not_authorized")
@@ -1098,13 +1241,11 @@ class WorkControl:
             else:
                 self.observed_revisions.pop(identity, None)
             view = task_view(row)
-            if card is not None:
-                view["card"] = card
-                async with self.repository.database.read_session() as reader:
-                    view["timeline"] = await delegations.timeline(
-                        reader, identity, int(cursor) if cursor else 0, limit
-                    )
-            if row["parent_work_id"] is not None and card is None:
+            if not row["parent_work_id"]:
+                view.update(await self._destinations(identity))
+            if native:
+                view.update(native)
+            elif row["parent_work_id"] is not None:
                 from yuki.runtime.subagent_tools import subtask_result
 
                 result = await subtask_result(self, identity)
@@ -1123,7 +1264,10 @@ class WorkControl:
             parent_work_id=args.get("parent"),
         )
         return {
-            "tasks": [task_view(row) for row in page["works"]],
+            "tasks": [
+                task_view(row) | ({"result_ref": row["result_ref"]} if "result_ref" in row else {})
+                for row in page["works"]
+            ],
             "next_cursor": page["next_cursor"],
         }
 
@@ -1133,7 +1277,15 @@ class WorkControl:
         action = args["action"]
         target = args.get("id")
         text = args.get("text")
-        if target is not None and action in {"cancel", "resume", "release"}:
+        if action == "move":
+            return await self._move(args, call_key, invocation)
+        if action == "resume" and target and args.get("event_id") is not None:
+            from yuki.runtime.work_replies import forward_input
+
+            if not text:
+                raise ValueError("work_input_text_required")
+            return await forward_input(self, target, args["event_id"], text, call_key)
+        if target is not None and action in {"cancel", "resume", "release", "pause"}:
             from yuki.external_agents.subtasks import manage_external, record_executor
 
             executor = await record_executor(self, target)
@@ -1170,7 +1322,7 @@ class WorkControl:
                 self.lease, self.source, target, local=True
             )
             if candidate is not None and await self._is_subtask(target):
-                # A subtask is a child Work: cancel it, or resume it with new requirements.
+                # An owned child keeps its own lease, inputs and resumption path.
                 from yuki.runtime.subagent_tools import manage_subtask
 
                 managed = await manage_subtask(
@@ -1183,9 +1335,9 @@ class WorkControl:
                 )
                 self.observed_revisions.pop(target, None)
                 return managed
-        if action in {"cancel", "fail", "resume"} and target is not None:
+        if action in {"cancel", "fail", "resume", "pause"} and target is not None:
             if (
-                action in {"cancel", "fail"}
+                action in {"cancel", "fail", "pause"}
                 and (self.current is None or target != self.current["id"])
             ) or (action == "resume" and self.current is not None and target != self.current["id"]):
                 from yuki.runtime.work_queries import WorkQueries
@@ -1255,7 +1407,7 @@ class WorkControl:
             return {"id": target, "status": "queued"}
         if action == "start":
             if self.current is not None:
-                return await self._queue_work(args)
+                return await self._queue_work(args, call_key, invocation)
             self.current = await self._admit_goal(args.get("goal"), call_key, invocation)
         elif self.current is None:
             raise ValueError("no_active_work")
@@ -1266,20 +1418,12 @@ class WorkControl:
                 from yuki.runtime.work_context_note import validate_note
 
                 note_plan = await validate_note(self, args["note"])
-            if goal is not None:
-                if not goal.strip():
-                    raise ValueError("work_goal_required")
-                self.current = await self.repository.transition(
-                    self.lease,
-                    self.current["id"],
-                    self.current["revision"],
-                    "running",
-                    goal=goal,
-                )
-                await self.retire_accepted()
+            selected = args.get("event_id")
+            if goal is not None or selected is not None:
+                await self._adopt_request(goal, selected, call_key)
             if "note" in args:
                 await self.update_context_note(args["note"], call_key, note_plan)
-        elif action in {"fail", "cancel"}:
+        elif action in {"fail", "cancel", "pause"}:
             await self._accept(action, call_key, reason=text)
         else:
             await self._accept("complete", call_key, result=args.get("result") or "")
@@ -1288,6 +1432,73 @@ class WorkControl:
             "status": self.current["state"],
             "ending": self.ending,
         }
+
+    async def _move(
+        self, args: dict[str, Any], key: str, invocation: Invocation | None
+    ) -> dict[str, Any]:
+        from yuki.runtime.work_moves import commit_move, prepare_move
+
+        actor = self.source.actor_person_id
+        target = args.get("id")
+        destination = args.get("conversation_id")
+        if (
+            not (target and destination and actor and self.source.origin == "user_message")
+            or self.lease.work_id
+        ):
+            raise ValueError("work_move_requires_personal_request")
+        async with self.repository.database.read_session() as reader:
+            origin = await reader.get(CanonicalConversationModel, self.lease.conversation_id)
+            if (
+                origin is None
+                or origin.kind != "private"
+                or not origin.person_id
+                or not await same_person_id(reader, actor, origin.person_id)
+            ):
+                raise ValueError("work_move_requires_personal_request")
+            plan = await prepare_move(
+                reader,
+                identity=target,
+                actor=actor,
+                destination=destination,
+                previous=args.get("previous_id"),
+                command_key=key,
+            )
+        try:
+            async with self.repository.database.immediate_session() as writer:
+                await self.repository._assert_lease(writer, self.lease)
+                result = await commit_move(writer, plan)
+                if self.current is not None and invocation is not None:
+                    await self.repository.bind_domain_receipt(
+                        writer, self.current["id"], key, "move:" + result["id"]
+                    )
+        except ClientError as exc:
+            raise ValueError(exc.code) from exc
+        return result
+
+    async def _adopt_request(self, goal: str | None, selected: int | None, key: str) -> None:
+        from yuki.runtime.foreground import resolve_event
+
+        assert self.current is not None
+        if goal is not None and not goal.strip():
+            raise ValueError("work_goal_required")
+        if selected is not None and selected not in self.presented_events:
+            raise ValueError("independent_work_source_invalid")
+        async with self.repository.database.immediate_session() as writer:
+            await self.repository._assert_lease(writer, self.lease)
+            if selected is not None and not await resolve_event(
+                writer, self.current["id"], selected, "adopted", effect_key=key
+            ):
+                raise ValueError("work_input_not_open")
+            row = await self.repository.commit_state(
+                writer,
+                self.lease,
+                self.current["id"],
+                "running",
+                revision=self.current["revision"],
+                goal=goal,
+            )
+        self.current = row
+        await self.retire_accepted()
 
     async def _superuser_abandon(self, target: str, denied: ValueError) -> dict[str, Any]:
         """A current superuser gives up recovery of a failed Work outside this scope.
@@ -1413,7 +1624,7 @@ class WorkControl:
                 self.resolve_child is not None and await self.resolve_child(identity) is not None
             )
             if not owned:
-                owned_work = descendants(self.current["id"])
+                owned_work = descendants(self.current["id"], include_self=True)
                 async with self.repository.database.read_session() as reader:
                     owned = bool(
                         await reader.scalar(
@@ -1422,21 +1633,22 @@ class WorkControl:
                                     select(work.c.id)
                                     .where(
                                         work.c.id == identity,
+                                        work.c.id != self.current["id"],
                                         work.c.id.in_(owned_work),
                                     )
                                     .exists(),
                                     select(SandboxTaskRunModel.request_id)
                                     .where(
                                         SandboxTaskRunModel.run_id == identity,
-                                        or_(
+                                        func.coalesce(
+                                            func.json_extract(
+                                                SandboxTaskRunModel.source_json,
+                                                "$.delegation_parent_id",
+                                            ),
                                             func.json_extract(
                                                 SandboxTaskRunModel.source_json, "$.work_id"
-                                            )
-                                            == self.current["id"],
-                                            func.json_extract(
-                                                SandboxTaskRunModel.source_json, "$.work_id"
-                                            ).in_(owned_work),
-                                        ),
+                                            ),
+                                        ).in_(owned_work),
                                     )
                                     .exists(),
                                 )
@@ -1450,7 +1662,9 @@ class WorkControl:
         # entries that end a turn on a question (ACP, Client) read waiting_user.
         action = (
             "need_input"
-            if conditions == [{"kind": "conversation"}] and self.current["parent_work_id"] is None
+            if len(conditions) == 1
+            and conditions[0]["kind"] in {"conversation", "question"}
+            and self.current["parent_work_id"] is None
             else "wait"
         )
         await WorkWaitRepository(self.repository).register(
@@ -1489,8 +1703,19 @@ class WorkControl:
 
         metadata = invocation.durable_metadata() if invocation is not None else {}
         source_json = self.source.encode()
-        async with self.repository.database.immediate_session() as writer:
-            admitted = await self._admit_in_session(writer, goal, source_json)
+        admitted: dict[str, Any] = {}
+        identity = str(uuid4())
+
+        async def publish(writer: AsyncSession) -> None:
+            admitted.update(
+                await self._admit_in_session(
+                    writer,
+                    goal,
+                    source_json,
+                    identity=identity,
+                    checkpoint={"admission_call": call_key} if invocation is not None else None,
+                )
+            )
             if invocation is not None:
                 admission_result = {
                     "id": admitted["id"],
@@ -1536,6 +1761,14 @@ class WorkControl:
                         updated=admitted["updated"],
                     )
                 )
+
+        if invocation is not None and self.session is not None and self.admission_calls:
+            await self.session.save(
+                "response", self.admission_calls, work_id=identity, publication=publish
+            )
+        else:
+            async with self.repository.database.immediate_session() as writer:
+                await publish(writer)
         return admitted
 
     async def _admit_in_session(
@@ -1575,8 +1808,20 @@ class WorkControl:
             await limit(writer, identity, models=models, tools=tools)
         return admitted
 
+    async def admit_business_segment(
+        self, tools: Any, runtime: Any, calls: tuple[ToolCall, ...]
+    ) -> None:
+        if self.current is not None or self.handoff_work_id is not None:
+            return
+        if runtime.current_group_id is not None and not getattr(self.source, "direct", False):
+            return
+        protect = getattr(tools, "protect_dispatch", None)
+        if callable(protect):
+            await protect(runtime)
+        await self.admit_execution(calls)
+
     async def admit_execution(self, calls: tuple[ToolCall, ...]) -> None:
-        """Host admission before a private execution's first tool batch.
+        """Host admission before a direct execution's first tool batch.
 
         The Work, the requests already paid by this activation and the first
         ``phase=response`` journal commit in one writer. The goal references the
@@ -1586,7 +1831,7 @@ class WorkControl:
         assert self.current is None and self.session is not None
         await self.validate()
         identity = str(uuid4())
-        goal = f"完成本人私聊请求 event:{self.source.trigger_event_id}"
+        goal = f"处理请求 event:{self.source.trigger_event_id}"
         source_json = self.source.encode()
         admitted: dict[str, Any] = {}
 
@@ -1605,24 +1850,65 @@ class WorkControl:
         await self.session.save("response", calls, work_id=identity, publication=admit)
         self.current = admitted
 
-    async def _queue_work(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _selected_event(self, requested: int | None) -> int:
+        origin = self.source.trigger_event_id
+        seen = set(self.session.event_ids if self.session else ())
+        if origin is not None:
+            seen.add(origin)
+        if requested is not None:
+            if requested not in seen:
+                raise ValueError("independent_work_source_invalid")
+            return requested
+        assert self.current is not None
+        original = parse_work_source(self.current["source_json"]).trigger_event_id
+        candidates = self.presented_events or (seen - {original})
+        if origin is not None and origin != original:
+            candidates = candidates | {origin}
+        if len(candidates) > 1:
+            raise ValueError("work_input_event_required")
+        if candidates:
+            return next(iter(candidates))
+        # Two explicit starts in one paid response are distinct operations.
+        # A later start that only names the host's original goal uses update.
+        if (
+            origin is not None
+            and self.admission_calls
+            and self.current is not None
+            and json.loads(self.current["checkpoint_json"]).get("admission") != "host_execution"
+        ):
+            return origin
+        raise ValueError("work_already_active_use_update")
+
+    async def _queue_work(
+        self, args: dict[str, Any], call_key: str, invocation: Invocation | None
+    ) -> dict[str, Any]:
+        from yuki.runtime.foreground import is_withdrawn, resolve_event
+        from yuki.runtime.work_schema_v1 import prompt_cancellations
+
         assert self.current is not None
         if self.source.origin != "user_message":
             raise ValueError("independent_work_requires_new_user_input")
-        anchors = [self.source.trigger_event_id]
-        if self.session is not None:
-            anchors.extend(self.session.event_ids)
-        event_id = max((value for value in anchors if value is not None), default=0)
-        original = parse_work_source(self.current["source_json"])
-        if not event_id or event_id == original.trigger_event_id:
-            raise ValueError("work_already_active_use_update")
-        async with self.repository.database.read_session() as session:
-            event = await session.scalar(
-                select(ChatEventModel).where(
+        goal = args.get("goal")
+        if not isinstance(goal, str) or not goal.strip():
+            raise ValueError("work_goal_required")
+        event_id = self._selected_event(args.get("event_id"))
+        parent = self.current["id"]
+        async with self.repository.database.read_session() as reader:
+            event = await reader.scalar(
+                select(ChatEventModel)
+                .join(
+                    CanonicalConversationModel,
+                    CanonicalConversationModel.id == ChatEventModel.canonical_conversation_id,
+                )
+                .where(
                     ChatEventModel.id == event_id,
                     ChatEventModel.canonical_conversation_id == self.lease.conversation_id,
+                    CanonicalConversationModel.generation == self.lease.generation,
+                    ChatEventModel.id > CanonicalConversationModel.starts_after_event_id,
                     ChatEventModel.direction == "inbound",
                     ChatEventModel.event_kind == "message",
+                    ChatEventModel.suppression_status == "keeper",
+                    ChatEventModel.author_kind == "person",
                     same_person_condition(
                         ChatEventModel.author_person_id, self.source.actor_person_id
                     ),
@@ -1630,9 +1916,6 @@ class WorkControl:
             )
         if event is None:
             raise ValueError("independent_work_source_invalid")
-        goal = args.get("goal")
-        if not isinstance(goal, str) or not goal.strip():
-            raise ValueError("work_goal_required")
         source = self.source.model_copy(
             update={
                 "actor_person_id": event.author_person_id,
@@ -1642,19 +1925,37 @@ class WorkControl:
                 "presence_id": event.ingress_presence_id,
             }
         )
-        queued = await self.repository.accept(
-            self.lease,
-            source_key=f"event:{self.lease.conversation_id}:{event.id}",
-            source=source,
-            goal=goal,
-            handoff_from=self.current["id"],
-        )
+        source_json = source.encode()
+        source_key = "handoff:" + hashlib.sha256(f"{parent}:{call_key}".encode()).hexdigest()
+        async with self.repository.database.immediate_session() as writer:
+            if await is_withdrawn(writer, parent, event_id) or await writer.scalar(
+                select(prompt_cancellations.c.event_id).where(
+                    prompt_cancellations.c.event_id == event_id
+                )
+            ):
+                raise ValueError("work_input_withdrawn")
+            queued = await self.repository.accept_in_session(
+                writer,
+                self.lease,
+                source_key=source_key,
+                source=source,
+                prepared_source_json=source_json,
+                goal=goal,
+                handoff_from=parent,
+                checkpoint={"assigned_by": parent, "assignment_key": call_key},
+            )
+            if invocation is not None:
+                await self.repository.bind_domain_receipt(
+                    writer, parent, call_key, "assignment:" + queued["id"]
+                )
+            await resolve_event(writer, parent, event_id, "transferred", effect_key=call_key)
         self.handoff_work_id = queued["id"]
         return {
             "id": queued["id"],
             "status": queued["state"],
-            "current_task": self.current["id"],
-            "note": "新任务从它自己的原始请求开始执行和交付；当前任务不要代做或代发。",
+            "current_task": parent,
+            "event_id": event_id,
+            "note": "新目标由对应任务执行和交付。当前任务仍负责原目标。",
         }
 
     async def runtime_state(self) -> dict[str, Any]:

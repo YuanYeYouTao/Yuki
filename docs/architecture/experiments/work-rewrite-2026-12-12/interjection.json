@@ -1,0 +1,145 @@
+{
+  "B": {
+    "admissions": [
+      "work_input_queued"
+    ],
+    "message_rows": [
+      [
+        "B",
+        "A",
+        "consumed"
+      ]
+    ],
+    "model_saw": [
+      "B"
+    ],
+    "owners_at_request_start": [
+      null,
+      "A",
+      "A"
+    ],
+    "roots": {
+      "A": {
+        "requests": 3,
+        "state": "suspended",
+        "trigger": "A"
+      },
+      "B": {
+        "requests": 0,
+        "state": "queued",
+        "trigger": "B"
+      }
+    },
+    "send_effect_owners": [],
+    "sends": 0,
+    "stale_write": "new_input_before_execution"
+  },
+  "B_then_C": {
+    "admissions": [
+      "work_input_queued",
+      "work_input_queued"
+    ],
+    "message_rows": [
+      [
+        "B",
+        "A",
+        "consumed"
+      ],
+      [
+        "C",
+        "A",
+        "consumed"
+      ]
+    ],
+    "model_saw": [
+      "B",
+      "C"
+    ],
+    "owners_at_request_start": [
+      null,
+      "A",
+      "A"
+    ],
+    "roots": {
+      "A": {
+        "requests": 3,
+        "state": "suspended",
+        "trigger": "A"
+      },
+      "B": {
+        "requests": 0,
+        "state": "queued",
+        "trigger": "C"
+      }
+    },
+    "send_effect_owners": [],
+    "sends": 0,
+    "stale_write": "new_input_before_execution"
+  },
+  "aside": {
+    "admissions": [
+      "work_input_queued"
+    ],
+    "message_rows": [
+      [
+        "aside",
+        "A",
+        "consumed"
+      ]
+    ],
+    "model_saw": [
+      "aside"
+    ],
+    "owners_at_request_start": [
+      null,
+      "A",
+      "A",
+      "A"
+    ],
+    "roots": {
+      "A": {
+        "requests": 4,
+        "state": "completed",
+        "trigger": "A"
+      }
+    },
+    "send_effect_owners": [
+      "A"
+    ],
+    "sends": 1,
+    "stale_write": "new_input_before_execution"
+  },
+  "correction": {
+    "admissions": [
+      "work_input_queued"
+    ],
+    "message_rows": [
+      [
+        "correction",
+        "A",
+        "consumed"
+      ]
+    ],
+    "model_saw": [
+      "correction"
+    ],
+    "owners_at_request_start": [
+      null,
+      "A",
+      "A",
+      "A"
+    ],
+    "roots": {
+      "A": {
+        "requests": 4,
+        "state": "completed",
+        "trigger": "A"
+      }
+    },
+    "send_effect_owners": [
+      "A"
+    ],
+    "sends": 1,
+    "stale_write": "new_input_before_execution"
+  }
+}

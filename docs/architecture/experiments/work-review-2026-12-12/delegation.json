@@ -1,0 +1,118 @@
+{
+  "contested": {
+    "cancel_targets_attempt": true,
+    "d1_state": "waiting_external",
+    "d2_after_cancel": "waiting_external",
+    "d2_state": "waiting_external",
+    "d2_still_pending": true,
+    "extra_prompt_received_no_device_answer": 1,
+    "fresh_start_error": "conflict",
+    "resume_ok": true
+  },
+  "delayed": {
+    "after_second_completion": {
+      "old_failure_cards": 1,
+      "parent_state": "queued",
+      "reason": "delegation_requires_action",
+      "wait": "cancelled",
+      "worker_results": 1
+    },
+    "before_second_completion": {
+      "old_failure_cards": 1,
+      "parent_state": "queued",
+      "reason": "delegation_requires_action",
+      "wait": "cancelled",
+      "worker_results": 0
+    },
+    "p1_failure_cards": 0,
+    "p1_state": "completed",
+    "p1_steer_error": "turn_not_running",
+    "p2_waiting": {
+      "old_failure_cards": 0,
+      "parent_state": "waiting_external",
+      "reason": null,
+      "wait": "active",
+      "worker_results": 0
+    },
+    "prompts": 2,
+    "steers": 1,
+    "wait_deliveries": 0
+  },
+  "historical": {
+    "after_move_wait_deliveries": 1,
+    "before_move_error": "waiting_requires_owned_execution",
+    "matched_old_run": true,
+    "new_run_still_pending": true,
+    "p2_state": "queued",
+    "requested_old_run": true
+  },
+  "known": {
+    "after_move": {
+      "action": null,
+      "error": "execution_outcome_unknown",
+      "original_operations_found": 0,
+      "replay_forbidden": true
+    },
+    "after_second_completion": {
+      "old_failure_cards": 0,
+      "parent_state": "queued",
+      "reason": "wait_signal_arrived",
+      "wait": "delivered",
+      "worker_results": 1
+    },
+    "before_completion": {
+      "action": "steer",
+      "error": null,
+      "original_operations_found": 1,
+      "replay_forbidden": true
+    },
+    "before_second_completion": {
+      "old_failure_cards": 0,
+      "parent_state": "waiting_external",
+      "reason": null,
+      "wait": "active",
+      "worker_results": 0
+    },
+    "p1_failure_cards": 0,
+    "p1_state": "completed",
+    "p2_waiting": {
+      "old_failure_cards": 0,
+      "parent_state": "waiting_external",
+      "reason": null,
+      "wait": "active",
+      "worker_results": 0
+    },
+    "prompts": 2,
+    "steers": 1,
+    "terminal_before_move": {
+      "action": "steer",
+      "error": null,
+      "original_operations_found": 1,
+      "replay_forbidden": true
+    },
+    "unchanged_device_receipt": true,
+    "wait_deliveries": 1
+  },
+  "nonparent": {
+    "another_work_recovery": {
+      "action": null,
+      "error": "execution_outcome_unknown",
+      "original_operations_found": 0,
+      "replay_forbidden": true
+    },
+    "device_admitted": true,
+    "steers": 1
+  },
+  "release": {
+    "cancels": 0,
+    "detach_receipts_admitted": 2,
+    "detaches": 2,
+    "distinct_targets": 2,
+    "parent_recovery": {
+      "action": null,
+      "error": "execution_outcome_unknown",
+      "original_operations_found": 0,
+      "replay_forbidden": true
+    }
+  }
+}

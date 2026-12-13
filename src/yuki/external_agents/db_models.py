@@ -2,7 +2,18 @@
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    cast,
+    func,
+    literal_column,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from yuki.persistence.models import Base
@@ -52,6 +63,7 @@ class AgentOperationModel(Base):
         Index("ix_external_agent_operations_session", "session_id", "action"),
         Index("ix_external_agent_operations_work", "work_id"),
         Index("ix_external_agent_operations_instance", "instance_id"),
+        Index("ix_external_agent_operations_call", "issuer_work_id", "host_call_key"),
     )
 
     id: Mapped[str] = mapped_column(String(256), primary_key=True)
@@ -63,6 +75,10 @@ class AgentOperationModel(Base):
     )
     actor_person_id: Mapped[str] = mapped_column(ForeignKey("persons.id", ondelete="CASCADE"))
     work_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # The caller can differ from both this record and its business parent.
+    # Device/user-originated actions and legacy operations have no Host call.
+    issuer_work_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    host_call_key: Mapped[str | None] = mapped_column(String(256), nullable=True)
     source_json: Mapped[str] = mapped_column(Text)
     action: Mapped[str] = mapped_column(String(16))
     payload_hash: Mapped[str] = mapped_column(String(64))
@@ -73,6 +89,46 @@ class AgentOperationModel(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     detached_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+# The native request number is scoped to its operation and connection. A
+# deny-only callback without an operation is scoped to the original session.
+ANSWER_OPERATION = func.json_extract(
+    AgentOperationModel.command_json, literal_column("'$.arguments.operation_id'")
+)
+ANSWER_REQUEST = cast(
+    func.json_extract(
+        AgentOperationModel.command_json, literal_column("'$.arguments.native_request_id'")
+    ),
+    Text,
+)
+ANSWER_CONNECTION = func.json_extract(
+    AgentOperationModel.command_json, literal_column("'$.arguments.connection_id'")
+)
+ANSWER_COMMAND = AgentOperationModel.action == literal_column("'respond'")
+Index(
+    "ix_external_agent_operations_answer",
+    AgentOperationModel.instance_id,
+    ANSWER_OPERATION,
+    ANSWER_REQUEST,
+    ANSWER_CONNECTION,
+    AgentOperationModel.session_id,
+    sqlite_where=ANSWER_COMMAND,
+)
+
+
+class AgentReleaseModel(Base):
+    """Immutable selection of targets, including an empty selection. Receipts stay on operations."""
+
+    __tablename__ = "external_agent_releases"
+    __table_args__ = (Index("ix_external_agent_releases_call", "issuer_work_id", "host_call_key"),)
+
+    id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    work_id: Mapped[str] = mapped_column(ForeignKey("runtime_work.id", ondelete="CASCADE"))
+    issuer_work_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    host_call_key: Mapped[str] = mapped_column(String(256))
+    revision: Mapped[int] = mapped_column(Integer)
+    targets_json: Mapped[str] = mapped_column(Text)
 
 
 class AgentEventModel(Base):

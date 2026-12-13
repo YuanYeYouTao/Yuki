@@ -1,0 +1,212 @@
+{
+  "cases": {
+    "group": {
+      "search start tail": {
+        "changed": {
+          "audit_by_original_operation": {
+            "search": "not_dispatched",
+            "start": "recorded",
+            "tail": "not_dispatched"
+          },
+          "dispatch_order": [
+            {
+              "name": "search",
+              "owned": false
+            }
+          ],
+          "effects_before_retry": [
+            "start"
+          ],
+          "final_state": "completed",
+          "first_result_visible": false,
+          "original_file_has_work": false,
+          "root_models": 2,
+          "root_tools": 0,
+          "second_result_visible": false
+        },
+        "same": {
+          "audit_by_original_operation": {},
+          "dispatch_order": [
+            {
+              "name": "search",
+              "owned": false
+            },
+            {
+              "name": "search",
+              "owned": true
+            },
+            {
+              "name": "tail",
+              "owned": true
+            }
+          ],
+          "effects_before_retry": [
+            "start"
+          ],
+          "final_state": "completed",
+          "first_result_visible": false,
+          "original_file_has_work": false,
+          "root_models": 2,
+          "root_tools": 2,
+          "second_result_visible": true
+        }
+      },
+      "start search update tail": {
+        "changed": {
+          "audit_by_original_operation": {
+            "search": "recorded",
+            "start": "recorded",
+            "tail": "not_dispatched",
+            "update": "recorded"
+          },
+          "dispatch_order": [
+            {
+              "name": "search",
+              "owned": true
+            }
+          ],
+          "effects_before_retry": [
+            "search",
+            "start",
+            "update"
+          ],
+          "final_state": "completed",
+          "first_result_visible": false,
+          "original_file_has_work": true,
+          "root_models": 2,
+          "root_tools": 1,
+          "second_result_visible": false
+        },
+        "same": {
+          "audit_by_original_operation": {},
+          "dispatch_order": [
+            {
+              "name": "search",
+              "owned": true
+            },
+            {
+              "name": "tail",
+              "owned": true
+            }
+          ],
+          "effects_before_retry": [
+            "search",
+            "start",
+            "update"
+          ],
+          "final_state": "completed",
+          "first_result_visible": true,
+          "original_file_has_work": true,
+          "root_models": 2,
+          "root_tools": 2,
+          "second_result_visible": false
+        }
+      }
+    },
+    "private": {
+      "search start tail": {
+        "changed": {
+          "audit_by_original_operation": {
+            "search": "not_dispatched",
+            "start": "recorded",
+            "tail": "not_dispatched"
+          },
+          "dispatch_order": [
+            {
+              "name": "search",
+              "owned": false
+            }
+          ],
+          "effects_before_retry": [
+            "start"
+          ],
+          "final_state": "completed",
+          "first_result_visible": false,
+          "original_file_has_work": false,
+          "root_models": 2,
+          "root_tools": 0,
+          "second_result_visible": false
+        },
+        "same": {
+          "audit_by_original_operation": {},
+          "dispatch_order": [
+            {
+              "name": "search",
+              "owned": false
+            },
+            {
+              "name": "search",
+              "owned": true
+            },
+            {
+              "name": "tail",
+              "owned": true
+            }
+          ],
+          "effects_before_retry": [
+            "start"
+          ],
+          "final_state": "completed",
+          "first_result_visible": false,
+          "original_file_has_work": false,
+          "root_models": 2,
+          "root_tools": 2,
+          "second_result_visible": true
+        }
+      },
+      "start search update tail": {
+        "changed": {
+          "audit_by_original_operation": {
+            "search": "recorded",
+            "start": "recorded",
+            "tail": "not_dispatched",
+            "update": "recorded"
+          },
+          "dispatch_order": [
+            {
+              "name": "search",
+              "owned": true
+            }
+          ],
+          "effects_before_retry": [
+            "search",
+            "start",
+            "update"
+          ],
+          "final_state": "completed",
+          "first_result_visible": false,
+          "original_file_has_work": true,
+          "root_models": 2,
+          "root_tools": 1,
+          "second_result_visible": false
+        },
+        "same": {
+          "audit_by_original_operation": {},
+          "dispatch_order": [
+            {
+              "name": "search",
+              "owned": true
+            },
+            {
+              "name": "tail",
+              "owned": true
+            }
+          ],
+          "effects_before_retry": [
+            "search",
+            "start",
+            "update"
+          ],
+          "final_state": "completed",
+          "first_result_visible": true,
+          "original_file_has_work": true,
+          "root_models": 2,
+          "root_tools": 2,
+          "second_result_visible": false
+        }
+      }
+    }
+  },
+  "change": "Append one sentence to manage_task description only at recovery",
+  "scope": "Synthetic pre-tail retry, scripted final, in-memory search"
+}

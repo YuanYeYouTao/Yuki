@@ -10,15 +10,12 @@ import json
 import math
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 from uuid import uuid4
 
 from sqlalchemy import (
-    String,
-    cast,
     column,
     func,
     literal,
@@ -33,13 +30,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.gateway.local_clients import LOCAL_CLIENT_PLATFORMS
 from yuki.identity.db_models import PresenceModel
-from yuki.identity.person_identity import same_person_condition, same_person_id
+from yuki.identity.person_identity import same_person_id
 from yuki.persistence.models import ChatEventModel
 from yuki.plugin_host.db_models import (
     PluginBackgroundTargetGrantModel,
     PluginInstallationModel,
 )
-from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_repository import (
     WorkConflict,
     WorkLease,
@@ -80,6 +76,10 @@ def normalize_conditions(conditions: list[dict[str, Any]], now: float) -> list[d
             result.append({"kind": kind, "due": due, "matched": None})
         elif kind == "conversation":
             result.append({"kind": kind, "matched": None})
+        elif kind == "question":
+            result.append(
+                {"kind": kind, "question_event_id": item["question_event_id"], "matched": None}
+            )
         elif kind == "plugin_event":
             result.append(
                 {
@@ -176,6 +176,15 @@ class WorkWaitRepository:
         principal_id = "self" if principal_kind == "self" else source.actor_person_id
         if not principal_id:
             raise ValueError("wait_principal_unavailable")
+        questions = [c["question_event_id"] for c in normalized if c["kind"] == "question"]
+        if questions:
+            from yuki.runtime.work_replies import question_owner
+
+            async with self.repository.database.read_session() as reader:
+                for event_id in questions:
+                    owner = await question_owner(reader, event_id)
+                    if owner is None or owner.owner != work_id:
+                        raise ValueError("wait_question_unavailable")
         async with self.repository.database.immediate_session() as session:
             await self.repository._assert_lease(session, lease)
             row = (
@@ -255,6 +264,7 @@ class WorkWaitRepository:
                 if existing["status"] != "active":
                     raise WorkConflict("wait_already_resolved")
                 return dict(existing)
+            await self._bind_delegation_runs(session, normalized)
             # A new explicit wait revises the current decision. The old binding
             # remains cancelled evidence; retrying its original call key above
             # never extends the old deadline or revives a resolved wait.
@@ -274,6 +284,22 @@ class WorkWaitRepository:
             for condition in normalized:
                 if condition["kind"] in {"conversation", "plugin_event"}:
                     condition["after_event_id"] = watermark
+                elif condition["kind"] == "question":
+                    # The answer may have entered this very mailbox while the
+                    # tool response containing wait was still being paired.
+                    reply = await session.scalar(
+                        select(inputs.c.event_id).where(
+                            inputs.c.work_id == work_id,
+                            inputs.c.state == "pending",
+                            func.json_extract(inputs.c.payload_json, "$.question_event_id")
+                            == condition["question_event_id"],
+                        )
+                    )
+                    if reply is not None:
+                        condition["matched"] = {"kind": "question", "event_id": reply, "at": now}
+            already_met = (all if mode == "all" else any)(
+                item["matched"] is not None for item in normalized
+            )
             identity = str(uuid4())
             await session.execute(
                 insert(waits).values(
@@ -287,7 +313,8 @@ class WorkWaitRepository:
                     request_json=request_json,
                     mode=mode,
                     conditions_json=encode_json(normalized),
-                    status="active",
+                    status="delivered" if already_met else "active",
+                    delivered=now if already_met else None,
                     deadline=deadline,
                     created=now,
                     updated=now,
@@ -328,7 +355,7 @@ class WorkWaitRepository:
             return {
                 "id": identity,
                 "work_id": work_id,
-                "status": "active",
+                "status": "delivered" if already_met else "active",
                 "mode": mode,
                 "conditions": normalized,
                 "deadline": deadline,
@@ -538,7 +565,9 @@ class WorkWaitRepository:
         event_ids = [
             c["matched"]["event_id"]
             for c in conditions
-            if isinstance(c.get("matched"), dict) and isinstance(c["matched"].get("event_id"), int)
+            if isinstance(c.get("matched"), dict)
+            and c["matched"].get("kind") != "question"
+            and isinstance(c["matched"].get("event_id"), int)
         ]
         entry = (
             await session.execute(
@@ -670,6 +699,7 @@ class WorkWaitRepository:
             for row in prepared.bindings
             if row["conversation_id"] == event.canonical_conversation_id
             and row["generation"] == conversation.generation
+            and (kind != "conversation" or row.get("move_id") is None)
         ]
         now = time.time()
         matched_any = False
@@ -735,8 +765,11 @@ class WorkWaitRepository:
         *,
         on_delivery: Callable[[AsyncSession, int], Awaitable[None]] | None = None,
         prepare_source: Callable[[], Awaitable[bool]] | None = None,
+        prepare_reply_media: Callable[[], Awaitable[str]] | None = None,
     ) -> WorkInputMatch | None:
-        """Prepare quoted/personal replies and conversation waits in one read view."""
+        """An actual quoted send takes priority over broad observation waits."""
+        from yuki.runtime.work_replies import prepare_reply, publish_reply, question_owner
+
         async with self.repository.database.read_session() as observer:
             source = (
                 await observer.execute(
@@ -744,6 +777,11 @@ class WorkWaitRepository:
                         ChatEventModel.canonical_conversation_id,
                         ChatEventModel.reply_to_event_id,
                         PresenceModel.platform,
+                        CanonicalConversationModel.kind,
+                    )
+                    .join(
+                        CanonicalConversationModel,
+                        CanonicalConversationModel.id == ChatEventModel.canonical_conversation_id,
                     )
                     .outerjoin(
                         PresenceModel, PresenceModel.id == ChatEventModel.ingress_presence_id
@@ -754,24 +792,39 @@ class WorkWaitRepository:
             if source is None or source.canonical_conversation_id is None:
                 return None
             conversation_id = source.canonical_conversation_id
-            reply_candidate = (
-                await observer.scalar(
-                    select(work.c.id)
-                    .where(
-                        work.c.conversation_id == source.canonical_conversation_id,
-                        work.c.state == "waiting_user",
-                    )
-                    .limit(1)
-                )
-                if source.reply_to_event_id is not None or source.platform in LOCAL_CLIENT_PLATFORMS
+            question = (
+                await question_owner(observer, source.reply_to_event_id)
+                if source.reply_to_event_id
                 else None
             )
-            prepared = await self.prepare_event_waits(observer, conversation_id)
-        if reply_candidate is not None:
-            async with self.repository.database.immediate_session() as session:
-                explicit = await self.match_user_reply(event_id, session=session)
-            if explicit is not None:
-                return WorkInputMatch(explicit, "reply")
+            personal = (
+                source.platform in LOCAL_CLIENT_PLATFORMS and source.reply_to_event_id is None
+            )
+            plan = (
+                await prepare_reply(observer, event_id, question=question)
+                if question or personal
+                else None
+            )
+            if plan is None:
+                if source.kind == "private" and (personal or source.reply_to_event_id is not None):
+                    return None
+                prepared = await self.prepare_event_waits(observer, conversation_id)
+        if plan is not None:
+            if prepare_source is not None and not await prepare_source():
+                return None
+            text = await prepare_reply_media() if prepare_reply_media else None
+            payload = encode_json(plan.payload(text))
+            async with self.repository.database.immediate_session() as writer:
+                identity = await publish_reply(
+                    self.repository,
+                    writer,
+                    plan,
+                    source_key=f"user-reply:{event_id}:{plan.target}",
+                    payload=payload,
+                )
+                if identity is not None and on_delivery:
+                    await on_delivery(writer, identity)
+            return WorkInputMatch(identity, "reply") if identity is not None else None
         matched = await self._match_prepared_event(
             event_id=event_id,
             kind="conversation",
@@ -781,120 +834,6 @@ class WorkWaitRepository:
             prepare_source=prepare_source,
         )
         return WorkInputMatch(matched, "wait") if matched is not None else None
-
-    async def match_user_reply(
-        self, event_id: int, *, session: AsyncSession | None = None
-    ) -> int | None:
-        """Resume a quoted question, or the same Person's current personal waiting Work."""
-        from yuki.runtime.execution_receipts import PROCESS_ID
-        from yuki.social.db_models import SocialOperationModel
-
-        if session is None:
-            async with self.repository.database.read_session() as observer:
-                source_event = await observer.get(ChatEventModel, event_id)
-                if source_event is None:
-                    return None
-                if (
-                    source_event.reply_to_event_id is None
-                    and await observer.scalar(
-                        select(PresenceModel.platform).where(
-                            PresenceModel.id == source_event.ingress_presence_id
-                        )
-                    )
-                    not in LOCAL_CLIENT_PLATFORMS
-                ):
-                    return None
-        async with (
-            self.repository.database.immediate_session()
-            if session is None
-            else nullcontext(session)
-        ) as session:
-            event = (
-                await session.execute(
-                    select(
-                        ChatEventModel.id,
-                        ChatEventModel.direction,
-                        ChatEventModel.event_kind,
-                        ChatEventModel.author_person_id,
-                        ChatEventModel.canonical_conversation_id,
-                        ChatEventModel.reply_to_event_id,
-                        ChatEventModel.ingress_presence_id,
-                    ).where(ChatEventModel.id == event_id)
-                )
-            ).one_or_none()
-            if (
-                event is None
-                or event.direction != "inbound"
-                or event.event_kind != "message"
-                or event.author_person_id is None
-                or event.canonical_conversation_id is None
-            ):
-                return None
-            conversation = await session.get(
-                CanonicalConversationModel, event.canonical_conversation_id
-            )
-            if conversation is None:
-                return None
-            if (
-                event.reply_to_event_id is None
-                and await session.scalar(
-                    select(PresenceModel.platform).where(
-                        PresenceModel.id == event.ingress_presence_id
-                    )
-                )
-                not in LOCAL_CLIENT_PLATFORMS
-            ):
-                return None
-            actor = func.json_extract(work.c.source_json, "$.actor_person_id")
-            trigger = func.json_extract(work.c.source_json, "$.trigger_event_id")
-            query = select(work.c.id).where(
-                work.c.conversation_id == conversation.id,
-                work.c.generation == conversation.generation,
-                work.c.state == "waiting_user",
-                func.json_extract(work.c.source_json, "$.origin") == "user_message",
-                func.json_type(work.c.source_json, "$.trigger_event_id") == "integer",
-                same_person_condition(actor, event.author_person_id),
-                # A delegation waiting on a native request has no Yuki loop to read a
-                # reply; the person's message belongs to the Work that owns it.
-                ~select(children.c.work_id)
-                .where(children.c.work_id == work.c.id, children.c.executor_json.is_not(None))
-                .exists(),
-            )
-            if event.reply_to_event_id is not None:
-                query = query.where(
-                    select(SocialOperationModel.id)
-                    .where(
-                        SocialOperationModel.source_conversation_id == conversation.id,
-                        SocialOperationModel.source_turn_id
-                        == literal(f"{conversation.id}:event:") + cast(trigger, String),
-                        SocialOperationModel.event_id == event.reply_to_event_id,
-                        SocialOperationModel.status == "succeeded",
-                    )
-                    .exists()
-                )
-            candidate_id = await session.scalar(query.order_by(work.c.updated.desc()).limit(1))
-            if candidate_id is not None:
-                source_key = f"user-reply:{event.id}:{candidate_id}"
-                await session.execute(
-                    insert(inputs)
-                    .values(
-                        conversation_id=conversation.id,
-                        generation=conversation.generation,
-                        source_key=source_key,
-                        event_id=event.id,
-                        work_id=candidate_id,
-                        kind="message",
-                        ready=False,
-                        prepare_owner=PROCESS_ID,
-                        created=time.time(),
-                    )
-                    .on_conflict_do_nothing(index_elements=[inputs.c.source_key])
-                )
-                identity = await session.scalar(
-                    select(inputs.c.id).where(inputs.c.source_key == source_key)
-                )
-                return int(identity) if identity is not None else None
-        return None
 
     @staticmethod
     def _due_query() -> Any:
@@ -913,6 +852,7 @@ class WorkWaitRepository:
                 CanonicalConversationModel.generation.label("current_generation"),
                 work.c.generation.label("work_generation"),
                 work.c.state.label("work_state"),
+                func.json_extract(work.c.checkpoint_json, "$.move_id").label("move_id"),
                 func.coalesce(
                     func.json_extract(work.c.source_json, "$.principal_kind"), "person"
                 ).label("work_source_kind"),
@@ -957,7 +897,7 @@ class WorkWaitRepository:
                 }
                 changed = True
             elif condition["kind"] == "owned_run":
-                state = states.get((binding["work_id"], condition["run_id"]))
+                state = WorkWaitRepository._bound_run_state(binding["work_id"], condition, states)
                 if state is not None and state["status"] in {
                     "completed",
                     "succeeded",
@@ -984,12 +924,83 @@ class WorkWaitRepository:
         return (conditions, "partial") if changed else None
 
     @staticmethod
+    def _bound_run_state(
+        owner: str,
+        condition: dict[str, Any],
+        states: dict[tuple[str, str], dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        if "native_terminal" in condition:
+            return {"status": condition["native_terminal"]}
+        current = states.get((owner, condition["run_id"]))
+        native_runs = condition.get("native_runs")
+        if not native_runs:
+            return current
+        originals = [states.get((owner, run)) for run in native_runs]
+        if all(item and item["status"] != "waiting" for item in originals):
+            return next(
+                (
+                    item
+                    for item in originals
+                    if item and item["status"] not in {"completed", "succeeded"}
+                ),
+                originals[-1],
+            )
+        return current
+
+    @staticmethod
+    async def _bind_delegation_runs(
+        session: AsyncSession, conditions: list[dict[str, Any]]
+    ) -> None:
+        """Register the pending native batch before the same child can be reused."""
+        from yuki.external_agents.db_models import AgentOperationModel
+        from yuki.runtime.subagent_schema import children
+        from yuki.sandbox.db_models import SandboxTaskRunModel
+
+        records = {c["run_id"] for c in conditions if c["kind"] == "owned_run"}
+        if not records:
+            return
+        runs = await session.execute(
+            select(AgentOperationModel.work_id, AgentOperationModel.run_id)
+            .join(SandboxTaskRunModel, SandboxTaskRunModel.request_id == AgentOperationModel.id)
+            .where(
+                AgentOperationModel.work_id.in_(records),
+                AgentOperationModel.detached_at.is_(None),
+                SandboxTaskRunModel.status == "waiting",
+            )
+        )
+        # A completed batch can be reused between registration and first polling.
+        ended = {
+            identity: state
+            for identity, state in await session.execute(
+                select(work.c.id, work.c.state)
+                .join(children, children.c.work_id == work.c.id)
+                .where(
+                    work.c.id.in_(records),
+                    work.c.state.in_(("completed", "failed", "cancelled")),
+                    children.c.executor_json.is_not(None),
+                )
+            )
+        }
+        batches: dict[str, list[str]] = {}
+        for owner, run in runs:
+            batches.setdefault(owner, []).append(run)
+        for condition in conditions:
+            if condition["kind"] != "owned_run":
+                continue
+            record = condition["run_id"]
+            if record in ended:
+                condition["native_terminal"] = ended[record]
+            elif record in batches:
+                condition["native_runs"] = sorted(batches[record])
+
+    @staticmethod
     def _requested_runs(bindings: Any, conditions: dict[str, list[dict[str, Any]]]) -> str:
         pairs = {
-            (row["work_id"], c["run_id"])
+            (row["work_id"], run_id)
             for row in bindings
             for c in conditions[row["id"]]
             if c["kind"] == "owned_run" and c["matched"] is None
+            for run_id in [c["run_id"], *c.get("native_runs", [])]
         }
         return encode_json([{"owner": owner, "run": run} for owner, run in sorted(pairs)])
 
@@ -1030,7 +1041,12 @@ class WorkWaitRepository:
             .where(
                 requested.c.owner_id.in_(
                     ancestors(
-                        func.json_extract(SandboxTaskRunModel.source_json, "$.work_id"),
+                        func.coalesce(
+                            func.json_extract(
+                                SandboxTaskRunModel.source_json, "$.delegation_parent_id"
+                            ),
+                            func.json_extract(SandboxTaskRunModel.source_json, "$.work_id"),
+                        ),
                         include_self=True,
                     )
                 )

@@ -21,6 +21,7 @@ from yuki.external_agents.delegation import (
     DelegationConflict,
     Delegations,
     executor_of,
+    holds_session_wait,
     native_prompt,
     waiting_on_parent,
 )
@@ -47,6 +48,14 @@ def _service(control: Any) -> Any:
 
 
 _FAILED_RELEASE = "已失败的委派先用 cancel 放弃恢复；需要交还会话的话，之后再 release"
+
+
+def _conflict(owner: str) -> ExternalAgentArgumentError:
+    return ExternalAgentArgumentError(
+        "conflict",
+        f"该会话已由委派 {owner} 拥有（原生会话同时只有一个回合）；"
+        "用 message_task 追加，或等它结束。",
+    )
 
 
 def _request_id(work_id: str, key: str, purpose: str) -> str:
@@ -137,11 +146,7 @@ async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[s
             source=source,
         )
     except DelegationConflict as conflict:
-        raise ExternalAgentArgumentError(
-            "conflict",
-            f"该会话已由委派 {conflict.owner} 拥有（原生会话同时只有一个回合）；"
-            "用 message_task 追加，或等它结束。",
-        ) from conflict
+        raise _conflict(conflict.owner) from conflict
     native: dict[str, Any] = {"instance_id": instance.id}
     if session_id is not None:
         native["session_id"] = session_id
@@ -161,6 +166,7 @@ async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[s
             native,
             _request_id(identity, key, "start"),
             control.source.actor_person_id,
+            host_call_key=key,
             owner_work_id=identity,
         )
     except Exception as error:
@@ -276,6 +282,7 @@ async def message_external(  # noqa: C901
                 _request_id(identity, key, "answer"),
                 control.source.actor_person_id,
                 provenance=answer,
+                host_call_key=key,
                 owner_work_id=identity,
             )
         )
@@ -306,6 +313,7 @@ async def message_external(  # noqa: C901
             native,
             _request_id(identity, key, mode),
             control.source.actor_person_id,
+            host_call_key=key,
             owner_work_id=identity,
         )
     )
@@ -338,7 +346,11 @@ async def _deny_unowned(
         native["option_id"] = str(answer)
     result = _dispatched(
         await service.execute(
-            native, _request_id(identity, key, "deny"), control.source.actor_person_id
+            native,
+            _request_id(identity, key, "deny"),
+            control.source.actor_person_id,
+            provenance={"unowned_work_id": identity},
+            host_call_key=key,
         )
     )
     return {
@@ -361,20 +373,71 @@ async def _remaining(control: Any, identity: str) -> list[dict[str, Any]]:
 
 
 async def unowned_session(database: Any, identity: str, event: Any) -> str | None:
-    """The internal session of an unowned wait, if this record's operations held it."""
+    """The internal session of a wait that this record can still deny."""
     from yuki.external_agents.repository import session_key
 
     if event.instance_id is None or event.native_session_id is None:
         return None
     session_id = session_key(event.instance_id, event.native_session_id)
     async with database.read_session() as reader:
-        held = await reader.scalar(
-            select(AgentOperationModel.id).where(
-                AgentOperationModel.work_id == identity,
-                AgentOperationModel.session_id == session_id,
+        return session_id if await holds_session_wait(reader, session_id, identity) else None
+
+
+async def _manage_native_pause(
+    control: Any,
+    identity: str,
+    action: str,
+    revision: int | None,
+) -> dict[str, Any] | None:
+    """Pause Yuki's reactions, leaving the native process and outstanding turns intact."""
+    from yuki.runtime.work_management import WorkManagementError, manage_work
+
+    database = control.repository.database
+    async with database.read_session() as reader:
+        row = (
+            await reader.execute(select(work.c.state, work.c.revision).where(work.c.id == identity))
+        ).one()
+    if action == "resume" and row.state != "suspended":
+        return None
+    waiting = await _remaining(control, identity) if action == "resume" else []
+    async with database.immediate_session() as writer:
+        await control.repository._assert_lease(writer, control.lease)
+        expected = row.revision if revision is None else revision
+        if action == "pause":
+            try:
+                _, state = await manage_work(writer, identity, expected, "pause")
+            except WorkManagementError as exc:
+                raise ValueError(exc.code) from exc
+        else:
+            state = "waiting_user" if waiting else "waiting_external"
+            changed = await writer.execute(
+                move_work(
+                    work.c.id == identity,
+                    work.c.state == "suspended",
+                    work.c.revision == expected,
+                    state=state,
+                    reason="native_request" if waiting else "native_executor",
+                )
             )
+            if not changed.rowcount:
+                raise ValueError("version_conflict")
+        pending = await writer.scalar(
+            select(AgentOperationModel.id)
+            .where(
+                AgentOperationModel.work_id == identity,
+                AgentOperationModel.run_id.is_not(None),
+                AgentOperationModel.detached_at.is_(None),
+                func.json_type(AgentOperationModel.result_json, "$.pending").is_not("false"),
+            )
+            .limit(1)
         )
-    return session_id if held is not None else None
+    return {
+        "id": identity,
+        "status": state,
+        "native_pending": pending is not None,
+        "native_action": "unchanged",
+        "remaining": waiting,
+    }
 
 
 async def manage_external(  # noqa: C901, PLR0912
@@ -387,7 +450,7 @@ async def manage_external(  # noqa: C901, PLR0912
     *,
     revision: int | None = None,
 ) -> dict[str, Any]:
-    """cancel / resume / release a delegation; cancel or release stops an observation.
+    """Pause, resume, cancel or release a delegation. Observations never own native runs.
 
     ``revision`` is the one the caller read the record at, if any. cancel checks it in
     the writer that ends the record, and resume in the writer that reopens it before
@@ -399,6 +462,14 @@ async def manage_external(  # noqa: C901, PLR0912
     database = control.repository.database
     service = _service(control)
     observe = executor["relationship"] == "observe"
+    if action in {"pause", "resume"}:
+        local = await _manage_native_pause(control, identity, action, revision)
+        if local is not None:
+            if action == "resume" and text and not observe:
+                local["instruction"] = await message_external(
+                    control, {"text": text}, key, identity, executor
+                )
+            return local
     if action == "resume":
         if observe:
             raise ExternalAgentArgumentError("observe_only", "观察不能恢复；需要时重新开始观察。")
@@ -407,6 +478,7 @@ async def manage_external(  # noqa: C901, PLR0912
                 "resume_text_required", "恢复编码 Agent 子任务需要 text：在同一会话继续的要求。"
             )
         latest = await _latest_operation(control, identity)
+        session = executor.get("session_id") or (latest.session_id if latest else None)
         request_id = _request_id(identity, key, "resume")
         async with database.read_session() as reader:
             prior = (
@@ -419,6 +491,10 @@ async def manage_external(  # noqa: C901, PLR0912
         if not replayed:
             async with database.immediate_session() as writer:
                 await control.repository._assert_lease(writer, control.lease)
+                if session is not None:
+                    owner = await Delegations.session_owner(writer, session)
+                    if owner is not None and owner != identity:
+                        raise _conflict(owner)
                 resumer = await _resumer(writer, control, identity)
                 changed = await writer.execute(
                     move_work(
@@ -442,14 +518,17 @@ async def manage_external(  # noqa: C901, PLR0912
             "prompt": text,
             "resume": True,
         }
-        session = executor.get("session_id") or (latest.session_id if latest else None)
         if session is not None:
             native["session_id"] = session
         if "scope" in executor:
             native["scope"] = executor["scope"]
         try:
             result = await service.execute(
-                native, request_id, control.source.actor_person_id, owner_work_id=identity
+                native,
+                request_id,
+                control.source.actor_person_id,
+                owner_work_id=identity,
+                host_call_key=key,
             )
         except Exception:
             if reopened:
@@ -469,10 +548,11 @@ async def manage_external(  # noqa: C901, PLR0912
     if action == "release" or observe:
         # Release (or stopping an observation) detaches Yuki's operations first; a
         # releasing connector closes Yuki's own native process at the turn boundary.
-        await service.release(
+        selection = await service.release(
             identity,
             control.source.actor_person_id,
             request_id=_request_id(identity, key, action),
+            host_call_key=key,
             close_owner=action == "release" and not observe,
         )
     async with database.immediate_session() as writer:
@@ -486,6 +566,22 @@ async def manage_external(  # noqa: C901, PLR0912
         # waiting runs.
         if row["state"] not in TERMINAL or (abandon and row["state"] == "failed"):
             if action == "release" or observe:
+                # A repeated release belongs to its original set of runs. A resume
+                # also changes the revision before its new prompt is registered.
+                if row["revision"] != selection.revision or await writer.scalar(
+                    select(AgentOperationModel.id)
+                    .where(
+                        AgentOperationModel.work_id == identity,
+                        AgentOperationModel.run_id.is_not(None),
+                        AgentOperationModel.detached_at.is_(None),
+                    )
+                    .limit(1)
+                ):
+                    return {
+                        "id": identity,
+                        "status": row["state"],
+                        "relationship": executor["relationship"],
+                    }
                 # Ending Yuki's relationship only: the operations are already detached,
                 # so no native cancel follows (taskbook §4.11).
                 await writer.execute(

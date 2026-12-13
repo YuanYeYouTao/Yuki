@@ -1,0 +1,77 @@
+{
+  "after_both": {
+    "after_all_commands": {
+      "active_owner": "D2",
+      "last_holder": "D2",
+      "release_in_effect": null
+    },
+    "after_takeover": {
+      "active_owner": "D2",
+      "last_holder": "D2",
+      "release_in_effect": null
+    },
+    "order_after_d1_completed": [
+      "D1 detach",
+      "D1 detach",
+      "D2 prompt"
+    ],
+    "requests": {
+      "d1_release_submitted_receipts": 0,
+      "d2_bound_auto_responses": 0,
+      "d2_bound_permission_cards": 1,
+      "extra_commands_after_retransmission": 0,
+      "new_unowned_deny_only_cards_to_p2": 1,
+      "unowned_deny_commands": 0
+    }
+  },
+  "before_both": {
+    "after_all_commands": {
+      "active_owner": "D2",
+      "last_holder": "D1",
+      "release_in_effect": "D1"
+    },
+    "after_takeover": {
+      "active_owner": "D2",
+      "last_holder": "D2",
+      "release_in_effect": null
+    },
+    "order_after_d1_completed": [
+      "D2 prompt",
+      "D1 detach",
+      "D1 detach"
+    ],
+    "requests": {
+      "d1_release_submitted_receipts": 1,
+      "d2_bound_auto_responses": 0,
+      "d2_bound_permission_cards": 1,
+      "extra_commands_after_retransmission": 0,
+      "new_unowned_deny_only_cards_to_p2": 0,
+      "unowned_deny_commands": 1
+    }
+  },
+  "between_detaches": {
+    "after_all_commands": {
+      "active_owner": "D2",
+      "last_holder": "D1",
+      "release_in_effect": "D1"
+    },
+    "after_takeover": {
+      "active_owner": "D2",
+      "last_holder": "D2",
+      "release_in_effect": null
+    },
+    "order_after_d1_completed": [
+      "D1 detach",
+      "D2 prompt",
+      "D1 detach"
+    ],
+    "requests": {
+      "d1_release_submitted_receipts": 1,
+      "d2_bound_auto_responses": 0,
+      "d2_bound_permission_cards": 1,
+      "extra_commands_after_retransmission": 0,
+      "new_unowned_deny_only_cards_to_p2": 0,
+      "unowned_deny_commands": 1
+    }
+  }
+}

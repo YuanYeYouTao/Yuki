@@ -12,8 +12,9 @@ from yuki.workspace.store import WorkspaceStore
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("changed_contract", [False, True])
 async def test_actual_main_recovers_paid_public_compact_with_new_history(
-    database, tmp_path, monkeypatch
+    database, tmp_path, monkeypatch, changed_contract
 ):
     import yuki.services.context_compaction as compaction
 
@@ -70,6 +71,13 @@ async def test_actual_main_recovers_paid_public_compact_with_new_history(
     # Reuse the original internally admitted source and turn. Re-ingressing
     # the same platform delivery only exercises transport deduplication.
     args, kwargs = admitted[0]
+    if changed_contract:
+        # A paid public summary remains the same evidence across a tool edit.
+        # Losing it or replaying a second compact both violate the cutover.
+        contract = chat.runtime.runner.work_contract
+        monkeypatch.setattr(
+            chat.runtime.runner, "work_contract", lambda *a, **kw: "new-" + contract(*a, **kw)
+        )
     result = await compact(*args, **kwargs)
     assert result == "已压缩当前会话的公共上下文。"
     assert len(provider.requests) == 1

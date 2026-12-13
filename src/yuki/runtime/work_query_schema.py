@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from sqlalchemy import Index, func, literal_column, text
+from sqlalchemy import ColumnElement, Index, and_, func, literal_column, text
 
 from yuki.runtime.work_schema_v1 import WORK_STATES, inputs, work
 from yuki.runtime.work_source import SOURCE_SCOPE_FIELDS
@@ -20,6 +20,17 @@ def work_statuses(status: str) -> tuple[str, ...]:
     if status not in {"active", "terminal"}:
         raise ValueError("invalid_work_query_status")
     return tuple(state for state in WORK_STATES if (state in terminal) == (status == "terminal"))
+
+
+def user_request_root() -> ColumnElement[bool]:
+    """Only goals opened for the message, excluding work borrowing its authority."""
+    return and_(
+        work.c.parent_work_id.is_(None),
+        source_scope_column("origin") == "user_message",
+        func.json_extract(work.c.source_json, "$.observation_id").is_(None),
+        func.json_extract(work.c.source_json, "$.owner").is_(None),
+        func.json_extract(work.c.source_json, "$.delivery_contract").is_(None),
+    )
 
 
 def source_scope_column(key: str) -> Any:

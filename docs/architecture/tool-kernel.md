@@ -124,7 +124,9 @@ Work 中的 Agent 记忆写把 `memory:<mutation_id>` 与原 effect 在领域提
 一轮工具结果已配对保存但模型尚未看到时，新业务激活保留这一轮原调用 ID、effect key 和详细回执，
 与当前聊天一起呈现；不复制旧聊天、Provider 签名或 reasoning。
 已观察的旧工具往返可退出，必要累积发现与中间值由有来源的 note（`manage_task(action=update, note=…)`）接续。
-`get_tasks` 只读查询可与业务工具同批；会改变生命周期的控制按原执行顺序和控制屏障处理。
+`get_tasks` 只读查询可与业务工具同批。会改变生命周期的控制按原执行顺序和控制屏障处理。直接请求第一段业务调用派发前建立执行归属，后续控制不改写已发生操作。一个响应中靠前的 start 可接纳同一批次，失效的 start 不能让后续业务操作无主执行。
+
+`manage_task` 的 `event_id` 区分临时插话、采纳和转交。移动使用 `id`、`conversation_id` 与 `previous_id`。暂停保留等待和在途效果。`wait` 可指定已送达提问的 `question_event_id`。这些参数使用同一份 Main 声明，执行时再核当前授权。升级后先读原声明对应的已付调用，在新的合法请求边界使用现行声明。
 
 工具图片通过 Host 私有 `ToolExecutionResult.images` 交给 Runner，文字 `model_payload()`
 不复制像素。预算后的 `MediaResultText` 携带图片而仍以字符串保存公开回执。历史/工作区

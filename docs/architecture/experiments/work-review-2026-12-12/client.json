@@ -1,0 +1,93 @@
+{
+  "before_handoff": {
+    "after": {
+      "A": "cancelled"
+    },
+    "before": {
+      "A": "queued"
+    },
+    "first_prompt_work": "A",
+    "second_admission_work": "A",
+    "second_event_triggered_roots": [],
+    "second_prompt_work_after_cancel": "A",
+    "second_prompt_work_before_cancel": "A",
+    "second_prompt_work_before_resume": "A",
+    "second_turn_outcome": "work_input_queued",
+    "unchanged_on_repeat": true
+  },
+  "handoff_finish": {
+    "actual_works": {
+      "A": "suspended",
+      "B": "completed"
+    },
+    "first_reader_while_B_queued": {
+      "adapter_stop_or_error": "-32001",
+      "chunks": []
+    },
+    "first_receipt_also_in_second_request": true,
+    "fresh_reader_after_B_completed": {
+      "adapter_stop_or_error": "-32001",
+      "chunks": [
+        "Only B"
+      ]
+    },
+    "linked_work_after_B_completed": "A",
+    "second_result_count": 2
+  },
+  "handoff_prompt": {
+    "after": {
+      "A": "cancelled",
+      "B": "queued"
+    },
+    "before": {
+      "A": "suspended",
+      "B": "queued"
+    },
+    "first_prompt_work": "A",
+    "second_admission_work": "A",
+    "second_event_triggered_roots": [
+      "B"
+    ],
+    "second_prompt_work_after_cancel": "A",
+    "second_prompt_work_before_cancel": "A",
+    "second_prompt_work_before_resume": "A",
+    "second_turn_outcome": "work_input_queued",
+    "unchanged_on_repeat": true
+  },
+  "handoff_work": {
+    "after": {
+      "A": "suspended",
+      "B": "cancelled"
+    },
+    "before": {
+      "A": "suspended",
+      "B": "queued"
+    },
+    "first_prompt_work": "A",
+    "second_admission_work": "A",
+    "second_event_triggered_roots": [
+      "B"
+    ],
+    "second_prompt_work_after_cancel": "A",
+    "second_prompt_work_before_cancel": "A",
+    "second_prompt_work_before_resume": "A",
+    "second_turn_outcome": "work_input_queued",
+    "unchanged_on_repeat": true
+  },
+  "supplement_prompt": {
+    "after": {
+      "A": "cancelled"
+    },
+    "before": {
+      "A": "waiting_user"
+    },
+    "first_prompt_work": "A",
+    "second_admission_work": "A",
+    "second_event_triggered_roots": [],
+    "second_prompt_work_after_cancel": "A",
+    "second_prompt_work_before_cancel": "A",
+    "second_prompt_work_before_resume": "A",
+    "second_turn_outcome": "work_input_queued",
+    "unchanged_on_repeat": true
+  }
+}

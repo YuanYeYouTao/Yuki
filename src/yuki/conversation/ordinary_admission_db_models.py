@@ -1,6 +1,6 @@
 """A committed human admission prevents a second activation of the same event."""
 
-from sqlalchemy import CheckConstraint, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import CheckConstraint, Float, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from yuki.persistence.models import Base
@@ -9,6 +9,11 @@ from yuki.persistence.models import Base
 class OrdinaryTurnAdmissionModel(Base):
     __tablename__ = "ordinary_turn_admissions"
     __table_args__ = (
+        Index(
+            "ix_ordinary_interrupted",
+            "interrupted_request",
+            sqlite_where=text("interrupted_request IS NOT NULL"),
+        ),
         CheckConstraint("generation >= 1 AND coordinator_version >= 0"),
         CheckConstraint("route IN ('ordinary', 'work')"),
     )
@@ -34,3 +39,4 @@ class OrdinaryTurnAdmissionModel(Base):
         ForeignKey("runtime_work_inputs.id", ondelete="SET NULL")
     )
     created: Mapped[float] = mapped_column(Float, nullable=False)
+    interrupted_request: Mapped[str | None] = mapped_column(String(256))

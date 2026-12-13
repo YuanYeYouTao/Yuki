@@ -1,0 +1,96 @@
+{
+  "T2": "Dispatch admitted, handler not reached, outcome unknown",
+  "cases": {
+    "T1": {
+      "edited": {
+        "final_root_tools": 1,
+        "first_attempt": "invocation_content_conflict",
+        "handlers_added": 0,
+        "handlers_added_on_original": 1,
+        "handlers_before": 0,
+        "root_tools_after_first": null,
+        "stored_revision": "original",
+        "then_original_revision": "handler_called"
+      },
+      "original": {
+        "final_root_tools": 1,
+        "first_attempt": "handler_called",
+        "handlers_added": 1,
+        "handlers_added_on_original": 0,
+        "handlers_before": 0,
+        "root_tools_after_first": 1,
+        "stored_revision": "original",
+        "then_original_revision": "receipt_reused"
+      }
+    },
+    "T2": {
+      "edited": {
+        "final_root_tools": 1,
+        "first_attempt": "invocation_content_conflict",
+        "handlers_added": 0,
+        "handlers_added_on_original": 0,
+        "handlers_before": 0,
+        "root_tools_after_first": 1,
+        "stored_revision": "original",
+        "then_original_revision": "unknown"
+      },
+      "original": {
+        "final_root_tools": 1,
+        "first_attempt": "unknown",
+        "handlers_added": 0,
+        "handlers_added_on_original": 0,
+        "handlers_before": 0,
+        "root_tools_after_first": 1,
+        "stored_revision": "original",
+        "then_original_revision": "unknown"
+      }
+    },
+    "T3": {
+      "edited": {
+        "final_root_tools": 1,
+        "first_attempt": "invocation_content_conflict",
+        "handlers_added": 0,
+        "handlers_added_on_original": 0,
+        "handlers_before": 1,
+        "root_tools_after_first": 1,
+        "stored_revision": "original",
+        "then_original_revision": "receipt_reused"
+      },
+      "original": {
+        "final_root_tools": 1,
+        "first_attempt": "receipt_reused",
+        "handlers_added": 0,
+        "handlers_added_on_original": 0,
+        "handlers_before": 1,
+        "root_tools_after_first": 1,
+        "stored_revision": "original",
+        "then_original_revision": "receipt_reused"
+      }
+    },
+    "before_T1": {
+      "edited": {
+        "final_root_tools": 1,
+        "first_attempt": "handler_called",
+        "handlers_added": 1,
+        "handlers_added_on_original": 0,
+        "handlers_before": 0,
+        "root_tools_after_first": 1,
+        "stored_revision": "edited",
+        "then_original_revision": "invocation_content_conflict"
+      },
+      "original": {
+        "final_root_tools": 1,
+        "first_attempt": "handler_called",
+        "handlers_added": 1,
+        "handlers_added_on_original": 0,
+        "handlers_before": 0,
+        "root_tools_after_first": 1,
+        "stored_revision": "original",
+        "then_original_revision": "receipt_reused"
+      }
+    }
+  },
+  "edit": "Real manifest digests computed with a synthetic manage_task description change",
+  "scope": "Direct InvocationService re-entry with one owner and operation ID per case",
+  "tool": "Unchanged send with stub handler"
+}
