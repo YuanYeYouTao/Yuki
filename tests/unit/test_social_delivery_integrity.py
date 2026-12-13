@@ -282,16 +282,16 @@ async def test_plugin_background_media_uses_only_real_target_without_actor(datab
                 count = len(env.bot.calls)
                 assert await invoke_social(env.service, "send", args, runtime) == result
                 assert len(env.bot.calls) == count
-                with pytest.raises(SocialError, match="permission_denied"):
-                    await invoke_social(
-                        env.service,
-                        "send",
-                        {
-                            **args,
-                            "target": {"person_id": env.person},
-                        },
-                        runtime,
-                    )
+                if scope.group_id:
+                    with pytest.raises(SocialError, match="permission_denied"):
+                        await invoke_social(
+                            env.service,
+                            "send",
+                            {**args, "target": {"person_id": env.person}},
+                            runtime,
+                        )
+                    with pytest.raises(SocialError, match="permission_denied"):
+                        await invoke_social(env.service, "find_contacts", {}, runtime)
             finally:
                 current_invocation.reset(token)
         pending = await delivery.intents.pending()

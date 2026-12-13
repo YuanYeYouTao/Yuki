@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.identity.db_models import CanonicalPersonModel, CanonicalSpaceModel
+from yuki.identity.person_identity import same_person_id
 from yuki.persistence.database import Database
 from yuki.persistence.models import ChatEventModel
 from yuki.persistence.unit_of_work import optional_session
@@ -102,8 +103,6 @@ class SocialOperationRepository:
             return True
         if target.kind != "person":
             return False
-        from yuki.identity.person_identity import same_person_id
-
         return await same_person_id(session, row.target_id, str(target.id))
 
     async def prepare(  # noqa: C901, PLR0912
@@ -703,14 +702,14 @@ class SocialOperationRepository:
                 )
             ):
                 continue
-            if (
-                conversation is None
-                or (
-                    conversation.space_id
-                    if parent.target_kind == "space"
-                    else conversation.person_id
-                )
-                != parent.target_id
+            if conversation is None:
+                continue
+            if parent.target_kind == "space":
+                if conversation.space_id != parent.target_id:
+                    continue
+            elif conversation.person_id is None or (
+                conversation.person_id != parent.target_id
+                and not await same_person_id(session, conversation.person_id, parent.target_id)
             ):
                 continue
             # This is an original confirmed ledger anchor, never arguments or

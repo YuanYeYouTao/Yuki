@@ -792,12 +792,17 @@ class AgentToolService:
                             and write_failure_committed(exc) is not False
                         ):
                             return await self._database_failure(exc, name=name, runtime=runtime)
-                        return self._result(
-                            error=str(exc),
-                            detail=SOCIAL_ERROR_MESSAGES.get(
-                                str(exc), "操作未执行；检查参数后再决定是否调用"
-                            ),
+                        detail = SOCIAL_ERROR_MESSAGES.get(
+                            str(exc), "操作未执行；检查参数后再决定是否调用"
                         )
+                        if name == "send" and str(exc) == "original_presence_unavailable":
+                            detail = "原会话的发送账号当前不可用，本次未发送。"
+                            if runtime.origin is TurnOrigin.PLUGIN_BACKGROUND and runtime.person_id:
+                                detail += (
+                                    "可用 find_contacts 查询同一收件人的其他私聊入口，"
+                                    "选定后用 target.conversation_id 或 target.binding_id 发送。"
+                                )
+                        return self._result(error=str(exc), detail=detail)
                     social_view = (
                         receipt_view(social_result)
                         if name in {"send", "recall_message"}

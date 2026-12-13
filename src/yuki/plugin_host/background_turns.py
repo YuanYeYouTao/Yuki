@@ -385,10 +385,12 @@ class PluginBackgroundTurnWorker:
             if not completed:
                 return
             logger.info(
-                "plugin_background_turn_completed plugin_id=%s event_id=%d model_requests=%d",
+                "plugin_background_turn_completed plugin_id=%s event_id=%d model_requests=%d "
+                "messages_sent=%d",
                 job.plugin_id,
                 event.id,
                 result.model_requests,
+                result.messages_sent,
             )
         except (
             TurnInterruptedError,

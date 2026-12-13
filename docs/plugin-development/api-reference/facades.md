@@ -137,8 +137,9 @@ notifications.status() -> Mapping[str, int]
 ```
 
 后台发布不需要伪造当前用户调用，但只能投向 Host 已授权目标。外部事件以 canonical
-`external_event` 进入 EventLedger，不作为普通 user/assistant/system history；文字、媒体和可选
-Agent turn 由持久 Outbox 独立发送。当前通知只在其后台 turn 的 current input 出现一次，
+`external_event` 进入 EventLedger。直投文字与媒体由持久 Outbox 发送。`ask_agent` 启动独立的
+后台 Job，由 Yuki 使用 `send` 发送，私聊可[选择同一收件人的其他入口](../background-services.md#私聊通知的投递入口)。
+当前通知只在其后台 turn 的 current input 出现一次，
 常规会话不自动附加旧外部事件摘要；需要历史事实时由 Agent 显式检索。Grant 的增删要求原 actor Person 的当前有效超管资格。
 
 `plugin_id + event_key + target` 只负责定位，Host 还会校验完整请求身份：`external_source`、
