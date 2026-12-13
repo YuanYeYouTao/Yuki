@@ -587,7 +587,7 @@ async def test_current_deployment_three_entries_share_full_contract_and_fresh_ma
                             for item in wait_items["items"]["oneOf"]
                             for key in item["properties"]
                         )
-                        == ["at", "message", "plugin_event", "run", "seconds"],
+                        == ["at", "message", "plugin_event", "question_event_id", "run", "seconds"],
                         "original_goal_and_delivery_guidance": all(
                             text in system_text for text in ("原目标", "交付")
                         ),
