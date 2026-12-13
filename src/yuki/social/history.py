@@ -34,6 +34,7 @@ from yuki.services.history_query import HistoryQuery
 from yuki.social.db_models import SocialOperationModel
 from yuki.social.history_sources import history_delivery_predicates, history_source_statement
 from yuki.social.models import SocialError
+from yuki.social.repository import SocialOperationRepository
 from yuki.time.formatting import local_iso
 
 if TYPE_CHECKING:
@@ -395,6 +396,25 @@ async def _result(scope: _Scope, window: _Window, receipt: _Receipt | None) -> H
                 else receipt.anchor_status
             ),
         }
+        if receipt.operation.action == "send_message_sequence":
+            # The parent freezes the plan. Only the physical claims have outcomes.
+            facts = await SocialOperationRepository.delivery_facts(
+                scope.session,
+                receipt.operation.id,
+                conversation_id=receipt.operation.source_conversation_id,
+                tool_call_id=receipt.operation.tool_call_id,
+                planned_file_parts=None,
+            )
+            assert facts is not None
+            receipt_view["receipt_status"] = facts["status"]
+            receipt_view["parts"] = [
+                {
+                    key: part[key]
+                    for key in ("operation_id", "status", "event_id", "error_category")
+                    if part.get(key) is not None
+                }
+                for part in facts.get("parts", ())
+            ]
         if joined is not None:
             receipt_view["event"] = events[joined.id]
         result["receipt"] = {key: value for key, value in receipt_view.items() if value}

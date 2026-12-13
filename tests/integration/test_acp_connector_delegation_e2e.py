@@ -29,6 +29,7 @@ from yuki_agent_connector import PROTOCOL_VERSION
 from yuki_agent_connector import connector as connector_module
 from yuki_agent_connector.config import Config, Instance
 from yuki_agent_connector.connector import Connector
+from yuki_agent_connector.drivers.acp import ACPDriver
 from yuki_agent_connector.journal import Journal
 
 from yuki.external_agents import service as service_module
@@ -359,6 +360,20 @@ async def test_acp_background_continuation_stays_idle_and_resumes(bridge, tmp_pa
             assert [op.action for op in bg_ops] == ["prompt"]
             assert all(json.loads(op.result_json or "{}").get("pending") is False for op in bg_ops)
 
+            bg_timeline = await timeline_of(record_bg)
+            finished = json.loads(json.loads(bg_row["checkpoint_json"])["sync_result"])
+            assert finished["summary"] == "initial complete"
+            assert finished.get("reason") == "end_turn"
+            background = [
+                item
+                for item in bg_timeline["events"]
+                if item["payload"].get("native", {}).get("sessionUpdate") == "agent_message_chunk"
+            ]
+            assert [
+                (e["kind"], e["operation_id"], e["payload"]["native"]["content"]["text"])
+                for e in background
+            ] == [("progress", bg_ops[0].id, "background finished")]
+
             # Resuming after background continuation uses the same ACP session cleanly.
             resumed = await control.tool_outcome(
                 "manage_task",
@@ -485,6 +500,8 @@ async def test_acp_background_continuation_stays_idle_and_resumes(bridge, tmp_pa
                     "declared": instance.get("capabilities"),
                     "scenario_background_updates": {
                         "card_state": final_bg_card["state"],
+                        "reason": finished["reason"],
+                        "background_updates": len(background),
                         "operations": [
                             {
                                 "action": row.action,
@@ -525,3 +542,186 @@ async def test_acp_background_continuation_stays_idle_and_resumes(bridge, tmp_pa
             *(driver.stop() for driver in connector.drivers.values()), return_exceptions=True
         )
         connector.journal.close()
+
+
+@pytest.mark.parametrize(
+    ("method", "phase"),
+    [
+        ("session/request_permission", "before"),
+        ("fs/write_text_file", "before"),
+        ("terminal/create", "before"),
+        ("session/request_permission", "dispatch"),
+        ("session/request_permission", "detach"),
+    ],
+)
+async def test_acp_late_callbacks_keep_the_arriving_operation(tmp_path, method, phase):
+    """A finishes. A's text and a request arrive, then B resumes with wider authority.
+
+    Fail if delayed callbacks consumed in reverse order admit B, approve or run A's
+    side effect with B's scope, start a permission wait for B, send A's text to B
+    or a later watch, lose the original execution, revive detached A, or corrupt B's
+    completion. Frames arriving while B is scheduled but not written must also stay
+    with A. Use real SDK dispatch and stdio, delaying only callback entry and B's write.
+    """
+    trace = tmp_path / "trace.jsonl"
+    background, finish = tmp_path / "background", tmp_path / "finish"
+    request_arrived, text_arrived = asyncio.Event(), asyncio.Event()
+    release_text, delivered = asyncio.Event(), asyncio.Event()
+    resume = asyncio.Event()
+    events = []
+
+    async def emit(kind, event):
+        events.append({"kind": kind, **event})
+
+    async def answered():
+        return traced(trace, method)
+
+    class DelayedDriver(ACPDriver):
+        async def session_update(self, session_id, update, **kwargs):
+            late = getattr(getattr(update, "content", None), "text", None) == "late A"
+            if late:
+                text_arrived.set()
+                await release_text.wait()
+            await super().session_update(session_id, update, **kwargs)
+            if late:
+                delivered.set()
+
+        async def request_permission(self, session_id, tool_call, options, **kwargs):
+            request_arrived.set()
+            await resume.wait()
+            return await super().request_permission(session_id, tool_call, options, **kwargs)
+
+        async def write_text_file(self, **kwargs):
+            request_arrived.set()
+            await resume.wait()
+            return await super().write_text_file(**kwargs)
+
+        async def create_terminal(self, **kwargs):
+            request_arrived.set()
+            await resume.wait()
+            return await super().create_terminal(**kwargs)
+
+        async def _prompt(self, session, prompt, operation_id):
+            if operation_id == "B":
+                # The scripted agent reads its callback response before its next prompt.
+                resume.set()
+                await until(answered)
+            await super()._prompt(session, prompt, operation_id)
+
+    driver = DelayedDriver(
+        Instance(
+            "acp-race",
+            "acp",
+            "ACP",
+            sys.executable,
+            args=[str(AGENT)],
+            cwd=str(tmp_path),
+            env={"FAKE_ACP_TRACE": str(trace), "FAKE_ACP_MODES": "default"},
+        ),
+        emit,
+    )
+    first = {
+        "during": [{"say": "A"}],
+        "after": [
+            {"wait": str(background)},
+            {"say": "late A"},
+            {
+                "permission": {
+                    "toolCall": {
+                        "toolCallId": "late",
+                        "title": "Build",
+                        "kind": "execute",
+                        "rawInput": {"command": "make"},
+                    },
+                    "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}],
+                }
+            },
+        ],
+    }
+    target = tmp_path / "outside-a"
+    if method == "fs/write_text_file":
+        first["after"][-1] = {"write": str(target)}
+    if method == "terminal/create":
+        first["after"][-1] = {"terminal": sys.executable, "args": ["-c", "pass"]}
+    second = {"during": [{"wait": str(finish)}, {"say": "B"}]}
+    try:
+        async with asyncio.timeout(15), asyncio.TaskGroup() as group:
+            await driver.start()
+            result = await driver.execute(
+                {
+                    "id": "A",
+                    "action": "prompt",
+                    "arguments": {
+                        "scope": {"write_paths": [str(tmp_path / "a")]},
+                        "prompt": json.dumps(first),
+                    },
+                }
+            )
+            sid = result["session_id"]
+            session = driver.sessions[sid]
+            await session.task
+            if phase != "dispatch":
+                background.touch()
+                await text_arrived.wait()
+                await request_arrived.wait()
+            if phase == "detach":
+                await driver.execute(
+                    {"action": "detach", "session_id": sid, "arguments": {"operation_id": "A"}}
+                )
+            group.create_task(
+                driver.execute(
+                    {
+                        "id": "B",
+                        "action": "prompt",
+                        "session_id": sid,
+                        "arguments": {
+                            "scope": {"commands": ["make", sys.executable]},
+                            "prompt": json.dumps(second),
+                        },
+                    }
+                )
+            )
+            await resume.wait()
+            if phase == "dispatch":
+                background.touch()
+                await text_arrived.wait()
+                await request_arrived.wait()
+            await session.dispatched.wait()
+            await driver.execute(
+                {
+                    "id": "new-watch",
+                    "action": "watch",
+                    "session_id": sid,
+                    "observation_scope": "session",
+                }
+            )
+            release_text.set()
+            await delivered.wait()
+            admitted_early = session.admitted.done()
+            finish.touch()
+            await session.task
+    finally:
+        resume.set()
+        release_text.set()
+        finish.touch()
+        await driver.stop()
+
+    [answer] = await answered()
+    late = [
+        (row["operation_id"], row["execution_id"])
+        for row in events
+        if row.get("payload", {}).get("native", {}).get("content", {}).get("text") == "late A"
+    ]
+    ARTIFACT.mkdir(parents=True, exist_ok=True)
+    (ARTIFACT / f"arrival-{phase}-{method.split('/')[-1]}.json").write_text(
+        json.dumps({"events": events, "admitted_early": admitted_early, "answer": answer}, indent=2)
+        + "\n"
+    )
+    assert late == ([] if phase == "detach" else [("A", result["execution_id"])])
+    assert not admitted_early
+    if method == "session/request_permission":
+        assert answer["outcome"] == {"outcome": "cancelled"}
+    else:
+        assert answer["error"] and not target.exists()
+    assert not any(row["kind"] == "permission" for row in events)
+    assert [row["payload"]["text"] for row in events if row["kind"] == "completed"] == ["A", "B"]

@@ -157,6 +157,8 @@ def task_view(row: dict[str, Any]) -> dict[str, Any]:
         "created_at": _iso(row.get("created_at")),
         "updated_at": _iso(row.get("updated_at")),
     }
+    if row.get("has_children"):
+        view["children"] = {"parent": row["work_id"], "status": "all"}
     if row.get("model_requests") or row.get("tool_calls"):
         view["usage"] = {
             "model_requests": row.get("model_requests", 0),

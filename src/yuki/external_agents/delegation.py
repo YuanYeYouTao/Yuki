@@ -342,8 +342,9 @@ class Delegations:
             {
                 "child_id": record_id,
                 "detail": (
-                    "这是该子任务的结果，结合原父目标继续处理或按约定交付。"
-                    "需要明细时再用 get_tasks(id=原ID) 查询原结果与执行回执。"
+                    "这是编码 Agent 本轮回执。按原目标核对成果，后台工作可能仍在继续。"
+                    "明细用 get_tasks(id=子项ID) 查时间线。仍在等同一结果时，"
+                    "等实际信号或安排复查，不反复催它继续。"
                 ),
                 "state": state,
                 "text": card,

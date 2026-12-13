@@ -492,11 +492,10 @@ async def test_acp_process_exit_updates_native_status_and_clears_old_questions(m
     driver.sessions[session.id] = session
     question = asyncio.get_running_loop().create_future()
     driver.requests["7"] = Waiting(session.id, [], question)
-    driver.permission_refs[(session.id, "tool")] = 7
     exited.set()
     await asyncio.wait_for(driver.worker, 1)
     assert session.status == "unknown" and driver.connection is None
-    assert question.cancelled() and not driver.permission_refs
+    assert question.cancelled()
     assert events[0][0] == "connection" and events[0][1]["status"] == "unavailable"
     assert events[1][1]["operation_id"] == "original"
     assert not any(kind == "work_finished" for kind, _ in events)

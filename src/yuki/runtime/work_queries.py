@@ -387,6 +387,13 @@ class WorkQueries:
         query = self._query(lease, source, include_workers=parent_work_id is not None)
         if parent_work_id is not None:
             query = query.where(work.c.parent_work_id == parent_work_id)
+        child = work.alias("task_child")
+        query = query.add_columns(
+            select(child.c.id)
+            .where(child.c.parent_work_id == work.c.id)
+            .exists()
+            .label("has_children")
+        )
         if cursor is not None:
             updated, identity = self._cursor(cursor)
             query = query.where(tuple_(work.c.updated, work.c.id) < (updated, identity))

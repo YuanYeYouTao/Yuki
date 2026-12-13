@@ -257,6 +257,12 @@ async def test_resumed_delegation_reports_to_its_resumer_and_never_holds_the_par
 
         async with accepted_work(bridge) as resumer:
             other = resumer.current["id"]
+            if order == "parent_completed":
+                done = await resumer.tool_outcome("get_tasks", {"status": "done"}, "lookup")
+                original = next(t for t in done.data["tasks"] if t["id"] == parent)
+                assert original["children"] == {"parent": parent, "status": "all"}
+                selected = await resumer.tool_outcome("get_tasks", original["children"], "children")
+                assert [t["id"] for t in selected.data["tasks"]] == [record]
             resumed = await resumer.tool_outcome(
                 "manage_task", {"action": "resume", "id": record, "text": "continue"}, "resume-1"
             )
