@@ -78,16 +78,12 @@ case "$1" in
             usage
             exit 2
         fi
-        # Stop and remove SnowLuma while it is still enabled in COMPOSE_PROFILES so
-        # graceful stop_grace_period runs before the profile is removed from .env.
-        snowluma_cid=$(docker compose --profile snowluma ps -a -q snowluma 2>/dev/null || true)
-        if [ -n "$snowluma_cid" ]; then
-            docker compose --profile snowluma stop snowluma
-            docker compose --profile snowluma rm -f snowluma
-        fi
+        # An older Bot may not support --disable. Keep QQ running if setup fails.
         docker compose run --rm --no-deps -T --user 0:0 --entrypoint yuki \
             --volume "$(pwd):/deploy" bot \
             setup snowluma --deployment-root /deploy --disable >/dev/null
+        docker compose --profile snowluma stop snowluma
+        docker compose --profile snowluma rm -f snowluma
         docker compose up -d --no-deps bot
         printf 'SnowLuma has been disabled; persistent QQ data in ./snowluma-* was kept.\n'
         ;;

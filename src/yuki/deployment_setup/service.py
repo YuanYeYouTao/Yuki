@@ -775,7 +775,6 @@ def _validate_snowluma_lifecycle_configuration(environment: Mapping[str, str]) -
     for name in (
         "SNOWLUMA_MEMORY_SOFT_LIMIT_MIB",
         "SNOWLUMA_RESTART_QUIET_SECONDS",
-        "SNOWLUMA_RESTART_MAX_DEFER_SECONDS",
         "SNOWLUMA_RESTART_COOLDOWN_SECONDS",
     ):
         raw = environment.get(name, "").strip()

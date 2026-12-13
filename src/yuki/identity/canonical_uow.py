@@ -211,8 +211,7 @@ class CanonicalIngressUnitOfWork:
                 session,
                 scope=scope,
                 presence_id=cast(str, admitted.presence_id),
-                event_type=message.event_type,
-                ingress_key=message.ingress_key,
+                message=message,
             )
             if existing is not None:
                 original_parts = json.loads(existing.segments_json)
@@ -247,10 +246,10 @@ class CanonicalIngressUnitOfWork:
                         session,
                         presence_id=cast(str, admitted.presence_id),
                         scope=scope,
-                        event_type=message.event_type,
-                        ingress_key=message.ingress_key,
+                        message=message,
                     ),
                     event_type=message.event_type,
+                    receipt_aliases=message.receipt_aliases,
                 )
                 return _event_record(existing, segments=tuple(original_parts))
             row = ChatEventModel(
@@ -309,8 +308,7 @@ class CanonicalIngressUnitOfWork:
                 reader,
                 scope=scope,
                 presence_id=cast(str, admitted.presence_id),
-                event_type=message.event_type,
-                ingress_key=message.ingress_key,
+                message=message,
             )
             if existing is not None:
                 return await record(reader)
@@ -445,8 +443,7 @@ class CanonicalIngressUnitOfWork:
                 session,
                 scope=scope,
                 presence_id=presence_id,
-                event_type=message.event_type[:64],
-                ingress_key=message.ingress_key,
+                message=message,
             )
             if existing is not None:
                 return await _reuse_claimed_inbound(
@@ -529,8 +526,7 @@ class CanonicalIngressUnitOfWork:
                     session,
                     scope=scope,
                     presence_id=presence_id,
-                    event_type=message.event_type[:64],
-                    ingress_key=message.ingress_key,
+                    message=message,
                 )
                 if raced is None:
                     raise CanonicalIdentityError("receipt_conflict") from exc
@@ -594,8 +590,7 @@ class CanonicalIngressUnitOfWork:
                     reader,
                     scope=scope,
                     presence_id=presence_id,
-                    event_type=message.event_type[:64],
-                    ingress_key=message.ingress_key,
+                    message=message,
                 )
                 if existing is not None:
                     return await _reuse_claimed_inbound(
@@ -632,8 +627,7 @@ class CanonicalIngressUnitOfWork:
                 session,
                 scope=admitted.message.scope(bot_user_id=admitted.handle_external_account_id),
                 presence_id=admitted.presence_id,
-                event_type=message.event_type[:64],
-                ingress_key=message.ingress_key,
+                message=message,
             )
         return receipt is not None
 
@@ -711,15 +705,15 @@ async def _load_receipt(
     *,
     presence_id: str,
     scope: ConversationScope,
-    event_type: str,
-    ingress_key: str | None,
+    message: InboundMessage,
 ) -> CanonicalEventReceiptModel | None:
     return await transport_receipt(
         session,
         presence_id=presence_id,
         scope=scope,
-        event_type=event_type,
-        ingress_key=ingress_key,
+        event_type=message.event_type[:64],
+        ingress_key=message.ingress_key,
+        receipt_aliases=message.receipt_aliases,
     )
 
 
@@ -728,15 +722,13 @@ async def _existing_claimed_event(
     *,
     presence_id: str,
     scope: ConversationScope,
-    event_type: str,
-    ingress_key: str | None,
+    message: InboundMessage,
 ) -> ChatEventModel | None:
     receipt = await _load_receipt(
         session,
         scope=scope,
         presence_id=presence_id,
-        event_type=event_type,
-        ingress_key=ingress_key,
+        message=message,
     )
     if receipt is None:
         return None
@@ -763,8 +755,7 @@ async def _reuse_claimed_inbound(
         session,
         scope=scope,
         presence_id=admitted.presence_id,
-        event_type=message.event_type[:64],
-        ingress_key=message.ingress_key,
+        message=message,
     )
     require_claimed_event(receipt, existing)
     if conversation.kind == "private":
@@ -809,6 +800,7 @@ async def _reuse_claimed_inbound(
         ),
         receipt=receipt,
         event_type=message.event_type,
+        receipt_aliases=message.receipt_aliases,
         normalized_segments=normalized_segments,
     )
     return ScopedAppendResult(

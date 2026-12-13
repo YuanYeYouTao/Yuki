@@ -91,11 +91,13 @@ from yuki.deployment_setup.service import (
     enable_snowluma,
 )
 from yuki.deployment_setup.snowluma_runtime import materialize_snowluma_runtime
+from yuki.domain.messages import OutboundMessage
 from yuki.gateway.registry import configure_process_registry
 from yuki.identity.db_models import (
     IdentityBindingModel,
     SpaceBindingModel,
 )
+from yuki.identity.errors import CanonicalIdentityError
 from yuki.persistence.models import ChatEventModel
 from yuki.services.processor import ProcessResult
 
@@ -536,6 +538,7 @@ async def test_onebot_reconnect_catchup_dedup_privacy_and_boundaries_e2e(
 
         # Intercept processor.handle to persist via canonical ingress/uow without LLM calls.
         replayed_ids: list[str] = []
+        racing = asyncio.Barrier(2)
 
         class _RecordingProcessor:
             async def handle(self, inbound: Any, sender: Any) -> ProcessResult:
@@ -543,10 +546,14 @@ async def test_onebot_reconnect_catchup_dedup_privacy_and_boundaries_e2e(
                     getattr(sender, "bot", None), inbound
                 )
                 assert not admitted.dropped, f"unexpected drop: {admitted.reason}"
+                if inbound.native_message_id in ("502", "503"):
+                    await racing.wait()
                 appended = await app.canonical_uow.append_inbound(admitted.message, admitted)
                 if not appended.created:
                     return ProcessResult(False, reason="duplicate_delivery")
                 replayed_ids.append(str(inbound.native_message_id))
+                if inbound.native_message_id in ("502", "503"):
+                    await sender.send(OutboundMessage(text="recorded"))
                 return ProcessResult(True, sent_messages=0, reason="recorded")
 
         recorder = _RecordingProcessor()
@@ -745,7 +752,7 @@ async def test_onebot_reconnect_catchup_dedup_privacy_and_boundaries_e2e(
         assert report1.messages_skipped_duplicate >= 2
         assert report2.messages_replayed == 0
 
-        # Concurrent live arrival of already-replayed 501 must also deduplicate cleanly
+        # A late live delivery after the replay also deduplicates.
         live_dup_ev = PrivateMessageEvent.model_validate(
             {
                 "time": int((now - timedelta(seconds=4)).timestamp()),
@@ -785,6 +792,49 @@ async def test_onebot_reconnect_catchup_dedup_privacy_and_boundaries_e2e(
             )
         assert count_305 == 1 and count_501 == 1 and receipt_302 == 1
 
+        # Both deliveries must have pre-admitted the same event before either
+        # writes its receipt. Use the real SQLite writer, sending only to FakeBot.
+        races = []
+        for message_id, sub_type in ((502, "friend"), (503, "other")):
+            live = live_dup_ev.model_copy(update={"message_id": message_id})
+            history_map[("private", 9001)] = [
+                {
+                    **history_map[("private", 9001)][-1],
+                    "message_id": message_id,
+                    "sub_type": sub_type,
+                }
+            ]
+            async with asyncio.timeout(10):
+                result, report = await asyncio.gather(
+                    recorder.handle(normalize_event(live), OneBotSender(bot2, live)),
+                    catchup.run_for_connection(bot2, presence_id=presence_id),
+                )
+            replies = sum(item["event_id"] == message_id for item in bot2.sent)
+            assert replayed_ids.count(str(message_id)) == replies == 1
+            assert int(result.reason == "recorded") + report.messages_replayed == 1
+            assert report.target_errors == 1  # unrelated failing group only
+            races.append({"sub_type": sub_type, "live": result.reason, "replies": replies})
+
+        # A different payload must not be accepted as a compatible replay, even
+        # when the platform changed its delivery sub_type.
+        conflict = live_dup_ev.model_copy(update={"sub_type": "other"})
+        conflict.original_message = Message("altered")
+        with pytest.raises(CanonicalIdentityError) as error:
+            await recorder.handle(normalize_event(conflict), OneBotSender(bot2, conflict))
+        assert error.value.category == "receipt_conflict"
+
+        # An RPC result for another conversation must not cross its original scope.
+        history_map[("private", 9001)] = [
+            {**history_map[("private", 9001)][-1], "message_id": 504, "font": "bad"},
+            {**history_map[("private", 9001)][-1], "message_id": 505, "user_id": 9002},
+            {**history_map[("private", 9001)][-1], "message_id": 507, "sender": {"user_id": 9002}},
+        ]
+        history_map[("group", 2001)] = [
+            {**history_map[("group", 2001)][-1], "message_id": 506, "group_id": 2002}
+        ]
+        filtered = await catchup.run_for_connection(bot2, presence_id=presence_id)
+        assert filtered.messages_skipped_filtered == 4 and filtered.messages_replayed == 0
+
         _write_artifact(
             "onebot-catchup-e2e.json",
             {
@@ -798,6 +848,7 @@ async def test_onebot_reconnect_catchup_dedup_privacy_and_boundaries_e2e(
                 },
                 "second_pass_replayed": report2.messages_replayed,
                 "live_dup_reason": live_dup_result.reason,
+                "concurrent": races,
             },
         )
     finally:
@@ -817,7 +868,7 @@ def test_compose_runtime_volume_mem_limit_setup_disable_and_script_e2e(
 
     # 1. Compose config across base and local override: snowluma-runtime volume (:ro on snowluma),
     # mem_limit default 4g and 0 unlimited, healthcheck present, lifecycle env vars present.
-    base_env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")}
+    base_env = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "SNOWLUMA_"))}
     for files in (["docker-compose.yml"], ["docker-compose.yml", "docker-compose.local.yml"]):
         args = [arg for f in files for arg in ("--file", f)]
         rendered = subprocess.run(
@@ -847,8 +898,9 @@ def test_compose_runtime_volume_mem_limit_setup_disable_and_script_e2e(
         assert sl_vols["/usr/local/lib/yuki-snowluma"].get("read_only") is True
         assert int(cfg["services"]["snowluma"]["mem_limit"]) == 4 * 1024 * 1024 * 1024
         assert "healthcheck" in cfg["services"]["snowluma"]
-        assert "SNOWLUMA_MEMORY_SOFT_LIMIT_MIB" in cfg["services"]["snowluma"]["environment"]
-        assert "SNOWLUMA_RESTART_INTERVAL_HOURS" in cfg["services"]["snowluma"]["environment"]
+        options = cfg["services"]["snowluma"]["environment"]
+        assert options["SNOWLUMA_MEMORY_SOFT_LIMIT_MIB"] == "0"
+        assert options["SNOWLUMA_RESTART_INTERVAL_HOURS"] == "0"
 
     # SNOWLUMA_MEMORY_LIMIT=0 renders validly with no hard limit
     unlimited = subprocess.run(
@@ -863,12 +915,21 @@ def test_compose_runtime_volume_mem_limit_setup_disable_and_script_e2e(
             "json",
         ],
         cwd=tmp_path,
-        env={**base_env, "SNOWLUMA_IMAGE": "snowluma:owned", "SNOWLUMA_MEMORY_LIMIT": "0"},
+        env={
+            **base_env,
+            "SNOWLUMA_IMAGE": "snowluma:owned",
+            "SNOWLUMA_MEMORY_LIMIT": "0",
+            "SNOWLUMA_MEMORY_SOFT_LIMIT_MIB": "1920",
+            "SNOWLUMA_RESTART_INTERVAL_HOURS": "72",
+        },
         capture_output=True,
         text=True,
         check=True,
     )
-    assert "mem_limit" not in json.loads(unlimited.stdout)["services"]["snowluma"]
+    custom = json.loads(unlimited.stdout)["services"]["snowluma"]
+    assert "mem_limit" not in custom
+    assert custom["environment"]["SNOWLUMA_MEMORY_SOFT_LIMIT_MIB"] == "1920"
+    assert custom["environment"]["SNOWLUMA_RESTART_INTERVAL_HOURS"] == "72"
 
     # 2. render-snowluma-config uses reconnectIntervalMs=5000 and preserves non-yuki wsClients
     onebot_path = tmp_path / "snowluma-data" / "config" / "onebot.json"
@@ -925,12 +986,28 @@ def test_compose_runtime_volume_mem_limit_setup_disable_and_script_e2e(
         "#!/bin/sh\n"
         'printf "%s\\n" "$*" >> "' + str(log_file) + '"\n'
         'case "$*" in\n'
+        '  *"$FAIL_ON"*) exit 29 ;;\n'
         '  *"ps -a -q snowluma"*) printf "cid-snowluma\\n" ;;\n'
         "esac\n",
         encoding="utf-8",
     )
     stub.chmod(0o755)
-    stub_env = {**os.environ, "PATH": f"{stub_bin}:/usr/bin:/bin"}
+    stub_env = {**os.environ, "PATH": f"{stub_bin}:/usr/bin:/bin", "FAIL_ON": "never"}
+    for fail_on in ("--disable", "stop snowluma", "rm -f snowluma"):
+        failed = subprocess.run(
+            ["sh", "deploy/snowluma.sh", "disable"],
+            cwd=tmp_path,
+            env={**stub_env, "FAIL_ON": fail_on},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert failed.returncode == 29
+        attempted = log_file.read_text(encoding="utf-8").splitlines()
+        assert fail_on in attempted[-1]
+        if fail_on == "--disable":
+            assert not any("stop snowluma" in c or "rm -f snowluma" in c for c in attempted)
+        log_file.unlink()
     for sub in (["start"], ["stop"], ["restart"], ["disable"]):
         res = subprocess.run(
             ["sh", "deploy/snowluma.sh", *sub],
@@ -945,17 +1022,14 @@ def test_compose_runtime_volume_mem_limit_setup_disable_and_script_e2e(
     assert "compose up -d --no-deps snowluma" in calls
     assert "compose --profile snowluma stop snowluma" in calls
     assert "compose up -d --no-deps --force-recreate snowluma" in calls
-    # L6: disable checks ps -a -q only once
-    assert calls.count("compose --profile snowluma ps -a -q snowluma") == 1
-    # Verify H4 order: stop & rm BEFORE setup --disable, then up -d --no-deps bot
-    idx_ps = calls.index("compose --profile snowluma ps -a -q snowluma")
-    idx_stop = calls.index("compose --profile snowluma stop snowluma", idx_ps)
-    idx_rm = calls.index("compose --profile snowluma rm -f snowluma")
+    # A deployment with an older Bot must reject --disable before stopping QQ.
     idx_setup_disable = next(
         i for i, c in enumerate(calls) if "setup snowluma --deployment-root /deploy --disable" in c
     )
+    idx_stop = calls.index("compose --profile snowluma stop snowluma", idx_setup_disable)
+    idx_rm = calls.index("compose --profile snowluma rm -f snowluma")
     idx_bot = calls.index("compose up -d --no-deps bot")
-    assert idx_ps < idx_stop < idx_rm < idx_setup_disable < idx_bot
+    assert idx_setup_disable < idx_stop < idx_rm < idx_bot
 
     _write_artifact(
         "snowluma-compose-and-script-e2e.json",
@@ -963,6 +1037,10 @@ def test_compose_runtime_volume_mem_limit_setup_disable_and_script_e2e(
             "reconnect_interval_ms": by_name["yuki"]["reconnectIntervalMs"],
             "disable_preserves_data": marker.exists(),
             "script_calls": calls,
+            "restart_defaults": {
+                key: options[key]
+                for key in ("SNOWLUMA_MEMORY_SOFT_LIMIT_MIB", "SNOWLUMA_RESTART_INTERVAL_HOURS")
+            },
         },
     )
 
@@ -1161,7 +1239,8 @@ def test_isolated_real_snowluma_container_relaunch_health_and_safe_restart_e2e(
                 "-e",
                 "SNOWLUMA_RESTART_QUIET_SECONDS=60",
                 "-e",
-                "SNOWLUMA_RESTART_MAX_DEFER_SECONDS=600",
+                # An obsolete deployment setting must not skip a busy/unknown Bot.
+                "SNOWLUMA_RESTART_MAX_DEFER_SECONDS=0",
                 "-e",
                 "SNOWLUMA_RESTART_COOLDOWN_SECONDS=600",
                 "-v",
@@ -1331,6 +1410,24 @@ def test_isolated_real_snowluma_container_relaunch_health_and_safe_restart_e2e(
         assert deferred_state["restart_count"] == 0
         assert deferred_state["deferred_reason"] == "bot_display_active"
 
+        # No response, an incomplete response, in-flight work and recent activity
+        # all defer maintenance, even with the former max-defer set to zero.
+        deferred = []
+        idle = json.loads(idle_bot_json)
+        for snapshot, reason in (
+            (None, "bot_state_unknown"),
+            ({}, "bot_state_unknown"),
+            ({**idle, "in_flight_count": 1}, "bot_in_flight"),
+            ({**idle, "quiet_seconds": 0}, "quiet_window"),
+        ):
+            _exec(f"echo '{json.dumps(snapshot)}' > /tmp/mock-bot-lifecycle.json")
+            time.sleep(2)
+            pending = json.loads(_exec("cat /tmp/yuki-snowluma-lifecycle.json").stdout)
+            assert pending["status"] == "running"
+            assert pending["restart_count"] == 0
+            assert pending["deferred_reason"] == reason
+            deferred.append(reason)
+
         # Now mark Bot idle (display_active=False, in_flight=0, quiet_seconds=300)
         _exec(f"echo '{idle_bot_json}' > /tmp/mock-bot-lifecycle.json")
         restarted_state: dict[str, Any] = {}
@@ -1355,11 +1452,34 @@ def test_isolated_real_snowluma_container_relaunch_health_and_safe_restart_e2e(
         assert final_health["healthy"] is True
         evidence["watchdog"] = {
             "deferred_reason": deferred_state["deferred_reason"],
+            "busy_or_unknown": deferred,
             "restart_count_after_idle": restarted_state["restart_count"],
             "last_restart_reason": restarted_state["last_restart_reason"],
             "cooldown_preserved": cooldown_state["restart_count"] == 1,
             "post_restart_healthy": final_health["healthy"],
         }
+        # Only in the disposable container: inject a rejected start into the
+        # real watchdog process. A failed command is not a completed restart.
+        failure_state = json.loads(
+            _exec(
+                """set -eu
+supervisorctl -c /etc/supervisord.conf stop yuki-lifecycle >/dev/null
+mkdir /tmp/fault
+cat > /tmp/fault/supervisorctl <<'EOF'
+#!/bin/sh
+case "$*" in *"start snowluma") exit 2 ;; esac
+exit 0
+EOF
+chmod +x /tmp/fault/supervisorctl
+PATH="/tmp/fault:$PATH" SNOWLUMA_RESTART_INTERVAL_HOURS=0.0001 \
+    timeout 6s python3 /usr/local/lib/yuki-snowluma/lifecycle_watchdog.py || test "$?" -eq 124
+cat /tmp/yuki-snowluma-lifecycle.json"""
+            ).stdout
+        )
+        assert failure_state["restart_count"] == 0
+        assert failure_state["last_restart_at"] is None
+        assert failure_state["status"] == "restart_failed"
+        evidence["restart_failure"] = failure_state["status"]
         _write_artifact("snowluma-real-container-e2e.json", evidence)
     finally:
         subprocess.run(["docker", "rm", "-f", container_name], capture_output=True, check=False)

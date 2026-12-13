@@ -145,7 +145,14 @@ def _coerce_message_event(
     raw_sub_type = str(raw.get("sub_type") or "").strip()
     coerced_message, raw_message = _coerce_message_payload(raw)
     sender = {**sender_raw, "user_id": sender_raw.get("user_id", user_id_int)}
-    font_raw = raw.get("font")
+    font_raw = _parse_int_field(raw.get("font") or 0)
+    if font_raw is None or _parse_int_field(sender["user_id"]) != user_id_int:
+        return None
+    if scope_type is ScopeType.GROUP:
+        if _parse_int_field(raw.get("group_id", external_id)) != int(external_id):
+            return None
+    elif str(user_id_int) != external_id:
+        return None
     base: dict[str, Any] = {
         "time": int(time_val),
         "self_id": self_id,
@@ -154,14 +161,14 @@ def _coerce_message_event(
         "user_id": user_id_int,
         "message": coerced_message,
         "raw_message": raw_message,
-        "font": int(font_raw or 0) if not isinstance(font_raw, bool) else 0,
+        "font": font_raw,
         "sender": sender,
     }
     try:
         if scope_type is ScopeType.GROUP:
             base["message_type"] = "group"
             base["sub_type"] = raw_sub_type or "normal"
-            base["group_id"] = int(raw.get("group_id", external_id))
+            base["group_id"] = int(external_id)
             event: MessageEvent = GroupMessageEvent.model_validate(base)
             if isinstance(raw.get("group_name"), str):
                 object.__setattr__(event, "group_name", raw["group_name"])

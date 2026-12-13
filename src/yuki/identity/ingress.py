@@ -309,6 +309,7 @@ class CanonicalIngressResolver:
             scope=overlay.scope(),
             event_type=overlay.event_type,
             ingress_key=overlay.ingress_key,
+            receipt_aliases=overlay.receipt_aliases,
         )
         if receipt is not None:
             original = require_claimed_event(

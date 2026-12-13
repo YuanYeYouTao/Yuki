@@ -920,37 +920,39 @@ def _write_state(state: dict[str, object]) -> None:
 def _perform_ordered_restart(reason: str, state: dict[str, object]) -> None:
     _log(f"safe_restart_begin reason={reason}")
     state["status"] = "restarting"
+    state["deferred_reason"] = None
     state["pending_reason"] = reason
     _write_state(state)
 
     qq_programs = _qq_program_names()
+    steps = [_supervisorctl("stop", "snowluma", timeout=25.0)]
     try:
-        _supervisorctl("stop", "snowluma", timeout=25.0)
-        for prog in qq_programs:
-            _supervisorctl("stop", prog, timeout=20.0)
+        steps.extend(_supervisorctl("stop", prog) for prog in qq_programs)
         _clean_stale_hook_sockets()
     finally:
-        for prog in qq_programs:
-            _supervisorctl("start", prog, timeout=20.0)
+        steps.extend(_supervisorctl("start", prog) for prog in qq_programs)
         time.sleep(2.0)
-        _supervisorctl("start", "snowluma", timeout=20.0)
-        now_iso = datetime.now(UTC).isoformat()
+        steps.append(_supervisorctl("start", "snowluma"))
+    state["pending_reason"] = None
+    failed = [step.args[-1] for step in steps if step.returncode]
+    if failed:
+        state["status"] = "restart_failed"
+        _log(f"safe_restart_failed reason={reason} services={failed}")
+    else:
         state["status"] = "running"
-        state["pending_reason"] = None
-        state["last_restart_at"] = now_iso
+        state["last_restart_at"] = datetime.now(UTC).isoformat()
         state["last_restart_reason"] = reason
         state["restart_count"] = int(state.get("restart_count", 0)) + 1
-        _write_state(state)
-    _log(f"safe_restart_complete reason={reason} count={state['restart_count']}")
+        _log(f"safe_restart_complete reason={reason} count={state['restart_count']}")
+    _write_state(state)
 
 
 def main() -> int:
     tick_seconds = max(0.5, _float_env("SNOWLUMA_LIFECYCLE_TICK_SECONDS", 15.0))
-    soft_limit_mib = _int_env("SNOWLUMA_MEMORY_SOFT_LIMIT_MIB", 2048)
-    interval_hours = _float_env("SNOWLUMA_RESTART_INTERVAL_HOURS", 24.0)
+    soft_limit_mib = _int_env("SNOWLUMA_MEMORY_SOFT_LIMIT_MIB", 0)
+    interval_hours = _float_env("SNOWLUMA_RESTART_INTERVAL_HOURS", 0.0)
     interval_seconds = interval_hours * 3600.0
     quiet_seconds_required = _int_env("SNOWLUMA_RESTART_QUIET_SECONDS", 120)
-    max_defer_seconds = _int_env("SNOWLUMA_RESTART_MAX_DEFER_SECONDS", 1800)
     cooldown_seconds = _int_env("SNOWLUMA_RESTART_COOLDOWN_SECONDS", 600)
     breach_samples_required = max(1, _int_env("SNOWLUMA_MEMORY_BREACH_SAMPLES", 3))
 
@@ -964,9 +966,7 @@ def main() -> int:
     signal.signal(signal.SIGINT, _on_stop)
 
     started_mono = time.monotonic()
-    last_restart_mono: float | None = None
-    pending_reason: str | None = None
-    pending_since_mono: float | None = None
+    last_attempt_mono: float | None = None
     memory_breaches = 0
     saved_x11vnc_cmd: list[str] | None = None
     xvfb_seen = False
@@ -1026,47 +1026,39 @@ def main() -> int:
 
         # 3. Determine whether a safe restart is due.
         in_cooldown = (
-            last_restart_mono is not None and (now - last_restart_mono) < cooldown_seconds
+            last_attempt_mono is not None and (now - last_attempt_mono) < cooldown_seconds
         )
-        periodic_base = last_restart_mono if last_restart_mono is not None else started_mono
-        if pending_reason is None and not in_cooldown:
-            if soft_limit_mib > 0 and memory_breaches >= breach_samples_required:
+        periodic_base = last_attempt_mono if last_attempt_mono is not None else started_mono
+        pending_reason = None
+        if not in_cooldown:
+            if memory_breaches >= breach_samples_required:
                 pending_reason = "memory_soft_limit"
-                pending_since_mono = now
-                _log(
-                    "restart_requested reason=memory_soft_limit "
-                    f"rss_mib={rss_mib} limit_mib={soft_limit_mib}"
-                )
             elif interval_seconds > 0 and (now - periodic_base) >= interval_seconds:
                 pending_reason = "periodic"
-                pending_since_mono = now
-                _log(f"restart_requested reason=periodic interval_hours={interval_hours}")
 
-        # 4. Evaluate safety gates before restarting.
+        # Only current evidence of an idle Bot allows an opt-in restart.
         deferred_reason: str | None = None
         if pending_reason is not None:
             bot_state = _query_bot_state()
-            defer_elapsed = now - (pending_since_mono or now)
             if vnc_clients > 0:
                 deferred_reason = "vnc_client_connected"
-            elif bot_state is not None and bool(bot_state.get("display_active")):
+            elif bot_state is None or not {
+                "display_active", "in_flight_count", "quiet_seconds"
+            } <= bot_state.keys():
+                deferred_reason = "bot_state_unknown"
+            elif bot_state["display_active"] is not False:
                 deferred_reason = "bot_display_active"
-            elif bot_state is not None and int(bot_state.get("in_flight_count", 0)) > 0:
+            elif bot_state["in_flight_count"] != 0:
                 deferred_reason = "bot_in_flight"
-            elif (
-                bot_state is not None
-                and float(bot_state.get("quiet_seconds", 0.0)) < quiet_seconds_required
-                and defer_elapsed < max_defer_seconds
+            elif not isinstance(bot_state["quiet_seconds"], (int, float)) or not (
+                bot_state["quiet_seconds"] >= quiet_seconds_required
             ):
                 deferred_reason = "quiet_window"
 
             if deferred_reason is None:
                 _perform_ordered_restart(pending_reason, state)
-                last_restart_mono = time.monotonic()
-                pending_reason = None
-                pending_since_mono = None
+                last_attempt_mono = time.monotonic()
                 memory_breaches = 0
-                deferred_reason = None
             else:
                 state["pending_reason"] = pending_reason
                 state["deferred_reason"] = deferred_reason
