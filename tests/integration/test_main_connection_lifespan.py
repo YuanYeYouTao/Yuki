@@ -12,6 +12,8 @@ from tests.support.canonical_identity import ensure_presence
 from tests.support.gateway import builtin_registry
 
 from yuki import main
+from yuki.adapters.onebot.catchup import OneBotReconnectCatchup
+from yuki.adapters.onebot.lifecycle import OneBotConnectionMonitor
 from yuki.adapters.onebot.provider_adapter import SnowLumaOneBotAdapter
 from yuki.application.lifecycle import LifecycleRegistry
 from yuki.container import ApplicationContainer
@@ -49,6 +51,7 @@ def stack(database, monkeypatch):
 
     # Use the real container start/close and DB owner with only the resources
     # involved in this entrypoint; no background model or network workers.
+    settings = make_settings(database.url, onebot_access_token="lifespan-test")
     container = ApplicationContainer.__new__(ApplicationContainer)
     container.database = database
     container.gateway_registry = builtin_registry()
@@ -57,13 +60,31 @@ def stack(database, monkeypatch):
     container.plugin_events = None
     container.lifecycle = LifecycleRegistry()
     container.lifecycle.register("database", close=database.close)
+    container.onebot_monitor = OneBotConnectionMonitor(
+        container.gateway_registry, onebot_access_token=settings.onebot_access_token
+    )
+    container.onebot_catchup = OneBotReconnectCatchup(
+        database=database,
+        settings=settings,
+        registry=container.gateway_registry,
+        monitor=container.onebot_monitor,
+        processor_provider=lambda: pytest.fail("no message history in this fixture"),
+    )
+    container.onebot_monitor.on_recovered = container.onebot_catchup.schedule
+    container.lifecycle.register(
+        "onebot_lifecycle",
+        start=container.onebot_monitor.start,
+        close=container._close_onebot_lifecycle,
+    )
     monkeypatch.setattr("yuki.gateway.registry._PROCESS_REGISTRY", container.gateway_registry)
+    monkeypatch.setattr(
+        "yuki.adapters.onebot.lifecycle._PROCESS_ONEBOT_MONITOR", container.onebot_monitor
+    )
 
     async def create(_settings):
         return container
 
     monkeypatch.setattr(ApplicationContainer, "create", create)
-    settings = make_settings(database.url, onebot_access_token="lifespan-test")
     return driver, container, settings
 
 

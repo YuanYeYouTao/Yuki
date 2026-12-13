@@ -931,15 +931,21 @@ async def test_onebot_recovery_window_e2e(database, tmp_path, gap: str) -> None:
             seed.observed_at = seed.occurred_at
         if not gap.startswith("cold"):
             await catchup.run_for_connection(bot, presence_id=presence)
+        retired = None
         if gap.endswith("retry"):
             if gap == "short_retry":
                 monitor._disconnected_at["8000"] = now - timedelta(minutes=10)
             interrupted = catchup.schedule(bot, presence_id=presence)
             monitor.on_disconnect(bot)
             app.gateway_registry.disconnect(bot)
-            catchup.cancel_for_presence(presence, bot=bot)
             assert interrupted is not None
-            await asyncio.gather(interrupted, return_exceptions=True)
+            if gap == "short_retry":
+                catchup.cancel_for_presence(presence, bot=bot)
+                with pytest.raises(asyncio.CancelledError):
+                    await interrupted
+            else:
+                retired = bot
+                await interrupted
             bot = Gateway()
             app.gateway_registry.connect(bot, provider_id="snowluma", presence_id=presence)
             monitor.on_connect(bot)
@@ -959,10 +965,23 @@ async def test_onebot_recovery_window_e2e(database, tmp_path, gap: str) -> None:
                 monitor.record_heartbeat(bot, status={"online": True, "good": True})
             else:
                 assert await monitor._probe_status_api(bot, "8000")
-            assert presence in catchup._tasks
-            await catchup._tasks[presence][1]
+            pending = catchup._tasks[presence][1]
+            # Repeated login notices and healthy heartbeats describe one recovery.
+            monitor.record_bot_status(bot, online=True)
+            monitor.record_heartbeat(bot, status={"online": True, "good": True})
+            assert catchup._tasks[presence][1] is pending
+            await pending
             monitor.record_heartbeat(bot, status={"online": True, "good": True})
             assert presence not in catchup._tasks
+        elif retired is not None:
+            pending = catchup.schedule(bot, presence_id=presence)
+            assert pending is not None
+            # NoneBot can finish the old disconnect hook after the replacement connects.
+            catchup.cancel_for_presence(presence, bot=retired)
+            monitor.record_bot_status(retired, online=False)
+            monitor.record_bot_status(retired, online=True)
+            assert catchup._tasks[presence][1] is pending
+            await pending
         else:
             await catchup.run_for_connection(bot, presence_id=presence)
         _write_artifact(f"recovery-{gap}.json", {"gap": gap, "received": received})
