@@ -9,7 +9,7 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -67,7 +67,9 @@ class OneBotConnectionMonitor:
         self._lock = threading.RLock()
         self._handles: dict[int, _TrackedHandle] = {}
         self._pending_sockets: dict[str, Any] = {}
-        self._disconnected_at: dict[str, datetime] = {}
+        # None keeps the cold-start window open if the first pass is interrupted.
+        self._disconnected_at: dict[str, datetime | None] = {}
+        self.on_recovered: Callable[[Any], object] | None = None
         self._had_disconnect = False
         self._last_success_at: datetime | None = None
         self._in_flight_count = 0
@@ -122,15 +124,21 @@ class OneBotConnectionMonitor:
             self._last_success_at = now
 
     def on_disconnect(self, bot: object) -> None:
-        self_id = str(getattr(bot, "self_id", "")).strip()
-        now = datetime.now(UTC)
         with self._lock:
             removed = self._handles.pop(id(bot), None)
             if removed is not None and removed.self_id:
-                self_id = removed.self_id
-            if self_id:
-                self._disconnected_at[self_id] = now
+                self._disconnected_at.setdefault(removed.self_id, datetime.now(UTC))
                 self._had_disconnect = True
+
+    def begin_catchup(self, self_id: str) -> None:
+        with self._lock:
+            self._disconnected_at.setdefault(self_id, None)
+
+    def complete_catchup(self, bot: object) -> None:
+        with self._lock:
+            tracked = self._handles.get(id(bot))
+            if tracked is not None and tracked.online and tracked.good:
+                self._disconnected_at.pop(tracked.self_id, None)
 
     def disconnected_at(self, self_id: str) -> datetime | None:
         with self._lock:
@@ -146,7 +154,7 @@ class OneBotConnectionMonitor:
                     tracked.last_activity_mono = now_mono
 
     def record_lifecycle(self, bot: object, status: dict[str, Any] | None = None) -> None:
-        self._apply_status(bot, status=status, interval_ms=None, is_heartbeat=True)
+        self._apply_status(bot, status=status, interval_ms=None)
 
     def record_heartbeat(
         self,
@@ -155,34 +163,10 @@ class OneBotConnectionMonitor:
         status: dict[str, Any] | None = None,
         interval_ms: int | None = None,
     ) -> None:
-        self._apply_status(bot, status=status, interval_ms=interval_ms, is_heartbeat=True)
+        self._apply_status(bot, status=status, interval_ms=interval_ms)
 
     def record_bot_status(self, bot: object, *, online: bool) -> None:
-        now = datetime.now(UTC)
-        now_mono = time.monotonic()
-        with self._lock:
-            tracked = self._ensure_handle_locked(bot, now, now_mono)
-            tracked.online = bool(online)
-            tracked.last_activity_mono = now_mono
-            tracked.last_heartbeat_mono = now_mono
-            tracked.stale = False
-            if tracked.online and tracked.good:
-                tracked.last_success_at = now
-                self._last_success_at = now
-
-    def _ensure_handle_locked(self, bot: object, now: datetime, now_mono: float) -> _TrackedHandle:
-        tracked = self._handles.get(id(bot))
-        if tracked is None:
-            tracked = _TrackedHandle(
-                bot=bot,
-                self_id=str(getattr(bot, "self_id", "")).strip(),
-                websocket=None,
-                connected_at=now,
-                connected_mono=now_mono,
-                last_activity_mono=now_mono,
-            )
-            self._handles[id(bot)] = tracked
-        return tracked
+        self._apply_status(bot, status={"online": online}, interval_ms=None)
 
     def _apply_status(
         self,
@@ -190,16 +174,17 @@ class OneBotConnectionMonitor:
         *,
         status: dict[str, Any] | None,
         interval_ms: int | None,
-        is_heartbeat: bool,
     ) -> None:
         now = datetime.now(UTC)
         now_mono = time.monotonic()
         with self._lock:
-            tracked = self._ensure_handle_locked(bot, now, now_mono)
+            tracked = self._handles.get(id(bot))
+            if tracked is None:
+                return
+            was_online = tracked.online and tracked.good
             tracked.last_activity_mono = now_mono
-            if is_heartbeat:
-                tracked.last_heartbeat_mono = now_mono
-                tracked.stale = False
+            tracked.last_heartbeat_mono = now_mono
+            tracked.stale = False
             if (
                 isinstance(interval_ms, int)
                 and not isinstance(interval_ms, bool)
@@ -211,9 +196,13 @@ class OneBotConnectionMonitor:
                     tracked.online = status["online"]
                 if isinstance(status.get("good"), bool):
                     tracked.good = status["good"]
-            if tracked.online and tracked.good:
-                tracked.last_success_at = now
-                self._last_success_at = now
+            if not (tracked.online and tracked.good):
+                self._disconnected_at.setdefault(tracked.self_id, now)
+                return
+            tracked.last_success_at = now
+            self._last_success_at = now
+        if not was_online and self.on_recovered is not None:
+            self.on_recovered(bot)
 
     @contextlib.contextmanager
     def track_in_flight(self, bot: object | None = None) -> Iterator[None]:
@@ -287,7 +276,6 @@ class OneBotConnectionMonitor:
                 bot,
                 status=result if isinstance(result, dict) else None,
                 interval_ms=None,
-                is_heartbeat=True,
             )
             return True
         except asyncio.CancelledError:

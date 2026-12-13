@@ -855,6 +855,128 @@ async def test_onebot_reconnect_catchup_dedup_privacy_and_boundaries_e2e(
         await app.close()
 
 
+@pytest.mark.parametrize(
+    "gap", ["cold", "cold_retry", "short_retry", "notice", "heartbeat", "probe", "stalled"]
+)
+async def test_onebot_recovery_window_e2e(database, tmp_path, gap: str) -> None:
+    """A new live message or a short-lived connection must not move an open gap."""
+    from tests.support.model_profiles import write_fake_profiles
+
+    from yuki.container import ApplicationContainer
+
+    app = ApplicationContainer(
+        make_settings(
+            database.url,
+            plugin_system_enabled=False,
+            model_profiles_file=write_fake_profiles(tmp_path / "models.toml"),
+            onebot_access_token=TOKEN,
+        ),
+        database=database,
+    )
+    now = datetime.now(UTC)
+    monitor = app.onebot_monitor
+    catchup = app.onebot_catchup
+    catchup._settle_seconds = 0
+    history: list[dict[str, Any]] = []
+    received: list[str] = []
+
+    def message(peer: int, key: int, age: int) -> dict[str, Any]:
+        return {
+            "time": int((now - timedelta(minutes=age)).timestamp()),
+            "self_id": 8000,
+            "post_type": "message",
+            "message_type": "private",
+            "sub_type": "friend",
+            "message_id": key,
+            "sender": {"user_id": peer},
+            "user_id": peer,
+            "message": "hello",
+            "raw_message": "hello",
+            "font": 0,
+        }
+
+    class Gateway:
+        self_id = "8000"
+
+        async def call_api(self, action: str, **params: Any) -> Any:
+            if action == "get_status":
+                return {"online": True, "good": True}
+            assert action == "get_friend_msg_history"
+            return {"messages": history if params["user_id"] == 9001 else []}
+
+    async def record(inbound: Any, sender: Any) -> ProcessResult:
+        admitted = await app.canonical_ingress.pre_admit(sender.bot, inbound)
+        assert not admitted.dropped
+        result = await app.canonical_uow.append_inbound(admitted.message, admitted)
+        assert result.created
+        received.append(inbound.native_message_id)
+        return ProcessResult(True, reason="recorded")
+
+    async def live(peer: int, key: int, age: int) -> None:
+        event = PrivateMessageEvent.model_validate(message(peer, key, age))
+        event.original_message = Message(event.message)
+        await record(normalize_event(event), OneBotSender(bot, event))
+
+    try:
+        app.processor.handle = record
+        async with database.immediate_session() as session:
+            presence = await ensure_presence(session, "8000", now=now - timedelta(hours=1))
+        bot = Gateway()
+        app.gateway_registry.connect(bot, provider_id="snowluma", presence_id=presence)
+        monitor.on_connect(bot)
+        await live(9001, 701, 20)
+        async with database.immediate_session() as session:
+            seed = await session.scalar(select(ChatEventModel))
+            assert seed is not None
+            seed.observed_at = seed.occurred_at
+        if not gap.startswith("cold"):
+            await catchup.run_for_connection(bot, presence_id=presence)
+        if gap.endswith("retry"):
+            if gap == "short_retry":
+                monitor._disconnected_at["8000"] = now - timedelta(minutes=10)
+            interrupted = catchup.schedule(bot, presence_id=presence)
+            monitor.on_disconnect(bot)
+            app.gateway_registry.disconnect(bot)
+            catchup.cancel_for_presence(presence, bot=bot)
+            assert interrupted is not None
+            await asyncio.gather(interrupted, return_exceptions=True)
+            bot = Gateway()
+            app.gateway_registry.connect(bot, provider_id="snowluma", presence_id=presence)
+            monitor.on_connect(bot)
+
+        await live(9002, 702, 0)
+        history.append(message(9001, 703, 5))
+        if gap in {"notice", "heartbeat", "probe", "stalled"}:
+            if gap == "stalled":
+                monitor.record_heartbeat(bot, status={"online": True, "good": False})
+            else:
+                monitor.record_bot_status(bot, online=False)
+            assert monitor.disconnected_at("8000") is not None
+            monitor._disconnected_at["8000"] = now - timedelta(minutes=10)
+            if gap == "notice":
+                monitor.record_bot_status(bot, online=True)
+            elif gap in {"heartbeat", "stalled"}:
+                monitor.record_heartbeat(bot, status={"online": True, "good": True})
+            else:
+                assert await monitor._probe_status_api(bot, "8000")
+            assert presence in catchup._tasks
+            await catchup._tasks[presence][1]
+            monitor.record_heartbeat(bot, status={"online": True, "good": True})
+            assert presence not in catchup._tasks
+        else:
+            await catchup.run_for_connection(bot, presence_id=presence)
+        _write_artifact(f"recovery-{gap}.json", {"gap": gap, "received": received})
+        assert received == ["701", "702", "703"]
+        monitor.on_disconnect(bot)
+        assert monitor.disconnected_at("8000") >= now
+        app.gateway_registry.disconnect(bot)
+        monitor.record_bot_status(bot, online=False)
+        monitor.record_bot_status(bot, online=True)
+        assert presence not in catchup._tasks
+    finally:
+        await app.close()
+
+
 def test_compose_runtime_volume_mem_limit_setup_disable_and_script_e2e(
     tmp_path: Path, compose_command: list[str]
 ) -> None:

@@ -634,6 +634,7 @@ class ApplicationContainer:
             monitor=self.onebot_monitor,
             processor_provider=lambda: self.processor,
         )
+        self.onebot_monitor.on_recovered = self.onebot_catchup.schedule
         self.lifecycle.register(
             "onebot_lifecycle",
             start=self.onebot_monitor.start,
@@ -1151,6 +1152,7 @@ class ApplicationContainer:
         self.settings.apply_character_name(character.display_name, character.revision)
 
     async def _close_onebot_lifecycle(self) -> None:
+        self.onebot_monitor.on_recovered = None
         await self.onebot_catchup.close()
         await self.onebot_monitor.close()
         configure_process_onebot_monitor(None)

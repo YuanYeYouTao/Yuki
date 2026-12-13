@@ -204,16 +204,29 @@ class OneBotReconnectCatchup:
         self._registry = registry
         self._monitor = monitor
         self._processor_provider = processor_provider
+        self._started_at = datetime.now(UTC)
         self._settle_seconds = max(0.0, settle_seconds)
         self._clock_skew_seconds = max(0.0, clock_skew_seconds)
         self._history_count = max(1, history_count)
         self._max_private_targets = max(0, max_private_targets)
         self._tasks: dict[str, tuple[object, asyncio.Task[CatchupReport]]] = {}
 
-    def schedule(self, bot: Bot, *, presence_id: str) -> asyncio.Task[CatchupReport] | None:
-        """Schedule one serialized catch-up pass for a newly connected QQ Presence."""
+    def schedule(
+        self, bot: Bot, *, presence_id: str | None = None
+    ) -> asyncio.Task[CatchupReport] | None:
+        """Recover only the Presence still attached to this exact handle."""
         if self._settings.onebot_reconnect_catchup_max_age_seconds <= 0:
             return None
+        try:
+            current = self._registry.resolve_by_handle(bot).snapshot
+        except RegistryClosed:
+            return None
+        if current.platform != "qq" or not current.presence_id:
+            return None
+        if presence_id is not None and presence_id != current.presence_id:
+            return None
+        presence_id = current.presence_id
+        self._monitor.begin_catchup(current.external_account_id)
         previous = self._tasks.get(presence_id)
         if previous is not None and not previous[1].done():
             previous[1].cancel()
@@ -260,6 +273,7 @@ class OneBotReconnectCatchup:
 
         since, account_id, targets = await self._load_plan(presence_id, self_id_str)
         if since is None or account_id is None or not targets:
+            self._monitor.complete_catchup(bot)
             return CatchupReport(presence_id=presence_id)
 
         processor = self._processor_provider()
@@ -278,6 +292,9 @@ class OneBotReconnectCatchup:
                 target=target,
                 counts=counts,
             )
+        else:
+            if not counts["errors"]:
+                self._monitor.complete_catchup(bot)
 
         report = CatchupReport(
             presence_id=presence_id,
@@ -463,9 +480,12 @@ class OneBotReconnectCatchup:
             if disconnected is not None:
                 since = max(disconnected - timedelta(seconds=self._clock_skew_seconds), earliest)
             else:
+                # Only pre-start observations can bound downtime. A live push from
+                # another chat may already have arrived during connection setup.
                 last_occurred = await session.scalar(
                     select(func.max(ChatEventModel.occurred_at)).where(
-                        ChatEventModel.ingress_presence_id == presence_id
+                        ChatEventModel.ingress_presence_id == presence_id,
+                        ChatEventModel.observed_at < self._started_at,
                     )
                 )
                 last_occurred = _normalize_timestamp(last_occurred)
