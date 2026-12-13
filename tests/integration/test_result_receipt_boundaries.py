@@ -455,6 +455,7 @@ async def test_main_send_preview_keeps_each_real_part_identity_and_status(
         )
         if lose_second_confirmation:
             assert view["ok"] is False and view["status"] == "unknown"
+            assert "operation_id" in view["message"] and "read_chat" in view["message"]
         assert [
             {key: part[key] for key in ("status", "event_id") if key in part}
             for part in view["parts"]

@@ -7,9 +7,9 @@ import contextlib
 import os
 import signal
 import sys
-from collections import deque
 from collections.abc import Awaitable
-from dataclasses import dataclass, field
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
@@ -141,9 +141,9 @@ class Session:
     # known only after the request was written).
     prompting: bool = False
     prompt_request: Any = None
-    # Whether Yuki's prompt was in flight when each update/request arrived, in
-    # arrival order: the SDK runs their handlers as tasks, after later frames.
-    arrivals: deque[bool] = field(default_factory=deque)
+    # Until ACP observes the next prompt on the wire, callbacks still belong
+    # to the preceding operation, including while the write is scheduled.
+    before_dispatch: Session | None = None
     # The latest Yuki operation that prompted this session; agent-initiated turns
     # belong to it until it is detached (§4.8, §15 E5).
     owner_operation: str | None = None
@@ -153,6 +153,11 @@ class Session:
     # callbacks for as long as this connector holds the session, detached or not; only
     # a later prompt replaces it.
     scope: Scope | None = None
+
+
+# ACP creates a task for each frame immediately after calling the observer.
+# Each task inherits its own routing snapshot even if handlers run out of order.
+_arrival: ContextVar[tuple[Session | None, Any]] = ContextVar("acp_arrival", default=(None, None))
 
 
 @dataclass
@@ -199,7 +204,6 @@ class ACPDriver:
         self.detached: set[str] = set()
         # Observe watches: metadata only, never an answerer (§4.3).
         self.observers: set[str] = set()
-        self.permission_refs: dict[tuple[str, str], Any] = {}
         self.responses: dict[str, asyncio.Future[None]] = {}
         self.terminals: dict[str, Terminal] = {}
         self.owner = str(uuid4())
@@ -294,7 +298,6 @@ class ACPDriver:
                 waiter.cancel()
             await asyncio.gather(*waiters, return_exceptions=True)
             self.connection = None
-            self.permission_refs.clear()
             for waiting in self.requests.values():
                 if not waiting.answer.done():
                     waiting.answer.cancel()
@@ -338,13 +341,21 @@ class ACPDriver:
         self.connection = connection
 
     def observe(self, event: Any) -> None:
-        if event.direction == "incoming" and event.message.get("method") in {
-            "session/update",
-            "session/request_permission",
-        }:
-            arrived = self.sessions.get(event.message["params"]["sessionId"])
-            if arrived is not None:
-                arrived.arrivals.append(arrived.prompting)
+        if event.direction == "incoming":
+            method = event.message.get("method")
+            arrived = None
+            if method in {
+                "session/update",
+                "session/request_permission",
+                "fs/write_text_file",
+                "terminal/create",
+            }:
+                session = self.sessions.get(event.message["params"]["sessionId"])
+                if session is not None:
+                    arrived = replace(
+                        session.before_dispatch or session, watches=session.watches.copy()
+                    )
+            _arrival.set((arrived, event.message.get("id")))
         if (
             event.direction == "incoming"
             and "id" in event.message
@@ -367,15 +378,6 @@ class ACPDriver:
                     )
                 else:
                     pending.set_result(None)
-        if (
-            event.direction == "incoming"
-            and event.message.get("method") == "session/request_permission"
-        ):
-            original = event.message
-            params = original["params"]
-            self.permission_refs[(params["sessionId"], params["toolCall"]["toolCallId"])] = (
-                original["id"]
-            )
         if event.direction == "outgoing" and event.message.get("method") == "session/prompt":
             original = event.message
             session = self.sessions[original["params"]["sessionId"]]
@@ -383,6 +385,7 @@ class ACPDriver:
             # with this actual protocol owner so reconnect cannot alias a new RPC.
             session.execution = f"{self.owner}:{original['id']}"
             session.prompt_request = original["id"]
+            session.before_dispatch = None
             session.dispatched.set()
 
     async def _publish(
@@ -409,7 +412,12 @@ class ACPDriver:
             operations.add(session.owner_operation)
         request = kind == "permission"
         answerers = set()
-        if turn == "followup" and session.owner_operation and session.followup:
+        if (
+            turn == "followup"
+            and session.owner_operation
+            and session.owner_operation not in self.detached
+            and session.followup
+        ):
             await self.emit(
                 kind,
                 {
@@ -423,8 +431,12 @@ class ACPDriver:
             )
             answerers.add(followup_id(session.owner_operation, session.followup))
         for operation in operations:
-            if operation in session.watches and session.watches[operation] == "":
-                session.watches[operation] = session.execution
+            if operation in self.detached:
+                continue
+            if session.watches.get(operation) == "":
+                live = self.sessions.get(session.id)
+                if live and live.watches.get(operation) == "":
+                    live.watches[operation] = session.execution
             continuous = operation in session.watches and session.watches[operation] is None
             event_kind, event_payload = kind, payload
             if kind == "completed" and continuous:
@@ -552,21 +564,23 @@ class ACPDriver:
             ) from None
 
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
-        session = self.sessions.get(session_id)
-        if session is None:
+        session, _ = _arrival.get()
+        live = self.sessions.get(session_id)
+        if session is None or live is None:
             return  # session/load history is not a newly observed progress event
-        if not session.arrivals:
-            return  # Arrived before this owner knew the session: load history.
-        prompting = session.arrivals.popleft()
         payload = dump(update)
-        if session.admitted and not session.admitted.done():
+        if session.prompting and session.admitted and not session.admitted.done():
             session.admitted.set_result(True)
         kind = payload.get("sessionUpdate")
-        turn = self._turn(session, prompting)
+        turn = self._turn(session, session.prompting)
         if kind == "agent_message_chunk":
             content = payload.get("content", {})
-            if content.get("type") == "text" and turn == "prompt":
-                session.text.append(content["text"])
+            if content.get("type") == "text":
+                if turn == "prompt" and session.task is live.task and live.operation:
+                    live.text.append(content["text"])
+                elif turn in {"prompt", "owner", "followup"}:
+                    # Late text belongs to the held timeline, never the next prompt.
+                    await self._publish(session, "progress", {"native": payload}, turn=turn)
         elif kind in {"tool_call", "tool_call_update", "plan", "usage_update"}:
             await self._publish(session, "progress", {"native": payload}, turn=turn)
 
@@ -578,12 +592,14 @@ class ACPDriver:
         **kwargs: Any,
     ) -> RequestPermissionResponse:
         session = self._session(session_id)
-        if session.admitted and not session.admitted.done():
-            session.admitted.set_result(True)
-        original_request = self.permission_refs.pop((session_id, tool_call.tool_call_id))
+        arrived, original_request = _arrival.get()
         identity = str(original_request)
-        prompting = session.arrivals.popleft() if session.arrivals else session.prompting
-        turn = self._turn(session, prompting)
+        if arrived is None or arrived.task is not session.task:
+            # A superseded request cannot borrow the next prompt's authority or admission.
+            return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+        if arrived.prompting and session.admitted and not session.admitted.done():
+            session.admitted.set_result(True)
+        turn = self._turn(session, arrived.prompting)
         scope = self._scope_of(session, turn)
         allowed = self._decide(session, tool_call, options, scope) if scope else None
         if allowed is not None:
@@ -671,6 +687,7 @@ class ACPDriver:
                 {
                     "status": session.status,
                     "text": "".join(session.text),
+                    "reason": result.stop_reason,
                     "native": dump(result),
                 },
             )
@@ -696,6 +713,7 @@ class ACPDriver:
                 )
             session.text.clear()
             session.prompting = False
+            session.before_dispatch = None
             if session.operation == operation_id:
                 session.operation = None
             session.dispatched.set()
@@ -931,6 +949,7 @@ class ACPDriver:
                     await self._set_scope_mode(session, scope)
             await self._end_followup(session)
             # The new scope takes over together with the new owner.
+            session.before_dispatch = replace(session)
             session.scope = scope
             session.owner_operation = command["id"]
             session.operation, session.status = command["id"], "running"
@@ -1114,6 +1133,15 @@ class ACPDriver:
             }
         raise DriverError("unsupported_action", f"ACP does not support {action}")
 
+    async def _callback_session(self, session_id: str, method: str) -> Session:
+        session = self._session(session_id)
+        arrived, _ = _arrival.get()
+        if arrived is None:
+            raise RequestError.invalid_params({"reason": "session_not_loaded"})
+        if arrived.task is not session.task:
+            await self._refuse(arrived, method)
+        return session
+
     async def _refuse(self, session: Session, method: str) -> None:
         """A client callback outside the scope is not run (no agent asked first)."""
         await self._publish(
@@ -1155,7 +1183,7 @@ class ACPDriver:
         content: str,
         **kwargs: Any,
     ) -> WriteTextFileResponse:
-        session = self._session(session_id)
+        session = await self._callback_session(session_id, "fs/write_text_file")
         self._require_absolute(path)
         if session.scope is not None and not session.scope.writes(path, session.cwd):
             await self._refuse(session, "fs/write_text_file")
@@ -1172,7 +1200,7 @@ class ACPDriver:
         output_byte_limit: int | None = None,
         **kwargs: Any,
     ) -> CreateTerminalResponse:
-        session = self._session(session_id)
+        session = await self._callback_session(session_id, "terminal/create")
         if cwd is not None:
             # Absent, the command runs in the session's cwd.
             self._require_absolute(cwd)

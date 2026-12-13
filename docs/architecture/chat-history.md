@@ -46,6 +46,9 @@ name 按名称包含查询，已知内部 ID 用 target 直接读取（停用的
 `target.operation_id` 沿原发送回执定位。`SocialOperation.event_id` 是存活 FK，原事件和 Conversation 另存永久事实；
 原件删除后返回 missing 与原效果状态，不能用 recent 或后来消息代替。回执继续核原来源归属，
 另传锚点按其真实 Conversation 和当前读取授权定位，不借回执扩大委托范围。
+查询分条发送的父操作时，`receipt_status` 按原计划和每段回执汇总。按计划顺序返回的
+`parts` 仅含可用的操作号、状态、事件号和错误分类。计划行的 prepared 不代表已经投递。
+未确认的段落可查原操作，不推测事件号、不重发。
 
 单会话与跨会话页均按内部整数事件 ID 排序，用 N+1 真实命中证明还有更多，next_cursor 指最后返回的命中，
 没有更多时省略。order=recent 向较小 ID、oldest 向较大 ID 前进；删除页尾不妨碍续读。页间实时变化可改变后页，不另设
