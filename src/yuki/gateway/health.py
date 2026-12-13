@@ -12,7 +12,7 @@ from yuki.gateway.registry import GatewayConnectionRegistry
 from yuki.identity.db_models import AccountModel, PresenceModel
 from yuki.persistence.database import Database
 
-GatewayHealthSource = Callable[[], Awaitable[dict[str, object]]]
+GatewayHealthSource = Callable[[], Awaitable[dict[str, object] | None]]
 
 
 @dataclass(frozen=True)

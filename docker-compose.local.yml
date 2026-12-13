@@ -13,6 +13,7 @@ services:
       - ./workspace:/app/workspace
       - ./social-transfer:/app/social-transfer
       - sandbox-run:/run/yuki-sandbox:ro
+      - snowluma-runtime:/run/yuki-snowluma-runtime
       - media-cache:/app/data/conversation-media-cache
       - ./snowluma-data:/app/snowluma-data
       - ./config:/app/config:ro

@@ -12,6 +12,7 @@ from nonebot.adapters.onebot.v11 import Bot
 from nonebot.drivers.fastapi import Driver as FastAPIDriver
 from sqlalchemy import select
 
+from yuki.adapters.onebot.lifecycle import attach_snowluma_lifecycle_route
 from yuki.adapters.onebot.provider_adapter import (
     SnowLumaOneBotAdapter,
 )
@@ -91,10 +92,21 @@ def bootstrap(settings: Settings | None = None) -> None:  # noqa: C901
                 presence_id=presence_id,
             )
         await container.route_monitor.on_connection_change()
+        if presence_id is not None:
+            container.onebot_catchup.schedule(bot, presence_id=presence_id)
 
     @driver.on_bot_disconnect
     async def _on_bot_disconnect(bot: Bot) -> None:
         container = get_container()
+        async with container.database.read_session() as session:
+            presence = await session.scalar(
+                select(PresenceModel).where(
+                    PresenceModel.platform == IDENTITY_PLATFORM,
+                    PresenceModel.external_account_id == str(bot.self_id),
+                )
+            )
+        if presence is not None:
+            container.onebot_catchup.cancel_for_presence(presence.id, bot=bot)
         await container.route_monitor.on_connection_change()
 
     @driver.on_startup
@@ -137,6 +149,11 @@ def bootstrap(settings: Settings | None = None) -> None:  # noqa: C901
 
     driver.server_app.router.lifespan_context = lifespan
     register_health_routes(driver.server_app)
+    attach_snowluma_lifecycle_route(
+        driver.server_app,
+        lambda: container.onebot_monitor if container is not None else None,
+        lambda: app_settings.onebot_access_token,
+    )
 
     attach_admin_api(driver.server_app, lambda: get_container().admin_api)
 
@@ -151,7 +168,9 @@ def run() -> None:
     """Run the ASGI server until SIGINT or SIGTERM."""
 
     bootstrap()
-    nonebot.run()
+    # Tighten WebSocket ping/pong from uvicorn's 20s/20s default so half-open
+    # reverse-WS sockets clear promptly after abrupt network or container drops.
+    nonebot.run(ws_ping_interval=10.0, ws_ping_timeout=10.0)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import logging
 import re
 from collections.abc import AsyncIterator
@@ -15,6 +16,7 @@ from uuid import uuid4
 
 from nonebot.adapters.onebot.v11 import ActionFailed
 
+from yuki.adapters.onebot.lifecycle import process_onebot_monitor
 from yuki.adapters.onebot.normalizer import forward_nodes
 from yuki.adapters.onebot.sender import parse_onebot_send_receipt
 from yuki.domain.conversations import ConversationScope
@@ -104,7 +106,17 @@ class OneBotSocialOperations:
             except OSError:
                 logging.getLogger(__name__).exception("social_transfer_cleanup_failed")
 
-    async def send(  # noqa: C901
+    async def send(
+        self, handle: object, target: TransportTarget, message: TransportMessage
+    ) -> TransportReceipt:
+        monitor = process_onebot_monitor()
+        tracking = (
+            monitor.track_in_flight(handle) if monitor is not None else contextlib.nullcontext()
+        )
+        with tracking:
+            return await self._send_tracked(handle, target, message)
+
+    async def _send_tracked(  # noqa: C901
         self, handle: object, target: TransportTarget, message: TransportMessage
     ) -> TransportReceipt:
         bot = cast(Any, handle)

@@ -141,6 +141,14 @@ async def _initialize_character(settings: Settings, name: str) -> None:
         await database.close()
 
 
+def _snowluma_reconnect_interval_ms() -> int:
+    raw = os.getenv("SNOWLUMA_ONEBOT_RECONNECT_INTERVAL_MS", "5000").strip()
+    try:
+        return max(1000, int(raw)) if raw else 5000
+    except ValueError:
+        return 5000
+
+
 def _render_snowluma_config(settings: Settings, output: Path) -> None:  # noqa: C901
     """Merge Yuki's reverse WS client without replacing SnowLuma-owned settings."""
 
@@ -171,7 +179,7 @@ def _render_snowluma_config(settings: Settings, output: Path) -> None:  # noqa: 
         "accessToken": settings.onebot_access_token,
         "messageFormat": "array",
         "reportSelfMessage": False,
-        "reconnectIntervalMs": 30000,
+        "reconnectIntervalMs": _snowluma_reconnect_interval_ms(),
     }
     merged: list[object] = []
     replaced = False
@@ -1424,6 +1432,11 @@ def main() -> None:  # noqa: C901, PLR0912
         help="合并 SnowLuma OneBot 配置",
     )
     render_snowluma.add_argument("--output", type=Path, required=True)
+    render_snowluma_runtime = subparsers.add_parser(
+        "render-snowluma-runtime",
+        help="写入 SnowLuma 只读生命周期运行时脚本",
+    )
+    render_snowluma_runtime.add_argument("--output", type=Path, required=True)
     gateway = subparsers.add_parser("gateway", help="检查 QQ Gateway Provider 契约")
     gateway_commands = gateway.add_subparsers(dest="gateway_command", required=True)
     gateway_doctor = gateway_commands.add_parser(
@@ -1452,6 +1465,11 @@ def main() -> None:  # noqa: C901, PLR0912
         raise SystemExit(run_client_command(args))
     if args.command == "setup":
         raise SystemExit(run_setup_command(args))
+    if args.command == "render-snowluma-runtime":
+        from yuki.deployment_setup.snowluma_runtime import materialize_snowluma_runtime
+
+        materialize_snowluma_runtime(args.output)
+        return
     if args.command == "gateway":
         print(json.dumps(provider_doctor_payload(str(args.provider)), ensure_ascii=False, indent=2))
         return

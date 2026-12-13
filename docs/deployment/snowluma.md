@@ -84,6 +84,26 @@ SNOWLUMA_SHM_SIZE=2gb
 共享 HOME。多账号会显著增加内存占用，至少把默认 1 GB 共享内存提高到 2 GB，并按实际账号数
 继续评估。
 
+## 独立启停、内存与安全定期重启
+
+附带的 `snowluma` 服务支持在不打断 `bot` 与 `manager` 的前提下独立控制：
+
+```bash
+sh deploy/snowluma.sh start      # 仅启动 snowluma
+sh deploy/snowluma.sh stop       # 仅停止 snowluma（Bot 与沙箱继续运行）
+sh deploy/snowluma.sh restart    # 仅重建/重启 snowluma
+sh deploy/snowluma.sh disable    # 优雅停删 snowluma 并从 .env 停用（保留 ./snowluma-* 数据与凭据）
+sh deploy/snowluma.sh status     # 只读查看容器、supervisor、QQ 进程数与内存 RSS
+sh deploy/snowluma.sh logs 200   # 查看 snowluma 日志
+```
+
+容器生命周期保障（由 Bot 写入只读共享卷 `snowluma-runtime`，不修改或转存 SnowLuma 镜像）：
+
+- **QQ relaunch 单进程监管**：`/usr/local/bin/qq` subreaper 包装器收养 QQ 内部 `relaunch`（含 `setsid()`），避免 `supervisord` 误判退出拉起双进程或进入 `FATAL`，并在启动与停止时按 `HOME` 清理残留 `SingletonLock` 与死 hook 套接字。
+- **容器健康与 OneBot 在线投影**：`snowluma` 配置只读 `HEALTHCHECK`（核查 `supervisord`、`qq`/`snowluma`、X11、`x11vnc`、WebUI 与单主 QQ 进程，未扫码登录前视为正常容器）；Bot 侧消费 OneBot `heartbeat`/`lifecycle`/`bot_status` 并在心跳超时探活失败后按确切句柄释放僵尸连接，向 `/healthz`、`/admin/v1/health`、`/admin/v1/platforms` 与 Yuki Desktop 真实反映在线、离线或接收停滞状态。
+- **内存上限与安全定期重启**：`SNOWLUMA_MEMORY_LIMIT`（默认 `4g`，设 `0` 不限；多账号部署请同步调大）提供硬上限；容器内 `yuki-lifecycle` 监测 `qq` + `snowluma` 进程 RSS（`SNOWLUMA_MEMORY_SOFT_LIMIT_MIB`，默认 `2048`，`0` 关闭）与定期周期（`SNOWLUMA_RESTART_INTERVAL_HOURS`，默认 `24`，`0` 关闭），仅在 VNC 5900 无活动连接且 Bot 处于静默空闲窗时按 `stop snowluma → stop qq → start qq → start snowluma` 安全重启。
+- **断线重连补拉与去重**：反向 WS 重连间隔默认 5 秒（`SNOWLUMA_ONEBOT_RECONNECT_INTERVAL_MS`），Uvicorn WS ping/pong 收紧为 10 秒；重连后 Bot 自动对当前 Presence 的已启用非暂停 QQ 群与近期活跃私聊补拉断线窗口内的遗漏消息（受 `ONEBOT_RECONNECT_CATCHUP_MAX_AGE_SECONDS` 默认 `3600` 控制，设 `0` 关闭），依赖 `canonical_event_receipts` 与 `native_message_id` 避免重复入账或重放 `/ai forgetme`（断线期间从未建立过会话的新私聊用户不会主动发现）。
+
 ## 故障恢复
 
 - 不同 QQ 往返切换后，如果旧群没有响应，先区分群 `enabled` 设置与路由 `paused` 状态。无需按

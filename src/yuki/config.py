@@ -97,6 +97,7 @@ class Settings(BaseSettings):
     social_gateway_transfer_directory: str = ""
     sandbox_socket: Path = Path("/run/yuki-sandbox/manager.sock")
     onebot_access_token: str = ""
+    onebot_reconnect_catchup_max_age_seconds: int = Field(default=3600, ge=0)
     enabled_groups_csv: str = Field(default="", validation_alias="ENABLED_GROUPS")
     ignored_bot_users_csv: str = Field(default="", validation_alias="IGNORED_BOT_USERS")
     ai_prefix: str = "!ai"

@@ -15,6 +15,10 @@ chown "$yuki_uid:$yuki_gid" /app/workspace /app/social-transfer
 chmod 755 /app/social-transfer
 chown -R "$yuki_uid:$yuki_gid" /app/data
 
+if [ -d /run/yuki-snowluma-runtime ]; then
+    yuki render-snowluma-runtime --output /run/yuki-snowluma-runtime
+fi
+
 case ",${COMPOSE_PROFILES:-}," in
   *,snowluma,*)
     if [ -n "${SNOWLUMA_CONFIG_OUTPUT:-}" ]; then
