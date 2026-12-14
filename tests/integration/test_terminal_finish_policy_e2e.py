@@ -9,8 +9,11 @@ Failures to reproduce before implementation
 - An explicit wait for the original run is skipped because completion would retain it.
 - With no active Work, a standalone command is blocked or an explicit close is silently
   dropped and a process is launched that has no owner to close it.
-- A stale or unbound owner can register a close with no way to carry it out. A scheduler pass closes an unrelated, retained
-  or already finished terminal, or a late receipt reopens the Work or loses the original ID.
+- A stale or unbound owner can register a close with no way to carry it out.
+- After both the startup and lookup replies are lost, an explicit close never reaches
+  its still-running process, repeats the launch, or stops an unknown or finished run.
+- A scheduler closes an unrelated, retained or finished terminal, or a late receipt reopens
+  the Work or loses the original ID.
 
 Only the Manager socket is simulated. The Host prepares and binds the original execution,
 commits Work state, reconciles commands and stores real terminal receipts in the test DB.
@@ -56,6 +59,8 @@ class Manager:
         self.results = {}
         self.controls = []
         self.submissions = []
+        self.drop_replies = False
+        self.lookups = []
 
     async def serve(self, reader, writer):
         try:
@@ -65,19 +70,25 @@ class Manager:
                 self.submissions.append(args)
                 rid = str(uuid5(NAMESPACE_URL, request["request_id"]))
                 self.results.setdefault(rid, {"run_id": rid, "status": "running", "pending": True})
+            elif method == "get_code_run_by_request":
+                self.lookups.append(args["request_id"])
+                rid = str(uuid5(NAMESPACE_URL, args["request_id"]))
             else:
                 rid = args["run_id"]
                 if method == "terminal_control":
                     self.controls.append((rid, args["action"]))
                     if args["action"] in {"close", "cancel"}:
                         self.results[rid] = {"run_id": rid, "status": "cancelled", "pending": False}
-            writer.write(json.dumps(self.results[rid]).encode() + b"\n")
+            if self.drop_replies:
+                return
+            result = self.results.get(rid, {"error": "unknown_request"})
+            writer.write(json.dumps(result).encode() + b"\n")
             await writer.drain()
         finally:
             writer.close()
             await writer.wait_closed()
 
-    async def start(self, control, key, **options):
+    async def submit(self, control, key, **options):
         source = {
             **control.source.as_json(),
             "conversation_id": control.lease.conversation_id,
@@ -85,11 +96,14 @@ class Manager:
         }
         token = current_work_control.set(control)
         try:
-            result = await self.client.execute(
+            return await self.client.execute(
                 "terminal_exec", {"command": "synthetic", **options}, request_id=key, source=source
             )
         finally:
             current_work_control.reset(token)
+
+    async def start(self, control, key, **options):
+        result = await self.submit(control, key, **options)
         original = await self.tasks.get(key)
         assert original.status == "waiting" and original.run_id == result["run_id"]
         assert json.loads(original.source_json)["work_id"] == control.current["id"]
@@ -310,3 +324,30 @@ async def test_unbound_work_id_cannot_register_an_automatic_close(case, manager)
         current_work_control.reset(token)
         manager.trace.append({"submissions": manager.submissions})
     assert not manager.submissions and await case.tasks.get("unbound") is None
+
+
+async def test_close_after_lost_admission_uses_original_request_only(case, manager):
+    control = case.control
+    manager.drop_replies = True
+    for key in ("running", "unknown", "ended"):
+        result = await manager.submit(control, key, tty=True, on_finish="close")
+        assert result["uncertain"] and result["request_id"] == key
+        assert (await case.tasks.get(key)).run_id is None
+    running, unknown, ended = manager.results
+    manager.results.pop(unknown)
+    manager.results[ended].update(status="succeeded", pending=False, exit_code=0)
+    manager.trace.append({"initial_lookups": list(manager.lookups)})
+    manager.lookups.clear()
+    manager.drop_replies = False
+    await control.complete_final("done", "final")
+    await control.settle(pending_inputs=False)
+    for _ in range(2):
+        assert await manager.scan(control) == "completed"
+    manager.trace.append({"lookups": manager.lookups, "launches": len(manager.submissions)})
+    assert len(manager.submissions) == 3
+    assert set(manager.lookups) == {"running", "unknown", "ended"}
+    assert manager.controls == [(running, "close")]
+    assert (await case.tasks.get("unknown")).run_id is None
+    for key, rid, status in [("running", running, "cancelled"), ("ended", ended, "succeeded")]:
+        row = await case.tasks.get(key)
+        assert row.run_id == rid and json.loads(row.completion_json)["status"] == status
