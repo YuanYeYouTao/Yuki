@@ -14,9 +14,12 @@ Failures to reproduce before implementation
   its still-running process, repeats the launch, or stops an unknown or finished run.
 - A scheduler closes an unrelated, retained or finished terminal, or a late receipt reopens
   the Work or loses the original ID.
+- A rejected cancellation stops the scan before a separate close can recover by
+  request ID, or the scan swallows the rejection, loses the run or repeats a close.
 
-Only the Manager socket is simulated. The Host prepares and binds the original execution,
-commits Work state, reconciles commands and stores real terminal receipts in the test DB.
+The Manager socket and one authorization refusal are simulated. The Host prepares and binds the
+original execution, commits Work state, reconciles commands and stores real terminal receipts
+in the test DB.
 """
 
 import asyncio
@@ -32,6 +35,7 @@ from tests.integration.test_subagent_cancel_ownership import executor
 from tests.unit.test_external_agent_work import case as case
 from tests.unit.test_external_agent_writer_contract import owned
 
+from yuki.client_api.errors import ClientError
 from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.sandbox.client import SandboxClient
@@ -351,3 +355,61 @@ async def test_close_after_lost_admission_uses_original_request_only(case, manag
     for key, rid, status in [("running", running, "cancelled"), ("ended", ended, "succeeded")]:
         row = await case.tasks.get(key)
         assert row.run_id == rid and json.loads(row.completion_json)["status"] == status
+
+
+async def test_refused_cancel_does_not_starve_another_work_close(case, manager, monkeypatch):
+    control = case.control
+    other = await control.repository.accept(
+        control.lease, source_key="separate", source=control.source, goal="Independent work"
+    )
+    failed = replace(control, current=other)
+    bound = await manager.start(failed, "bound")
+    await failed.execute("manage_task", {"action": "fail"}, "fail")
+    await failed.settle(pending_inputs=False)
+    assert failed.current["state"] == "failed"
+
+    manager.drop_replies = True
+    result = await manager.submit(control, "lost", tty=True, on_finish="close")
+    assert result["uncertain"] and (await case.tasks.get("lost")).run_id is None
+    original = next(rid for rid in manager.results if rid != bound)
+    manager.lookups.clear()
+    manager.drop_replies = False
+    await control.complete_final("done", "final")
+    await control.settle(pending_inputs=False)
+    assert control.current["state"] == "completed"
+
+    execute = manager.client.execute
+
+    async def refuse_one_cancel(name, args, **kwargs):
+        if name == "terminal_control" and args["run_id"] == bound:
+            assert args["action"] == "cancel"
+            raise ClientError("unauthenticated")
+        return await execute(name, args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(manager.client, "execute", refuse_one_cancel)
+        with pytest.raises(ClientError, match="unauthenticated") as refusal:
+            await manager.scheduler.cancel_commands()
+    waiting = await case.tasks.get("bound")
+    closed = await case.tasks.get("lost")
+    manager.trace.append(
+        {
+            "error": refusal.value.code,
+            "lookups": list(manager.lookups),
+            "controls": list(manager.controls),
+            "bound": waiting.status,
+            "lost": closed.status,
+        }
+    )
+    assert waiting.status == "waiting" and waiting.run_id == bound
+    assert manager.lookups == ["lost"] and manager.controls == [(original, "close")]
+    assert closed.status == "completed" and closed.run_id == original
+    assert json.loads(closed.completion_json) == manager.results[original]
+    assert manager.results[original]["status"] == "cancelled"
+
+    # The next pass can settle the refused cancellation without touching the other Work.
+    assert await manager.scan(failed) == "failed"
+    assert manager.controls == [(original, "close"), (bound, "cancel")]
+    assert (await case.tasks.get("bound")).status == "completed"
+    assert (await case.tasks.get("lost")).completion_json == closed.completion_json
+    assert len(manager.submissions) == 2
