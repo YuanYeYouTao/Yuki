@@ -9,7 +9,7 @@ Failures to reproduce before implementation
 - An explicit wait for the original run is skipped because completion would retain it.
 - With no active Work, a standalone command is blocked or an explicit close is silently
   dropped and a process is launched that has no owner to close it.
-- A stale owner can register a command. A scheduler pass closes an unrelated, retained
+- A stale or unbound owner can register a close with no way to carry it out. A scheduler pass closes an unrelated, retained
   or already finished terminal, or a late receipt reopens the Work or loses the original ID.
 
 Only the Manager socket is simulated. The Host prepares and binds the original execution,
@@ -277,14 +277,36 @@ async def test_without_work_only_explicit_close_needs_a_completion_owner(case, m
             and (await case.tasks.get("standalone")).run_id == ordinary["run_id"]
         )
         await manager.finish_run(ordinary["run_id"])
-        close = await manager.client.execute(
-            "terminal_exec",
-            {"command": "interactive", "tty": True, "on_finish": "close"},
-            request_id="unowned",
-            source=source,
-        )
+        with pytest.raises(ValueError, match="close_on_finish_requires_work") as error:
+            await manager.client.execute(
+                "terminal_exec",
+                {"command": "interactive", "tty": True, "on_finish": "close"},
+                request_id="unowned",
+                source=source,
+            )
     finally:
         current_work_control.reset(token)
-    manager.trace.append({"submissions": manager.submissions, "error": close.get("error")})
+    manager.trace.append({"submissions": manager.submissions, "error": str(error.value)})
     assert [args["command"] for args in manager.submissions] == ["ordinary"]
-    assert close.get("error") and await case.tasks.get("unowned") is None
+    assert await case.tasks.get("unowned") is None
+
+
+async def test_unbound_work_id_cannot_register_an_automatic_close(case, manager):
+    source = {
+        **case.source.as_json(),
+        "conversation_id": case.control.lease.conversation_id,
+        "work_id": case.control.current["id"],
+    }
+    token = current_work_control.set(None)
+    try:
+        with pytest.raises(ValueError, match="close_on_finish_requires_work"):
+            await manager.client.execute(
+                "terminal_exec",
+                {"command": "synthetic", "on_finish": "close"},
+                request_id="unbound",
+                source=source,
+            )
+    finally:
+        current_work_control.reset(token)
+        manager.trace.append({"submissions": manager.submissions})
+    assert not manager.submissions and await case.tasks.get("unbound") is None
