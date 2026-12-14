@@ -847,6 +847,24 @@ class ConversationMediaService:
             finally:
                 self._staging_paths.discard(temporary)
 
+    async def sent_artifact(self, event_id: int, attachment_index: int) -> tuple[str, str] | None:
+        """Resolve a sent slot to its immutable snapshot. Inbound slots use the cache."""
+        async with self.database.read_session() as session:
+            segments = await session.scalar(
+                select(ChatEventModel.segments_json).where(
+                    ChatEventModel.id == event_id,
+                    ChatEventModel.direction == "outbound",
+                    ChatEventModel.author_kind == "yuki",
+                    ChatEventModel.suppression_status == "keeper",
+                )
+            )
+        if segments is None:
+            return None
+        data = live_media_data(segments, attachment_index)
+        if not data or not data.get("artifact_id") or not data.get("version"):
+            raise ConversationMediaError("attachment_not_found")
+        return data["artifact_id"], data["version"]
+
     async def authorized_path(
         self,
         *,

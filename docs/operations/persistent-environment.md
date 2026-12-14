@@ -12,6 +12,8 @@ The Compose service `manager` owns the long-lived container `yuki-environment`, 
 
 Commands run as root **inside the environment**, with `HOME=/home/yuki`. Bash, Python, Node.js, Git, curl, jq, rg, archive and compilation tools are preinstalled. Shell commands, apt, pip/npm and ordinary environment file operations use the terminal directly. The pip user base, npm prefix and caches retain the original home. Environment root does not expose host Docker control, Bot databases or credentials.
 
+All profiles include `poppler-utils`. Run `pdftotext -enc UTF-8 input.pdf -` in the terminal to extract a PDF's text layer. Image-only scans need separate OCR. On upgrade, Manager installs the package in the background if missing from the installation record and reports the result in `environment_status.programs`. A failed installation leaves existing desktop and browser modes available.
+
 | Tool | Behavior |
 | --- | --- |
 | `terminal_exec` | Starts one original execution and returns its `run_id` after about five seconds; `tty=true` supplies an interactive Bash retaining directory, variables and functions |
@@ -145,7 +147,7 @@ Old intermediary snapshots are retired with the [offline script](../../scripts/r
 
 ## Focused acceptance
 
-- `scripts/sandbox_compose_e2e.py` (CI `sandbox-compose`): installs `lite` with the real installer, calls Manager as the Bot's user, and verifies the terminal, public reachability with host and private networks unreachable, the `lite` browser being unavailable, Manager restart keeping the environment and original executions, and `down -v` keeping data; it then switches to `headless`, installs the browser on the original environment and opens a page. Artifact: `test-results/sandbox-compose/steps.json`.
+- `scripts/sandbox_compose_e2e.py` (CI `sandbox-compose`): installs `lite` with the real installer, calls Manager as the Bot's user, and verifies the terminal, offline Chinese PDF text extraction, public reachability with host and private networks unreachable, the `lite` browser being unavailable, Manager restart keeping the environment and original executions, and `down -v` keeping data; it then switches to `headless`, installs the browser on the original environment and opens a page. Artifact: `test-results/sandbox-compose/steps.json`.
 - In the same CI job (runc and runsc), `scripts/sandbox_snapshot_e2e.py` checks `rc.local`, snapshots, restore, retries, rotation, rebuild, the daily check, Chromium data restored with HOME, idle sleep and wake and her session's autostart on `lite`, `headless` and a third `desktop` stage; artifacts `snapshots-<profile>.json` and `desktop/` screenshots.
 - `tests/unit/test_sandbox_profiles.py`: lost state volume, project ownership, runtime checks, profile-change installation and failure, immediate limits and recreation-required items.
 - `tests/unit/test_terminal_environment.py`: Manager SQLite, legacy APT non-replay, original rootFS selection, volume mounts, firewall rules and backend selection, no Manager write through a run directory or `spec.json` replaced by a link, and isolated native Supervisor PTY/input/files/background work/explicit timeout.

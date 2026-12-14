@@ -128,10 +128,17 @@ class WorkspaceService:
         )
         if "event_id" in chosen:
             media = self.conversation_media
+            event_id, index = int(chosen["event_id"]), int(chosen["attachment"])
             try:
+                sent = await media.sent_artifact(event_id, index)
+                if sent is not None:
+                    artifact, version = sent
+                    viewed = await self.visual_inspector(artifact, question, runtime=vision)
+                    if viewed["sha256"] != version:
+                        raise WorkspaceError("workspace_media_version_changed")
+                    return viewed
                 item, cached = await media.authorized_path(
-                    event_id=int(chosen["event_id"]),
-                    attachment_index=int(chosen["attachment"]),
+                    event_id=event_id, attachment_index=index
                 )
                 return await media.inspect(item, cached, question, runtime=vision)
             except ConversationMediaError as exc:
@@ -212,41 +219,24 @@ class WorkspaceService:
             raise WorkspaceError("choose_one_source")
         media = self.conversation_media
         try:
-            if to_device is None and device is None and artifact_id is None:
-                # Both sources are files the Manager opens itself.
-                if path is not None:
-                    return await self.copy_from_cache(
-                        path=path,
-                        destination=destination,
-                        request_id=request_id,
-                        source_key=f"path:{path}",
-                    )
-                assert attachment is not None
-                source_key = f"attachment:{attachment[0]}:{attachment[1]}"
-                prior = await self._copy_result(source_key, destination, request_id)
-                if prior is not None:
-                    return prior
-                item, cached = await media.authorized_path(
-                    event_id=attachment[0], attachment_index=attachment[1]
-                )
+            if to_device is None and device is None and path is not None:
                 return await self.copy_from_cache(
-                    path="/inputs/media-cache/v1/" + cached.relative_to(media.root).as_posix(),
+                    path=path,
                     destination=destination,
-                    expected_version=item.content_sha256,
                     request_id=request_id,
-                    source_key=source_key,
+                    source_key=f"path:{path}",
                 )
-            devices = self.sandbox.local_devices
-            assert devices is not None
-            actor = devices.actor(source)
+            # A replay uses the original selection even if the event or bytes are gone.
+            if device is not None or to_device is not None:
+                local = self.sandbox.local_devices
+                assert local is not None
+                devices, actor = local, local.actor(source)
             if attachment is not None:
-                await media._sources((attachment,))
-            # transfer_id / the Manager request is the original invocation key: a
-            # recorded copy is returned as it stands, and only a copy the target never
-            # saw reads its source.
-            source_key = (
-                f"artifact:{artifact_id}" if artifact_id is not None else f"device:{device}:{path}"
-            )
+                source_key = f"attachment:{attachment[0]}:{attachment[1]}"
+            elif artifact_id is not None:
+                source_key = f"artifact:{artifact_id}"
+            else:
+                source_key = f"device:{device}:{path}"
             if to_device is not None:
                 receipt = await devices.upload_result(
                     to_device, actor, destination, request_id=request_id
@@ -256,7 +246,27 @@ class WorkspaceService:
             else:
                 prior = await self._copy_result(source_key, destination, request_id)
                 if prior is not None:
+                    if attachment is not None:
+                        return prior
                     return _unconfirmed(prior, None, environment=True)
+            expected_version = None
+            if attachment is not None:
+                sent = await media.sent_artifact(*attachment)
+                if sent is not None:
+                    artifact_id, expected_version = sent
+                else:
+                    item, cached = await media.authorized_path(
+                        event_id=attachment[0], attachment_index=attachment[1]
+                    )
+                    if to_device is None:
+                        relative = cached.relative_to(media.root).as_posix()
+                        return await self.copy_from_cache(
+                            path="/inputs/media-cache/v1/" + relative,
+                            destination=destination,
+                            expected_version=item.content_sha256,
+                            request_id=request_id,
+                            source_key=source_key,
+                        )
             async with AsyncExitStack() as resources:
                 stream: Callable[[int], Awaitable[bytes]]
                 if device is not None:
@@ -292,11 +302,10 @@ class WorkspaceService:
                         if not metadata["immutable"]:
                             raise WorkspaceError("artifact_not_immutable")
                         size, sha256 = int(metadata["size"]), str(metadata["sha256"])
+                        if expected_version is not None and expected_version != sha256:
+                            raise WorkspaceError("workspace_media_version_changed")
                     else:
                         assert attachment is not None
-                        item, cached = await media.authorized_path(
-                            event_id=attachment[0], attachment_index=attachment[1]
-                        )
                         opened = resources.enter_context(cached.open("rb"))
                         size = os.fstat(opened.fileno()).st_size
                         sha256 = str(item.content_sha256)

@@ -1,7 +1,7 @@
-"""Install a browser mode's Debian packages in this environment and record what is installed.
+"""Install the environment's Debian packages and record what is installed.
 
-Runs inside the environment, both when the desktop image is built and when the Manager
-moves an existing rootFS to a larger profile. Standard library only. Usage:
+Runs when building the images and when the Manager updates an existing rootFS.
+Standard library only. Usage:
 
     python environment_programs.py MODE [DEBIAN_PACKAGE...]
 """
@@ -31,10 +31,12 @@ MODE_PACKAGES: dict[str, tuple[str, ...]] = {
 }
 # Installed with a mode but not part of what makes it: without them the screen works and
 # the features they serve report their own facts (``no_accessibility``, ``no_clipboard``).
+DOCUMENT_TOOLS = ("poppler-utils",)
 FEATURE_PACKAGES: dict[str, tuple[str, ...]] = {
-    "none": (),
-    "headless": (),
+    "none": DOCUMENT_TOOLS,
+    "headless": DOCUMENT_TOOLS,
     "headed": (
+        *DOCUMENT_TOOLS,
         # The session D-Bus the desktop service starts; at-spi2-core needs only libdbus.
         "dbus",
         # AT-SPI bus and registry for ``elements``; libatspi itself comes with GTK.
@@ -57,7 +59,13 @@ def apt(*arguments: str) -> list[str]:
 
 def main(argv: list[str]) -> int:
     mode, *extra = argv
-    packages = wanted(mode, extra)
+    # A profile upgrade must not reinstall a previously supplied tool the user removed.
+    tools: dict[str, str] = {}
+    if MANIFEST.exists():
+        tools = {
+            item["name"]: item["version"] for item in json.loads(MANIFEST.read_text())["tools"]
+        }
+    packages = [name for name in wanted(mode, extra) if name not in tools]
     if packages:
         environment = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
         subprocess.run(apt("update", "-qq"), check=True, env=environment)
@@ -71,12 +79,6 @@ def main(argv: list[str]) -> int:
                 shutil.rmtree(entry)
             else:
                 entry.unlink()
-    # Downgrading a profile keeps software, so the record only ever grows.
-    tools: dict[str, str] = {}
-    if MANIFEST.exists():
-        tools = {
-            item["name"]: item["version"] for item in json.loads(MANIFEST.read_text())["tools"]
-        }
     for package in packages:
         tools[package] = subprocess.check_output(
             ["dpkg-query", "-W", "-f=${Version}", package], text=True

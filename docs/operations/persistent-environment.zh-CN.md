@@ -12,6 +12,8 @@ Compose 服务 `manager` 管理常驻容器 `yuki-environment`，标签为 `io.y
 
 环境内执行身份为 root，`HOME=/home/yuki`。Bash、Python、Node.js、Git、curl、jq、rg、压缩和编译工具已预装；apt、pip/npm、任意 shell 和环境内文件操作直接通过终端完成。pip user base、npm prefix 和缓存保留原家目录。环境内管理员能力不提供宿主 Docker 控制、Bot 数据库或凭据。
 
+三档环境均预装 `poppler-utils`。在终端执行 `pdftotext -enc UTF-8 input.pdf -` 可提取 PDF 文本层，纯扫描件需要另做 OCR。升级已有环境时，Manager 按安装记录在后台补装，结果见 `environment_status.programs`。补装失败不改变桌面或浏览器模式。
+
 | 工具 | 行为 |
 | --- | --- |
 | `terminal_exec` | 启动一个原执行，约五秒交回原 `run_id`；`tty=true` 提供保留目录、变量和函数的真实交互 Bash |
@@ -153,7 +155,7 @@ execd token 与执行回执在 `yuki-sandbox-state` 的 `jobs.sqlite3`。状态�
 
 ## 定向验收
 
-- `scripts/sandbox_compose_e2e.py`（CI `sandbox-compose`）：用真实安装器装 `lite`，经 Bot 的用户调用 Manager，验证终端、公网可达而宿主与私网不可达、`lite` 浏览器不可用、重启 Manager 保留环境与原执行、`down -v` 保留数据，再换到 `headless` 在原环境上安装浏览器并打开页面。产物 `test-results/sandbox-compose/steps.json`。
+- `scripts/sandbox_compose_e2e.py`（CI `sandbox-compose`）：用真实安装器装 `lite`，经 Bot 的用户调用 Manager，验证终端、离线提取中文 PDF 文本、公网可达而宿主与私网不可达、`lite` 浏览器不可用、重启 Manager 保留环境与原执行、`down -v` 保留数据，再换到 `headless` 在原环境上安装浏览器并打开页面。产物 `test-results/sandbox-compose/steps.json`。
 - 同一脚本最后一段在 CI 宿主的 bridge 网关上起一个 CONNECT 代理，验证未配置时被丢弃、配置后经快照还原生效、检测与终端／包管理／后台服务／浏览器经代理、宿主其他端口仍被丢弃、各段失败的 `stage` 与停用后重新关闭；状态和检测结果不含凭据。产物 `proxy.json` 与 `proxy-log.txt`。
 - 同一 CI 作业（runc 与 runsc 两路）由 `scripts/sandbox_snapshot_e2e.py` 在 `lite`、`headless` 与第三阶段 `desktop` 各自验证 `rc.local` 自启动、快照、还原、同键重试、轮换、容器丢失后重建、每日检查、Chromium 资料随 HOME 还原、闲置休眠与唤醒、会话自启随电脑还原；产物 `snapshots-<档位>.json` 与 `desktop/` 截图。
 - `tests/unit/test_environment_snapshots.py`、`tests/unit/test_computer_lifecycle.py`：任务书 §11 的快照、还原、恢复与生命周期决定（Docker 由模拟引擎应答）。
