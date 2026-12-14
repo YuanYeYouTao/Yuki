@@ -13,6 +13,9 @@ Direct send then start  Losing the result of an already delivered direct send
                         The tail keeps its own T1 both before and after upgrade.
 Never dispatched        A distinct tail disappears, executes twice, or restarts
                         from a different owner, sequence or manifest.
+Legacy resume           A missing text once made a handoff invalid. It must not
+                        acquire a new meaning on upgrade, nor block a separate
+                        valid wake in the same paid response.
 Prepared T1             A compatible edit conflicts with the stored revision,
                         bypasses live authorization or changes arguments.
                         A documentation-only edit to the selected tool blocks
@@ -38,6 +41,7 @@ unreachable from a new build are reconstructed with the original repository.
 The artifact records observed identities as stable labels, never raw prompts.
 """
 
+import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -67,11 +71,13 @@ from yuki.domain.messages import (
 )
 from yuki.llm.base import LLMUnavailableError
 from yuki.llm.fake import FakeLLMProvider
+from yuki.runtime.protocol_store import ProtocolStore
+from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_budget_schema import budgets
 from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_journal import JournalUnavailable
 from yuki.runtime.work_repository import WorkRepository
-from yuki.runtime.work_schema_v1 import effects, journal, work
+from yuki.runtime.work_schema_v1 import effects, inputs, journal, work
 from yuki.services import main_agent_contract as manifest
 from yuki.services.main_agent_backend import MainAgentBackend
 from yuki.services.turn_transcript import TurnTranscript
@@ -264,6 +270,114 @@ async def test_recover_original_intent_after_manifest_edit(
         assert "unknown" in scene._plain(provider.entered[-1])
     else:
         assert receipt["outcome"]["ok"]
+
+
+@pytest.mark.parametrize(
+    ("legacy", "fragment"),
+    [(True, False), (True, True), (False, False)],
+    ids=["old-invalid", "old-fragment", "new-valid"],
+)
+async def test_old_pending_resume_cannot_gain_an_input(
+    database, tmp_path, monkeypatch, evidence, legacy, fragment
+):
+    """A paid read admitted this execution before either control was dispatched."""
+    call = scene._call
+    script = []
+
+    def respond(_):
+        if script:
+            step = script.pop(0)
+            return step() if callable(step) else step
+        return "done"
+
+    provider = scene.ScriptedProvider(respond)
+    env, harness, chat, _ = await scene._private_scene(database, tmp_path, provider)
+    handle = harness.processor.handle
+    for goal in ("A", "B"):
+        script.extend(
+            [
+                call("manage_task", {"action": "start", "goal": goal}, f"start-{goal}"),
+                call("wait", {"for": [{"seconds": 600}]}, f"wait-{goal}"),
+            ]
+        )
+        await handle(scene._private(env, f"Prepare {goal}", goal), MemorySender())
+    targets = {r["goal"]: r["id"] for r in await scene._rows(database, work)}
+
+    def old_response():
+        event = current_work_control.get().source.trigger_event_id
+        missing = {"action": "resume", "id": targets["A"], "event_id": event}
+        if fragment:
+            missing["text"] = "Change A"
+        wake = {"action": "resume", "id": targets["B"]}
+        return ChatResponse(
+            "",
+            0,
+            tool_calls=(
+                *call("read_chat", {"limit": 1}, "read").tool_calls,
+                *call("manage_task", missing, "missing-text").tool_calls,
+                *call("manage_task", wake, "wake").tool_calls,
+            ),
+        )
+
+    def legacy_hashes(self, calls):
+        # eeffc460 saved one hash per tool, ignoring help-only changes.
+        names = {c.function.name for c in calls}
+        return {
+            tool.name: hashlib.sha256(
+                repr((replace(tool, description=""), self.plugin_contracts.get(tool.name))).encode()
+            ).hexdigest()
+            for tool in self.definitions
+            if tool.name in names
+        }
+
+    async def interrupt(call, *args, **kwargs):
+        assert call.id == "missing-text"
+        raise LLMUnavailableError("before either control dispatch")
+
+    with monkeypatch.context() as old:
+        if legacy:
+            from yuki.runtime.work_journal import WorkJournal
+
+            save = WorkJournal.save
+
+            async def legacy_save(self, *args, **kwargs):
+                kwargs["metadata"].pop("foreground_event_id", None)
+                return await save(self, *args, **kwargs)
+
+            old.setattr(WorkJournal, "save", legacy_save)
+            old.setattr(WorkSession, "declaration_hashes", legacy_hashes)
+        old.setattr(chat.runtime.runner, "_execute_control_call", interrupt)
+        script.append(old_response)
+        await handle(scene._private(env, "Change A, wake B", "amend"), MemorySender())
+    (saved,) = await scene._rows(database, journal, journal.c.phase == "response")
+    prior = await ProtocolStore(database).hydrate(json.loads(saved["payload_json"]))
+    assert "manage_task" in prior["metadata"]["pending_manifest"]["declarations"]
+    assert [item["id"] for item in prior["pending"]] == ["read", "missing-text", "wake"]
+    upgrade(chat, monkeypatch)
+    await retry_due_now(database)
+    await original_scheduler(WorkRepository(database), env, harness, chat).drain_once()
+    states = {r["goal"]: r["state"] for r in await scene._rows(database, work)}
+    event = await scene._event_id(database, "amend")
+    rows = await scene._rows(database, inputs, inputs.c.event_id == event)
+    seen = scene._plain(provider.entered[-1])
+    evidence[f"legacy-resume-{legacy}-{fragment}"] = {
+        "A": states["A"],
+        "B": states["B"],
+        "inputs": len(rows),
+        "not_dispatched": "not_dispatched" in seen,
+    }
+    assert states["B"] == "queued"
+    if legacy and not fragment:
+        assert states["A"] == "waiting_external"
+        assert not rows
+        assert "not_dispatched" in seen
+    else:
+        assert states["A"] == "queued"
+        (entry,) = rows
+        assert entry["work_id"] == targets["A"]
+        if fragment:
+            assert json.loads(entry["payload_json"])["text"] == "Change A"
+        assert "not_dispatched" not in seen
 
 
 @pytest.mark.parametrize("changed", [False, True])

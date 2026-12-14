@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -137,6 +138,12 @@ class ScriptedProvider(FakeLLMProvider):
 
 def _plain(request) -> str:
     return "\n".join(str(message.content or "") for message in request.messages)
+
+
+def _shown_event(request, text):
+    """Use the same internal message marker the model sees."""
+    (identity,) = re.findall(r"(?m)^#(\d+)>" + re.escape(text), _plain(request))
+    return int(identity)
 
 
 async def _private_scene(database, tmp_path, provider, *, work_enabled=True, **overrides):
@@ -420,7 +427,11 @@ async def test_private_resume_continues_original_chain_and_queries_admit_nothing
                 return _call("set_short_note", {"slot": 1, "text": "half"}, "half")
             return _call("manage_task", {"action": "fail", "text": "Mac 写入失败"}, "stop")
         if phase["name"] == "resume":
-            return _call("manage_task", {"action": "resume", "id": phase["work_id"]}, "resume")
+            if phase.setdefault("resume_first", number) != number:
+                return "未交回"
+            event = _shown_event(request, "继续刚才那个，改用 Documents 目录")
+            args = {"action": "resume", "id": phase["work_id"], "event_id": event}
+            return _call("manage_task", args, "resume")
         if phase["name"] == "resumed":
             if phase.setdefault("resumed_first", number) == number:
                 phase["resumed_context"] = _plain(request)
