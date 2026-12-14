@@ -542,6 +542,15 @@ class MainAgentTurnService:
                     and context.current_event_id not in retained.event_ids
                     else retained
                 )
+                # Deduplicate the next input batch (or a cold rebase) only
+                # against text still present. Source observations stay intact.
+                control = current_work_control.get()
+                if control is not None and control.session is not None:
+                    control.session.public_event_ids.difference_update(
+                        event_id
+                        for event_id in public_compaction.fragments.event_ids
+                        if event_id <= coverage and event_id != context.current_event_id
+                    )
                 public_compaction.messages = composition.messages[:-1]
                 public_compaction.fragments = retained
                 public_compaction.version = version

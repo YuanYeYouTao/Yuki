@@ -508,9 +508,8 @@ class AgentRunner:
             if call.id in paired or not await session.pending_dispatch(item, key):
                 result = await recorded(call, key)
             else:
-                if prior and current.get(call.function.name) != prior["declarations"].get(
-                    call.function.name
-                ):
+                binding = session.declaration_key(call)
+                if prior and current.get(binding) != prior["declarations"].get(binding):
                     # This call has no dispatch marker. The new declaration
                     # does not describe what the original provider selected.
                     result = json.dumps(

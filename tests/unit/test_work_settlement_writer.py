@@ -702,7 +702,7 @@ async def test_retained_work_and_pending_inputs_do_not_block_new_intents(databas
             "manage_task", {"action": "resume", "id": target["id"]}, "resume-last"
         )
     )
-    assert resumed == {"id": target["id"], "status": "queued"}
+    assert resumed == {"id": target["id"], "status": "queued", "input_delivered": False}
     assert (await repository.get(target["id"]))["state"] == "queued"
     assert (await repository.get(target["id"]))["model_requests"] == target["model_requests"]
     foreign = await repository.accept(

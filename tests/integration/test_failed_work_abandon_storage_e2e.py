@@ -78,6 +78,7 @@ from typing import Any
 import pytest
 from sqlalchemy import func, select, update
 from tests.conftest import MemorySender
+from tests.integration.test_execution_continuity_e2e import _shown_event
 from tests.integration.test_watchdog_capacity_incident_e2e import (
     CHECK,
     MIN_INTERVAL,
@@ -254,6 +255,8 @@ async def _owner_turn(scene: Scene, key: str, calls: list[tuple[str, dict[str, A
         index = len(answered) - 1
         if index < len(calls):
             name, arguments = calls[index]
+            if arguments.get("event_id") == "current":
+                arguments = {**arguments, "event_id": _shown_event(request, f"{key} 处理一下")}
             return _call(name, arguments, f"{key}-{index}")
         return "好"
 
@@ -1299,7 +1302,10 @@ async def test_a_failed_read_guards_every_manage_path(database, tmp_path):
     read, first = await _owner_turn(
         scene,
         "neutral",
-        [("get_tasks", {"id": neutral}), ("manage_task", {"action": "resume", "id": neutral})],
+        [
+            ("get_tasks", {"id": neutral}),
+            ("manage_task", {"action": "resume", "id": neutral, "event_id": "current"}),
+        ],
         hook=moved(neutral, "failed"),
     )
     assert read["status"] == "failed"
@@ -1338,7 +1344,6 @@ async def test_failed_record_opens_only_cancel_and_resume_window_is_closed(
     database, tmp_path, monkeypatch
 ):
     """F21/F22: a failed record only opens cancel; neutral resume re-checks in its writer."""
-    from yuki.runtime.work_repository import WorkRepository
 
     scene = await Scene(database, tmp_path).build()
     conversation = await scene.conversation()
@@ -1421,14 +1426,17 @@ async def test_failed_record_opens_only_cancel_and_resume_window_is_closed(
     # F22: neutral resume. Another entry resumes the Work after the read check and
     # before the enqueue writer: nothing of Yuki's call is written.
     neutral = await _fail_by_turn(scene, "fn", "SECRET-GOAL-N 订票")
-    original_enqueue = WorkRepository.enqueue
+    from yuki.runtime import work_replies
 
-    async def enqueue(self, *args, **kwargs):
-        if kwargs.get("work_id") == neutral and kwargs.get("resume") is not None:
+    original_prepare = work_replies.prepare_reply
+
+    async def prepare(*args, **kwargs):
+        plan = await original_prepare(*args, **kwargs)
+        if plan and plan.target == neutral:
             await _resumed_elsewhere(database, neutral)
-        return await original_enqueue(self, *args, **kwargs)
+        return plan
 
-    monkeypatch.setattr(WorkRepository, "enqueue", enqueue)
+    monkeypatch.setattr(work_replies, "prepare_reply", prepare)
     async with database.read_session() as reader:
         inputs_before = int(
             await reader.scalar(
@@ -1438,9 +1446,12 @@ async def test_failed_record_opens_only_cancel_and_resume_window_is_closed(
     read, reply = await _owner_turn(
         scene,
         "window-neutral",
-        [("get_tasks", {"id": neutral}), ("manage_task", {"action": "resume", "id": neutral})],
+        [
+            ("get_tasks", {"id": neutral}),
+            ("manage_task", {"action": "resume", "id": neutral, "event_id": "current"}),
+        ],
     )
-    monkeypatch.setattr(WorkRepository, "enqueue", original_enqueue)
+    monkeypatch.setattr(work_replies, "prepare_reply", original_prepare)
     assert read["status"] == "failed"
     assert "version_conflict" in _error_text(reply), reply
     row = await _row(database, neutral)

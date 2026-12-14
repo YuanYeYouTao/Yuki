@@ -1073,13 +1073,20 @@ class TurnExecution:
                         {identity: fact["output"] for identity, fact in result_facts.items()},
                         call_key=lambda identity: result_facts[identity].get("effect_key"),
                     )
+                protected = list(self.state.public_tail)
+                if active_session is not None:
+                    protected.extend(
+                        message
+                        for event_id, message in active_session.control.staged_public_inputs.items()
+                        if event_id not in active_session.public_event_ids
+                    )
                 plan = execution_compact_plan(
                     self.state.transcript,
                     self.initial_messages,
                     request,
                     input_budget=input_budget,
                     prepare=self.runner._capacity_request,
-                    retained_public=tuple(self.state.public_tail),
+                    retained_public=tuple(protected),
                     responses=responses,
                     call_key=call_key,
                     focus="本轮程序持有的目标归属（null 表示没有当前业务 Work）：" + focus,
@@ -1099,6 +1106,18 @@ class TurnExecution:
         plan = replace(plan, request=self._carry_media(plan.request))
         original = self.state.transcript
         control = self.state.control
+        # A compact call does not consume a Work input. If its public copy
+        # goes into the summary, carry the elided text on the private side of
+        # the cut until Main actually sees it, including across a second cut.
+        if plan.public is not None and control is not None:
+            assert public_context is not None
+            unread = tuple(
+                message
+                for event_id, message in control.staged_public_inputs.items()
+                if event_id <= plan.public["coverage"]
+                and event_id in public_context.fragments.event_ids
+            )
+            plan = replace(plan, retained=(*unread, *plan.retained))
         session = control.session if control is not None and control.current is not None else None
         receipt = (
             CompactReceipt(public_context, self.runtime.execution_id, self.runtime.actor_user_id)

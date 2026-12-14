@@ -79,9 +79,10 @@ ACCEPTED_ENDINGS = {
 _ERROR_MESSAGES = {
     "no_active_work": "当前没有任务；先用 manage_task(action=start, goal=…) 登记。",
     "work_not_found_or_not_authorized": "id 对应的任务不存在或无权操作；先用 get_tasks 查看。",
+    "work_target_not_current": "update 和 finish 只作用于当前任务。给另一任务交回要求请用 resume。",
     "work_goal_required": "goal 不能为空。",
     "worker_already_registered": "子任务已经登记，直接推进；修改目标用 update。",
-    "resume_requires_neutral_foreground": "当前已有任务；恢复另一项任务请在没有当前任务时调用。",
+    "resume_requires_neutral_foreground": "当前目标的补充用 update，恢复另一工作请指定其 id。",
     "resume_work_not_authorized": "该任务已结束或无权恢复。",
     "work_input_event_required": "有多个候选输入，请用 event_id 指明实际交办的那一条。",
     "work_already_active_use_update": "当前已有任务；同一目标用 update 修改，不重复 start。",
@@ -151,6 +152,7 @@ def task_view(row: dict[str, Any]) -> dict[str, Any]:
         if row["state"] == "waiting_user" and row.get("parent_work_id")
         else row["state"],
         "parent": row.get("parent_work_id"),
+        "completion_text": row.get("completion_text"),
         "reason": row.get("reason") or None,
         "creator": row.get("creator_display_name"),
         "creator_person_id": row.get("creator_person_id"),
@@ -294,10 +296,11 @@ def work_control_tools() -> tuple[ChatTool, ...]:
             result_cacheable=False,
             description=(
                 "start 逐项登记可单独交付的目标，一句可派生多项。"
-                "插话交办新事项时用 event_id 指明那条输入。原目标改要求或命名用 update。"
+                "插话交办新事项时用 event_id 指明那条输入。"
+                "update 改要求或命名、finish 结束，都只作用于当前任务。"
                 "临时问答不结束原目标，也不把其他工作的要求写进原目标。"
                 "采纳插话用 update 和 event_id，同组多条用 event_ids 一次采纳。"
-                "给另一工作补充用 resume、id、event_id 与 text。"
+                "普通根交回要求用 resume 和 event_id，详情见持续工作。"
                 "用户要换地方跟进时查 get_tasks(id)，用 move 指定原 id 和真实 conversation_id。"
                 "finish 结束并可在 result 给出内部结果；fail、cancel 终止 id 指定的任务"
                 "（默认当前任务，text 写原因；对编码 Agent 子任务即取消原生回合并结束关系）；"
@@ -468,10 +471,15 @@ class WorkControl:
     # Events actually presented in this activation. Replaying a response also
     # restores its source IDs from the durable journal.
     presented_events: set[int] = field(default_factory=set)
+    # A scheduled wake reuses the original Work source, but has no new speaker.
+    foreground_event_id: int | None = None
     recovery_deferred: bool = False
     # Written only by record_exit, together with the row and ending it reports.
     outcome: ActivationOutcome | None = None
     staged_attempt: str | None = None
+    # Text elided because the public projection already carries it. Kept
+    # only until the first Main response, never published to shared history.
+    staged_public_inputs: dict[int, ChatMessage] = field(default_factory=dict)
     context_access: ArtifactAccess | None = None
     # Revisions of Works this activation read as failed with get_tasks(id). A failed
     # Work does not run, so only a manager moves its revision: every manage_task path
@@ -800,6 +808,8 @@ class WorkControl:
             self.ending = "work_input_preparing"
             raise WorkInputsPreparing("work_input_preparing")
         selected: list[int] = []
+        elided: dict[int, ChatMessage] = {}
+        explained_interjection = False
         messages = []
         size = 0
         for item in pending:
@@ -904,13 +914,19 @@ class WorkControl:
                 )
             )
             if item["disposition"] == "open":
+                guidance = (
+                    ""
+                    if explained_interjection
+                    else (
+                        "只答插话用 send(reply_to=该事件 ID)，不指定引用的发送归原任务。"
+                        "只答插话不会结束原目标。"
+                    )
+                )
                 content = (
-                    f"[前台插话 event_id={item['event_id']}，尚未归入原目标。"
-                    "只答插话用 send(reply_to=该事件 ID)，不指定引用的发送归原任务。"
-                    "补充原目标用 manage_task(update, event_id)，同组材料可用 event_ids 一并采用。"
-                    "独立目标用 start。只答插话不会结束原目标。]\n"
+                    f"[前台插话 event_id={item['event_id']}，尚未归入原目标。{guidance}]\n"
                     + ("" if already_visible else text)
                 )
+                explained_interjection = True
             if size + len(content.encode()) > 8192 and selected:
                 break
             # This is a batching quantum, not permission to erase a user's
@@ -918,6 +934,10 @@ class WorkControl:
             # either admits it or preserves the original Work with an explanation.
             size += len(content.encode())
             selected.append(item["id"])
+            if already_visible and text:
+                elided[item["event_id"]] = ChatMessage(
+                    "user", f"[Work input_id={item['id']} event_id={item['event_id']} 原文]\n{text}"
+                )
             if self.session is not None:
                 self.session.input_ids.append(item["id"])
                 if item["event_id"] is not None:
@@ -947,6 +967,7 @@ class WorkControl:
             await self.reconcile_completed_children()
             await self.repository.stage(self.lease, selected, attempt)
             self.staged_attempt = attempt
+            self.staged_public_inputs = elided
             if business_inputs:
                 await self.retire_accepted()
         return tuple(messages)
@@ -955,6 +976,7 @@ class WorkControl:
         if self.staged_attempt is not None:
             await self.repository.consume(self.lease, self.staged_attempt)
             self.staged_attempt = None
+            self.staged_public_inputs = {}
 
     async def restore_handoff(self, acknowledged: str | None) -> None:
         """A committed independent acceptance ends the old activation, even after a crash."""
@@ -1295,8 +1317,6 @@ class WorkControl:
         if action == "resume" and target and args.get("event_id") is not None:
             from yuki.runtime.work_replies import forward_input
 
-            if not text:
-                raise ValueError("work_input_text_required")
             return await forward_input(self, target, args["event_id"], text, call_key)
         if target is not None and action in {"cancel", "resume", "release", "pause"}:
             from yuki.external_agents.subtasks import manage_external, record_executor
@@ -1349,27 +1369,33 @@ class WorkControl:
                 self.observed_revisions.pop(target, None)
                 return managed
         if action in {"cancel", "fail", "resume", "pause"} and target is not None:
-            if (
-                action in {"cancel", "fail", "pause"}
-                and (self.current is None or target != self.current["id"])
-            ) or (action == "resume" and self.current is not None and target != self.current["id"]):
+            wake = action == "resume" and self.source.origin == "user_message"
+            if (self.current is not None and target != self.current["id"]) or (
+                self.current is None and (action != "resume" or wake)
+            ):
                 from yuki.runtime.work_queries import WorkQueries
 
                 candidate = await WorkQueries(self.repository).get(
                     self.lease, self.source, target, local=True
                 )
                 if candidate is None:
+                    if wake:
+                        raise ValueError("resume_work_not_authorized")
                     denied = ValueError("work_not_found_or_not_authorized")
                     if action != "cancel":
                         raise denied
                     return await self._superuser_abandon(target, denied)
+                revision = self.observed_revisions.get(target, candidate["revision"])
+                if wake and candidate["state"] == "queued" and revision == candidate["revision"]:
+                    # Already scheduled. There is no new message or transition to commit.
+                    return {"id": target, "status": "queued", "input_delivered": False}
                 try:
                     async with self.repository.database.immediate_session() as writer:
                         await self.repository._assert_lease(writer, self.lease)
                         _revision, state = await manage_work(
                             writer,
                             target,
-                            self.observed_revisions.get(target, candidate["revision"]),
+                            revision,
                             action,
                             reason=text,
                         )
@@ -1377,6 +1403,8 @@ class WorkControl:
                     raise ValueError(exc.code) from exc
                 # Its own write ends what this activation read.
                 self.observed_revisions.pop(target, None)
+                if wake:
+                    return {"id": target, "status": state, "input_delivered": False}
                 return {"id": target, "status": state}
         if self.lease.work_id and action == "start":
             raise ValueError("worker_already_registered")
@@ -1422,6 +1450,8 @@ class WorkControl:
             if self.current is not None:
                 return await self._queue_work(args, call_key, invocation)
             self.current = await self._admit_goal(args.get("goal"), call_key, invocation)
+        elif target is not None and (self.current is None or target != self.current["id"]):
+            raise ValueError("work_target_not_current")
         elif self.current is None:
             raise ValueError("no_active_work")
         elif action == "update":

@@ -97,6 +97,8 @@ async def activate_work(
         control = WorkControl(
             repository, lease, source_key, source, validate, resolve_child, deployment=deployment
         )
+        if work_id is None and source.origin == "user_message":
+            control.foreground_event_id = source.trigger_event_id
         async with bind_work_activation(control, bindings=bindings, scope_key=scope_key):
             # Authority is reconstructed by the caller, not copied out of a prior work.
             # A different actor cannot silently take over the original actor's goal.
