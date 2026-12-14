@@ -638,7 +638,7 @@ Executor 不在同一物理 attempt 前重复调用它。原 Work source guard �
 
 | 调用 | 接纳的事实 |
 | --- | --- |
-| 只给 `id` | 唤醒原工作，`input_delivered=false`。不会把本轮消息交给它 |
+| 只给 `id` | 唤醒原工作，`input_delivered=false`。已排队时只回报现状，不重复入队，也不交入本轮消息 |
 | 给 `id, event_id` | 本人同会话同代交回完整要求，可恢复 failed。取原事件正文和本人转写。返回 `input_id`、`event_id` |
 | 给 `id, event_id, text` | 已有的本人私聊定向补充，按来源与调用分别入账，可拆给不同目标。群聊不接受局部转交 |
 

@@ -1359,9 +1359,9 @@ class WorkControl:
                 self.observed_revisions.pop(target, None)
                 return managed
         if action in {"cancel", "fail", "resume", "pause"} and target is not None:
+            wake = action == "resume" and self.source.origin == "user_message"
             if (self.current is not None and target != self.current["id"]) or (
-                self.current is None
-                and (action != "resume" or self.source.origin == "user_message")
+                self.current is None and (action != "resume" or wake)
             ):
                 from yuki.runtime.work_queries import WorkQueries
 
@@ -1369,17 +1369,23 @@ class WorkControl:
                     self.lease, self.source, target, local=True
                 )
                 if candidate is None:
+                    if wake:
+                        raise ValueError("resume_work_not_authorized")
                     denied = ValueError("work_not_found_or_not_authorized")
                     if action != "cancel":
                         raise denied
                     return await self._superuser_abandon(target, denied)
+                revision = self.observed_revisions.get(target, candidate["revision"])
+                if wake and candidate["state"] == "queued" and revision == candidate["revision"]:
+                    # Already scheduled. There is no new message or transition to commit.
+                    return {"id": target, "status": "queued", "input_delivered": False}
                 try:
                     async with self.repository.database.immediate_session() as writer:
                         await self.repository._assert_lease(writer, self.lease)
                         _revision, state = await manage_work(
                             writer,
                             target,
-                            self.observed_revisions.get(target, candidate["revision"]),
+                            revision,
                             action,
                             reason=text,
                         )
@@ -1387,7 +1393,7 @@ class WorkControl:
                     raise ValueError(exc.code) from exc
                 # Its own write ends what this activation read.
                 self.observed_revisions.pop(target, None)
-                if action == "resume" and self.source.origin == "user_message":
+                if wake:
                     return {"id": target, "status": state, "input_delivered": False}
                 return {"id": target, "status": state}
         if self.lease.work_id and action == "start":
