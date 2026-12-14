@@ -187,6 +187,7 @@ def run() -> None:
         host=str(driver.config.host),
         port=driver.config.port,
         log_config=None,  # Keep Yuki's structured logging.
+        log_level="info",  # Avoid WebSocket frame logging even with application DEBUG.
         # Detect half-open reverse-WS sockets promptly after network drops.
         ws_ping_interval=10.0,
         ws_ping_timeout=10.0,
