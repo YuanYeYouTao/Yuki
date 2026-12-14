@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from socket import socket
 from typing import Any
 
@@ -191,7 +191,9 @@ def run() -> None:
         ws_ping_interval=10.0,
         ws_ping_timeout=10.0,
     )
-    YukiServer(config).run()
+    # Uvicorn replays captured signals after closing the application.
+    with suppress(KeyboardInterrupt):
+        YukiServer(config).run()
 
 
 if __name__ == "__main__":
