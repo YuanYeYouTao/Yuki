@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
@@ -27,7 +28,7 @@ from yuki.gateway.registry import (
     RegistryClosed,
     require_capability,
 )
-from yuki.gateway.social import PlatformSocialOperations
+from yuki.gateway.social import MembershipAddressUnavailable, PlatformSocialOperations
 from yuki.identity.db_models import (
     AccountModel,
     CanonicalPersonModel,
@@ -769,11 +770,14 @@ class PresenceRouter:
         for person_id in people:
             await self.reconcile_person(str(person_id))
             person_count += 1
+        # An unaddressable group keeps its existing pins. Other groups can still recover.
         for space_id in spaces:
-            await self.reconcile_space(str(space_id))
-            space_count += 1
+            with suppress(MembershipAddressUnavailable):
+                await self.reconcile_space(str(space_id))
+                space_count += 1
         for binding_id in ingest_bindings:
-            await self._provision_ingest_route(str(binding_id), event_presence_id=None)
+            with suppress(MembershipAddressUnavailable):
+                await self._provision_ingest_route(str(binding_id), event_presence_id=None)
         return person_count, space_count
 
     async def _person_candidates(
