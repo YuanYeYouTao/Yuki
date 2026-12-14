@@ -32,6 +32,7 @@ dependencies = [
     "tomlkit>=0.13,<1",
     "agent-client-protocol==0.12.1",
     "opencc==1.4.2",
+    "uvicorn>=0.51,<1",
 ]
 
 [project.optional-dependencies]

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from socket import socket
 from typing import Any
 
 import nonebot
+import uvicorn
 from fastapi import FastAPI
 from nonebot.adapters.onebot.v11 import Bot
 from nonebot.drivers.fastapi import Driver as FastAPIDriver
@@ -167,13 +169,32 @@ def bootstrap(settings: Settings | None = None) -> None:  # noqa: C901
         nonebot.load_plugin("yuki.plugins.ai_chat")
 
 
+class YukiServer(uvicorn.Server):
+    async def shutdown(self, sockets: list[socket] | None = None) -> None:
+        # Uvicorn drains HTTP before lifespan shutdown. A Desktop SSE stream
+        # needs its end marker now, while ordinary requests can still use SQLite.
+        get_container().database.commit_hints.close()
+        await super().shutdown(sockets=sockets)
+
+
 def run() -> None:
-    """Run the ASGI server until SIGINT or SIGTERM."""
+    """Serve NoneBot's ASGI app until SIGINT or SIGTERM."""
 
     bootstrap()
-    # Tighten WebSocket ping/pong from uvicorn's 20s/20s default so half-open
-    # reverse-WS sockets clear promptly after abrupt network or container drops.
-    nonebot.run(ws_ping_interval=10.0, ws_ping_timeout=10.0)
+    driver = nonebot.get_driver()
+    config = uvicorn.Config(
+        nonebot.get_asgi(),
+        host=str(driver.config.host),
+        port=driver.config.port,
+        log_config=None,  # Keep Yuki's structured logging.
+        log_level="info",  # Avoid WebSocket frame logging even with application DEBUG.
+        # Detect half-open reverse-WS sockets promptly after network drops.
+        ws_ping_interval=10.0,
+        ws_ping_timeout=10.0,
+    )
+    # Uvicorn replays captured signals after closing the application.
+    with suppress(KeyboardInterrupt):
+        YukiServer(config).run()
 
 
 if __name__ == "__main__":
