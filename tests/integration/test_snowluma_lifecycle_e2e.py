@@ -19,6 +19,11 @@ Covers:
       concurrency & differing sub_type / ephemeral URLs, /ai forgetme non-replay, privacy-erased
       receipt safety, /ai new generation boundary, paused/disabled group filtering, error isolation.
 
+Reconnect failures with historical QQ identifiers:
+- A group name, whitespace or lookalike numeric address gets sent to OneBot as a real group.
+- An invalid but recent private account crowds a reachable peer out of the history limit.
+- Unaddressable records hold the disconnect window open after a genuine API failure clears.
+
 Zero real QQ accounts, zero live services, zero external messages.
 """
 
@@ -91,7 +96,8 @@ from yuki.deployment_setup.service import (
     enable_snowluma,
 )
 from yuki.deployment_setup.snowluma_runtime import materialize_snowluma_runtime
-from yuki.domain.messages import OutboundMessage
+from yuki.domain.conversations import ScopeType
+from yuki.domain.messages import InboundMessage, OutboundMessage, SenderIdentity
 from yuki.gateway.registry import configure_process_registry
 from yuki.identity.db_models import (
     IdentityBindingModel,
@@ -440,7 +446,15 @@ async def test_onebot_reconnect_catchup_dedup_privacy_and_boundaries_e2e(
                 select(SpaceBindingModel).where(SpaceBindingModel.space_id == space_failing)
             )
             assert binding_2001 and binding_2002 and binding_2003
-            for binding in (binding_2001, binding_2002, binding_2003):
+            bindings = [binding_2001, binding_2002, binding_2003]
+            for label in ("old group", "2 004", "2_005", "+2006", "02007", "２００８", "0"):
+                historical = await ensure_space(session, label, now=seed_time)
+                binding = await session.scalar(
+                    select(SpaceBindingModel).where(SpaceBindingModel.space_id == historical)
+                )
+                assert binding is not None
+                bindings.append(binding)
+            for binding in bindings:
                 session.add(
                     SpaceBindingIngestRouteModel(
                         space_binding_id=binding.id,
@@ -535,6 +549,21 @@ async def test_onebot_reconnect_catchup_dedup_privacy_and_boundaries_e2e(
         pre_bot = _FakeBot("8000", {})
         app.gateway_registry.connect(pre_bot, provider_id="snowluma", presence_id=presence_id)
         app.onebot_monitor.on_connect(pre_bot)
+
+        # Stored opaque IDs are valid ledger provenance. The newer unaddressable
+        # peer must not take the only private history slot from 9001.
+        legacy = InboundMessage(
+            ingress_key="201",
+            native_message_id="201",
+            event_type="message:private:friend",
+            scope_type=ScopeType.PRIVATE,
+            sender=SenderIdentity(user_id="9_003"),
+            text="historical fixture",
+            bot_user_id="8000",
+        )
+        admitted = await app.canonical_ingress.pre_admit(pre_bot, legacy)
+        assert not admitted.dropped
+        await app.canonical_uow.append_inbound(admitted.message, admitted)
 
         # Intercept processor.handle to persist via canonical ingress/uow without LLM calls.
         replayed_ids: list[str] = []
@@ -717,6 +746,7 @@ async def test_onebot_reconnect_catchup_dedup_privacy_and_boundaries_e2e(
             monitor=app.onebot_monitor,
             processor_provider=lambda: recorder,
             settle_seconds=0.0,
+            max_private_targets=1,
         )
         # H3: out-of-order cancel for old_bot must NOT cancel new_bot's scheduled catchup task
         slow_catchup = OneBotReconnectCatchup(
@@ -746,6 +776,8 @@ async def test_onebot_reconnect_catchup_dedup_privacy_and_boundaries_e2e(
         # Second catchup run on the same history must replay ZERO duplicates
         report2 = await catchup.run_for_connection(bot2, presence_id=presence_id)
 
+        assert report1.targets_checked == 3  # two enabled, addressable groups and one peer
+        assert app.onebot_monitor.disconnected_at("8000") == disconnect_time
         assert replayed_ids == ["-305", "501"]
         assert report1.messages_replayed == 2
         assert report1.target_errors == 1
@@ -832,7 +864,10 @@ async def test_onebot_reconnect_catchup_dedup_privacy_and_boundaries_e2e(
         history_map[("group", 2001)] = [
             {**history_map[("group", 2001)][-1], "message_id": 506, "group_id": 2002}
         ]
+        history_map[("group", 2003)] = []  # The real API failure has cleared.
         filtered = await catchup.run_for_connection(bot2, presence_id=presence_id)
+        assert filtered.target_errors == 0
+        assert app.onebot_monitor.disconnected_at("8000") is None
         assert filtered.messages_skipped_filtered == 4 and filtered.messages_replayed == 0
 
         _write_artifact(
@@ -847,6 +882,7 @@ async def test_onebot_reconnect_catchup_dedup_privacy_and_boundaries_e2e(
                     "target_errors": report1.target_errors,
                 },
                 "second_pass_replayed": report2.messages_replayed,
+                "after_api_recovery_errors": filtered.target_errors,
                 "live_dup_reason": live_dup_result.reason,
                 "concurrent": races,
             },

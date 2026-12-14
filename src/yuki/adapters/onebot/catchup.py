@@ -18,6 +18,7 @@ from nonebot.adapters.onebot.v11 import (
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from yuki.adapters.onebot.address import QQ_ADDRESS
 from yuki.adapters.onebot.lifecycle import OneBotConnectionMonitor
 from yuki.adapters.onebot.normalizer import normalize_event
 from yuki.adapters.onebot.sender import OneBotSender
@@ -511,6 +512,7 @@ class OneBotReconnectCatchup:
                     )
                     .where(
                         SpaceBindingModel.platform == "qq",
+                        SpaceBindingModel.external_space_id.regexp_match(QQ_ADDRESS),
                         SpaceBindingModel.status == "active",
                         CanonicalSpaceModel.enabled.is_(True),
                         SpaceBindingIngestRouteModel.ingest_presence_id == presence_id,
@@ -532,7 +534,7 @@ class OneBotReconnectCatchup:
                     )
                 )
 
-            # 2. Active QQ private conversations for this Presence (most recent first).
+            # 2. Only addressable peers count toward the recent-chat limit for this Presence.
             if self._max_private_targets > 0:
                 private_rows = (
                     await session.execute(
@@ -567,6 +569,7 @@ class OneBotReconnectCatchup:
                             CanonicalConversationModel.kind == "private",
                             CanonicalConversationModel.entry_presence_id == presence_id,
                             AccountModel.platform == "qq",
+                            AccountModel.external_account_id.regexp_match(QQ_ADDRESS),
                             IdentityBindingModel.status == "active",
                             current_person_enabled_condition(CanonicalPersonModel.id),
                         )
@@ -583,7 +586,7 @@ class OneBotReconnectCatchup:
                 ).all()
                 seen_peers: set[str] = set()
                 for conv_id, peer_id, gen_event_id, starts_after_id, updated_at, _ in private_rows:
-                    if not peer_id or peer_id in seen_peers:
+                    if peer_id in seen_peers:
                         continue
                     seen_peers.add(peer_id)
                     anchor_id = max(
