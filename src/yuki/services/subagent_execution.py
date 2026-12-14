@@ -115,19 +115,27 @@ class SubagentExecution:
                     )
                 )
             ).all()
+        failure = None
         for run_id, request_id, source_json, state in commands:
-            if run_id is None:
-                original = await self.services.sandbox_client.recover_command(request_id)
-                if original.get("pending") is not True or not original.get("run_id"):
-                    continue
-                run_id = original["run_id"]
-            action = "close" if state == "completed" else "cancel"
-            await self.services.sandbox_client.execute(
-                "terminal_control",
-                {"run_id": run_id, "action": action},
-                request_id=f"worker-{action}:{run_id}",
-                source=json.loads(source_json),
-            )
+            try:
+                if run_id is None:
+                    original = await self.services.sandbox_client.recover_command(request_id)
+                    if original.get("pending") is not True or not original.get("run_id"):
+                        continue
+                    run_id = original["run_id"]
+                action = "close" if state == "completed" else "cancel"
+                await self.services.sandbox_client.execute(
+                    "terminal_control",
+                    {"run_id": run_id, "action": action},
+                    request_id=f"worker-{action}:{run_id}",
+                    source=json.loads(source_json),
+                )
+            except Exception as exc:  # noqa: BLE001
+                # A refused control stays pending. Other owners can still
+                # settle their commands before we report the scheduler error.
+                failure = exc
+        if failure is not None:
+            raise failure
 
     async def run(self, identity: str) -> str | None:  # noqa: C901
         with self.services.active_bindings.executions.track():
