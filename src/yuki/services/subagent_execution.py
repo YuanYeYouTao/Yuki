@@ -11,7 +11,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from yuki.admin.config_service import RuntimeConfigService
 from yuki.admin.models import RuntimeConfigSnapshot
@@ -88,34 +88,45 @@ class SubagentExecution:
             self.definitions = await self.services.load_tools()
 
     async def cancel_commands(self) -> None:
-        """Reconcile cancellation outside the database transaction, by original run ID."""
-
+        """Reconcile cancellation and explicit close after settlement, outside the writer."""
+        task = SandboxTaskRunModel
+        close = func.json_extract(task.progress_json, "$.terminal_on_finish") == "close"
+        waiting = (
+            select(task.run_id, task.request_id, task.source_json, work.c.state)
+            .join(work, work.c.id == func.json_extract(task.source_json, "$.work_id"))
+            .where(
+                task.status == "waiting",
+                or_(
+                    work.c.state.in_(("failed", "cancelled")),
+                    and_(work.c.state == "completed", close),
+                ),
+                ~select(AgentOperationModel.id)
+                .where(AgentOperationModel.id == task.request_id)
+                .exists(),
+            )
+        )
+        # Each arm uses its own index: known waiting runs and the NULL run IDs
+        # whose explicit close still needs an original request lookup.
         async with self.repository.database.read_session() as session:
-            ids = list(
-                await session.scalars(
-                    select(SandboxTaskRunModel)
-                    .join(
-                        work,
-                        work.c.id
-                        == func.json_extract(SandboxTaskRunModel.source_json, "$.work_id"),
-                    )
-                    .where(
-                        work.c.state.in_(("failed", "cancelled")),
-                        SandboxTaskRunModel.status == "waiting",
-                        SandboxTaskRunModel.run_id.is_not(None),
-                        ~select(AgentOperationModel.id)
-                        .where(AgentOperationModel.id == SandboxTaskRunModel.request_id)
-                        .exists(),
+            commands = (
+                await session.execute(
+                    waiting.where(task.run_id.is_not(None)).union_all(
+                        waiting.where(task.run_id.is_(None), close)
                     )
                 )
-            )
-        for row in ids:
-            run_id = row.run_id
+            ).all()
+        for run_id, request_id, source_json, state in commands:
+            if run_id is None:
+                original = await self.services.sandbox_client.recover_command(request_id)
+                if original.get("pending") is not True or not original.get("run_id"):
+                    continue
+                run_id = original["run_id"]
+            action = "close" if state == "completed" else "cancel"
             await self.services.sandbox_client.execute(
                 "terminal_control",
-                {"run_id": run_id, "action": "cancel"},
-                request_id=f"worker-cancel:{run_id}",
-                source=json.loads(row.source_json),
+                {"run_id": run_id, "action": action},
+                request_id=f"worker-{action}:{run_id}",
+                source=json.loads(source_json),
             )
 
     async def run(self, identity: str) -> str | None:  # noqa: C901

@@ -99,6 +99,15 @@ def environment_tools() -> tuple[ChatTool, ...]:
                 **device,
                 "cwd": text,
                 "tty": {"type": "boolean"},
+                "on_finish": {
+                    "type": "string",
+                    "enum": ["wait", "keep", "close"],
+                    "description": (
+                        "仅 Yuki 环境的任务命令。普通命令默认 wait 等退出，"
+                        "tty=true 默认 keep 保留并可按 id 读写。需要退出结果时选 wait，"
+                        "临时交互随所属任务关闭选 close（需有任务）。"
+                    ),
+                },
                 "timeout_seconds": {"type": "integer", "minimum": 0},
             },
             ("command",),
@@ -284,10 +293,9 @@ def _cursor(value: object, name: str = "cursor") -> int:
 
 
 def command_arguments(name: str, args: dict[str, Any]) -> dict[str, Any]:
-    """Translate a model call into the unchanged Manager/Connector wire arguments.
+    """Translate a model call to the original task payload for idempotency.
 
-    The wire arguments are also the original task-row payload, so equal calls
-    keep the same request fingerprint as before the tool rename.
+    The Host consumes on_finish before the Manager RPC.
     """
     wire: dict[str, Any] = {}
     for key, value in args.items():
