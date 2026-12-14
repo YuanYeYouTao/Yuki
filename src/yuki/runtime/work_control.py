@@ -477,6 +477,9 @@ class WorkControl:
     # Written only by record_exit, together with the row and ending it reports.
     outcome: ActivationOutcome | None = None
     staged_attempt: str | None = None
+    # Text elided because the public projection already carries it. Kept
+    # only until the first Main response, never published to shared history.
+    staged_public_inputs: dict[int, ChatMessage] = field(default_factory=dict)
     context_access: ArtifactAccess | None = None
     # Revisions of Works this activation read as failed with get_tasks(id). A failed
     # Work does not run, so only a manager moves its revision: every manage_task path
@@ -805,6 +808,7 @@ class WorkControl:
             self.ending = "work_input_preparing"
             raise WorkInputsPreparing("work_input_preparing")
         selected: list[int] = []
+        elided: dict[int, ChatMessage] = {}
         explained_interjection = False
         messages = []
         size = 0
@@ -930,6 +934,10 @@ class WorkControl:
             # either admits it or preserves the original Work with an explanation.
             size += len(content.encode())
             selected.append(item["id"])
+            if already_visible and text:
+                elided[item["event_id"]] = ChatMessage(
+                    "user", f"[Work input_id={item['id']} event_id={item['event_id']} 原文]\n{text}"
+                )
             if self.session is not None:
                 self.session.input_ids.append(item["id"])
                 if item["event_id"] is not None:
@@ -959,6 +967,7 @@ class WorkControl:
             await self.reconcile_completed_children()
             await self.repository.stage(self.lease, selected, attempt)
             self.staged_attempt = attempt
+            self.staged_public_inputs = elided
             if business_inputs:
                 await self.retire_accepted()
         return tuple(messages)
@@ -967,6 +976,7 @@ class WorkControl:
         if self.staged_attempt is not None:
             await self.repository.consume(self.lease, self.staged_attempt)
             self.staged_attempt = None
+            self.staged_public_inputs = {}
 
     async def restore_handoff(self, acknowledged: str | None) -> None:
         """A committed independent acceptance ends the old activation, even after a crash."""
