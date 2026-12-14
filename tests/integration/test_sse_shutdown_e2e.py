@@ -4,6 +4,7 @@ Failure cases, written before the fix:
 - No authenticated initial sync or no live subscriber at signal delivery.
 - HTTP draining waits for the never-ending SSE, preventing lifespan shutdown.
 - Cancelling HTTP work truncates the stream or loses a concurrent response.
+- Application debug logging exposes WebSocket frame content.
 - Ctrl+C re-raises KeyboardInterrupt after draining instead of exiting cleanly.
 - The process exits without unsubscribing or closing its SQLite owner.
 
@@ -23,7 +24,9 @@ import anyio
 import httpx
 import pytest
 import uvicorn
+from fastapi import WebSocket
 from sqlalchemy import text
+from websockets.asyncio.client import connect
 
 from yuki import main
 from yuki.application.lifecycle import LifecycleRegistry
@@ -80,6 +83,12 @@ def _serve():
             async with db.read_session() as session:
                 return {"result": await session.scalar(text("SELECT 42"))}
 
+        @main.nonebot.get_driver().server_app.websocket("/probe")
+        async def echo(socket: WebSocket):
+            await socket.accept()
+            await socket.send_text(await socket.receive_text())
+            await socket.close()
+
         return app
 
     main.require_canonical_schema = AsyncMock()
@@ -115,6 +124,7 @@ async def test_shutdown_finishes_live_sse_and_inflight_http(tmp_path, request, s
             stderr=output,
             env={
                 "APP_HOST": "127.0.0.1",
+                "LOG_LEVEL": "DEBUG",
                 "SOUL_FILE": str(request.config.rootpath / "config/SOUL.md"),
                 "HOME": str(tmp_path),
                 "PYTHONPATH": os.pathsep.join(sys.path),
@@ -123,6 +133,10 @@ async def test_shutdown_finishes_live_sse_and_inflight_http(tmp_path, request, s
         )
     try:
         port = await _wait_for(tmp_path / "port", process)
+        marker = "synthetic-frame-must-stay-private"
+        async with connect(f"ws://127.0.0.1:{port}/probe", proxy=None) as ws:
+            await ws.send(marker)
+            assert await ws.recv() == marker
         async with (
             httpx.AsyncClient(
                 base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=10
@@ -160,6 +174,7 @@ async def test_shutdown_finishes_live_sse_and_inflight_http(tmp_path, request, s
                 async for _ in lines:
                     pass
                 facts["eof"] = True
+            assert marker not in log.read_text()
             facts["shutdown"] = json.loads((tmp_path / "closed.json").read_text())
             assert facts["shutdown"] == {"subscriptions": 0, "writer_closed": True}
     finally:
