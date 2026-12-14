@@ -21,6 +21,12 @@ Failure cases specified before implementation
 - A pre-upgrade background query lends the original trigger to a new turn.
   Only a previously paid private fragment may retain that old interpretation.
 - Waking an already queued target fails or creates a second input.
+- A public summary omits the pending correction and the target consumes its
+  input without ever seeing the original instruction in a Main request.
+- A restart after saving that summary but before publishing its checkpoint
+  buys the summary again or drops the correction while rebuilding Main.
+- A cut also covers the next batch, whose inputs are then incorrectly
+  deduplicated against the pre-cut chat.
 
 Reproduce with pytest -q tests/integration/test_work_explicit_handoff_e2e.py
 and inspect test-results/work-explicit-handoff/*.json.
@@ -37,6 +43,7 @@ from types import SimpleNamespace
 import pytest
 from tests.conftest import MemorySender
 from tests.integration import test_execution_continuity_e2e as scene
+from tests.integration.test_model_invocation_request_kind_e2e import oracle
 from tests.integration.test_work_contract_cutover_e2e import upgrade
 from tests.integration.test_work_foreground_e2e import _drain, _reopen
 from tests.support.canonical_identity import ensure_person
@@ -53,6 +60,7 @@ from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_journal import WorkJournal
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects, inputs, journal, work
+from yuki.runtime.work_session import WorkSession
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.runtime.work_wait_schema import waits
 
@@ -609,6 +617,82 @@ async def test_cold_replay(lab, monkeypatch, moment):
     assert entry["work_id"] == target and entry["state"] == "consumed"
     assert roots[target]["state"] == "completed"
     assert AMENDMENT in json.loads(entry["payload_json"])["text"]
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["live", "saved-response"])
+@pytest.mark.parametrize("count", [1, 9], ids=["single", "across-batches"])
+async def test_target_sees_unread_instruction_after_public_compaction(
+    lab, monkeypatch, restart, count
+):
+    target = (await park(lab, scene._private, "timer"))["id"]
+    expected = [f"第{i}项，{AMENDMENT}" for i in range(1, count + 1)]
+    receipts = []
+    for i, text in enumerate(expected, 1):
+        if i == count:
+            lab.script.append(scene._call("read_chat", {"limit": 1}, "read"))
+        lab.script.append(lambda _: handoff(target))
+        if i == count:
+            lab.script.append(scene._call("send", {"text": "Other material. " * 1600}, "report"))
+        await lab.handle(scene._private(lab.env, text, f"amend-{i}"))
+        receipts.append(lab.results["transfer"])
+    receipt = receipts[0]
+    # Exercise a real public compact on wake. A lossy summary cannot stand in
+    # for the original instruction the target has never read.
+    settings = lab.settings.model_copy(update={"context_compact_trigger_tokens": 22500})
+    provider = scene.ScriptedProvider(
+        lambda req: "Earlier discussion." if oracle(req) == "public_compact" else "done"
+    )
+    if restart:
+
+        async def interrupt(self):
+            raise asyncio.CancelledError("lost before public compact publication")
+
+        harness, _ = _reopen(lab.db, settings, provider, lab.env)
+        with monkeypatch.context() as crash:
+            crash.setattr(WorkSession, "finish_context_compaction", interrupt)
+            scheduler = original_scheduler(
+                WorkRepository(lab.db), lab.env, harness, harness.processor._chat
+            )
+            await scheduler.drain_once()
+        (saved,) = await scene._rows(lab.db, journal, journal.c.work_id == target)
+        record = await ProtocolStore(lab.db).hydrate(json.loads(saved["payload_json"]))
+        compact = record["metadata"]["progress"]["context_compaction"]
+        (pending,) = await scene._rows(lab.db, inputs, inputs.c.id == receipt["input_id"])
+        lab.evidence["before_restart"] = {
+            "phase": saved["phase"],
+            "coverage": compact["public"]["coverage"],
+            "summary": compact["response"],
+            "input": pending["state"],
+        }
+        assert saved["phase"] == "response" and pending["state"] == "staged"
+        assert compact["public"]["coverage"] >= receipt["event_id"]
+        assert compact["response"] == "Earlier discussion."
+        await lab.db.close()
+    db = Database(lab.db.url) if restart else lab.db
+    try:
+        if restart:
+            await retry_due_now(db)
+        harness, router = _reopen(db, settings, provider, lab.env)
+        await _drain(db, harness, router)
+        roots, _, _ = await facts(lab, db, receipt["event_id"])
+        rows = await scene._rows(db, inputs, inputs.c.work_id == target)
+    finally:
+        if restart:
+            await db.close()
+    requests = [
+        {"kind": oracle(req), "seen": [text for text in expected if text in scene._plain(req)]}
+        for owner, req in zip(provider.ownership, provider.entered, strict=True)
+        if owner == target
+    ]
+    lab.evidence["target_requests"] = requests
+    assert {row["id"]: row["state"] for row in rows} == {
+        item["input_id"]: "consumed" for item in receipts
+    }
+    assert roots[target]["state"] == "completed"
+    assert sum(r["kind"] == "public_compact" for r in requests) == 1
+    main = [r["seen"] for r in requests if r["kind"] == "main"]
+    assert expected[0] in main[0], requests
+    assert set().union(*main) == set(expected), requests
 
 
 @pytest.mark.parametrize("action", ["update", "finish"])
