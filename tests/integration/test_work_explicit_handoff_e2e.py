@@ -20,6 +20,7 @@ Failure cases specified before implementation
   tools, replays its input twice or loses the handoff after a cold restart.
 - A pre-upgrade background query lends the original trigger to a new turn.
   Only a previously paid private fragment may retain that old interpretation.
+- Waking an already queued target fails or creates a second input.
 
 Reproduce with pytest -q tests/integration/test_work_explicit_handoff_e2e.py
 and inspect test-results/work-explicit-handoff/*.json.
@@ -247,9 +248,11 @@ async def test_wake_only(lab, inbound, query, state):
     if query:
         lab.script.append(scene._call("read_chat", {"limit": 1}, "read"))
     lab.script.append(task("resume", "wake", id=target))
+    lab.script.append(task("resume", "wake-again", id=target))
     await lab.handle(inbound(lab.env, "只唤醒 A。另一个任务用 BLUE 目录。", "wake"))
     roots, rows, _ = await facts(lab, lab.db, await scene._event_id(lab.db, "wake"))
     assert lab.results["wake"] == {"id": target, "status": "queued", "input_delivered": False}
+    assert lab.results["wake-again"] == lab.results["wake"]
     assert roots[target]["state"] == "queued"
     assert not [r for r in rows if r["work_id"] == target]
     assert scene._tool_results(lab.provider.entered[-1])["wake"] == lab.results["wake"]

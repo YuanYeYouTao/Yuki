@@ -52,6 +52,7 @@ from tests.integration.test_watchdog_capacity_incident_e2e import (
     Scene,
     _call,
     _delegation,
+    _plain,
     _runtime_context,
     _secret_free,
     _tool_results,
@@ -63,11 +64,12 @@ from yuki.identity.db_models import CanonicalPersonModel
 from yuki.llm.base import LLMUnavailableError
 from yuki.runtime.proactive_schema import proactive_turns, watchdog_issues
 from yuki.runtime.protocol_store import usage_bytes
+from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_management import manage_work
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_scheduler import WorkScheduler
-from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_schema_v1 import inputs, work
 
 ARTIFACT = Path(__file__).resolve().parents[2] / "test-results" / "watchdog-failed-work-e2e.json"
 RESULTS: dict[str, Any] = {}
@@ -242,15 +244,23 @@ async def _model_failed(scene: FailScene, name: str) -> str:
     return scene.label(identity, name)
 
 
-async def _resume(scene: FailScene, identity: str, key: str) -> None:
+async def _resume(scene: FailScene, identity: str, key: str) -> int:
     """The owner says continue; Yuki resumes the original Work in an ordinary turn."""
-    await scene.turn(
-        "继续刚才那个",
-        key,
-        # The resume hands the turn to the original chain: no further request here.
-        [_call("manage_task", {"action": "resume", "id": identity}, key)],
-    )
+    text = "继续刚才那个"
+    event_id = None
+
+    def handoff(request):
+        nonlocal event_id
+        event_id = current_work_control.get().source.trigger_event_id
+        assert f"#{event_id}>{text}" in _plain(request)
+        return _call("manage_task", {"action": "resume", "id": identity, "event_id": event_id}, key)
+
+    await scene.turn(text, key, [handoff])
     assert (await scene.work(identity))["state"] == "queued"
+    (entry,) = await scene.rows(inputs, inputs.c.event_id == event_id)
+    assert (entry["work_id"], entry["state"]) == (identity, "pending")
+    assert json.loads(entry["payload_json"])["text"] == text
+    return entry["id"]
 
 
 async def _abandon(scene: FailScene, identity: str, key: str) -> None:
@@ -501,13 +511,15 @@ async def test_resume_closes_refailure_is_told_again_and_abandon_closes(database
     assert await scene.failed_keys() == {first}
 
     # F11: the owner resumes it; the Work leaves failed.
-    await _resume(scene, identity, "S4.resume")
+    input_id = await _resume(scene, identity, "S4.resume")
     await scene.tick(CHECK)
     assert await scene.failed_keys() == {first}  # absent less than the window
 
     # F10: resumed by the real scheduler, it takes one step (consuming the owner's
     # input) and the connection drops again: a new occurrence of the same Work.
     await scene.drain([_note("S4.again"), _protocol_error()])
+    (entry,) = await scene.rows(inputs, inputs.c.id == input_id)
+    assert (entry["work_id"], entry["state"]) == (identity, "consumed")
     again = await scene.work(identity)
     assert (again["state"], again["reason"]) == ("failed", "RemoteProtocolError")
     second = _key(identity, again["revision"])
@@ -531,6 +543,7 @@ async def test_resume_closes_refailure_is_told_again_and_abandon_closes(database
         {
             "first_key": first,
             "second_key": second,
+            "resume_input_state": entry["state"],
             "sends": len(sends),
             "second_send_names_second_key": second in sends[1],
             "after_abandon": {

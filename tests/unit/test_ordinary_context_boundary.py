@@ -11,6 +11,7 @@ from sqlalchemy import select
 from tests.conftest import MemorySender
 from tests.support.event_seed import seed_scoped_event
 from tests.support.projection import projection_record
+from tests.support.work_sources import message_source
 from tests.unit.test_history_dispatch_ownership import _scene
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
@@ -140,7 +141,9 @@ async def _guarded(scene):
         scene.owner.conversation_id,
         scene.owner.generation,
         f"event:{scene.owner.event_id}",
-        {"actor_person_id": scene.owner.actor_person_id},
+        message_source(
+            actor_person_id=scene.owner.actor_person_id, trigger_event_id=scene.owner.event_id
+        ),
         AsyncMock(),
         deployment=WorkDeployment(),
     ) as control:
