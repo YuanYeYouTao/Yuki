@@ -1,0 +1,263 @@
+"""Host terminal lifetime across a committed Work ending.
+
+Failures to reproduce before implementation
+- An open PTY keeps an otherwise finished Work waiting forever, or gets killed by default.
+- Explicit keep on a pipe still blocks, or explicit wait on a PTY is ignored.
+- An ordinary command, an unmarked legacy run or a live native operation stops blocking.
+- An explicit close runs on intent, on a deferred completion, or on a different owner's
+  completion. Conversely a committed completion leaves the original close target open.
+- An explicit wait for the original run is skipped because completion would retain it.
+- A stale owner can register a command. A scheduler pass closes an unrelated, retained
+  or already finished terminal, or a late receipt reopens the Work or loses the original ID.
+
+Only the Manager socket is simulated. The Host prepares and binds the original execution,
+commits Work state, reconciles commands and stores real terminal receipts in the test DB.
+"""
+
+import asyncio
+import json
+import os
+import tempfile
+from dataclasses import replace
+from pathlib import Path
+from uuid import NAMESPACE_URL, uuid5
+
+import pytest
+from tests.integration.test_subagent_cancel_ownership import executor
+from tests.unit.test_external_agent_work import case as case
+from tests.unit.test_external_agent_writer_contract import owned
+
+from yuki.runtime.work_activation import current_work_control
+from yuki.runtime.work_wait import WorkWaitRepository
+from yuki.sandbox.client import SandboxClient
+
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="Manager uses a Unix socket")
+ARTIFACT = Path(__file__).resolve().parents[2] / "test-results" / "terminal-finish-policy.json"
+
+
+@pytest.fixture(scope="module")
+def evidence():
+    runs = {}
+    yield runs
+    ARTIFACT.parent.mkdir(parents=True, exist_ok=True)
+    ARTIFACT.write_text(json.dumps(runs, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+class Manager:
+    """A synthetic Manager, with one stable process ID per request and no actual shell."""
+
+    def __init__(self, socket, case, trace):
+        self.client = SandboxClient(socket, tasks=case.tasks)
+        self.scheduler = executor(case.control, self.client)
+        self.tasks = case.tasks
+        self.trace = trace
+        self.results = {}
+        self.controls = []
+        self.submissions = []
+
+    async def serve(self, reader, writer):
+        try:
+            request = json.loads(await reader.readline())
+            method, args = request["method"], request["args"]
+            if method == "terminal_exec":
+                self.submissions.append(args)
+                rid = str(uuid5(NAMESPACE_URL, request["request_id"]))
+                self.results.setdefault(rid, {"run_id": rid, "status": "running", "pending": True})
+            else:
+                rid = args["run_id"]
+                if method == "terminal_control":
+                    self.controls.append((rid, args["action"]))
+                    if args["action"] in {"close", "cancel"}:
+                        self.results[rid] = {"run_id": rid, "status": "cancelled", "pending": False}
+            writer.write(json.dumps(self.results[rid]).encode() + b"\n")
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def start(self, control, key, **options):
+        source = {
+            **control.source.as_json(),
+            "conversation_id": control.lease.conversation_id,
+            "work_id": control.current["id"],
+        }
+        token = current_work_control.set(control)
+        try:
+            result = await self.client.execute(
+                "terminal_exec", {"command": "synthetic", **options}, request_id=key, source=source
+            )
+        finally:
+            current_work_control.reset(token)
+        original = await self.tasks.get(key)
+        assert original.status == "waiting" and original.run_id == result["run_id"]
+        assert json.loads(original.source_json)["work_id"] == control.current["id"]
+        self.trace.append({"started": key, "run_id": original.run_id, "options": options})
+        return original.run_id
+
+    async def finish_run(self, rid):
+        self.results[rid] = {"run_id": rid, "status": "succeeded", "pending": False, "exit_code": 0}
+        result = await self.client.execute(
+            "terminal_read", {"run_id": rid}, request_id=f"read:{rid}"
+        )
+        row = await self.tasks.by_run(rid)
+        assert row.status == "completed" and json.loads(row.completion_json) == result
+        self.trace.append({"receipt": result})
+
+    async def scan(self, control):
+        await self.scheduler.cancel_commands()
+        row = await control.repository.get(control.current["id"])
+        self.trace.append(
+            {"work": row["state"], "reason": row["reason"], "controls": list(self.controls)}
+        )
+        return row["state"]
+
+
+@pytest.fixture
+async def manager(case, request, evidence):
+    trace = evidence[request.node.name] = []
+    # Short socket paths work on macOS too.
+    with tempfile.TemporaryDirectory(prefix="yk-") as folder:
+        path = Path(folder) / "m.sock"
+        manager = Manager(path, case, trace)
+        async with await asyncio.start_unix_server(manager.serve, str(path)):
+            yield manager
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        pytest.param({}, "wait", id="ordinary"),
+        pytest.param({"tty": True}, "keep", id="tty"),
+        pytest.param({"tty": True, "on_finish": "wait"}, "wait", id="long-tty"),
+        pytest.param({"on_finish": "keep"}, "keep", id="keep-pipe"),
+        pytest.param({"on_finish": "close"}, "close", id="close-pipe"),
+        pytest.param({"tty": True, "on_finish": "close"}, "close", id="close-tty"),
+    ],
+)
+async def test_terminal_completion_policy(case, manager, options, expected):
+    control = case.control
+    rid = await manager.start(control, "original", **options)
+    await control.complete_final("done", "final")
+    assert await manager.scan(control) == "running" and not manager.controls
+    await control.settle(pending_inputs=False)
+    state = await manager.scan(control)
+    assert state == ("waiting_external" if expected == "wait" else "completed")
+    if expected == "close":
+        assert manager.controls in ([(rid, "cancel")], [(rid, "close")])
+        await manager.scan(control)
+        assert len(manager.controls) == 1
+    else:
+        assert not manager.controls
+        assert (await case.tasks.by_run(rid)).status == "waiting"
+        await manager.finish_run(rid)
+        assert await manager.scan(control) == ("queued" if expected == "wait" else "completed")
+        assert not manager.controls
+    row = await case.tasks.get("original")
+    assert row.run_id == rid and row.status == "completed"
+    receipt = json.loads(row.completion_json)
+    manager.trace.append({"original_receipt": receipt})
+    assert receipt["run_id"] == rid
+    assert receipt["status"] == ("cancelled" if expected == "close" else "succeeded")
+
+
+async def test_close_waits_for_commit_and_only_stops_its_own_original_run(case, manager):
+    control = case.control
+    repository = control.repository
+    other = await repository.accept(
+        control.lease, source_key="another", source=control.source, goal="Independent work"
+    )
+    unrelated = await manager.start(replace(control, current=other), "unrelated", on_finish="close")
+    running = await manager.start(control, "batch")
+    close = await manager.start(control, "shell", tty=True, on_finish="close")
+    ended = await manager.start(control, "already-done", on_finish="close")
+    await manager.finish_run(ended)
+    await control.execute("manage_task", {"action": "finish", "result": "done"}, "finish")
+    await control.settle(pending_inputs=False)
+    assert await manager.scan(control) == "waiting_external"
+    assert control.current["reason"] == "work_owned_execution_pending" and not manager.controls
+    await manager.finish_run(running)
+    queued = await repository.get(control.current["id"])
+    assert queued["state"] == "queued"
+    resumed = replace(control, current=queued, ending=None, outcome=None)
+    assert resumed.accepted_ending() == "completed"
+    await resumed.settle(pending_inputs=False)
+    assert await manager.scan(resumed) == "completed"
+    assert manager.controls in ([(close, "cancel")], [(close, "close")])
+    assert (await case.tasks.by_run(unrelated)).status == "waiting"
+    assert (await case.tasks.by_run(ended)).status == "completed"
+
+
+async def test_keep_still_allows_active_wait_for_the_command(case, manager):
+    control = case.control
+    rid = await manager.start(control, "interactive", tty=True, on_finish="keep")
+    await control.execute("wait", {"for": [{"run": rid}]}, "wait-for-it")
+    await control.settle(pending_inputs=False)
+    waits = WorkWaitRepository(control.repository)
+    assert await manager.scan(control) == "waiting_external" and not manager.controls
+    assert (await waits.describe(control.current["id"]))["status"] == "active"
+    await manager.finish_run(rid)
+    await waits.deliver_due()
+    assert (await waits.describe(control.current["id"]))["status"] == "delivered"
+    assert await manager.scan(control) == "queued" and not manager.controls
+
+
+@pytest.mark.parametrize("kind", ["legacy", "native"])
+async def test_unmarked_runs_and_real_native_operations_still_block(case, manager, kind):
+    control = case.control
+    if kind == "native":
+        await owned(case)
+    else:
+        await case.tasks.prepare(
+            "legacy",
+            {"tool": "terminal_exec", "arguments": {"command": "legacy"}},
+            {
+                **control.source.as_json(),
+                "conversation_id": control.lease.conversation_id,
+                "work_id": control.current["id"],
+            },
+            run_id=str(uuid5(NAMESPACE_URL, "legacy")),
+        )
+    await control.complete_final("done", "final")
+    await control.settle(pending_inputs=False)
+    assert await manager.scan(control) == "waiting_external"
+    assert control.current["reason"] == "work_owned_execution_pending" and not manager.controls
+
+
+async def test_stale_owner_cannot_dispatch_close_on_finish(case, manager):
+    control = case.control
+    with pytest.raises(ValueError, match="invalid_task_work_generation"):
+        await manager.client.execute(
+            "terminal_exec",
+            {"command": "unpermitted", "on_finish": "close"},
+            request_id="stale",
+            source={
+                **control.source.as_json(),
+                "work_id": control.current["id"],
+                "conversation_id": control.lease.conversation_id,
+                "generation": control.lease.generation + 1,
+            },
+        )
+    assert not manager.results and await case.tasks.get("stale") is None
+    manager.trace.append({"manager_received": len(manager.results)})
+
+
+async def test_policy_is_local_to_host_and_part_of_the_original_intent(case, manager):
+    rid = await manager.start(case.control, "stable", on_finish="keep")
+    assert await manager.start(case.control, "stable", on_finish="keep") == rid
+    with pytest.raises(ValueError, match="sandbox_task_idempotency_conflict"):
+        await manager.start(case.control, "stable", on_finish="close")
+    assert len(manager.submissions) == 2
+    assert all("on_finish" not in rpc for rpc in manager.submissions)
+    assert not manager.controls
+
+
+async def test_local_device_cannot_be_sent_a_manager_close_policy(case, manager):
+    result = await manager.client.execute(
+        "terminal_exec",
+        {"command": "synthetic", "device_id": "local", "on_finish": "close"},
+        request_id="wrong-target",
+        source=case.control.source.as_json(),
+    )
+    manager.trace.append({"error": result.get("error")})
+    assert result.get("error") and not manager.submissions
+    assert await case.tasks.get("wrong-target") is None
