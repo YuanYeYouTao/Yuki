@@ -1256,7 +1256,6 @@ class AgentRepository:
             == "waiting"
             else None
         )
-        prepared = {row.work_id: await waits.prepare_external_action(session, row.work_id)}
         result = json.loads(row.result_json)
         input_json = encode_card(
             {
@@ -1293,14 +1292,23 @@ class AgentRepository:
                     issuer = await session.scalar(
                         select(work.c.parent_work_id).where(work.c.id == row.work_id)
                     )
+                if issuer is None:
+                    return
+                # A refusal belongs in the issuer's inbox even while it waits
+                # for a user's answer. Native requests have their own wake path.
+                active = await waits.prepare_external_action(session, issuer)
+                awaiting_reply = any(
+                    c["kind"] == "question" and c["matched"] is None for c in active.conditions
+                )
                 await self.delegations._tell_parent(
                     session,
                     {"id": row.work_id, "parent_work_id": issuer},
                     f"control:{row.id}",
                     input_json,
-                    wake=target is None or waiting_run is not None,
+                    wake=not awaiting_reply and (target is None or waiting_run is not None),
                 )
             return
+        prepared = {row.work_id: await waits.prepare_external_action(session, row.work_id)}
         await self._input(
             session,
             row,

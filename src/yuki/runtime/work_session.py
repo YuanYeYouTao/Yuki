@@ -402,6 +402,11 @@ class WorkSession:
                         await control.pending_foreground_events()
                     )
                 control.presented_events.update(presented)
+                # Older paid fragments bound their source to the original trigger.
+                # A whole-event operation needs its own declaration on cutover.
+                control.foreground_event_id = metadata.get(
+                    "foreground_event_id", control.source.trigger_event_id if self.pending else None
+                )
             if not self._source_present():
                 if control.current_message is not None:
                     self.transcript.append(control.current_message)
@@ -942,15 +947,38 @@ class WorkSession:
             await self.rebase_business(self.cutover_initial, reason="contract_changed")
             await self._append_business_material()
 
+    @staticmethod
+    def declaration_key(call: ToolCall) -> str:
+        """An older paid resume with event_id but no text was never a valid transfer."""
+        name = call.function.name
+        if name == "manage_task":
+            try:
+                args = json.loads(call.function.arguments)
+            except ValueError:
+                return name
+            if (
+                isinstance(args, dict)
+                and args.get("action") == "resume"
+                and args.get("event_id") is not None
+                and args.get("text") is None
+            ):
+                return "manage_task:resume_event"
+        return name
+
     def declaration_hashes(self, calls: tuple[ToolCall, ...]) -> dict[str, str]:
-        """Ignore help edits, retain schemas, Host policy and plugin bindings."""
+        """Keep the binding for each paid operation, including mixed resume batches."""
         names = {call.function.name for call in calls}
-        return {
+        hashes = {
             tool.name: hashlib.sha256(
                 repr((replace(tool, description=""), self.plugin_contracts.get(tool.name))).encode()
             ).hexdigest()
             for tool in self.definitions
             if tool.name in names
+        }
+        return {
+            self.declaration_key(call): hashes[call.function.name]
+            for call in calls
+            if call.function.name in hashes
         }
 
     def paired_call_ids(self) -> set[str]:
@@ -1127,7 +1155,10 @@ class WorkSession:
             for call in calls
         ]
         pending_metadata: dict[str, Any] = (
-            {"presented_events": sorted(self.control.presented_events)}
+            {
+                "presented_events": sorted(self.control.presented_events),
+                "foreground_event_id": self.control.foreground_event_id,
+            }
             if self.pending or self.progress.get("provider_pause_replay")
             else {}
         )

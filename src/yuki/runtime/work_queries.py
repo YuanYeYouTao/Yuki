@@ -250,14 +250,24 @@ class WorkQueries:
                                     ),
                                 }
                             )
-                        note = await session.scalar(
+                        stored = await session.scalar(
                             select(work.c.checkpoint_json).where(work.c.id == work_id)
                         )
+                        checkpoint = json.loads(stored) if stored else {}
+                        # A root's internal final or finish text is not a delivery receipt.
+                        # Children publish their results through their own read contract.
+                        if (
+                            cursor is None
+                            and result["parent_work_id"] is None
+                            and result["state"] == "completed"
+                            and checkpoint.get("sync_result")
+                        ):
+                            result["completion_text"] = checkpoint["sync_result"]
                         last = page[limit - 1] if len(page) > limit else None
                         result.update(
                             progress_available=True,
                             steps=steps,
-                            context_note=json.loads(note).get("context_note") if note else None,
+                            context_note=checkpoint.get("context_note"),
                             history_order="desc",
                             history_scope="original_work_effects",
                             cursor_parameter="cursor",
