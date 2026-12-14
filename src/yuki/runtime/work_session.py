@@ -78,6 +78,7 @@ class WorkSession:
         self.source_revision = 0
         self.source_guard: WorkSourceGuard | None = None
         self.pending: list[dict[str, Any]] = []
+        self.pending_fragment_event_id: int | None = None
         # Only this response's exact reuse links live in its pending checkpoint.
         self.pending_readonly_keys: dict[str, str] = {}
         self.event_ids: list[int] = []
@@ -402,11 +403,11 @@ class WorkSession:
                         await control.pending_foreground_events()
                     )
                 control.presented_events.update(presented)
-                # Older paid fragments bound their source to the original trigger.
-                # A whole-event operation needs its own declaration on cutover.
-                control.foreground_event_id = metadata.get(
-                    "foreground_event_id", control.source.trigger_event_id if self.pending else None
-                )
+                control.foreground_event_id = metadata.get("foreground_event_id")
+                # The old trigger belongs only to already paid fragments. A timer
+                # reopening that batch has no new speaker for the next request.
+                if self.pending and "foreground_event_id" not in metadata:
+                    self.pending_fragment_event_id = control.source.trigger_event_id
             if not self._source_present():
                 if control.current_message is not None:
                     self.transcript.append(control.current_message)
@@ -943,6 +944,7 @@ class WorkSession:
         )
 
     async def finish_cutover(self) -> None:
+        self.pending_fragment_event_id = None
         if self.cutover_initial is not None:
             await self.rebase_business(self.cutover_initial, reason="contract_changed")
             await self._append_business_material()

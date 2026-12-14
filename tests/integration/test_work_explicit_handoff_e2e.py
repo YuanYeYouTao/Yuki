@@ -18,6 +18,8 @@ Failure cases specified before implementation
 - A quoted speaker's voice is transferred as the current speaker's instruction.
 - Losing the current paid response before or after handoff repurchases its
   tools, replays its input twice or loses the handoff after a cold restart.
+- A pre-upgrade background query lends the original trigger to a new turn.
+  Only a previously paid private fragment may retain that old interpretation.
 
 Reproduce with pytest -q tests/integration/test_work_explicit_handoff_e2e.py
 and inspect test-results/work-explicit-handoff/*.json.
@@ -34,18 +36,22 @@ from types import SimpleNamespace
 import pytest
 from tests.conftest import MemorySender
 from tests.integration import test_execution_continuity_e2e as scene
+from tests.integration.test_work_contract_cutover_e2e import upgrade
 from tests.integration.test_work_foreground_e2e import _drain, _reopen
 from tests.support.canonical_identity import ensure_person
 from tests.unit.test_auto_reply_merge import VOICE_REQUIREMENT, _asr, _voice
 from tests.unit.test_history_dispatch_ownership import retry_due_now
+from tests.unit.test_work_owner_recovery import original_scheduler
 
 from yuki.conversation.hydrate import bump_canonical_generation
 from yuki.domain.messages import ChatResponse, SenderIdentity
 from yuki.llm.base import LLMUnavailableError
 from yuki.persistence.database import Database
+from yuki.runtime.protocol_store import ProtocolStore
 from yuki.runtime.work_activation import current_work_control
+from yuki.runtime.work_journal import WorkJournal
 from yuki.runtime.work_repository import WorkRepository
-from yuki.runtime.work_schema_v1 import effects, inputs, work
+from yuki.runtime.work_schema_v1 import effects, inputs, journal, work
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.runtime.work_wait_schema import waits
 
@@ -331,6 +337,66 @@ async def test_wakeup_cannot_reassign_original(lab, inbound, source):
     assert lab.results["reassign"].get("ok") is False
     assert roots[a]["state"] == "waiting_external"
     assert not [row for row in rows if row["work_id"] == a]
+
+
+@pytest.mark.parametrize("case", ["whole", "fragment", "paid_fragment"])
+async def test_legacy_wakeup_cannot_lend_its_trigger_to_a_new_call(lab, monkeypatch, case):
+    """Settle the paid batch first, then buy a new response on the same activation."""
+    a = (await park(lab, scene._private, "timer"))["id"]
+    b = (await park(lab, scene._private, "timer", "B", seconds=60))["id"]
+    event = await scene._event_id(lab.db, "B")
+    repo = WorkRepository(lab.db)
+    chat = lab.harness.processor._chat
+    assert await WorkWaitRepository(repo).deliver_due(time.time() + 61) == 1
+    # The first business read persists the complete response before the
+    # get_tasks barrier. A lone metadata lookup would be saved after dispatch.
+    paid = [
+        scene._call("read_chat", {"limit": 1}, "read"),
+        scene._call("get_tasks", {"id": a}, "old-query"),
+    ]
+    if case == "paid_fragment":
+        c = (await park(lab, scene._private, "timer", "C"))["id"]
+        paid.append(task("resume", "old-fragment", id=c, event_id=event, text="已付给 C"))
+    lab.script.append(batch(*paid))
+    save = WorkJournal.save
+
+    async def legacy_save(self, *args, **kwargs):
+        # eeffc460 stored no foreground marker. Both selected operations
+        # already existed and have the same declaration hashes in that build.
+        kwargs["metadata"].pop("foreground_event_id", None)
+        return await save(self, *args, **kwargs)
+
+    async def interrupt(call, *args, **kwargs):
+        assert call.id == "old-query"
+        raise LLMUnavailableError("old timer response saved before query dispatch")
+
+    with monkeypatch.context() as old:
+        old.setattr(WorkJournal, "save", legacy_save)
+        old.setattr(lab.runner, "_execute_control_call", interrupt)
+        await original_scheduler(repo, lab.env, lab.harness, chat).drain_once()
+    (saved,) = await scene._rows(lab.db, journal, journal.c.work_id == b)
+    assert saved["phase"] == "response"
+    prior = await ProtocolStore(lab.db).hydrate(json.loads(saved["payload_json"]))
+    assert "foreground_event_id" not in prior["metadata"]
+    assert [r["id"] for r in prior["pending"]] == [r.tool_calls[0].id for r in paid]
+    lab.evidence["legacy_pending"] = prior["pending"]
+    upgrade(chat, monkeypatch)
+    await retry_due_now(lab.db)
+    extra = {"text": "新的错误转交"} if case == "fragment" else {}
+    lab.script.append(task("resume", "new-attempt", id=a, event_id=event, **extra))
+    before = len(lab.provider.entered)
+    await original_scheduler(repo, lab.env, lab.harness, chat).drain_once()
+    roots, rows, reads = await facts(lab, lab.db, event)
+    assert reads == [b]
+    assert lab.provider.ownership[before] == b
+    assert lab.results["old-query"]["id"] == a
+    if case == "paid_fragment":
+        (paid_input,) = [r for r in rows if r["work_id"] == c]
+        assert lab.results["old-fragment"]["input_id"] == paid_input["id"]
+        assert json.loads(paid_input["payload_json"])["text"] == "已付给 C"
+    assert lab.results["new-attempt"].get("ok") is False
+    assert roots[a]["state"] == "waiting_external"
+    assert not [r for r in rows if r["work_id"] == a]
 
 
 async def test_whole_group_handoff_excludes_quoted_voice(lab):

@@ -468,6 +468,12 @@ async def forward_input(
     """Send the selected instruction, independently of any preceding tool calls."""
     trigger = control.foreground_event_id if control.current else control.source.trigger_event_id
     if (
+        text is not None
+        and control.session
+        and control.session.pending_fragment_event_id is not None
+    ):
+        trigger = control.session.pending_fragment_event_id
+    if (
         (event_id != trigger and event_id not in control.presented_events)
         or control.source.origin != "user_message"
         or not control.source.actor_person_id
@@ -513,7 +519,7 @@ async def forward_input(
             or not await same_person_id(reader, control.source.actor_person_id, plan.person)
         ):
             raise ValueError("resume_work_not_authorized")
-    result = await _transfer(control, plan, text, key, call_key)
+    result = await _transfer(control, plan, text, key, call_key, from_trigger=event_id == trigger)
     return _acknowledge(control, target, event_id, result, text)
 
 
@@ -527,7 +533,13 @@ def _acknowledge(
 
 
 async def _transfer(
-    control: WorkControl, plan: ReplyPlan, text: str | None, key: str, call_key: str
+    control: WorkControl,
+    plan: ReplyPlan,
+    text: str | None,
+    key: str,
+    call_key: str,
+    *,
+    from_trigger: bool,
 ) -> int:
     repo = control.repository
     parent = control.current["id"] if control.current else None
@@ -562,15 +574,13 @@ async def _transfer(
             if published is None:
                 raise ValueError("resume_work_not_authorized")
             result = published
-        if parent and event_id != control.foreground_event_id:
+        if parent and not from_trigger:
             # Only an open interjection can be reassigned wholesale. One
             # message can still explicitly dispatch several private fragments.
             resolved = await resolve_event(
                 writer, parent, event_id, "transferred", effect_key=call_key
             )
-            if not resolved and (
-                text is None or not await _split_source(writer, parent, event_id)
-            ):
+            if not resolved and (text is None or not await _split_source(writer, parent, event_id)):
                 raise ValueError("resume_work_not_authorized")
     return result
 
