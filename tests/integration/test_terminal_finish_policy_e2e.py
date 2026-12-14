@@ -7,6 +7,8 @@ Failures to reproduce before implementation
 - An explicit close runs on intent, on a deferred completion, or on a different owner's
   completion. Conversely a committed completion leaves the original close target open.
 - An explicit wait for the original run is skipped because completion would retain it.
+- With no active Work, a standalone command is blocked or an explicit close is silently
+  dropped and a process is launched that has no owner to close it.
 - A stale owner can register a command. A scheduler pass closes an unrelated, retained
   or already finished terminal, or a late receipt reopens the Work or loses the original ID.
 
@@ -261,3 +263,28 @@ async def test_local_device_cannot_be_sent_a_manager_close_policy(case, manager)
     manager.trace.append({"error": result.get("error")})
     assert result.get("error") and not manager.submissions
     assert await case.tasks.get("wrong-target") is None
+
+
+async def test_without_work_only_explicit_close_needs_a_completion_owner(case, manager):
+    source = {**case.source.as_json(), "conversation_id": case.control.lease.conversation_id}
+    token = current_work_control.set(None)
+    try:
+        ordinary = await manager.client.execute(
+            "terminal_exec", {"command": "ordinary"}, request_id="standalone", source=source
+        )
+        assert (
+            ordinary["pending"]
+            and (await case.tasks.get("standalone")).run_id == ordinary["run_id"]
+        )
+        await manager.finish_run(ordinary["run_id"])
+        close = await manager.client.execute(
+            "terminal_exec",
+            {"command": "interactive", "tty": True, "on_finish": "close"},
+            request_id="unowned",
+            source=source,
+        )
+    finally:
+        current_work_control.reset(token)
+    manager.trace.append({"submissions": manager.submissions, "error": close.get("error")})
+    assert [args["command"] for args in manager.submissions] == ["ordinary"]
+    assert close.get("error") and await case.tasks.get("unowned") is None
