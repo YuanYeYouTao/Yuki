@@ -8,6 +8,7 @@ Failure cases written before the fix:
 - The command is launched twice, cancelled without an explicit choice, or
   attached to the parent instead of its actual worker.
 - The parent's wait is lost, delivers twice or charges another model request.
+- During an explicit wait a tree stop can precede a real cancellation receipt.
 - A late or duplicate command receipt reopens a finished Work, changes the
   original result or dispatches a new command, model request or delivery.
 
@@ -84,7 +85,7 @@ async def _terminal_step(database, identity, evidence):
         "pipe-finish",
         "tty-failed",
         "tty-cancelled",
-        "pipe-cancelled",
+        "tty-stop",
     ],
 )
 async def test_worker_terminal_returns_to_original_wait(database, tmp_path, evidence, case):
@@ -92,7 +93,7 @@ async def test_worker_terminal_returns_to_original_wait(database, tmp_path, evid
     status, code = {
         "tty-failed": ("failed", 17),
         "tty-cancelled": ("cancelled", None),
-        "pipe-cancelled": ("cancelled", None),
+        "tty-stop": ("cancelled", None),
     }.get(case, ("succeeded", 0))
     run = str(uuid4())
     calls = []
@@ -117,7 +118,7 @@ async def test_worker_terminal_returns_to_original_wait(database, tmp_path, evid
             if worker_turns == 1:
                 args = {"command": "python -i" if tty else "sleep 60", "tty": tty}
                 return _calls(("run_command", args, "command"))
-            if case == "tty-await" and worker_turns == 2:
+            if case in ("tty-await", "tty-stop") and worker_turns == 2:
                 return _calls(("wait", {"for": [{"run": run}]}, "worker-wait"))
             if case == "tty-final":
                 return RESULT
@@ -217,13 +218,14 @@ async def test_worker_terminal_returns_to_original_wait(database, tmp_path, evid
                 await waits.deliver_due()
                 assert await executor.run(child["id"]) is None
 
-            if case == "pipe-cancelled":
-                # A real stop can predate the final Manager receipt, even for a pipe.
+            if case == "tty-stop":
+                # A tree cancellation during an explicit wait can predate the Manager receipt.
+                assert worker["active_wait"]
                 async with database.immediate_session() as writer:
                     await manage_work(writer, root["id"], parent["revision"], "cancel")
             await drain()
             parent, worker = await record("settled")
-            if case == "pipe-cancelled":
+            if case == "tty-stop":
                 assert worker["state"] == parent["state"] == "cancelled"
                 assert not observed
             else:
@@ -268,7 +270,7 @@ async def test_worker_terminal_returns_to_original_wait(database, tmp_path, evid
             assert await _terminal_step(database, child["id"], evidence) == after
             assert (await tasks.by_run(run)).status == "completed"
             assert [call["method"] for call in calls] == ["terminal_exec"]
-            if case == "pipe-cancelled":
+            if case == "tty-stop":
                 assert not observed
                 return
             assert observed == [True]
