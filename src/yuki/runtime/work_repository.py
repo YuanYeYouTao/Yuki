@@ -644,7 +644,7 @@ class WorkRepository:
             return await session.scalar(query.limit(1)) is not None
 
     @staticmethod
-    def _owned_execution_clause(identity: str) -> Any:
+    def _owned_execution_clause(identity: str, *, completing: bool = False) -> Any:
         from yuki.runtime.work_tree import descendants
         from yuki.sandbox.db_models import SandboxTaskRunModel
 
@@ -659,6 +659,14 @@ class WorkRepository:
                     func.json_extract(SandboxTaskRunModel.progress_json, "$.ownership"), "owned"
                 )
                 != "observe",
+                # A retained or close-on-completion terminal is still owned
+                # for handoff and explicit waits, but its exit cannot gate finish.
+                func.coalesce(
+                    func.json_extract(SandboxTaskRunModel.progress_json, "$.terminal_on_finish"),
+                    "wait",
+                ).not_in(("keep", "close"))
+                if completing
+                else true(),
             )
             .exists(),
             select(children.c.work_id)
@@ -768,7 +776,9 @@ class WorkRepository:
                 if exit_reason is not None:
                     exit_reason = "waiting_input" if ready else "waiting_external"
         if values["state"] == "completed":
-            if await session.scalar(select(self._owned_execution_clause(identity))):
+            if await session.scalar(
+                select(self._owned_execution_clause(identity, completing=True))
+            ):
                 draining = True
                 values.update(
                     state="waiting_external",
@@ -1874,6 +1884,9 @@ class WorkRepository:
                     SandboxTaskRunModel.request_id,
                     SandboxTaskRunModel.run_id,
                     func.json_extract(
+                        SandboxTaskRunModel.progress_json, "$.terminal_on_finish"
+                    ).label("terminal_on_finish"),
+                    func.json_extract(
                         SandboxTaskRunModel.source_json,
                         *(f"$.{field}" for field in source_fields),
                     ).label("source"),
@@ -1918,6 +1931,11 @@ class WorkRepository:
                         "run_id": row.run_id,
                         "request_id": row.request_id,
                         "pending": False,
+                        **(
+                            {"terminal_on_finish": row.terminal_on_finish}
+                            if row.terminal_on_finish in ("keep", "close")
+                            else {}
+                        ),
                         **{
                             key: value[key]
                             for key in (
@@ -2395,7 +2413,58 @@ class WorkRepository:
                     break
         return result
 
-    async def resolve_run_effects(  # noqa: C901, PLR0912
+    async def resolve_terminal_receipt(
+        self, run_id: str | None, *, request_id: str | None = None
+    ) -> None:
+        """Settle a command that can outlive its Work from the Host's original receipt."""
+        from yuki.capabilities.results import normalize_legacy_result
+        from yuki.runtime.effect_outcomes import execution_evidence, execution_finished
+        from yuki.sandbox.db_models import SandboxTaskRunModel as task
+
+        registered = and_(
+            task.run_id == run_id if run_id is not None else task.request_id == request_id,
+            task.status == "completed",
+            func.json_extract(task.progress_json, "$.terminal_on_finish").in_(("keep", "close")),
+            func.json_extract(task.source_json, "$.work_id") == work.c.id,
+            task.source_conversation_id == work.c.conversation_id,
+            func.json_extract(task.source_json, "$.conversation_id") == work.c.conversation_id,
+            func.json_extract(task.source_json, "$.generation") == work.c.generation,
+        )
+        async with self.database.read_session() as reader:
+            row = (
+                await reader.execute(
+                    select(
+                        work.c.id,
+                        task.run_id,
+                        task.request_id,
+                        task.source_json,
+                        task.completion_json,
+                    ).where(registered)
+                )
+            ).first()
+        if row is None or row.run_id is None:
+            return
+        result = json.loads(row.completion_json)
+        if result.get("run_id") != row.run_id or not execution_finished(result):
+            return
+        receipt = normalize_legacy_result(
+            {"ok": True, "data": result}, provider_id="core", tool_name="read_command"
+        )
+        await self._resolve_run_effects(
+            row.id,
+            row.run_id,
+            execution_evidence(receipt, tool="read_command", side_effecting=False),
+            request_id=row.request_id,
+            owned=and_(
+                registered,
+                task.request_id == row.request_id,
+                task.run_id == row.run_id,
+                task.source_json == row.source_json,
+                task.completion_json == row.completion_json,
+            ),
+        )
+
+    async def resolve_run_effects(
         self,
         lease: WorkLease,
         identity: str,
@@ -2406,8 +2475,7 @@ class WorkRepository:
         request_id: str | None = None,
     ) -> None:
         """Use an owned run receipt; preserve every original invocation and its mutating role."""
-        from yuki.capabilities.executions import is_execution
-        from yuki.runtime.effect_outcomes import execution_finished, recorded_tool
+        from yuki.runtime.effect_outcomes import execution_finished
 
         if not execution_finished(outcome) or outcome.get("run_id") != run_id:
             return
@@ -2422,6 +2490,30 @@ class WorkRepository:
             work.c.conversation_id == lease.conversation_id,
             work.c.generation == lease.generation,
         )
+        await self._resolve_run_effects(
+            identity,
+            run_id,
+            outcome,
+            owned=owned,
+            lease=lease,
+            effect_key=effect_key,
+            request_id=request_id,
+        )
+
+    async def _resolve_run_effects(  # noqa: C901, PLR0912
+        self,
+        identity: str,
+        run_id: str,
+        outcome: dict[str, Any],
+        *,
+        owned: ColumnElement[bool],
+        lease: WorkLease | None = None,
+        effect_key: str | None = None,
+        request_id: str | None = None,
+    ) -> None:
+        from yuki.capabilities.executions import is_execution
+        from yuki.runtime.effect_outcomes import recorded_tool
+
         # A terminal child's late receipt is still an issued execution fact.
         # Resolving it neither revives that Work nor grants another dispatch.
         target = (
@@ -2433,20 +2525,35 @@ class WorkRepository:
         prepared: list[tuple[str, str, str]] = []
         cursor = ""
         async with self.database.read_session() as reader:
-            await self._assert_lease_readonly(reader, lease)
-            if await reader.scalar(select(work.c.id).where(owned)) is None:
-                raise WorkConflict("work_effect_obsolete")
+            if lease is not None:
+                await self._assert_lease_readonly(reader, lease)
+                if await reader.scalar(select(work.c.id).where(owned)) is None:
+                    raise WorkConflict("work_effect_obsolete")
             while True:
+                page = select(effects.c.effect_key, effects.c.receipt_json).where(
+                    effects.c.work_id == identity,
+                    lifecycle_role_clause(),
+                    effects.c.effect_key > cursor,
+                )
+                matched = page.where(target)
+                # A lost admission reply can leave the launch keyed only by
+                # request while later controls already know the run. Select
+                # both disjoint sets via their work_run_id / work_uncertain
+                # indexes and settle them in the same receipt pass.
+                if lease is None:
+                    receipt_json = effects.c.receipt_json
+                    unbound = page.where(
+                        func.json_extract(receipt_json, literal_column("'$.outcome.uncertain'"))
+                        == 1,
+                        func.json_extract(receipt_json, "$.outcome.run_id").is_(None),
+                        func.json_extract(receipt_json, "$.outcome.request_id") == request_id,
+                        func.json_extract(receipt_json, "$.outcome.tool") == "run_command",
+                        effects.c.state == "accepted",
+                    )
                 rows = (
                     (
                         await reader.execute(
-                            select(effects.c.effect_key, effects.c.receipt_json)
-                            .where(
-                                effects.c.work_id == identity,
-                                target,
-                                lifecycle_role_clause(),
-                                effects.c.effect_key > cursor,
-                            )
+                            (matched.union_all(unbound) if lease is None else matched)
                             .order_by(effects.c.effect_key)
                             .limit(128)
                         )
@@ -2479,6 +2586,8 @@ class WorkRepository:
                     merged = {**previous, **outcome}
                     merged["side_effecting"] = True
                     merged["tool"] = previous.get("tool", outcome.get("tool"))
+                    if "request_id" in previous:
+                        merged["request_id"] = previous["request_id"]
                     # A readonly poll's False describes the poll, never whether
                     # the original execution committed. Preserve unknown too.
                     merged["mutation_committed"] = previous.get("mutation_committed")
@@ -2495,7 +2604,8 @@ class WorkRepository:
         # unresolved originals without granting any dispatch authority.
         for offset in range(0, len(prepared), 128):
             async with self.database.immediate_session() as writer:
-                await self._assert_lease(writer, lease)
+                if lease is not None:
+                    await self._assert_lease(writer, lease)
                 for key, previous_json, next_json in prepared[offset : offset + 128]:
                     await writer.execute(
                         update(effects)
@@ -2644,6 +2754,14 @@ class WorkRepository:
                         writer, existing["work_id"], prepared_protocol
                     )
             if changed is not None:
+                # The Manager can finish after its submission response but
+                # before this step commits. Whichever commits last reconciles.
+                if history_source.get("tool") in ("run_command", "control_command") and (
+                    history_source.get("pending") or history_source.get("uncertain")
+                ):
+                    await self.resolve_terminal_receipt(
+                        history_source.get("run_id"), request_id=history_source.get("request_id")
+                    )
                 return
 
 

@@ -1027,13 +1027,21 @@ class PersistentManager:
             },
         )
         session = response["session_id"]
-        # Commit dispatch before the only action that can actually execute code.
+        # A close can settle the queued job while execd prepares its PTY.
+        # Attaching is what starts execution, so commit dispatch first.
         with self.db:
-            self.db.execute(
-                "UPDATE environment_jobs SET session_id=?,container_id=?,dispatched=1 WHERE id=?",
-                (session, self.container_id, identity),
-            )
-            self.db.execute("UPDATE jobs SET state='running' WHERE id=?", (identity,))
+            claimed = self.db.execute(
+                "UPDATE jobs SET state='running' WHERE id=? AND state='queued'", (identity,)
+            ).rowcount
+            if claimed:
+                self.db.execute(
+                    "UPDATE environment_jobs SET session_id=?,container_id=?,dispatched=1 "
+                    "WHERE id=?",
+                    (session, self.container_id, identity),
+                )
+        if not claimed:
+            await self.execd.request("DELETE", f"/pty/{session}")
+            return
         await self.attach(identity, session, tty=bool(spec["tty"]))
 
     def validate_execution(self, method: str, args: dict[str, Any]) -> None:

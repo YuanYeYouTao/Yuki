@@ -731,6 +731,9 @@ class WorkControl:
         owners: dict[str, list[str]] = {}
         requests: dict[str, dict[str, str]] = {}
         for effect in evidence:
+            # A worker reads its subtree, but its lease can settle only its own calls.
+            if self.lease.work_id is not None and effect["work_id"] != self.lease.work_id:
+                continue
             # Effects keep their recorded name; read it through the history map.
             name = recorded_tool(effect.get("tool", ""))
             execution = is_execution(name, {"action": effect.get("action")})
@@ -747,6 +750,27 @@ class WorkControl:
                 requests.setdefault(effect["work_id"], {})[effect["request_id"]] = effect[
                     "effect_key"
                 ]
+
+        async def resolve(
+            owner: str, result: dict[str, Any], effect_key: str | None = None
+        ) -> None:
+            # Activation and receipt delivery can race. Both must preserve the
+            # same terminal details, including exit code and output loss.
+            if "terminal_on_finish" in result:
+                await self.repository.resolve_terminal_receipt(result["run_id"])
+                return
+            receipt = normalize_legacy_result(
+                {"ok": True, "data": result}, provider_id="core", tool_name="sandbox_completion"
+            )
+            await self.repository.resolve_run_effects(
+                self.lease,
+                owner,
+                result["run_id"],
+                execution_evidence(receipt, tool="sandbox_completion", side_effecting=False),
+                effect_key=effect_key,
+                request_id=result["request_id"],
+            )
+
         for owner, ids in owners.items():
             ids = list(dict.fromkeys(ids))
             for offset in range(0, len(ids), 32):
@@ -755,42 +779,14 @@ class WorkControl:
                     owner,
                     ids[offset : offset + 32],
                 ):
-                    receipt = normalize_legacy_result(
-                        {"ok": True, "data": result},
-                        provider_id="core",
-                        tool_name="sandbox_completion",
-                    )
-                    outcome = execution_evidence(
-                        receipt, tool="sandbox_completion", side_effecting=False
-                    )
-                    await self.repository.resolve_run_effects(
-                        self.lease,
-                        owner,
-                        result["run_id"],
-                        outcome,
-                    )
+                    await resolve(owner, result)
         for owner, original in requests.items():
             ids = list(original)
             for offset in range(0, len(ids), 32):
                 for result in await self.repository.completed_children(
                     self.lease, owner, [], request_ids=ids[offset : offset + 32]
                 ):
-                    receipt = normalize_legacy_result(
-                        {"ok": True, "data": result},
-                        provider_id="core",
-                        tool_name="sandbox_completion",
-                    )
-                    outcome = execution_evidence(
-                        receipt, tool="sandbox_completion", side_effecting=False
-                    )
-                    await self.repository.resolve_run_effects(
-                        self.lease,
-                        owner,
-                        result["run_id"],
-                        outcome,
-                        effect_key=original[result["request_id"]],
-                        request_id=result["request_id"],
-                    )
+                    await resolve(owner, result, original[result["request_id"]])
         await self.refresh_effects()
 
     async def take_inputs(  # noqa: C901, PLR0912

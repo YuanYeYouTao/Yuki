@@ -212,8 +212,22 @@ def lite(deployment: Deployment) -> dict[str, Any]:
         "echo lite-b > /etc/yuki-marker && echo home-b > /workspace/marker.txt "
         "&& touch /workspace/after.txt && apt-get remove -y -qq tree >/dev/null"
     )
-    long = deployment.manager("terminal_exec", {"command": "sleep 600"})
+    # Queued commands start after a restore. S14 specifically exercises
+    # interruption of a command that already ran in the old generation.
+    long = deployment.manager("terminal_exec", {"command": "echo started && exec sleep 600"})
+
+    def running() -> dict[str, Any] | None:
+        run = deployment.manager("terminal_read", {"run_id": long["run_id"]})
+        expect(run.get("status") in {"queued", "running"}, f"S14 startup: {run}")
+        return run if run["status"] == "running" and "started" in run.get("output", "") else None
+
     generation = deployment.status()["generation"]
+    stage.record(
+        "running_before_restore",
+        generation=generation,
+        initial=long,
+        observed=stage.wait(running, 120, f"S14 command never started: {long}"),
+    )
     restored = stage.restore(before["id"], "lite-restore-a")
     status = deployment.status()
     expect(status["generation"] != generation, "the restore kept the old environment")

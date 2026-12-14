@@ -4,6 +4,8 @@ Failure cases are specified in the 2026-11-01 taskbook before implementation:
 * V01: a child finishes with no later chat input and the parent delivers its image;
 * V02: conversation wins an any wait first, the parent does independent work and
   waits on the original child again, then delivers without a second chat input;
+* a separate direct mention must not try to wait on another Work's child or create a
+  stranded third Work. Passive conversation reaches only the waiting parent;
 * the actual Main/worker requests must expose the child_id/owned_run bridge and
   original-goal guidance, including the completion detail seen by the parent.
 
@@ -85,13 +87,15 @@ def _guidance(request):
     }
 
 
-@pytest.mark.parametrize("conversation_first", [False, True], ids=["child-only", "chat-then-child"])
+@pytest.mark.parametrize("chat_kind", ["child-only", "chat-then-child", "mention-then-child"])
 async def test_child_result_reaches_original_parent_request_and_image_receipt(
-    database, tmp_path, tool_delivery_evidence, conversation_first
+    database, tmp_path, tool_delivery_evidence, chat_kind
 ):
+    conversation_first = chat_kind != "child-only"
+    direct = chat_kind == "mention-then-child"
     directory, evidence = tool_delivery_evidence
     evidence.update(
-        scenario="chat-before-child" if conversation_first else "child-without-new-chat",
+        scenario=chat_kind,
         provider="scripted; validates mechanisms and visible guidance, not model choice rate",
     )
     provider = FakeLLMProvider()
@@ -111,6 +115,7 @@ async def test_child_result_reaches_original_parent_request_and_image_receipt(
     script = {"phase": "accept", "child_id": None, "child_done": False}
     parent_requests = []
     worker_requests = []
+    chat_requests = []
 
     def respond(request):
         if any(
@@ -121,8 +126,21 @@ async def test_child_result_reaches_original_parent_request_and_image_receipt(
             return _tool(
                 "manage_task", {"action": "finish", "result": child_result}, "child-complete"
             )
-        parent_requests.append(request)
         phase = script["phase"]
+        if phase == "await-child" and not script["child_done"]:
+            signals = [
+                json.loads(message.content.split("\n", 1)[1])
+                for message in request.messages
+                if (message.content or "").startswith("[Work 信号 ")
+            ]
+            if not signals:
+                assert direct and not chat_requests, "only the independent mention enters chat"
+                chat_requests.append(request)
+                return "独立消息已处理"
+            assert "observed" not in evidence, "parent attempted to wait on its child twice"
+            evidence["observed"] = signals[-1]["events"]
+            assert bool(evidence["observed"]) is not direct
+        parent_requests.append(request)
         if phase == "accept":
             script["phase"] = "spawn"
             return _tool("manage_task", {"action": "start", "goal": GOAL}, "parent-accept")
@@ -221,6 +239,7 @@ async def test_child_result_reaches_original_parent_request_and_image_receipt(
                     message,
                     ingress_key="chat-before-child",
                     native_message_id="chat-before-child",
+                    mentions_bot=direct,
                     text="先继续聊，原图片任务仍然要完成",
                 ),
                 MemorySender(),
@@ -281,6 +300,9 @@ async def test_child_result_reaches_original_parent_request_and_image_receipt(
             hashlib.sha256(image_bytes).hexdigest()
         )
         assert script["phase"] == "finished"
+        assert len(chat_requests) == int(direct)
+        async with database.read_session() as reader:
+            assert set(await reader.scalars(select(work.c.id))) == {parent["id"], child_id}
         notice = evidence["model_observed_completion"]
         guidance = {
             "parent": _guidance(parent_requests[0]),

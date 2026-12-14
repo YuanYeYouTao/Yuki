@@ -23,6 +23,17 @@ def canonical_json(value: Any, *, limit: int) -> str:
     return serialized
 
 
+def _terminal_progress(arguments: dict[str, Any], *, owned_work: bool) -> str:
+    """Only new Manager terminals may outlive a completion. A retry reuses its stored choice."""
+    command = arguments.get("arguments", {})
+    policy = command.get("on_finish", "keep" if command.get("tty") is True else "wait")
+    if policy == "close" and not owned_work:
+        raise ValueError("close_on_finish_requires_work")
+    if owned_work and policy in ("keep", "close"):
+        return json.dumps({"terminal_on_finish": policy})
+    return "{}"
+
+
 class SandboxTaskRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -88,6 +99,8 @@ class SandboxTaskRepository:
             created_at=now,
             updated_at=now,
         )
+        if arguments.get("tool") == "terminal_exec" and "terminal_target" not in source:
+            row.progress_json = _terminal_progress(arguments, owned_work=owned_work)
         try:
             async with self.database.immediate_session() as session:
                 if owned_work:
@@ -296,7 +309,7 @@ class SandboxTaskRepository:
                     completion_json=payload,
                     updated_at=datetime.now(UTC),
                 )
-                .returning(SandboxTaskRunModel.request_id, SandboxTaskRunModel.source_json)
+                .returning(SandboxTaskRunModel.source_json, SandboxTaskRunModel.progress_json)
             )
             ended = changed.first()
             if ended is not None:
@@ -314,9 +327,17 @@ class SandboxTaskRepository:
                     from yuki.runtime.work_repository import WorkRepository
 
                     await WorkRepository.resettle_deferred(session, owner)
-                return
-            existing = await session.get(SandboxTaskRunModel, request_id)
-            if existing is None:
-                raise ValueError("unknown_task_completion")
-            if existing.run_id != run_id or existing.completion_json != payload:
-                raise ValueError("conflicting_task_completion")
+                progress = ended.progress_json
+            else:
+                existing = await session.get(SandboxTaskRunModel, request_id)
+                if existing is None:
+                    raise ValueError("unknown_task_completion")
+                if existing.run_id != run_id or existing.completion_json != payload:
+                    raise ValueError("conflicting_task_completion")
+                progress = existing.progress_json
+        # A terminal may outlive every activation. Redelivery after a crash
+        # between these commits must still settle the original step before ack.
+        if "terminal_on_finish" in json.loads(progress):
+            from yuki.runtime.work_repository import WorkRepository
+
+            await WorkRepository(self.database).resolve_terminal_receipt(run_id)

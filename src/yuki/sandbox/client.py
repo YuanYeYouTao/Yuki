@@ -152,6 +152,11 @@ class SandboxClient:
         source: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Call one Manager RPC ``name``; model tools arrive via MODEL_TOOL_RPC_METHODS."""
+        if name == "terminal_exec" and "on_finish" in args:
+            if "device_id" in args:
+                return {"error": "on_finish_requires_yuki_environment", "retryable": False}
+            if args["on_finish"] == "close" and self.tasks is None:
+                return {"error": "close_on_finish_requires_work", "retryable": False}
         if self.local_devices is not None:
             if name in {"terminal_exec", "environment_status"} and "device_id" in args:
                 return await self.local_devices.execute(
@@ -195,8 +200,10 @@ class SandboxClient:
                 # Existing host-owned rows from before protocol 4 belong to the Manager.
         execution = name in EXECUTION_TOOLS
         wire_args = args
-        if name == "terminal_exec" and source is not None and source.get("work_id"):
-            wire_args = {**args, "env": {"YUKI_WORK_ID": source["work_id"]}}
+        if name == "terminal_exec":
+            wire_args = {key: value for key, value in args.items() if key != "on_finish"}
+            if source is not None and source.get("work_id"):
+                wire_args["env"] = {"YUKI_WORK_ID": source["work_id"]}
         message = (
             json.dumps({"method": name, "args": wire_args, "request_id": request_id}).encode()
             + b"\n"
@@ -278,15 +285,8 @@ class SandboxClient:
                     await writer.wait_closed()
         except (OSError, ValueError, TimeoutError, NotImplementedError):
             if execution:
-                recovered = await self.execute(
-                    "get_code_run_by_request",
-                    {"request_id": request_id},
-                    request_id=request_id,
-                )
+                recovered = await self.recover_command(request_id)
                 if recovered.get("run_id"):
-                    if self.tasks is not None:
-                        await self.tasks.bind_run(request_id, recovered["run_id"])
-                    await self._stage_result(name, request_id, recovered)
                     return recovered
                 return {
                     "error": "sandbox_submission_unknown",
@@ -306,6 +306,16 @@ class SandboxClient:
                 "uncertain": submitted
                 and (name.startswith("acp_") or name in _MUTATING_METHODS or action_input),
             }
+
+    async def recover_command(self, request_id: str) -> dict[str, Any]:
+        """Recover the original Manager execution after a lost reply, without resubmitting."""
+        result = await self.execute(
+            "get_code_run_by_request", {"request_id": request_id}, request_id=request_id
+        )
+        if result.get("run_id") and self.tasks is not None:
+            await self.tasks.bind_run(request_id, result["run_id"])
+            await self._stage_result("terminal_exec", request_id, result)
+        return result
 
     async def _native_terminal(
         self,
