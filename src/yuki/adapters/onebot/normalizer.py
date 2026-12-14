@@ -383,6 +383,19 @@ def _serialize_segments(message: Message) -> tuple[dict[str, object], ...]:
     return tuple(serialized)
 
 
+# A history page and a live push can classify the same OneBot message
+# differently. Keep the first recorded subtype, including for old receipts.
+_MESSAGE_TYPES = (
+    ("message:private:friend", "message:private:group", "message:private:other"),
+    ("message:group:normal", "message:group:anonymous", "message:group:notice"),
+)
+_RECEIPT_ALIASES = {
+    kind: tuple(other for other in family if other != kind)
+    for family in _MESSAGE_TYPES
+    for kind in family
+}
+
+
 def normalize_event(
     event: MessageEvent,
     *,
@@ -423,10 +436,12 @@ def normalize_event(
     else:
         raise TypeError(f"unsupported OneBot event: {type(event).__name__}")
 
+    event_type = f"message:{event.message_type}:{event.sub_type}"
     return InboundMessage(
         ingress_key=str(event.message_id),
         native_message_id=str(event.message_id),
-        event_type=f"message:{event.message_type}:{event.sub_type}",
+        event_type=event_type,
+        receipt_aliases=_RECEIPT_ALIASES.get(event_type, ()),
         scope_type=scope,
         sender=SenderIdentity(
             user_id=sender_user_id,

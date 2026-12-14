@@ -32,6 +32,7 @@ from yuki.deployment_setup.service import (
     build_model_profiles,
     commit_configuration,
     compose_profiles_with_features,
+    disable_snowluma,
     enable_snowluma,
     initialize_soul,
     load_plugin_setup_states,
@@ -125,6 +126,11 @@ def add_setup_parser(
     setup.add_argument("--json", action="store_true", help="以 JSON 匯出 Provider 預設")
     setup.add_argument("--image", default="", help="snowluma：自备的 SnowLuma 镜像")
     setup.add_argument(
+        "--disable",
+        action="store_true",
+        help="snowluma：从 .env 停用附带 SnowLuma（保留登录数据与凭据）",
+    )
+    setup.add_argument(
         "--network", action="store_true", help="environment-check：从沙箱内经实际代理访问外网"
     )
     setup.add_argument(
@@ -149,8 +155,12 @@ def run_setup_command(args: argparse.Namespace) -> int:  # noqa: C901, PLR0912
             ui.line(json.dumps(migrate_platform_credentials(paths), ensure_ascii=False))
             return 0
         if action == "snowluma":
-            enable_snowluma(paths, str(args.image))
-            ui.success("已在 .env 启用 SnowLuma；docker compose up -d bot snowluma 后生效")
+            if getattr(args, "disable", False):
+                disable_snowluma(paths)
+                ui.success("已在 .env 停用附带 SnowLuma；QQ 登录数据与凭据已保留")
+            else:
+                enable_snowluma(paths, str(args.image))
+                ui.success("已在 .env 启用 SnowLuma；docker compose up -d bot snowluma 后生效")
             return 0
         if action in {"desktop-configure", "desktop-pair"}:
             from yuki.deployment_setup.desktop import (

@@ -353,6 +353,7 @@ class _Upstream:
 
 
 async def _refused_url() -> str:
+    # Start the scenario's listeners first so none can reuse this port after close.
     server = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
     server.close()
@@ -794,9 +795,9 @@ async def test_next_chain_starts_at_the_recovered_head(database, phases):
 
 
 async def test_all_hops_failing_raise_the_last_dispatched_error(database, phases):
-    head_url = await _refused_url()
     upstream = _Upstream(503)
     async with upstream as fallback_url:
+        head_url = await _refused_url()
         images = frozenset({ModelCapability.TOOLS, ModelCapability.IMAGE_INPUT})
         executor = _executor(
             database,
@@ -838,13 +839,13 @@ _PIXEL = (
 
 
 async def test_hop_prechecks_skip_incapable_fallbacks(database, phases):
-    head_url = await _refused_url()
     capable = _Upstream(RESPONSES_TEXT)
     never = _Upstream(RESPONSES_TEXT)
     native = frozenset(
         {ModelCapability.TOOLS, ModelCapability.NATIVE_WEB_SEARCH, ModelCapability.REASONING}
     )
     async with capable as capable_url, never as never_url:
+        head_url = await _refused_url()
         head = _profile(
             "head",
             head_url,
@@ -1005,10 +1006,10 @@ async def test_preempted_background_request_does_not_switch(database):
 
 
 async def test_pinned_activation_keeps_its_chain(database):
-    head_url = await _refused_url()
     old_fallback = _Upstream(CHAT_REPLY)
     new_fallback = _Upstream(CHAT_REPLY)
     async with old_fallback as old_url, new_fallback as new_url:
+        head_url = await _refused_url()
         head = _profile("head", head_url)
         executor = _executor(database, head, _profile("old", old_url))
         with executor.pin():

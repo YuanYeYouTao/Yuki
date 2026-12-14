@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 
 from nonebot import on_message
 from nonebot.adapters.onebot.v11 import Bot, MessageEvent
 from nonebot.matcher import Matcher
 
+from yuki.adapters.onebot.lifecycle import process_onebot_monitor
 from yuki.adapters.onebot.normalizer import normalize_event
 from yuki.adapters.onebot.sender import OneBotSender
 from yuki.container import get_container
@@ -23,15 +25,18 @@ async def handle_ai_message(bot: Bot, event: MessageEvent, matcher: Matcher) -> 
     """Normalize and process a OneBot message without persisting unrelated group chat."""
 
     container = get_container()
+    monitor = process_onebot_monitor()
     inbound = normalize_event(
         event,
         ignored_bot_users=container.settings.ignored_bot_users,
     )
+    tracking = monitor.track_in_flight(bot) if monitor is not None else contextlib.nullcontext()
     try:
-        result = await container.processor.handle(
-            inbound,
-            OneBotSender(bot, event),
-        )
+        with tracking:
+            result = await container.processor.handle(
+                inbound,
+                OneBotSender(bot, event),
+            )
     except Exception as exc:
         logger.error(
             "unhandled_message_failure exception_category=%s identity_category=%s",

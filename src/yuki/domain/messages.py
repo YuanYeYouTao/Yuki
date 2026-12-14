@@ -297,6 +297,8 @@ class InboundMessage:
     source_execution_id: str | None = None
     yuki_account_ids: frozenset[str] = frozenset()
     group_name: str = ""
+    # Transport variants of this delivery only. The original receipt keeps event_type.
+    receipt_aliases: tuple[str, ...] = ()
 
     @property
     def source_key(self) -> str:

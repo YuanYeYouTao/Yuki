@@ -12,6 +12,7 @@ from nonebot.adapters.onebot.v11 import Adapter as OneBotV11Adapter
 from nonebot.drivers import ASGIMixin, WebSocket, WebSocketServerSetup
 from yarl import URL
 
+from yuki.adapters.onebot.lifecycle import process_onebot_monitor
 from yuki.gateway.providers.snowluma import SNOWLUMA_PROVIDER_ID
 from yuki.gateway.registry import process_registry
 
@@ -71,16 +72,22 @@ class ProviderOneBotAdapter(OneBotV11Adapter):
         if registry is None:
             raise RuntimeError("gateway_registry_unavailable")
         registry.connect(bot, provider_id=self.provider_id)
+        monitor = process_onebot_monitor()
         try:
             super().bot_connect(bot)
         except BaseException:
             registry.disconnect(bot)
             raise
+        if monitor is not None:
+            monitor.on_connect(bot)
 
     @override
     def bot_disconnect(self, bot: BaseBot) -> None:
         # The disconnect hook may run after the next connection hook. Retire the
         # old handle here, in the socket lifecycle, before releasing its claim.
+        monitor = process_onebot_monitor()
+        if monitor is not None:
+            monitor.on_disconnect(bot)
         registry = process_registry()
         if registry is not None:
             registry.disconnect(bot)
@@ -111,9 +118,14 @@ class ProviderOneBotAdapter(OneBotV11Adapter):
             )
             await websocket.close(1008, PROVIDER_CONFLICT_CATEGORY)
             return
+        monitor = process_onebot_monitor()
+        if monitor is not None:
+            monitor.register_socket(self_id, websocket)
         try:
             await super()._handle_ws(websocket)
         finally:
+            if monitor is not None:
+                monitor.clear_socket(self_id, websocket)
             _PROCESS_CONNECTION_GUARD.release(
                 external_account_id=self_id,
                 provider_id=self.provider_id,

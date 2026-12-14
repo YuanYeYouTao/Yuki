@@ -73,7 +73,7 @@ async def build_health_payload(container: ApplicationContainer) -> HealthPayload
         and container.database.writer_available
         and background_health["running"]
         and all(
-            not item.owner["enabled"] or item.owner["healthy"]
+            not item.owner["enabled"] or item.owner["healthy"] is not False
             for item in gateways.values()
             if item.owner is not None
         )
@@ -91,7 +91,11 @@ async def build_health_payload(container: ApplicationContainer) -> HealthPayload
         web_configured=container.settings.web_configured,
         vision_configured=container.settings.vision_configured,
         asr=container.asr.health(),
-        onebot_connected=gateways["qq"].connected if "qq" in gateways else False,
+        onebot_connected=(
+            bool(gateways["qq"].connected and gateways["qq"].healthy is not False)
+            if "qq" in gateways
+            else False
+        ),
         telegram_gateway=telegram_health,
         gateways={platform: facts.summary() for platform, facts in gateways.items()},
         automation_enabled=container.settings.automation_enabled,

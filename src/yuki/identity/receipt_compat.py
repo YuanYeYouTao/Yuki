@@ -76,23 +76,34 @@ async def transport_receipt(
     scope: ConversationScope,
     event_type: str,
     ingress_key: str | None,
+    receipt_aliases: tuple[str, ...] = (),
 ) -> CanonicalEventReceiptModel | None:
     account = (
         select(AccountAssignmentModel.account_id)
         .where(AccountAssignmentModel.id == presence_id)
         .scalar_subquery()
     )
-    return cast(
-        CanonicalEventReceiptModel | None,
-        await session.scalar(
-            select(CanonicalEventReceiptModel).where(
-                CanonicalEventReceiptModel.ingress_account_id == account,
-                CanonicalEventReceiptModel.transport_namespace == transport_namespace(scope),
-                CanonicalEventReceiptModel.event_type == event_type,
-                CanonicalEventReceiptModel.ingress_key == ingress_key,
-            )
-        ),
+    receipt = CanonicalEventReceiptModel
+    query = select(receipt).where(
+        receipt.ingress_account_id == account,
+        receipt.transport_namespace == transport_namespace(scope),
+        receipt.ingress_key == ingress_key,
     )
+    if not receipt_aliases:
+        return cast(
+            CanonicalEventReceiptModel | None,
+            await session.scalar(query.where(receipt.event_type == event_type)),
+        )
+    # Prefer the original exact match on ledgers that predate alias handling.
+    candidates = (
+        await session.scalars(query.where(receipt.event_type.in_((event_type, *receipt_aliases))))
+    ).all()
+    for candidate in candidates:
+        if candidate.event_type == event_type:
+            return candidate
+    if len(candidates) > 1:
+        raise CanonicalIdentityError("receipt_conflict")
+    return candidates[0] if candidates else None
 
 
 async def load_claimed_keeper(
@@ -134,6 +145,7 @@ def require_compatible_v2_live(
     *,
     receipt: CanonicalEventReceiptModel | None,
     event_type: str,
+    receipt_aliases: tuple[str, ...] = (),
     normalized_segments: str | None = None,
 ) -> None:
     """Fail closed unless ``existing`` is the same event as the ``candidate`` row.
@@ -147,7 +159,7 @@ def require_compatible_v2_live(
         raise CanonicalIdentityError("receipt_conflict")
     if receipt is not None:
         if (
-            receipt.event_type != event_type[:64]
+            receipt.event_type not in (event_type[:64], *receipt_aliases)
             or receipt.ingress_key != candidate.origin_key
             or receipt.canonical_event_id != existing.canonical_event_id
         ):

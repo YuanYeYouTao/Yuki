@@ -12,6 +12,11 @@ from typing import TYPE_CHECKING, Any, cast
 from pydantic import BaseModel
 
 from yuki import __version__
+from yuki.adapters.onebot.catchup import OneBotReconnectCatchup
+from yuki.adapters.onebot.lifecycle import (
+    OneBotConnectionMonitor,
+    configure_process_onebot_monitor,
+)
 from yuki.admin.config_files import ConfigFileService
 from yuki.admin.config_service import RuntimeConfigService
 from yuki.admin.models import RuntimeConfigSnapshot, VisionRuntimeConfig
@@ -185,6 +190,11 @@ class ApplicationContainer:
         )
         self.gateway_registry = GatewayConnectionRegistry(providers=self.gateway_providers)
         configure_process_registry(self.gateway_registry)
+        self.onebot_monitor = OneBotConnectionMonitor(
+            self.gateway_registry,
+            onebot_access_token=settings.onebot_access_token,
+        )
+        configure_process_onebot_monitor(self.onebot_monitor)
         self.presence_router = PresenceRouter(self.database, self.gateway_registry)
         self.route_monitor = RouteMonitor(self.presence_router)
         self.tool_receipts = ToolReceiptRepository(
@@ -527,6 +537,8 @@ class ApplicationContainer:
             AvatarStore(settings.data_directory / "character-assets" / "avatars"),
         )
         self.gateway_health_sources: dict[str, GatewayHealthSource] = {}
+        if settings.onebot_access_token.strip() or self.onebot_monitor.snowluma_configured():
+            self.gateway_health_sources["qq"] = self.onebot_monitor.health
         self.platform_gateways = PlatformGateways(
             settings.platforms_file, self.gateway_health_sources
         )
@@ -615,6 +627,19 @@ class ApplicationContainer:
             emoji_library=self.emoji_library,
         )
         self.processor.set_participation(self.semantic_participation)
+        self.onebot_catchup = OneBotReconnectCatchup(
+            database=self.database,
+            settings=settings,
+            registry=self.gateway_registry,
+            monitor=self.onebot_monitor,
+            processor_provider=lambda: self.processor,
+        )
+        self.onebot_monitor.on_recovered = self.onebot_catchup.schedule
+        self.lifecycle.register(
+            "onebot_lifecycle",
+            start=self.onebot_monitor.start,
+            close=self._close_onebot_lifecycle,
+        )
 
         self.app_gateway = AppGateway(
             self.database, self.gateway_registry, self.processor, self.social_service
@@ -1125,6 +1150,12 @@ class ApplicationContainer:
         await bootstrap_settings_identity(self.database, self.settings)
         character = await self.character.current()
         self.settings.apply_character_name(character.display_name, character.revision)
+
+    async def _close_onebot_lifecycle(self) -> None:
+        self.onebot_monitor.on_recovered = None
+        await self.onebot_catchup.close()
+        await self.onebot_monitor.close()
+        configure_process_onebot_monitor(None)
 
     async def start(self) -> None:
         """Start maintenance tasks after migrations have run."""

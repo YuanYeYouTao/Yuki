@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import logging
 from typing import Any, cast
 
 from nonebot.adapters.onebot.v11 import Bot, Message, MessageEvent, MessageSegment
 
+from yuki.adapters.onebot.lifecycle import process_onebot_monitor
 from yuki.adapters.onebot.media import OneBotMediaAdapter, OneBotMediaHandle
 from yuki.adapters.onebot.message_id import parse_message_id
 from yuki.domain.messages import AttachmentKind, OutboundMessage, OutboundSendReceipt
@@ -58,13 +60,20 @@ class OneBotRouteSender(OneBotMediaAdapter):
                     "data": {"file": "base64://" + base64.b64encode(media.content).decode("ascii")},
                 }
             )
-        response = await call_api(
-            "send_group_msg" if self._group else "send_private_msg",
-            **{
-                "group_id" if self._group else "user_id": int(self._target_id),
-                "message": payload,
-            },
+        monitor = process_onebot_monitor()
+        tracking = (
+            monitor.track_in_flight(self._route_bot)
+            if monitor is not None
+            else contextlib.nullcontext()
         )
+        with tracking:
+            response = await call_api(
+                "send_group_msg" if self._group else "send_private_msg",
+                **{
+                    "group_id" if self._group else "user_id": int(self._target_id),
+                    "message": payload,
+                },
+            )
         return parse_onebot_send_receipt(response)
 
 
@@ -83,34 +92,39 @@ class OneBotSender(OneBotMediaAdapter):
     async def send(self, message: OutboundMessage) -> OutboundSendReceipt:  # noqa: C901
         """Send through the original ingress connection."""
 
+        monitor = process_onebot_monitor()
+        tracking = (
+            monitor.track_in_flight(self._bot) if monitor is not None else contextlib.nullcontext()
+        )
         try:
-            if not message.media and message.reply_to_message_id is None:
-                if not message.text:
+            with tracking:
+                if not message.media and message.reply_to_message_id is None:
+                    if not message.text:
+                        raise ValueError("outbound message is empty")
+                    result = await self._bot.send(
+                        event=self._event,
+                        message=MessageSegment.text(message.text),
+                    )
+                    return parse_onebot_send_receipt(result)
+                payload = Message()
+                if message.reply_to_message_id is not None:
+                    payload += MessageSegment.reply(parse_message_id(message.reply_to_message_id))
+                if message.text:
+                    payload += MessageSegment.text(message.text)
+                for media in message.media:
+                    if media.kind is AttachmentKind.IMAGE:
+                        content = media.content
+                        encoded = base64.b64encode(content).decode("ascii")
+                        segment = MessageSegment.image(file=f"base64://{encoded}")
+                        if media.emoji_id:
+                            segment.data["sub_type"] = 1
+                        payload += segment
+                    else:
+                        raise ValueError("unsupported outbound media kind")
+                if not payload:
                     raise ValueError("outbound message is empty")
-                result = await self._bot.send(
-                    event=self._event,
-                    message=MessageSegment.text(message.text),
-                )
+                result = await self._bot.send(event=self._event, message=payload)
                 return parse_onebot_send_receipt(result)
-            payload = Message()
-            if message.reply_to_message_id is not None:
-                payload += MessageSegment.reply(parse_message_id(message.reply_to_message_id))
-            if message.text:
-                payload += MessageSegment.text(message.text)
-            for media in message.media:
-                if media.kind is AttachmentKind.IMAGE:
-                    content = media.content
-                    encoded = base64.b64encode(content).decode("ascii")
-                    segment = MessageSegment.image(file=f"base64://{encoded}")
-                    if media.emoji_id:
-                        segment.data["sub_type"] = 1
-                    payload += segment
-                else:
-                    raise ValueError("unsupported outbound media kind")
-            if not payload:
-                raise ValueError("outbound message is empty")
-            result = await self._bot.send(event=self._event, message=payload)
-            return parse_onebot_send_receipt(result)
         except asyncio.CancelledError:
             raise
         except OneBotSendError:

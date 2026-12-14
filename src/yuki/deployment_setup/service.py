@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import re
 import secrets
@@ -276,6 +277,18 @@ def enable_snowluma(paths: SetupPaths, image: str) -> None:
     """``yuki setup snowluma``: what the gateway page writes, for deploy/snowluma.sh."""
     document = EnvironmentDocument(paths.env.read_text(encoding="utf-8"))
     _rewrite_env(paths, document.merge(snowluma_environment(document.values(), image)))
+
+
+def disable_snowluma(paths: SetupPaths) -> None:
+    """Disable bundled SnowLuma in .env while preserving QQ data, image, and secrets."""
+    document = EnvironmentDocument(paths.env.read_text(encoding="utf-8"))
+    current = document.values()
+    updates: dict[str, str] = {
+        "COMPOSE_PROFILES": compose_profiles_with_features(current, gateways=()),
+    }
+    if current.get("SNOWLUMA_VNC_HOST", "").strip() == "snowluma":
+        updates["SNOWLUMA_VNC_HOST"] = ""
+    _rewrite_env(paths, document.merge(updates))
 
 
 def _rewrite_env(paths: SetupPaths, content: str) -> None:
@@ -752,6 +765,32 @@ def _validate_gateway_configuration(environment: Mapping[str, str]) -> None:  # 
             or ".." in path.parts
         ):
             raise SetupValidationError("SnowLuma 额外 QQ HOME 必须位于 /app/qq-accounts 下")
+    _validate_snowluma_lifecycle_configuration(environment)
+
+
+def _validate_snowluma_lifecycle_configuration(environment: Mapping[str, str]) -> None:
+    mem_limit = environment.get("SNOWLUMA_MEMORY_LIMIT", "").strip()
+    if mem_limit and mem_limit != "0" and not re.fullmatch(r"[0-9]+[bBkKmMgG]?", mem_limit):
+        raise SetupValidationError("SNOWLUMA_MEMORY_LIMIT 必须是有效的 Docker 内存值（如 4g 或 0）")
+    for name in (
+        "SNOWLUMA_MEMORY_SOFT_LIMIT_MIB",
+        "SNOWLUMA_RESTART_QUIET_SECONDS",
+        "SNOWLUMA_RESTART_COOLDOWN_SECONDS",
+    ):
+        raw = environment.get(name, "").strip()
+        if raw and not raw.isdigit():
+            raise SetupValidationError(f"{name} 必须是非负整数")
+    interval_raw = environment.get("SNOWLUMA_RESTART_INTERVAL_HOURS", "").strip()
+    if interval_raw:
+        try:
+            interval_val = float(interval_raw)
+        except ValueError:
+            raise SetupValidationError("SNOWLUMA_RESTART_INTERVAL_HOURS 必须是非负数字") from None
+        if not math.isfinite(interval_val) or interval_val < 0:
+            raise SetupValidationError("SNOWLUMA_RESTART_INTERVAL_HOURS 必须是非负数字")
+    reconnect_raw = environment.get("SNOWLUMA_ONEBOT_RECONNECT_INTERVAL_MS", "").strip()
+    if reconnect_raw and (not reconnect_raw.isdigit() or int(reconnect_raw) < 1000):
+        raise SetupValidationError("SNOWLUMA_ONEBOT_RECONNECT_INTERVAL_MS 必须是 >= 1000 的整数")
 
 
 async def apply_pending_plugins(paths: SetupPaths, settings: Settings) -> int:  # noqa: C901
