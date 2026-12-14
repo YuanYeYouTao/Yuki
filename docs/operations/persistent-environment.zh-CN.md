@@ -18,6 +18,16 @@ Compose 服务 `manager` 管理常驻容器 `yuki-environment`，标签为 `io.y
 | `terminal_read` | 按原 `run_id` 和字节游标读进展、退出码及原终态 `completion/artifact`；`wait_seconds` 默认零，只等待观察 |
 | `terminal_control` | `input` 发送原样文本，`interrupt` 发送 SIGINT，`cancel/close` 停止原任务；已写文件保留 |
 
+在有归属的 Work 内，`run_command` 的 `on_finish` 由 Bot 处理，适用于 Yuki 自己的环境。它不改变 Manager 协议或本人电脑的执行方式。
+
+| 选择 | Work 决定完成后 | 适用情形 |
+| --- | --- | --- |
+| `wait` | 等到进程真实退出 | 普通命令默认。需要退出结果的交互式构建也选它 |
+| `keep` | 继续运行，按原 id 读取或控制 | `tty=true` 默认。保留会占用运行资源，用完可手动关闭 |
+| `close` | 所属 Work 完成落库后，按原 id 请求关闭 | 临时交互会话。没有所属 Work 时无法约定随任务关闭 |
+
+明确调用 `wait(for=[{"run": id}])` 仍等这个执行。需要继续输入的交互程序应先提交输入。Work 已完成不代表进程已成功。重启不改变原选择，旧执行不自动关闭。若排队时已经确认取消，Manager 收回准备中的 PTY，不再连接或执行原命令。
+
 执行默认不计时；显式 `timeout_seconds=0` 也不设期限，正值使用指定期限，没有软件最大值。取消一次读取只取消观察，不停止命令。空输出不表示完成，非零退出不撤销此前文件写入；日志轮转会明确标记游标丢失。
 
 Bot 的任务意图、completion、permission 回调与 continuation 使用主库共享 writer，沿原
