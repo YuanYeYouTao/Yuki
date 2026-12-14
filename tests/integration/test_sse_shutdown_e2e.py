@@ -1,9 +1,10 @@
-"""SIGTERM with a Desktop stream and an ordinary request in flight.
+"""SIGTERM and Ctrl+C with a Desktop stream and an ordinary request in flight.
 
 Failure cases, written before the fix:
 - No authenticated initial sync or no live subscriber at signal delivery.
 - HTTP draining waits for the never-ending SSE, preventing lifespan shutdown.
 - Cancelling HTTP work truncates the stream or loses a concurrent response.
+- Ctrl+C re-raises KeyboardInterrupt after draining instead of exiting cleanly.
 - The process exits without unsubscribing or closing its SQLite owner.
 
 Use main.run, NoneBot, Uvicorn and the Client API on a private loopback socket.
@@ -85,6 +86,7 @@ def _serve():
     ApplicationContainer.create = create
     uvicorn.Server.startup = listen
     uvicorn.Server.shutdown = stop
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     main.run()
 
 
@@ -98,8 +100,9 @@ async def _wait_for(path, process):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Unix process signals")
-async def test_sigterm_finishes_live_sse_and_inflight_http(tmp_path, request):
-    artifact = request.config.rootpath / "test-results" / "sse-shutdown.json"
+@pytest.mark.parametrize("stop_signal", [signal.SIGTERM, signal.SIGINT], ids=["sigterm", "sigint"])
+async def test_shutdown_finishes_live_sse_and_inflight_http(tmp_path, request, stop_signal):
+    artifact = request.config.rootpath / "test-results" / f"sse-shutdown-{stop_signal.name}.json"
     artifact.parent.mkdir(exist_ok=True)
     log = tmp_path / "server.log"
     facts = {"eof": False, "shutdown": None}
@@ -138,7 +141,7 @@ async def test_sigterm_finishes_live_sse_and_inflight_http(tmp_path, request):
             try:
                 facts["subscribed"] = await _wait_for(tmp_path / "pending", process)
                 assert facts["subscribed"] == 1
-                process.send_signal(signal.SIGTERM)
+                process.send_signal(stop_signal)
                 result = await task
                 result.raise_for_status()
                 facts["concurrent_http"] = result.json()
@@ -150,7 +153,10 @@ async def test_sigterm_finishes_live_sse_and_inflight_http(tmp_path, request):
             # Keep the client connected through shutdown. Closing it first masks the deadlock.
             async with asyncio.timeout(5):
                 facts["exit"] = await process.wait()
-                assert facts["exit"] in (0, -signal.SIGTERM)
+                if stop_signal == signal.SIGINT:
+                    assert facts["exit"] == 0
+                else:
+                    assert facts["exit"] in (0, -signal.SIGTERM)
                 async for _ in lines:
                     pass
                 facts["eof"] = True
