@@ -162,7 +162,8 @@ async def test_a_larger_profile_installs_in_place_and_a_smaller_one_keeps_softwa
     manager.command = engine.command
     try:
         await manager.apply_programs()
-        assert manager.programs == {"missing": list(MODE_PACKAGES["headless"]), "installed": True}
+        assert manager.programs["installed"]
+        assert set(MODE_PACKAGES["headless"]) <= set(manager.programs["missing"])
         # F20: the shared -desktop image never makes headless report a desktop.
         assert manager.desktop_manifest["browser_mode"] == "headless"
         assert manager.desktop_manifest["desktop"] is False
@@ -256,6 +257,29 @@ async def test_creation_only_limits_are_reported_not_applied(tmp_path, monkeypat
         status = manager.environment_status()
         assert status["recreate_required"] == ["tmp_mib"]
         assert status["storage"]["shared_disk"] is True
+    finally:
+        await manager.close()
+
+
+@pytest.mark.parametrize("mode", ["none", "headless", "headed"])
+async def test_older_environments_add_pdf_tools_once_without_changing_mode(tmp_path, mode):
+    from yuki.sandbox.environment_programs import wanted
+
+    old_tools = [{"name": name, "version": "1"} for name in wanted(mode) if name != "poppler-utils"]
+    engine = Engine(manifest=old_tools, install_code=100)
+    manager = manager_at(tmp_path, browser_mode=mode)
+    manager.command = engine.command
+    try:
+        await manager.apply_programs()
+        assert manager.programs["missing"] == ["poppler-utils"]
+        assert not manager.programs["installed"]
+        assert manager.desktop_manifest["browser_mode"] == mode
+        engine.install_code = 0
+        await manager.apply_programs()
+        assert "poppler-utils" in {tool["name"] for tool in engine.manifest}
+        engine.calls.clear()
+        await manager.apply_programs()
+        assert not [call for call in engine.calls if "--user" in call]
     finally:
         await manager.close()
 

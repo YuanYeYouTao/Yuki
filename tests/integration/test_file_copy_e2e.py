@@ -28,6 +28,7 @@ from tests.integration.test_external_agent_bridge import bridge as bridge
 from tests.integration.test_local_device_transport import actual_connector
 from tests.support.event_seed import seed_scoped_event
 from tests.support.service_dependencies import tool_dependencies
+from tests.support.workspace_snapshots import snapshot_bytes
 from yuki_agent_connector import PROTOCOL_VERSION
 from yuki_agent_connector import __version__ as connector_version
 
@@ -364,6 +365,53 @@ async def test_file_copy_to_actual_connector(bridge, tmp_path, monkeypatch):
                     receipt=result,
                 )
 
+                # A sent image must keep its actual slot and version for both
+                # visual inspection and copy. A stale version cannot be used.
+                snapshot = snapshot_bytes(store, "image.png", attachment)
+                image = {"artifact_id": snapshot["artifact_id"], "version": sha(attachment)}
+                sent = await seed_scoped_event(
+                    bridge.env.service.writer,
+                    scope=ConversationScope.group("80001", "20001"),
+                    origin_key="sent-photos",
+                    sender_user_id="80001",
+                    direction="outbound",
+                    content="两张图",
+                    segments=(
+                        {"type": "text", "data": {"text": "两张图"}},
+                        {"type": "image", "data": {**image, "version": "0" * 64}},
+                        {"type": "image", "data": image},
+                    ),
+                )
+                photo = {"event_id": sent.event.id, "attachment": 1}
+                viewed = await workspace.execute("view_file", photo)
+                assert viewed["sha256"] == sha(attachment) and viewed.images
+                assert viewed.images[0].artifact_id == snapshot["artifact_id"]
+                await workspace.validate_images(viewed.images)
+                bad = {**photo, "attachment": 0}
+                with pytest.raises(WorkspaceError, match="version"):
+                    await workspace.execute("view_file", bad)
+                with pytest.raises(WorkspaceError, match="version"):
+                    await service({**bad, "destination": "bad.png"}, "stale-image")
+                assert not (manager.files.root / "bad.png").exists()
+                photo_target = device_root / "sent.png"
+                sent_copy = await call(
+                    {**photo, "destination": str(photo_target), "to_device": device_id},
+                    "sent-computer",
+                )
+                assert photo_target.read_bytes() == attachment
+                local_photo = {**photo, "destination": "copies/sent.png"}
+                local_copy = await service(local_photo, "sent-environment")
+                saved_photo = manager.files.root / "copies/sent.png"
+                assert saved_photo.read_bytes() == attachment
+                saved_photo.write_bytes(b"edited")
+                record(
+                    "sent_attachment",
+                    source=photo,
+                    view=viewed["sha256"],
+                    computer=sent_copy,
+                    environment=local_copy,
+                )
+
                 # 2. Replay after success reads no source and leaves the target alone.
                 report = sources["report.md"]
                 path_target = device_root / "path-report.md"
@@ -378,6 +426,8 @@ async def test_file_copy_to_actual_connector(bridge, tmp_path, monkeypatch):
                     patch.setattr(client, "stream", no_source)
                     patch.setattr(store, "open_blob", no_source)
                     patch.setattr(media, "authorized_path", no_source)
+                    assert await service(local_photo, "sent-environment") == local_copy
+                    assert saved_photo.read_bytes() == b"edited"
                     replay_path = await service(
                         {
                             "path": "src/report.md",

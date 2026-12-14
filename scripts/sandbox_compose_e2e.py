@@ -46,6 +46,24 @@ with socket.socket(socket.AF_UNIX) as connection:
 print(reply.decode())
 """
 
+# A PDF with a UTF-16BE ActualText span. The lite image needs no CJK fonts or network.
+PDF_EXTRACT = """python - <<'PY' | pdftotext -enc UTF-8 - -
+import io, sys
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, NameObject, read_object
+
+writer = PdfWriter()
+page = writer.add_blank_page(120, 50)
+font = b"<< /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>"
+page[NameObject("/Resources")] = read_object(io.BytesIO(font), None)
+text = DecodedStreamObject()
+text.set_data(b"/Span << /ActualText <FEFF4E2D6587> >> BDC BT /F 12 Tf 5 20 Td (ZH) Tj ET EMC")
+page.replace_contents(text)
+pdf = io.BytesIO()
+writer.write(pdf)
+sys.stdout.buffer.write(pdf.getvalue())
+PY"""
+
 
 # A DNS-over-TLS forwarder for hosts whose own resolver hands out fake-ip addresses
 # (which the environment's firewall drops as non-public), run as an environment service.
@@ -620,6 +638,10 @@ def main() -> int:
     expect(result["status"] == "succeeded" and "yuki" in result["output"], f"terminal: {result}")
     first_run = result["run_id"]
     deployment.record("terminal", result=result)
+
+    result = deployment.terminal(PDF_EXTRACT)
+    deployment.record("pdf_text", result=result)
+    expect(result["status"] == "succeeded" and result["output"].strip() == "中文", str(result))
 
     # F7: public egress works; the host (bridge gateway) and private ranges do not.
     # The environment's default gateway is the host's address on the egress bridge.
