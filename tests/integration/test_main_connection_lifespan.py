@@ -1,6 +1,8 @@
 """NoneBot owns its shielded connection hooks until its lifespan has exited."""
 
 import asyncio
+import json
+from pathlib import Path
 
 import pytest
 from nonebot.adapters.onebot.v11 import ActionFailed, Bot
@@ -332,3 +334,64 @@ async def test_cleanup_failure_preserves_original_lifespan_error_and_releases_lo
         lock.acquire()
     finally:
         lock.release()
+
+
+# A failed route probe must still let an independently bound QQ connection
+# consult its own history. The probe error must remain visible to NoneBot.
+# If that socket retired during the probe or never had a Presence, it must
+# not acquire recovery work. Normal connections keep reconciliation first.
+@pytest.mark.parametrize("state", ["live", "probe_failed", "retired", "unbound"])
+async def test_reconnect_history_uses_bound_handle_even_when_route_probe_fails(
+    database, monkeypatch, state
+):
+    presence_id, _ = await seed(database)
+    driver, container, settings = stack(database, monkeypatch)
+    main.bootstrap(settings)
+    adapter = driver._adapters[SnowLumaOneBotAdapter.get_name()]
+    bot = Bot(adapter, "8009" if state == "unbound" else "8000")
+    error = TimeoutError("synthetic membership timeout")
+    completed = []
+    recovery = []
+    change = container.route_monitor.on_connection_change
+    schedule = container.onebot_catchup.schedule
+
+    async def probe():
+        if state == "live":
+            result = await change()
+            completed.append("reconciled")
+            return result
+        if state == "retired":
+            container.gateway_registry.disconnect(bot)
+        completed.append("probe_failed")
+        raise error
+
+    def observe(handle, **kwargs):
+        task = schedule(handle, **kwargs)
+        if task is not None:
+            assert handle is bot
+            completed.append("catchup")
+            recovery.append(task)
+        return task
+
+    monkeypatch.setattr(container.route_monitor, "on_connection_change", probe)
+    monkeypatch.setattr(container.onebot_catchup, "schedule", observe)
+    async with driver.server_app.router.lifespan_context(driver.server_app):
+        container.gateway_registry.connect(bot, provider_id="snowluma")
+        (hook,) = driver._bot_connection_hook
+        if state == "live":
+            await hook.call(bot)
+        else:
+            with pytest.raises(TimeoutError) as caught:
+                await hook.call(bot)
+            assert caught.value is error
+        if state in ("live", "probe_failed"):
+            assert completed == ["reconciled" if state == "live" else "probe_failed", "catchup"]
+            (task,) = recovery
+            report = await task
+            assert report.presence_id == presence_id
+        else:
+            assert not recovery
+        container.gateway_registry.disconnect(bot)
+    path = Path("test-results") / "qq-hook-recovery"
+    path.mkdir(parents=True, exist_ok=True)
+    (path / f"{state}.json").write_text(json.dumps(completed), encoding="utf-8")

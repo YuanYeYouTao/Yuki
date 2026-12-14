@@ -91,9 +91,12 @@ def bootstrap(settings: Settings | None = None) -> None:  # noqa: C901
                 external_account_id=str(bot.self_id),
                 presence_id=presence_id,
             )
-        await container.route_monitor.on_connection_change()
-        if presence_id is not None:
-            container.onebot_catchup.schedule(bot, presence_id=presence_id)
+        # A failed route probe doesn't invalidate this connection's history.
+        try:
+            await container.route_monitor.on_connection_change()
+        finally:
+            if presence_id is not None:
+                container.onebot_catchup.schedule(bot, presence_id=presence_id)
 
     @driver.on_bot_disconnect
     async def _on_bot_disconnect(bot: Bot) -> None:

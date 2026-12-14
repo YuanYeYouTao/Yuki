@@ -16,12 +16,14 @@ from uuid import uuid4
 
 from nonebot.adapters.onebot.v11 import ActionFailed
 
+from yuki.adapters.onebot.address import QQ_ADDRESS
 from yuki.adapters.onebot.lifecycle import process_onebot_monitor
 from yuki.adapters.onebot.normalizer import forward_nodes
 from yuki.adapters.onebot.sender import parse_onebot_send_receipt
 from yuki.domain.conversations import ConversationScope
 from yuki.gateway.social import (
     ForwardNode,
+    MembershipAddressUnavailable,
     TransportEffectError,
     TransportMention,
     TransportMessage,
@@ -188,6 +190,8 @@ class OneBotSocialOperations:
         await cast(Any, handle).call_api("delete_msg", message_id=reference)
 
     async def is_member(self, handle: object, space: str, account: str) -> bool:
+        if not re.match(QQ_ADDRESS, space):
+            raise MembershipAddressUnavailable("group_address_unavailable")
         try:
             result = await cast(Any, handle).call_api(
                 "get_group_member_info", group_id=int(space), user_id=int(account), no_cache=True

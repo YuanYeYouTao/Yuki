@@ -149,6 +149,10 @@ class TransportEffectError(Exception):
         self.uncertain = uncertain
 
 
+class MembershipAddressUnavailable(Exception):
+    """The platform cannot address this membership query. Membership is unknown."""
+
+
 class PlatformSocialOperations(Protocol):
     def native_reference_namespace(
         self, *, account_id: str, scope: ConversationScope
