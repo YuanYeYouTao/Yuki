@@ -74,7 +74,7 @@ async def test_incremental_clusters_skip_unchanged_facts_and_keep_changed_neighb
 
 
 def original_groups(planner, loaded, checkpoints, incremental):
-    """The former dense-pair algorithm is a fixed behavioral oracle.
+    """A dense-pair reference for the sparse planner.
 
     Seeds come only from changed facts and grouping stops once none remains; in full
     mode every fact is changed, so full mode is the former algorithm unchanged.
