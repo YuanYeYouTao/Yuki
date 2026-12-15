@@ -885,4 +885,4 @@ Provider 实际返回的可读思考、重试与单项工具结果。逻辑 turn
 
 LENGTH 截断保留已付费响应并以 incomplete 失败收尾，不自动购买下一轮纠正请求；截断的本地工具调用不执行，先配对 non-execution 回执并保存 `paired`，明确 resume 时模型能看到回执再继续。受支持的 Provider pause 仍按原 checkpoint 续接。
 
-Provider 失败只在上游确定未受理时由 WorkScheduler 按 2/10/30 秒重排（连接失败、连接池等待、代理拒绝、429、5xx 除 504，备用链各跳合计），没有经验次数上限，因为这些请求不计费。可能已受理的结果未知（读超时、504、回复中途断开）与进程崩溃同样处理：journal 停在 `dispatched`，Work 以原分类码进入 failed，不重买丢失的响应。已付费的确定失败（Gemini `MALFORMED_FUNCTION_CALL`、截断）同样失败收尾，journal 为 `paired`，可明确沿原 ID 继续；结果未知的 Work 与崩溃后相同，要有新的业务输入才沿新链继续。failed 根 Work 由看门狗报告（#789）。
+Provider 失败只在上游确定未受理时由 WorkScheduler 按 2/10/30 秒重排（连接失败、连接池等待、代理拒绝、429 限流（额度耗尽除外）、5xx 除 504，备用链各跳合计），没有经验次数上限，因为这些请求不计费。可能已受理的结果未知（读超时、504、回复中途断开）与进程崩溃同样处理：journal 停在 `dispatched`，随该请求发出的已 staged 输入记为 consumed（留在账本里作为任务资料，不再算新输入重开 Work），Work 以原分类码进入 failed，不重买丢失的响应。已付费的确定失败（Gemini `MALFORMED_FUNCTION_CALL`、截断）同样失败收尾，journal 为 `paired`，可明确沿原 ID 继续；结果未知的 Work 与崩溃后相同，要有新的业务输入才沿新链继续。failed 根 Work 由看门狗报告（#789）。

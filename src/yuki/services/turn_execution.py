@@ -696,6 +696,12 @@ class TurnExecution:
             self.runner._record_failure_usage(
                 self.tools, tool_calls=self.state.calls_used, model_requests=request_index + 1
             )
+            unknown = not isinstance(exc, RequestCancelledError) and provider_may_have_accepted(exc)
+            if unknown and self.state.control is not None:
+                # The staged inputs rode the possibly accepted request. They stay in the
+                # ledger as material; left staged they would reopen the failed Work and
+                # be sent again on a new chain, without end.
+                await self.state.control.confirm_inputs()
             physical_count = exc.diagnostics.get("physical_request_count")
             if (
                 prepared_request is not None
@@ -708,7 +714,7 @@ class TurnExecution:
                 ) from exc
             if (
                 not isinstance(exc, RequestCancelledError)
-                and not provider_may_have_accepted(exc)
+                and not unknown
                 and self.state.control is not None
                 and self.state.control.session is not None
             ):
