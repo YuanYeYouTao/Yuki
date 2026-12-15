@@ -11,14 +11,18 @@ from typing import Any
 import aiosqlite
 
 
-class RollbackOnCloseConnection(sqlite3.Connection):
-    """Closing releases this connection's statements and transaction before the handle.
+class CursorClosingConnection(sqlite3.Connection):
+    """Closing closes this connection's cursors first, so the native close is real.
 
-    CPython 3.12's legacy transaction control closes without ROLLBACK, and a cancelled
-    statement stays unfinalized: SQLAlchemy invalidates without closing the cursor and
-    the cancellation traceback keeps it. ``sqlite3_close_v2`` then leaves a zombie that
-    holds the transaction and its locks until that cursor is collected. ROLLBACK keeps
-    the read transaction of a still-active statement, so open cursors are closed first.
+    An unfinalized statement makes ``sqlite3_close_v2`` leave a zombie handle that keeps
+    its transaction and locks until the statement is finalized. A cancelled statement is
+    left that way: SQLAlchemy invalidates without closing the cursor, and the
+    cancellation traceback keeps it. With the cursors closed the handle really closes,
+    and SQLite rolls back the unfinished transaction itself.
+
+    Only cursors made through ``cursor()`` are tracked: the C shortcuts ``execute``,
+    ``executemany`` and ``executescript`` bypass that method, and Database has no such
+    caller.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -31,13 +35,9 @@ class RollbackOnCloseConnection(sqlite3.Connection):
         return cursor
 
     def close(self) -> None:
-        try:
-            for cursor in self._cursors:
-                cursor.close()
-            if self.in_transaction:
-                self.rollback()
-        finally:
-            super().close()
+        for cursor in self._cursors:
+            cursor.close()
+        super().close()
 
 
 class SQLiteConnection(aiosqlite.Connection):

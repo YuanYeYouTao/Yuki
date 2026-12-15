@@ -19,7 +19,7 @@ from yuki.persistence.database import (
     write_failure_retryable,
     write_failure_uncertain,
 )
-from yuki.persistence.sqlite_connection import RollbackOnCloseConnection
+from yuki.persistence.sqlite_connection import CursorClosingConnection
 
 
 class ProbeBase(DeclarativeBase):
@@ -263,7 +263,7 @@ async def physical_db(tmp_path, monkeypatch):
     )
     connect = sqlite3.connect
 
-    class PhysicalConnection(RollbackOnCloseConnection):
+    class PhysicalConnection(CursorClosingConnection):
         def close(self):
             if control.block:
                 control.entered.set()

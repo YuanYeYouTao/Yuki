@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import (
 from yuki.persistence.commit_hints import CommitHints
 from yuki.persistence.history_search_index import CREATE_HISTORY_FTS, DELETE_HISTORY_TRIGGER
 from yuki.persistence.metadata import Base
-from yuki.persistence.sqlite_connection import RollbackOnCloseConnection, SQLiteConnection
+from yuki.persistence.sqlite_connection import CursorClosingConnection, SQLiteConnection
 from yuki.persistence.sqlite_diagnostics import install_sqlite_diagnostics
 from yuki.persistence.vec1 import load_vec1
 from yuki.runtime import work_schema_v1 as _work_schema
@@ -134,7 +134,7 @@ class Database:
     async def _connect_sqlite(self) -> SQLiteConnection:
         args, options = self.engine.sync_engine.dialect.create_connect_args(self.engine.url)
         driver = SQLiteConnection(
-            lambda: sqlite3.connect(args[0], factory=RollbackOnCloseConnection, **options)
+            lambda: sqlite3.connect(args[0], factory=CursorClosingConnection, **options)
         )
         try:
             _, cancellation = await _complete(driver)
