@@ -6,6 +6,8 @@ import asyncio
 class CommitHints:
     def __init__(self) -> None:
         self._closed = False
+        # Counts publishes; a read started after generation N saw every change hinted by N.
+        self.generation = 0
         self.subscribers: set[asyncio.Queue[bool]] = set()
 
     def subscribe(self) -> asyncio.Queue[bool]:
@@ -20,6 +22,7 @@ class CommitHints:
         self.subscribers.discard(queue)
 
     def publish(self) -> None:
+        self.generation += 1
         for queue in tuple(self.subscribers):
             if queue.full():
                 # A lost final hint must disconnect even if no later commit occurs.

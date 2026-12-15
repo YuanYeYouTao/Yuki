@@ -30,6 +30,7 @@ from websockets.asyncio.client import connect
 
 from yuki import main
 from yuki.application.lifecycle import LifecycleRegistry
+from yuki.client_api.identity import ClientPrincipal
 from yuki.client_api.views import ClientViews
 from yuki.container import ApplicationContainer
 from yuki.persistence.database import Database
@@ -53,7 +54,7 @@ def _serve():
 
     async def create(settings):
         db = Database(settings.database_url)
-        principal = SimpleNamespace(device_id="test-device")
+        principal = ClientPrincipal("test-device", *("test",) * 6)
         identity = SimpleNamespace(database=db, authenticate=AsyncMock(return_value=principal))
         views = ClientViews(identity, None)
         views.sync = AsyncMock(return_value={"conversations": [], "works": [], "activity": []})
