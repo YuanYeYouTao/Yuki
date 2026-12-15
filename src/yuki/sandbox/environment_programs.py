@@ -58,6 +58,18 @@ def apt(*arguments: str) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
+    import fcntl
+
+    # A docker exec may outlive its Manager. The next installer must see its record
+    # before selecting packages, and the two cannot share apt's scratch lists.
+    MANIFEST.parent.mkdir(parents=True, exist_ok=True)
+    with MANIFEST.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        install(argv)
+    return 0
+
+
+def install(argv: list[str]) -> None:
     mode, *extra = argv
     # A profile upgrade must not reinstall a previously supplied tool the user removed.
     tools: dict[str, str] = {}
@@ -66,31 +78,36 @@ def main(argv: list[str]) -> int:
             item["name"]: item["version"] for item in json.loads(MANIFEST.read_text())["tools"]
         }
     packages = [name for name in wanted(mode, extra) if name not in tools]
-    if packages:
-        environment = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
-        subprocess.run(apt("update", "-qq"), check=True, env=environment)
+    if not packages:
+        return
+    environment = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
+    subprocess.run(apt("update", "-qq"), check=True, env=environment)
+    # apt rejects the entire transaction if one package is missing. Publish the
+    # profile upgrade first, even if the optional document tools cannot be fetched.
+    for batch in (
+        [package for package in packages if package not in DOCUMENT_TOOLS],
+        [package for package in packages if package in DOCUMENT_TOOLS],
+    ):
+        if not batch:
+            continue
         subprocess.run(
-            apt("install", "-y", "-qq", "--no-install-recommends", "--", *packages),
+            apt("install", "-y", "-qq", "--no-install-recommends", "--", *batch),
             check=True,
             env=environment,
         )
-        for entry in Path("/var/lib/apt/lists").iterdir():
-            if entry.is_dir() and not entry.is_symlink():
-                shutil.rmtree(entry)
-            else:
-                entry.unlink()
-    for package in packages:
-        tools[package] = subprocess.check_output(
-            ["dpkg-query", "-W", "-f=${Version}", package], text=True
-        ).strip()
-    MANIFEST.parent.mkdir(parents=True, exist_ok=True)
-    MANIFEST.write_text(
-        json.dumps(
-            {"tools": [{"name": name, "version": version} for name, version in tools.items()]},
-            ensure_ascii=False,
-        )
-    )
-    return 0
+        for package in batch:
+            tools[package] = subprocess.check_output(
+                ["dpkg-query", "-W", "-f=${Version}", package], text=True
+            ).strip()
+        pending = MANIFEST.with_suffix(".tmp")
+        records = [{"name": name, "version": version} for name, version in tools.items()]
+        pending.write_text(json.dumps({"tools": records}, ensure_ascii=False))
+        pending.replace(MANIFEST)
+    for entry in Path("/var/lib/apt/lists").iterdir():
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
 
 
 if __name__ == "__main__":

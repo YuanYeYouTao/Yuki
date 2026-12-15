@@ -12,7 +12,7 @@ The Compose service `manager` owns the long-lived container `yuki-environment`, 
 
 Commands run as root **inside the environment**, with `HOME=/home/yuki`. Bash, Python, Node.js, Git, curl, jq, rg, archive and compilation tools are preinstalled. Shell commands, apt, pip/npm and ordinary environment file operations use the terminal directly. The pip user base, npm prefix and caches retain the original home. Environment root does not expose host Docker control, Bot databases or credentials.
 
-All profiles include `poppler-utils`. Run `pdftotext -enc UTF-8 input.pdf -` in the terminal to extract a PDF's text layer. Image-only scans need separate OCR. On upgrade, Manager installs the package in the background if missing from the installation record and reports the result in `environment_status.programs`. A failed installation leaves existing desktop and browser modes available.
+All profiles include `poppler-utils`. Run `pdftotext -enc UTF-8 input.pdf -` in the terminal to extract a PDF's text layer. Image-only scans need separate OCR. On upgrade, Manager installs and records the missing profile packages before installing the PDF tools separately. If the PDF installation fails, the new desktop or browser mode remains available. See `environment_status.programs` for the failure details.
 
 | Tool | Behavior |
 | --- | --- |
@@ -125,7 +125,7 @@ To change profile, edit `YUKI_SANDBOX_PROFILE` in `.env` and run `docker compose
 
 The runtime `YUKI_SANDBOX_RUNTIME` is written at first install as `runsc` or `runc`, depending on whether Docker has registered runsc with `--overlay2=none`, and is kept afterwards; it never switches implicitly from gVisor to runc. If runsc is configured but Docker lacks it, Manager reports `gvisor_unavailable`; if runsc lacks `--overlay2=none`, it reports `gvisor_overlay_unsupported` (otherwise installs inside the environment would not reach the Docker layer and checkpoints would lose software).
 
-Manager installs only packages absent from its provisioning record, so adding a new component does not reinstall the entire default set. Chromium that Yuki has uninstalled stays uninstalled. Desktop capability does not depend on Chromium; browser actions check for its executable.
+Manager installs only packages absent from its provisioning record. Installers run one at a time inside the environment and replace the record atomically after each successful batch. If Manager restarts during an installation, the next installer waits for the previous one to finish before checking for missing packages. Chromium that Yuki has uninstalled stays uninstalled. Desktop capability does not depend on Chromium. Browser actions check for its executable.
 
 ### Code files
 

@@ -12,7 +12,7 @@ Compose 服务 `manager` 管理常驻容器 `yuki-environment`，标签为 `io.y
 
 环境内执行身份为 root，`HOME=/home/yuki`。Bash、Python、Node.js、Git、curl、jq、rg、压缩和编译工具已预装；apt、pip/npm、任意 shell 和环境内文件操作直接通过终端完成。pip user base、npm prefix 和缓存保留原家目录。环境内管理员能力不提供宿主 Docker 控制、Bot 数据库或凭据。
 
-三档环境均预装 `poppler-utils`。在终端执行 `pdftotext -enc UTF-8 input.pdf -` 可提取 PDF 文本层，纯扫描件需要另做 OCR。升级已有环境时，Manager 按安装记录在后台补装，结果见 `environment_status.programs`。补装失败不改变桌面或浏览器模式。
+三档环境均预装 `poppler-utils`。在终端执行 `pdftotext -enc UTF-8 input.pdf -` 可提取 PDF 文本层，纯扫描件需要另做 OCR。升级已有环境时，Manager 先安装并记录缺少的档位软件，再单独补装 PDF 工具。即便后一步失败，新装的桌面或浏览器仍可用，失败详情见 `environment_status.programs`。
 
 | 工具 | 行为 |
 | --- | --- |
@@ -133,7 +133,7 @@ sh install.sh --dir ~/yuki --yes --profile lite --answers model.json   # 无交�
 
 运行时 `YUKI_SANDBOX_RUNTIME` 在首次安装时按 Docker 是否注册了带 `--overlay2=none` 的 runsc 写成 `runsc` 或 `runc`，之后保持，不会隐式从 gVisor 换成 runc。配置 runsc 但 Docker 没有时报 `gvisor_unavailable`；runsc 缺 `--overlay2=none` 时报 `gvisor_overlay_unsupported`（否则环境内安装不进 Docker 层，检查点会丢软件）。
 
-Manager 只补装安装记录中尚未提供的软件包，不会因为补装另一个组件而重新安装整套默认软件。已自行卸载的 Chromium 保持卸载；桌面能力不以 Chromium 为前提，浏览器操作按实际可执行文件报告可用性。
+Manager 只补装安装记录中尚未提供的软件包。环境内的补装脚本串行执行，每批成功后原子替换安装记录。Manager 重启时，仍在运行的上一批会先写完记录，下一批再按缺项安装。已自行卸载的 Chromium 保持卸载。桌面能力不以 Chromium 为前提，浏览器操作按实际可执行文件报告可用性。
 
 ### 代码文件
 
