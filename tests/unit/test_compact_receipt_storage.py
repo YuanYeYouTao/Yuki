@@ -10,6 +10,14 @@ Failure cases written before the storage change:
 - a known invalid checkpoint must still be reused for the same candidate;
 - receipts written by the previous full-state format must keep restoring;
 - none of this may change the request that is sent to the model afterwards.
+
+Restore stamps the runtime context with the absolute time it was prepared at, so the
+legacy/current comparison needs one clock (written before the clock change):
+
+- R1 two restores that straddle a second boundary must still restore the same transcript
+  when the prepare clock is frozen;
+- R2 the frozen clock must still stamp ``current_time`` into the restored runtime context,
+  so freezing cannot hide the field.
 """
 
 import copy
@@ -34,6 +42,7 @@ from yuki.model_runtime.models import ModelExecutionPriority
 from yuki.runtime.work_journal import JournalUnavailable, decode_transcript, encode_transcript
 from yuki.services.context_compaction import CompactReceipt, compacted_transcript
 from yuki.services.turn_execution import TurnExecution
+from yuki.time.formatting import runtime_current_time
 from yuki.web.models import WebMode
 
 PHASE_FACT_KEYS = {"phase", "ordinal", "source_revision", "privacy_generation"}
@@ -222,6 +231,14 @@ async def test_legacy_full_receipts_restore_the_same_transcript(
         database, context, runtime.actor_user_id, "event:legacy-format", legacy_states
     )
     monkeypatch.undo()
+    frozen = datetime.now(UTC)
+
+    class FrozenClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen
+
+    monkeypatch.setattr("yuki.services.turn_execution.datetime", FrozenClock)
 
     async def restore(execution_id):
         recovered = TurnExecution(
@@ -233,6 +250,8 @@ async def test_legacy_full_receipts_restore_the_same_transcript(
     legacy = await restore("event:legacy-format")
     current = await restore("event:current-format")
     assert current == legacy
+    stamp = f'"current_time":"{runtime_current_time(frozen)}"'
+    assert any(stamp in (message["content"] or "") for message in current[0]["messages"])
     assert len(provider.requests) == 1
     rows = await _rows(database, "event:current-format")
     assert set(rows["paired"]) <= PHASE_FACT_KEYS
