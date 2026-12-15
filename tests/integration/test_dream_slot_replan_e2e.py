@@ -43,6 +43,7 @@ import pytest
 from sqlalchemy import event, select
 from tests.integration.test_memory_extraction_tightening_e2e import (
     _keep_all,
+    _OrthogonalEmbedding,
     _pending_facts,
     _scheduled_dream,
 )
@@ -162,7 +163,7 @@ def _artifact(case: str, payload: dict[str, Any]) -> Path:
 
 async def _stack(scene: ResidentScene, facts: int) -> _Observed:
     await _pending_facts(scene, facts)
-    repository, service, _worker = await _scheduled_dream(scene)
+    repository, service, _worker = await _scheduled_dream(scene, _OrthogonalEmbedding())
     scene.dream_responder = _keep_all
     scene.selection_responder = lambda request: json.dumps({"selected": []})
     return _Observed(scene, repository, service)
