@@ -27,7 +27,12 @@ R7  a local tool call truncated by the output limit is answered by an automatica
     paid incomplete response ending as a real failure like text-only truncation;
 R8  any of the stopping cases loses the original receipts: the truncated call must keep
     its non-execution receipt in the ``paired`` journal and never execute, and the
-    request budget must count exactly the requests actually sent.
+    request budget must count exactly the requests actually sent;
+R9  (review) the unknown request carried a staged mailbox input: leaving it ``staged``
+    makes the failed Work reopen ``queued`` at once (``work_input_arrived``,
+    ``not_before`` 0) and the lost-response chain sends the same input again, so a
+    stably timing-out provider is re-bought without end and without backoff. The input
+    rode the lost request; it must stay in the ledger as material, not reopen the Work.
 """
 
 from __future__ import annotations
@@ -62,8 +67,9 @@ from yuki.model_runtime.routes import ModelRouter
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_journal import JournalUnavailable
+from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_repository import WorkRepository
-from yuki.runtime.work_schema_v1 import journal
+from yuki.runtime.work_schema_v1 import inputs, journal
 from yuki.services.agent_runner import AgentRuntime
 
 ARTIFACT = Path(__file__).resolve().parents[2] / "test-results" / "work-paid-retry-e2e.json"
@@ -161,6 +167,7 @@ class _Upstream:
     def __init__(self, replies: list[Reply]) -> None:
         self.replies = list(replies)
         self.requests = 0
+        self.bodies: list[bytes] = []
 
     async def handle(self, reader, writer):
         try:
@@ -171,7 +178,7 @@ class _Upstream:
                     for line in head.split(b"\r\n")
                     if line.lower().startswith(b"content-length:")
                 )
-                await reader.readexactly(length)
+                self.bodies.append(await reader.readexactly(length))
                 status, reply, mode = self.replies[min(self.requests, len(self.replies) - 1)]
                 self.requests += 1
                 body = json.dumps(reply).encode()
@@ -210,21 +217,20 @@ def _profile(identity: str, protocol: str, port: int, **fields: Any) -> ModelPro
     return ModelProfile(**values)
 
 
-async def _run_work(database, tmp_path, profiles: list[ModelProfile], name: str):
-    """One real Main activation of an accepted Work; returns its recorded exit facts."""
+async def _run_work(
+    database,
+    tmp_path,
+    profiles: list[ModelProfile],
+    name: str,
+    *,
+    mailbox: str | None = None,
+):
+    """One real Main activation of an accepted Work; returns its recorded exit facts.
+
+    ``mailbox`` puts one ready business message in the Work before it runs.
+    """
     env = await social_env(database, tmp_path)
     repository = WorkRepository(database)
-    lease = await repository.acquire(env.context.conversation_id, 1)
-
-    async def validate():
-        assert await repository.valid(lease)
-
-    control = WorkControl(
-        repository, lease, name, message_source(), validate, deployment=WorkDeployment()
-    )
-    control.current = await repository.accept(
-        lease, source_key=name, source=control.source, goal="write the fixture"
-    )
     harness = build_harness(database, make_settings(database.url), FakeLLMProvider())
     chat = harness.processor._chat
     pool = ModelClientPool(secret_overrides={KEY_ENV: "synthetic"})
@@ -246,50 +252,84 @@ async def _run_work(database, tmp_path, profiles: list[ModelProfile], name: str)
     )
     backend = StubAgentBackend()
     backend.execute_call = AsyncMock(side_effect=AssertionError("no tool execution"))
-    runtime = AgentRuntime(
-        origin=TurnOrigin.USER_MESSAGE,
-        actor_user_id="1001",
-        actor_is_superuser=False,
-        conversation_key=name,
-        current_group_id=None,
-        bot_user_id="9999",
-        gateway=None,
-        runtime_config=await chat._runtime_config.snapshot(),
-        allowed_capabilities=frozenset(),
-        fixed_tools=(ChatTool("write_fixture", "write", {"type": "object"}),),
-        work_control=control,
-    )
-    try:
+    runtime_config = await chat._runtime_config.snapshot()
+
+    async def activation():
+        lease = await repository.acquire(env.context.conversation_id, 1)
+
+        async def validate():
+            assert await repository.valid(lease)
+
+        control = WorkControl(
+            repository, lease, name, message_source(), validate, deployment=WorkDeployment()
+        )
+        control.current = await repository.accept(
+            lease, source_key=name, source=control.source, goal="write the fixture"
+        )
+        if mailbox is not None:
+            await repository.enqueue(
+                lease.conversation_id,
+                lease.generation,
+                f"{name}:mailbox",
+                kind="message",
+                work_id=control.current["id"],
+                payload={"text": mailbox},
+            )
+        runtime = AgentRuntime(
+            origin=TurnOrigin.USER_MESSAGE,
+            actor_user_id="1001",
+            actor_is_superuser=False,
+            conversation_key=name,
+            current_group_id=None,
+            bot_user_id="9999",
+            gateway=None,
+            runtime_config=runtime_config,
+            allowed_capabilities=frozenset(),
+            fixed_tools=(ChatTool("write_fixture", "write", {"type": "object"}),),
+            work_control=control,
+        )
         result = await chat.runtime.runner.run(
             (ChatMessage("system", "fixed"), ChatMessage("user", "write the fixture")),
             runtime,
             backend,
         )
+        return lease, control, result
+
+    try:
+        lease, control, result = await activation()
+        identity = control.current["id"]
+        persisted = await repository.get(identity)
+        async with database.read_session() as reader:
+            row = (
+                (await reader.execute(select(journal).where(journal.c.work_id == identity)))
+                .mappings()
+                .first()
+            )
+            mailbox_states = list(
+                await reader.scalars(
+                    select(inputs.c.state).where(inputs.c.work_id == identity).order_by(inputs.c.id)
+                )
+            )
+            not_before = await reader.scalar(
+                select(recovery.c.not_before).where(recovery.c.work_id == identity)
+            )
+        cold, hydrated = "loadable", ""
+        try:
+            snapshot = await control.session.journal.load(lease, identity, control.session.contract)
+            hydrated = snapshot.record["payload_json"] if snapshot.record else ""
+        except JournalUnavailable as exc:
+            cold = str(exc)
+        await repository.release(lease)
     finally:
         await pool.close()
     backend.execute_call.assert_not_awaited()
-    persisted = await repository.get(control.current["id"])
-    async with database.read_session() as reader:
-        row = (
-            (await reader.execute(select(journal).where(journal.c.work_id == persisted["id"])))
-            .mappings()
-            .first()
-        )
-    cold, hydrated = "loadable", ""
-    try:
-        snapshot = await control.session.journal.load(
-            lease, persisted["id"], control.session.contract
-        )
-        hydrated = snapshot.record["payload_json"] if snapshot.record else ""
-    except JournalUnavailable as exc:
-        cold = str(exc)
-    await repository.release(lease)
     # Before #789 a truncated call bought a correction request and completed.
     failure = result.outcome.failure if result.outcome is not None else None
     return {
         "failure_code": failure.code if failure else None,
         "retryable": failure.retryable if failure else None,
         "work_state": persisted["state"],
+        "work_reason": persisted["reason"],
         "result_state": result.work_state,
         "journal_phase": row["phase"],
         "journal_receipt_kept": "provider_response_incomplete" in hydrated,
@@ -298,6 +338,8 @@ async def _run_work(database, tmp_path, profiles: list[ModelProfile], name: str)
             failure.diagnostics.get("physical_request_count") if failure else None
         ),
         "cold_load": cold,
+        "mailbox_states": mailbox_states,
+        "immediate_retry": persisted["state"] == "queued" and not not_before,
     }
 
 
@@ -420,3 +462,27 @@ async def test_truncated_tool_call_buys_no_correction_request(database, tmp_path
     assert facts["work_state"] == facts["result_state"] == "failed"
     assert facts["journal_phase"] == "paired" and facts["journal_receipt_kept"] is True
     assert facts["cold_load"] == "loadable"
+
+
+async def test_unknown_outcome_with_mailbox_input_does_not_reopen(database, tmp_path):
+    """R9: the input that rode the lost request stays material, not a new arrival."""
+    upstream, server, port = await _serve([CUT])
+    try:
+        facts = await _run_work(
+            database,
+            tmp_path,
+            [_profile("e2e-chat", "chat_completions", port)],
+            "mailbox",
+            mailbox="also add a heading",
+        )
+    finally:
+        server.close()
+    facts["upstream_requests"] = upstream.requests
+    facts["mailbox_sent"] = b"also add a heading" in upstream.bodies[0]
+    RESULTS["R9_unknown_outcome_with_mailbox_input"] = facts
+    assert upstream.requests == 1 and facts["mailbox_sent"] is True
+    assert facts["retryable"] is False and facts["immediate_retry"] is False
+    assert facts["work_state"] == facts["result_state"] == "failed"
+    assert facts["journal_phase"] == "dispatched"
+    assert facts["mailbox_states"] == ["consumed"]
+    assert facts["cold_load"] == "work_response_not_persisted"
