@@ -364,11 +364,16 @@ async def test_e1_shutdown_rolls_back_the_cancelled_offline_writer(
         assert task is not None
         # Shutdown's cancel request is the next one after those the task carries now.
         offline.setdefault("requests", task.cancelling())
-        # Holding the task keeps its cancellation and traceback through the close hooks.
         offline.setdefault("task", task)
         offline.setdefault("diagnostics", self.database.sqlite_diagnostics)
         await gate.install(session)
-        await session.execute(text(f"SELECT id FROM runtime_work WHERE {GATE}()"))
+        try:
+            await session.execute(text(f"SELECT id FROM runtime_work WHERE {GATE}()"))
+        except asyncio.CancelledError as cancelled:
+            # uvicorn swallows the cancellation, so the task does not keep it; holding it
+            # keeps its traceback, and the cancelled cursor, through the close hooks.
+            offline["cancelled"] = cancelled
+            raise
 
     async def cancel_requests():
         return offline["task"].cancelling()
