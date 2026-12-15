@@ -73,6 +73,7 @@ class ConversationReadVersion:
     prompt_source_revision: int = 0
     visible_event_ids: Collection[int] = field(default=(), compare=False)
     selected_summary_text: str | None = field(default=None, compare=False)
+    selected_summary_coverage: int = field(default=0, compare=False)
     observation_sources: tuple[tuple[str, int], ...] = field(default=(), compare=False)
     observation_actor_id: str = field(default="", compare=False)
     observation_read_scope: str = field(default="", compare=False)

@@ -500,6 +500,7 @@ class ContextAssembler:
                 if loaded.references is not None
                 else tuple(event.id for event in loaded.raw_events),
                 selected_summary_text=loaded.checkpoint_text,
+                selected_summary_coverage=loaded.effective_coverage,
             ),
             projection=loaded.projection,
             source=loaded.source,

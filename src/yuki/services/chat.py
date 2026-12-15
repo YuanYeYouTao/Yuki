@@ -1217,6 +1217,7 @@ class ChatService:
                                     prompt_source_revision=control.session.source_revision,
                                     observation_sources=(),
                                     selected_summary_text=None,
+                                    selected_summary_coverage=0,
                                 )
                             )
                             control.session.source_guard = selected_guard

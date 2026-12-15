@@ -174,6 +174,7 @@ async def prepare_history(
                 )
             ),
             selected_summary_text=selected_context.checkpoint_text,
+            selected_summary_coverage=selected_context.prompt_effective_coverage,
         ),
     )
     return PreparedHistory(
