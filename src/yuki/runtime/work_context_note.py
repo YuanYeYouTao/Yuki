@@ -15,10 +15,12 @@ from yuki.identity.person_identity import same_person_id
 from yuki.persistence.models import ChatEventModel, ToolArtifactModel
 from yuki.runtime.work_schema_v1 import effects, inputs, work
 from yuki.runtime.work_source import WorkSource, parse_work_source
-from yuki.tool_results.access import access_from_source
+from yuki.tool_results.access import ArtifactAccess, access_from_source
 from yuki.tool_results.artifacts import ToolArtifactRepository
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from yuki.runtime.work_control import WorkControl
 
 
@@ -36,7 +38,7 @@ class ContextNote(BaseModel):
 
 async def validate_note(  # noqa: C901, PLR0912
     control: WorkControl, value: Any
-) -> tuple[dict[str, Any], tuple[str, ...], int, int]:
+) -> tuple[dict[str, Any], tuple[str, ...], int, int, ArtifactAccess | None]:
     note = ContextNote.model_validate(value).model_dump()
     refs: set[str] = set()
     for section in ("facts", "unresolved", "next_steps"):
@@ -44,6 +46,8 @@ async def validate_note(  # noqa: C901, PLR0912
             refs.update(fact["refs"])
     if control.current is None:
         raise ValueError("no_active_work")
+    # The note is saved under the read identity its readers are checked against.
+    access = reader_access(control)
 
     identity = control.current["id"]
     source = parse_work_source(control.current["source_json"])
@@ -134,7 +138,17 @@ async def validate_note(  # noqa: C901, PLR0912
                     handles.append(key)
             if not valid:
                 raise ValueError("work_context_note_invalid_reference")
-    return note, tuple(handles), source_revision, privacy
+    return note, tuple(handles), source_revision, privacy, access
+
+
+def reader_access(control: WorkControl) -> ArtifactAccess | None:
+    """The current caller's trusted read identity; None when it cannot read notes."""
+    try:
+        return control.context_access or access_from_source(
+            control.lease.conversation_id, control.lease.generation, control.source
+        )
+    except ValueError:
+        return None
 
 
 async def visible_context_note(control: WorkControl) -> dict[str, Any] | None:
@@ -142,14 +156,24 @@ async def visible_context_note(control: WorkControl) -> dict[str, Any] | None:
     if control.current is None:
         return None
     saved = json.loads(control.current["checkpoint_json"]).get("context_note")
+    access = reader_access(control)
+    if not isinstance(saved, dict) or access is None:
+        return None
+    async with control.repository.database.read_session() as reader:
+        return await readable_note(reader, saved, control.current["source_json"], access)
+
+
+async def readable_note(
+    reader: AsyncSession, saved: Any, source_json: str, access: ArtifactAccess
+) -> dict[str, Any] | None:
+    """A Work's saved note payload if this reader may see it now, inside the caller's snapshot.
+
+    ``source_json`` is the Work that owns the note; ``access`` is the current caller.
+    """
     if not isinstance(saved, dict):
         return None
-
-    source = parse_work_source(control.current["source_json"])
+    source = parse_work_source(source_json)
     try:
-        access = control.context_access or access_from_source(
-            control.lease.conversation_id, control.lease.generation, control.source
-        )
         payload = ContextNote.model_validate(saved.get("payload")).model_dump()
     except ValueError:
         return None
@@ -159,29 +183,30 @@ async def visible_context_note(control: WorkControl) -> dict[str, Any] | None:
         if key != "actor_person_id"
     ):
         return None
-    async with control.repository.database.read_session() as reader:
-        for person_id in (
-            _stored_actor(source),
-            saved.get("access", {}).get("actor_person_id", ""),
+    for person_id in (
+        _stored_actor(source),
+        saved.get("access", {}).get("actor_person_id", ""),
+    ):
+        if person_id != access.actor_person_id and (
+            not person_id or not await same_person_id(reader, person_id, access.actor_person_id)
         ):
-            if person_id != access.actor_person_id and (
-                not person_id or not await same_person_id(reader, person_id, access.actor_person_id)
-            ):
-                return None
-        conversation = await reader.get(CanonicalConversationModel, access.conversation_id)
-        privacy = int(
-            await reader.scalar(
-                select(ExecutionTraceStateModel.privacy_generation).where(
-                    ExecutionTraceStateModel.id == 1
-                )
+            return None
+    conversation = await reader.get(CanonicalConversationModel, access.conversation_id)
+    privacy = int(
+        await reader.scalar(
+            select(ExecutionTraceStateModel.privacy_generation).where(
+                ExecutionTraceStateModel.id == 1
             )
-            or 0
         )
+        or 0
+    )
     if (
         conversation is None
         or conversation.generation != access.generation
         or saved.get("privacy_generation") != privacy
-        or saved.get("access", {}).get("privacy_generation") != privacy
+        # Notes saved before every writer encoded its read identity carry only the
+        # top-level generation; a recorded nested one must agree as well.
+        or saved.get("access", {}).get("privacy_generation", privacy) != privacy
     ):
         return None
     return payload

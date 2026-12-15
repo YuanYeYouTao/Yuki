@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy import Select, case, func, literal_column, or_, select, tuple_
@@ -22,6 +22,9 @@ from yuki.runtime.work_source import SOURCE_SCOPE_FIELDS, WorkSource
 from yuki.runtime.work_tree import ancestor_work_ids, budget_root_id, descendants
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.runtime.work_wait_schema import waits
+
+if TYPE_CHECKING:
+    from yuki.tool_results.access import ArtifactAccess
 
 PROMPT_GOAL_CHARACTERS = 160
 PROMPT_CREATOR_CHARACTERS = 64
@@ -165,6 +168,7 @@ class WorkQueries:
         *,
         local: bool = False,
         include_progress: bool = False,
+        note_access: ArtifactAccess | None = None,
         limit: int = 8,
         cursor: str | None = None,
     ) -> dict[str, Any] | None:
@@ -250,10 +254,25 @@ class WorkQueries:
                                     ),
                                 }
                             )
-                        stored = await session.scalar(
-                            select(work.c.checkpoint_json).where(work.c.id == work_id)
-                        )
+                        stored, owner_source = (
+                            await session.execute(
+                                select(work.c.checkpoint_json, work.c.source_json).where(
+                                    work.c.id == work_id
+                                )
+                            )
+                        ).one()
                         checkpoint = json.loads(stored) if stored else {}
+                        from yuki.runtime.work_context_note import readable_note
+
+                        # The queried Work's note, judged for the current caller as
+                        # the automatic material judges it.
+                        note = (
+                            await readable_note(
+                                session, checkpoint.get("context_note"), owner_source, note_access
+                            )
+                            if note_access is not None
+                            else None
+                        )
                         # A root's internal final or finish text is not a delivery receipt.
                         # Children publish their results through their own read contract.
                         if (
@@ -267,7 +286,7 @@ class WorkQueries:
                         result.update(
                             progress_available=True,
                             steps=steps,
-                            context_note=checkpoint.get("context_note"),
+                            context_note=None if note is None else {"payload": note},
                             history_order="desc",
                             history_scope="original_work_effects",
                             cursor_parameter="cursor",

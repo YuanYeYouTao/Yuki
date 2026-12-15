@@ -1174,7 +1174,8 @@ class WorkControl:
         self,
         value: Any,
         call_key: str,
-        prepared: tuple[dict[str, Any], tuple[str, ...], int, int] | None = None,
+        prepared: tuple[dict[str, Any], tuple[str, ...], int, int, ArtifactAccess | None]
+        | None = None,
     ) -> None:
         from yuki.runtime.work_context_note import validate_note
 
@@ -1185,13 +1186,14 @@ class WorkControl:
             raise WorkConflict("work_context_note_obsolete")
         self.current = refreshed
         previous = json.loads(refreshed["checkpoint_json"]).get("context_note", {})
-        payload, handles, source_revision, privacy = prepared or await validate_note(self, value)
+        payload, handles, source_revision, privacy, access = prepared or await validate_note(
+            self, value
+        )
         if previous.get("call_key") == call_key:
             if previous["payload"] != payload:
                 raise ValueError("work_context_note_intent_changed")
         else:
             expected = previous.get("revision", 0)
-            stored = parse_work_source(refreshed["source_json"])
             note = {
                 "revision": expected + 1,
                 "call_key": call_key,
@@ -1199,15 +1201,9 @@ class WorkControl:
                 "artifact_handles": list(handles),
                 "source_revision": source_revision,
                 "privacy_generation": privacy,
-                "access": json.loads(self.context_access.encode(privacy))
-                if self.context_access is not None
-                else {
-                    "conversation_id": self.lease.conversation_id,
-                    "generation": self.lease.generation,
-                    "actor_person_id": stored.actor_person_id,
-                    "principal_kind": stored.principal_kind or "person",
-                    "read_scope": stored.read_scope or "",
-                },
+                # The same read identity get_tasks and the Work material check. A
+                # writer without one (a person source with no actor) matches no reader.
+                "access": json.loads(access.encode(privacy)) if access is not None else {},
             }
             await self.validate()
             self.current = await self.repository.patch_context_note(
@@ -1269,12 +1265,15 @@ class WorkControl:
                     native["timeline"] = await delegations.timeline(
                         reader, identity, int(cursor) if cursor else 0, limit
                     )
+            from yuki.runtime.work_context_note import reader_access
+
             # A delegation record has no Yuki loop: its cursor pages its timeline only.
             row = await queries.get(
                 self.lease,
                 self.source,
                 identity,
                 include_progress=True,
+                note_access=reader_access(self),
                 limit=limit,
                 cursor=None if native else cursor,
             )
