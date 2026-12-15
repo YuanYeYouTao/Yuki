@@ -1774,6 +1774,11 @@ class WorkControl:
             conditions=conditions,
             deadline_at=deadline,
             accepted={"action": action, "call_key": call_key},
+            followups=(
+                self.deployment.external_agents.follows_up
+                if self.deployment.external_agents is not None
+                else None
+            ),
         )
         self.current = await self.repository.get(self.current["id"]) or self.current
         self.ending = ACCEPTED_ENDINGS[action]

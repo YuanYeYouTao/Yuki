@@ -35,6 +35,7 @@ from yuki.external_agents.delegation import (
     executor_of,
     final_receipt,
     holds_session_wait,
+    idle_waited,
     release_answer,
     release_reference,
 )
@@ -1364,17 +1365,22 @@ class AgentRepository:
         while True:
             async with self.database.read_session() as reader:
                 operations = list(await reader.scalars(query))
+                # Ended records whose parents wait for a next result have no running
+                # operation here, and no later fact would end that wait.
+                idle = await idle_waited(reader, device_id)
                 prepared = {
                     cast(str, row.work_id): await waits.prepare_external_action(
                         reader, cast(str, row.work_id)
                     )
                     for row in operations
                 }
-            if not operations:
+            if not operations and not idle:
                 return
             async with self.database.immediate_session() as writer:
                 current = list(await writer.scalars(query))
-                if {row.id for row in current} != {row.id for row in operations}:
+                if {row.id for row in current} != {row.id for row in operations} or (
+                    await idle_waited(writer, device_id) != idle
+                ):
                     continue
                 changed = False
                 for work_id, waiting in prepared.items():
@@ -1414,6 +1420,21 @@ class AgentRepository:
                         ),
                         prepared_waits=prepared,
                         request=False,
+                    )
+                for record_id in idle:
+                    await self.delegations.idle_offline(
+                        writer,
+                        record_id,
+                        event_id,
+                        external_agent_card(
+                            event="device_offline",
+                            operation_id=None,
+                            run_id=None,
+                            relationship="delegate",
+                            status="unknown",
+                            device_id=device_id,
+                            read={"get_tasks": {"id": record_id}},
+                        ),
                     )
             return
 

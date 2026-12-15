@@ -157,6 +157,9 @@ CAPABILITIES = (
     "scope",
     "observe",
     "release",
+    # Turns it starts by itself are reported as follow-ups of the held owner, and the
+    # loss of an idle owner reaches that owner: a parent may wait for the next result.
+    "followup",
 )
 
 
@@ -576,9 +579,8 @@ class ClaudeDriver:
                     if not session.stopped.is_set():
                         if session.status not in {"completed", "failed", "cancelled"}:
                             session.status = "unknown"
-                        await self._publish(
+                        await self._lost(
                             session,
-                            "progress",
                             {
                                 "status": "unknown",
                                 "pending": True,
@@ -596,9 +598,8 @@ class ClaudeDriver:
             if not session.ready.done():
                 session.ready.set_exception(exc)
             else:
-                await self._publish(
+                await self._lost(
                     session,
-                    "progress",
                     {
                         "status": "unknown",
                         "reason": "native_sdk_connection_lost",
@@ -637,6 +638,24 @@ class ClaudeDriver:
                     },
                 )
             session.inputs.clear()
+
+    async def _lost(self, session: ManagedSession, payload: dict[str, Any]) -> None:
+        """The SDK owner is gone: tell the turn's receivers, or the idle owner's holder.
+
+        With no turn running nobody else hears it, and a parent waiting for this
+        delegation's next result would wait forever. The fact names no execution.
+        """
+        await self._publish(session, "progress", payload)
+        owner = session.owner_operation
+        if (
+            session.operation is None
+            and session.followup is None
+            and owner is not None
+            and owner not in self.detached
+        ):
+            await self.emit(
+                "progress", {"session_id": session.id, "operation_id": owner, "payload": payload}
+            )
 
     async def _taken_up(self, session: ManagedSession, identity: str) -> None:
         """The CLI took up a written input (its UUID was replayed)."""

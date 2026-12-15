@@ -17,7 +17,7 @@ from datetime import UTC
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from sqlalchemy import ColumnElement, Select, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, func, or_, select, true, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -342,9 +342,8 @@ class Delegations:
             {
                 "child_id": record_id,
                 "detail": (
-                    "这是编码 Agent 本轮回执。按原目标核对成果，后台工作可能仍在继续。"
-                    "明细用 get_tasks(id=子项ID) 查时间线。仍在等同一结果时，"
-                    "等实际信号或安排复查，不反复催它继续。"
+                    "这是编码 Agent 本轮回执。按原目标核对成果。"
+                    "明细用 get_tasks(id=子项ID) 查时间线，不反复催它继续。"
                 ),
                 "state": state,
                 "text": card,
@@ -455,6 +454,19 @@ class Delegations:
             await self._notice(session, record, f"{event_id}:{record['id']}", card)
         else:
             await self._tell_parent(session, record, f"delegation:{record['id']}:{event_id}", card)
+
+    async def idle_offline(
+        self, session: AsyncSession, record_id: str, event_id: str, card: str
+    ) -> None:
+        """An ended record's device went away while its parent waits for its next result.
+
+        Same card key as a running record's offline fact (once per connection); the
+        ended record keeps its state and reason.
+        """
+        record = (
+            (await session.execute(select(work).where(work.c.id == record_id))).mappings().one()
+        )
+        await self._tell_parent(session, record, f"delegation:{record_id}:{event_id}", card)
 
     async def device_online(self, session: AsyncSession, work_id: str) -> None:
         await session.execute(
@@ -937,6 +949,83 @@ async def waiting_on_parent(reader: AsyncSession, work_id: str) -> list[dict[str
         for request in await pending_requests(reader, work_id, executor["relationship"])
         if request["answer_at"] in {"yuki_or_user", "deny_only"}
     ]
+
+
+def native_owner(record_id: str) -> Select[tuple[AgentOperationModel]]:
+    """The record's newest input bound to a native session: the owner a follow-up needs.
+
+    A start refused before any session existed has none; nothing can follow it.
+    """
+    return (
+        select(AgentOperationModel)
+        .where(
+            AgentOperationModel.work_id == record_id,
+            AgentOperationModel.action.in_(("prompt", "queue")),
+            AgentOperationModel.session_id.is_not(None),
+        )
+        .order_by(AgentOperationModel.created_at.desc(), AgentOperationModel.id.desc())
+        .limit(1)
+    )
+
+
+async def next_result(reader: AsyncSession, record_id: str) -> dict[str, Any]:
+    """What a parent waiting past a read result of this record can learn now.
+
+    The newest published result (its revision and state), and why no further result
+    can come: the session input that holds the native owner was detached, another
+    record took the session (``can_follow``), or that owner's newest fact says the
+    native owner is unknown (an idle SDK owner was lost). Only bound when that owner
+    existed (``native_owner``).
+    """
+    revision, state = (
+        await reader.execute(
+            select(
+                children.c.notified_revision, func.json_extract(children.c.result_json, "$.state")
+            ).where(children.c.work_id == record_id)
+        )
+    ).one()
+    owner = (await reader.scalars(native_owner(record_id))).one()
+    lost: str | None = None
+    if owner.detached_at is not None:
+        lost = "released"
+    elif not await Delegations.can_follow(reader, owner):
+        lost = "session_taken_over"
+    else:
+        newest = await reader.scalar(
+            select(AgentEventModel.payload_json)
+            .where(AgentEventModel.operation_id == owner.id)
+            .order_by(AgentEventModel.id.desc())
+            .limit(1)
+        )
+        fact = json.loads(newest).get("payload") if newest is not None else None
+        if isinstance(fact, dict) and fact.get("status") == "unknown":
+            lost = str(fact.get("reason") or "unknown")[:128]
+    return {"revision": revision, "status": state, "lost": lost}
+
+
+async def idle_waited(reader: AsyncSession, device_id: str) -> list[str]:
+    """Ended records on this device that an active wait expects a next result from."""
+    conditions = func.json_each(waits.c.conditions_json).table_valued("value")
+    record = func.json_extract(conditions.c.value, "$.run_id")
+    return sorted(
+        set(
+            await reader.scalars(
+                select(record)
+                .select_from(waits)
+                .join(conditions, true())
+                .join(children, children.c.work_id == record)
+                .join(work, work.c.id == record)
+                .where(
+                    waits.c.status == "active",
+                    func.json_extract(conditions.c.value, "$.kind") == "owned_run",
+                    func.json_extract(conditions.c.value, "$.after_result").is_not(None),
+                    func.json_extract(conditions.c.value, "$.matched").is_(None),
+                    func.json_extract(children.c.executor_json, "$.device_id") == device_id,
+                    work.c.state.in_(TERMINAL),
+                )
+            )
+        )
+    )
 
 
 def final_receipt(result: dict[str, Any]) -> bool:

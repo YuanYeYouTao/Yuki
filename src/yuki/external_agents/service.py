@@ -54,6 +54,9 @@ CONNECTOR_PROTOCOL = 5
 _SUBMITTED = frozenset({"prompt", "queue", "watch"})
 # New native input checked against the instance's own declared capabilities.
 _DECLARED = frozenset({"prompt", "queue", "watch", "steer"})
+# Declared by an owner that reports the turns it starts by itself and the loss of its
+# idle native owner: only then can a parent wait for a record's next result (#844).
+FOLLOWUP = "followup"
 # Receipt of an explicit relationship end the device never confirmed.
 _RELEASED = {
     "status": "released",
@@ -266,6 +269,12 @@ class ExternalAgentService:
         if device_capabilities is not None:
             connection.device_capabilities = device_capabilities
         return True
+
+    def follows_up(self, device_id: str, local_id: str) -> bool:
+        """Whether the instance declared ``followup`` on its live connection (memory only)."""
+        return self.connections.online(device_id) and FOLLOWUP in (
+            self.connections.get(device_id).declared.get(local_id, frozenset())
+        )
 
     async def drain(self) -> None:
         """Wait for this process's in-flight device work (shutdown and tests)."""
