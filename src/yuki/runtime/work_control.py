@@ -104,6 +104,7 @@ _ERROR_MESSAGES = {
     "subagent_message_target_terminal": "该子任务已取消，不能再发消息。",
     "invalid_subagent_message": "text 不能为空。",
     "invalid_note": "note 的 facts、unresolved、next_steps 每项须含 text 与非空 refs。",
+    "work_input_not_open": "所选消息中有当前任务不能采纳的输入，本组未更改。只选待采纳的前台插话。",
     "invalid_work_query_cursor": "cursor 只能使用上次返回的 next_cursor。",
     "invalid_work_progress_cursor": "cursor 只能使用上次返回的 next_cursor。",
     "work_activation_obsolete": "本次执行已失效，操作未执行。",
@@ -901,18 +902,6 @@ class WorkControl:
                     )
                 )
             )
-            content = (
-                f"[Work 信号 event_id={item['event_id']}；续原任务]\n{text}"
-                if signal_like
-                else f"[Work input_id={item['id']} event_id={item['event_id']} 已在当前聊天展示；"
-                "关联原输入并按需回答，不重复原文]"
-                if already_visible
-                else (
-                    f"[新增输入 event_id={item['event_id']}；"
-                    "结合原目标吸收补充并继续处理，按实际需要答复或更新进展]\n"
-                    f"{text}"
-                )
-            )
             if item["disposition"] == "open":
                 guidance = (
                     ""
@@ -927,6 +916,25 @@ class WorkControl:
                     + ("" if already_visible else text)
                 )
                 explained_interjection = True
+            elif signal_like:
+                content = f"[Work 信号 event_id={item['event_id']}；续原任务]\n{text}"
+            elif item["kind"] == "message":
+                content = (
+                    f"[Work input_id={item['id']} event_id={item['event_id']} "
+                    "已归入当前任务，无需再采纳"
+                    + ("，原文已在当前聊天展示]" if already_visible else f"]\n{text}")
+                )
+            elif already_visible:
+                content = (
+                    f"[Work input_id={item['id']} event_id={item['event_id']} 已在当前聊天展示；"
+                    "关联原输入并按需回答，不重复原文]"
+                )
+            else:
+                content = (
+                    f"[新增输入 event_id={item['event_id']}；"
+                    "结合原目标吸收补充并继续处理，按实际需要答复或更新进展]\n"
+                    f"{text}"
+                )
             if size + len(content.encode()) > 8192 and selected:
                 break
             # This is a batching quantum, not permission to erase a user's
@@ -1207,7 +1215,7 @@ class WorkControl:
             )
 
     async def _destinations(self, identity: str) -> dict[str, Any]:
-        from yuki.runtime.work_moves import current_move, move_view, personal_destinations
+        from yuki.runtime.work_moves import current_move, move_tool_result, personal_destinations
 
         if (
             not self.source.actor_person_id
@@ -1234,7 +1242,8 @@ class WorkControl:
             if not allowed:
                 return {}
             location = await current_move(reader, identity)
-        return {"move": move_view(location) if location else None, "destinations": choices}
+            move = await move_tool_result(reader, location) if location else None
+        return {"move": move, "destinations": choices}
 
     async def _get_tasks(self, args: dict[str, Any]) -> dict[str, Any]:
         from yuki.runtime.work_queries import WorkQueries
@@ -1481,7 +1490,7 @@ class WorkControl:
     async def _move(
         self, args: dict[str, Any], key: str, invocation: Invocation | None
     ) -> dict[str, Any]:
-        from yuki.runtime.work_moves import commit_move, prepare_move
+        from yuki.runtime.work_moves import commit_move, move_tool_result, prepare_move
 
         actor = self.source.actor_person_id
         target = args.get("id")
@@ -1518,7 +1527,8 @@ class WorkControl:
                     )
         except ClientError as exc:
             raise ValueError(exc.code) from exc
-        return result
+        async with self.repository.database.read_session() as reader:
+            return await move_tool_result(reader, result)
 
     async def _adopt_request(self, goal: str | None, selected: set[int], key: str) -> None:
         assert self.current is not None
@@ -1528,6 +1538,23 @@ class WorkControl:
             raise ValueError("independent_work_source_invalid")
         async with self.repository.database.immediate_session() as writer:
             await self.repository._assert_lease(writer, self.lease)
+            if selected:
+                # Look up only the selected events, even for a multi-event IN
+                # where SQLite would otherwise walk this Work's full mailbox.
+                candidates = select(inputs.c.id).where(inputs.c.event_id.in_(selected))
+                owned = await writer.scalars(
+                    select(inputs.c.event_id).where(
+                        inputs.c.id.in_(candidates),
+                        inputs.c.work_id == self.current["id"],
+                        inputs.c.kind == "message",
+                        inputs.c.state.in_(("staged", "consumed")),
+                        self.repository._business_input_clause(),
+                    )
+                )
+                # Keep existing assignments (including fragments) and receipts.
+                selected = selected.difference(owned)
+                if not selected and goal is None:
+                    return
             if selected:
                 adopted = await writer.scalars(
                     update(inputs)

@@ -89,6 +89,16 @@ async def check_new_plan(
         before_delivery()
 
 
+def _prepared_json(prepared: dict[str, Any] | None, choice: DeliveryChoice | None) -> str | None:
+    if prepared is None:
+        return None
+    if choice is not None:
+        # The plan transaction checks this exact version. Null is the original
+        # entry, distinct from a send that never used the Work's default route.
+        prepared = {**prepared, "work_move_id": choice.move_id}
+    return json.dumps(prepared, ensure_ascii=False)
+
+
 class SocialOperationRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -128,7 +138,7 @@ class SocialOperationRepository:
         ):
             raise SocialError("invalid_operation")
         source_turn_id = social_source_key(source_turn_id)
-        prepared_json = json.dumps(prepared, ensure_ascii=False) if prepared is not None else None
+        prepared_json = _prepared_json(prepared, choice)
         original_target = target
         while True:
             async with self.database.read_session() as reader:
@@ -219,7 +229,7 @@ class SocialOperationRepository:
         source_turn_id = social_source_key(source_turn_id)
         tool_call_id = social_call_key(tool_call_id)
         prefix = sequence_prefix(tool_call_id)
-        prepared_json = json.dumps(prepared, ensure_ascii=False) if prepared is not None else None
+        prepared_json = _prepared_json(prepared, choice)
         original_target = target
         while True:
             async with self.database.read_session() as reader:

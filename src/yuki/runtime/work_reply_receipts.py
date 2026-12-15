@@ -10,8 +10,22 @@ from sqlalchemy import ColumnElement, and_, func, literal_column, or_, select, u
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.runtime.work_schema_v1 import effects, inputs
+from yuki.runtime.work_tree import descendants
 from yuki.social.db_models import SocialOperationModel as Social
 from yuki.social.repository import sequence_prefix
+
+_SEND_COLUMNS = (
+    Social.source_turn_id,
+    Social.tool_call_id,
+    Social.source_conversation_id,
+    Social.target_kind,
+    Social.target_id,
+    Social.event_id,
+    Social.status,
+)
+_DOMAIN = func.json_extract(
+    effects.c.receipt_json, literal_column("'$.invocation.original_domain_ref'")
+)
 
 
 def part_of(parent: Any, child: Any) -> bool:
@@ -41,6 +55,67 @@ def temporary_reply() -> ColumnElement[bool]:
     )
 
 
+def _physical_sends(turn_ids: set[str]) -> Any:
+    turns = func.json_each(json.dumps(list(turn_ids))).table_valued("value")
+    return select(*_SEND_COLUMNS).where(
+        Social.source_turn_id.in_(select(turns.c.value)), Social.action == "send_message"
+    )
+
+
+async def accepted_deliveries(
+    session: AsyncSession, root: str, previous_id: str | None
+) -> list[dict[str, Any]]:
+    """Read only the closed location's default plans and their physical receipts."""
+    plans = (
+        await session.execute(
+            select(*_SEND_COLUMNS, Social.planned_parts, Social.prepared_json)
+            .select_from(effects)
+            .join(Social, Social.id == func.substr(_DOMAIN, 8))
+            .where(
+                effects.c.work_id.in_(descendants(root, include_self=True)),
+                _DOMAIN.like("social:%"),
+                func.json_type(Social.prepared_json, "$.work_move_id").is_not(None),
+                func.json_extract(Social.prepared_json, "$.work_move_id") == previous_id,
+                ~select(inputs.c.id).where(temporary_reply()).exists(),
+            )
+            .order_by(Social.created_at, Social.id)
+        )
+    ).all()
+    turns = {p.source_turn_id for p in plans if p.planned_parts}
+    children = {}
+    if turns:
+        children = {
+            (part.source_turn_id, part.tool_call_id): part
+            for part in await session.execute(_physical_sends(turns))
+        }
+    return [_delivery_view(plan, children) for plan in plans]
+
+
+def _delivery_view(plan: Any, children: dict[tuple[str, str], Any]) -> dict[str, Any]:
+    prepared = json.loads(plan.prepared_json)
+    route = prepared["route"]
+    parts = []
+    result = {"platform": route["platform"], "conversation_id": route["conversation_id"]}
+    if plan.planned_parts and plan.status == "failed":
+        result["stopped"] = True
+    for index, layout in enumerate(prepared["parts"]):
+        physical = plan
+        if plan.planned_parts:
+            key = f"{sequence_prefix(plan.tool_call_id)}{index}"
+            physical = children.get((plan.source_turn_id, key))
+            if physical is None or not part_of(plan, physical):
+                physical = None
+        part = {"status": physical.status if physical else "not_sent"}
+        if physical and physical.event_id:
+            part["event_id"] = physical.event_id
+        if layout["text"]:
+            part["text_planned"] = True
+        if layout["media"] and prepared["artifact"]:
+            part["attachment_kind"] = prepared["artifact"]["attachment_kind"]
+        parts.append(part)
+    return {**result, "parts": parts}
+
+
 async def temporary_answers(
     session: AsyncSession,
     work_ids: Iterable[str],
@@ -60,22 +135,11 @@ async def temporary_answers(
     selected: ColumnElement[bool] = inputs.c.work_id.in_(select(owners.c.value))
     if input_id is not None:
         selected = selected | (inputs.c.id == input_id)
-    domain = func.json_extract(
-        effects.c.receipt_json, literal_column("'$.invocation.original_domain_ref'")
-    )
-    columns = (
-        Social.source_turn_id,
-        Social.tool_call_id,
-        Social.source_conversation_id,
-        Social.target_kind,
-        Social.target_id,
-        Social.event_id,
-    )
     original = (
-        select(*columns, Social.status, Social.planned_parts, inputs.c.event_id.label("request"))
+        select(*_SEND_COLUMNS, Social.planned_parts, inputs.c.event_id.label("request"))
         .select_from(effects)
-        .join(Social, Social.id == func.substr(domain, 8))
-        .where(selected, effects.c.work_id == inputs.c.work_id, domain.like("social:%"))
+        .join(Social, Social.id == func.substr(_DOMAIN, 8))
+        .where(selected, effects.c.work_id == inputs.c.work_id, _DOMAIN.like("social:%"))
     )
     temporary = original.join_from(effects, inputs, temporary_reply())
     # Business answers stay visible as Work results but still belong only
@@ -95,13 +159,9 @@ async def temporary_answers(
         elif row.status == "succeeded" and row.event_id is not None:
             answers[row.event_id] = row.request
     if plans:
-        turns = func.json_each(json.dumps(list({key[0] for key in plans}))).table_valued("value")
         parts = await session.execute(
-            select(*columns).where(
-                Social.source_turn_id.in_(select(turns.c.value)),
-                Social.action == "send_message",
-                Social.status == "succeeded",
-                Social.event_id.is_not(None),
+            _physical_sends({key[0] for key in plans}).where(
+                Social.status == "succeeded", Social.event_id.is_not(None)
             )
         )
         for part in parts:
