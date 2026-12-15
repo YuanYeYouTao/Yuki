@@ -22,6 +22,14 @@ Failure cases written before the change (issue #844, its brief, and #849 §4.2):
 * F10 A's device goes offline while A is idle and the parent waits for A's next
       result: the parent is never told and waits silently forever. Fails before
       the change.
+* F10r The same offline, interleaved with the registration (review gap): the wait's
+      writer has read the device online and binds ``after_result`` but has not
+      committed; the disconnect's reader reads the old snapshot (no running operation,
+      no idle waited record) and returns without a writer re-check; the wait then
+      commits. Fails if the parent gets no device-offline card or more than one, never
+      reads it (the wait stays active on an offline device: silent forever), A's ended
+      state changes, a later tick delivers another signal, or a prompt is sent again.
+      Ordered by event barriers around real methods, never by timers.
 * F12 A's SDK owner disappears while idle: nothing reaches the parent's wait and
       it waits forever; an ``unknown`` must be delivered. Fails before the change.
 * F13 A time condition (any), a deadline, or an all wait is lost, fired early, or
@@ -82,6 +90,7 @@ from tests.integration.test_work_foreground_e2e import _reopen
 from tests.support.runtime_execution import make_work_resumer
 from tests.support.work_deployment import redeploy
 
+from yuki.external_agents import repository as agent_repository
 from yuki.external_agents.db_models import AgentOperationModel
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_scheduler import WorkScheduler
@@ -703,6 +712,105 @@ async def test_idle_device_offline_tells_the_waiting_parent_once(database, bridg
         await asyncio.sleep(0.2)
         cards = [item for item in await s.mailbox() if item["kind"] == "card"]
         assert s.check("offline_cards_after_reconnect", len(cards)) == 1
+
+    await _run(s, body)
+
+
+async def test_offline_racing_the_wait_registration_still_tells_the_parent(
+    database, bridge, monkeypatch
+):
+    """F10r: the disconnect reads its snapshot while the wait's writer is held."""
+    s = await _open("offline_idle_race", database, bridge)
+    order: list[str] = []
+    gate, done = asyncio.Event(), asyncio.Event()
+    closing: list[asyncio.Task[None]] = []
+    follows = WorkWaitRepository._follows_read_result
+    waited = agent_repository.idle_waited
+    event = bridge.service.repository.connection_event
+    writer = database.immediate_session
+
+    async def bound(*args):
+        # Inside the wait's writer, the live connection was read: disconnect now.
+        following = await follows(*args)
+        if following and not closing:
+            order.append("wait_writer_read_online")
+            closing.append(asyncio.create_task(s.peer.close()))
+            await gate.wait()
+            order.append("wait_writer_released")
+        return following
+
+    async def idle(session, device_id):
+        found = await waited(session, device_id)
+        order.append(f"disconnect_idle_waited:{len(found)}")
+        gate.set()
+        return found
+
+    async def connection(device_id, connection_id, online):
+        try:
+            await event(device_id, connection_id, online)
+        finally:
+            if not online:
+                order.append("disconnect_returned")
+                gate.set()
+                done.set()
+
+    def admitted(*args, **kwargs):
+        # A disconnect that asks for the writer first queues behind the held wait.
+        if closing and not gate.is_set():
+            order.append("disconnect_requested_writer")
+            gate.set()
+        return writer(*args, **kwargs)
+
+    monkeypatch.setattr(WorkWaitRepository, "_follows_read_result", staticmethod(bound))
+    monkeypatch.setattr(agent_repository, "idle_waited", idle)
+    monkeypatch.setattr(bridge.service.repository, "connection_event", connection)
+    monkeypatch.setattr(database, "immediate_session", admitted)
+
+    async def body(s: Scene) -> None:
+        await s.begin("巡检仓库", "A", s.wait("wait-1", "A"))
+        await s.peer.fact(s.ops["A"], "completed", {"status": "completed", "text": "A 第一轮"})
+        assert await s.tick("a_first_round") == 1
+        (ended,) = await s.rows(work, work.c.id == s.labels["A"])
+        s.responder.steps = [s.wait("wait-2", "A")]
+        raced = await s.drain("wait_races_offline")
+        async with asyncio.timeout(5):
+            await done.wait()
+            await closing[0]
+        s.check("order", order)
+        parent = await s.parent()
+        s.check(
+            "after_race",
+            {
+                "parent": [parent["state"], parent["reason"]],
+                "waits": await s.waits_view(),
+                "device_online": bool(bridge.service.connections.active()),
+            },
+        )
+        silent = [await s.tick("after_offline")]
+        reacted = await s.drain("after_offline")
+        silent.append(await s.tick("after_reaction"))
+        cards = [item for item in await s.mailbox() if item["kind"] == "card"]
+        (now,) = await s.rows(work, work.c.id == s.labels["A"])
+        s.check("requests_after_race", [raced, reacted])
+        s.check("a_ended_before", [ended["state"], ended["reason"]])
+        s.check("a_ended_after", [now["state"], now["reason"]])
+        commands = Counter(command["action"] for command in s.peer.commands)
+        assert order[0] == "wait_writer_read_online" and "wait_writer_released" in order, order
+        assert s.check("offline_cards", cards) == [
+            {
+                "kind": "card",
+                "child": "A",
+                "event": "device_offline",
+                "status": "unknown",
+                "state": "consumed",
+            }
+        ]
+        active = [view for view in await s.waits_view() if view["status"] == "active"]
+        assert s.check("active_waits", active) == []
+        assert s.check("signals_after_offline", silent) == [0, 0]
+        assert raced + reacted == 2
+        assert [now["state"], now["reason"]] == [ended["state"], ended["reason"]]
+        assert s.check("prompts", commands["prompt"]) == 1 and not commands["queue"], commands
 
     await _run(s, body)
 
