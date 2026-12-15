@@ -38,6 +38,7 @@ class WorkspaceInspector:
         runtime: VisionRuntimeConfig | None = None,
         file_metadata: dict[str, Any] | None = None,
         data: bytes | None = None,
+        sent_slot: tuple[int, int] | None = None,
     ) -> PreparedMediaData:
         if not 1 <= len(question) <= 2000:
             raise WorkspaceError("invalid_inspection_question")
@@ -105,6 +106,8 @@ class WorkspaceInspector:
                 replace(
                     image,
                     artifact_id=artifact_id,
+                    source_event_id=sent_slot[0] if sent_slot else None,
+                    attachment_index=sent_slot[1] if sent_slot else None,
                     workspace_path=metadata.get("path"),
                     version=digest,
                     content_hash=digest,

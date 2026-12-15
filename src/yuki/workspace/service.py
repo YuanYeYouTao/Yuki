@@ -133,7 +133,9 @@ class WorkspaceService:
                 sent = await media.sent_artifact(event_id, index)
                 if sent is not None:
                     artifact, version = sent
-                    viewed = await self.visual_inspector(artifact, question, runtime=vision)
+                    viewed = await self.visual_inspector(
+                        artifact, question, runtime=vision, sent_slot=(event_id, index)
+                    )
                     if viewed["sha256"] != version:
                         raise WorkspaceError("workspace_media_version_changed")
                     return viewed
@@ -246,8 +248,6 @@ class WorkspaceService:
             else:
                 prior = await self._copy_result(source_key, destination, request_id)
                 if prior is not None:
-                    if attachment is not None:
-                        return prior
                     return _unconfirmed(prior, None, environment=True)
             expected_version = None
             if attachment is not None:
@@ -358,11 +358,6 @@ class WorkspaceService:
 
     async def validate_images(self, images: tuple[ChatImage, ...]) -> None:
         """Execution-time authority and current source versions, without fetching pixels."""
-        if any(image.source == "history" for image in images):
-            try:
-                await self.conversation_media.validate_images(images)
-            except ConversationMediaError as exc:
-                raise WorkspaceError(str(exc)) from exc
         validated: set[tuple[str | None, str | None, str | None]] = set()
         for image in images:
             if image.source != "workspace":
@@ -388,6 +383,11 @@ class WorkspaceService:
                     raise WorkspaceError("workspace_media_version_changed")
             else:
                 raise WorkspaceError("workspace_source_missing")
+        if any(image.source == "history" or image.source_event_id is not None for image in images):
+            try:
+                await self.conversation_media.validate_images(images)
+            except ConversationMediaError as exc:
+                raise WorkspaceError(str(exc)) from exc
 
     async def copy_from_cache(
         self,
