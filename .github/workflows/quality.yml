@@ -210,6 +210,9 @@ jobs:
       - name: Connector protocol range E2E artifacts (#825)
         if: matrix.suite == 'integration'
         run: test "$(ls test-results/connector-protocol-range/*.json | wc -l)" -eq 3
+      - name: SQLite cancel rollback-on-close artifacts (F1-F6, E1-E2)
+        if: matrix.suite == 'integration'
+        run: test "$(ls test-results/sqlite-cancel-rollback/*.json | wc -l)" -eq 10
       - uses: actions/upload-artifact@v4
         if: always()
         with:
