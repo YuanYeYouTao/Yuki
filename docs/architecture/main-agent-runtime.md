@@ -742,7 +742,7 @@ AutomationWorker 只扫描未来安排、接纳唯一发生并结算真实结果
 同时给出暂停原因、已到达信号及其输入状态、可用的原 resume/cancel 动作；显式 resume 消费原信号，
 不创建新事件或新状态。
 明确 resume 或修改目标在同一 writer 撤销被替代的一次性等待，旧 timer 不再唤醒新执行。
-`get_tasks(id=…)` 的 `wait` 给出原 Work 的绑定及条件；模型不再单独撤销等待（原 wait_status／cancel_wait 已删除），新的 wait、resume 或目标修改会替换它；
+`get_tasks(id=…)` 的 `wait` 给出原 Work 的绑定及条件，`time_due` 保留原 `due`，并附可原样填回 `wait` 的带时区 `at`（超出 datetime 范围时只有 `due`）；模型不再单独撤销等待（原 wait_status／cancel_wait 已删除），新的 wait、resume 或目标修改会替换它；
 `waiting_user` 只由原提问内部发送事件所收到的同一 Person 回复自动恢复，普通群消息仍按新输入处理。
 
 时钟轮询先分页只读观察等待条件、原 Work 终态及 Conversation/Work generation，
