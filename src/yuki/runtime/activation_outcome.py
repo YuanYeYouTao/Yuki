@@ -17,12 +17,11 @@ from yuki.concurrency import RequestCancelledError
 from yuki.gateway.registry import RegistryClosed
 from yuki.identity.routing import RouteSendError
 from yuki.llm.base import (
-    LLMEmptyResponseError,
     LLMError,
     LLMInvalidRequestError,
-    LLMMalformedFunctionCallError,
     LLMTimeoutError,
     LLMUnavailableError,
+    provider_may_have_accepted,
 )
 from yuki.persistence.database import (
     write_failure_committed,
@@ -201,15 +200,10 @@ def classify_failure(exc: BaseException, stage: str = "activation") -> RuntimeFa
         return RuntimeFailure(
             type(exc).__name__,
             "provider",
-            isinstance(
-                exc,
-                (
-                    LLMTimeoutError,
-                    LLMUnavailableError,
-                    LLMEmptyResponseError,
-                    LLMMalformedFunctionCallError,
-                ),
-            ),
+            # Waiting out a request the provider never accepted costs nothing. An
+            # unknown outcome or a paid response is never bought again automatically.
+            isinstance(exc, (LLMTimeoutError, LLMUnavailableError))
+            and not provider_may_have_accepted(exc),
             diagnostics=exc.diagnostics,
         )
     return RuntimeFailure(

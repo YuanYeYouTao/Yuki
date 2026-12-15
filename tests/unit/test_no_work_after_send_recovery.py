@@ -138,7 +138,8 @@ async def test_confirmed_send_empty_response_respects_actual_work_ownership(
     assert len(outgoing) == 1
     if accepted:
         assert len(works) == 1
-        assert works[0]["state"] == ("completed" if ending == "empty" else "queued")
+        # A paid malformed response is not bought again by WorkScheduler (#789).
+        assert works[0]["state"] == ("completed" if ending == "empty" else "failed")
         assert works[0]["model_requests"] == 3 and works[0]["sent_messages"] == 1
     else:
         assert not works

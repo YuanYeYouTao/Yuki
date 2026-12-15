@@ -74,6 +74,17 @@ class RetryableProviderError(LLMUnavailableError):
     """Internal marker for an explicit HTTP 5xx response other than 504."""
 
 
+def provider_may_have_accepted(exc: LLMError) -> bool:
+    """Whether a sent request may have been accepted and billed: its outcome is unknown.
+
+    Only attempts the transport counted as certainly not accepted (no connection,
+    pool slot or proxy tunnel; 429; 5xx other than 504) are free to send again.
+    """
+    physical = exc.diagnostics.get("physical_request_count")
+    not_accepted = exc.diagnostics.get("not_accepted_request_count", 0)
+    return type(physical) is int and type(not_accepted) is int and physical > not_accepted
+
+
 class ProviderModel(TypedDict):
     """An upstream model identifier, without inferred capabilities."""
 

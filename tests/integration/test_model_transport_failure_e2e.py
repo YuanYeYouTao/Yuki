@@ -21,9 +21,9 @@ T7  the Admin snapshot drops the field, or a Desktop save of the snapshot loses 
 T8  a reply cut mid-body surfaces as a bare ``httpx.RemoteProtocolError`` (any protocol);
 T9  Responses re-sends a request whose reply was cut (outcome unknown);
 T10 in a Work, the cut reply leaves the journal or recovery outside the existing
-    transport-unknown path: a plain request must close ``paired`` with the retryable
-    provider failure, a provider-native request must keep ``dispatched`` and fail with
-    ``LLMNativeToolError`` (no automatic replay, cold resume refuses to re-buy);
+    transport-unknown path: the request keeps ``dispatched`` and the Work fails without
+    automatic replay, and cold resume refuses to re-buy (#789); a provider-native
+    request fails with ``LLMNativeToolError``, a plain one with ``LLMUnavailableError``;
 T11 Responses does not retry a proxy that refuses CONNECT (502/403): the request never
     reached the provider, so it must be re-sent under the transport rule and either
     succeed through a later tunnel or fail as ``LLMUnavailableError`` once exhausted.
@@ -570,18 +570,13 @@ async def test_work_cut_reply_follows_transport_unknown_receipts(
     # T9/T10: one dispatch, no transport resend, one reserved logical request.
     assert upstream.requests == 1 and persisted["model_requests"] == 1
     assert failure.diagnostics["physical_request_count"] == 1
-    if native_requested:
-        # Provider-native effects may have happened upstream: no automatic replay.
-        assert (failure.code, failure.retryable) == ("LLMNativeToolError", False)
-        assert result.work_state == persisted["state"] == "failed"
-        assert phase == "dispatched"
-        with pytest.raises(JournalUnavailable, match="work_response_not_persisted"):
-            await control.session.journal.load(lease, persisted["id"], control.session.contract)
-    else:
-        # Same receipts as the existing read-timeout path: closed request, budget kept.
-        assert (failure.code, failure.retryable) == ("LLMUnavailableError", True)
-        assert result.work_state == persisted["state"] == "queued"
-        assert phase == "paired"
+    # The provider may have accepted (and billed) it: no automatic replay, as after a crash.
+    code = "LLMNativeToolError" if native_requested else "LLMUnavailableError"
+    assert (failure.code, failure.retryable) == (code, False)
+    assert result.work_state == persisted["state"] == "failed"
+    assert phase == "dispatched"
+    with pytest.raises(JournalUnavailable, match="work_response_not_persisted"):
+        await control.session.journal.load(lease, persisted["id"], control.session.contract)
     await repository.release(lease)
     RESULTS[f"S8_work_cut_reply[{'native' if native_requested else 'plain'}]"] = {
         "failure_code": failure.code,

@@ -275,9 +275,12 @@ async def _run_work(database, tmp_path, profiles: list[ModelProfile], name: str)
             .mappings()
             .first()
         )
-    cold = "loadable"
+    cold, hydrated = "loadable", ""
     try:
-        await control.session.journal.load(lease, persisted["id"], control.session.contract)
+        snapshot = await control.session.journal.load(
+            lease, persisted["id"], control.session.contract
+        )
+        hydrated = snapshot.record["payload_json"] if snapshot.record else ""
     except JournalUnavailable as exc:
         cold = str(exc)
     await repository.release(lease)
@@ -289,7 +292,7 @@ async def _run_work(database, tmp_path, profiles: list[ModelProfile], name: str)
         "work_state": persisted["state"],
         "result_state": result.work_state,
         "journal_phase": row["phase"],
-        "journal_receipt_kept": "provider_response_incomplete" in row["payload_json"],
+        "journal_receipt_kept": "provider_response_incomplete" in hydrated,
         "model_requests": persisted["model_requests"],
         "physical_request_count": (
             failure.diagnostics.get("physical_request_count") if failure else None
