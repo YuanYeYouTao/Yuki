@@ -45,6 +45,14 @@ Failure cases, written before the implementation:
   X15 the plan file, the CLI output, the stats output or the logs carry fact text;
   X16 a cleaned fact still renders in the resident segment, or an unplanned fact
       (the evaluation-set basis analogue) changes state.
+
+X17 is the #682 follow-up beyond the task book (production: Dream merges 0 while
+extraction keeps creating facts):
+  X17 a newly extracted synonym of an already reviewed fact reaches the scheduled
+      incremental Dream run without that fact (the reviewed fact is grouped with its
+      other reviewed neighbour and the group is dropped), so the duplicate stays active;
+      or the run pays more Dream calls than before, changes the older fact, or touches
+      the unrelated reviewed fact.
 """
 
 from __future__ import annotations
@@ -507,7 +515,7 @@ class _OrthogonalEmbedding:
         return Provider()
 
 
-async def _scheduled_dream(scene: ResidentScene):
+async def _scheduled_dream(scene: ResidentScene, provider):
     """Real embeddings (fake provider) + the real incremental plan + the worker loop body."""
     from yuki.concurrency import ConcurrencyManager
     from yuki.memory.dream.repository import DreamRepository
@@ -525,7 +533,6 @@ async def _scheduled_dream(scene: ResidentScene):
         }
     )
     memories = scene.chat._memories
-    provider = _OrthogonalEmbedding()
     embeddings = MemoryEmbeddingRuntime(
         settings=settings,
         database=scene.database,
@@ -585,7 +592,7 @@ async def _pending_facts(scene: ResidentScene, count: int) -> list[int]:
 async def test_x09_one_run_plans_twenty_clusters(scene):
     """Case 9: 20 pending singleton clusters, default settings -> all 20 in one run."""
     await _pending_facts(scene, 20)
-    repository, service, worker = await _scheduled_dream(scene)
+    repository, service, worker = await _scheduled_dream(scene, _OrthogonalEmbedding())
     scene.dream_responder = _keep_all
     scene.selection_responder = lambda request: json.dumps({"selected": []})
     run = await service.plan_incremental(scheduled_slot="x9")
@@ -617,7 +624,7 @@ async def test_x09_one_run_plans_twenty_clusters(scene):
 async def test_x13_backlog_is_visible_and_falls_by_the_reviewed_count(scene):
     """Case 13: 30 unreviewed facts; one run reviews 24 of them."""
     await _pending_facts(scene, 30)
-    repository, service, worker = await _scheduled_dream(scene)
+    repository, service, worker = await _scheduled_dream(scene, _OrthogonalEmbedding())
     scene.dream_responder = _keep_all
     scene.selection_responder = lambda request: json.dumps({"selected": []})
     before = (await worker.health()).unreviewed_facts
@@ -635,6 +642,174 @@ async def test_x13_backlog_is_visible_and_falls_by_the_reviewed_count(scene):
         scene,
         "X13",
         {"unreviewed_before": before, "reviewed": reviewed, "unreviewed_after": after},
+    )
+
+
+# -------------------------------------------------------------------------- X17
+REPLY = "回我消息时先说结论"
+REPORT = "写周报先列结论再附数据"
+NEW_REPLY = "回消息先讲结论别绕弯"
+# The fixture's own meaning per text; the Dream stand-in merges by this, not by cluster.
+MEANING = {REPLY: "reply", REPORT: "report", NEW_REPLY: "reply"}
+# Reply·report 0.89, reply·new 0.83, report·new 0.52 against the default 0.70.
+GEOMETRY = {REPLY: (1.0, 0.0, 0.0), REPORT: (1.0, 0.5, 0.0), NEW_REPLY: (1.0, -0.6, 0.3)}
+
+
+class _GeometryEmbedding:
+    """Fake embedding giving each fixture text its ``GEOMETRY`` vector (zero-padded)."""
+
+    def __new__(cls):
+        from yuki.memory.embedding.fake import FakeEmbeddingProvider
+        from yuki.memory.embedding.models import EmbeddingVector
+
+        class Provider(FakeEmbeddingProvider):
+            def _vector(self, text: str) -> EmbeddingVector:
+                head = GEOMETRY[text.rsplit("\nFact: ", 1)[1]]
+                return EmbeddingVector(values=head + (0.0,) * (256 - len(head)), dimensions=256)
+
+        return Provider(dimensions=256)
+
+
+def _cosine(left: tuple[float, ...], right: tuple[float, ...]) -> float:
+    def norm(vector: tuple[float, ...]) -> float:
+        return sum(value * value for value in vector) ** 0.5
+
+    return sum(a * b for a, b in zip(left, right, strict=True)) / (norm(left) * norm(right))
+
+
+async def test_x17_new_synonym_reaches_dream_with_its_reviewed_original(scene):
+    """Case 17: A and B reviewed together; a later synonym N of A is merged into A.
+
+    Failure cases, written before the fix (F1, F8, F9 here; F2-F7 in
+    tests/unit/test_dream_planning_cost.py):
+      F1 a new synonym N of a reviewed fact A, where A was clustered with reviewed B and
+         B·N is below the threshold, is planned as a singleton instead of with A;
+      F2 incremental mode emits a cluster with no changed fact (a wasted Dream call);
+      F3 full-mode clusters differ from before the fix;
+      F4 a fact appears in two clusters of one run, or a changed fact appears in none;
+      F5 a changed fact with no neighbour no longer gets its singleton cluster;
+      F6 an unchanged fact adjacent to no changed fact enters a cluster;
+      F7 complete-link or the max cluster size is violated, or a cluster crosses
+         partitions;
+      F8 the scheduled incremental run still leaves N active beside A; N must be
+         superseded into A with A's ID, content and status unchanged, B untouched, and
+         no more Dream calls than before for the same data (one: N's cluster);
+      F9 the artifact differs between two runs.
+    """
+    threshold = scene.settings.memory_dream_similarity_threshold
+    assert _cosine(GEOMETRY[REPLY], GEOMETRY[REPORT]) >= threshold
+    assert _cosine(GEOMETRY[REPLY], GEOMETRY[NEW_REPLY]) >= threshold
+    assert _cosine(GEOMETRY[REPORT], GEOMETRY[NEW_REPLY]) < threshold
+    provider = _GeometryEmbedding()
+    scene.selection_responder = lambda request: json.dumps({"selected": []})
+
+    async def scheduled(slot: str):
+        repository, service, worker = await _scheduled_dream(scene, provider)
+        requests = len(scene.dream_requests)
+        run = await service.plan_incremental(scheduled_slot=slot)
+        # A scheduled incremental run is created running, as the worker loop plans it.
+        await worker._drain_active()
+        return (
+            await repository.get_run(run.public_id),
+            await repository.run_page(run.public_id, page_size=50),
+            len(scene.dream_requests) - requests,
+        )
+
+    # Day 1: two related but different preferences are extracted and reviewed together.
+    await scene.event("private:A", "A", f"以后{REPLY}", key="reply")
+    await scene.event("private:A", "A", f"以后{REPORT}", key="report")
+    _, (older, report) = await _extract(
+        scene, ["reply", "report"], [_claim(REPLY, REPLY), _claim(REPORT, REPORT)]
+    )
+    scene.dream_responder = _keep_all
+    first, first_page, first_calls = await scheduled("x17-day-1")
+
+    # Day 2: the same meaning as A arrives again through live extraction.
+    await scene.event("private:A", "A", f"{NEW_REPLY}，其他都好说", key="new")
+    _, (new,) = await _extract(scene, ["new"], [_claim(NEW_REPLY, NEW_REPLY)])
+    contents = await scene.contents_of([older, report, new])
+    assert contents == {older: REPLY, report: REPORT, new: NEW_REPLY}
+    labels = {older: "A", report: "B", new: "N"}
+
+    def merge_same_meaning(request) -> str:
+        aliases = _dream_aliases(request, contents)
+        meanings: dict[str, list[str]] = {}
+        for fact_id in sorted(aliases):
+            meanings.setdefault(MEANING[contents[fact_id]], []).append(aliases[fact_id])
+        return json.dumps(
+            {
+                "actions": [
+                    {"operation": "merge", "source_refs": refs, "anchor_ref": refs[0]}
+                    if len(refs) > 1
+                    else {"operation": "keep", "source_refs": refs}
+                    for refs in meanings.values()
+                ]
+            }
+        )
+
+    scene.dream_responder = merge_same_meaning
+    second, second_page, second_calls = await scheduled("x17-day-2")
+
+    async with scene.database.read_session() as reader:
+        relations = sorted(
+            (labels[row.source_fact_id], labels[row.target_fact_id])
+            for row in (
+                await reader.scalars(
+                    select(MemoryFactRelationModel).where(
+                        MemoryFactRelationModel.relation_type
+                        == MemoryFactRelationType.EQUIVALENT.value
+                    )
+                )
+            ).all()
+        )
+    facts = await _facts(scene, [older, report, new])
+    after = await scene.contents_of([older, report])
+
+    def run_record(run, page, calls: int) -> dict[str, Any]:
+        return {
+            "status": run.status.value,
+            "clusters": [sorted(labels[i] for i in item.fact_ids) for item in page.clusters],
+            "operations": [
+                {
+                    "operation": item.operation.value,
+                    "sources": sorted(labels[i] for i in item.source_fact_ids),
+                    "anchor": labels.get(item.anchor_fact_id),
+                }
+                for item in page.operations
+            ],
+            "dream_model_calls": run.model_calls,
+            "dream_requests": calls,
+        }
+
+    runs = [
+        run_record(first, first_page, first_calls),
+        run_record(second, second_page, second_calls),
+    ]
+    assert [row["status"] for row in facts] == ["active", "active", "superseded"]
+    assert relations == [("N", "A")]
+    assert runs[1]["clusters"] == [["A", "N"]]
+    assert after == {older: REPLY, report: REPORT}
+    assert runs[0]["clusters"] == [["A", "B"]]
+    assert [run["status"] for run in runs] == ["completed", "completed"]
+    assert [(run["dream_model_calls"], run["dream_requests"]) for run in runs] == [
+        (1, 1),
+        (1, 1),
+    ]
+    _artifact(
+        scene,
+        "X17",
+        {
+            "meaning": {labels[i]: MEANING[text] for i, text in contents.items()},
+            "similarity": {
+                f"{labels[left]}·{labels[right]}": round(
+                    _cosine(GEOMETRY[contents[left]], GEOMETRY[contents[right]]), 2
+                )
+                for left, right in ((older, report), (older, new), (report, new))
+            },
+            "runs": runs,
+            "facts": [{**row, "id": labels[row["id"]]} for row in facts],
+            "equivalent": relations,
+        },
     )
 
 

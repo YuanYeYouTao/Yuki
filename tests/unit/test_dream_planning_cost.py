@@ -1,4 +1,8 @@
-"""Unchanged incremental partitions need no pair work; changed ones keep neighbors."""
+"""Unchanged incremental partitions need no pair work; changed ones keep neighbors.
+
+Incremental seeds come only from changed facts, so a new fact is grouped with the
+reviewed fact it repeats even when that fact also neighbours another reviewed one.
+"""
 
 import random
 from dataclasses import replace
@@ -70,15 +74,17 @@ async def test_incremental_clusters_skip_unchanged_facts_and_keep_changed_neighb
 
 
 def original_groups(planner, loaded, checkpoints, incremental):
-    """The former dense-pair algorithm is a fixed behavioral oracle."""
+    """A dense-pair reference for the sparse planner.
+
+    Seeds come only from changed facts and grouping stops once none remains; in full
+    mode every fact is changed, so full mode is the former algorithm unchanged.
+    """
     rows = sorted(loaded.candidates, key=lambda item: item.fact.id)
     changed = {
         row.fact.id
         for row in rows
         if not incremental or checkpoints.get(row.fact.id) != row.signature
     }
-    if incremental and not changed:
-        return ()
     vectors = {row.fact.id: row.normalized_vector for row in rows}
     weights = {}
     degree = dict.fromkeys(vectors, 0)
@@ -95,8 +101,10 @@ def original_groups(planner, loaded, checkpoints, incremental):
         return 1.0 if left == right else weights[min(left, right), max(left, right)]
 
     remaining, result = set(vectors), []
-    while remaining:
-        seed = max(remaining, key=lambda identity: (degree[identity], -identity))
+    while remaining.intersection(changed):
+        seed = max(
+            remaining.intersection(changed), key=lambda identity: (degree[identity], -identity)
+        )
         remaining.remove(seed)
         group = [seed]
         for identity in sorted(
@@ -111,9 +119,7 @@ def original_groups(planner, loaded, checkpoints, incremental):
             for identity in remaining:
                 if similarity(removed, identity) >= threshold:
                     degree[identity] -= 1
-        group = tuple(sorted(group))
-        if not incremental or changed.intersection(group):
-            result.append(group)
+        result.append(tuple(sorted(group)))
     return tuple(sorted(result))
 
 
@@ -152,3 +158,53 @@ def test_sparse_graph_matches_dense_oracle_with_ties_negative_edges_and_zero_deg
             actual = tuple(tuple(row.fact.id for row in group) for group in clusters)
             assert actual == original_groups(planner, loaded, checkpoints, incremental)
             assert isolated == ()
+            changed = {
+                row.fact.id
+                for row in candidates
+                if not incremental or row.fact.id not in checkpoints
+            }
+            members = [identity for group in actual for identity in group]
+            assert len(members) == len(set(members))
+            assert changed <= set(members)
+            assert all(changed.intersection(group) for group in actual)
+
+
+def test_new_synonym_is_grouped_with_the_reviewed_fact_it_repeats():
+    """Reviewed A·B 0.89, A·N 0.83, B·N 0.52 (threshold 0.70).
+
+    D is a changed copy of N in another partition (kind): it keeps its own singleton.
+    """
+    planner, original = planner_case()
+
+    def row(identity, values, kind=MemoryKind.PREFERENCE):
+        return replace(
+            original.candidates[0],
+            fact=original.candidates[0].fact.model_copy(update={"id": identity, "kind": kind}),
+            normalized_vector=Float32VectorCodec.normalize(
+                EmbeddingVector(values=values, dimensions=3)
+            ),
+            signature=f"signature-{identity}",
+        )
+
+    new = (1.0, -0.6, 0.3)
+    loaded = DreamCandidateLoad(
+        (
+            row(1, (1.0, 0.0, 0.0)),
+            row(2, (1.0, 0.5, 0.0)),
+            row(3, new),
+            row(4, new, MemoryKind.FACT),
+        ),
+        4,
+        0,
+        0,
+    )
+
+    def plan(incremental):
+        clusters, isolated = planner._cluster_candidates(
+            loaded, checkpoints={1: "signature-1", 2: "signature-2"}, incremental=incremental
+        )
+        assert isolated == ()
+        return [tuple(item.fact.id for item in group) for group in clusters]
+
+    assert plan(incremental=True) == [(1, 3), (4,)]
+    assert plan(incremental=False) == [(1, 2), (3,), (4,)]
