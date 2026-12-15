@@ -47,7 +47,9 @@ Bot 是原件缓存的唯一 writer 与清理 owner。Host 的 `data/conversatio
 身份、类型、大小和修改时间；未过期引用、刚替换的文件和其他来源仍保留。取消等待中的 GC
 先结束当前线程页，再释放锁，不能让后台 unlink 与新发布竞争。正在写入的暂存文件由实际 owner 引用保留，mtime 变旧不证明写入已经结束。
 
-主 Agent 的 `read_chat` 按当前会话浏览、筛选检索或 around 邻文返回真实内部事件 ID（附件以 `attachment` 标序号）。自动聊天上下文仍认原 Conversation、generation 与起点；显式历史查询可读当前获准的跨平台永久账本，不受 `/ai new` 的上下文 floor 截断，结果逐条保原入口来源，详见[聊天记录读取](chat-history.md)。共享原文件是独立的文件访问范围：`view_file` 与 `copy_file` 的附件来源按内部 event/attachment 找到真实入站 keeper，不另加当前 Conversation、generation 或 floor 的读取限制，也不向调用者拼入另一会话的自动上下文。图片与视频选读后才进入原 Main 的原生视觉输入；文档沿本地有界 reader 解析。附件工具不调用独立 Qwen，也不扣辅助模型请求，结果标明真实来源、hash 和处理模式。
+主 Agent 的 `read_chat` 按当前会话浏览、筛选检索或 around 邻文返回真实内部事件 ID，附件以 `attachment` 标序号。自动聊天上下文仍认原 Conversation、generation 与起点。显式历史查询可读当前获准的跨平台永久账本，不受 `/ai new` 的上下文 floor 截断，结果逐条保原入口来源，详见[聊天记录读取](chat-history.md)。
+
+`view_file` 与 `copy_file` 都能按内部 `event_id` 和从零开始的 `attachment` 直接读取原件。入站附件沿原 keeper 和媒体缓存读取。Yuki 发出的附件按出站 keeper 对应槽位的 `artifact_id` 和版本读取不可变快照，原件缺失时不按同名路径替代。已确认的复制按原调用回执返回，不重新读取来源或覆盖目标。共享文件的访问不另加当前 Conversation、generation 或 floor 的限制，也不向调用者拼入另一会话的上下文。图片与视频选读后才进入原 Main 的原生视觉输入。文档可以复制到工作区后用终端读取。附件工具不调用独立 Qwen，也不扣辅助模型请求。
 
 已知引用复用原 keeper 的内部事件与附件；Yuki 的出站图片沿真实不可变 artifact。原消息从未入账但当前确实观察到引用附件时，`source_snapshot_json` 只保存这一实际 segment，并在本次真实事件下追加附件槽，当前索引标明 `reply_observed`；引用文本存为本事件 `yuki_context` 段的 `reply_text` 快照（历史写 `回复:账本外消息`，正文只在本轮尾部展开，`read_chat` 以 `quote` 返回，遗忘被引用者时清除）。Yuki 发出的群文件没有平台消息 ID，出站事件记录上传返回的 `file_id`；入站引用未关联、被引用者是 Yuki 且引用段带 `file_id` 时，按它在同会话 Yuki 出站事件里唯一匹配，多于一个视为不明确，从不按文件名或内容匹配。私聊文件经 `send_private_msg` 的 `file` 段发出，回执带平台消息 ID。不从平台消息号制造过去事件、作者或对话。快照在首次 writer 前序列化，编辑沿原内部引用事实处理，不在写事务解析整份历史。
 
@@ -88,7 +90,9 @@ SQLite writer。没有 `image_input` 时如实报告未读，不暗中调用 Qwe
 长循环中超出帧/字节上限的最旧观察在每次请求组装时改为带 call_id 与句柄或路径的文字，
 见[结果预算](tool-results.md#工具图像与长循环)。
 
-派发前在模型名额取得后再次核验选中媒体的真实 keeper、源版本和 hash，已选像素不要求临时原件文件仍存在；共享媒体不再被本轮 Conversation、generation 或 floor 拦截。上下文来源检查只核实际聊天输入，不因附图而把另一会话的事件变成本轮历史依赖。工作区路径仍核实际版本，artifact 保不可变。Work journal 保存选中图片、原 call_id 与顺序，工具回执已落地而 paired 检查点未落地时按原回执恢复，不重新下载、搜索或执行已确认效果。普通下一轮不自动带入旧图，私有检查点只用于原执行恢复。
+普通请求和压缩请求取得模型名额后，都要核验实际携带图片的来源。通过聊天附件选读已发送图片时，观察和 Work journal 保留原内部事件与附件序号。派发前同时核验出站 keeper、对应槽位的 artifact ID 和版本，以及不可变快照。即使像素相同，也不能用另一次直接读取 artifact 的授权代替附件来源。入站图片按原 keeper 和内容 hash 复核，已选像素不要求临时原件文件仍存在。工作区路径仍核实际版本。
+
+共享媒体不受本轮 Conversation、generation 或 floor 限制。上下文来源检查只核实际聊天输入，不因附图而把另一会话的事件变成本轮历史依赖。Work journal 保存选中图片、原 call_id 与顺序，工具回执已落地而 paired 检查点未落地时按原回执恢复，不重新下载、搜索或执行已确认效果。原生续跑按本次请求实际携带的帧数，从新到旧匹配工具观察，固定输入单独核对。多处像素相同时，裁掉的旧观察不再参与检查，保留的每处来源仍须有效。普通下一轮不自动带入旧图，私有检查点只用于原执行恢复。
 
 获准工具图片 使用同一纯准备器进入原生输入，工具图片归入原
 读取授权的私有 artifact。`read_result` 对图片 Artifact 自动返回像素；`structure=true` 只返回图片 manifest。来源权限、owner、generation、有效期和字节完整性在读取前后及派发前

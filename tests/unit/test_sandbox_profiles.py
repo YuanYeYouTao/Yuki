@@ -6,12 +6,15 @@ Docker is replaced by a recorder that answers like the engine; the Manager code 
 import json
 import os
 import socket
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from yuki.sandbox import persistent
+from yuki.sandbox import environment_programs, persistent
 from yuki.sandbox.environment_programs import MODE_PACKAGES
 from yuki.sandbox.persistent import PersistentManager
 from yuki.workspace.store import WorkspaceStore
@@ -162,7 +165,8 @@ async def test_a_larger_profile_installs_in_place_and_a_smaller_one_keeps_softwa
     manager.command = engine.command
     try:
         await manager.apply_programs()
-        assert manager.programs == {"missing": list(MODE_PACKAGES["headless"]), "installed": True}
+        assert manager.programs["installed"]
+        assert set(MODE_PACKAGES["headless"]) <= set(manager.programs["missing"])
         # F20: the shared -desktop image never makes headless report a desktop.
         assert manager.desktop_manifest["browser_mode"] == "headless"
         assert manager.desktop_manifest["desktop"] is False
@@ -258,6 +262,113 @@ async def test_creation_only_limits_are_reported_not_applied(tmp_path, monkeypat
         assert status["storage"]["shared_disk"] is True
     finally:
         await manager.close()
+
+
+@pytest.mark.parametrize("mode", ["none", "headless", "headed"])
+async def test_older_environments_add_pdf_tools_once_without_changing_mode(tmp_path, mode):
+    from yuki.sandbox.environment_programs import wanted
+
+    old_tools = [{"name": name, "version": "1"} for name in wanted(mode) if name != "poppler-utils"]
+    engine = Engine(manifest=old_tools, install_code=100)
+    manager = manager_at(tmp_path, browser_mode=mode)
+    manager.command = engine.command
+    try:
+        await manager.apply_programs()
+        assert manager.programs["missing"] == ["poppler-utils"]
+        assert not manager.programs["installed"]
+        assert manager.desktop_manifest["browser_mode"] == mode
+        engine.install_code = 0
+        await manager.apply_programs()
+        assert "poppler-utils" in {tool["name"] for tool in engine.manifest}
+        engine.calls.clear()
+        await manager.apply_programs()
+        assert not [call for call in engine.calls if "--user" in call]
+    finally:
+        await manager.close()
+
+
+@pytest.fixture
+def installer(tmp_path, monkeypatch):
+    """Run the environment entry point with an isolated rootFS and a controllable apt."""
+    lists = tmp_path / "lists"
+    lists.mkdir()
+    monkeypatch.setattr(environment_programs, "MANIFEST", tmp_path / "manifest.json")
+    monkeypatch.setattr(environment_programs, "Path", lambda path: lists)
+    commands = SimpleNamespace(run=None, check_output=lambda command, text: "2")
+    monkeypatch.setattr(environment_programs, "subprocess", commands)
+    return commands
+
+
+@pytest.mark.parametrize("mode", ["headless", "headed"])
+async def test_missing_pdf_package_does_not_block_a_profile_upgrade(tmp_path, installer, mode):
+    manifest = environment_programs.MANIFEST
+    manifest.write_text('{"tools":[{"name":"chromium","version":"1"}]}')
+    attempts = []
+
+    def run(command, **kwargs):
+        if "install" in command:
+            attempts.extend(command[command.index("--") + 1 :])
+            if "poppler-utils" in command:
+                raise subprocess.CalledProcessError(100, command)
+
+    async def execute(*args, **kwargs):
+        if args[-1] == "/opt/yuki-runtime/manifest.json":
+            return 0, manifest.read_bytes()
+        offset = args.index("/opt/yuki-runtime/environment_programs.py") + 1
+        try:
+            return environment_programs.main(list(args[offset:])), b""
+        except subprocess.CalledProcessError as error:
+            return error.returncode, str(error).encode()
+
+    installer.run = run
+    manager = manager_at(tmp_path, browser_mode=mode)
+    manager.command = execute
+    try:
+        await manager.apply_programs()
+        assert not manager.programs["installed"] and "poppler-utils" in manager.programs["output"]
+        assert manager.desktop_manifest["browser_mode"] == mode
+        assert "chromium" not in attempts
+        attempts.clear()
+        await manager.apply_programs()
+        assert attempts == ["poppler-utils"]
+    finally:
+        await manager.close()
+
+
+def test_overlapping_installers_keep_both_package_sets(installer):
+    """A Manager restart can leave the previous docker exec inside the same rootFS."""
+    first_started, second_done = Event(), Event()
+
+    def run(command, **kwargs):
+        if "first" in command:
+            first_started.set()
+            second_done.wait(1)
+
+    installer.run = run
+    with ThreadPoolExecutor() as worker:
+        first = worker.submit(environment_programs.main, ["none", "first"])
+        assert first_started.wait(5)
+        environment_programs.main(["none", "second"])
+        second_done.set()
+        first.result()
+    tools = json.loads(environment_programs.MANIFEST.read_text())["tools"]
+    assert {"first", "second", "poppler-utils"} <= {tool["name"] for tool in tools}
+
+
+def test_interrupted_manifest_write_preserves_the_previous_record(installer, monkeypatch):
+    manifest = environment_programs.MANIFEST
+    before = '{"tools":[{"name":"chromium","version":"1"}]}'
+    manifest.write_text(before)
+    installer.run = lambda command, **kwargs: None
+
+    def interrupted(path, data, **kwargs):
+        path.write_bytes(data[:5].encode())
+        raise OSError("interrupted")
+
+    monkeypatch.setattr(type(manifest), "write_text", interrupted)
+    with pytest.raises(OSError, match="interrupted"):
+        environment_programs.main(["none"])
+    assert manifest.read_text() == before
 
 
 async def test_u8_feature_packages_that_fail_to_install_keep_the_desktop(tmp_path):

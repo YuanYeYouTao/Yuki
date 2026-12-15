@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
@@ -43,7 +44,12 @@ from yuki.llm.base import (
     LLMTimeoutError,
     LLMUnavailableError,
 )
-from yuki.llm.request_media import carry_request_media, request_media
+from yuki.llm.request_media import (
+    RequestImage,
+    carry_request_media,
+    is_tool_media_observation,
+    request_media,
+)
 from yuki.model_runtime.capacity import estimate_request_tokens
 from yuki.model_runtime.dispatch_guard import model_dispatch_guard
 from yuki.model_runtime.executor import PreparedModelInput
@@ -109,6 +115,33 @@ class _PreparedRequest:
     request: ChatRequest
     priority: ModelExecutionPriority
     capacity: PreparedModelInput
+
+
+def _dispatch_media(
+    request: ChatRequest, transcript: TurnTranscript
+) -> tuple[tuple[ChatImage, ...], tuple[str, ...]]:
+    """Use the actual, budgeted request for normal and compact dispatch alike."""
+    if request.continuation is None:
+        images = tuple(image for message in request.messages for image in message.images)
+        return images, tuple(image.data_url for image in images)
+    # Native continuations encode pixels without their Host sources. Match each
+    # occurrence once in the same newest-first order as carry_request_media.
+    # Fixed inputs never consume the allowance of a same-pixel tool observation.
+    carried = request_media(request)
+    if not carried:
+        return (), ()
+    remaining = Counter(carried)
+    selected = []
+    for message in reversed(transcript.portable_entries()):
+        if not isinstance(message, ChatMessage) or not message.images:
+            continue
+        observation = is_tool_media_observation(message)
+        for image in reversed(message.images):
+            key = RequestImage(image.data_url, observation)
+            if remaining[key]:
+                selected.append(image)
+                remaining[key] -= 1
+    return tuple(reversed(selected)), tuple(image.data_url for image in carried)
 
 
 @dataclass(slots=True)
@@ -608,19 +641,10 @@ class TurnExecution:
                 )
             )
 
-            carried = tuple(image.data_url for image in request_media(candidate.request))
-            sent = set(carried)
+            selected, carried = _dispatch_media(candidate.request, self.state.transcript)
             dispatch = _PrimaryDispatch(
                 runner=self.runner,
-                selected_media=tuple(
-                    dict.fromkeys(
-                        image
-                        for message in self.state.transcript.portable_entries()
-                        if isinstance(message, ChatMessage)
-                        for image in message.images
-                        if image.data_url in sent
-                    )
-                ),
+                selected_media=selected,
                 carried_media=carried,
                 runtime=self.runtime,
                 request_index=request_index,
@@ -1204,6 +1228,7 @@ class TurnExecution:
             if receipt is not None:
                 await receipt.write(state)
 
+        selected, carried = _dispatch_media(plan.request, plan.transcript)
         dispatch = _PrimaryDispatch(
             self.runner,
             self.runtime,
@@ -1213,6 +1238,8 @@ class TurnExecution:
             self.state.boundary,
             self.state.observed_event_ids,
             self.tools,
+            selected_media=selected,
+            carried_media=carried,
             has_native_effects=bool(plan.request.native_tools),
             on_dispatch=persist_dispatch if receipt is not None else None,
             business_inputs=False,

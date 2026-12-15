@@ -74,7 +74,7 @@ def workspace(tmp_path):
     Image.new("RGB", (8, 8), (42, 84, 126)).save(original)
     store = WorkspaceStore(tmp_path / "artifacts")
     devices = DeviceFiles(original)
-    media = SimpleNamespace(_sources=AsyncMock(), authorized_path=AsyncMock())
+    media = SimpleNamespace(sent_artifact=AsyncMock(return_value=None), authorized_path=AsyncMock())
     manager = SimpleNamespace(
         local_devices=devices,
         execute=AsyncMock(side_effect=AssertionError("local file must not be routed to Manager")),
@@ -226,7 +226,7 @@ async def test_attachment_save_replays_original_receipt_after_cache_expiry(tmp_p
         source={"actor_person_id": "person"},
     )
     assert result == devices.prior and devices.uploads == []
-    media._sources.assert_awaited_once_with(((41, 2),))
+    media.sent_artifact.assert_not_awaited()
     assert devices.queries == [("computer", "person", "C:\\saved.png", "original-save")]
 
 

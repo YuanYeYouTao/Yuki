@@ -43,6 +43,22 @@ def move_view(row: Any) -> dict[str, Any]:
     return {k: row[k] for k in ("id", "work_id", "conversation_id", "generation", "previous_id")}
 
 
+async def move_tool_result(session: AsyncSession, row: Any) -> dict[str, Any]:
+    """The previous location is closed to new plans. Read its actual parts after commit."""
+    from yuki.runtime.work_reply_receipts import accepted_deliveries
+
+    return {
+        **move_view(row),
+        "delivery_scope": (
+            "移动只改变后续默认投递。下列仅含上个位置可核实的默认发送，不随任务改投。"
+            "按各段回执说明去向，只有 succeeded 已确认送达。可用 get_tasks(id) 复查。"
+        ),
+        "accepted_deliveries": await accepted_deliveries(
+            session, row["work_id"], row["previous_id"]
+        ),
+    }
+
+
 def _personal(actor: str) -> Any:
     return (
         select(Conversation)

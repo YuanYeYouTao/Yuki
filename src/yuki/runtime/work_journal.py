@@ -691,7 +691,7 @@ class WorkJournal:
                     work_id=row["work_id"], operation_key=key, action=invocation["action"]
                 )
             elif isinstance(reference, str) and reference.startswith("move:"):
-                from yuki.runtime.work_moves import move_view, moves
+                from yuki.runtime.work_moves import move_tool_result, moves
 
                 async with self.repository.database.read_session() as reader:
                     location = (
@@ -706,8 +706,8 @@ class WorkJournal:
                         .mappings()
                         .one_or_none()
                     )
-                if location:
-                    return recorded_result(json.dumps(move_view(location)))
+                    if location:
+                        return recorded_result(json.dumps(await move_tool_result(reader, location)))
             elif isinstance(reference, str) and reference.startswith("assignment:"):
                 # The reference was committed with this exact original start.
                 # Later completion or cancellation cannot undo its admission.

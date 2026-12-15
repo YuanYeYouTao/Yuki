@@ -1,7 +1,7 @@
-"""Install a browser mode's Debian packages in this environment and record what is installed.
+"""Install the environment's Debian packages and record what is installed.
 
-Runs inside the environment, both when the desktop image is built and when the Manager
-moves an existing rootFS to a larger profile. Standard library only. Usage:
+Runs when building the images and when the Manager updates an existing rootFS.
+Standard library only. Usage:
 
     python environment_programs.py MODE [DEBIAN_PACKAGE...]
 """
@@ -31,10 +31,12 @@ MODE_PACKAGES: dict[str, tuple[str, ...]] = {
 }
 # Installed with a mode but not part of what makes it: without them the screen works and
 # the features they serve report their own facts (``no_accessibility``, ``no_clipboard``).
+DOCUMENT_TOOLS = ("poppler-utils",)
 FEATURE_PACKAGES: dict[str, tuple[str, ...]] = {
-    "none": (),
-    "headless": (),
+    "none": DOCUMENT_TOOLS,
+    "headless": DOCUMENT_TOOLS,
     "headed": (
+        *DOCUMENT_TOOLS,
         # The session D-Bus the desktop service starts; at-spi2-core needs only libdbus.
         "dbus",
         # AT-SPI bus and registry for ``elements``; libatspi itself comes with GTK.
@@ -56,39 +58,56 @@ def apt(*arguments: str) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
+    import fcntl
+
+    # A docker exec may outlive its Manager. The next installer must see its record
+    # before selecting packages, and the two cannot share apt's scratch lists.
+    MANIFEST.parent.mkdir(parents=True, exist_ok=True)
+    with MANIFEST.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        install(argv)
+    return 0
+
+
+def install(argv: list[str]) -> None:
     mode, *extra = argv
-    packages = wanted(mode, extra)
-    if packages:
-        environment = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
-        subprocess.run(apt("update", "-qq"), check=True, env=environment)
-        subprocess.run(
-            apt("install", "-y", "-qq", "--no-install-recommends", "--", *packages),
-            check=True,
-            env=environment,
-        )
-        for entry in Path("/var/lib/apt/lists").iterdir():
-            if entry.is_dir() and not entry.is_symlink():
-                shutil.rmtree(entry)
-            else:
-                entry.unlink()
-    # Downgrading a profile keeps software, so the record only ever grows.
+    # A profile upgrade must not reinstall a previously supplied tool the user removed.
     tools: dict[str, str] = {}
     if MANIFEST.exists():
         tools = {
             item["name"]: item["version"] for item in json.loads(MANIFEST.read_text())["tools"]
         }
-    for package in packages:
-        tools[package] = subprocess.check_output(
-            ["dpkg-query", "-W", "-f=${Version}", package], text=True
-        ).strip()
-    MANIFEST.parent.mkdir(parents=True, exist_ok=True)
-    MANIFEST.write_text(
-        json.dumps(
-            {"tools": [{"name": name, "version": version} for name, version in tools.items()]},
-            ensure_ascii=False,
+    packages = [name for name in wanted(mode, extra) if name not in tools]
+    if not packages:
+        return
+    environment = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
+    subprocess.run(apt("update", "-qq"), check=True, env=environment)
+    # apt rejects the entire transaction if one package is missing. Publish the
+    # profile upgrade first, even if the optional document tools cannot be fetched.
+    for batch in (
+        [package for package in packages if package not in DOCUMENT_TOOLS],
+        [package for package in packages if package in DOCUMENT_TOOLS],
+    ):
+        if not batch:
+            continue
+        subprocess.run(
+            apt("install", "-y", "-qq", "--no-install-recommends", "--", *batch),
+            check=True,
+            env=environment,
         )
-    )
-    return 0
+        for package in batch:
+            tools[package] = subprocess.check_output(
+                ["dpkg-query", "-W", "-f=${Version}", package], text=True
+            ).strip()
+        pending = MANIFEST.with_suffix(".tmp")
+        records = [{"name": name, "version": version} for name, version in tools.items()]
+        pending.write_text(json.dumps({"tools": records}, ensure_ascii=False))
+        pending.replace(MANIFEST)
+    for entry in Path("/var/lib/apt/lists").iterdir():
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
 
 
 if __name__ == "__main__":

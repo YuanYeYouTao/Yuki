@@ -27,6 +27,10 @@ Failure cases specified before implementation
   buys the summary again or drops the correction while rebuilding Main.
 - A cut also covers the next batch, whose inputs are then incorrectly
   deduplicated against the pre-cut chat.
+- A handed-off requirement is presented as a fresh decision. An update
+  naming its event fails, takes ownership of a sibling assignment, or
+  overwrites the original effect of a previously adopted interjection.
+- A transferred event from the same source can still change the old host.
 
 Reproduce with pytest -q tests/integration/test_work_explicit_handoff_e2e.py
 and inspect test-results/work-explicit-handoff/*.json.
@@ -248,6 +252,57 @@ async def test_whole_instruction(lab, inbound, state, path):
     assert len(visits) == 1 and "Documents-RED" in scene._plain(visits[0])
 
 
+@pytest.mark.parametrize(
+    ("inbound", "fragment"),
+    [(scene._private, False), (scene._group, False), (scene._private, True)],
+    ids=["private", "group", "split"],
+)
+async def test_update_after_handoff_keeps_existing_assignment(lab, inbound, fragment):
+    target = (await park(lab, inbound, "timer"))["id"]
+    text = "论文重点检查统计设计"
+    expected = {target: text}
+    if fragment:
+        other = (await park(lab, inbound, "timer", "B"))["id"]
+        expected[other] = "代码只读审查"
+        lab.script.append(
+            lambda _: batch(
+                handoff(target, text=text),
+                task(
+                    "resume",
+                    "other",
+                    id=other,
+                    event_id=current_work_control.get().source.trigger_event_id,
+                    text=expected[other],
+                ),
+            )
+        )
+    else:
+        lab.script.append(lambda _: handoff(target))
+    await lab.handle(inbound(lab.env, "，".join(expected.values()), "supplement"))
+    event = await scene._event_id(lab.db, "supplement")
+
+    def amend(req):
+        owner = current_work_control.get().current["id"]
+        lab.evidence.setdefault("assignment", {})[owner] = [
+            m.content for m in req.messages if f"event_id={event}" in (m.content or "")
+        ]
+        return task("update", owner, event_id=event, goal=expected[owner])
+
+    for _ in expected:
+        lab.script.extend([amend, "done"])
+    await _drain(lab.db, lab.harness, lab.env.router)
+    roots, rows, _ = await facts(lab, lab.db, event)
+    assert {r["id"]: r["goal"] for r in roots.values()} == expected, lab.results
+    assert len(rows) == len(expected)
+    for row in rows:
+        owner = row["work_id"]
+        assert lab.results[owner]["id"] == owner
+        assert row["state"] == "consumed"
+        assert row["disposition"] is row["effect_key"] is None
+        assert json.loads(row["payload_json"])["text"] == expected[owner]
+        assert any("已归入当前任务" in s for s in lab.evidence["assignment"][owner])
+
+
 @pytest.mark.parametrize("inbound", [scene._private, scene._group], ids=["private", "group"])
 @pytest.mark.parametrize("query", [False, True], ids=["neutral", "current"])
 @pytest.mark.parametrize("state", ["fail", "question", "timer"])
@@ -282,6 +337,37 @@ async def busy_work(lab, inbound, goal):
     finally:
         provider.release[pause].set()
         await asyncio.wait_for(busy, 10)
+
+
+async def test_repeat_adoption_keeps_first_effect_and_rejects_transferred_event(lab):
+    target = (await park(lab, scene._private, "timer"))["id"]
+    async with busy_work(lab, scene._private, "B"):
+        for name in ("one", "two", "other"):
+            await lab.handle(scene._private(lab.env, f"补充 {name}", name))
+        one, two, other = [await scene._event_id(lab.db, i) for i in ("one", "two", "other")]
+        lab.script.extend(
+            [
+                task("update", "first", event_id=one),
+                task("resume", "transfer", id=target, event_id=other),
+                task("update", "invalid", event_ids=[one, two, other], goal="wrong"),
+                task("update", "both", event_ids=[one, two], goal="B updated"),
+                task("update", "again", event_id=one),
+            ]
+        )
+    roots, _, _ = await facts(lab, lab.db, other)
+    (host,) = [r for r in roots.values() if r["id"] != target]
+    items = await scene._rows(lab.db, inputs, inputs.c.work_id == host["id"])
+    keys = {r["event_id"]: r["effect_key"] for r in items}
+    lab.evidence["effect_keys"] = keys
+    assert lab.results["invalid"]["error"] == "work_input_not_open"
+    assert lab.results["both"]["id"] == lab.results["again"]["id"] == host["id"]
+    assert host["goal"] == "B updated"
+    assert keys[one].endswith(":first") and keys[two].endswith(":both")
+    assert {r["event_id"]: r["disposition"] for r in items} == {
+        one: "adopted",
+        two: "adopted",
+        other: "transferred",
+    }
 
 
 @pytest.mark.parametrize("inbound", [scene._private, scene._group], ids=["private", "group"])

@@ -847,6 +847,36 @@ class ConversationMediaService:
             finally:
                 self._staging_paths.discard(temporary)
 
+    async def sent_artifact(self, event_id: int, attachment_index: int) -> tuple[str, str] | None:
+        """Resolve a sent slot to its immutable snapshot. Inbound slots use the cache."""
+        slot = event_id, attachment_index
+        return (await self._sent_artifacts({slot})).get(slot)
+
+    async def _sent_artifacts(
+        self, slots: set[tuple[int, int]]
+    ) -> dict[tuple[int, int], tuple[str, str]]:
+        event_ids = tuple({event_id for event_id, _ in slots})
+        selected = func.json_each(json.dumps(event_ids)).table_valued("value")
+        async with self.database.read_session() as session:
+            rows = await session.execute(
+                select(ChatEventModel.id, ChatEventModel.segments_json).where(
+                    ChatEventModel.id.in_(select(selected.c.value)),
+                    ChatEventModel.direction == "outbound",
+                    ChatEventModel.author_kind == "yuki",
+                    ChatEventModel.suppression_status == "keeper",
+                )
+            )
+            segments = {event_id: raw for event_id, raw in rows}
+        result = {}
+        for event_id, index in slots:
+            if event_id not in segments:
+                continue
+            data = live_media_data(segments[event_id], index)
+            if not data or not data.get("artifact_id") or not data.get("version"):
+                raise ConversationMediaError("attachment_not_found")
+            result[event_id, index] = data["artifact_id"], data["version"]
+        return result
+
     async def authorized_path(
         self,
         *,
@@ -1044,8 +1074,23 @@ class ConversationMediaService:
             images,
         )
 
+    async def _validate_sent_images(self, images: tuple[ChatImage, ...]) -> None:
+        """Check each sent slot even when another selection uses the same blob."""
+        selected = {
+            ((image.source_event_id, image.attachment_index), (image.artifact_id, image.version))
+            for image in images
+            if image.source == "workspace"
+            and image.source_event_id is not None
+            and image.attachment_index is not None
+        }
+        if selected:
+            snapshots = await self._sent_artifacts({slot for slot, _ in selected})
+            if any(snapshots.get(slot) != version for slot, version in selected):
+                raise ConversationMediaError("attachment_source_changed")
+
     async def validate_images(self, images: tuple[ChatImage, ...]) -> None:
         """Recheck selected sources; never reread pixels or re-fetch a URL."""
+        await self._validate_sent_images(images)
         seen: dict[tuple[int, int], tuple[str | None, str | None, str | None]] = {}
         for image in images:
             if image.source != "history":

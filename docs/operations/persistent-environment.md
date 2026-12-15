@@ -12,6 +12,8 @@ The Compose service `manager` owns the long-lived container `yuki-environment`, 
 
 Commands run as root **inside the environment**, with `HOME=/home/yuki`. Bash, Python, Node.js, Git, curl, jq, rg, archive and compilation tools are preinstalled. Shell commands, apt, pip/npm and ordinary environment file operations use the terminal directly. The pip user base, npm prefix and caches retain the original home. Environment root does not expose host Docker control, Bot databases or credentials.
 
+All profiles include `poppler-utils`. Run `pdftotext -enc UTF-8 input.pdf -` in the terminal to extract a PDF's text layer. Image-only scans need separate OCR. On upgrade, Manager installs and records the missing profile packages before installing the PDF tools separately. If the PDF installation fails, the new desktop or browser mode remains available. See `environment_status.programs` for the failure details.
+
 | Tool | Behavior |
 | --- | --- |
 | `terminal_exec` | Starts one original execution and returns its `run_id` after about five seconds; `tty=true` supplies an interactive Bash retaining directory, variables and functions |
@@ -123,7 +125,7 @@ To change profile, edit `YUKI_SANDBOX_PROFILE` in `.env` and run `docker compose
 
 The runtime `YUKI_SANDBOX_RUNTIME` is written at first install as `runsc` or `runc`, depending on whether Docker has registered runsc with `--overlay2=none`, and is kept afterwards; it never switches implicitly from gVisor to runc. If runsc is configured but Docker lacks it, Manager reports `gvisor_unavailable`; if runsc lacks `--overlay2=none`, it reports `gvisor_overlay_unsupported` (otherwise installs inside the environment would not reach the Docker layer and checkpoints would lose software).
 
-Manager installs only packages absent from its provisioning record, so adding a new component does not reinstall the entire default set. Chromium that Yuki has uninstalled stays uninstalled. Desktop capability does not depend on Chromium; browser actions check for its executable.
+Manager installs only packages absent from its provisioning record. Installers run one at a time inside the environment and replace the record atomically after each successful batch. If Manager restarts during an installation, the next installer waits for the previous one to finish before checking for missing packages. Chromium that Yuki has uninstalled stays uninstalled. Desktop capability does not depend on Chromium. Browser actions check for its executable.
 
 ### Code files
 
@@ -145,7 +147,7 @@ Old intermediary snapshots are retired with the [offline script](../../scripts/r
 
 ## Focused acceptance
 
-- `scripts/sandbox_compose_e2e.py` (CI `sandbox-compose`): installs `lite` with the real installer, calls Manager as the Bot's user, and verifies the terminal, public reachability with host and private networks unreachable, the `lite` browser being unavailable, Manager restart keeping the environment and original executions, and `down -v` keeping data; it then switches to `headless`, installs the browser on the original environment and opens a page. Artifact: `test-results/sandbox-compose/steps.json`.
+- `scripts/sandbox_compose_e2e.py` (CI `sandbox-compose`): installs `lite` with the real installer, calls Manager as the Bot's user, and verifies the terminal, offline Chinese PDF text extraction, public reachability with host and private networks unreachable, the `lite` browser being unavailable, Manager restart keeping the environment and original executions, and `down -v` keeping data; it then switches to `headless`, installs the browser on the original environment and opens a page. Artifact: `test-results/sandbox-compose/steps.json`.
 - In the same CI job (runc and runsc), `scripts/sandbox_snapshot_e2e.py` checks `rc.local`, snapshots, restore, retries, rotation, rebuild, the daily check, Chromium data restored with HOME, idle sleep and wake and her session's autostart on `lite`, `headless` and a third `desktop` stage; artifacts `snapshots-<profile>.json` and `desktop/` screenshots.
 - `tests/unit/test_sandbox_profiles.py`: lost state volume, project ownership, runtime checks, profile-change installation and failure, immediate limits and recreation-required items.
 - `tests/unit/test_terminal_environment.py`: Manager SQLite, legacy APT non-replay, original rootFS selection, volume mounts, firewall rules and backend selection, no Manager write through a run directory or `spec.json` replaced by a link, and isolated native Supervisor PTY/input/files/background work/explicit timeout.

@@ -174,7 +174,11 @@ async def test_copy_interrupted_after_write_keeps_unknown_without_overwriting_us
         workspace.sandbox = SimpleNamespace(execute=manager.file_request)
         outcome = await save_tool_result(database, workspace, "interrupted-copy")
         assert outcome.ok is False and outcome.error_code == result["error"]
-        assert outcome.data == result and outcome.uncertain is True
+        assert outcome.uncertain is True
+        assert result.items() <= outcome.data.items()
+        payload = outcome.model_payload()
+        assert payload["status"] == "unknown"
+        assert "sha256" in payload["message"] and ".yuki-write-" in payload["message"]
         assert outcome.mutation_committed is None
         assert (
             resolve_mutation_commit(outcome, SimpleNamespace(effect=CapabilityEffect.WRITE_STATE))
@@ -199,6 +203,7 @@ async def test_save_cannot_turn_unavailable_receipt_query_into_confirmed_no_writ
         outcome = await save_tool_result(database, workspace, "original-copy")
         assert outcome.ok is False and outcome.error_code == "sandbox_unavailable"
         assert outcome.uncertain is True and outcome.mutation_committed is None
+        assert "sha256" in outcome.model_payload()["message"]
         assert (manager.files.root / "target.txt").read_bytes() == content
     finally:
         await manager.close()

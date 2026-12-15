@@ -22,6 +22,7 @@ import json
 import random
 import re
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -708,6 +709,43 @@ async def _run(env, backend, dialect, script, messages):
         finally:
             await models.close()
     return result, bodies
+
+
+@pytest.mark.parametrize("dialect", list(DIALECTS))
+@pytest.mark.parametrize("fixed", [False, True])
+async def test_identical_pixels_keep_only_the_carried_sources(database, tmp_path, dialect, fixed):
+    """Trim the oldest tool observation, never a fixed input with the same pixels."""
+    env = await loop_env(database, tmp_path)
+    env.config = replace(env.config, vision=replace(env.config.vision, max_frames_per_turn=2))
+    backend = ScreenshotBackend(env)
+    paths = ["shots/a.png", "shots/b.png", "shots/c.png"]
+    initial = ()
+    if fixed:
+        initial = (
+            ChatImage(
+                screenshot(500).data_url,
+                source="workspace",
+                workspace_path="fixed.png",
+                version="v0",
+            ),
+        )
+
+    def script(index):
+        if index <= len(paths):
+            return tool_call(
+                dialect, f"view-{index}", "view_file", {"path": paths[index - 1]}, index
+            )
+        return final_text(dialect)
+
+    result, bodies = await _run(
+        env, backend, dialect, script, (ChatMessage("user", "read", images=initial),)
+    )
+    assert result.text == "done"
+    assert wire_images(dialect, bodies[-1]) == [screenshot(500).data_url] * 2
+    assert MEDIA_NOT_CARRIED in _observation_wire(bodies[-1], "view-1")
+    wanted = [["fixed.png", path] for path in paths[1:]] if fixed else [paths[:2], paths[1:]]
+    assert backend.validated_paths[-2:] == wanted
+    _write(f"same_pixels_{dialect}_{fixed}.json", {"source_checks": backend.validated_paths})
 
 
 @pytest.mark.parametrize("dialect", ["chat_completions", "responses"])

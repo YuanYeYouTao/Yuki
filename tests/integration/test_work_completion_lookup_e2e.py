@@ -10,6 +10,8 @@ Failure matrix before implementation:
 * Two reminders become duplicates or only the last one is updated.
 * A user-requested resend repeats a Work or cannot prove delivery. An overwritten
   or missing original is silently replaced with another file of the same name.
+* An outbound event can't recover the exact sent file after completion, or an
+  invalid attachment slot resolves to a different file.
 * A merge or later revision revives completed work, changes the original budget
   or uses the wrong source. The selected sources must survive in the new work.
 
@@ -27,6 +29,7 @@ from anyio import Path
 from PIL import Image
 from tests.conftest import MemorySender
 from tests.integration import test_execution_continuity_e2e as scene
+from tests.integration.test_file_copy_e2e import manager_socket, sha
 from tests.support.canonical_identity import ensure_person
 from tests.support.runtime_execution import make_child_executor
 from tests.support.work_deployment import redeploy
@@ -357,6 +360,78 @@ async def test_resend_uses_exact_snapshot_and_revision_has_a_new_owner(
     revision = next(row for row in roots if row != root)
     assert revision["goal"] == "修订原图 " + identity
     assert revision["parent_work_id"] is None and revision["state"] == "completed"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Manager safe FDs require POSIX")
+@pytest.mark.parametrize("unavailable", [False, True])
+async def test_copy_sent_file_by_event_after_work_completion(
+    database, tmp_path, evidence, unavailable
+):
+    s = Script(evidence)
+    env, harness, chat, _ = await scene._private_scene(database, tmp_path, s.provider)
+    workspace = env.service.workspace_service
+    chat._tools.workspace_service = workspace
+    async with manager_socket(tmp_path, env.store, env.store.root / "media-cache") as (
+        manager,
+        socket,
+    ):
+        workspace.sandbox.socket = socket
+        folder = manager.files.root
+        paper = folder / "paper.md"
+        original, revised = b"# First draft\n", b"# Final draft\n"
+        send = {"file": {"path": paper.name}}
+        paper.write_bytes(original)
+        await s.turn(
+            harness,
+            scene._private(env, "发一下论文初稿", "draft"),
+            start("交付初稿", "open"),
+            ("send", send, "draft"),
+            "结束",
+        )
+        (root,) = await scene._rows(database, work)
+        assert root["state"] == "completed"
+        receipt = s.results["draft"]
+        assert receipt["status"] == "succeeded", receipt
+        if unavailable:
+            (blob,) = env.store.root.glob("*.blob")
+            blob.unlink()
+            env.store.cleanup()
+        paper.write_bytes(revised)
+        await s.turn(
+            harness,
+            scene._private(env, "再发一下改好的版本", "revision"),
+            ("send", send, "revision"),
+            "结束",
+        )
+        newer = s.results["revision"]
+        assert newer["status"] == "succeeded", newer
+        assert newer["artifact_id"] != receipt["artifact_id"]
+        source = {"event_id": receipt["event_id"], "attachment": 0}
+        await s.turn(
+            harness,
+            scene._private(env, "把初稿和新版分别复制出来", "recover"),
+            ("copy_file", {**source, "destination": "first.md"}, "first"),
+            ("copy_file", {**source, "attachment": 1, "destination": "bad.md"}, "bad"),
+            ("copy_file", {"artifact_id": newer["artifact_id"], "destination": "new.md"}, "new"),
+            "结束",
+        )
+        first = folder / "first.md"
+        evidence["copies"] = {
+            "original_sha256": sha(original),
+            "revised_sha256": sha(revised),
+            "copied_sha256": sha(first.read_bytes()) if first.exists() else None,
+        }
+        assert root in await scene._rows(database, work)
+        assert (folder / "new.md").read_bytes() == revised
+        assert not (folder / "bad.md").exists()
+        assert s.results["bad"]["error"] == "attachment_not_found"
+        if unavailable:
+            assert not first.exists()
+            assert s.results["first"].get("error")
+        else:
+            assert first.exists(), s.results["first"]
+            assert first.read_bytes() == original
+            assert s.results["first"]["version"] == sha(original)
 
 
 async def test_peer_can_send_own_screenshot_while_unrelated_parent_still_waits(

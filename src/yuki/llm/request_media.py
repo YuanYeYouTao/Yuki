@@ -26,11 +26,11 @@ def tool_media_observation(call_id: str, images: tuple[ChatImage, ...]) -> ChatM
     references = dict.fromkeys(
         f"media_artifact_handle={image.tool_handle}"
         if image.tool_handle
+        else f"event_id={image.source_event_id}，attachment={image.attachment_index}"
+        if image.source_event_id is not None
         else f"artifact_id={image.artifact_id}"
         if image.artifact_id
         else f"path={image.workspace_path}"
-        if image.workspace_path
-        else f"event_id={image.source_event_id}，attachment={image.attachment_index}"
         for image in images
         if image.tool_handle
         or image.artifact_id
