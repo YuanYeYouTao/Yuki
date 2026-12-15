@@ -1,16 +1,17 @@
 """A cancelled statement must not leave its transaction behind the closed connection.
 
 Mechanism: a task cancelled while a row-returning statement runs inside a Database
-transaction makes SQLAlchemy invalidate the connection without closing the cursor;
-aiosqlite stops with ``sqlite3.Connection.close()``, which in CPython 3.12's legacy
-transaction control sends no ROLLBACK. ``sqlite3_close_v2`` keeps the handle as a
-zombie while that statement is unfinalized, so the transaction and its locks live
-until the cursor -- referenced from the cancellation traceback -- is collected. Every
-writer meanwhile waits out busy_timeout and fails with SQLITE_BUSY: the external Agent
+transaction makes SQLAlchemy invalidate the connection without closing the cursor, and
+aiosqlite stops with ``sqlite3.Connection.close()``. The unfinalized statement makes
+``sqlite3_close_v2`` leave a zombie handle, so the transaction and its locks live until
+the cursor -- referenced from the cancellation traceback -- is collected. Every writer
+meanwhile waits out busy_timeout and fails with SQLITE_BUSY: the external Agent
 disconnect at Bot shutdown, and a stopped turn's own recovery and release receipts.
 
 The gate is a SQLite function that blocks its worker thread on a ``threading.Event``,
-so a cancellation lands exactly while the statement executes.
+so a cancellation lands exactly while the statement executes. Each case probes while
+the cancellation and its traceback are still alive, as they are during the stopped
+task's own cleanup, so a garbage collection cannot remove the zombie first.
 
 Failure cases, written before the fix:
 
@@ -30,12 +31,14 @@ F6  closing an idle connection executes no statement (no ROLLBACK).
 
 E2E (real App, Main, Work, HTTP and connector transport; the same gate):
 
-E1  Bot shutdown with the native Connector peer still connected: uvicorn's graceful
-    timeout cancels the WebSocket task while the device_offline writer, after its own
-    writes, holds the gated SELECT. serve() ends normally (it asserts every lifecycle
-    close hook succeeded), no writer meets SQLITE_BUSY, no ``work_cleanup_deferred`` is
-    logged, and the cancelled offline transaction is rolled back: the delegation keeps
-    its reason and the parent has no device_offline input;
+E1  Bot shutdown while the native Connector's offline bookkeeping runs: the Connector
+    disconnects, the device_offline writer holds the gated SELECT after its own writes,
+    and only then the Bot shuts down, so uvicorn's graceful timeout cancels the
+    WebSocket task while that statement is held. serve() ends normally (it asserts
+    every lifecycle close hook succeeded), no writer meets SQLITE_BUSY, no
+    ``work_cleanup_deferred`` is logged, and the cancelled offline transaction is
+    rolled back: the delegation keeps its reason and the parent has no device_offline
+    input;
 E2  a turn is stopped from outside (``task.cancel()``, as ``/ai stop``) while its tool
     receipt's ``UPDATE … RETURNING`` holds the gate, in a serial and a parallel batch:
     the turn ends cancelled with the recovery and Work state of an ordinary outer
@@ -102,10 +105,15 @@ class Gate:
         await driver.create_function(GATE, 0, self)
 
     async def cancel(self, task: asyncio.Task[Any]) -> None:
-        """Cancel ``task`` while its statement runs; the statement then finishes unseen."""
-        assert await asyncio.to_thread(self.entered.wait, 10), "the statement never ran"
-        task.cancel()
-        self.release.set()
+        """Cancel ``task`` while its statement runs; the statement then finishes unseen.
+
+        The cancellation is queued before release lets the worker post the result.
+        """
+        try:
+            assert await asyncio.to_thread(self.entered.wait, 10), "the statement never ran"
+            task.cancel()
+        finally:
+            self.release.set()
 
 
 def write_lock(path: Path) -> str | None:
@@ -204,7 +212,7 @@ async def test_f1_cancelled_select_in_writer_leaves_no_transaction(scratch, evid
 
     task = asyncio.create_task(cancelled())
     await gate.cancel(task)
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(asyncio.CancelledError) as stopped:
         await task
     evidence["write_lock_after_cancel"] = write_lock(path)
     await timed_write(database, evidence, "INSERT INTO t VALUES ('next')")
@@ -212,6 +220,7 @@ async def test_f1_cancelled_select_in_writer_leaves_no_transaction(scratch, evid
     assert evidence["write_lock_after_cancel"] is None
     assert await values(database, "t") == ["before", "next"]
     assert evidence["checkpoint_busy_log_checkpointed"][0] == 0
+    del stopped  # alive through every probe
 
 
 @pytest.mark.parametrize(
@@ -233,7 +242,7 @@ async def test_f2_cancelled_returning_write_leaves_no_transaction(scratch, evide
 
     task = asyncio.create_task(cancelled())
     await gate.cancel(task)
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(asyncio.CancelledError) as stopped:
         await task
     evidence["write_lock_after_cancel"] = write_lock(path)
     await timed_write(database, evidence, "INSERT INTO t VALUES ('next')")
@@ -241,6 +250,7 @@ async def test_f2_cancelled_returning_write_leaves_no_transaction(scratch, evide
     assert evidence["write_lock_after_cancel"] is None
     assert await values(database, "t") == ["before", "next"]
     assert evidence["checkpoint_busy_log_checkpointed"][0] == 0
+    del stopped  # alive through every probe
 
 
 async def test_f3_cancelled_task_commits_its_own_stop_receipt(scratch, evidence):
@@ -277,11 +287,12 @@ async def test_f4_cancelled_reader_leaves_no_snapshot(scratch, evidence):
 
     task = asyncio.create_task(reading())
     await gate.cancel(task)
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(asyncio.CancelledError) as stopped:
         await task
     await timed_write(database, evidence, "INSERT INTO t VALUES ('after')")
     evidence["checkpoint_busy_log_checkpointed"] = checkpoint(path)
     assert evidence["checkpoint_busy_log_checkpointed"][0] == 0
+    del stopped  # alive through every probe
 
 
 async def test_f5_commit_survives_closing_the_database(scratch, evidence):
@@ -351,25 +362,29 @@ async def test_e1_shutdown_rolls_back_the_cancelled_offline_writer(
         await device_offline(self, session, operation, event_id, card)
         task = asyncio.current_task()
         assert task is not None
-        # The WebSocket task already carries an earlier cancel request; wait for a new one.
+        # Shutdown's cancel request is the next one after those the task carries now.
         offline.setdefault("requests", task.cancelling())
+        # Holding the task keeps its cancellation and traceback through the close hooks.
         offline.setdefault("task", task)
         offline.setdefault("diagnostics", self.database.sqlite_diagnostics)
         await gate.install(session)
         await session.execute(text(f"SELECT id FROM runtime_work WHERE {GATE}()"))
 
-    monkeypatch.setattr(Delegations, "device_offline", gated_device_offline)
-    assert (await f.client.post("__test/shutdown")).status_code == 200
-    assert await asyncio.to_thread(gate.entered.wait, 10), "device_offline never ran"
-    started = time.monotonic()
-
     async def cancel_requests():
         return offline["task"].cancelling()
 
-    # uvicorn's graceful-shutdown timeout cancels the WebSocket task.
-    await eventually(cancel_requests, lambda requests: requests > offline["requests"])
-    evidence["seconds_until_shutdown_cancel"] = round(time.monotonic() - started, 4)
-    gate.release.set()
+    monkeypatch.setattr(Delegations, "device_offline", gated_device_offline)
+    try:
+        await f.peer.close()
+        assert await asyncio.to_thread(gate.entered.wait, 10), "device_offline never ran"
+        # Shutdown starts only while the statement is held, and the gate opens only
+        # after the cancel: uvicorn's graceful timeout can fire at no other point.
+        assert (await f.client.post("__test/shutdown")).status_code == 200
+        started = time.monotonic()
+        await eventually(cancel_requests, lambda requests: requests > offline["requests"])
+        evidence["seconds_until_shutdown_cancel"] = round(time.monotonic() - started, 4)
+    finally:
+        gate.release.set()
     stopped = time.monotonic()
     try:
         # serve() asserts that every lifecycle close hook succeeded.
@@ -436,10 +451,14 @@ async def test_e2_stopped_turn_commits_its_recovery_while_its_receipt_write_is_c
             scene.message("帮我看看环境", f"turn-stop-{mode}"), MemorySender()
         )
     )
+    # The receipt statement always sees the cancel. Serial: the turn task awaits it, so
+    # cancel() cancels its future at once. Parallel: _execute_stretch's TaskGroup is the
+    # only task boundary; the turn's wakeup, queued before release lets the worker post
+    # the result, aborts every child in one step.
     await gate.cancel(turn)
     started = time.monotonic()
     try:
-        with pytest.raises(asyncio.CancelledError):
+        with pytest.raises(asyncio.CancelledError) as stopped:
             await turn
     finally:
         evidence["turn_exit_seconds"] = round(time.monotonic() - started, 4)
@@ -461,3 +480,4 @@ async def test_e2_stopped_turn_commits_its_recovery_while_its_receipt_write_is_c
     assert recoveries == [("retry", "activation_cancelled")]
     assert "accepted" not in receipts
     assert evidence["write_lock_after_stop"] is None
+    del stopped  # alive through every probe
