@@ -36,6 +36,23 @@ F8  auto_reply off (semantic on or off): a non-call group message is only record
 F9  switching off erases nothing: the unit and own hint saved while on stay in the
     persisted snapshot; no quiet or completion is invented.
 
+Idle-wake preconditions (#786), written before the clock change. An idle scope (no queued
+observation, candidate or pending proposal) advances only on new input or once
+``IDLE_ADVANCE_SECONDS`` have passed since its last advance, and semantic off marks no new
+input. The queued observation of the first call is due 3 s after its message, so wall time
+alone decides whether the semantic-on tick already consumed it. The host therefore runs on
+a test clock that is moved past the idle interval before the off ticks and before the
+re-enable tick; whichever of P1/P2 wall time yields must reach the same facts:
+
+P1  an idle scope (observation already consumed) is switched off: its due advance moves the
+    binding to legacy with controller epoch + 1 (F4).
+P2  a non-idle scope (observation still queued) is switched off: the same (F4). That such a
+    scope advances every tick is idle-wake e2e case 3.
+P3  re-enabled inside the idle window with no new input: owner/epoch follow at the scope's
+    next advance, not at the switch. Not frozen here: the re-enable tick is due.
+P4  the due advance while off moves the binding to legacy and steps the epoch by one (F4).
+P5  the first advance after re-enabling adopts the new epoch with no pending proposal (F6).
+
 Facts go to ``test-results/participation-off-e2e.json``. Statement counts per tick are
 timing-independent here but kept as diagnostics outside the hashed table; they compare
 the same scope state, not a production distribution.
@@ -45,6 +62,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -53,6 +71,7 @@ import pytest
 from sqlalchemy import event as sa_event
 from sqlalchemy import select
 from tests.conftest import make_settings
+from tests.integration.test_participation_idle_wake_e2e import Clock
 from tests.integration.test_telegram_runtime import drain, update
 from tests.integration.test_telegram_runtime import telegram_env as telegram_env
 from tests.support.semantic_participation_host_helpers import _host
@@ -63,6 +82,7 @@ from yuki.admin.config_service import RuntimeConfigService
 from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
 from yuki.identity.canonical_repository import create_space_binding
 from yuki.persistence.models import ChatEventModel
+from yuki.services.semantic_participation import IDLE_ADVANCE_SECONDS
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "test-results" / "participation-off-e2e.json"
@@ -169,8 +189,8 @@ async def _switch(config: RuntimeConfigService, key: str, value: bool) -> None:
     assert change.success
 
 
-async def _wire(env, database, tmp_path, **settings: object):
-    host, _ = await _host(database, tmp_path)
+async def _wire(env, database, tmp_path, *, clock=time.time, **settings: object):
+    host, _ = await _host(database, tmp_path, clock=clock)
     processor = env.harness.processor
     chat = processor._chat
     config = RuntimeConfigService(
@@ -198,9 +218,9 @@ async def _group(database, chat_id: str, *, require_mention: bool) -> None:
         )
 
 
-def _message(identifier: int, chat_id: int, text: str) -> dict[str, Any]:
+def _message(identifier: int, chat_id: int, text: str, clock=time.time) -> dict[str, Any]:
     incoming = update(identifier, chat=chat_id, text=text)
-    incoming["message"]["date"] = int(datetime.now(UTC).timestamp())
+    incoming["message"]["date"] = int(clock())
     return incoming
 
 
@@ -232,8 +252,9 @@ async def test_semantic_off_stops_state_prompt_binding_and_scope_upkeep(
     telegram_env, database, tmp_path
 ):
     env = telegram_env
+    clock = Clock()
     host, _, chat, config = await _wire(
-        env, database, tmp_path, conversation_semantic_participation_enabled=True
+        env, database, tmp_path, clock=clock, conversation_semantic_participation_enabled=True
     )
     bindings = Calls(host, "binding_for_event")
     hints = Calls(chat, "observe_main_response")
@@ -259,7 +280,7 @@ async def test_semantic_off_stops_state_prompt_binding_and_scope_upkeep(
     await _group(database, "-10051", require_mention=True)
 
     # Semantic on: the original contract.
-    await env.gateway.receive(_message(1, -10051, "!ai first question"))
+    await env.gateway.receive(_message(1, -10051, "!ai first question", clock))
     await drain(env)
     on_request = env.model.requests[0]
     (item,) = host._sessions.values()
@@ -270,19 +291,21 @@ async def test_semantic_off_stops_state_prompt_binding_and_scope_upkeep(
     with Statements(database) as on_tick:
         await host.tick()
     on_now, on_revision = item.controller.state.now, item.revision
+    idle_after_on_tick = item.idle()
     binding_on = await host.repository.get_binding(conversation, generation)
     calls_on = (bindings.count, hints.count)
 
     # Semantic off through the real HOT writer.
     await _switch(config, "semantic_participation_enabled", False)
     requests_before = len(env.model.requests)
-    await env.gateway.receive(_message(2, -10051, "!ai second question"))
+    await env.gateway.receive(_message(2, -10051, "!ai second question", clock))
     await drain(env)
     off_request = env.model.requests[requests_before]
     sends = [params["text"] for method, params in env.wire if method == "sendMessage"]
     second_event = max(await _event_ids(database))
     second_admission = await host.ordinary.get(second_event)
     reconciled_before = reconciled.count
+    clock.offset += IDLE_ADVANCE_SECONDS
     with Statements(database) as off_tick:
         await host.tick()
     await host.tick()
@@ -293,6 +316,7 @@ async def test_semantic_off_stops_state_prompt_binding_and_scope_upkeep(
 
     # Semantic on again.
     await _switch(config, "semantic_participation_enabled", True)
+    clock.offset += IDLE_ADVANCE_SECONDS
     await host.tick()
     binding_again = await host.repository.get_binding(conversation, generation)
 
@@ -328,6 +352,7 @@ async def test_semantic_off_stops_state_prompt_binding_and_scope_upkeep(
         "F9_saved_hints_off_unchanged": saved_off == saved_on,
     }
     RESULTS["semantic_off"] = facts
+    DIAGNOSTICS["scope_idle_after_on_tick"] = idle_after_on_tick
     DIAGNOSTICS["statements_per_tick"] = {
         "semantic_on": on_tick.count,
         "semantic_off": off_tick.count,
