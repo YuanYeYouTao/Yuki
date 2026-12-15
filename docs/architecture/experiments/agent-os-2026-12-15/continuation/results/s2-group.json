@@ -1,0 +1,76 @@
+{
+  "checks": {
+    "a_completed_after_e1": true,
+    "a_requests_match_e1": true,
+    "a_unchanged_after_e2": true,
+    "a_unchanged_after_rebuilt_sweeps": true,
+    "b_actor_same_person": true,
+    "b_budget_own_root": true,
+    "b_completed": true,
+    "b_counts_pre_admission_requests": true,
+    "b_note_links_a": true,
+    "b_origin_user_message": true,
+    "b_same_conversation": true,
+    "b_trigger_is_e2": true,
+    "e2_not_input_of_a": true,
+    "e2_sees_a_search_receipt": true,
+    "e2_sees_recent_a": true,
+    "each_search_once_by_its_owner": true,
+    "forward_to_completed_refused": true,
+    "get_tasks_a_has_note": true,
+    "get_tasks_a_has_steps": true,
+    "one_new_work": true,
+    "plain_resume_of_completed_refused": true,
+    "script_consumed": true,
+    "sweep_bought_nothing": true
+  },
+  "facts": {
+    "budget_tools": {
+      "B": 2
+    },
+    "get_tasks_a_keys": [
+      "completion_text",
+      "created_at",
+      "creator",
+      "creator_person_id",
+      "goal",
+      "id",
+      "note",
+      "reason",
+      "status",
+      "steps",
+      "updated_at",
+      "usage"
+    ],
+    "owners": {
+      "E1": [
+        "none",
+        "A",
+        "A",
+        "A"
+      ],
+      "E2": [
+        "none",
+        "none",
+        "none",
+        "B",
+        "B",
+        "B"
+      ]
+    },
+    "refusals": {
+      "b-forward": "resume_work_not_authorized",
+      "b-resume": "precondition_failed"
+    },
+    "requests": {
+      "E1": 4,
+      "E2": 6,
+      "sweep": 0
+    },
+    "scope": "group",
+    "states": {
+      "A": "completed",
+      "B": "completed"
+    }
+  }
+}
