@@ -16,6 +16,8 @@ import tomllib
 import urllib.request
 from pathlib import Path
 
+from yuki_agent_connector import PROTOCOL_VERSION
+
 PYTHON_RELEASE = "20261021"
 PYTHON_VERSION = "3.12.15"
 TARGETS = {
@@ -170,7 +172,7 @@ def main() -> None:
             entries.append({"path": relative, "sha256": digest(path)})
     manifest = {
         "version": metadata["project"]["version"],
-        "protocol": 5,
+        "protocol": PROTOCOL_VERSION,
         "platform": target_os,
         "arch": arch,
         "executable": python.relative_to(output).as_posix(),

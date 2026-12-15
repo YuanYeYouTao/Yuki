@@ -1,9 +1,9 @@
-"""Device protocol 5 (Q4 hard switch): receipts are events settled before their ACK.
+"""Device protocol 5: receipts are events settled before their ACK.
 
-Failure cases: a protocol-4 connector is still accepted; a mutating command is
-awaited as an RPC; a receipt is ACKed before its settlement commits, or a device
-settles another device's operation; a source cleanup sends an unregistered native
-control whose answer nobody records.
+Failure cases: a protocol-4 connector (below the Bot's range) is still accepted; a
+mutating command is awaited as an RPC; a receipt is ACKed before its settlement
+commits, or a device settles another device's operation; a source cleanup sends an
+unregistered native control whose answer nobody records.
 """
 
 import asyncio

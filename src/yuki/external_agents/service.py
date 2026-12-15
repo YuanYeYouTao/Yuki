@@ -44,6 +44,10 @@ from yuki.sandbox.client import SandboxClient
 from yuki.sandbox.db_models import SandboxTaskRunModel
 from yuki.sandbox.task_repository import SandboxTaskRepository
 
+# Device protocols this Bot speaks. A connector inside the range connects; raise the
+# lower bound only when the Bot drops the older protocol, so a Bot release never needs
+# a connector release at the same moment (#825).
+MIN_CONNECTOR_PROTOCOL = 5
 CONNECTOR_PROTOCOL = 5
 # Actions that create a Work-owned run. Their device RPC belongs to this service,
 # never to the activation: the run, events and completion carry the outcome.
@@ -198,8 +202,11 @@ class ExternalAgentService:
     async def connect(
         self, device_id: str, connection: DeviceConnection, hello: dict[str, Any]
     ) -> None:
-        if hello.get("protocol_version") != CONNECTOR_PROTOCOL or not isinstance(
-            hello.get("instances"), list
+        protocol = hello.get("protocol_version")
+        if (
+            not isinstance(protocol, int)
+            or not MIN_CONNECTOR_PROTOCOL <= protocol <= CONNECTOR_PROTOCOL
+            or not isinstance(hello.get("instances"), list)
         ):
             raise ValueError("unsupported_connector_protocol")
         if hello.get("device_id", device_id) != device_id:

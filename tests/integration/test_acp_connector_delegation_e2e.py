@@ -41,8 +41,10 @@ AGENT = ROOT / "packages" / "yuki-agent-connector" / "tests" / "fakes" / "acp_sc
 ARTIFACT = ROOT / "test-results" / "acp-connector-delegation"
 
 pytestmark = pytest.mark.skipif(
-    service_module.CONNECTOR_PROTOCOL != PROTOCOL_VERSION,
-    reason="Q4 hard switch: different protocols never pair",
+    not service_module.MIN_CONNECTOR_PROTOCOL
+    <= PROTOCOL_VERSION
+    <= service_module.CONNECTOR_PROTOCOL,
+    reason="connector protocol outside the Bot's range",
 )
 
 

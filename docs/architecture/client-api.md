@@ -13,7 +13,7 @@
 
 Connector 的 hello 与 catalog 都是当前完整实例清单：缺席的实例退出当前目录，暂时不可用的实例仍在目录，断线不等于删除；保留原实例 ID、操作和事件，旧连接不能覆盖当前连接的清单。设备撤销后退出当前目录，但本人仍可读取服务器已存的原操作和终端历史；新的远程效果仍要求有效设备授权。
 
-设备连接使用协议 `5`。完整访问的授权开关只保存在本机 Connector 配置，默认关闭；云端目录中的 `device_capabilities` 是当前连接的能力事实，不充当派发授权。`GET /agents/v1/devices/{device_id}` 主动刷新本机当前能力，包含本机实际系统与 Shell 信息；不宣称随附浏览器 CLI 或代替外部工具查浏览器状态。无 Agent instance 的电脑也可以运行 Shell。原 Agent-only 授权和整设备撤销仍各认原含义。
+设备连接使用协议 `5`；Bot 接受 `[min_connector_protocol, connector_protocol]` 内的协议，目录同时公布这两个值，范围外在握手时以 1008 `unsupported_connector_protocol` 拒绝。完整访问的授权开关只保存在本机 Connector 配置，默认关闭；云端目录中的 `device_capabilities` 是当前连接的能力事实，不充当派发授权。`GET /agents/v1/devices/{device_id}` 主动刷新本机当前能力，包含本机实际系统与 Shell 信息；不宣称随附浏览器 CLI 或代替外部工具查浏览器状态。无 Agent instance 的电脑也可以运行 Shell。原 Agent-only 授权和整设备撤销仍各认原含义。
 
 `GET /agents/v1/terminals?device_id=...&cursor=...&limit=...` 返回本人原本机终端调用，按原 request ID 续页；`GET /agents/v1/terminals/{run_id}?cursor=...` 读取原设备的增量字节游标与稳定 completion。原生操作列表另支持 `device_id`，过滤原 instance 的设备，不以当前在线实例裁掉旧历史。`POST /agents/v1/terminals/{run_id}/control` 以原 `request_id` 提交 cancel；丢失返回时用 `GET /agents/v1/terminals/{run_id}/controls/{request_id}` 查同一控制回执，不重新取消。未知、原控制接纳和原进程退出分别呈现。关闭完整访问后，原查询和定向取消仍可使用；退出 App 不等于停止独立 Connector。
 
@@ -46,7 +46,7 @@ Client API revision 7 退出 `/client/v1/executors`、`/executor/v1` 和 `local_
 ## 角色资料与单 SOUL
 
 `GET /meta` 公开当前角色名称、API revision `17` 和实际能力声明，不推断未实现的客户端功能。
-revision 17 增加 `connector_protocol`，与设备握手使用同一个协议版本。镜像构建时将 OCI 标签使用的完整提交写入安装包，
+revision 17 增加 `connector_protocol`，即 Bot 能说的最高设备协议；可接受的下限见 `GET /agents/v1/devices` 的 `min_connector_protocol`。镜像构建时将 OCI 标签使用的完整提交写入安装包，
 `server_revision` 读取该记录。未标记的部署和源码运行返回 null。客户端不能只凭 `server_version` 相同就认定是同一构建，也不能据此推断部署权限。
 revision 16 新增个人 Work 移动、位置变化及原请求的多目标与待处理输入投影。
 revision 15 只加 `POST /devices/{id}/delete`（见[配对与账号绑定](#配对与账号绑定)），Desktop 按实际 revision 决定是否显示删除入口，最低修订不变。

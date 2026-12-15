@@ -27,7 +27,11 @@ from yuki.client_api.responses import (
     TerminalRuns,
 )
 from yuki.external_agents.db_models import AgentInstanceModel, AgentOperationModel
-from yuki.external_agents.service import CONNECTOR_PROTOCOL, ExternalAgentService
+from yuki.external_agents.service import (
+    CONNECTOR_PROTOCOL,
+    MIN_CONNECTOR_PROTOCOL,
+    ExternalAgentService,
+)
 from yuki.external_agents.transport import DeviceConnection
 from yuki.identity.credentials import DeviceCredentials, DevicePrincipal, require_person
 from yuki.identity.person_identity import person_family_condition
@@ -74,6 +78,7 @@ def attach_external_agent_api(app: FastAPI, resolve: Callable[[], ExternalAgentS
     ) -> dict[str, Any]:
         principal = await person(authorization)
         return {
+            "min_connector_protocol": MIN_CONNECTOR_PROTOCOL,
             "connector_protocol": CONNECTOR_PROTOCOL,
             **await resolve().catalog(principal.source_person_id),
         }
@@ -295,9 +300,10 @@ def attach_external_agent_api(app: FastAPI, resolve: Callable[[], ExternalAgentS
                 await socket.close(code=1008, reason=str(error))
                 raise
             logger.info(
-                "connector_connected device=%s connection=%s",
+                "connector_connected device=%s connection=%s protocol=%s",
                 principal.device_id,
                 connection.id,
+                hello["protocol_version"],
             )
             while True:
                 message = await socket.receive_json()

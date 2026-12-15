@@ -424,6 +424,7 @@ class NativeInstance(PublicProjection):
 
 
 class NativeDirectory(PublicProjection):
+    min_connector_protocol: int
     connector_protocol: int
     devices: list[NativeDevice]
     instances: list[NativeInstance]
