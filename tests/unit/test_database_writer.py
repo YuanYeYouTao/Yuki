@@ -19,6 +19,7 @@ from yuki.persistence.database import (
     write_failure_retryable,
     write_failure_uncertain,
 )
+from yuki.persistence.sqlite_connection import RollbackOnCloseConnection
 
 
 class ProbeBase(DeclarativeBase):
@@ -262,7 +263,7 @@ async def physical_db(tmp_path, monkeypatch):
     )
     connect = sqlite3.connect
 
-    class PhysicalConnection(sqlite3.Connection):
+    class PhysicalConnection(RollbackOnCloseConnection):
         def close(self):
             if control.block:
                 control.entered.set()
@@ -272,7 +273,7 @@ async def physical_db(tmp_path, monkeypatch):
             return super().close()
 
     def physical_connect(*args, **kwargs):
-        return connect(*args, **kwargs, factory=PhysicalConnection)
+        return connect(*args, **kwargs | {"factory": PhysicalConnection})
 
     monkeypatch.setattr(sqlite3, "connect", physical_connect)
     database = Database(f"sqlite+aiosqlite:///{tmp_path / 'physical.db'}")
