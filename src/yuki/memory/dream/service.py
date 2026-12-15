@@ -558,7 +558,8 @@ class DreamService:
         clustered_ids: set[int] = set()
         for partition in sorted(partitions, key=repr):
             rows = sorted(partitions[partition], key=lambda item: item.fact.id)
-            if incremental and not any(item.fact.id in changed for item in rows):
+            pending = changed.intersection(item.fact.id for item in rows)
+            if not pending:
                 continue
             by_id = {item.fact.id: item for item in rows}
             vectors = {item.fact.id: item.normalized_vector for item in rows}
@@ -573,16 +574,15 @@ class DreamService:
                         neighbors[right.fact.id][left.fact.id] = similarity
             degrees = {identity: len(adjacent) for identity, adjacent in neighbors.items()}
             remaining = set(by_id)
-            while remaining:
+            while pending:
                 seed = max(
-                    remaining,
+                    pending,
                     key=lambda fact_id: (degrees[fact_id], -fact_id),
                 )
                 if degrees[seed] == 0:
-                    for identity in sorted(remaining):
-                        if not incremental or identity in changed:
-                            clusters.append((by_id[identity],))
-                            clustered_ids.add(identity)
+                    for identity in sorted(pending):
+                        clusters.append((by_id[identity],))
+                        clustered_ids.add(identity)
                     break
                 group = [seed]
                 remaining.remove(seed)
@@ -599,14 +599,13 @@ class DreamService:
                     if all(member in neighbors[candidate_id] for member in group):
                         group.append(candidate_id)
                         remaining.remove(candidate_id)
+                pending.difference_update(group)
                 for removed_id in group:
                     for fact_id in remaining.intersection(neighbors[removed_id]):
                         degrees[fact_id] -= 1
                 ids = tuple(sorted(group))
-                if not incremental or changed.intersection(ids):
-                    cluster = tuple(by_id[fact_id] for fact_id in ids)
-                    clusters.append(cluster)
-                    clustered_ids.update(ids)
+                clusters.append(tuple(by_id[fact_id] for fact_id in ids))
+                clustered_ids.update(ids)
         isolated = tuple(
             item
             for item in loaded.candidates

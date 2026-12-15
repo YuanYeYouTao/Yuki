@@ -241,7 +241,8 @@ async def test_cluster_degree_updates_preserve_seed_ties_and_incremental_checkpo
 
     planner._repository = SimpleNamespace(checkpoint_map=checkpoints)
     changed_clusters, changed_isolated = await planner._clusters(loaded, incremental=True)
-    assert tuple(tuple(item.fact.id for item in group) for group in changed_clusters) == ((5,),)
+    # Only the changed fact 5 seeds; it keeps its reviewed neighbour 4 (paired with 3 in full).
+    assert tuple(tuple(item.fact.id for item in group) for group in changed_clusters) == ((4, 5),)
     assert not changed_isolated
 
 
