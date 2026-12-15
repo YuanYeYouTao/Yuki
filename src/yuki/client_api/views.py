@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import time
+import weakref
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
@@ -45,6 +46,15 @@ async def personal_conversation(
     return row
 
 
+class _SharedSnapshot:
+    """One reader's latest sync(), reused by its streams until the next commit hint."""
+
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        self.generation = -1
+        self.value: dict[str, Any] = {}
+
+
 class ClientViews:
     def __init__(
         self,
@@ -60,6 +70,9 @@ class ClientViews:
         self.character, self.soul = character, soul
         self.computer = computer
         self.database = identity.database
+        self._snapshots: weakref.WeakValueDictionary[
+            tuple[ClientPrincipal, bool], _SharedSnapshot
+        ] = weakref.WeakValueDictionary()
 
     async def _entries(
         self, session: AsyncSession, principal: ClientPrincipal
@@ -382,9 +395,20 @@ class ClientViews:
         self, principal: ClientPrincipal, *, active: bool = False
     ) -> AsyncIterator[str]:
         queue = self.database.commit_hints.subscribe()
+        shared = self._snapshots.setdefault((principal, active), _SharedSnapshot())
         sequence = 0
         if self.computer is not None:
             self.computer.device_connection(principal.device_id, 1)
+
+        async def snapshot(*, fresh: bool = False) -> dict[str, Any]:
+            # A sync started at this generation already covers every hint up to it,
+            # so streams woken by the same commit share one read.
+            async with shared.lock:
+                generation = self.database.commit_hints.generation
+                if fresh or shared.generation != generation:
+                    shared.value = await self.sync(principal, active=active)
+                    shared.generation = generation
+                return shared.value
 
         def frame(kind: str, data: Any) -> str:
             nonlocal sequence
@@ -394,7 +418,9 @@ class ClientViews:
             )
 
         try:
-            previous = await self.sync(principal, active=active)
+            # Each (re)connect reads afresh, catching writes that never hinted, and
+            # shares that newer read so later wakeups never step back from it.
+            previous = await snapshot(fresh=True)
             yield frame("sync", previous)
             while True:
                 try:
@@ -407,7 +433,7 @@ class ClientViews:
                 while not queue.empty():
                     if not queue.get_nowait():
                         return
-                current = await self.sync(principal, active=active)
+                current = await snapshot()
                 if current == previous:
                     # Management data can change outside this small snapshot.
                     yield frame("refresh", {})
