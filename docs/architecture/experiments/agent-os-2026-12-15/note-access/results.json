@@ -1,0 +1,38 @@
+{
+  "date": "2026-12-15",
+  "revision": "3fa9ef630536215b240b1eedaece59630827e3ec",
+  "environment": {"model": "scripted", "protocol": "chat", "transport": "local fixtures", "paid_api_calls": 0},
+  "test": "tests/integration/test_research_note_access.py",
+  "total": {"passed": 9, "failed": 0},
+  "fields": "auto_* = work_current_material / work_unobserved_tool_round of the reading request; explicit_* = get_tasks(id) tool result; mark = synthetic note text",
+  "cases": {
+    "N2 control": {
+      "scopes": ["private", "group"],
+      "auto_note_has_mark": true, "auto_unobserved_arguments_have_mark": true,
+      "explicit_has_mark": true, "read_receipt_has_mark": true
+    },
+    "N1 privacy_other": {
+      "scopes": ["private", "group"],
+      "privacy_generation_advanced": true, "conversation_generation_advanced": false,
+      "work_rows_after_change": 1, "checkpoint_note_kept": true,
+      "auto_note_has_mark": false, "auto_unobserved_arguments_have_mark": true,
+      "explicit_has_mark": true, "explicit_progress_denied": false, "read_receipt_has_mark": true
+    },
+    "N1b privacy_other_batched_read": {
+      "scopes": ["private", "group"],
+      "A1": {"auto_note_has_mark": false, "unobserved_tools": ["manage_task", "wait"], "unobserved_arguments_have_mark": true},
+      "A2": {"auto_note_has_mark": false, "unobserved_tools": ["get_tasks", "wait"], "unobserved_get_tasks_has_mark": true}
+    },
+    "N3 privacy_same": {
+      "scopes": ["group"],
+      "privacy_generation_advanced": true, "conversation_generation_advanced": true,
+      "work_rows_after_change": 0, "effects_after_change": 0, "waits_after_change": 0,
+      "explicit_not_found": true, "explicit_has_mark": false
+    },
+    "N4 generation": {
+      "scopes": ["private", "group"],
+      "conversation_generation_advanced": true, "checkpoint_note_kept": true,
+      "explicit_progress_denied": true, "explicit_has_mark": false
+    }
+  }
+}

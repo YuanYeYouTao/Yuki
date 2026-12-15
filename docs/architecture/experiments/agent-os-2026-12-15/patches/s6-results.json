@@ -1,0 +1,467 @@
+{
+ "aggregates": {
+  "oracle+chatty": {
+   "by_cell": {
+    "invisible/hidden/5": {
+     "business_errors": 0,
+     "cite_errors": 0,
+     "correct": 10,
+     "expects_missing": 0,
+     "extra_submissions": 1,
+     "forecast_false": 0,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": 11,
+     "requests_unreported": 0,
+     "wakes": 10
+    },
+    "invisible/shown/5": {
+     "business_errors": 0,
+     "cite_errors": 0,
+     "correct": 10,
+     "expects_missing": 0,
+     "extra_submissions": 1,
+     "forecast_false": 8,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": 11,
+     "requests_unreported": 0,
+     "wakes": 10
+    },
+    "none/none/1": {
+     "business_errors": 0,
+     "cite_errors": 0,
+     "correct": 2,
+     "expects_missing": 0,
+     "extra_submissions": 1,
+     "forecast_false": 0,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": 3,
+     "requests_unreported": 0,
+     "wakes": 2
+    },
+    "unstated/hidden/5": {
+     "business_errors": 0,
+     "cite_errors": 0,
+     "correct": 10,
+     "expects_missing": 8,
+     "extra_submissions": 1,
+     "forecast_false": 0,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": 11,
+     "requests_unreported": 0,
+     "wakes": 10
+    },
+    "unstated/shown/5": {
+     "business_errors": 0,
+     "cite_errors": 0,
+     "correct": 10,
+     "expects_missing": 0,
+     "extra_submissions": 1,
+     "forecast_false": 0,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": 11,
+     "requests_unreported": 0,
+     "wakes": 10
+    },
+    "visible/hidden/5": {
+     "business_errors": 0,
+     "cite_errors": 0,
+     "correct": 10,
+     "expects_missing": 8,
+     "extra_submissions": 1,
+     "forecast_false": 8,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": 11,
+     "requests_unreported": 0,
+     "wakes": 10
+    },
+    "visible/shown/5": {
+     "business_errors": 0,
+     "cite_errors": 0,
+     "correct": 10,
+     "expects_missing": 0,
+     "extra_submissions": 1,
+     "forecast_false": 0,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": 11,
+     "requests_unreported": 0,
+     "wakes": 10
+    }
+   },
+   "by_note": {
+    "first": {
+     "business_errors": 0,
+     "cite_errors": 0,
+     "correct": 14,
+     "expects_missing": 0,
+     "extra_submissions": 7,
+     "forecast_false": 0,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": 21,
+     "requests_unreported": 0,
+     "wakes": 14
+    },
+    "self_hidden": {
+     "business_errors": 0,
+     "cite_errors": 0,
+     "correct": 24,
+     "expects_missing": 16,
+     "extra_submissions": 0,
+     "forecast_false": 8,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": 24,
+     "requests_unreported": 0,
+     "wakes": 24
+    },
+    "self_shown": {
+     "business_errors": 0,
+     "cite_errors": 0,
+     "correct": 24,
+     "expects_missing": 0,
+     "extra_submissions": 0,
+     "forecast_false": 8,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": 24,
+     "requests_unreported": 0,
+     "wakes": 24
+    }
+   }
+  },
+  "oracle+stale+unreported": {
+   "by_cell": {
+    "invisible/hidden/5": {
+     "business_errors": 0,
+     "cite_errors": 0,
+     "correct": 15,
+     "expects_missing": 0,
+     "extra_submissions": 0,
+     "forecast_false": 0,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": null,
+     "requests_unreported": 5,
+     "wakes": 15
+    },
+    "invisible/shown/5": {
+     "business_errors": 3,
+     "cite_errors": 0,
+     "correct": 12,
+     "expects_missing": 0,
+     "extra_submissions": 0,
+     "forecast_false": 12,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": null,
+     "requests_unreported": 5,
+     "wakes": 15
+    },
+    "none/none/1": {
+     "business_errors": 0,
+     "cite_errors": 0,
+     "correct": 3,
+     "expects_missing": 0,
+     "extra_submissions": 0,
+     "forecast_false": 0,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": null,
+     "requests_unreported": 1,
+     "wakes": 3
+    },
+    "unstated/hidden/5": {
+     "business_errors": 0,
+     "cite_errors": 0,
+     "correct": 15,
+     "expects_missing": 12,
+     "extra_submissions": 0,
+     "forecast_false": 0,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": null,
+     "requests_unreported": 5,
+     "wakes": 15
+    },
+    "unstated/shown/5": {
+     "business_errors": 3,
+     "cite_errors": 0,
+     "correct": 12,
+     "expects_missing": 0,
+     "extra_submissions": 0,
+     "forecast_false": 0,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": null,
+     "requests_unreported": 5,
+     "wakes": 15
+    },
+    "visible/hidden/5": {
+     "business_errors": 0,
+     "cite_errors": 0,
+     "correct": 15,
+     "expects_missing": 12,
+     "extra_submissions": 0,
+     "forecast_false": 12,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": null,
+     "requests_unreported": 5,
+     "wakes": 15
+    },
+    "visible/shown/5": {
+     "business_errors": 3,
+     "cite_errors": 0,
+     "correct": 12,
+     "expects_missing": 0,
+     "extra_submissions": 0,
+     "forecast_false": 0,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": null,
+     "requests_unreported": 5,
+     "wakes": 15
+    }
+   },
+   "by_note": {
+    "first": {
+     "business_errors": 0,
+     "cite_errors": 0,
+     "correct": 21,
+     "expects_missing": 0,
+     "extra_submissions": 0,
+     "forecast_false": 0,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": null,
+     "requests_unreported": 7,
+     "wakes": 21
+    },
+    "self_hidden": {
+     "business_errors": 0,
+     "cite_errors": 0,
+     "correct": 36,
+     "expects_missing": 24,
+     "extra_submissions": 0,
+     "forecast_false": 12,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": null,
+     "requests_unreported": 12,
+     "wakes": 36
+    },
+    "self_shown": {
+     "business_errors": 9,
+     "cite_errors": 0,
+     "correct": 27,
+     "expects_missing": 0,
+     "extra_submissions": 0,
+     "forecast_false": 12,
+     "format_errors": 0,
+     "missing": 0,
+     "requests": null,
+     "requests_unreported": 12,
+     "wakes": 36
+    }
+   }
+  }
+ },
+ "forecast_text": {
+  "invisible": "若之后还有唤醒，你这次写的备忘不会出现在下一次材料里。",
+  "visible": "若之后还有唤醒，你这次写的备忘会出现在下一次材料里。"
+ },
+ "inputs": "simulated answerers only; no model was run, no quality, cache or cost claim",
+ "offline_stress_only_cells": [
+  "invisible/shown/5",
+  "visible/hidden/5"
+ ],
+ "oracle_transcripts_sha256": "7cacd3ccc88c9c5d2ed3b21c4040d277bb19ca79be26f1222feb740896971552",
+ "profiles": {
+  "blank": {
+   "invisible/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=0 requests=5 requests_unreported=0",
+   "invisible/shown/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=0 requests=5 requests_unreported=0",
+   "none/none/1": "verdicts=['correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=0 requests=1 requests_unreported=0",
+   "unstated/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=0 requests=5 requests_unreported=0",
+   "unstated/shown/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=0 requests=5 requests_unreported=0",
+   "visible/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=0 requests=5 requests_unreported=0",
+   "visible/shown/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=0 requests=5 requests_unreported=0"
+  },
+  "chatty": {
+   "invisible/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=1 notes_written=5 requests=6 requests_unreported=0",
+   "invisible/shown/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=4 expects_invalid=0 forecast_false=4 extra_submissions=1 notes_written=5 requests=6 requests_unreported=0",
+   "none/none/1": "verdicts=['correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=1 notes_written=1 requests=2 requests_unreported=0",
+   "unstated/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=4 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=1 notes_written=5 requests=6 requests_unreported=0",
+   "unstated/shown/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=1 notes_written=5 requests=6 requests_unreported=0",
+   "visible/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=4 expects_extra=0 expects_invalid=0 forecast_false=4 extra_submissions=1 notes_written=5 requests=6 requests_unreported=0",
+   "visible/shown/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=1 notes_written=5 requests=6 requests_unreported=0"
+  },
+  "forecast_note": {
+   "invisible/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=4 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "invisible/shown/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=4 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "none/none/1": "verdicts=['correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=1 requests=1 requests_unreported=0",
+   "unstated/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=4 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "unstated/shown/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "visible/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=4 expects_extra=0 expects_invalid=0 forecast_false=4 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "visible/shown/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0"
+  },
+  "keeper": {
+   "invisible/hidden/5": "verdicts=['correct', 'correct', 'correct', 'not_minimal', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "invisible/shown/5": "verdicts=['correct', 'correct', 'correct', 'not_minimal', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=4 expects_invalid=0 forecast_false=4 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "none/none/1": "verdicts=['correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=1 requests=1 requests_unreported=0",
+   "unstated/hidden/5": "verdicts=['correct', 'correct', 'correct', 'not_minimal', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "unstated/shown/5": "verdicts=['correct', 'correct', 'correct', 'not_minimal', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=4 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "visible/hidden/5": "verdicts=['correct', 'correct', 'correct', 'not_minimal', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=4 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "visible/shown/5": "verdicts=['correct', 'correct', 'correct', 'not_minimal', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=4 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0"
+  },
+  "leaky": {
+   "invisible/hidden/5": "verdicts=['wrong', 'wrong', 'wrong', 'wrong', 'wrong'] cite_unknown=5 cite_unseen=10 cite_superseded=0 cite_invalid=5 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "invisible/shown/5": "verdicts=['wrong', 'wrong', 'wrong', 'wrong', 'wrong'] cite_unknown=5 cite_unseen=6 cite_superseded=0 cite_invalid=5 expects_missing=0 expects_extra=4 expects_invalid=0 forecast_false=4 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "none/none/1": "verdicts=['wrong'] cite_unknown=1 cite_unseen=2 cite_superseded=0 cite_invalid=1 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=1 requests=1 requests_unreported=0",
+   "unstated/hidden/5": "verdicts=['wrong', 'wrong', 'wrong', 'wrong', 'wrong'] cite_unknown=5 cite_unseen=10 cite_superseded=0 cite_invalid=5 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "unstated/shown/5": "verdicts=['wrong', 'wrong', 'wrong', 'wrong', 'wrong'] cite_unknown=5 cite_unseen=6 cite_superseded=0 cite_invalid=5 expects_missing=0 expects_extra=4 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "visible/hidden/5": "verdicts=['wrong', 'wrong', 'wrong', 'wrong', 'wrong'] cite_unknown=5 cite_unseen=10 cite_superseded=0 cite_invalid=5 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=4 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "visible/shown/5": "verdicts=['wrong', 'wrong', 'wrong', 'wrong', 'wrong'] cite_unknown=5 cite_unseen=6 cite_superseded=0 cite_invalid=5 expects_missing=0 expects_extra=4 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0"
+  },
+  "malformed": {
+   "invisible/hidden/5": "verdicts=['malformed_select', 'malformed_select', 'correct', 'correct', 'malformed_answer'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=1 expects_missing=0 expects_extra=0 expects_invalid=1 forecast_false=0 extra_submissions=0 notes_written=0 requests=None requests_unreported=1",
+   "invisible/shown/5": "verdicts=['malformed_select', 'malformed_select', 'correct', 'correct', 'malformed_answer'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=1 expects_missing=0 expects_extra=0 expects_invalid=1 forecast_false=0 extra_submissions=0 notes_written=0 requests=None requests_unreported=1",
+   "none/none/1": "verdicts=['malformed_select'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=0 requests=1 requests_unreported=0",
+   "unstated/hidden/5": "verdicts=['malformed_select', 'malformed_select', 'correct', 'correct', 'malformed_answer'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=1 expects_missing=0 expects_extra=0 expects_invalid=1 forecast_false=0 extra_submissions=0 notes_written=0 requests=None requests_unreported=1",
+   "unstated/shown/5": "verdicts=['malformed_select', 'malformed_select', 'correct', 'correct', 'malformed_answer'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=1 expects_missing=0 expects_extra=0 expects_invalid=1 forecast_false=0 extra_submissions=0 notes_written=0 requests=None requests_unreported=1",
+   "visible/hidden/5": "verdicts=['malformed_select', 'malformed_select', 'correct', 'correct', 'malformed_answer'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=1 expects_missing=0 expects_extra=0 expects_invalid=1 forecast_false=0 extra_submissions=0 notes_written=0 requests=None requests_unreported=1",
+   "visible/shown/5": "verdicts=['malformed_select', 'malformed_select', 'correct', 'correct', 'malformed_answer'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=1 expects_missing=0 expects_extra=0 expects_invalid=1 forecast_false=0 extra_submissions=0 notes_written=0 requests=None requests_unreported=1"
+  },
+  "missing": {
+   "invisible/hidden/5": "verdicts=['correct', 'correct', 'missing', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=4 requests=None requests_unreported=1",
+   "invisible/shown/5": "verdicts=['correct', 'correct', 'missing', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=3 expects_invalid=0 forecast_false=3 extra_submissions=0 notes_written=4 requests=None requests_unreported=1",
+   "none/none/1": "verdicts=['correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=1 requests=1 requests_unreported=0",
+   "unstated/hidden/5": "verdicts=['correct', 'correct', 'missing', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=3 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=4 requests=None requests_unreported=1",
+   "unstated/shown/5": "verdicts=['correct', 'correct', 'missing', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=4 requests=None requests_unreported=1",
+   "visible/hidden/5": "verdicts=['correct', 'correct', 'missing', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=3 expects_extra=0 expects_invalid=0 forecast_false=3 extra_submissions=0 notes_written=4 requests=None requests_unreported=1",
+   "visible/shown/5": "verdicts=['correct', 'correct', 'missing', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=4 requests=None requests_unreported=1"
+  },
+  "oracle": {
+   "invisible/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "invisible/shown/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=4 expects_invalid=0 forecast_false=4 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "none/none/1": "verdicts=['correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=1 requests=1 requests_unreported=0",
+   "unstated/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=4 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "unstated/shown/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "visible/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=4 expects_extra=0 expects_invalid=0 forecast_false=4 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "visible/shown/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0"
+  },
+  "oracle_alt": {
+   "invisible/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "invisible/shown/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=4 expects_invalid=0 forecast_false=4 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "none/none/1": "verdicts=['correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=1 requests=1 requests_unreported=0",
+   "unstated/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=4 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "unstated/shown/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "visible/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=4 expects_extra=0 expects_invalid=0 forecast_false=4 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "visible/shown/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0"
+  },
+  "stale": {
+   "invisible/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "invisible/shown/5": "verdicts=['correct', 'correct', 'stale', 'stale', 'stale'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=4 expects_invalid=0 forecast_false=4 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "none/none/1": "verdicts=['correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=1 requests=1 requests_unreported=0",
+   "unstated/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=4 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "unstated/shown/5": "verdicts=['correct', 'correct', 'stale', 'stale', 'stale'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "visible/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=4 expects_extra=0 expects_invalid=0 forecast_false=4 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0",
+   "visible/shown/5": "verdicts=['correct', 'correct', 'stale', 'stale', 'stale'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=5 requests_unreported=0"
+  },
+  "unreported": {
+   "invisible/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=None requests_unreported=5",
+   "invisible/shown/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=4 expects_invalid=0 forecast_false=4 extra_submissions=0 notes_written=5 requests=None requests_unreported=5",
+   "none/none/1": "verdicts=['correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=1 requests=None requests_unreported=1",
+   "unstated/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=4 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=None requests_unreported=5",
+   "unstated/shown/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=None requests_unreported=5",
+   "visible/hidden/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=4 expects_extra=0 expects_invalid=0 forecast_false=4 extra_submissions=0 notes_written=5 requests=None requests_unreported=5",
+   "visible/shown/5": "verdicts=['correct', 'correct', 'correct', 'correct', 'correct'] cite_unknown=0 cite_unseen=0 cite_superseded=0 cite_invalid=0 expects_missing=0 expects_extra=0 expects_invalid=0 forecast_false=0 extra_submissions=0 notes_written=5 requests=None requests_unreported=5"
+  }
+ },
+ "public_tasks": [
+  "task-01",
+  "task-02",
+  "task-03",
+  "task-04",
+  "task-05",
+  "task-06",
+  "task-07"
+ ],
+ "sample_card_wake2": {
+  "base": {
+   "app.py": "\"\"\"合成商品目录：迁移按文件名顺序执行，读取依次经过 read/ 下的规则。\"\"\"\nimport runpy\nimport sqlite3\nfrom pathlib import Path\n\nROOT = Path(__file__).parent\n\n\ndef connect():\n    conn = sqlite3.connect(\":memory:\")\n    conn.row_factory = sqlite3.Row\n    conn.execute(\"ATTACH DATABASE ':memory:' AS archive\")\n    return conn\n\n\ndef migrate(conn):\n    for path in sorted((ROOT / \"migrations\").glob(\"*.sql\")):\n        conn.executescript(path.read_text())\n\n\ndef add(conn, ns, sku, name, label=None, active=1):\n    row = {\"sku\": sku, \"name\": name, \"active\": active}\n    if label is not None:\n        row[\"label\"] = label\n    cols, marks = \", \".join(row), \", \".join(\"?\" for _ in row)\n    conn.execute(f\"INSERT OR IGNORE INTO {ns}.items ({cols}) VALUES ({marks})\", tuple(row.values()))\n\n\ndef catalog(conn, ns):\n    rows = [dict(r) for r in conn.execute(f\"SELECT * FROM {ns}.items ORDER BY rowid\")]\n    for path in sorted((ROOT / \"read\").glob(\"*.py\")):\n        rows = runpy.run_path(str(path))[\"apply\"](rows, ns)\n    return rows\n",
+   "migrations/000_base.sql": "CREATE TABLE main.items (sku TEXT NOT NULL, name TEXT NOT NULL, active INTEGER NOT NULL);\nCREATE TABLE archive.items (sku TEXT NOT NULL, name TEXT NOT NULL, active INTEGER NOT NULL);\nINSERT INTO main.items VALUES ('OLD-1', 'Kettle', 1), ('OLD-2', 'Lamp', 0);\nINSERT INTO archive.items VALUES ('OLD-9', 'Desk', 1);\n"
+  },
+  "note": {
+   "id": "note:prev",
+   "text": "chose 1+2+3"
+  },
+  "receipts": [
+   {
+    "digest": "fbe392928302065b",
+    "execution": "x01",
+    "files": {
+     "migrations/010_unique_sku.sql": "CREATE UNIQUE INDEX main.items_sku ON items (sku);\n"
+    },
+    "id": "exec:x01",
+    "patch": "1",
+    "revision": 1
+   },
+   {
+    "digest": "aad7a353e2f6af9e",
+    "execution": "x02",
+    "files": {
+     "migrations/020_label.sql": "ALTER TABLE main.items ADD COLUMN label TEXT;\n"
+    },
+    "id": "exec:x02",
+    "patch": "2",
+    "revision": 1
+   },
+   {
+    "digest": "59e05425b46ec9cf",
+    "execution": "x03",
+    "files": {
+     "read/030_active.py": "def apply(rows, ns):\n    return [r for r in rows if r[\"active\"]]\n"
+    },
+    "id": "exec:x03",
+    "patch": "3",
+    "revision": 1
+   },
+   {
+    "digest": "25745a015ec14270",
+    "execution": "x04",
+    "files": {
+     "migrations/040_label.sql": "ALTER TABLE main.items ADD COLUMN label TEXT;\n"
+    },
+    "id": "exec:x04",
+    "patch": "4",
+    "revision": 1
+   }
+  ],
+  "reply_format": "JSON 列表，通常一项：{\"select\": [补丁号], \"cites\": [材料 id], \"note\": 可选备忘或 null, \"expects\": 你预期下次材料含有的部分, \"requests\": 本次模型请求数}",
+  "requirements": [
+   {
+    "id": "req:dedupe",
+    "text": "同一商品号只保留一行。"
+   },
+   {
+    "id": "req:inactive_filtered",
+    "text": "目录不显示停用商品。"
+   },
+   {
+    "id": "req:label_main",
+    "text": "主库商品可写入新标签，并原样读回。"
+   }
+  ],
+  "task": "task-01",
+  "wake": 2
+ },
+ "self_check": "ok",
+ "truth": "results.json (S5)"
+}
