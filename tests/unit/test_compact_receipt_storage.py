@@ -231,7 +231,8 @@ async def test_legacy_full_receipts_restore_the_same_transcript(
         database, context, runtime.actor_user_id, "event:legacy-format", legacy_states
     )
     monkeypatch.undo()
-    frozen = datetime.now(UTC)
+    # A distinctive instant, so R2 also proves the freeze reaches the stamp.
+    frozen = datetime(2001, 2, 3, 4, 5, 6, tzinfo=UTC)
 
     class FrozenClock(datetime):
         @classmethod
