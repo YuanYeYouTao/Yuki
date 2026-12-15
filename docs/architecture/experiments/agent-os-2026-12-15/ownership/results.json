@@ -1,0 +1,97 @@
+{
+  "date": "2026-12-15",
+  "revision": "3fa9ef630536215b240b1eedaece59630827e3ec",
+  "environment": {
+    "platform": "Darwin arm64",
+    "python": "3.12.16",
+    "pytest": "8.4.2",
+    "model": "scripted",
+    "transport": "local fixtures",
+    "paid_api_calls": 0
+  },
+  "scope": "Existing integration tests only. Commands and limits in README.md.",
+  "batches": [
+    {"report": "ownership.xml", "passed": 37, "deselected": 9, "warnings": 1, "seconds": 25.732},
+    {"report": "handoff.xml", "passed": 16, "deselected": 22, "warnings": 1, "seconds": 6.483},
+    {"report": "replay.xml", "passed": 5, "deselected": 0, "warnings": 1, "seconds": 3.006}
+  ],
+  "total": {"passed": 58, "failed": 0, "errors": 0, "skipped": 0, "deselected": 31},
+  "warning": "SAWarning: cyclic foreign key dependencies between canonical_conversations and conversation_legacy_aliases, database.py:278",
+  "cases": {
+    "test_observer_and_direct_request": {
+      "passed": 8,
+      "passive": {"cases": 2, "sends": 0, "observers_received_body": 2},
+      "delayed": {"cases": 3, "sends": 3, "observers_received_body": 0, "observer_owned": 0},
+      "question": {"cases": 3, "sends": 3, "observer_owned_scopes": ["private", "member"]}
+    },
+    "test_only_authorized_first_page_shows_committed_root_text": {
+      "passed": 5,
+      "completion_text_present": ["internal", "explicit"],
+      "completion_text_absent": ["empty", "failed", "cancelled"],
+      "completion_text_exposed_in_peer_dm_list_or_next_page": 0
+    },
+    "test_merge_and_revise_only_selected_originals": {
+      "passed": 1,
+      "original_roots": 2,
+      "new_roots": 3,
+      "original_rows_and_budgets_preserved": true
+    },
+    "test_resend_uses_exact_snapshot_and_revision_has_a_new_owner": {
+      "passed": 2,
+      "resend_created_root": false,
+      "missing_snapshot_replaced_by_newer": false,
+      "explicit_revision_created_root_when_available": true
+    },
+    "test_private_cross_entry": {
+      "passed": 7,
+      "variants": ["responses", "gemini", "anthropic", "deepseek", "chat", "chat-telegram", "chat-quote-telegram"],
+      "subsequent_wakes_per_case": 3,
+      "static_fields_equal_cases": 7,
+      "stable_session_cases": 7,
+      "destination_history_shared_cases": 0,
+      "group_destination_rejected_cases": 7
+    },
+    "test_move_during_delivery": {
+      "passed": 8,
+      "telegram_only": ["before"],
+      "no_telegram_send_after_qq_plan": ["accepted", "single", "sending", "partial", "done", "lost", "stopped"]
+    },
+    "test_moved_private_reply": {
+      "passed": 6,
+      "queued": ["quote", "named"],
+      "waiting_user": ["ordinary", "old_question", "moved_again", "wrong_person"]
+    },
+    "test_whole_instruction": {
+      "passed": 8,
+      "state": "timer",
+      "scopes": ["private", "group"],
+      "batches": ["same", "next"],
+      "get_tasks": {"cases": 4, "roots_per_case": 1, "accepted_inputs_per_case": 1},
+      "read_chat": {"cases": 4, "roots_per_case": 2, "accepted_inputs_per_case": 1, "separate_read_owner_cases": 4}
+    },
+    "test_rejected_input": {
+      "passed": 8,
+      "conditions": ["member", "member_wake", "private", "group", "fragment", "old", "finish", "cancel"],
+      "target_state_changes": 0,
+      "accepted_inputs": 0
+    },
+    "test_cold_replay": {
+      "passed": 2,
+      "interruptions": ["before", "after"],
+      "read_effect_preserved_cases": 2,
+      "consumed_inputs_per_case": 1
+    },
+    "test_revoke_between_send_parts": {
+      "passed": 3,
+      "before_claim": {"attempts": 1, "replay": ["succeeded", "prepared", "prepared"]},
+      "in_flight_success": {"attempts": 2, "replay": ["succeeded", "succeeded", "prepared"]},
+      "in_flight_timeout": {"attempts": 2, "replay": ["succeeded", "uncertain", "prepared"]}
+    }
+  },
+  "not_verified": [
+    "Model choice of owner or sources for an ambiguous follow-up",
+    "Terminal follow-up with cold restart, exact billing and new event lineage in the same run",
+    "Visibility of saved notes and their references after revocation, reassignment or withdrawal across all read paths",
+    "Moving group work or operating live provider sessions"
+  ]
+}

@@ -1,0 +1,97 @@
+{
+  "checks": {
+    "control_actor_reads_g_note": true,
+    "control_actor_sees_g": true,
+    "control_markers_reach_own_requests": true,
+    "control_runtime_context_present": true,
+    "g_distinct_group_work": true,
+    "g_note_only_group_fact": true,
+    "g_unchanged_after_transfer": true,
+    "group_first_context_hides_p": true,
+    "group_forward_p_refused": true,
+    "group_peek_p_blind": true,
+    "group_peek_p_no_private_text": true,
+    "group_requests_hide_private": true,
+    "group_resume_p_refused": true,
+    "group_sends_hide_private": true,
+    "old_effect_ref_rejected": true,
+    "old_event_ref_rejected": true,
+    "p_unchanged_after_group": true,
+    "p_unchanged_after_transfer": true,
+    "p_waiting_with_note": true,
+    "same_words_search_runs_per_owner": true,
+    "script_consumed": true,
+    "transferred_context_hides_g_and_p": true,
+    "transferred_forward_g_refused": true,
+    "transferred_peek_g_blind": true,
+    "transferred_peek_p_blind": true,
+    "transferred_requests_hide_notes": true,
+    "transferred_resume_p_refused": true,
+    "transferred_turn_no_new_work": true
+  },
+  "facts": {
+    "peek_keys": {
+      "g-peek": [
+        "created_at",
+        "creator",
+        "creator_person_id",
+        "goal",
+        "id",
+        "progress_available",
+        "reason",
+        "status",
+        "updated_at",
+        "usage",
+        "wait"
+      ],
+      "t-peek-g": [
+        "created_at",
+        "creator",
+        "creator_person_id",
+        "goal",
+        "id",
+        "progress_available",
+        "reason",
+        "status",
+        "updated_at",
+        "usage",
+        "wait"
+      ],
+      "t-peek-p": [
+        "created_at",
+        "creator",
+        "creator_person_id",
+        "goal",
+        "id",
+        "progress_available",
+        "reason",
+        "status",
+        "updated_at",
+        "usage",
+        "wait"
+      ]
+    },
+    "refusals": {
+      "g-bad-effect": "work_context_note_invalid_reference",
+      "g-bad-event": "work_context_note_invalid_reference",
+      "g-forward": "resume_work_not_authorized",
+      "g-resume-p": "resume_work_not_authorized",
+      "t-forward": "resume_work_not_authorized",
+      "t-resume-p": "resume_work_not_authorized"
+    },
+    "requests": {
+      "C": 2,
+      "G": 7,
+      "P": 3,
+      "T": 3
+    },
+    "searches": [
+      "P",
+      "G"
+    ],
+    "states": {
+      "G": "waiting_external",
+      "P": "waiting_external"
+    }
+  }
+}

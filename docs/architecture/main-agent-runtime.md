@@ -111,6 +111,10 @@ scheduled_for，与同块 `current_time` 一起明确当前目标已经到期，
 可独立验收或停止的目标分别登记，同一成果可以含多个原生或外部子项。
 只有沿原来源有权读取进度时，`get_tasks(id)` 首屏才提供已完成根存在的内部结束文本
 `completion_text`，沿用工具结果预算。子项继续读原结果。结束文本不能证明文件仍可用、版本正确或已送达。
+进度中的 `note` 与自动装配的 `context_note` 按同一规则核对会话、generation、主体（含同人归并）、
+read_scope 和隐私代次。当前读取者无权访问笔记时，仍可查看获准的步骤、用量和等待。原调用参数和回执保持不变。
+保存笔记时记录入口绑定的读取身份。工作者和插件 Main 从当前已认证来源取得读取身份。无法确定身份时笔记不可读。
+顶层隐私代次必须匹配当前代次。旧笔记可能只存了顶层代次，嵌套访问记录中有代次时也必须匹配。
 接续已有成果时，用 `get_tasks(status=done)` 找已结束的根。有直接子项的列表行给出
 `children` 参数，用其 `parent` 和 `status=all` 查询原子项，包括已结束项。按原委派 ID
 和新的明确要求续跑，沿用原会话及已有的归属规则。原生回合停止仅证明该轮结束，
@@ -742,7 +746,7 @@ AutomationWorker 只扫描未来安排、接纳唯一发生并结算真实结果
 同时给出暂停原因、已到达信号及其输入状态、可用的原 resume/cancel 动作；显式 resume 消费原信号，
 不创建新事件或新状态。
 明确 resume 或修改目标在同一 writer 撤销被替代的一次性等待，旧 timer 不再唤醒新执行。
-`get_tasks(id=…)` 的 `wait` 给出原 Work 的绑定及条件；模型不再单独撤销等待（原 wait_status／cancel_wait 已删除），新的 wait、resume 或目标修改会替换它；
+`get_tasks(id=…)` 的 `wait` 给出原 Work 的绑定及条件，`time_due` 保留原 `due`，并附可原样填回 `wait` 的带时区 `at`（超出 datetime 范围时只有 `due`）；模型不再单独撤销等待（原 wait_status／cancel_wait 已删除），新的 wait、resume 或目标修改会替换它；
 `waiting_user` 只由原提问内部发送事件所收到的同一 Person 回复自动恢复，普通群消息仍按新输入处理。
 
 时钟轮询先分页只读观察等待条件、原 Work 终态及 Conversation/Work generation，

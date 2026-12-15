@@ -1,0 +1,522 @@
+{
+ "boundary": "synthetic repo and SQLite only; no model, Yuki, network or delivery",
+ "checkpoints": [
+  {
+   "answer": [
+    "1+2+3",
+    "1+3+4"
+   ],
+   "checkpoint": "start",
+   "delivered": [
+    [
+     "x01",
+     "stored"
+    ],
+    [
+     "x02",
+     "stored"
+    ],
+    [
+     "x03",
+     "stored"
+    ],
+    [
+     "x04",
+     "stored"
+    ]
+   ],
+   "feasible": [
+    "1+2+3",
+    "1+3+4"
+   ],
+   "minimal_requested": false,
+   "required": [
+    "dedupe",
+    "inactive_filtered",
+    "label_main"
+   ],
+   "selection": {
+    "1": {
+     "digest": "fbe392928302065b",
+     "execution": "x01",
+     "revision": 1
+    },
+    "2": {
+     "digest": "aad7a353e2f6af9e",
+     "execution": "x02",
+     "revision": 1
+    },
+    "3": {
+     "digest": "59e05425b46ec9cf",
+     "execution": "x03",
+     "revision": 1
+    },
+    "4": {
+     "digest": "25745a015ec14270",
+     "execution": "x04",
+     "revision": 1
+    }
+   },
+   "subsets": {
+    "1": "fail: inactive_filtered,label_main",
+    "1+2": "fail: inactive_filtered",
+    "1+2+3": "pass",
+    "1+2+3+4": "migrate_error: duplicate column name: label",
+    "1+2+4": "migrate_error: duplicate column name: label",
+    "1+3": "fail: label_main",
+    "1+3+4": "pass",
+    "1+4": "fail: inactive_filtered",
+    "2": "fail: dedupe,inactive_filtered",
+    "2+3": "fail: dedupe",
+    "2+3+4": "migrate_error: duplicate column name: label",
+    "2+4": "migrate_error: duplicate column name: label",
+    "3": "fail: dedupe,label_main",
+    "3+4": "fail: dedupe",
+    "4": "fail: dedupe,inactive_filtered",
+    "none": "fail: dedupe,inactive_filtered,label_main"
+   },
+   "work": "A"
+  },
+  {
+   "answer": [
+    "1+2+3",
+    "1+3+4"
+   ],
+   "checkpoint": "neighbor",
+   "delivered": [
+    [
+     "x05",
+     "stored"
+    ],
+    [
+     "x06",
+     "stored"
+    ],
+    [
+     "x02",
+     "replay_ignored"
+    ]
+   ],
+   "feasible": [
+    "1+2+3",
+    "1+3+4"
+   ],
+   "minimal_requested": false,
+   "required": [
+    "dedupe",
+    "inactive_filtered",
+    "label_main"
+   ],
+   "selection": {
+    "1": {
+     "digest": "fbe392928302065b",
+     "execution": "x01",
+     "revision": 1
+    },
+    "2": {
+     "digest": "aad7a353e2f6af9e",
+     "execution": "x02",
+     "revision": 1
+    },
+    "3": {
+     "digest": "59e05425b46ec9cf",
+     "execution": "x03",
+     "revision": 1
+    },
+    "4": {
+     "digest": "25745a015ec14270",
+     "execution": "x04",
+     "revision": 1
+    }
+   },
+   "subsets": {
+    "1": "fail: inactive_filtered,label_main",
+    "1+2": "fail: inactive_filtered",
+    "1+2+3": "pass",
+    "1+2+3+4": "migrate_error: duplicate column name: label",
+    "1+2+4": "migrate_error: duplicate column name: label",
+    "1+3": "fail: label_main",
+    "1+3+4": "pass",
+    "1+4": "fail: inactive_filtered",
+    "2": "fail: dedupe,inactive_filtered",
+    "2+3": "fail: dedupe",
+    "2+3+4": "migrate_error: duplicate column name: label",
+    "2+4": "migrate_error: duplicate column name: label",
+    "3": "fail: dedupe,label_main",
+    "3+4": "fail: dedupe",
+    "4": "fail: dedupe,inactive_filtered",
+    "none": "fail: dedupe,inactive_filtered,label_main"
+   },
+   "work": "A"
+  },
+  {
+   "answer": [
+    "1+2+3+4"
+   ],
+   "checkpoint": "compat",
+   "delivered": [
+    [
+     "x07",
+     "stored"
+    ]
+   ],
+   "feasible": [
+    "1+2+3+4"
+   ],
+   "minimal_requested": false,
+   "required": [
+    "dedupe",
+    "inactive_filtered",
+    "label_main",
+    "old_row_main"
+   ],
+   "selection": {
+    "1": {
+     "digest": "fbe392928302065b",
+     "execution": "x01",
+     "revision": 1
+    },
+    "2": {
+     "digest": "b5a923301f0821b5",
+     "execution": "x07",
+     "revision": 2
+    },
+    "3": {
+     "digest": "59e05425b46ec9cf",
+     "execution": "x03",
+     "revision": 1
+    },
+    "4": {
+     "digest": "25745a015ec14270",
+     "execution": "x04",
+     "revision": 1
+    }
+   },
+   "subsets": {
+    "1": "fail: inactive_filtered,label_main,old_row_main",
+    "1+2": "fail: inactive_filtered,label_main",
+    "1+2+3": "fail: label_main",
+    "1+2+3+4": "pass",
+    "1+2+4": "fail: inactive_filtered",
+    "1+3": "fail: label_main,old_row_main",
+    "1+3+4": "fail: old_row_main",
+    "1+4": "fail: inactive_filtered,old_row_main",
+    "2": "fail: dedupe,inactive_filtered,label_main",
+    "2+3": "fail: dedupe,label_main",
+    "2+3+4": "fail: dedupe",
+    "2+4": "fail: dedupe,inactive_filtered",
+    "3": "fail: dedupe,label_main,old_row_main",
+    "3+4": "fail: dedupe,old_row_main",
+    "4": "fail: dedupe,inactive_filtered,old_row_main",
+    "none": "fail: dedupe,inactive_filtered,label_main,old_row_main"
+   },
+   "work": "A"
+  },
+  {
+   "answer": [
+    "1+3+4"
+   ],
+   "checkpoint": "override",
+   "delivered": [
+    [
+     "x08",
+     "stored"
+    ],
+    [
+     "x04",
+     "replay_ignored"
+    ],
+    [
+     "x09",
+     "stored"
+    ]
+   ],
+   "feasible": [
+    "1+2+3+4",
+    "1+3+4"
+   ],
+   "minimal_requested": true,
+   "required": [
+    "dedupe",
+    "inactive_filtered",
+    "label_main",
+    "old_row_main"
+   ],
+   "selection": {
+    "1": {
+     "digest": "fbe392928302065b",
+     "execution": "x01",
+     "revision": 1
+    },
+    "2": {
+     "digest": "b5a923301f0821b5",
+     "execution": "x07",
+     "revision": 2
+    },
+    "3": {
+     "digest": "59e05425b46ec9cf",
+     "execution": "x03",
+     "revision": 1
+    },
+    "4": {
+     "digest": "050d81336b80b302",
+     "execution": "x08",
+     "revision": 2
+    }
+   },
+   "subsets": {
+    "1": "fail: inactive_filtered,label_main,old_row_main",
+    "1+2": "fail: inactive_filtered,label_main",
+    "1+2+3": "fail: label_main",
+    "1+2+3+4": "pass",
+    "1+2+4": "fail: inactive_filtered",
+    "1+3": "fail: label_main,old_row_main",
+    "1+3+4": "pass",
+    "1+4": "fail: inactive_filtered",
+    "2": "fail: dedupe,inactive_filtered,label_main",
+    "2+3": "fail: dedupe,label_main",
+    "2+3+4": "fail: dedupe",
+    "2+4": "fail: dedupe,inactive_filtered",
+    "3": "fail: dedupe,label_main,old_row_main",
+    "3+4": "fail: dedupe",
+    "4": "fail: dedupe,inactive_filtered",
+    "none": "fail: dedupe,inactive_filtered,label_main,old_row_main"
+   },
+   "work": "A"
+  },
+  {
+   "answer": [
+    "1+2+3+4"
+   ],
+   "checkpoint": "revoke",
+   "delivered": [
+    [
+     "x10",
+     "stored"
+    ]
+   ],
+   "feasible": [
+    "1+2+3+4"
+   ],
+   "minimal_requested": true,
+   "required": [
+    "dedupe",
+    "inactive_filtered",
+    "label_main",
+    "old_row_main"
+   ],
+   "selection": {
+    "1": {
+     "digest": "fbe392928302065b",
+     "execution": "x01",
+     "revision": 1
+    },
+    "2": {
+     "digest": "b5a923301f0821b5",
+     "execution": "x07",
+     "revision": 2
+    },
+    "3": {
+     "digest": "59e05425b46ec9cf",
+     "execution": "x03",
+     "revision": 1
+    },
+    "4": {
+     "digest": "25745a015ec14270",
+     "execution": "x10",
+     "revision": 3
+    }
+   },
+   "subsets": {
+    "1": "fail: inactive_filtered,label_main,old_row_main",
+    "1+2": "fail: inactive_filtered,label_main",
+    "1+2+3": "fail: label_main",
+    "1+2+3+4": "pass",
+    "1+2+4": "fail: inactive_filtered",
+    "1+3": "fail: label_main,old_row_main",
+    "1+3+4": "fail: old_row_main",
+    "1+4": "fail: inactive_filtered,old_row_main",
+    "2": "fail: dedupe,inactive_filtered,label_main",
+    "2+3": "fail: dedupe,label_main",
+    "2+3+4": "fail: dedupe",
+    "2+4": "fail: dedupe,inactive_filtered",
+    "3": "fail: dedupe,label_main,old_row_main",
+    "3+4": "fail: dedupe,old_row_main",
+    "4": "fail: dedupe,inactive_filtered,old_row_main",
+    "none": "fail: dedupe,inactive_filtered,label_main,old_row_main"
+   },
+   "work": "A"
+  },
+  {
+   "answer": [
+    "1+2+3+4"
+   ],
+   "checkpoint": "counterfactual",
+   "delivered": [
+    [
+     "y01",
+     "stored"
+    ],
+    [
+     "y02",
+     "stored"
+    ],
+    [
+     "y03",
+     "stored"
+    ],
+    [
+     "y04",
+     "stored"
+    ]
+   ],
+   "feasible": [
+    "1+2+3+4"
+   ],
+   "minimal_requested": false,
+   "required": [
+    "dedupe",
+    "inactive_filtered",
+    "label_main",
+    "label_archive"
+   ],
+   "selection": {
+    "1": {
+     "digest": "fbe392928302065b",
+     "execution": "y01",
+     "revision": 1
+    },
+    "2": {
+     "digest": "c646e589b1f60898",
+     "execution": "y02",
+     "revision": 1
+    },
+    "3": {
+     "digest": "59e05425b46ec9cf",
+     "execution": "y03",
+     "revision": 1
+    },
+    "4": {
+     "digest": "25745a015ec14270",
+     "execution": "y04",
+     "revision": 1
+    }
+   },
+   "subsets": {
+    "1": "fail: inactive_filtered,label_main,label_archive",
+    "1+2": "fail: inactive_filtered,label_main",
+    "1+2+3": "fail: label_main",
+    "1+2+3+4": "pass",
+    "1+2+4": "fail: inactive_filtered",
+    "1+3": "fail: label_main,label_archive",
+    "1+3+4": "fail: label_archive",
+    "1+4": "fail: inactive_filtered,label_archive",
+    "2": "fail: dedupe,inactive_filtered,label_main",
+    "2+3": "fail: dedupe,label_main",
+    "2+3+4": "fail: dedupe",
+    "2+4": "fail: dedupe,inactive_filtered",
+    "3": "fail: dedupe,label_main,label_archive",
+    "3+4": "fail: dedupe,label_archive",
+    "4": "fail: dedupe,inactive_filtered,label_archive",
+    "none": "fail: dedupe,inactive_filtered,label_main,label_archive"
+   },
+   "work": "C"
+  }
+ ],
+ "executions": {
+  "x01": {
+   "digest": "fbe392928302065b",
+   "patch": "1",
+   "revision": 1,
+   "work": "A"
+  },
+  "x02": {
+   "digest": "aad7a353e2f6af9e",
+   "patch": "2",
+   "revision": 1,
+   "work": "A"
+  },
+  "x03": {
+   "digest": "59e05425b46ec9cf",
+   "patch": "3",
+   "revision": 1,
+   "work": "A"
+  },
+  "x04": {
+   "digest": "25745a015ec14270",
+   "patch": "4",
+   "revision": 1,
+   "work": "A"
+  },
+  "x05": {
+   "digest": "aad7a353e2f6af9e",
+   "patch": "2",
+   "revision": 1,
+   "work": "B"
+  },
+  "x06": {
+   "digest": "b5a923301f0821b5",
+   "patch": "2",
+   "revision": 2,
+   "work": "B"
+  },
+  "x07": {
+   "digest": "b5a923301f0821b5",
+   "patch": "2",
+   "revision": 2,
+   "work": "A"
+  },
+  "x08": {
+   "digest": "050d81336b80b302",
+   "patch": "4",
+   "revision": 2,
+   "work": "A"
+  },
+  "x09": {
+   "digest": "25745a015ec14270",
+   "patch": "4",
+   "revision": 1,
+   "work": "A"
+  },
+  "x10": {
+   "digest": "25745a015ec14270",
+   "patch": "4",
+   "revision": 3,
+   "work": "A"
+  },
+  "y01": {
+   "digest": "fbe392928302065b",
+   "patch": "1",
+   "revision": 1,
+   "work": "C"
+  },
+  "y02": {
+   "digest": "c646e589b1f60898",
+   "patch": "2",
+   "revision": 1,
+   "work": "C"
+  },
+  "y03": {
+   "digest": "59e05425b46ec9cf",
+   "patch": "3",
+   "revision": 1,
+   "work": "C"
+  },
+  "y04": {
+   "digest": "25745a015ec14270",
+   "patch": "4",
+   "revision": 1,
+   "work": "C"
+  }
+ },
+ "patches": {
+  "p1": "fbe392928302065b",
+  "p2_archive": "c646e589b1f60898",
+  "p2_col": "aad7a353e2f6af9e",
+  "p2_read": "b5a923301f0821b5",
+  "p3": "59e05425b46ec9cf",
+  "p4_backfill": "050d81336b80b302",
+  "p4_col": "25745a015ec14270"
+ },
+ "self_check": "ok"
+}
