@@ -49,7 +49,7 @@ def record(case: str, **facts) -> None:
 def bot_range(monkeypatch, low: int, high: int) -> None:
     """Run this Bot as a release that speaks ``[low, high]``."""
     for module in (service_module, http_module):
-        monkeypatch.setattr(module, "MIN_CONNECTOR_PROTOCOL", low, raising=False)
+        monkeypatch.setattr(module, "MIN_CONNECTOR_PROTOCOL", low)
         monkeypatch.setattr(module, "CONNECTOR_PROTOCOL", high)
 
 
@@ -179,7 +179,6 @@ async def test_connector_outside_the_range_is_refused_and_parks(
             connector_protocol=speaks,
             connector_state=connector.state,
             directory=directory,
-            desktop_update_needed=speaks < directory["min_connector_protocol"],
         )
     finally:
         connector.stopped.set()

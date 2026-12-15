@@ -303,7 +303,7 @@ def attach_external_agent_api(app: FastAPI, resolve: Callable[[], ExternalAgentS
                 "connector_connected device=%s connection=%s protocol=%s",
                 principal.device_id,
                 connection.id,
-                connection.protocol,
+                hello["protocol_version"],
             )
             while True:
                 message = await socket.receive_json()
