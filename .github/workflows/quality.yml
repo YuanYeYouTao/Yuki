@@ -207,6 +207,9 @@ jobs:
       - name: ACP connector delegation E2E artifact (steer, resume cwd)
         if: matrix.suite == 'integration'
         run: test -s test-results/acp-connector-delegation/run.json
+      - name: Connector protocol range E2E artifacts (#825)
+        if: matrix.suite == 'integration'
+        run: test "$(ls test-results/connector-protocol-range/*.json | wc -l)" -eq 3
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -214,10 +217,10 @@ jobs:
           path: test-results/
           retention-days: 7
 
-  # Real Bot + real connector across the released units. Device protocol 5 is one hard
-  # switch (Q4): this Bot with this connector (0.9.0) pairs (Claude and Codex drivers);
-  # this Bot with the released 0.8.0 connector (ad59a686) is refused at the handshake
-  # and the connector parks (no loop).
+  # Real Bot + real connector across the released units. The Bot accepts a range of
+  # device protocols (#825): this Bot with this connector pairs (Claude and Codex
+  # drivers); the released 0.8.0 connector (ad59a686, protocol 4) is below the range,
+  # refused at the handshake, and the connector parks (no loop).
   claude-cross-version:
     name: Connector across Bot and connector versions
     runs-on: ubuntu-24.04

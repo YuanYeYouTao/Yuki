@@ -14,6 +14,7 @@ from typing import Any
 
 from websockets.asyncio.server import serve
 
+from yuki_agent_connector import PROTOCOL_VERSION
 from yuki_agent_connector.config import Config
 from yuki_agent_connector.service import UserService
 
@@ -23,7 +24,7 @@ async def main() -> None:
 
     async def server(socket: Any) -> None:
         hello = json.loads(await socket.recv())
-        assert hello["protocol_version"] == 5 and hello["instances"] == []
+        assert hello["protocol_version"] == PROTOCOL_VERSION and hello["instances"] == []
         connected.set()
         await socket.wait_closed()
 

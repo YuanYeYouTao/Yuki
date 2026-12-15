@@ -2,7 +2,7 @@
 
 Yuki 继续运行在服务器，Codex、Claude Code 或 ACP Agent 留在用户电脑。电脑主动连接原 Yuki HTTP 服务上的 `/agents/v1/connect`，不用开放电脑入站端口，不上传原生登录文件，也不用在服务器安装 Codex。
 
-连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.4`，设备协议为 `5`（与 Bot 一次硬切：协议不同的一端在握手时被拒，连接器停在 `protocol_unsupported`，不循环重连；更新较旧的一端）。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
+连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.4`，设备协议为 `5`。Bot 接受一段协议 `[min_connector_protocol, connector_protocol]`，范围内较旧的连接器照常连接，只用该协议已有的能力；低于下限或高于 Bot 最高协议的一端在握手时以 1008 `unsupported_connector_protocol` 被拒，连接器停在 `protocol_unsupported`，不循环重连，更新较旧的一端。Bot 改协议时先提高 `connector_protocol`、保留旧下限，等配套 Desktop 发版后再提高下限。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
 
 ## 本机完整访问
 
@@ -137,7 +137,7 @@ Desktop 可以先登记原生安装并选择已有会话，不要求先选新项
 
 由发现候选登记的 Codex 按原安装来源跟随正常程序升级。`discover --instance ID --json`只读解析该原实例当前路径，不启动原生程序或改配置。只改名称不顺便换程序、profile或原请求来源；明确选择候选或手工路径时才更新该字段，原来源消失则报告事实，不自动选另一安装。
 
-`status --json` 的 `protocol` 是本机 Connector 协议，`GET /agents/v1/devices` 的 `connector_protocol` 是服务器接受的协议。版本不同时更新较旧的一端；服务端的 `unsupported_connector_protocol` 拒绝与撤权分别诊断，不改写原操作、原会话或登录。原生实例的 `status`／`error_type` 与 OS 服务是否运行、服务器设备是否在线是不同事实，不能互相代替。
+`status --json` 的 `protocol` 是本机 Connector 协议，`GET /agents/v1/devices` 的 `min_connector_protocol`／`connector_protocol` 是服务器接受的协议范围。本机协议低于下限时更新连接器，高于上限时更新 Bot；服务端的 `unsupported_connector_protocol` 拒绝与撤权分别诊断，不改写原操作、原会话或登录。原生实例的 `status`／`error_type` 与 OS 服务是否运行、服务器设备是否在线是不同事实，不能互相代替。
 
 真实连接和断开会发布现有的可丢弃刷新提示，Desktop 收到后重新读取目录；这个提示不是数据库回执，不增加 revision 或持久事件，也不通过定时轮询维持状态。
 

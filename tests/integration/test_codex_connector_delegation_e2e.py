@@ -34,8 +34,10 @@ from yuki.runtime.work_schema_v1 import inputs, work
 ARTIFACT = Path(__file__).resolve().parents[2] / "test-results" / "codex-connector-delegation"
 
 pytestmark = pytest.mark.skipif(
-    service_module.CONNECTOR_PROTOCOL != PROTOCOL_VERSION,
-    reason="Q4 hard switch: different protocols never pair",
+    not service_module.MIN_CONNECTOR_PROTOCOL
+    <= PROTOCOL_VERSION
+    <= service_module.CONNECTOR_PROTOCOL,
+    reason="connector protocol outside the Bot's range",
 )
 
 

@@ -1,14 +1,13 @@
 # ruff: noqa: E402
 """Real Bot + real Connector + Claude driver (real SDK, controlled CLI wire), across versions.
 
-Device protocol 5 is one hard switch (user decision Q4): a Bot and a connector speaking
-different protocol versions never pair. Two pairings, selected by pytest's
-``pythonpath`` (CI job ``claude-cross-version``):
+The Bot accepts connectors whose protocol lies in its range (#825); one outside it never
+pairs. Two pairings, selected by pytest's ``pythonpath`` (CI job ``claude-cross-version``):
 - this Bot with this connector (0.9.0, protocol 5): the silent CLI never holds the Work;
   receipts arrive as events; queue and unowned waits as before;
-- this Bot with the released 0.8.0 connector (``ad59a686`` src, protocol 4): refused at
-  the handshake, the connector parks with ``protocol_unsupported`` and the device stays
-  offline (no reconnect loop).
+- this Bot with the released 0.8.0 connector (``ad59a686`` src, protocol 4, below the
+  Bot's range): refused at the handshake, the connector parks with
+  ``protocol_unsupported`` and the device stays offline (no reconnect loop).
 Full-access default (2026-11-20 task book), paired only: a delegation that omits scope
 opens Claude without permission_mode "auto", keeps the side-effect ``ask`` override, or
 turns a Bash request into a card for the parent instead of the connector approving it.
@@ -54,7 +53,9 @@ REPLAYS_INPUT = "queue" in getattr(
     claude_module, "CAPABILITIES", getattr(claude_module.ClaudeDriver, "capabilities", ())
 )
 BOT = f"protocol{service_module.CONNECTOR_PROTOCOL}"
-PAIRED = service_module.CONNECTOR_PROTOCOL == CONNECTOR_PROTOCOL
+PAIRED = (
+    service_module.MIN_CONNECTOR_PROTOCOL <= CONNECTOR_PROTOCOL <= service_module.CONNECTOR_PROTOCOL
+)
 ARTIFACT = Path(__file__).resolve().parents[2] / "test-results" / "claude-connector-cross-version"
 FULL_ACCESS_ARTIFACT = ARTIFACT.parent / "claude-connector-full-access"
 
@@ -155,8 +156,8 @@ def _connector(bridge, tmp_path, monkeypatch, wires):
     )
 
 
-@pytest.mark.skipif(PAIRED, reason="same protocol: the pairing works (next test)")
-async def test_different_protocols_never_pair_and_the_connector_parks(
+@pytest.mark.skipif(PAIRED, reason="protocol inside the range: the pairing works (next test)")
+async def test_protocol_outside_the_range_never_pairs_and_the_connector_parks(
     bridge, tmp_path, monkeypatch
 ):
     connector = _connector(bridge, tmp_path, monkeypatch, [])
@@ -181,7 +182,7 @@ async def test_different_protocols_never_pair_and_the_connector_parks(
         await asyncio.wait_for(running, 10)
 
 
-@pytest.mark.skipif(not PAIRED, reason="Q4 hard switch: different protocols never pair")
+@pytest.mark.skipif(not PAIRED, reason="connector protocol outside the Bot's range")
 async def test_silent_claude_cli_never_holds_the_work_on_any_connector_version(
     bridge, tmp_path, monkeypatch
 ):
@@ -363,7 +364,7 @@ async def test_silent_claude_cli_never_holds_the_work_on_any_connector_version(
         connector.journal.close()
 
 
-@pytest.mark.skipif(not PAIRED, reason="Q4 hard switch: different protocols never pair")
+@pytest.mark.skipif(not PAIRED, reason="connector protocol outside the Bot's range")
 async def test_delegation_without_scope_runs_claude_in_auto_mode(bridge, tmp_path, monkeypatch):
     if not REPLAYS_INPUT:
         pytest.skip("this connector offers no input replay")

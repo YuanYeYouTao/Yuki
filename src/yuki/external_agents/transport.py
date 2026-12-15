@@ -31,6 +31,9 @@ class DeviceConnection:
         # not_found). Diagnostic only, never a receipt, and gone with the connection.
         self.reconciliation: dict[str, str] = {}
         self.device_capabilities: dict[str, Any] = {}
+        # The device protocol this connection's hello declared; behavior a later
+        # protocol adds is offered only when this is at least that protocol.
+        self.protocol = 0
         self._send_lock = asyncio.Lock()
 
     async def send(self, value: dict[str, Any]) -> None:
