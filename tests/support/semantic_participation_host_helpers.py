@@ -135,7 +135,7 @@ def _message(event):
     )
 
 
-async def _host(database, tmp_path, *, observer=True):
+async def _host(database, tmp_path, *, observer=True, clock=time.time):
     from yuki.admin.models import ConversationRuntimeConfig
 
     policy = ConversationRuntimeConfig(
@@ -171,6 +171,7 @@ async def _host(database, tmp_path, *, observer=True):
         ),
         validate_turn_snapshot=AsyncMock(return_value=True),
         promote=AsyncMock(),
+        clock=clock,
     )
     host._store = await AsyncSnapshotStore.open(tmp_path / f"participation-{uuid4()}.db")
     host._observer = Observer() if observer else None
