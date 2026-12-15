@@ -181,6 +181,7 @@ class MainAgentTurnService:
             observed = recovery.guard.version if recovery is not None else version
             observation_watermark = max(
                 observed.starts_after_event_id,
+                observed.selected_summary_coverage,
                 max(observed.visible_event_ids, default=0),
             )
 
@@ -504,7 +505,7 @@ class MainAgentTurnService:
             async def adopt_compact(
                 summary: str, coverage: int, retained: FrozenFragments
             ) -> tuple[ChatMessage, ...]:
-                nonlocal composition, fragments, version, projection_closed
+                nonlocal composition, fragments, version, projection_closed, observation_watermark
                 published = await repository.read(view_key)
                 if (
                     published is None
@@ -523,7 +524,10 @@ class MainAgentTurnService:
                 # later observation boundaries extend it and this activation's
                 # earlier events stay unpublished holes of the history source.
                 projection_closed = prepared.committed is not None
-                version = replace(version, selected_summary_text=summary)
+                version = replace(
+                    version, selected_summary_text=summary, selected_summary_coverage=coverage
+                )
+                observation_watermark = max(observation_watermark, coverage)
                 prepared.context = replace(
                     prepared.context,
                     history_messages=retained.messages(),
