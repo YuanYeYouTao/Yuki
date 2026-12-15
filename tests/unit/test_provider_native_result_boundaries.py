@@ -20,7 +20,6 @@ from tests.support.web_search_chat_helpers import install_native_response_wire, 
 from tests.support.work_compaction_capacity_helpers import _runtime
 from tests.support.work_session import WorkSession
 from tests.support.work_sources import message_source
-from tests.unit.test_runtime_recovery import setup
 
 from yuki.automation.models import RunStatus
 from yuki.domain.conversations import ScopeType
@@ -118,48 +117,6 @@ async def test_text_only_truncation_spends_no_correction_request(database, tmp_p
     with pytest.raises(LLMIncompleteResponseError):
         await runner.run(initial, replace(runtime), None)
     assert len(provider.requests) == 1
-
-
-async def test_local_truncation_pairs_unexecuted_call_and_continues_original_work(
-    database, tmp_path
-):
-    control = await setup(database, tmp_path)
-    identity = control.current["id"]
-    truncated = ToolCall("partial-call", ToolFunction("fixture_mutation", '{"unfinished":'))
-
-    def respond(request):
-        if len(provider.requests) == 1:
-            return ChatResponse(
-                "partial answer",
-                0,
-                tool_calls=(truncated,),
-                status=ModelResponseStatus.INCOMPLETE,
-                incomplete_reason="max_output_tokens",
-            )
-        assert any(
-            "provider_response_incomplete" in str(message.content) for message in request.messages
-        )
-        return ChatResponse("verified current answer", 0)
-
-    provider = FakeLLMProvider(respond)
-    initial = (ChatMessage("system", "fixed contract"), ChatMessage("user", "finish the work"))
-    runner, runtime = await _runtime(database, control, initial, provider)
-    runtime = replace(
-        runtime,
-        fixed_tools=(ChatTool("fixture_mutation", "mutate", {"type": "object"}),),
-    )
-    execute = AsyncMock(side_effect=AssertionError("truncated arguments must not execute"))
-    backend = StubAgentBackend(
-        execute_call=execute,
-        finalize=lambda content, _runtime: content,
-    )
-    result = await runner.run(initial, runtime, backend)
-    await control.settle(pending_inputs=False)
-    assert control.current["id"] == identity and control.current["state"] == "completed"
-    assert control.current["model_requests"] == 2 and control.current["tool_calls"] == 0
-    assert result.text == "verified current answer"
-    assert len(provider.requests) == 2
-    execute.assert_not_awaited()
 
 
 @pytest.mark.parametrize("work_mode", ["disabled", "unfinished"])
@@ -1120,23 +1077,24 @@ async def test_native_transport_unknown_fails_original_activation_without_automa
         assert result.outcome.failure.diagnostics.get("physical_request_count", 0) == 0
     else:
         assert len(wire) == 1 and persisted["model_requests"] == 1
-        if not native_requested and failure != "authentication":
+        if not native_requested and failure == "cancel":
             assert result.work_state == "queued" and persisted["state"] == "queued"
             assert result.outcome.failure.retryable
-            assert result.outcome.failure.code == (
-                "LLMTimeoutError"
-                if failure == "timeout"
-                else "activation_cancelled"
-                if failure == "cancel"
-                else "LLMUnavailableError"
-            )
+            assert result.outcome.failure.code == "activation_cancelled"
             assert result.outcome.failure.diagnostics["physical_request_count"] == 1
             await repository.release(lease)
             return
+        # A plain request the provider may have accepted is not replayed either (#789).
         assert result.work_state == "failed" and persisted["state"] == "failed"
         assert not result.outcome.failure.retryable
         assert result.outcome.failure.code == (
-            "LLMAuthenticationError" if failure == "authentication" else "LLMNativeToolError"
+            "LLMAuthenticationError"
+            if failure == "authentication"
+            else "LLMNativeToolError"
+            if native_requested
+            else "LLMTimeoutError"
+            if failure == "timeout"
+            else "LLMUnavailableError"
         )
         assert result.outcome.failure.diagnostics["physical_request_count"] == 1
         assert result.outcome.failure.diagnostics["unknown_usage_request_count"] == (

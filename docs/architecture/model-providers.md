@@ -277,7 +277,7 @@ DeepSeek Responses 与其他协议保留各自的声明方式。
   不因没有可见文字判为错误。Main 的合法无工具 final（包括空正文）沿共同结束路径，
   不要求先发送，也不因一次 send 成功就截断后续工作；内部结束不证明消息已经交付。
   Compact 仍要求有效摘要，空结果不替换原上下文。畸形工具调用和非 pause 的不完整响应
-  按真实错误收尾，不追加强制纠正轮或重置预算。
+  （含截断的本地工具调用）按真实错误收尾，不追加强制纠正轮、Work 重排或重置预算。
   截断调用仍保存未执行回执。Claude pause 使用原 checkpoint 在主循环继续，适配器不购买额外请求；
   直接结构化任务收到 INCOMPLETE 时返回真实失败，不能假装有主循环恢复。
 - 文本中的 DSML 不再转为工具调用或生成协议记录；工具执行只接受实际协议 tool_calls/function_call。
@@ -340,10 +340,12 @@ httpcore 读代理 CONNECT 回复时用的是读超时：代理接受 TCP 后一
 所以异常类型不能证明请求体没写完，不另分发送阶段。适配器把它们统一包装为
 `LLMUnavailableError`（原异常留在 `__cause__`），只发一次；读超时同样只发一次（`LLMTimeoutError`）。
 四种协议的本跳传输重试只重发确定未受理的失败：连接失败、连接超时、代理拒绝 CONNECT、
-本地连接池等待超时与 5xx（504 除外），重发一次可能已受理的请求就要多付一份（#763）。Runner 走现有传输
-失败路径：带原生服务端工具且已有物理派发时改为 `LLMNativeToolError`，journal 停在
-`dispatched`，不自动重放；普通请求与读超时相同，journal 存 `paired`，Work 进入可重试的
-provider 失败，沿原 Work 与累计预算继续。
+本地连接池等待超时与 5xx（504 除外），重发一次可能已受理的请求就要多付一份（#763）。Work 层沿用
+同一事实（#789）：执行器在失败诊断里同时给出 `physical_request_count` 与
+`not_accepted_request_count`（备用链按各跳合计），只有两者相等（含 0 次物理请求）时 Work 才按
+2/10/30 秒重排，等上游恢复不花钱。结果未知（读超时、504、回复中途断开）时 journal 停在
+`dispatched`，与同一时刻进程崩溃相同：Work 以原分类码失败，冷恢复拒绝重买（`work_response_not_persisted`），
+有新的业务输入时沿新链继续。带原生服务端工具的请求另改为 `LLMNativeToolError`，同样不自动重放。
 
 ## 显式备用链
 

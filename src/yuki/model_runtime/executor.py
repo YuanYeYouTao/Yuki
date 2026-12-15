@@ -89,7 +89,11 @@ def _failure_category(exc: BaseException) -> str:
 
 
 def _chain_diagnostics(
-    exc: BaseException, hops: list[dict[str, object]], physical: int, unknown_usage: int
+    exc: BaseException,
+    hops: list[dict[str, object]],
+    physical: int,
+    not_accepted: int,
+    unknown_usage: int,
 ) -> None:
     """A failure after several hops reports every hop and the chain's physical total."""
     diagnostics = getattr(exc, "diagnostics", None)
@@ -99,6 +103,7 @@ def _chain_diagnostics(
         **diagnostics,
         "fallback_hops": list(hops),
         "physical_request_count": physical,
+        "not_accepted_request_count": not_accepted,
         "unknown_usage_request_count": unknown_usage,
     }
 
@@ -574,7 +579,7 @@ class TaskModelExecutor:
         hops: list[dict[str, object]] = []
         if phases is not None and len(route.chain) > 1:
             phases.metadata["route_hops"] = hops
-        physical = unknown_usage = 0
+        physical = not_accepted = unknown_usage = 0
         failure: Exception | None = None
         for index, profile_id in enumerate(chain):
             profile = router.catalog.profiles[profile_id]
@@ -635,6 +640,7 @@ class TaskModelExecutor:
                 )
             except (Exception, asyncio.CancelledError) as exc:
                 physical += attempts.requests
+                not_accepted += attempts.not_accepted
                 unknown_usage += attempts.unknown_usage_requests
                 switchable = (
                     isinstance(exc, _NOT_ACCEPTED_FAILURES)
@@ -649,7 +655,7 @@ class TaskModelExecutor:
                     }
                 )
                 if not switchable or isinstance(exc, asyncio.CancelledError):
-                    _chain_diagnostics(exc, hops, physical, unknown_usage)
+                    _chain_diagnostics(exc, hops, physical, not_accepted, unknown_usage)
                     raise
                 assert isinstance(exc, Exception)
                 if failure is None or attempts.requests:
@@ -667,7 +673,7 @@ class TaskModelExecutor:
             hops.append({"profile_id": profile.id, "outcome": "success"})
             return response
         assert failure is not None
-        _chain_diagnostics(failure, hops, physical, unknown_usage)
+        _chain_diagnostics(failure, hops, physical, not_accepted, unknown_usage)
         raise failure
 
     @staticmethod
@@ -763,6 +769,7 @@ class TaskModelExecutor:
             if isinstance(exc, asyncio.CancelledError):
                 exc.diagnostics = {  # type: ignore[attr-defined]
                     "physical_request_count": attempts.requests,
+                    "not_accepted_request_count": attempts.not_accepted,
                     "unknown_usage_request_count": attempts.unknown_usage_requests,
                 }
                 raise
@@ -782,6 +789,7 @@ class TaskModelExecutor:
                     **exc.diagnostics,
                     **({"usage": reported} if attempts.requests else {}),
                     "physical_request_count": attempts.requests,
+                    "not_accepted_request_count": attempts.not_accepted,
                     "unknown_usage_request_count": attempts.unknown_usage_requests,
                 }
             if self._invocations is not None:

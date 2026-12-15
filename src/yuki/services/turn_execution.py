@@ -43,6 +43,7 @@ from yuki.llm.base import (
     LLMNativeToolError,
     LLMTimeoutError,
     LLMUnavailableError,
+    provider_may_have_accepted,
 )
 from yuki.llm.request_media import (
     RequestImage,
@@ -695,6 +696,12 @@ class TurnExecution:
             self.runner._record_failure_usage(
                 self.tools, tool_calls=self.state.calls_used, model_requests=request_index + 1
             )
+            unknown = not isinstance(exc, RequestCancelledError) and provider_may_have_accepted(exc)
+            if unknown and self.state.control is not None:
+                # The staged inputs rode the possibly accepted request. They stay in the
+                # ledger as material; left staged they would reopen the failed Work and
+                # be sent again on a new chain, without end.
+                await self.state.control.confirm_inputs()
             physical_count = exc.diagnostics.get("physical_request_count")
             if (
                 prepared_request is not None
@@ -707,9 +714,12 @@ class TurnExecution:
                 ) from exc
             if (
                 not isinstance(exc, RequestCancelledError)
+                and not unknown
                 and self.state.control is not None
                 and self.state.control.session is not None
             ):
+                # A possibly accepted request keeps ``dispatched``, as after a crash at
+                # this point: the lost response is never bought again.
                 await self.state.control.session.save("paired")
             raise
         except (LLMEmptyResponseError, LLMMalformedFunctionCallError) as exc:
@@ -1412,12 +1422,8 @@ class TurnExecution:
         if self.state.control is not None and self.state.control.session is not None:
             await self.state.control.session.save("paired")
         if response.incomplete_reason != "pause_turn":
-            if (
-                response.tool_calls
-                and not self.state.continuation_native_tools
-                and not response.native_tool_events
-            ):
-                return Continue()
+            # A paid incomplete response buys no correction request; the paired
+            # receipts let an explicit resume continue from here.
             raise LLMIncompleteResponseError("provider response was incomplete")
         if response.continuation is None:
             raise LLMIncompleteResponseError("paused provider response has no resumable checkpoint")
