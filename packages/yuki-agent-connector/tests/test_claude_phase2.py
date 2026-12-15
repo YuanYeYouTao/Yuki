@@ -10,7 +10,10 @@ Failure cases written before the implementation:
 - F13: after release Yuki's SDK process still holds the session;
 - F16: a turn the CLI starts by itself is attributed to nothing while its SDK owner
   is held by a delegation, or to an owner that was detached;
-- §4.16: a read-only view hides inputs written but not yet taken up.
+- §4.16: a read-only view hides inputs written but not yet taken up;
+- #844 F12: the SDK owner a delegation holds disappears while idle and nothing reaches
+  that delegation, so a parent waiting for its next result waits forever; or a detached
+  owner, which no longer follows up, is still told; ``followup`` is not declared.
 """
 
 from __future__ import annotations
@@ -592,6 +595,57 @@ async def test_self_started_turn_belongs_to_the_held_owner_until_detach(
         kind, unowned = await until(events, lambda kind, value: kind == "permission")
         assert unowned["operation_id"] is None and "owner_operation_id" not in unowned
         assert unowned["payload"]["unowned"] is True
+    finally:
+        await driver.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("detached", [False, True])
+async def test_idle_sdk_loss_reaches_the_owner_it_still_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, detached: bool
+) -> None:
+    driver, transports, _, events = await started(tmp_path, monkeypatch)
+    try:
+        prompt = await driver.execute(
+            {"id": "owner", "action": "prompt", "arguments": {"prompt": "work"}}
+        )
+        session_id = prompt["session_id"]
+        await until(events, lambda kind, value: value.get("operation_id") == "owner")
+        await transports[0].incoming.put(_result(session_id, "done"))
+        await until(events, lambda kind, value: kind == "work_finished")
+        if detached:
+            await driver.execute(
+                {
+                    "id": "detach",
+                    "action": "detach",
+                    "session_id": session_id,
+                    "arguments": {"operation_id": "owner"},
+                }
+            )
+        # The CLI goes away while idle: no turn and no operation is current.
+        await transports[0].incoming.put(None)
+        await asyncio.wait_for(driver.sessions[session_id].stopped.wait(), 3)
+        told = []
+        while not events.empty():
+            kind, value = events.get_nowait()
+            if value.get("operation_id") == "owner":
+                told.append((kind, value["payload"]))
+        if detached:
+            assert told == []
+        else:
+            assert told == [
+                (
+                    "progress",
+                    {
+                        "status": "unknown",
+                        "pending": True,
+                        "reason": "native_sdk_connection_lost",
+                        "stream_gap": True,
+                    },
+                )
+            ]
+        # Declared so a parent may wait for this owner's next result.
+        assert "followup" in driver.capabilities
     finally:
         await driver.stop()
 
