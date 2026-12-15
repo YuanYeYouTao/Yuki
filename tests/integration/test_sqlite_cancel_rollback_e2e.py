@@ -6,7 +6,7 @@ aiosqlite stops with ``sqlite3.Connection.close()``. The unfinalized statement m
 ``sqlite3_close_v2`` leave a zombie handle, so the transaction and its locks live until
 the cursor -- referenced from the cancellation traceback -- is collected. Every writer
 meanwhile waits out busy_timeout and fails with SQLITE_BUSY: the external Agent
-disconnect at Bot shutdown, and a stopped turn's own recovery and release receipts.
+disconnect at Bot shutdown, and a cancelled turn's own recovery record.
 
 The gate is a SQLite function that blocks its worker thread on a ``threading.Event``,
 so a cancellation lands exactly while the statement executes. Each case probes while
@@ -39,7 +39,7 @@ E1  Bot shutdown while the native Connector's offline bookkeeping runs: the Conn
     ``work_cleanup_deferred`` is logged, and the cancelled offline transaction is
     rolled back: the delegation keeps its reason and the parent has no device_offline
     input;
-E2  a turn is stopped from outside (``task.cancel()``, as ``/ai stop``) while its tool
+E2  the test cancels the active turn directly with ``task.cancel()`` while its tool
     receipt's ``UPDATE … RETURNING`` holds the gate, in a serial and a parallel batch:
     the turn ends cancelled with the recovery and Work state of an ordinary outer
     cancel (retry / activation_cancelled), no writer meets SQLITE_BUSY, no
