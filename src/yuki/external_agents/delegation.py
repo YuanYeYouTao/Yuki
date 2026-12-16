@@ -17,7 +17,20 @@ from datetime import UTC
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from sqlalchemy import ColumnElement, Select, func, or_, select, true, update
+from sqlalchemy import (
+    ColumnElement,
+    Integer,
+    Select,
+    String,
+    cast,
+    func,
+    literal,
+    or_,
+    select,
+    true,
+    type_coerce,
+    update,
+)
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -43,6 +56,9 @@ from yuki.runtime.work_source import WorkSource, parse_work_source
 from yuki.runtime.work_wait_schema import waits
 
 OWNING = frozenset({"delegate", "takeover"})
+# The ended states a turn the native owner starts by itself reopens (a cancelled record
+# stays cancelled): only these can still bring a next result.
+FOLLOWED = ("completed", "failed")
 _REQUESTS = frozenset({"permission", "question"})
 _RUNNING_REASONS = frozenset({None, "native_executor", "native_followup", "native_request"})
 _TERMINAL_NATIVE = {
@@ -990,23 +1006,52 @@ def native_owner(record_id: str) -> Select[tuple[AgentOperationModel]]:
     )
 
 
-async def next_result(reader: AsyncSession, record_id: str) -> dict[str, Any]:
-    """What a parent waiting past a read result of this record can learn now.
+def result_notice(waiter: Any, record: Any) -> tuple[ColumnElement[int], Select[Any]]:
+    """The newest result notice of ``record`` that ``waiter`` received: its revision, state.
 
-    The newest published result (its revision and state), and why no further result
-    can come from stored facts: the record's inputs were released (detached), or
-    another record took the session (``can_follow``). An owner lost or not attached
-    is written on the wait's own condition when its fact arrives (``owner_lost``).
+    One notice is published per result, keyed by the revision it was published at, so
+    the notice itself is the fact. ``notified_revision`` also moves without one (a
+    refused resume restores the record, a parent's own end settles it) and is never
+    taken for a result. Read as a range of the unique ``source_key`` index: a record has
+    few notices while its parent may hold many inputs, so ``work_id || ''`` keeps the
+    planner off the parent's work_id index.
     """
-    revision, state = (
-        await reader.execute(
-            select(
-                children.c.notified_revision, func.json_extract(children.c.result_json, "$.state")
-            ).where(children.c.work_id == record_id)
+    prefix = literal("worker-result:", String) + type_coerce(record, String)
+    revision = cast(func.substr(inputs.c.source_key, func.length(prefix) + 2), Integer)
+    newest = (
+        select(revision, inputs.c.state)
+        .where(
+            inputs.c.source_key > prefix + literal(":", String),
+            inputs.c.source_key < prefix + literal(";", String),
+            inputs.c.work_id + literal("", String) == waiter,
         )
-    ).one()
+        .order_by(revision.desc())
+        .limit(1)
+    )
+    return revision, newest
+
+
+async def next_result(reader: AsyncSession, waiter: str, record_id: str) -> dict[str, Any]:
+    """What ``waiter``, waiting past a read result of this record, can learn now.
+
+    The newest result notice it received (``result_notice``) with the record's stored
+    result state, and why no further result can come from stored facts
+    (``relationship_ended``). An owner lost or not attached is written on the wait's
+    own condition when its fact arrives (``owner_lost``).
+    """
+    _, newest = result_notice(waiter, record_id)
+    revision = (await reader.execute(newest)).first()
+    state = await reader.scalar(
+        select(func.json_extract(children.c.result_json, "$.state")).where(
+            children.c.work_id == record_id
+        )
+    )
     owner = (await reader.scalars(native_owner(record_id))).one()
-    return {"revision": revision, "status": state, "lost": await relationship_ended(reader, owner)}
+    return {
+        "revision": revision[0] if revision else 0,
+        "status": state,
+        "lost": await relationship_ended(reader, owner),
+    }
 
 
 async def relationship_ended(session: AsyncSession, owner: AgentOperationModel) -> str | None:
@@ -1020,10 +1065,15 @@ async def relationship_ended(session: AsyncSession, owner: AgentOperationModel) 
 
 
 async def next_result_waits(session: AsyncSession, device_id: str) -> list[tuple[str, str, str]]:
-    """Records on this device an active wait expects a next result from, with no lost
-    owner recorded yet: (record, instance local ID, record state). Active waits only."""
+    """Records on this device an active wait still expects a next result from, with no
+    lost owner recorded yet: (record, instance local ID, record state). Active waits only.
+
+    A next result already received (a newer notice, not yet ticked) is not expected.
+    """
     conditions = func.json_each(waits.c.conditions_json).table_valued("value")
     record = func.json_extract(conditions.c.value, "$.run_id")
+    revision, newest = result_notice(waits.c.work_id, record)
+    received = newest.with_only_columns(revision).scalar_subquery()
     rows = await session.execute(
         select(record, AgentInstanceModel.local_id, work.c.state)
         .select_from(waits)
@@ -1040,6 +1090,7 @@ async def next_result_waits(session: AsyncSession, device_id: str) -> list[tuple
             func.json_extract(conditions.c.value, "$.after_result").is_not(None),
             func.json_extract(conditions.c.value, "$.matched").is_(None),
             func.json_extract(conditions.c.value, "$.lost").is_(None),
+            func.coalesce(received, 0) <= func.json_extract(conditions.c.value, "$.after_result"),
             AgentInstanceModel.device_id == device_id,
         )
     )

@@ -210,10 +210,10 @@ jobs:
       - name: Connector protocol range E2E artifacts (#825)
         if: matrix.suite == 'integration'
         run: test "$(ls test-results/connector-protocol-range/*.json | wc -l)" -eq 3
-      - name: Delegation next result E2E artifacts (#844)
+      - name: Delegation next result E2E artifacts (#844, F1-F28)
         if: matrix.suite == 'integration'
-        run: test "$(ls test-results/delegation-next-result/*.json | wc -l)" -eq 12
-      - name: Delegation native owner E2E artifacts (#844)
+        run: test "$(ls test-results/delegation-next-result/*.json | wc -l)" -eq 18
+      - name: Delegation native owner E2E artifacts (#844, O1-O11)
         if: matrix.suite == 'integration'
         run: test "$(ls test-results/delegation-owner/*.json | wc -l)" -eq 11
       - uses: actions/upload-artifact@v4

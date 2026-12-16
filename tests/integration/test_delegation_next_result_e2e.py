@@ -22,6 +22,14 @@ Failure cases written before the change (issue #844, its brief, and #849 §4.2):
 * F10 A's device goes offline while A is idle and the parent waits for A's next
       result: the parent is never told and waits silently forever. Fails before
       the change.
+* F10r The same offline, interleaved with the registration (review gap): the wait's
+      writer has read the device online and binds ``after_result`` but has not
+      committed; the disconnect's reader reads the old snapshot (no running operation,
+      no idle waited record) and returns without a writer re-check; the wait then
+      commits. Fails if the parent gets no device-offline card or more than one, never
+      reads it (the wait stays active on an offline device: silent forever), A's ended
+      state changes, a later tick delivers another signal, or a prompt is sent again.
+      Ordered by event barriers around real methods, never by timers.
 * F12 A's SDK owner disappears while idle: nothing reaches the parent's wait and
       it waits forever; an ``unknown`` must be delivered. Fails before the change.
 * F13 A time condition (any), a deadline, or an all wait is lost, fired early, or
@@ -39,6 +47,30 @@ Failure cases written before the change (issue #844, its brief, and #849 §4.2):
 * F23 A's start was refused before any native session existed (no owner to follow):
       the parent reads its failed result and waits on A again; the scheduler poll
       raises, or the wait hangs, instead of A's terminal satisfying it at once.
+
+Review round 2 (written before any change that answers it):
+
+* F24 While P waits past A's read result, another Work of the same person resumes A
+      and the resume is refused before any native operation is registered (a real
+      refusal: the live connector's catalog no longer declares ``scope``). Fails if the
+      record's restored watermark (no new notice, the old result) wakes P at the next
+      tick, or P's inputs, model requests or native commands change; or if A's real
+      next result afterwards is not delivered on the next tick, or arrives twice.
+* F25 Reverse order: A's real next result arrives, then that refused resume, before
+      P's tick. Fails if the result is swallowed (not delivered on the next tick, or with
+      another status); or if P, having read it, waits on A again and the old result
+      counts as unread (the wait is not a next-result wait, or is delivered at once).
+* F26 The other Work's resume really dispatches while P waits (#709 R4 combined).
+      Fails if P is woken before the resumed run ends, A moves to the other Work, or the
+      resumed run's result is not delivered on the next tick, or arrives twice.
+* F27 A obtained a native session and failed; P read the failure and waits on A; the
+      same person's other Work cancels the failed record. Fails if P's wait never ends,
+      ends with the stale ``failed`` instead of the real ``cancelled``, or if P, having
+      consumed it, waits on A again and the real ``cancelled`` does not satisfy it at once.
+* F28 P waits all(A, time); A's next result is committed but not yet ticked when A's
+      device goes offline. Fails if the offline sends a card or withdraws the all wait,
+      the next tick does not record A's result as matched, or the time condition is
+      lost or fires before it is due.
 
 Boundary: real group ingress, real Main and WorkScheduler activations with a
 scripted provider, real SQLite, the bridge suite's TLS device WebSocket with its
@@ -66,7 +98,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from tests.conftest import MemorySender, make_settings
 from tests.integration import test_execution_continuity_e2e as scene
 from tests.integration.test_external_agent_bridge import (
@@ -83,7 +115,9 @@ from tests.support.runtime_execution import make_work_resumer
 from tests.support.work_deployment import redeploy
 from websockets.asyncio.client import connect
 
+from yuki.external_agents import repository as agent_repository
 from yuki.external_agents.db_models import AgentOperationModel
+from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_scheduler import WorkScheduler
 from yuki.runtime.work_schema_v1 import inputs, work
@@ -521,11 +555,13 @@ def _signal(mail: list[dict[str, Any]]) -> dict[str, Any]:
     return [item for item in mail if item["kind"] == "wait_signal"][-1]
 
 
-async def _read_a_then_wait(s: Scene, *runs: str, children: str = "A", **wait) -> None:
+async def _read_a_then_wait(
+    s: Scene, *runs: str, children: str = "A", status: str = "completed", **wait
+) -> None:
     """P delegates, A's first round wakes P once (F1), P reads it and waits again."""
     s.responder.steps = []
     await s.begin("巡检仓库", children, s.wait("wait-1", *children))
-    await s.peer.fact(s.ops["A"], "completed", {"status": "completed", "text": "A 第一轮"})
+    await s.peer.fact(s.ops["A"], "completed", {"status": status, "text": "A 第一轮"})
     assert s.check("f1_first_round_delivered", await s.tick("a_first_round")) == 1
     s.responder.steps = [s.wait("wait-2", *runs, **wait)]
     assert await s.drain("a_first_round") == 1
@@ -762,6 +798,105 @@ async def test_idle_device_offline_tells_the_waiting_parent_once(database, bridg
         await asyncio.sleep(0.2)
         cards = [item for item in await s.mailbox() if item["kind"] == "card"]
         assert s.check("offline_cards_after_reconnect", len(cards)) == 1
+
+    await _run(s, body)
+
+
+async def test_offline_racing_the_wait_registration_still_tells_the_parent(
+    database, bridge, monkeypatch
+):
+    """F10r: the disconnect reads its snapshot while the wait's writer is held."""
+    s = await _open("offline_idle_race", database, bridge)
+    order: list[str] = []
+    gate, done = asyncio.Event(), asyncio.Event()
+    closing: list[asyncio.Task[None]] = []
+    follows = WorkWaitRepository._follows_read_result
+    waited = agent_repository.idle_waited
+    event = bridge.service.repository.connection_event
+    writer = database.immediate_session
+
+    async def bound(*args):
+        # Inside the wait's writer, the live connection was read: disconnect now.
+        following = await follows(*args)
+        if following and not closing:
+            order.append("wait_writer_read_online")
+            closing.append(asyncio.create_task(s.peer.close()))
+            await gate.wait()
+            order.append("wait_writer_released")
+        return following
+
+    async def idle(session, device_id):
+        found = await waited(session, device_id)
+        order.append(f"disconnect_idle_waited:{len(found)}")
+        gate.set()
+        return found
+
+    async def connection(device_id, connection_id, online):
+        try:
+            await event(device_id, connection_id, online)
+        finally:
+            if not online:
+                order.append("disconnect_returned")
+                gate.set()
+                done.set()
+
+    def admitted(*args, **kwargs):
+        # A disconnect that asks for the writer first queues behind the held wait.
+        if closing and not gate.is_set():
+            order.append("disconnect_requested_writer")
+            gate.set()
+        return writer(*args, **kwargs)
+
+    monkeypatch.setattr(WorkWaitRepository, "_follows_read_result", staticmethod(bound))
+    monkeypatch.setattr(agent_repository, "idle_waited", idle)
+    monkeypatch.setattr(bridge.service.repository, "connection_event", connection)
+    monkeypatch.setattr(database, "immediate_session", admitted)
+
+    async def body(s: Scene) -> None:
+        await s.begin("巡检仓库", "A", s.wait("wait-1", "A"))
+        await s.peer.fact(s.ops["A"], "completed", {"status": "completed", "text": "A 第一轮"})
+        assert await s.tick("a_first_round") == 1
+        (ended,) = await s.rows(work, work.c.id == s.labels["A"])
+        s.responder.steps = [s.wait("wait-2", "A")]
+        raced = await s.drain("wait_races_offline")
+        async with asyncio.timeout(5):
+            await done.wait()
+            await closing[0]
+        s.check("order", order)
+        parent = await s.parent()
+        s.check(
+            "after_race",
+            {
+                "parent": [parent["state"], parent["reason"]],
+                "waits": await s.waits_view(),
+                "device_online": bool(bridge.service.connections.active()),
+            },
+        )
+        silent = [await s.tick("after_offline")]
+        reacted = await s.drain("after_offline")
+        silent.append(await s.tick("after_reaction"))
+        cards = [item for item in await s.mailbox() if item["kind"] == "card"]
+        (now,) = await s.rows(work, work.c.id == s.labels["A"])
+        s.check("requests_after_race", [raced, reacted])
+        s.check("a_ended_before", [ended["state"], ended["reason"]])
+        s.check("a_ended_after", [now["state"], now["reason"]])
+        commands = Counter(command["action"] for command in s.peer.commands)
+        assert order[0] == "wait_writer_read_online" and "wait_writer_released" in order, order
+        assert s.check("offline_cards", cards) == [
+            {
+                "kind": "card",
+                "child": "A",
+                "event": "device_offline",
+                "status": "unknown",
+                "state": "consumed",
+            }
+        ]
+        active = [view for view in await s.waits_view() if view["status"] == "active"]
+        assert s.check("active_waits", active) == []
+        assert s.check("signals_after_offline", silent) == [0, 0]
+        assert raced + reacted == 2
+        assert [now["state"], now["reason"]] == [ended["state"], ended["reason"]]
+        assert s.check("prompts", commands["prompt"]) == 1 and not commands["queue"], commands
 
     await _run(s, body)
 
@@ -1014,5 +1149,244 @@ async def test_own_supplement_still_reaches_the_waiting_parent(database, bridge)
         s.responder.steps = [s.wait("wait-3", "A")]
         assert s.check("supplement_requests", await s.drain("supplement")) == 1
         assert s.check("supplement_delivered", await s.tick("after_supplement")) == 0
+
+    await _run(s, body)
+
+
+# ---------------------------------------------------------------- F24 F25 F26 F27 F28
+
+
+async def _record(s: Scene) -> dict[str, Any]:
+    """A's state, internal revision and watermark, its stored result, P's notices of it."""
+    async with s.database.read_session() as reader:
+        row = (
+            (
+                await reader.execute(
+                    select(
+                        work.c.state,
+                        work.c.reason,
+                        work.c.parent_work_id,
+                        work.c.revision,
+                        children.c.notified_revision,
+                        func.json_extract(children.c.result_json, "$.state").label("result"),
+                    )
+                    .join(children, children.c.work_id == work.c.id)
+                    .where(work.c.id == s.labels["A"])
+                )
+            )
+            .mappings()
+            .one()
+        )
+        keys = await reader.scalars(
+            select(inputs.c.source_key).where(
+                inputs.c.work_id == s.labels["P"],
+                inputs.c.source_key.like(f"worker-result:{s.labels['A']}:%"),
+            )
+        )
+    found = dict(row)
+    found["parent"] = s.name_of(found.pop("parent_work_id"))
+    return {**found, "notices": sorted(int(key.rsplit(":", 1)[1]) for key in keys)}
+
+
+async def _quiet(s: Scene) -> dict[str, Any]:
+    """What may not move without a new result: P's inputs, model requests, commands."""
+    return {
+        "mailbox": await s.mailbox(),
+        "model_requests": len(s.provider.entered),
+        "commands": len(s.peer.commands),
+    }
+
+
+async def _followup(s: Scene, turn: str) -> None:
+    """A's native owner starts a turn by itself and ends it: A's real next result."""
+    await s.peer.fact(
+        s.ops["A"], "progress", {"status": "running", "self_started": True}, turn=turn
+    )
+    await s.peer.fact(s.ops["A"], "completed", {"status": "completed", "text": turn}, turn=turn)
+
+
+async def _manage_from_another_work(s: Scene, action: str, **extra) -> Any:
+    """The same person's other Work manages A through the real Work control tool."""
+    async with accepted_work(s.bridge) as other:
+        outcome = await other.tool_outcome(
+            "manage_task", {"action": action, "id": s.labels["A"], **extra}, f"{action}-other"
+        )
+    await settled(s.bridge)
+    return outcome
+
+
+async def _refused_resume(s: Scene) -> str | None:
+    """The live connector's catalog stops declaring scope; then the other Work resumes A."""
+    row = {
+        **s.peer.instance(),
+        "capabilities": [item for item in s.peer.capabilities if item != "scope"],
+    }
+    s.peer.catalog_ready.clear()
+    await s.peer.socket.send(json.dumps({"type": "catalog", "instances": [row]}))
+    async with asyncio.timeout(5):
+        await s.peer.catalog_ready.wait()
+    outcome = await _manage_from_another_work(s, "resume", text="再查一项")
+    return s.check("resume_error", outcome.error_code)
+
+
+def _next_result(status: str, kind: str = "owned_run:next_result") -> list[dict[str, Any]]:
+    return [{"kind": kind, "run": "A", "matched": {"kind": "owned_run", "status": status}}]
+
+
+async def test_refused_resume_by_another_work_is_not_a_next_result(database, bridge):
+    s = await _open("resume_refused", database, bridge)
+
+    async def body(s: Scene) -> None:
+        await _read_a_then_wait(s, "A")
+        assert s.check("f2_stale_delivered", await s.tick("read_a_waits_again")) == 0
+        s.check("record_read", await _record(s))
+        quiet = await _quiet(s)
+        assert await _refused_resume(s) == "connector_outdated"
+        s.check("record_after_refusal", await _record(s))
+        refused = s.check("refusal_delivered", await s.tick("resume_refused"))
+        moved = await _quiet(s)
+        s.check("quiet_moved", {key: moved[key] != quiet[key] for key in quiet})
+        assert refused == 0, _signal(await s.mailbox())
+        assert moved == quiet
+        # A's real next result still comes on the next tick, once.
+        await _followup(s, "after_refusal")
+        s.check("record_after_result", await _record(s))
+        assert s.check("result_latency_ticks", await s.until_delivered("a_next_result")) == 1
+        assert _signal(await s.mailbox())["matched"] == _next_result("completed")
+        assert s.check("delivered_again", await s.tick("after_result")) == 0
+        assert s.check("prompts", sum(c["action"] == "prompt" for c in s.peer.commands)) == 1
+
+    await _run(s, body)
+
+
+async def test_result_then_refused_resume_keeps_the_result_and_the_read(database, bridge):
+    s = await _open("result_then_resume_refused", database, bridge)
+
+    async def body(s: Scene) -> None:
+        await _read_a_then_wait(s, "A")
+        assert s.check("f2_stale_delivered", await s.tick("read_a_waits_again")) == 0
+        await _followup(s, "one")
+        s.check("record_after_result", await _record(s))
+        assert await _refused_resume(s) == "connector_outdated"
+        s.check("record_after_refusal", await _record(s))
+        assert s.check("result_latency_ticks", await s.until_delivered("result_refusal")) == 1
+        assert _signal(await s.mailbox())["matched"] == _next_result("completed")
+        s.responder.steps = [s.wait("wait-3", "A")]
+        assert await s.drain("result_refusal") == 1
+        s.check("record_read_again", await _record(s))
+        (active,) = [view for view in await s.waits_view() if view["status"] == "active"]
+        s.check("rewait", active["conditions"])
+        quiet = await _quiet(s)
+        rewaited = s.check("rewait_delivered", await s.tick("read_again_waits"))
+        moved = await _quiet(s)
+        s.check("quiet_moved", {key: moved[key] != quiet[key] for key in quiet})
+        assert active["conditions"] == [{"kind": "owned_run:next_result", "run": "A"}]
+        assert rewaited == 0 and moved == quiet
+        await _followup(s, "two")
+        assert s.check("second_latency_ticks", await s.until_delivered("a_second_result")) == 1
+        assert _signal(await s.mailbox())["matched"] == _next_result("completed")
+
+    await _run(s, body)
+
+
+async def test_real_resume_by_another_work_reports_its_run_once(database, bridge):
+    s = await _open("resume_by_another", database, bridge)
+
+    async def body(s: Scene) -> None:
+        await _read_a_then_wait(s, "A")
+        assert s.check("f2_stale_delivered", await s.tick("read_a_waits_again")) == 0
+        resumed = await _manage_from_another_work(s, "resume", text="再查一项")
+        assert resumed.ok, resumed
+        (op,) = await s.rows(
+            AgentOperationModel.__table__,
+            AgentOperationModel.work_id == s.labels["A"],
+            AgentOperationModel.action == "prompt",
+            AgentOperationModel.id != s.ops["A"],
+        )
+        record = s.check("record_resumed", await _record(s))
+        assert record["parent"] == "P" and record["state"] == "waiting_external", record
+        assert s.check("running_delivered", await s.tick("resumed_running")) == 0
+        await s.peer.fact(op["id"], "completed", {"status": "completed", "text": "A 续"})
+        s.check("record_after_run", await _record(s))
+        assert s.check("resume_latency_ticks", await s.until_delivered("resumed_result")) == 1
+        assert _signal(await s.mailbox())["matched"] == _next_result("completed")
+        assert s.check("delivered_again", await s.tick("after_resumed_result")) == 0
+        assert s.check("prompts", sum(c["action"] == "prompt" for c in s.peer.commands)) == 2
+
+    await _run(s, body)
+
+
+async def test_failed_record_cancelled_by_another_work_ends_the_wait_as_cancelled(database, bridge):
+    s = await _open("failed_then_cancelled", database, bridge)
+
+    async def body(s: Scene) -> None:
+        await _read_a_then_wait(s, "A", status="failed")
+        (active,) = [view for view in await s.waits_view() if view["status"] == "active"]
+        s.check("failed_read_wait", active["conditions"])
+        s.check("record_read", await _record(s))
+        assert s.check("f2_stale_delivered", await s.tick("read_failure_waits")) == 0
+        cancelled = await _manage_from_another_work(s, "cancel")
+        assert cancelled.ok, cancelled
+        s.check("record_cancelled", await _record(s))
+        latency = s.check("cancel_latency_ticks", await s.until_delivered("cancelled"))
+        mail = await s.mailbox()
+        s.check("cancel_signal", _signal(mail)["matched"] if latency else None)
+        assert latency == 1
+        assert _signal(mail)["matched"] == _next_result("cancelled")
+        s.responder.steps = [s.wait("wait-3", "A")]
+        assert await s.drain("cancelled") == 1
+        rewaited = s.check("rewait_delivered", await s.tick("read_cancel_waits_again"))
+        s.check("rewait_active", [v for v in await s.waits_view() if v["status"] == "active"])
+        assert rewaited == 1
+        assert _signal(await s.mailbox())["matched"] == _next_result(
+            "cancelled", "owned_run:native_terminal"
+        )
+
+    await _run(s, body)
+
+
+async def test_offline_after_an_unticked_next_result_keeps_the_all_wait(
+    database, bridge, monkeypatch
+):
+    s = await _open("offline_after_result_all", database, bridge)
+
+    async def body(s: Scene) -> None:
+        await _read_a_then_wait(s, "A", seconds=600, all=True)
+        assert s.check("f2_stale_delivered", await s.tick("read_a_waits_all")) == 0
+        (binding,) = [row for row in await s.bindings() if row["status"] == "active"]
+        due = next(c["due"] for c in json.loads(binding["conditions_json"]) if "due" in c)
+        await _followup(s, "later")
+        s.check("record_after_result", await _record(s))
+        done = asyncio.Event()
+        event = s.bridge.service.repository.connection_event
+
+        async def connection(device_id, connection_id, online):
+            try:
+                await event(device_id, connection_id, online)
+            finally:
+                if not online:
+                    done.set()
+
+        monkeypatch.setattr(s.bridge.service.repository, "connection_event", connection)
+        await s.peer.close()
+        async with asyncio.timeout(5):
+            await done.wait()
+        cards = [item for item in await s.mailbox() if item["kind"] == "card"]
+        views = s.check("after_offline", await s.waits_view())
+        parent = await s.parent()
+        s.check("parent_after_offline", [parent["state"], parent["reason"]])
+        assert s.check("offline_cards", cards) == []
+        assert [view["status"] for view in views] == ["delivered", "active"]
+        assert s.check("partial_delivered", await s.tick("result_before_offline")) == 0
+        (active,) = [view for view in await s.waits_view() if view["status"] == "active"]
+        assert s.check("partial", active["conditions"]) == [
+            *_next_result("completed"),
+            {"kind": "time_due"},
+        ]
+        assert s.check("due_delivered", await s.tick("time_due", now=due)) == 1
+        assert [c["kind"] for c in _signal(await s.mailbox())["matched"]] == [
+            "owned_run:next_result",
+            "time_due",
+        ]
 
     await _run(s, body)

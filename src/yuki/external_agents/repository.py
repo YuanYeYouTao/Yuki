@@ -30,6 +30,7 @@ from yuki.external_agents.db_models import (
     AgentSessionModel,
 )
 from yuki.external_agents.delegation import (
+    FOLLOWED,
     OWNER_LOST,
     OWNER_NOT_ATTACHED,
     Delegations,
@@ -942,7 +943,7 @@ class AgentRepository:
                 await session.execute(
                     move_work(
                         work.c.id == owner.work_id,
-                        work.c.state.in_(("completed", "failed")),
+                        work.c.state.in_(FOLLOWED),
                         state="waiting_external",
                         reason="native_followup",
                     )
@@ -1353,10 +1354,10 @@ class AgentRepository:
         A record waited on past a read result whose operations hold none of them has
         no owner that could send its next result (a restarted or replaced process).
         Recorded on the wait; the next tick delivers it unless a newer result is there.
+        Always read in the writer (as the offline path, F10r): a wait registered with
+        the previous connection's owners may commit only after an earlier snapshot; the
+        connection's owners are already in memory before this writer starts.
         """
-        async with self.database.read_session() as reader:
-            if not await owners_gone(reader, device_id, reported):
-                return
         async with self.database.immediate_session() as writer:
             gone = await owners_gone(writer, device_id, reported)
             await WorkWaitRepository.owner_lost(writer, set(gone), OWNER_NOT_ATTACHED)
@@ -1411,8 +1412,8 @@ class AgentRepository:
                     )
                     for row in operations
                 }
-            if not operations and not idle:
-                return
+            # Even an empty read is checked again in the writer: a wait whose writer read
+            # this connection as live may commit only after that snapshot.
             async with self.database.immediate_session() as writer:
                 current = list(await writer.scalars(query))
                 if {row.id for row in current} != {row.id for row in operations} or (
