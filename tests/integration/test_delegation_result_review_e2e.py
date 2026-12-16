@@ -15,7 +15,7 @@ Result visibility (review 1)
   ``result_ref`` of the record;
 - R3 any reader sees private fields with the result: ``checkpoint``,
   ``checkpoint_revision``, ``checkpoint_status``, ``published_revision``,
-  ``notified_revision``, ``cache_samples``;
+  ``result_event``, ``notified_revision``, ``cache_samples``;
 - R4 the owner's own tree read changes (control);
 - R5 (with d24413b4's no-repeat rule) a first page holding the native event the result
   was settled from (``result: true``) also repeats the result card, or a first page
@@ -92,6 +92,7 @@ PRIVATE = frozenset(
         "checkpoint_revision",
         "checkpoint_status",
         "published_revision",
+        "result_event",
         "notified_revision",
         "cache_samples",
     }

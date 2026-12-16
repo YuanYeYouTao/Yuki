@@ -28,6 +28,9 @@ children = sa.Table(
 # ended itself) keeps the revision it was really published at under this key. A new
 # result replaces ``result_json`` and drops it. Private: never shown with the result.
 PUBLISHED_REVISION = "published_revision"
+# The device event a delegation's stored result was settled from (none when no native
+# event settled it: a cancel, a refused input). Private like the revision above.
+RESULT_EVENT = "result_event"
 # The revision the stored result was published at (its ``worker-result`` notice key).
 result_revision = sa.func.coalesce(
     sa.func.json_extract(children.c.result_json, f"$.{PUBLISHED_REVISION}"),

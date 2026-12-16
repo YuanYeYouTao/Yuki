@@ -10,7 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.domain.messages import ChatTool
 from yuki.runtime.subagent_repository import SubagentRepository
-from yuki.runtime.subagent_schema import PUBLISHED_REVISION, children, current_result
+from yuki.runtime.subagent_schema import (
+    PUBLISHED_REVISION,
+    RESULT_EVENT,
+    children,
+    current_result,
+)
 from yuki.runtime.work_queries import WorkQueries
 from yuki.runtime.work_schema_v1 import work
 
@@ -244,7 +249,7 @@ def result_view(result_json: str, archived_at: float | None) -> dict[str, Any] |
     result = {
         k: v
         for k, v in json.loads(result_json).items()
-        if k not in {"cache_samples", PUBLISHED_REVISION}
+        if k not in {"cache_samples", PUBLISHED_REVISION, RESULT_EVENT}
     }
     if archived_at:
         result["archived"] = True

@@ -828,8 +828,9 @@ class ClaudeDriver:
                 owner = session.owner_operation
                 route = {"execution_id": None, "operation_id": owner}
             else:
-                # A turn the CLI runs with an input of ours outstanding and not yet
-                # taken up has no known owner (``_self_started``): nobody is told.
+                # An input of ours is written and not yet taken up: the CLI may already
+                # run a turn of its own (``_self_started`` cannot tell yet) or be idle.
+                # Neither has a known owner, so nobody is told of this task.
                 owner, route = None, {}
             task = session.tasks[message.task_id] = NativeTask(owner, route)
         fields: dict[str, Any]
@@ -855,18 +856,22 @@ class ClaudeDriver:
                     "tool_use_id": message.tool_use_id,
                     "status": message.status,
                     "usage": message.usage,
+                    "ended": True,
                 }
-                task.ended = True
             case TaskUpdatedMessage():
-                fields = {"frame": "updated", "status": message.status}
                 # The SDK: a terminal status may arrive only here.
-                task.ended = task.ended or message.status in TERMINAL_TASK_STATUSES
+                fields = {
+                    "frame": "updated",
+                    "status": message.status,
+                    "ended": message.status in TERMINAL_TASK_STATUSES or None,
+                }
+        task.ended = task.ended or bool(fields.get("ended"))
         task.task_type = task.task_type or fields.get("task_type")
         task.description = task.description or fields.get("description")
         if task.owner is None or task.owner in self.detached:
             return
-        # ``ended`` is the SDK's own verdict that this receipt ends the task.
-        native = {"task_id": message.task_id, **fields, "ended": task.ended or None}
+        # ``ended``: by the SDK, this receipt ends the task.
+        native = {"task_id": message.task_id, **fields}
         await self.emit(
             "progress",
             {

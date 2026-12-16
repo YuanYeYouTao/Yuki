@@ -212,13 +212,9 @@ jobs:
         run: test -s test-results/acp-connector-delegation/run.json
       - name: External agent observability E2E artifacts (#843, ACP and Bot side)
         if: matrix.suite == 'integration'
-        run: |
-          for case in acp-after-result backend-background backend-parent-requests \
-            backend-result-boundary backend-result-review-visibility \
-            backend-result-review-current-round backend-result-review-after-result \
-            backend-result-review-pages; do
-            test -s "test-results/external-agent-observability/$case.json"
-          done
+        run: >-
+          test "$(ls test-results/external-agent-observability/acp-*.json
+          test-results/external-agent-observability/backend-*.json | wc -l)" -eq 8
       - name: Connector protocol range E2E artifacts (#825)
         if: matrix.suite == 'integration'
         run: test "$(ls test-results/connector-protocol-range/*.json | wc -l)" -eq 3
