@@ -396,12 +396,20 @@ SDK 先沿原 durable 来源取得实际 Work 租约，再准备上下文和请�
 已配对的根 Work 唤醒（原响应的调用都已按原回执配对、不是 Provider 暂停重放、不是子 Work）一律走
 `rebase_business`，不论原检查点有无 Provider 原生 continuation、不按协议区分（2026-12-02
 [Work 唤醒公共前缀重组](Yuki-Work唤醒公共前缀重组任务书-2026-12-02.md)，取代 #646 的“沿原链追加”）：
-本次激活以当前公共组合（与同一时刻用户轮相同的公共历史，恢复时采用了已付公共压缩则为采用后的历史）
-为前缀，接本次运行资料与触发、Host 选中的必要媒体、上一轮尚未观察的工具轮（portable 证据，保原调用键、
-参数与结果）和一份 `work_current_material`（目标、要求、执行检查点、`context_note` 与回执摘要）；
-旧 opaque、签名、思考、创建时聊天和更早各轮工具往返不搬入新链，当前 journal 不再持有它们（引用按差额释放），回执可经
-`get_tasks`、`run_id` 查。`chain_links` 记 `business_resume`。等待期间的新聊天已在组合中，同一激活
-后续请求的观察边界不再重复补入。越线时 P 的前缀匹配成立（#746），整理后仍高于触发值才轮到 E。
+静态提示之后先放本次可见的公共历史，包括等待期间的新聊天。恢复时若采用了已付公共压缩，就用压缩后的历史。
+运行现场（`runtime_context`）含当前时间、活动 Work ID 和目标，排在 Work 材料前。A → B → A 时，即使 A 的材料没变，新聊天和时间也可能先改变前缀。
+随后接 Host 选中的必要媒体、可携带的未观察工具轮和 `work_current_material` 及适用附件。最后是本次唤醒的触发消息与本轮追加输入。
+
+- 允许沿用原观察时，`work_unobserved_tool_round` 带最近尚未观察的工具调用和配对结果。原参数可能包含写入失败的笔记，写入是否成功看回执。同一轮在重组后仍可能未读。
+- `work_current_material` 包含 `work_id`、`task_material`（可含执行压缩摘要）、原要求、可见笔记和回执投影。原始请求已在公共历史里时，`original_request` 为空。笔记随当前读取权限投影为 `context_note` 或 null，笔记的修订号留在检查点里。引用能定位关联对象，不能保证原文或当时版本仍可取。
+- `execution_evidence` 先取本项和后代合计最近 32 条回执，再并入全部未决回执，按 `effect_key` 去重。因此总数可以超过 32。早期已结算项可能滑出窗口，获准的详情可按 `get_tasks`、`run_id` 另查。
+- `unfinished_subtask_ids` 紧跟 `execution_evidence`，按创建顺序列出整棵子树中尚未结束的子项 ID，与生命周期判定读同一事实、不分页；没有时不出现该字段。只列 ID，状态按需用 `get_tasks` 查。`start_subtask` 回执不再强设未决，外部委派的真实 `dispatch.pending` 照旧。
+
+旧 opaque、签名、思考、创建时聊天和更早各轮工具往返不搬入新链，当前 journal 按差额释放引用。
+`chain_links` 记 `business_resume`。同一激活后续请求的观察边界不再重复补入已装配的新聊天。
+越线时 P 的前缀匹配成立（#746），整理后仍高于触发值才轮到 E。
+[五种协议下的装配核对](experiments/agent-os-2026-12-15/visibility.md)记录了实验基线，读取权限以本页现行规则为准。
+
 准备阶段（`select_protocol_recovery`）与 `WorkSession.restore` 用同一条件：只有 Provider 暂停重放、
 子 Work 与尚未结清的原调用（无回执或确定未派发）选择精确恢复。
 

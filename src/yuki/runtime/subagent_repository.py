@@ -487,15 +487,16 @@ class SubagentRepository:
                 cursor = str(page[-1]["work_id"])
 
     async def unfinished(self, parent_id: str) -> builtins.list[dict[str, Any]]:
-        """Read actual unfinished descendants without directory pagination."""
+        """Read actual unfinished descendants without directory pagination, in creation order."""
         async with self.database.read_session() as session:
             return [
                 dict(row)
                 for row in (
                     await session.execute(
-                        select(children, work.c.state)
+                        select(children.c.work_id, work.c.state)
                         .join(work, work.c.id == children.c.work_id)
                         .where(work.c.id.in_(descendants(parent_id)), work.c.state.not_in(TERMINAL))
+                        .order_by(work.c.created, children.c.source_key)
                     )
                 ).mappings()
             ]

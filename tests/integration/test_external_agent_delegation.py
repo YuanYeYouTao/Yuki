@@ -4,10 +4,26 @@ the 2026-11-20 task book (B1-B5: a delegation that omits scope runs with full ac
 
 Real TLS device WebSocket, real SQLite Work rows, the real Work control tools; the
 native peer is the bridge suite's explicit protocol double (no model is called).
+
+F11 外部委派的启动回执（复审 #845）。work_control 对 start_subtask 一律写 pending=True，委派启动
+回执因此永远未决，与真实的 dispatch.pending、原生回执无关。场景：连接器暂扣 prompt，start_subtask
+返回后再由连接器回报，(a) 原生回合仍在运行（running、pending=True）；(b) 已有最终回执（completed、
+pending=False）；(c) 在线拒绝（failed、admitted=False）。启动回执用生产的 execution_evidence 从
+工具结果投影，与执行器写入 effects 的是同一函数。失败情形：
+* F11a 启动回执顶层 pending 为真，或 status 是 running/queued/waiting。启动这一动作已完成；仍在
+       进行的只有派发本身，它的事实在 dispatch 与原生操作回执里。
+* F11b 启动结果丢掉真实派发事实：dispatch.pending 不为真（prompt 被暂扣，派发确实未决），或
+       dispatch.operation_id 不是该委派的 prompt 操作。
+* F11c 启动结果的 id 不是当前 Work 名下的委派记录，或工具结果不是成功登记。
+* F11d 连接器回报后，原生操作回执的 pending 不等于连接器所报。
+* F11e 产物 test-results/external-agent-start-receipt-e2e.json 在断言前写出，只含状态、布尔值与
+       键名，不含 ID、目标或正文。
 """
 
 import asyncio
 import json
+from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -16,11 +32,14 @@ from tests.integration.test_external_agent_bridge import (
     NativeComputer,
     accepted_work,
     directory,
+    receipt,
     settled,
+    until,
 )
 from tests.integration.test_external_agent_bridge import bridge as bridge
 
 from yuki.external_agents.db_models import AgentOperationModel
+from yuki.runtime.effect_outcomes import execution_evidence
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_repository import WorkRepository
@@ -68,6 +87,9 @@ async def _delegate(bridge, control, instance, session_id=None, key="call-start"
         arguments["session"] = session_id
     outcome = await _start(control, key, **arguments)
     assert outcome.ok, outcome
+    # #845 F11: a started delegation is a finished call, not a pending receipt.
+    receipt = execution_evidence(outcome, tool="start_subtask", side_effecting=True)
+    assert receipt["ok"] is True and receipt["pending"] is False, receipt
     await settled(bridge)
     identity = outcome.data["id"]
     [operation] = [item for item in await _operations(bridge, identity) if item.action == "prompt"]
@@ -746,3 +768,97 @@ async def test_explicit_fork_binds_the_record_to_the_new_session(bridge):
             assert bound.native_id == "forked-native-session"
     finally:
         await computer.close()
+
+
+START_RECEIPT_ARTIFACT = (
+    Path(__file__).resolve().parents[2] / "test-results" / "external-agent-start-receipt-e2e.json"
+)
+START_RECEIPTS: dict[str, Any] = {}
+RUNNING = {"status": "running", "pending": True, "admitted": True}
+CONNECTOR_ANSWERS = {
+    "native_running": RUNNING,
+    "final_receipt": {**RUNNING, "status": "completed", "pending": False},
+    "online_refusal": {
+        "status": "failed",
+        "pending": False,
+        "admitted": False,
+        "error": "conflict",
+    },
+}
+
+
+@pytest.mark.parametrize("case", list(CONNECTOR_ANSWERS))
+async def test_f11_start_receipt_keeps_real_dispatch_pending_apart_from_its_own_state(bridge, case):
+    computer = await NativeComputer(bridge).start()
+    try:
+        instance, session_id = await directory(bridge)
+        async with accepted_work(bridge) as control:
+            computer.hold = {"prompt"}
+            arguments = {
+                "goal": "Fix the fixture",
+                "executor": {"agent": instance},
+                "session": session_id,
+            }
+            outcome = await control.tool_outcome("start_subtask", arguments, "call-start")
+            evidence = execution_evidence(
+                outcome, tool="start_subtask", side_effecting=True, arguments=json.dumps(arguments)
+            )
+            identity = outcome.data.get("id")
+            [operation] = [i for i in await _operations(bridge, identity) if i.action == "prompt"]
+
+            async def held():
+                return operation.id in computer.held
+
+            await until(held)
+            answer = CONNECTOR_ANSWERS[case]
+            if answer["admitted"]:
+                answer = {
+                    **answer,
+                    "session_id": computer.native_session,
+                    "execution_id": computer.native_execution,
+                }
+            await computer.answer(operation.id, answer)
+            await settled(bridge)
+            native = await receipt(bridge, operation.id) or {}
+            record = await _row(bridge, identity)
+            parent = control.current["id"]
+    finally:
+        await computer.close()
+    dispatch = outcome.data.get("dispatch") or {}
+    measured = {
+        "tool_ok": outcome.ok,
+        "start_result_keys": sorted(outcome.data),
+        "start_result_state": outcome.data.get("state"),
+        "id_is_child_record": record["parent_work_id"] == parent,
+        "dispatch": {
+            "status": dispatch.get("status"),
+            "pending": dispatch.get("pending"),
+            "operation_id_is_prompt": dispatch.get("operation_id") == operation.id,
+        },
+        "start_receipt": {
+            key: evidence.get(key) for key in ("ok", "pending", "uncertain", "status", "error_code")
+        },
+        "connector_answer": {key: answer[key] for key in ("status", "pending")},
+        "operation_receipt": {key: native.get(key) for key in ("status", "pending")},
+        "record_state_after_answer": record["state"],
+    }
+    START_RECEIPTS[case] = measured
+    START_RECEIPT_ARTIFACT.parent.mkdir(parents=True, exist_ok=True)
+    START_RECEIPT_ARTIFACT.write_text(
+        json.dumps(
+            {"test": "F11 external start receipt", "cases": START_RECEIPTS},
+            indent=1,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    failures = {
+        "F11a_start_receipt_claims_pending": evidence.get("pending") is True
+        or evidence.get("status") in {"running", "queued", "waiting"},
+        "F11b_dispatch_facts_lost": dispatch.get("pending") is not True
+        or not measured["dispatch"]["operation_id_is_prompt"],
+        "F11c_not_a_registered_child": not outcome.ok or not measured["id_is_child_record"],
+        "F11d_operation_receipt_rewritten": native.get("pending") is not answer["pending"],
+    }
+    assert not any(failures.values()), (failures, measured)

@@ -593,6 +593,7 @@ class WorkSession:
     async def _append_business_material(self) -> None:
         """Private requirements and receipts; runtime_context supplies the current goal."""
         assert self.control.current is not None and self.transcript is not None
+        from yuki.runtime.subagent_repository import SubagentRepository
         from yuki.runtime.work_context_note import visible_context_note
 
         material = deepcopy(self.progress.get("task_material", {}))
@@ -632,6 +633,14 @@ class WorkSession:
         needs_original = bool(
             original_request and original_request["event_id"] not in self.public_event_ids
         )
+        # The same fact the lifecycle reads: a late subtask result still belongs here.
+        # Only IDs are shown; their state is read on demand with get_tasks.
+        unfinished = [
+            row["work_id"]
+            for row in await SubagentRepository(self.control.repository).unfinished(
+                self.control.current["id"]
+            )
+        ]
         self.transcript.append(
             ChatMessage(
                 role="user",
@@ -645,6 +654,7 @@ class WorkSession:
                         "original_request": original_request if needs_original else None,
                         "context_note": note,
                         "execution_evidence": await self.execution_evidence(),
+                        **({"unfinished_subtask_ids": unfinished} if unfinished else {}),
                         "instruction": (
                             "继续原目标，按回执接续；原文按需回读。业务续跑只保留当前聊天、"
                             "这份工作材料和上一段尚未观察的回执，不恢复此前整段工具往返。"
