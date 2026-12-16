@@ -245,7 +245,13 @@ async def test_acp_background_continuation_stays_idle_and_resumes(bridge, tmp_pa
     - F3: out-of-turn tool progress is dropped from the delegation timeline;
     - F4: ``manage_task(action="resume")`` cannot continue cleanly on the same session;
     - F5/F6/F7: an out-of-turn permission outside scope is not delivered to the parent
-      or leaves the delegation stuck in ``running`` after the parent answers it.
+      or leaves the delegation stuck in ``running`` after the parent answers it;
+    - F8: the parent's answer is never registered as exactly one ``respond`` operation,
+      or that operation's device receipt never arrives, or it arrives still pending or
+      without ``response_submitted``. The card stops listing the request while the
+      answer is in flight (no receipt yet), so a settled card alone does not show that
+      any receipt was stored: the check waits for the answer's own receipt, then still
+      requires every operation of the record to be no longer pending.
 
     Artifact: ``test-results/acp-connector-delegation/followup-idle.json``.
     """
@@ -480,6 +486,16 @@ async def test_acp_background_continuation_stays_idle_and_resumes(bridge, tmp_pa
                 return card is not None and card["state"] == "completed" and not card["pending"]
 
             await until(perm_settled)
+
+            async def answer_receipt():
+                # F8: the card no longer lists a request whose answer is in flight; wait
+                # for that answer's own device receipt, never for its mere absence.
+                responds = [op for op in await operations(record_perm) if op.action == "respond"]
+                assert len(responds) == 1, [op.action for op in responds]
+                return responds[0].result_json is not None and responds[0]
+
+            answer = await until(answer_receipt)
+            assert json.loads(answer.result_json).get("response_submitted") is True
             perm_ops = await operations(record_perm)
             assert all(
                 json.loads(op.result_json or "{}").get("pending") is False for op in perm_ops
@@ -532,6 +548,8 @@ async def test_acp_background_continuation_stays_idle_and_resumes(bridge, tmp_pa
                     },
                     "scenario_background_permission": {
                         "card_state": final_perm_card["state"],
+                        # F8: the answer's receipt as stored when the check ran.
+                        "answer_receipt": json.loads(answer.result_json),
                         "operations": [
                             {
                                 "action": row.action,
