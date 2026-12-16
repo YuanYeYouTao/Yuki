@@ -347,6 +347,9 @@ class Delegations:
                 "detail": (
                     "这是编码 Agent 本轮回执。按原目标核对成果。"
                     "明细用 get_tasks(id=子项ID) 查时间线，不反复催它继续。"
+                    "已读后，它支持接续且仍有原生持有者时，普通 wait 等它下一份结果；"
+                    "all 按登记时状态：已结束即满足，运行中等这次运行结束。"
+                    "只列还需要结果的项。"
                 ),
                 "state": state,
                 "text": card,

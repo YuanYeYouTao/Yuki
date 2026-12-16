@@ -986,7 +986,8 @@ class WorkWaitRepository:
         An ended record whose current result this Work has already read waits for its
         next result (``after_result``) when the live process of its executor states
         it holds that record's native owner (``followups(device, instance)`` reads the
-        connection's ``owners``). Otherwise its terminal satisfies the wait.
+        connection's ``owners``; given for ``any`` waits only). Otherwise its terminal
+        satisfies the wait.
         """
         from yuki.external_agents.db_models import AgentOperationModel
         from yuki.runtime.subagent_schema import children, result_revision

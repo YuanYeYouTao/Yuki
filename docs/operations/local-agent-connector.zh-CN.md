@@ -306,8 +306,8 @@ python -m pytest tests/integration/test_local_codex_bridge_live.py -q -s
 ## 0.10.5 Claude 声明 followup，空闲 owner 消失时告知持有者（#844）
 
 协议仍为 5，`followup` 是可选能力声明，旧连接器、Codex 与 ACP 行为不变。Claude 本来就把持有 owner 期间
-CLI 自行开启的回合作为后续执行上报；声明 `followup` 后，Bot 才让已读过该委派本轮结果的父 Work 等它的下一份结果，
-而不是立即拿到旧终态。空闲时 SDK owner 消失原本只发给监督（此时没有当前操作），父项会一直等；现在同一条
+CLI 自行开启的回合作为后续执行上报；声明 `followup` 后，Bot 才让已读过该委派本轮结果的父 Work 用普通等待
+等它的下一份结果，而不是立即拿到旧终态；显式 `all` 等待里登记时已结束的委派仍按终态满足。空闲时 SDK owner 消失原本只发给监督（此时没有当前操作），父项会一直等；现在同一条
 `native_sdk_connection_lost` 也发给仍持有的 owner 操作，Bot 据此判定不再有后续结果并向等待交付 unknown。
 owner 已 detach 或释放时不发。
 
@@ -317,7 +317,7 @@ owner 已 detach 或释放时不发。
 比较这个计数，需要时在同一条 socket 上先发一次目录、再发该事实，不为每条进度比较列表或重编码目录。
 `owners` 只放在 Bot 的连接内存里，不入库。Bot 以此判断等待能否跟进下一份结果：没有持有者就按原终态交付；
 实例在新连接上首次可用（进程重启、升级或替换连接）而声明里没有该记录的 owner 时，已登记的等待收到一次
-`unknown`（`original_owner_not_attached`）；启动中暂不可用的实例不作判断，普通 socket 重连与 Bot 重启时
+`unknown`（`original_owner_not_attached`），目录不再列出该实例（配置删除）时同样如此；启动中暂不可用的实例不作判断，普通 socket 重连与 Bot 重启时
 声明仍包含该 owner，不受影响。离线仍由设备离线事实覆盖。
 
 验证：[`test_claude_phase2.py`](../../packages/yuki-agent-connector/tests/test_claude_phase2.py) 用真实 SDK
