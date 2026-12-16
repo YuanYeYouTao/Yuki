@@ -890,15 +890,18 @@ async def result_boundary(reader: AsyncSession, work_id: str) -> int | None:
     A result a native event settled ends at that event (``RESULT_EVENT``). One no
     native event settled (a cancel, a refused input) ends at the last event stored
     before its ``worker-result`` notice: that input row is written after every event
-    already stored and before any later one (one writer). None: no result published.
+    already stored and before any later one (one writer). None: no current result (none
+    published, or the parent ended a later round itself, as a release while it ran).
     """
     stored = (
         await reader.execute(
-            select(
-                func.json_extract(children.c.result_json, f"$.{RESULT_EVENT}"), result_revision
-            ).where(children.c.work_id == work_id)
+            select(func.json_extract(children.c.result_json, f"$.{RESULT_EVENT}"), result_revision)
+            .join(work, work.c.id == children.c.work_id)
+            .where(children.c.work_id == work_id, current_result)
         )
-    ).one()
+    ).first()
+    if stored is None:
+        return None
     settled_by = await reader.scalar(
         select(AgentEventModel.id)
         .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)

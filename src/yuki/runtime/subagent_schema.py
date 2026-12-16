@@ -38,10 +38,15 @@ result_revision = sa.func.coalesce(
 )
 
 
-# The stored result is the child's current one: published for its present revision, and
-# no later round (a resume, a turn its native owner started) has reopened it since.
-current_result = (children.c.notified_revision == work.c.revision) & (
-    children.c.result_json != "{}"
+# The stored result is the child's current one: published for its present revision, no
+# later round (a resume, a turn its native owner started) has reopened it since, and it
+# is the state the child is in. A watermark moved without a result (``watermark``) keeps
+# an earlier result: still current when the record was restored to it (a refused
+# resume), not once its parent ended a later round itself (a release while it ran).
+current_result = (
+    (children.c.notified_revision == work.c.revision)
+    & (children.c.result_json != "{}")
+    & (sa.func.json_extract(children.c.result_json, "$.state") == work.c.state)
 )
 
 

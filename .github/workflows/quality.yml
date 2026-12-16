@@ -214,7 +214,7 @@ jobs:
         if: matrix.suite == 'integration'
         run: >-
           test "$(ls test-results/external-agent-observability/acp-*.json
-          test-results/external-agent-observability/backend-*.json | wc -l)" -eq 8
+          test-results/external-agent-observability/backend-*.json | wc -l)" -eq 9
       - name: Connector protocol range E2E artifacts (#825)
         if: matrix.suite == 'integration'
         run: test "$(ls test-results/connector-protocol-range/*.json | wc -l)" -eq 3
