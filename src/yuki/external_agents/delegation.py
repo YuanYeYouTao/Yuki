@@ -17,20 +17,7 @@ from datetime import UTC
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from sqlalchemy import (
-    ColumnElement,
-    Integer,
-    Select,
-    String,
-    cast,
-    func,
-    literal,
-    or_,
-    select,
-    true,
-    type_coerce,
-    update,
-)
+from sqlalchemy import ColumnElement, Select, func, or_, select, true, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,7 +29,7 @@ from yuki.external_agents.db_models import (
     AgentSessionModel,
 )
 from yuki.persistence.database import Database
-from yuki.runtime.subagent_schema import children
+from yuki.runtime.subagent_schema import children, result_revision
 from yuki.runtime.work_repository import (
     TERMINAL,
     WorkConflict,
@@ -984,47 +971,23 @@ def native_owner(record_id: str) -> Select[tuple[AgentOperationModel]]:
     )
 
 
-def result_notice(waiter: Any, record: Any) -> tuple[ColumnElement[int], Select[Any]]:
-    """The newest result notice of ``record`` that ``waiter`` received: its revision, state.
+async def next_result(reader: AsyncSession, record_id: str) -> dict[str, Any]:
+    """What a parent waiting past a read result of this record can learn now.
 
-    One notice is published per result, keyed by the revision it was published at, so
-    the notice itself is the fact. ``notified_revision`` also moves without one (a
-    refused resume restores the record, a parent's own end settles it) and is never
-    taken for a result. Read as a range of the unique ``source_key`` index: a record has
-    few notices while its parent may hold many inputs, so ``work_id || ''`` keeps the
-    planner off the parent's work_id index.
+    The stored result, with the revision it was really published at (``result_revision``;
+    a watermark moved without a new result is not one), and why no further result can
+    come: the session input that holds the native owner was detached, another record
+    took the session (``can_follow``), or that owner's newest fact says the native owner
+    is unknown (an idle SDK owner was lost). Only bound when that owner existed
+    (``native_owner``).
     """
-    prefix = literal("worker-result:", String) + type_coerce(record, String)
-    revision = cast(func.substr(inputs.c.source_key, func.length(prefix) + 2), Integer)
-    newest = (
-        select(revision, inputs.c.state)
-        .where(
-            inputs.c.source_key > prefix + literal(":", String),
-            inputs.c.source_key < prefix + literal(";", String),
-            inputs.c.work_id + literal("", String) == waiter,
+    revision, state = (
+        await reader.execute(
+            select(result_revision, func.json_extract(children.c.result_json, "$.state")).where(
+                children.c.work_id == record_id
+            )
         )
-        .order_by(revision.desc())
-        .limit(1)
-    )
-    return revision, newest
-
-
-async def next_result(reader: AsyncSession, waiter: str, record_id: str) -> dict[str, Any]:
-    """What ``waiter``, waiting past a read result of this record, can learn now.
-
-    The newest result notice it received (``result_notice``) with the record's stored
-    result state, and why no further result can come: the session input that holds the
-    native owner was detached, another record took the session (``can_follow``), or
-    that owner's newest fact says the native owner is unknown (an idle SDK owner was
-    lost). Only bound when that owner existed (``native_owner``).
-    """
-    _, newest = result_notice(waiter, record_id)
-    revision = (await reader.execute(newest)).first()
-    state = await reader.scalar(
-        select(func.json_extract(children.c.result_json, "$.state")).where(
-            children.c.work_id == record_id
-        )
-    )
+    ).one()
     owner = (await reader.scalars(native_owner(record_id))).one()
     lost: str | None = None
     if owner.detached_at is not None:
@@ -1041,18 +1004,16 @@ async def next_result(reader: AsyncSession, waiter: str, record_id: str) -> dict
         fact = json.loads(newest).get("payload") if newest is not None else None
         if isinstance(fact, dict) and fact.get("status") == "unknown":
             lost = str(fact.get("reason") or "unknown")[:128]
-    return {"revision": revision[0] if revision else 0, "status": state, "lost": lost}
+    return {"revision": revision, "status": state, "lost": lost}
 
 
 async def idle_waited(reader: AsyncSession, device_id: str) -> list[str]:
     """Ended records on this device that an active wait still expects a next result from.
 
-    A next result already received (a newer notice, not yet ticked) is not expected.
+    A next result already published (not yet ticked) is not expected.
     """
     conditions = func.json_each(waits.c.conditions_json).table_valued("value")
     record = func.json_extract(conditions.c.value, "$.run_id")
-    revision, newest = result_notice(waits.c.work_id, record)
-    received = newest.with_only_columns(revision).scalar_subquery()
     return sorted(
         set(
             await reader.scalars(
@@ -1066,8 +1027,7 @@ async def idle_waited(reader: AsyncSession, device_id: str) -> list[str]:
                     func.json_extract(conditions.c.value, "$.kind") == "owned_run",
                     func.json_extract(conditions.c.value, "$.after_result").is_not(None),
                     func.json_extract(conditions.c.value, "$.matched").is_(None),
-                    func.coalesce(received, 0)
-                    <= func.json_extract(conditions.c.value, "$.after_result"),
+                    result_revision <= func.json_extract(conditions.c.value, "$.after_result"),
                     func.json_extract(children.c.executor_json, "$.device_id") == device_id,
                     work.c.state.in_(TERMINAL),
                 )

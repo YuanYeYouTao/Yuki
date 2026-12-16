@@ -7,6 +7,7 @@ from typing import Any
 
 from yuki.domain.messages import ChatTool
 from yuki.runtime.subagent_repository import SubagentRepository
+from yuki.runtime.subagent_schema import PUBLISHED_REVISION
 from yuki.runtime.work_queries import WorkQueries
 
 
@@ -215,7 +216,11 @@ async def subtask_result(control: Any, identity: str) -> dict[str, Any] | None:
         )
     except ValueError:
         return None
-    result = {k: v for k, v in json.loads(row["result_json"]).items() if k != "cache_samples"}
+    result = {
+        k: v
+        for k, v in json.loads(row["result_json"]).items()
+        if k not in {"cache_samples", PUBLISHED_REVISION}
+    }
     if row["archived_at"]:
         result["archived"] = True
     return result or None

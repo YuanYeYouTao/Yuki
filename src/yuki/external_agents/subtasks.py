@@ -189,13 +189,13 @@ async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[s
 
 async def _settled_by_parent(writer: Any, identity: str) -> None:
     """The parent ended this record itself: settled without a result notice (§4.1)."""
-    from yuki.runtime.subagent_schema import children
+    from yuki.runtime.subagent_schema import children, watermark
 
     await writer.execute(
         update(children)
         .where(children.c.work_id == identity)
         .values(
-            notified_revision=select(work.c.revision).where(work.c.id == identity).scalar_subquery()
+            watermark(select(work.c.revision).where(work.c.id == identity).scalar_subquery())
         )
     )
 
@@ -646,9 +646,10 @@ async def _unopen(database: Any, prior: Any, request_id: str, reopened_at: datet
 
     Not over another caller's run registered on the reopened record meanwhile; the
     restored revision keeps the original result's publication watermark, so no second
-    result is published for a run that never started.
+    result is published for a run that never started; the result keeps the revision it
+    was published at (``watermark``), so nobody takes the restore for a new result.
     """
-    from yuki.runtime.subagent_schema import children
+    from yuki.runtime.subagent_schema import children, watermark
 
     async with database.immediate_session() as writer:
         if await writer.get(AgentOperationModel, request_id) is not None:
@@ -679,7 +680,7 @@ async def _unopen(database: Any, prior: Any, request_id: str, reopened_at: datet
                     children.c.work_id == prior["id"],
                     children.c.notified_revision == prior["revision"],
                 )
-                .values(notified_revision=restored)
+                .values(watermark(restored))
             )
 
 
