@@ -31,7 +31,10 @@ def subagent_tools() -> tuple[ChatTool, ...]:
                 "goal 写清目标，context 给必要资料，acceptance 写产物要求，files 列出相关文件。"
                 "省略 executor 时由你自己的子任务执行；给 executor 时交给本人电脑上的编码 "
                 "Agent（agent 用 get_tasks 的 agents 目录中的 ID），session 指定已有会话，"
-                "cwd 是新会话的目录。scope 在委派时固定范围：write_paths 可写目录、network "
+                "cwd 是新会话的目录。只在用户指定模型时填 executor.model，省略沿用实例默认。"
+                "executor.model_scope 默认 main 仅指定主会话，用户要求同时约束所有内部子代理时"
+                "填 all。需实例分别声明 model 或 model_all，不能保证时说明限制。"
+                "scope 在委派时固定范围：write_paths 可写目录、network "
                 '是否联网、commands 无需确认的命令前缀（"*" 为全部命令）。命令按 &&、|| 和 ; '
                 "分段（引号内的也算），每段都在范围内整条才算：段去掉首尾空格后，须等于某个前缀或"
                 '以“前缀加一个空格”开头（"git log" 匹配 "git log -5"，不匹配 "git logx"、'
@@ -65,7 +68,12 @@ def subagent_tools() -> tuple[ChatTool, ...]:
                     "files": strings,
                     "executor": {
                         "type": "object",
-                        "properties": {"device": string, "agent": string},
+                        "properties": {
+                            "device": string,
+                            "agent": string,
+                            "model": {"type": "string", "minLength": 1},
+                            "model_scope": {"type": "string", "enum": ["main", "all"]},
+                        },
                         "required": ["agent"],
                         "additionalProperties": False,
                     },

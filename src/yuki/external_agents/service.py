@@ -96,6 +96,25 @@ RELEASE_REASON = "已交还给用户，Yuki 不再拥有该会话，无人可答
 logger = logging.getLogger(__name__)
 
 
+def _model_refusal(
+    args: dict[str, Any], declared: frozenset[str] | None
+) -> ExternalAgentArgumentError | None:
+    if "model" not in args:
+        return None
+    if args.get("model_scope", "main") == "main":
+        if not declared or "model" not in declared:
+            return ExternalAgentArgumentError(
+                "model_unsupported",
+                "实例未声明按次指定主会话模型的能力，请核对驱动和连接器版本。本次未派发。",
+            )
+    elif not declared or "model_all" not in declared:
+        return ExternalAgentArgumentError(
+            "model_scope_unsupported",
+            "实例不能保证主会话与全部内部子代理都用指定模型。本次未派发。",
+        )
+    return None
+
+
 def _refusal_code(attempt: AgentOperationModel) -> Any:
     error = json.loads(attempt.result_json or "{}").get("error")
     return error.get("code") if isinstance(error, dict) else error
@@ -369,8 +388,12 @@ class ExternalAgentService:
             allowed = await self.repository.dispatchable(identity)
         except ClientError:
             allowed = False
-        # The connection is checked last, with no await before the write.
-        if not allowed or not self.connections.current(connection):
+        # A new socket or catalog may have replaced the one checked at admission.
+        # An older connector would silently ignore the choice.
+        refusal = _model_refusal(
+            command["arguments"], connection.declared.get(command["instance_id"])
+        )
+        if not allowed or not self.connections.current(connection) or refusal:
             if unconfirmed:
                 # An earlier write of this ID may have run on the device; not writing
                 # it again now proves nothing about that (#645).
@@ -379,7 +402,9 @@ class ExternalAgentService:
             await self.repository.response(
                 identity,
                 {
-                    "error": "source_or_connection_changed_before_dispatch",
+                    "error": refusal.code
+                    if refusal
+                    else "source_or_connection_changed_before_dispatch",
                     "executed": False,
                     "admitted": False,
                     "pending": False,
@@ -1164,6 +1189,8 @@ class ExternalAgentService:
         instances still go to the device, which decides.
         """
         declared = connection.declared.get(instance.local_id)
+        if refusal := _model_refusal(args, declared):
+            raise refusal
         if "scope" in args and "scope" not in (declared or frozenset()):
             # A fixed scope is never dropped silently (D2): an older connector would
             # run the delegation without it.

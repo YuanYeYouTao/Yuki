@@ -231,7 +231,7 @@ async def test_fixed_main_contract_exposes_native_executor_without_operator_secr
                 property_names(declared.parameters)
             )
         start = next(tool for tool in full if tool.name == "start_subtask").parameters
-        assert start["properties"]["executor"]["properties"].keys() == {"device", "agent"}
+        assert {"device", "agent"} <= start["properties"]["executor"]["properties"].keys()
         assert start["properties"]["relationship"]["enum"] == ["delegate", "observe", "takeover"]
         message = next(tool for tool in full if tool.name == "message_task").parameters
         assert message["properties"]["mode"]["enum"] == ["queue", "steer"]

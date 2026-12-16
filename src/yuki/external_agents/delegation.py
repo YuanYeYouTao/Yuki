@@ -30,6 +30,7 @@ from yuki.external_agents.db_models import (
     AgentOperationModel,
     AgentSessionModel,
 )
+from yuki.external_agents.model_usage import ASSISTANT, ASSISTANT_FIELDS, assistant_reports
 from yuki.persistence.database import Database
 from yuki.runtime.subagent_schema import RESULT_EVENT, children, current_result, result_revision
 from yuki.runtime.work_repository import (
@@ -724,15 +725,15 @@ class Delegations:
         facts = (
             await reader.execute(
                 select(
-                    AgentEventModel.id,
-                    AgentEventModel.kind,
                     func.json_extract(AgentEventModel.payload_json, "$.payload.native_task"),
                     func.json_extract(AgentEventModel.payload_json, "$.payload.background_tasks"),
+                    *ASSISTANT_FIELDS,
                 )
                 .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
                 .where(
                     AgentOperationModel.work_id == work_id,
                     or_(
+                        ASSISTANT,
                         AgentEventModel.kind == "completed",
                         func.json_type(AgentEventModel.payload_json, "$.payload.native_task")
                         == "object",
@@ -742,6 +743,12 @@ class Delegations:
             )
         ).all()
         background = background_tasks(facts)
+        models, usage = assistant_reports(facts)
+        accepted = {
+            model
+            for item in operations
+            if isinstance(model := json.loads(item.result_json or "{}").get("accepted_model"), str)
+        }
         # Activity after the result the parent was given: a fact for the reader, never
         # a gate.
         boundary = await result_boundary(reader, work_id)
@@ -792,6 +799,13 @@ class Delegations:
             else None,
             **({"after_result": after_result} if after_result is not None else {}),
             "background": background,
+            "models": {
+                "requested": executor.get("model", "unknown"),
+                "scope": executor.get("model_scope", "unknown"),
+                "accepted": sorted(accepted) or "unknown",
+                **models,
+            },
+            "request_usage": usage,
             "read": {"get_tasks": {"id": work_id}},
         }
 
@@ -860,6 +874,8 @@ class DelegationConflict(ValueError):
 
 
 def operation_entry(item: AgentOperationModel) -> dict[str, Any]:
+    from yuki.external_agents.repository import execution_key
+
     source = json.loads(item.source_json)
     command = json.loads(item.command_json)
     result = json.loads(item.result_json or "{}")
@@ -871,6 +887,18 @@ def operation_entry(item: AgentOperationModel) -> dict[str, Any]:
         "created_at": item.created_at.replace(tzinfo=UTC).isoformat(),
         "actor_person_id": item.actor_person_id,
     }
+    if item.action in {"prompt", "queue", "followup"}:
+        arguments = command.get("arguments", {})
+        if item.session_id and item.native_execution_id:
+            entry["execution_id"] = execution_key(item.session_id, item.native_execution_id)
+        entry.update(
+            requested_model=arguments.get("model"),
+            model_scope=arguments.get("model_scope"),
+            accepted_model=result.get("accepted_model"),
+            reported_usage=result.get("usage"),
+            model_usage=result.get("model_usage"),
+            total_cost_usd=result.get("total_cost_usd"),
+        )
     if item.action == "respond":
         arguments = command.get("arguments", {})
         entry.update(
@@ -931,16 +959,15 @@ async def result_boundary(reader: AsyncSession, work_id: str) -> int | None:
 def background_tasks(facts: Sequence[Row[Any]]) -> dict[str, Any] | str:
     """A record's native background tasks, from the task facts its executor published.
 
-    ``facts`` are the record's events in order as (id, kind, native_task JSON, a
-    completed result's background_tasks JSON). A task with a frame seen and no end
-    receipt seen is open: no claim that it ran or runs (its only frame may be a
-    ``pending`` update); an end receipt ends it without judging it. With no
+    A task with a frame seen and no end receipt seen is open: no claim that it
+    ran or runs (its only frame may be a ``pending`` update). An end receipt ends
+    it without judging it. With no
     task fact at all (Codex, ACP, an older connector) it is ``unknown``.
     """
     tasks: dict[str, dict[str, Any]] = {}
     ended: set[str] = set()
     known = False
-    for _, _, native_json, listed_json in facts:
+    for native_json, listed_json, *_ in facts:
         if native_json is not None:
             native = json.loads(native_json)
             listed = [native]

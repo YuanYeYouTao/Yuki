@@ -287,7 +287,9 @@ def work_control_tools() -> tuple[ChatTool, ...]:
             result_cacheable=False,
             description=(
                 "查看任务和子任务。给 id 读取该任务的完整目标、状态、等待条件、最近步骤与结果"
-                "（编码 Agent 子任务另含卡片与一页时间线，cursor 翻页）；"
+                "（编码 Agent 子任务卡片区分指定、接受与实报模型，时间线含用量，cursor 翻页）。"
+                "给根任务 id 和 native_usage=true 可查本人委派中能归属到请求的分项小计，"
+                "与原生汇总、子项快照不可相加。"
                 "不给 id 列出任务，status 默认 active，parent 列出某任务的子任务。"
                 "agents 浏览本人电脑上的编码 Agent：{} 列出设备与 Agent（含声明的能力和各设备"
                 "正在运行的委派），给 agent 列出它的会话，给 session 读最近进展，history=true "
@@ -308,6 +310,7 @@ def work_control_tools() -> tuple[ChatTool, ...]:
                         "additionalProperties": False,
                     },
                     "history": {"type": "boolean"},
+                    "native_usage": {"type": "boolean"},
                 },
                 "additionalProperties": False,
             },
@@ -1320,6 +1323,13 @@ class WorkControl:
             view = task_view(row)
             if not row["parent_work_id"]:
                 view.update(await self._destinations(identity))
+                if args.get("native_usage"):
+                    from yuki.external_agents.model_usage import root_usage
+
+                    async with self.repository.database.read_session() as reader:
+                        view["native_usage"] = await root_usage(
+                            reader, identity, queries.native_access(self.source)
+                        )
             if native:
                 view.update(native)
             elif row["parent_work_id"] is not None:

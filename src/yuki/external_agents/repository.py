@@ -1632,6 +1632,6 @@ def _name_followups(events: list[dict[str, Any]]) -> tuple[dict[str, str], set[s
         identity = f"followup:{owner}:{turn}"[:256]
         event["operation_id"] = identity
         wanted[identity] = owner
-        if "native_task" not in event["payload"]:
+        if not {"native_task", "assistant"}.intersection(event["payload"]):
             opening.add(identity)
     return wanted, opening

@@ -255,6 +255,7 @@ jobs:
       RELEASE_TEST: tests/integration/test_claude_release_pending_request_e2e.py
       PARALLEL_TEST: tests/integration/test_delegation_parallel_requests_e2e.py
       OBSERVABILITY_TEST: tests/integration/test_claude_observability_e2e.py
+      MODEL_TEST: tests/integration/test_claude_model_selection_e2e.py
     steps:
       - uses: actions/checkout@v4
         with:
@@ -277,11 +278,12 @@ jobs:
               --strict-markers -o pythonpath="$PYTHONPATH_PAIR"
           }
           PYTHONPATH_PAIR="src packages/yuki-agent-connector/src" \
-            run "$TEST" "$CODEX_TEST" "$RELEASE_TEST" "$PARALLEL_TEST" "$OBSERVABILITY_TEST"
+            run "$TEST" "$CODEX_TEST" "$RELEASE_TEST" "$PARALLEL_TEST" "$OBSERVABILITY_TEST" "$MODEL_TEST"
           PYTHONPATH_PAIR="src $RUNNER_TEMP/released/packages/yuki-agent-connector/src" run "$TEST"
           ls test-results/claude-connector-cross-version/ test-results/codex-connector-delegation/ \
             test-results/delegation-parallel-requests/
           test "$(ls test-results/claude-connector-cross-version/ | wc -l)" -eq 2
+          test -s test-results/delegation-models/claude-sdk.json
           test -f test-results/codex-connector-delegation/run.json
           test -f test-results/claude-connector-full-access/run.json
           test -f test-results/claude-release-pending-request/result.json
@@ -296,6 +298,7 @@ jobs:
           path: |
             test-results/claude-connector-cross-version/
             test-results/codex-connector-delegation/
+            test-results/delegation-models/
             test-results/claude-connector-full-access/
             test-results/claude-release-pending-request/
             test-results/delegation-parallel-requests/

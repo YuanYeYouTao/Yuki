@@ -2,7 +2,7 @@
 
 Yuki 继续运行在服务器，Codex、Claude Code 或 ACP Agent 留在用户电脑。电脑主动连接原 Yuki HTTP 服务上的 `/agents/v1/connect`，不用开放电脑入站端口，不上传原生登录文件，也不用在服务器安装 Codex。
 
-连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.6`，设备协议为 `5`。Bot 接受一段协议 `[min_connector_protocol, connector_protocol]`，范围内较旧的连接器照常连接，只用该协议已有的能力；低于下限或高于 Bot 最高协议的一端在握手时以 1008 `unsupported_connector_protocol` 被拒，连接器停在 `protocol_unsupported`，不循环重连，更新较旧的一端。Bot 改协议时先提高 `connector_protocol`、保留旧下限，等配套 Desktop 发版后再提高下限。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
+连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.7`，设备协议为 `5`。Bot 接受一段协议 `[min_connector_protocol, connector_protocol]`，范围内较旧的连接器照常连接，只用该协议已有的能力；低于下限或高于 Bot 最高协议的一端在握手时以 1008 `unsupported_connector_protocol` 被拒，连接器停在 `protocol_unsupported`，不循环重连，更新较旧的一端。Bot 改协议时先提高 `connector_protocol`、保留旧下限，等配套 Desktop 发版后再提高下限。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
 
 ## 本机完整访问
 
@@ -57,7 +57,7 @@ journal 按原 `device_id` 归属。新版本沿原初始化路径识别属于�
 安装本次构建的独立 wheel；正式包是否已发布应查发行回执，不把源码版本当成公开发行：
 
 ```sh
-python -m pip install --upgrade /path/to/yuki_agent_connector-0.10.6-py3-none-any.whl
+python -m pip install --upgrade /path/to/yuki_agent_connector-0.10.7-py3-none-any.whl
 yuki-agent-connector --version
 ```
 
@@ -310,6 +310,28 @@ python -m pytest tests/integration/test_local_codex_bridge_live.py -q -s
 
 2026-10-23 在 Windows 上以 `codex-cli 0.163.0` 和连接器 `0.1.0` 完成一次真实模型全链路验收：原生审批经内部问题 ID 回答，隔离目录写入和读回各有一条成功命令回执，最终标记与文件内容一致，原执行终态进入原 Work 的 continuation；测试通过，耗时 34.98 秒。9 条重要事件中含 3 条工具回执，其中首次沙盒执行失败、随后精确授权后的写入与读回成功，失败事实仍保留。该次缓存字段未提供，记录为 unknown。测试只归档自己的新原生会话，未停止用户 daemon；这份记录不涵盖生产上线、真实 QQ 投递、Claude 付费执行或其他 OS 的实机服务验收。
 
+
+## 0.10.7 按次选择 Claude 主会话模型（#859）
+
+协议仍为 5。支持输入的 Claude 实例声明 `model`。用户明确指定时，例如
+`start_subtask(goal="复查实现", executor={"agent": "<实例 ID>", "model": "opus"})`，
+新进程（包括恢复或分叉）将选择交给 Claude SDK 的 `model`，不改实例配置。省略时使用原默认。
+存活进程的追加输入沿用启动选项，冲突返回 `model_conflict`。选择只约束主会话的启动参数。
+用户要求包括所有子代理时用 `model_scope="all"`，需要 `model_all` 能力，当前无驱动保证。
+旧连接器、Codex 与 ACP 不声明 `model`，明确指定时会收到不支持的回执。
+
+在 `get_tasks(id=委派ID)` 核对请求、驱动接受的启动值和实际报告的模型。模型别名可能和
+实际模型名不同。Claude 的 AssistantMessage 有原生 message ID 时才按请求记用量快照，
+带 parent_tool_use_id 的消息沿原生工具和任务关联归原回合，无法定位的子消息不归给新回合。
+只上传已完成的文本、工具标识及模型与用量字段，忽略思考块和工具参数。
+ResultMessage 的 usage、modelUsage、total_cost_usd 和后台任务累计量单列，覆盖范围可能重叠。
+`get_tasks(id=根任务ID, native_usage=true)` 只加总能归属的请求快照，缺项保留未知。
+不扫描本机会话文件，不为这些进度唤醒父任务。
+
+验证见 [SDK 回放](../../packages/yuki-agent-connector/tests/test_claude_models.py) 和
+[Bot 与 Connector 断线回环](../../tests/integration/test_claude_model_selection_e2e.py)。
+产物在 `test-results/connector-stability/model-selection.json` 和
+`test-results/delegation-models/claude-sdk.json`，使用受控 CLI 对端，无付费调用。
 
 ## 0.10.6 Claude 后台任务帧归原回合（#843）
 
