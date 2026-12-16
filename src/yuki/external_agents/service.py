@@ -9,7 +9,7 @@ from collections.abc import Coroutine, Mapping
 from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from sqlalchemy import func, literal, or_, select, update
 
@@ -30,6 +30,7 @@ from yuki.external_agents.repository import (
     CONTROLS,
     AgentRepository,
     CatalogSuperseded,
+    RetirementSuperseded,
     encode,
     session_observation,
 )
@@ -1714,6 +1715,77 @@ class ExternalAgentService:
         )
         return operation
 
+    async def _retirement_cancel(
+        self, original: AgentOperationModel, source: str, connection: str, held: bool
+    ) -> str | None:
+        """A socket is a new chance to write, not evidence that a refusal changed."""
+        # Include the old connection-keyed attempts. Bound the read by the ID index,
+        # but identify the cleanup by its full source (old IDs were cut at 256).
+        base = f"{source}:{original.id}:cancel"
+        prefix = base[: 256 - len(connection) - 1]
+        attempt = connection
+        async with self.database.read_session() as reader:
+            # A local refusal before writing says nothing about an older write.
+            # Keep NULL (no receipt) and the connector's own refusals.
+            last = await reader.scalar(
+                select(AgentOperationModel)
+                .where(
+                    AgentOperationModel.id.between(prefix, prefix + "\U0010ffff"),
+                    AgentOperationModel.action == "cancel",
+                    func.json_extract(AgentOperationModel.source_json, "$.source_cleanup")
+                    == source,
+                    func.json_extract(AgentOperationModel.result_json, "$.error").is_distinct_from(
+                        "source_or_connection_changed_before_dispatch"
+                    ),
+                )
+                .order_by(AgentOperationModel.created_at.desc())
+                .limit(1)
+            )
+            if last:
+                result = json.loads(last.result_json or "{}")
+                if result.get("executed") is not False and result.get("admitted") is not False:
+                    # Sent but unanswered or accepted: protocol 5 retransmits the
+                    # original receipt. Never issue another interrupt on its behalf.
+                    return None
+                # A catalog can name the original SDK owner. Otherwise require a
+                # live native target, newer than the refusal. A nested task's
+                # progress can carry forward "running" in the folded receipt.
+                new_owner = held and not json.loads(last.source_json).get("cleanup_owner")
+                if not new_owner:
+                    current = json.loads(original.result_json or "{}")
+                    if current.get("status") not in {"running", "queued"}:
+                        return None
+                    previous = json.loads(last.command_json)
+                    new_target = (
+                        original.native_execution_id and not previous.get("execution_id")
+                    ) or (
+                        current.get("queued_submission_id")
+                        and not previous["arguments"].get("queued_submission_id")
+                    )
+                    if not new_target and not await reader.scalar(
+                        select(AgentEventModel.id)
+                        .where(
+                            AgentEventModel.operation_id == original.id,
+                            AgentEventModel.created_at > last.created_at,
+                            func.json_extract(AgentEventModel.payload_json, "$.sequence")
+                            > result.get("state_sequence", -1),
+                            func.json_extract(AgentEventModel.payload_json, "$.payload.status").in_(
+                                ("running", "queued")
+                            ),
+                            func.json_type(
+                                AgentEventModel.payload_json, "$.payload.native_task"
+                            ).is_(None),
+                        )
+                        .limit(1)
+                    ):
+                        return None
+                # Recovery can happen on the same socket. Key the next attempt to
+                # the one it supersedes, including when the original ID was long.
+                attempt = f"{connection}:{last.id}"
+            token = uuid5(NAMESPACE_URL, f"{base}:{attempt}")
+            identity = f"{prefix}:{token}"
+            return None if await reader.get(AgentOperationModel, identity) else identity
+
     async def cleanup_tasks(  # noqa: C901
         self, tasks: Any, operation_id: str, *, purge: bool = False
     ) -> list[dict[str, Any]]:
@@ -1750,9 +1822,17 @@ class ExternalAgentService:
             except (DeviceOffline, ClientError):
                 results.append({"operation_id": row.id, "status": "unknown", "pending": True})
                 continue
-            # One attempt per connection: a control the source check refused before
-            # writing is written again on the next connection, never twice on one.
-            identity = f"{operation_id}:{row.id}:{action}:{connection.id}"[:256]
+            retiring = action == "cancel" and operation_id == f"external-retire:{row.id}"
+            held = retiring and row.id in (
+                self.held_owners(instance.device_id, instance.local_id) or ()
+            )
+            identity = (
+                await self._retirement_cancel(row, operation_id, connection.id, held)
+                if retiring
+                else f"{operation_id}:{row.id}:{action}:{connection.id}"[:256]
+            )
+            if identity is None:
+                continue
             command = {
                 "type": "command",
                 "id": identity,
@@ -1782,7 +1862,11 @@ class ExternalAgentService:
                 action=action,
                 arguments={"action": action, "operation_id": row.id, "source_cleanup": True},
                 command=command,
-                source={**source, "source_cleanup": operation_id},
+                source={
+                    **source,
+                    "source_cleanup": operation_id,
+                    **({"cleanup_owner": row.id} if held else {}),
+                },
                 session_id=row.session_id,
                 native_execution_id=None,
                 lease=None,
@@ -1861,7 +1945,10 @@ class ExternalAgentService:
         )
 
         async def retire(identity: str) -> None:
-            await self.cleanup_tasks([identity], f"external-retire:{identity}")
+            try:
+                await self.cleanup_tasks([identity], f"external-retire:{identity}")
+            except RetirementSuperseded:
+                return
 
         after: str | None = None
         while True:

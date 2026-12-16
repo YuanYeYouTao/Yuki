@@ -285,9 +285,9 @@ async def bridge(database, tmp_path):
     chat = client_identity_service(database, env.router)
     code = await chat.issue_for_operator(env.person, str(uuid4()), str(uuid4()))
     chat_device = await chat.pair(code["code"], "Chat control")
-    service = ExternalAgentService(database, SandboxTaskRepository(database))
+    site = SimpleNamespace(service=ExternalAgentService(database, SandboxTaskRepository(database)))
     app = FastAPI()
-    attach_external_agent_api(app, lambda: service)
+    attach_external_agent_api(app, lambda: site.service)
     ca = trustme.CA()
     cert = ca.issue_cert("localhost", "127.0.0.1")
     cert.cert_chain_pems[0].write_to_path(tmp_path / "server.pem")
@@ -333,8 +333,7 @@ async def bridge(database, tmp_path):
             )
             assert paired.status_code == 200, paired.text
             device = paired.json()
-            yield SimpleNamespace(
-                service=service,
+            site.__dict__.update(
                 database=database,
                 env=env,
                 chat=chat,
@@ -348,8 +347,9 @@ async def bridge(database, tmp_path):
                 source={"actor_person_id": env.person},
                 actor=env.person,
             )
+            yield site
     finally:
-        await service.close()
+        await site.service.close()
         server.should_exit = True
         await asyncio.wait_for(running, 5)
         listener.close()
