@@ -96,6 +96,9 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Tests (the dedicated-Chrome test opens a real window)
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}uv run --no-sync pytest -q
+      - name: Claude native task review artifacts (#843, O20-O23)
+        shell: bash
+        run: test "$(ls ../../test-results/connector-stability/claude-native-*.json | wc -l)" -eq 5
       - run: uv build --out-dir dist
       - name: Install actual connector wheel without the Bot package
         run: uv run --no-sync python scripts/verify_wheel.py
@@ -211,7 +214,9 @@ jobs:
         if: matrix.suite == 'integration'
         run: |
           for case in acp-after-result backend-background backend-parent-requests \
-            backend-result-boundary; do
+            backend-result-boundary backend-result-review-visibility \
+            backend-result-review-current-round backend-result-review-after-result \
+            backend-result-review-pages; do
             test -s "test-results/external-agent-observability/$case.json"
           done
       - name: Connector protocol range E2E artifacts (#825)
@@ -278,7 +283,7 @@ jobs:
           test -f test-results/claude-connector-full-access/run.json
           test -f test-results/claude-release-pending-request/result.json
           test -f test-results/delegation-parallel-requests/result.json
-          for case in background followup sdk-exit; do
+          for case in background followup sdk-exit followup-registration; do
             test -f "test-results/external-agent-observability/claude-$case.json"
           done
       - uses: actions/upload-artifact@v4

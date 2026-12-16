@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from sqlalchemy import ColumnElement, Select, func, or_, select, true, update
+from sqlalchemy import ColumnElement, Select, case, func, or_, select, true, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,7 +31,7 @@ from yuki.external_agents.db_models import (
     AgentSessionModel,
 )
 from yuki.persistence.database import Database
-from yuki.runtime.subagent_schema import children, result_revision
+from yuki.runtime.subagent_schema import children, current_result, result_revision
 from yuki.runtime.work_repository import (
     TERMINAL,
     WorkConflict,
@@ -815,8 +815,13 @@ class Delegations:
         )
         if cursor is not None:
             query = query.where(AgentEventModel.id < cursor)
-        rows = list(await reader.scalars(query.order_by(AgentEventModel.id.desc()).limit(limit)))
-        boundary = await result_boundary(reader, work_id)
+        # One row past the page tells whether an older one exists: an exactly full last
+        # page ends the paging itself, with no empty read after it.
+        rows = list(
+            await reader.scalars(query.order_by(AgentEventModel.id.desc()).limit(limit + 1))
+        )
+        older, rows = len(rows) > limit, rows[:limit]
+        settled = await result_event(reader, work_id)
         return {
             "order": "newest_first",
             "operations": [operation_entry(item) for item in operations],
@@ -828,12 +833,13 @@ class Delegations:
                     "received_at": row.created_at.replace(tzinfo=UTC).isoformat(),
                     "payload": json.loads(row.payload_json).get("payload"),
                     **({"permission_id": str(row.id)} if row.kind in _REQUESTS else {}),
-                    # The native result the parent's result card was settled from.
-                    **({"result": True} if row.id == boundary and row.kind == "completed" else {}),
+                    # The native result this round's result card was settled from.
+                    **({"result": True} if row.id == settled else {}),
                 }
                 for row in rows
             ],
-            "next_cursor": rows[-1].id if len(rows) == limit else None,
+            # A string, as get_tasks declares its cursor: fed back exactly as returned.
+            "next_cursor": str(rows[-1].id) if older else None,
         }
 
 
@@ -901,12 +907,41 @@ async def result_boundary(reader: AsyncSession, work_id: str) -> int | None:
     )
 
 
+async def result_event(reader: AsyncSession, work_id: str) -> int | None:
+    """The native completed event the record's current result was settled from.
+
+    That event settled the record in the writer that published the result, so it is the
+    result's boundary and the result card names its operation. None while a later round
+    runs (no current result), and for a result published without an event of its own
+    (a refused resume, the parent's stop): the event before it is an earlier round's.
+    """
+    boundary = await result_boundary(reader, work_id)
+    if not boundary:
+        return None
+    card = func.json_extract(children.c.result_json, "$.text")
+    named = case((func.json_valid(card), func.json_extract(card, "$.operation_id")))
+    settled: int | None = await reader.scalar(
+        select(AgentEventModel.id)
+        .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
+        .join(children, children.c.work_id == AgentOperationModel.work_id)
+        .join(work, work.c.id == children.c.work_id)
+        .where(
+            AgentEventModel.id == boundary,
+            AgentEventModel.kind == "completed",
+            current_result,
+            named == AgentOperationModel.id,
+        )
+    )
+    return settled
+
+
 def background_tasks(facts: Sequence[Row[Any]]) -> dict[str, Any] | str:
     """A record's native background tasks, from the task facts its executor published.
 
     ``facts`` are the record's events in order as (id, kind, native_task JSON, a
-    completed result's background_tasks JSON). A task started and not seen ending is
-    open (no claim that it runs); an end receipt ends it without judging it. With no
+    completed result's background_tasks JSON). A task with a frame seen and no end
+    receipt seen is open: no claim that it ran or runs (its only frame may be a
+    ``pending`` update); an end receipt ends it without judging it. With no
     task fact at all (Codex, ACP, an older connector) it is ``unknown``.
     """
     tasks: dict[str, dict[str, Any]] = {}

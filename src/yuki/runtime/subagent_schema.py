@@ -35,6 +35,13 @@ result_revision = sa.func.coalesce(
 )
 
 
+# The stored result is the child's current one: published for its present revision, and
+# no later round (a resume, a turn its native owner started) has reopened it since.
+current_result = (children.c.notified_revision == work.c.revision) & (
+    children.c.result_json != "{}"
+)
+
+
 def watermark(revision: object) -> dict[str, object]:
     """Values moving the watermark to ``revision`` without a new result.
 

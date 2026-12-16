@@ -104,7 +104,7 @@ def _followup_route(owner: str, execution: str) -> dict[str, Any]:
 def _with_tasks(
     session: ManagedSession, route: dict[str, Any], payload: dict[str, Any]
 ) -> dict[str, Any]:
-    """The payload plus the tasks this route started and has seen no end receipt for."""
+    """The payload plus the tasks filed under this route with no end receipt seen."""
     return {
         **payload,
         "background_tasks": [
@@ -126,11 +126,12 @@ TaskFrame = TaskStartedMessage | TaskProgressMessage | TaskNotificationMessage |
 
 @dataclass
 class NativeTask:
-    """A background task the CLI reported, filed under the turn that started it.
+    """A background task the CLI reported, filed under the turn its first frame came in.
 
     ``route`` holds the event keys of that turn's receiver: its operation, or the
-    held owner's follow-up. Nothing is inferred: started without an end receipt is
-    all ``ended=False`` claims.
+    held owner's follow-up. Nothing is inferred: ``ended=False`` only says no end
+    receipt was seen; a frame says the CLI named the task, not that it ran (its only
+    frame may be a ``pending`` update).
     """
 
     owner: str | None
@@ -696,6 +697,9 @@ class ClaudeDriver:
                     },
                 )
             session.inputs.clear()
+            # The process is gone: no frame of its tasks can follow. Their open
+            # state was already reported with the results; keep no descriptions.
+            session.tasks.clear()
 
     def owners(self) -> list[str]:
         """Operations whose input a live SDK owner of this process took up and holds."""
@@ -735,10 +739,16 @@ class ClaudeDriver:
                 self._forget_scope(previous)
             if previous != operation:
                 self.owners_version += 1
-        if session.active and operation is not None and session.operation is None:
+        if (
+            session.active
+            and operation is not None
+            and session.operation is None
+            and session.followup is None
+        ):
             # Absorbed into a turn no operation owns (the CLI started it by itself just
             # before taking this input up): the turn now also answers this input, so
             # its remaining results and questions go to the operation that wrote it.
+            # A self-started turn of the held owner is that follow-up's: below.
             session.execution = identity
             session.operation = session.active_operation = operation
             await self._publish(
@@ -797,7 +807,7 @@ class ClaudeDriver:
             )
 
     async def _native_task(self, session: ManagedSession, message: TaskFrame) -> None:
-        """Forward a task frame to the receiver of the turn that started the task.
+        """Forward a task frame to the receiver of the turn its first frame came in.
 
         Only the SDK's own fields leave this computer: never ``output_file``, the
         summary, or anything inferred. The receiver is fixed by the first frame, so a
