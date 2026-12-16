@@ -999,11 +999,9 @@ class WorkWaitRepository:
         )
         # A completed batch can be reused between registration and first polling.
         ended = {
-            identity: (state, revision, json.loads(executor))
-            for identity, state, revision, executor in await session.execute(
-                select(
-                    work.c.id, work.c.state, children.c.notified_revision, children.c.executor_json
-                )
+            identity: (state, json.loads(executor))
+            for identity, state, executor in await session.execute(
+                select(work.c.id, work.c.state, children.c.executor_json)
                 .join(children, children.c.work_id == work.c.id)
                 .where(
                     work.c.id.in_(records),
@@ -1020,11 +1018,16 @@ class WorkWaitRepository:
                 continue
             record = condition["run_id"]
             if record in ended:
-                state, revision, executor = ended[record]
-                if followups is not None and await WorkWaitRepository._follows_read_result(
-                    session, work_id, record, revision, executor, followups
-                ):
-                    condition["after_result"] = revision
+                state, executor = ended[record]
+                read = (
+                    await WorkWaitRepository._follows_read_result(
+                        session, work_id, record, state, executor, followups
+                    )
+                    if followups is not None
+                    else None
+                )
+                if read is not None:
+                    condition["after_result"] = read
                 else:
                     condition["native_terminal"] = state
             elif record in batches:
@@ -1035,24 +1038,26 @@ class WorkWaitRepository:
         session: AsyncSession,
         work_id: str,
         record: str,
-        revision: int,
+        state: str,
         executor: dict[str, Any],
         followups: Callable[[str, str], bool],
-    ) -> bool:
-        """This Work read the record's current result and its native owner reports
-        follow-ups."""
+    ) -> int | None:
+        """The revision of the record's newest result notice, when this Work has read it,
+        a follow-up turn can still reopen the record and its native owner reports
+        follow-ups; otherwise None (the record's terminal satisfies the wait)."""
         from yuki.external_agents.db_models import AgentInstanceModel
-        from yuki.external_agents.delegation import native_owner
+        from yuki.external_agents.delegation import FOLLOWED, native_owner, result_notice
 
-        read = await session.scalar(
-            select(inputs.c.id).where(
-                inputs.c.source_key == f"worker-result:{record}:{revision}",
-                inputs.c.work_id == work_id,
-                inputs.c.state.in_(("staged", "consumed")),
-            )
-        )
-        if read is None or await session.scalar(native_owner(record)) is None:
-            return False
+        if state not in FOLLOWED:
+            return None
+        _, newest = result_notice(work_id, record)
+        read = (await session.execute(newest)).first()
+        if (
+            read is None
+            or read.state not in ("staged", "consumed")
+            or await session.scalar(native_owner(record)) is None
+        ):
+            return None
         device_id, local_id = (
             await session.execute(
                 select(AgentInstanceModel.device_id, AgentInstanceModel.local_id).where(
@@ -1060,7 +1065,7 @@ class WorkWaitRepository:
                 )
             )
         ).one()
-        return followups(device_id, local_id)
+        return int(read[0]) if followups(device_id, local_id) else None
 
     @staticmethod
     def _requested_runs(bindings: Any, conditions: dict[str, list[dict[str, Any]]]) -> str:
@@ -1088,7 +1093,7 @@ class WorkWaitRepository:
                 if c["kind"] == "owned_run" and c["matched"] is None and "after_result" in c
             }
         )
-        return {key: await next_result(session, key[1]) for key in wanted}
+        return {key: await next_result(session, *key) for key in wanted}
 
     @staticmethod
     def _owned_runs_query(requested_json: str) -> Any:

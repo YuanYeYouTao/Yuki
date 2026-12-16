@@ -30,6 +30,7 @@ from yuki.external_agents.db_models import (
     AgentSessionModel,
 )
 from yuki.external_agents.delegation import (
+    FOLLOWED,
     Delegations,
     answer_taken,
     executor_of,
@@ -938,7 +939,7 @@ class AgentRepository:
                 await session.execute(
                     move_work(
                         work.c.id == owner.work_id,
-                        work.c.state.in_(("completed", "failed")),
+                        work.c.state.in_(FOLLOWED),
                         state="waiting_external",
                         reason="native_followup",
                     )
@@ -1374,8 +1375,8 @@ class AgentRepository:
                     )
                     for row in operations
                 }
-            if not operations and not idle:
-                return
+            # Even an empty read is checked again in the writer: a wait whose writer read
+            # this connection as live may commit only after that snapshot.
             async with self.database.immediate_session() as writer:
                 current = list(await writer.scalars(query))
                 if {row.id for row in current} != {row.id for row in operations} or (

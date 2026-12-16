@@ -210,9 +210,13 @@ jobs:
       - name: Connector protocol range E2E artifacts (#825)
         if: matrix.suite == 'integration'
         run: test "$(ls test-results/connector-protocol-range/*.json | wc -l)" -eq 3
-      - name: Delegation next result E2E artifacts (#844)
+      - name: Delegation next result E2E artifacts (#844, F1-F28)
         if: matrix.suite == 'integration'
-        run: test "$(ls test-results/delegation-next-result/*.json | wc -l)" -eq 12
+        run: >-
+          python3 -c "import glob, json, sys;
+          d = [json.load(open(p)) for p in glob.glob('test-results/delegation-next-result/*.json')];
+          print(len(d), [x['scenario'] for x in d if x['status'] != 'passed']);
+          sys.exit(0 if len(d) == 18 and all(x['status'] == 'passed' for x in d) else 1)"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
