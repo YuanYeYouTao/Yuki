@@ -23,6 +23,43 @@ children = sa.Table(
     sa.Column("executor_json", sa.Text),
 )
 
+# A published result whose watermark (``notified_revision``) a write moved on without
+# publishing anything (a refused resume restoring the record, a record its parent
+# ended itself) keeps the revision it was really published at under this key. A new
+# result replaces ``result_json`` and drops it. Private: never shown with the result.
+PUBLISHED_REVISION = "published_revision"
+# The revision the stored result was published at (its ``worker-result`` notice key).
+result_revision = sa.func.coalesce(
+    sa.func.json_extract(children.c.result_json, f"$.{PUBLISHED_REVISION}"),
+    children.c.notified_revision,
+)
+
+
+def watermark(revision: object) -> dict[str, object]:
+    """Values moving the watermark to ``revision`` without a new result.
+
+    An unpublished ``{}`` stays empty; a revision already kept is not overwritten.
+    """
+    return {
+        "notified_revision": revision,
+        "result_json": sa.case(
+            (
+                (children.c.result_json != "{}")
+                & (children.c.notified_revision != revision)
+                & sa.func.json_extract(children.c.result_json, f"$.{PUBLISHED_REVISION}").is_(
+                    None
+                ),
+                sa.func.json_set(
+                    children.c.result_json,
+                    f"$.{PUBLISHED_REVISION}",
+                    children.c.notified_revision,
+                ),
+            ),
+            else_=children.c.result_json,
+        ),
+    }
+
+
 sa.Index(
     "ix_runtime_subagents_unarchived",
     children.c.lease_until,

@@ -168,8 +168,11 @@ class AgentRepository:
         *,
         current: Callable[[], bool] | None = None,
         synchronize: bool = False,
-    ) -> None:
-        # Only catalog changes write; connection activity and heartbeat remain in memory.
+    ) -> frozenset[str]:
+        """Write catalog changes; returns the local IDs this write found no longer listed.
+
+        Connection activity and heartbeat remain in memory.
+        """
         prepared = {
             str(item["id"]): encode(
                 {
@@ -193,7 +196,7 @@ class AgentRepository:
             for key, value in existing.items()
         )
         if not changes and not synchronize:
-            return
+            return frozenset()
         async with self.database.immediate_session() as session:
             await self.identity.require_device(session, device_id)
             if current is not None and not current():
@@ -213,7 +216,7 @@ class AgentRepository:
                     )
                 )
             selected = func.json_each(encode(list(prepared))).table_valued("value")
-            await session.execute(
+            removed = await session.scalars(
                 update(AgentInstanceModel)
                 .where(
                     AgentInstanceModel.device_id == device_id,
@@ -228,9 +231,12 @@ class AgentRepository:
                         AgentInstanceModel.catalog_json, "$._configured", func.json("false")
                     )
                 )
+                .returning(AgentInstanceModel.local_id)
             )
+            gone = frozenset(removed)
             if current is not None and not current():
                 raise CatalogSuperseded
+        return gone
 
     async def unowned_requests(
         self, instance: AgentInstanceModel, native_session: str
@@ -1349,10 +1355,12 @@ class AgentRepository:
             )
 
     async def owners_reported(self, device_id: str, reported: dict[str, frozenset[str]]) -> None:
-        """Instances that became available on a connection stated the owners they hold.
+        """Instances that became available on a connection stated the owners they hold;
+        an instance the catalog stopped listing holds none.
 
         A record waited on past a read result whose operations hold none of them has
-        no owner that could send its next result (a restarted or replaced process).
+        no owner that could send its next result (a restarted or replaced process, a
+        removed instance).
         Recorded on the wait; the next tick delivers it unless a newer result is there.
         Always read in the writer (as the offline path, F10r): a wait registered with
         the previous connection's owners may commit only after an earlier snapshot; the

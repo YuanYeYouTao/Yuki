@@ -248,7 +248,7 @@ class ExternalAgentService:
         if not self.connections.current(connection):
             return False
         try:
-            await self.repository.register(
+            removed = await self.repository.register(
                 device_id,
                 instances,
                 current=lambda: self.connections.current(connection),
@@ -256,7 +256,14 @@ class ExternalAgentService:
             )
         except CatalogSuperseded:
             return False
+        # An instance this write found no longer listed holds no owner for Yuki: its
+        # driver is stopped, or kept only for operations still running, which nothing
+        # can reach to follow up.
+        reported = dict.fromkeys(removed, frozenset[str]())
         if not self.connections.current(connection):
+            # Replaced meanwhile: the newer hello finds the removal already written.
+            if reported:
+                await self.repository.owners_reported(device_id, reported)
             return False
         available = {item["id"] for item in instances if item.get("status") != "unavailable"}
         # First seen available on this connection (its hello, or once it finished
@@ -276,10 +283,11 @@ class ExternalAgentService:
         }
         if device_capabilities is not None:
             connection.device_capabilities = device_capabilities
-        if appeared:
-            await self.repository.owners_reported(
-                device_id, {local_id: connection.owners[local_id] for local_id in appeared}
-            )
+        reported |= {local_id: connection.owners[local_id] for local_id in appeared}
+        if reported:
+            # After the memory above: a wait registered with the earlier owners commits
+            # before this writer, a later one reads the new ones.
+            await self.repository.owners_reported(device_id, reported)
         return True
 
     def held_owners(self, device_id: str, local_id: str) -> frozenset[str] | None:
