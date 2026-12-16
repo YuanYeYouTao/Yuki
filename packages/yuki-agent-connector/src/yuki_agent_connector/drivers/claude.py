@@ -157,6 +157,9 @@ CAPABILITIES = (
     "scope",
     "observe",
     "release",
+    # Turns it starts by itself are reported as follow-ups of the held owner, and the
+    # loss of an idle owner reaches that owner: a parent may wait for the next result.
+    "followup",
 )
 
 
@@ -182,6 +185,9 @@ class ClaudeDriver:
         self.terminal_watches: dict[str, asyncio.Task[None]] = {}
         # How often the session registry is read; a local mechanism, not a gate.
         self.registry_interval = 0.5
+        # Bumped whenever `owners()` changes, before the facts that follow the change
+        # are emitted; the connector states the new owners ahead of those facts.
+        self.owners_version = 0
 
     async def start(self) -> None:
         if self.spec.installation:
@@ -576,9 +582,8 @@ class ClaudeDriver:
                     if not session.stopped.is_set():
                         if session.status not in {"completed", "failed", "cancelled"}:
                             session.status = "unknown"
-                        await self._publish(
+                        await self._lost(
                             session,
-                            "progress",
                             {
                                 "status": "unknown",
                                 "pending": True,
@@ -596,9 +601,8 @@ class ClaudeDriver:
             if not session.ready.done():
                 session.ready.set_exception(exc)
             else:
-                await self._publish(
+                await self._lost(
                     session,
-                    "progress",
                     {
                         "status": "unknown",
                         "reason": "native_sdk_connection_lost",
@@ -638,6 +642,35 @@ class ClaudeDriver:
                 )
             session.inputs.clear()
 
+    def owners(self) -> list[str]:
+        """Operations whose input a live SDK owner of this process took up and holds."""
+        return sorted(
+            session.owner_operation
+            for session in self.sessions.values()
+            if session.owner_operation is not None and not session.stopped.is_set()
+        )
+
+    async def _lost(self, session: ManagedSession, payload: dict[str, Any]) -> None:
+        """The SDK owner is gone: tell the turn's receivers, or the idle owner's holder.
+
+        With no turn running nobody else hears it, and a parent waiting for this
+        delegation's next result would wait forever. The fact names no execution.
+        The catalog stops listing the owner before this fact is sent.
+        """
+        owner, session.owner_operation = session.owner_operation, None
+        if owner is not None:
+            self.owners_version += 1
+        await self._publish(session, "progress", payload)
+        if (
+            session.operation is None
+            and session.followup is None
+            and owner is not None
+            and owner not in self.detached
+        ):
+            await self.emit(
+                "progress", {"session_id": session.id, "operation_id": owner, "payload": payload}
+            )
+
     async def _taken_up(self, session: ManagedSession, identity: str) -> None:
         """The CLI took up a written input (its UUID was replayed)."""
         operation = session.inputs.pop(identity)
@@ -645,6 +678,8 @@ class ClaudeDriver:
             previous, session.owner_operation = session.owner_operation, operation
             if previous is not None and previous != operation:
                 self._forget_scope(previous)
+            if previous != operation:
+                self.owners_version += 1
         if session.active and operation is not None and session.operation is None:
             # Absorbed into a turn no operation owns (the CLI started it by itself just
             # before taking this input up): the turn now also answers this input, so
@@ -1018,6 +1053,7 @@ class ClaudeDriver:
                 or detached in attached.inputs.values()
                 or attached is session
             ]
+            released_owner = False
             for attached in self.sessions.values():
                 attached.watches.pop(detached, None)
                 if attached.operation == detached:
@@ -1025,6 +1061,7 @@ class ClaudeDriver:
                 if attached.owner_operation == detached:
                     # Its self-started turns from now on are nobody's (deny-only).
                     attached.owner_operation = None
+                    released_owner = True
                 if attached.followup_owner == detached:
                     attached.followup = attached.followup_owner = None
                 # An input it wrote that the CLI has not taken up yet starts or joins
@@ -1032,6 +1069,8 @@ class ClaudeDriver:
                 for written, writer in attached.inputs.items():
                     if writer == detached:
                         attached.inputs[written] = None
+            if released_owner:
+                self.owners_version += 1
             for key, request in list(self.requests.items()):
                 if request.unowned or request.answer.done():
                     continue

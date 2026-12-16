@@ -17,7 +17,7 @@ from datetime import UTC
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from sqlalchemy import ColumnElement, Select, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, func, or_, select, true, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,7 +29,7 @@ from yuki.external_agents.db_models import (
     AgentSessionModel,
 )
 from yuki.persistence.database import Database
-from yuki.runtime.subagent_schema import children
+from yuki.runtime.subagent_schema import children, result_revision
 from yuki.runtime.work_repository import (
     TERMINAL,
     WorkConflict,
@@ -43,6 +43,9 @@ from yuki.runtime.work_source import WorkSource, parse_work_source
 from yuki.runtime.work_wait_schema import waits
 
 OWNING = frozenset({"delegate", "takeover"})
+# The ended states a turn the native owner starts by itself reopens (a cancelled record
+# stays cancelled): only these can still bring a next result.
+FOLLOWED = ("completed", "failed")
 _REQUESTS = frozenset({"permission", "question"})
 _RUNNING_REASONS = frozenset({None, "native_executor", "native_followup", "native_request"})
 _TERMINAL_NATIVE = {
@@ -342,9 +345,11 @@ class Delegations:
             {
                 "child_id": record_id,
                 "detail": (
-                    "这是编码 Agent 本轮回执。按原目标核对成果，后台工作可能仍在继续。"
-                    "明细用 get_tasks(id=子项ID) 查时间线。仍在等同一结果时，"
-                    "等实际信号或安排复查，不反复催它继续。"
+                    "这是编码 Agent 本轮回执。按原目标核对成果。"
+                    "明细用 get_tasks(id=子项ID) 查时间线，不反复催它继续。"
+                    "已读后，它支持接续且仍有原生持有者时，普通 wait 等它下一份结果；"
+                    "all 按登记时状态：已结束即满足，运行中等这次运行结束。"
+                    "只列还需要结果的项。"
                 ),
                 "state": state,
                 "text": card,
@@ -455,6 +460,19 @@ class Delegations:
             await self._notice(session, record, f"{event_id}:{record['id']}", card)
         else:
             await self._tell_parent(session, record, f"delegation:{record['id']}:{event_id}", card)
+
+    async def idle_offline(
+        self, session: AsyncSession, record_id: str, event_id: str, card: str
+    ) -> None:
+        """An ended record's device went away while its parent waits for its next result.
+
+        Same card key as a running record's offline fact (once per connection); the
+        ended record keeps its state and reason.
+        """
+        record = (
+            (await session.execute(select(work).where(work.c.id == record_id))).mappings().one()
+        )
+        await self._tell_parent(session, record, f"delegation:{record_id}:{event_id}", card)
 
     async def device_online(self, session: AsyncSession, work_id: str) -> None:
         await session.execute(
@@ -936,6 +954,132 @@ async def waiting_on_parent(reader: AsyncSession, work_id: str) -> list[dict[str
         request
         for request in await pending_requests(reader, work_id, executor["relationship"])
         if request["answer_at"] in {"yuki_or_user", "deny_only"}
+    ]
+
+
+# The connector's fact that the SDK owner holding an operation is gone (#844).
+OWNER_LOST = "native_sdk_connection_lost"
+# A connected process states the owners it holds, and a record's is not among them.
+OWNER_NOT_ATTACHED = "original_owner_not_attached"
+
+
+async def holds_owner(session: AsyncSession, record_id: str, held: frozenset[str]) -> bool:
+    """Whether one of the record's operations is a native owner a live process holds.
+
+    ``held`` is that process's own statement (``owners``); a refused input, or one
+    the native side has not taken up, is never in it.
+    """
+    return bool(held) and (
+        await session.scalar(
+            select(AgentOperationModel.id)
+            .where(AgentOperationModel.work_id == record_id, AgentOperationModel.id.in_(held))
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def native_owner(record_id: str) -> Select[tuple[AgentOperationModel]]:
+    """The record's newest native input: its detach or its lost session ends follow-ups.
+
+    Which input holds the native owner is the connector's live statement
+    (``holds_owner``), never this row.
+    """
+    return (
+        select(AgentOperationModel)
+        .where(
+            AgentOperationModel.work_id == record_id,
+            AgentOperationModel.action.in_(("prompt", "queue")),
+        )
+        .order_by(AgentOperationModel.created_at.desc(), AgentOperationModel.id.desc())
+        .limit(1)
+    )
+
+
+async def next_result(reader: AsyncSession, record_id: str) -> dict[str, Any]:
+    """What a parent waiting past a read result of this record can learn now.
+
+    The stored result, with the revision it was really published at (``result_revision``;
+    a watermark moved without a new result is not one), and why no further result can
+    come from stored facts (``relationship_ended``). An owner lost or not attached is
+    written on the wait's own condition when its fact arrives (``owner_lost``).
+    """
+    revision, state = (
+        await reader.execute(
+            select(result_revision, func.json_extract(children.c.result_json, "$.state")).where(
+                children.c.work_id == record_id
+            )
+        )
+    ).one()
+    owner = (await reader.scalars(native_owner(record_id))).one()
+    return {
+        "revision": revision,
+        "status": state,
+        "lost": await relationship_ended(reader, owner),
+    }
+
+
+async def relationship_ended(session: AsyncSession, owner: AgentOperationModel) -> str | None:
+    """Why the record's native relationship can bring no next result, from stored facts:
+    its inputs were released (detached), or another record took the session."""
+    if owner.detached_at is not None:
+        return "released"
+    if not await Delegations.can_follow(session, owner):
+        return "session_taken_over"
+    return None
+
+
+async def next_result_waits(session: AsyncSession, device_id: str) -> list[tuple[str, str, str]]:
+    """Records on this device an active wait still expects a next result from, with no
+    lost owner recorded yet: (record, instance local ID, record state). Active waits only.
+
+    A next result already published (not yet ticked) is not expected.
+    """
+    conditions = func.json_each(waits.c.conditions_json).table_valued("value")
+    record = func.json_extract(conditions.c.value, "$.run_id")
+    rows = await session.execute(
+        select(record, AgentInstanceModel.local_id, work.c.state)
+        .select_from(waits)
+        .join(conditions, true())
+        .join(children, children.c.work_id == record)
+        .join(work, work.c.id == record)
+        .join(
+            AgentInstanceModel,
+            AgentInstanceModel.id == func.json_extract(children.c.executor_json, "$.instance_id"),
+        )
+        .where(
+            waits.c.status == "active",
+            func.json_extract(conditions.c.value, "$.kind") == "owned_run",
+            func.json_extract(conditions.c.value, "$.after_result").is_not(None),
+            func.json_extract(conditions.c.value, "$.matched").is_(None),
+            func.json_extract(conditions.c.value, "$.lost").is_(None),
+            result_revision <= func.json_extract(conditions.c.value, "$.after_result"),
+            AgentInstanceModel.device_id == device_id,
+        )
+    )
+    return sorted({(str(a), str(b), str(c)) for a, b, c in rows})
+
+
+async def idle_waited(session: AsyncSession, device_id: str) -> list[str]:
+    """Ended records on this device that an active wait expects a next result from."""
+    return sorted(
+        {
+            record
+            for record, _, state in await next_result_waits(session, device_id)
+            if state in TERMINAL
+        }
+    )
+
+
+async def owners_gone(
+    session: AsyncSession, device_id: str, reported: dict[str, frozenset[str]]
+) -> list[str]:
+    """Waited-on records of the instances that just stated the owners they hold
+    (``reported``, by local ID) whose operations hold none of them."""
+    return [
+        record
+        for record, local_id, _ in await next_result_waits(session, device_id)
+        if local_id in reported and not await holds_owner(session, record, reported[local_id])
     ]
 
 

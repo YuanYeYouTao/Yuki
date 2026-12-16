@@ -12,7 +12,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 from websockets.asyncio.client import ClientConnection, connect, process_exception
@@ -28,6 +28,9 @@ from .files import FileTransfers
 from .journal import Journal, followup_id, receipted
 from .screen import Backend
 from .terminal import LocalTerminal
+
+if TYPE_CHECKING:
+    from .drivers.claude import ClaudeDriver
 
 logger = logging.getLogger(__name__)
 # Reads are simply answered again on retry; everything else is journaled before it runs.
@@ -143,6 +146,9 @@ class Connector:
         self.tasks: set[asyncio.Task[None]] = set()
         self.stopped = asyncio.Event()
         self.catalog_changed = asyncio.Event()
+        # A driver's held native owners changed: the next event waits behind a catalog
+        # that states them, so the server knows the owner before its later facts.
+        self.owners_changed = False
         self._startup: set[asyncio.Task[None]] = set()
         # The owner's screen and the Yuki-dedicated Chrome; no screen backend, no computer.
         self.desk = Desk(journal.path.parent, screen, report, self.catalog_changed.set)
@@ -367,6 +373,12 @@ class Connector:
                     "kind": kind,
                     **value,
                 }
+                if driver is not None and "followup" in driver.capabilities:
+                    version = cast("ClaudeDriver", driver).owners_version
+                    if version != stated[0]:
+                        # The owners it holds changed before this fact: say so first.
+                        stated[0] = version
+                        self.owners_changed = True
                 self.journal.append(event)
                 self.pending_events.set()
                 if value.get("operation_id") is None and value.get("followup_execution"):
@@ -383,6 +395,8 @@ class Connector:
                     self._release_operation(value["operation_id"])
 
             driver: Driver | None = None
+            # The driver's owners_version the catalog last caught up with.
+            stated = [0]
             try:
                 driver = make_driver(spec, emit)
                 self.drivers[spec.id] = driver
@@ -471,22 +485,34 @@ class Connector:
             "protocol_version": PROTOCOL_VERSION,
             "device_id": self.config.device_id,
             "device_capabilities": self.device_capabilities(),
-            "instances": [
-                {
-                    "id": spec.id,
-                    "label": spec.label,
-                    "driver": spec.driver,
-                    "capabilities": self.drivers[spec.id].capabilities
-                    if spec.id in self.drivers and spec.id not in self.errors
-                    else [],
-                    "status": "available"
-                    if spec.id in self.drivers and spec.id not in self.errors
-                    else "unavailable",
-                    **({"error_type": self.errors[spec.id]} if spec.id in self.errors else {}),
-                }
-                for spec in self.config.instances
-            ],
+            "instances": [self._instance(spec) for spec in self.config.instances],
         }
+
+    def _instance(self, spec: Instance) -> dict[str, Any]:
+        driver = self.drivers.get(spec.id) if spec.id not in self.errors else None
+        entry: dict[str, Any] = {
+            "id": spec.id,
+            "label": spec.label,
+            "driver": spec.driver,
+            "capabilities": driver.capabilities if driver is not None else [],
+            "status": "available" if driver is not None else "unavailable",
+            **({"error_type": self.errors[spec.id]} if spec.id in self.errors else {}),
+        }
+        if driver is not None and "followup" in driver.capabilities:
+            # `followup` comes with the operations whose native owner this very process
+            # holds now. A restarted process holds none.
+            entry["owners"] = cast("ClaudeDriver", driver).owners()
+        return entry
+
+    def _catalog_frame(self) -> str:
+        return json.dumps(
+            {
+                "type": "catalog",
+                "instances": self.hello()["instances"],
+                "device_capabilities": self.device_capabilities(),
+            },
+            ensure_ascii=False,
+        )
 
     def _refuse_observed(self, command: dict[str, Any]) -> None:
         original_id = command.get("arguments", {}).get("operation_id")
@@ -729,6 +755,10 @@ class Connector:
         after = 0
         while True:
             self.pending_events.clear()
+            if self.owners_changed:
+                # Before any fact that follows the change, on the same ordered socket.
+                self.owners_changed = False
+                await websocket.send(self._catalog_frame())
             original = self.journal.next_event(after)
             if original is None:
                 await self.pending_events.wait()
@@ -745,16 +775,7 @@ class Connector:
         while True:
             await self.catalog_changed.wait()
             self.catalog_changed.clear()
-            await websocket.send(
-                json.dumps(
-                    {
-                        "type": "catalog",
-                        "instances": self.hello()["instances"],
-                        "device_capabilities": self.device_capabilities(),
-                    },
-                    ensure_ascii=False,
-                )
-            )
+            await websocket.send(self._catalog_frame())
 
     async def _read(self, websocket: ClientConnection) -> None:
         async for raw in websocket:

@@ -20,6 +20,7 @@ from sqlalchemy import (
     func,
     literal,
     select,
+    true,
     tuple_,
     update,
     values,
@@ -163,7 +164,10 @@ class WorkWaitRepository:
         conditions: list[dict[str, Any]],
         deadline_at: str | None,
         accepted: dict[str, Any] | None = None,
+        followups: Callable[[str, str], frozenset[str] | None] | None = None,
     ) -> dict[str, Any]:
+        """Bind a one-shot wait; ``followups(device, instance)`` reads the native owners
+        the live connection states it holds."""
         if mode not in {"any", "all"} or not isinstance(call_key, str) or not call_key:
             raise ValueError("invalid_wait_registration")
         now = time.time()
@@ -264,7 +268,7 @@ class WorkWaitRepository:
                 if existing["status"] != "active":
                     raise WorkConflict("wait_already_resolved")
                 return dict(existing)
-            await self._bind_delegation_runs(session, normalized)
+            await self._bind_delegation_runs(session, normalized, work_id, followups)
             # A new explicit wait revises the current decision. The old binding
             # remains cancelled evidence; retrying its original call key above
             # never extends the old deadline or revives a resolved wait.
@@ -922,6 +926,8 @@ class WorkWaitRepository:
                         "run_id": condition["run_id"],
                         **state,
                     }
+                    # A recorded owner loss is carried by the match (its reason).
+                    condition.pop("lost", None)
                     changed = True
         done = (
             any(c["matched"] is not None for c in conditions)
@@ -941,6 +947,17 @@ class WorkWaitRepository:
     ) -> dict[str, Any] | None:
         if "native_terminal" in condition:
             return {"status": condition["native_terminal"]}
+        if "after_result" in condition:
+            # Only a result published after the one this Work read, or the fact that
+            # none can come any more; progress, a new turn or silence is neither.
+            # A newer result wins over the loss of its owner recorded before this tick.
+            following = states[owner, condition["run_id"]]
+            if following["revision"] > condition["after_result"]:
+                return {"status": following["status"]}
+            lost = following["lost"] or condition.get("lost")
+            if lost is not None:
+                return {"status": "unknown", "reason": lost}
+            return None
         current = states.get((owner, condition["run_id"]))
         native_runs = condition.get("native_runs")
         if not native_runs:
@@ -959,11 +976,21 @@ class WorkWaitRepository:
 
     @staticmethod
     async def _bind_delegation_runs(
-        session: AsyncSession, conditions: list[dict[str, Any]]
+        session: AsyncSession,
+        conditions: list[dict[str, Any]],
+        work_id: str,
+        followups: Callable[[str, str], frozenset[str] | None] | None,
     ) -> None:
-        """Register the pending native batch before the same child can be reused."""
+        """Register the pending native batch before the same child can be reused.
+
+        An ended record whose current result this Work has already read waits for its
+        next result (``after_result``) when the live process of its executor states
+        it holds that record's native owner (``followups(device, instance)`` reads the
+        connection's ``owners``; given for ``any`` waits only). Otherwise its terminal
+        satisfies the wait.
+        """
         from yuki.external_agents.db_models import AgentOperationModel
-        from yuki.runtime.subagent_schema import children
+        from yuki.runtime.subagent_schema import children, result_revision
         from yuki.sandbox.db_models import SandboxTaskRunModel
 
         records = {c["run_id"] for c in conditions if c["kind"] == "owned_run"}
@@ -980,9 +1007,9 @@ class WorkWaitRepository:
         )
         # A completed batch can be reused between registration and first polling.
         ended = {
-            identity: state
-            for identity, state in await session.execute(
-                select(work.c.id, work.c.state)
+            identity: (state, revision, json.loads(executor))
+            for identity, state, revision, executor in await session.execute(
+                select(work.c.id, work.c.state, result_revision, children.c.executor_json)
                 .join(children, children.c.work_id == work.c.id)
                 .where(
                     work.c.id.in_(records),
@@ -999,9 +1026,106 @@ class WorkWaitRepository:
                 continue
             record = condition["run_id"]
             if record in ended:
-                condition["native_terminal"] = ended[record]
+                state, revision, executor = ended[record]
+                if followups is not None and await WorkWaitRepository._follows_read_result(
+                    session, work_id, record, state, revision, executor, followups
+                ):
+                    condition["after_result"] = revision
+                else:
+                    condition["native_terminal"] = state
             elif record in batches:
                 condition["native_runs"] = sorted(batches[record])
+
+    @staticmethod
+    async def owner_lost(session: AsyncSession, records: set[str], reason: str) -> None:
+        """No native owner can send these records' next results any more (writer).
+
+        Written once on the active waits for them, beside ``after_result``; the next
+        tick delivers it as ``unknown`` unless a newer result was published first.
+        """
+        if not records:
+            return
+        conditions = func.json_each(waits.c.conditions_json).table_valued("value")
+        rows = await session.execute(
+            select(waits.c.id, waits.c.conditions_json)
+            .select_from(waits)
+            .join(conditions, true())
+            .where(
+                waits.c.status == "active",
+                func.json_extract(conditions.c.value, "$.kind") == "owned_run",
+                func.json_extract(conditions.c.value, "$.after_result").is_not(None),
+                func.json_extract(conditions.c.value, "$.matched").is_(None),
+                func.json_extract(conditions.c.value, "$.lost").is_(None),
+                func.json_extract(conditions.c.value, "$.run_id").in_(records),
+            )
+            .distinct()
+        )
+        for identity, encoded in rows.all():
+            decoded = json.loads(encoded)
+            for condition in decoded:
+                if (
+                    condition["kind"] == "owned_run"
+                    and "after_result" in condition
+                    and condition["matched"] is None
+                    and condition["run_id"] in records
+                ):
+                    condition.setdefault("lost", reason)
+            await session.execute(
+                update(waits)
+                .where(waits.c.id == identity, waits.c.status == "active")
+                .values(conditions_json=encode_json(decoded), updated=time.time())
+            )
+
+    @staticmethod
+    async def _follows_read_result(
+        session: AsyncSession,
+        work_id: str,
+        record: str,
+        state: str,
+        revision: int,
+        executor: dict[str, Any],
+        followups: Callable[[str, str], frozenset[str] | None],
+    ) -> bool:
+        """This Work read the record's stored result (its notice at the revision it was
+        published at), a follow-up turn can still reopen the record (a cancelled one
+        stays cancelled), its executor follows up on a live connection, and either that
+        process states it holds the native owner of one of the record's inputs or stored
+        facts say why no next result can come (released, session taken over: delivered
+        as ``unknown`` with that reason). Otherwise the record's terminal satisfies the
+        wait."""
+        from yuki.external_agents.db_models import AgentInstanceModel
+        from yuki.external_agents.delegation import (
+            FOLLOWED,
+            holds_owner,
+            native_owner,
+            relationship_ended,
+        )
+
+        if state not in FOLLOWED:
+            return False
+        read = await session.scalar(
+            select(inputs.c.id).where(
+                inputs.c.source_key == f"worker-result:{record}:{revision}",
+                inputs.c.work_id == work_id,
+                inputs.c.state.in_(("staged", "consumed")),
+            )
+        )
+        if read is None:
+            return False
+        device_id, local_id = (
+            await session.execute(
+                select(AgentInstanceModel.device_id, AgentInstanceModel.local_id).where(
+                    AgentInstanceModel.id == executor["instance_id"]
+                )
+            )
+        ).one()
+        held = followups(device_id, local_id)
+        if held is None:
+            return False
+        if await holds_owner(session, record, held):
+            return True
+        owner = await session.scalar(native_owner(record))
+        return owner is not None and await relationship_ended(session, owner) is not None
 
     @staticmethod
     def _requested_runs(bindings: Any, conditions: dict[str, list[dict[str, Any]]]) -> str:
@@ -1009,10 +1133,27 @@ class WorkWaitRepository:
             (row["work_id"], run_id)
             for row in bindings
             for c in conditions[row["id"]]
-            if c["kind"] == "owned_run" and c["matched"] is None
+            if c["kind"] == "owned_run" and c["matched"] is None and "after_result" not in c
             for run_id in [c["run_id"], *c.get("native_runs", [])]
         }
         return encode_json([{"owner": owner, "run": run} for owner, run in sorted(pairs)])
+
+    @staticmethod
+    async def _next_results(
+        session: AsyncSession, bindings: Any, conditions: dict[str, list[dict[str, Any]]]
+    ) -> dict[tuple[str, str], dict[str, Any]]:
+        """Facts of records waited on past a read result: newest result, or why none."""
+        from yuki.external_agents.delegation import next_result
+
+        wanted = sorted(
+            {
+                (row["work_id"], c["run_id"])
+                for row in bindings
+                for c in conditions[row["id"]]
+                if c["kind"] == "owned_run" and c["matched"] is None and "after_result" in c
+            }
+        )
+        return {key: await next_result(session, key[1]) for key in wanted}
 
     @staticmethod
     def _owned_runs_query(requested_json: str) -> Any:
@@ -1127,6 +1268,7 @@ class WorkWaitRepository:
         decoded: dict[str, list[dict[str, Any]]] = {}
         selected_runs: dict[tuple[str, str, bool], Any] = {}
         selected_states: dict[tuple[str, str], dict[str, Any]] = {}
+        selected_next: dict[tuple[str, str], dict[str, Any]] = {}
         cursor: tuple[float, str] | None = None
         async with self.repository.database.read_session() as reader:
             while len(prepared) < 128:
@@ -1140,6 +1282,8 @@ class WorkWaitRepository:
                 run_query = self._owned_runs_query(self._requested_runs(rows, page_conditions))
                 page_runs = (await reader.execute(run_query)).all()
                 states = self._run_states(page_runs)
+                following = await self._next_results(reader, rows, page_conditions)
+                states.update(following)
                 by_owner: dict[str, list[Any]] = {}
                 for run in page_runs:
                     by_owner.setdefault(run.owner_id, []).append(run)
@@ -1157,6 +1301,9 @@ class WorkWaitRepository:
                             selected_states[run.owner_id, run.run_id] = states[
                                 run.owner_id, run.run_id
                             ]
+                        for key, fact in following.items():
+                            if key[0] == binding["work_id"]:
+                                selected_next[key] = selected_states[key] = fact
                         if len(prepared) == 128:
                             break
                 cursor = rows[-1]["created"], rows[-1]["id"]
@@ -1168,7 +1315,9 @@ class WorkWaitRepository:
         runs = list(selected_runs.values())
         count = 0
         async with self.repository.database.immediate_session() as writer:
-            if not await self._owned_runs_current(writer, run_query, runs):
+            if not await self._owned_runs_current(writer, run_query, runs) or (
+                await self._next_results(writer, prepared.values(), decoded) != selected_next
+            ):
                 return 0  # Time and owned-run signals remain durable for the next poll.
             current = time.time() if now is None else now
             rows = (

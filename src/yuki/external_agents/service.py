@@ -54,6 +54,9 @@ CONNECTOR_PROTOCOL = 5
 _SUBMITTED = frozenset({"prompt", "queue", "watch"})
 # New native input checked against the instance's own declared capabilities.
 _DECLARED = frozenset({"prompt", "queue", "watch", "steer"})
+# Declared by an owner that reports the turns it starts by itself and the loss of its
+# idle native owner: only then can a parent wait for a record's next result (#844).
+FOLLOWUP = "followup"
 # Receipt of an explicit relationship end the device never confirmed.
 _RELEASED = {
     "status": "released",
@@ -245,7 +248,7 @@ class ExternalAgentService:
         if not self.connections.current(connection):
             return False
         try:
-            await self.repository.register(
+            removed = await self.repository.register(
                 device_id,
                 instances,
                 current=lambda: self.connections.current(connection),
@@ -253,19 +256,52 @@ class ExternalAgentService:
             )
         except CatalogSuperseded:
             return False
+        # An instance this write found no longer listed holds no owner for Yuki: its
+        # driver is stopped, or kept only for operations still running, which nothing
+        # can reach to follow up.
+        reported = dict.fromkeys(removed, frozenset[str]())
         if not self.connections.current(connection):
+            # Replaced meanwhile: the newer hello finds the removal already written.
+            if reported:
+                await self.repository.owners_reported(device_id, reported)
             return False
-        connection.instances = {
-            item["id"] for item in instances if item.get("status") != "unavailable"
-        }
+        available = {item["id"] for item in instances if item.get("status") != "unavailable"}
+        # First seen available on this connection (its hello, or once it finished
+        # starting): its owners are what this process holds; later changes on the
+        # same connection arrive ahead of their own facts.
+        appeared = available - connection.instances
+        connection.instances = available
         connection.declared = {
             item["id"]: frozenset(str(action) for action in item["capabilities"])
             for item in instances
             if item["id"] in connection.instances and isinstance(item.get("capabilities"), list)
         }
+        connection.owners = {
+            item["id"]: frozenset(str(operation) for operation in item.get("owners", ()))
+            for item in instances
+            if item["id"] in connection.instances
+        }
         if device_capabilities is not None:
             connection.device_capabilities = device_capabilities
+        reported |= {local_id: connection.owners[local_id] for local_id in appeared}
+        if reported:
+            # After the memory above: a wait registered with the earlier owners commits
+            # before this writer, a later one reads the new ones.
+            await self.repository.owners_reported(device_id, reported)
         return True
+
+    def held_owners(self, device_id: str, local_id: str) -> frozenset[str] | None:
+        """Operations whose native owner the instance's live process holds (memory only).
+
+        None when the device is offline or the instance unavailable or not declaring
+        ``followup`` on this connection: it reports no follow-up results.
+        """
+        if not self.connections.online(device_id):
+            return None
+        connection = self.connections.get(device_id)
+        if FOLLOWUP not in connection.declared.get(local_id, frozenset()):
+            return None
+        return connection.owners[local_id]
 
     async def drain(self) -> None:
         """Wait for this process's in-flight device work (shutdown and tests)."""
@@ -1427,7 +1463,12 @@ class ExternalAgentService:
         """Commit native facts and receipts; the caller ACKs only after this returns."""
         facts = [event for event in events if event.get("kind") != "receipt"]
         if facts:
-            await self.repository.receive_events(device_id, facts)
+            held = (
+                frozenset().union(*self.connections.get(device_id).owners.values())
+                if self.connections.online(device_id)
+                else frozenset()
+            )
+            await self.repository.receive_events(device_id, facts, held=held)
         unowned = {
             (str(fact.get("instance_id")), str(fact.get("session_id")))
             for fact in facts

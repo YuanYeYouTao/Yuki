@@ -1774,6 +1774,13 @@ class WorkControl:
             conditions=conditions,
             deadline_at=deadline,
             accepted={"action": action, "call_key": call_key},
+            # Only any waits for a read record's next result; in all an ended record's
+            # terminal is its evidence and running batches are collected as before.
+            followups=(
+                self.deployment.external_agents.held_owners
+                if self.deployment.external_agents is not None and not every
+                else None
+            ),
         )
         self.current = await self.repository.get(self.current["id"]) or self.current
         self.ending = ACCEPTED_ENDINGS[action]

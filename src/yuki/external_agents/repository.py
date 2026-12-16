@@ -30,11 +30,17 @@ from yuki.external_agents.db_models import (
     AgentSessionModel,
 )
 from yuki.external_agents.delegation import (
+    FOLLOWED,
+    OWNER_LOST,
+    OWNER_NOT_ATTACHED,
     Delegations,
     answer_taken,
     executor_of,
     final_receipt,
+    holds_owner,
     holds_session_wait,
+    idle_waited,
+    owners_gone,
     release_answer,
     release_reference,
 )
@@ -162,8 +168,11 @@ class AgentRepository:
         *,
         current: Callable[[], bool] | None = None,
         synchronize: bool = False,
-    ) -> None:
-        # Only catalog changes write; connection activity and heartbeat remain in memory.
+    ) -> frozenset[str]:
+        """Write catalog changes; returns the local IDs this write found no longer listed.
+
+        Connection activity and heartbeat remain in memory.
+        """
         prepared = {
             str(item["id"]): encode(
                 {
@@ -187,7 +196,7 @@ class AgentRepository:
             for key, value in existing.items()
         )
         if not changes and not synchronize:
-            return
+            return frozenset()
         async with self.database.immediate_session() as session:
             await self.identity.require_device(session, device_id)
             if current is not None and not current():
@@ -207,7 +216,7 @@ class AgentRepository:
                     )
                 )
             selected = func.json_each(encode(list(prepared))).table_valued("value")
-            await session.execute(
+            removed = await session.scalars(
                 update(AgentInstanceModel)
                 .where(
                     AgentInstanceModel.device_id == device_id,
@@ -222,9 +231,12 @@ class AgentRepository:
                         AgentInstanceModel.catalog_json, "$._configured", func.json("false")
                     )
                 )
+                .returning(AgentInstanceModel.local_id)
             )
+            gone = frozenset(removed)
             if current is not None and not current():
                 raise CatalogSuperseded
+        return gone
 
     async def unowned_requests(
         self, instance: AgentInstanceModel, native_session: str
@@ -937,13 +949,21 @@ class AgentRepository:
                 await session.execute(
                     move_work(
                         work.c.id == owner.work_id,
-                        work.c.state.in_(("completed", "failed")),
+                        work.c.state.in_(FOLLOWED),
                         state="waiting_external",
                         reason="native_followup",
                     )
                 )
 
-    async def receive_events(self, device_id: str, events: list[dict[str, Any]]) -> None:  # noqa: C901, PLR0912
+    async def receive_events(  # noqa: C901, PLR0912
+        self,
+        device_id: str,
+        events: list[dict[str, Any]],
+        *,
+        held: frozenset[str] = frozenset(),
+    ) -> None:
+        """Commit native facts. ``held``: operations whose native owner the device's
+        current connection states it holds (none without a connection)."""
         await self._followups(device_id, events)
         # Decode/serialize before taking the writer. No model, native RPC or network under it.
         prepared: list[tuple[dict[str, Any], str, str, Any, Any, bool]] = []
@@ -1101,6 +1121,17 @@ class AgentRepository:
                     ):
                         await self._bind_native(session, operation, state)
                     await self._project(session, operation, state, state_json)
+                    if (
+                        event["kind"] == "progress"
+                        and payload.get("status") == "unknown"
+                        and payload.get("reason") == OWNER_LOST
+                        and not await holds_owner(session, operation.work_id, held)
+                    ):
+                        # The SDK owner is gone and the current process holds no other
+                        # owner of this record (a late fact never ends a held one).
+                        await WorkWaitRepository.owner_lost(
+                            session, {operation.work_id}, OWNER_LOST
+                        )
                     executor = await executor_of(session, operation.work_id)
                     if executor is not None:
                         await self._settle_record(
@@ -1323,6 +1354,22 @@ class AgentRepository:
                 session, row.work_id, waiting_run, prepared=prepared[row.work_id]
             )
 
+    async def owners_reported(self, device_id: str, reported: dict[str, frozenset[str]]) -> None:
+        """Instances that became available on a connection stated the owners they hold;
+        an instance the catalog stopped listing holds none.
+
+        A record waited on past a read result whose operations hold none of them has
+        no owner that could send its next result (a restarted or replaced process, a
+        removed instance).
+        Recorded on the wait; the next tick delivers it unless a newer result is there.
+        Always read in the writer (as the offline path, F10r): a wait registered with
+        the previous connection's owners may commit only after an earlier snapshot; the
+        connection's owners are already in memory before this writer starts.
+        """
+        async with self.database.immediate_session() as writer:
+            gone = await owners_gone(writer, device_id, reported)
+            await WorkWaitRepository.owner_lost(writer, set(gone), OWNER_NOT_ATTACHED)
+
     async def connection_event(self, device_id: str, connection_id: str, online: bool) -> None:  # noqa: C901
         """Record transport facts in original Work inputs, never in native receipts."""
         query = (
@@ -1364,17 +1411,22 @@ class AgentRepository:
         while True:
             async with self.database.read_session() as reader:
                 operations = list(await reader.scalars(query))
+                # Ended records whose parents wait for a next result have no running
+                # operation here, and no later fact would end that wait.
+                idle = await idle_waited(reader, device_id)
                 prepared = {
                     cast(str, row.work_id): await waits.prepare_external_action(
                         reader, cast(str, row.work_id)
                     )
                     for row in operations
                 }
-            if not operations:
-                return
+            # Even an empty read is checked again in the writer: a wait whose writer read
+            # this connection as live may commit only after that snapshot.
             async with self.database.immediate_session() as writer:
                 current = list(await writer.scalars(query))
-                if {row.id for row in current} != {row.id for row in operations}:
+                if {row.id for row in current} != {row.id for row in operations} or (
+                    await idle_waited(writer, device_id) != idle
+                ):
                     continue
                 changed = False
                 for work_id, waiting in prepared.items():
@@ -1414,6 +1466,21 @@ class AgentRepository:
                         ),
                         prepared_waits=prepared,
                         request=False,
+                    )
+                for record_id in idle:
+                    await self.delegations.idle_offline(
+                        writer,
+                        record_id,
+                        event_id,
+                        external_agent_card(
+                            event="device_offline",
+                            operation_id=None,
+                            run_id=None,
+                            relationship="delegate",
+                            status="unknown",
+                            device_id=device_id,
+                            read={"get_tasks": {"id": record_id}},
+                        ),
                     )
             return
 
