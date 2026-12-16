@@ -21,7 +21,9 @@ hours. Failure cases written before the implementation (taskbook
   keeps listing a request whose answer came back ``request_resolved`` (the callback
   is gone, so nothing can answer it and ``wait`` would be refused forever);
 - W9: ``get_tasks(id, cursor)`` cannot page a delegation's timeline
-  (``invalid_work_progress_cursor``);
+  (``invalid_work_progress_cursor``). Since #843 the timeline reads newest first
+  (``next_cursor`` pages to older events), so the first page holds the latest facts;
+  the old oldest-first expectation (``three`` on the second page) is updated;
 - W10: with the real connector, two ``can_use_tool`` in one assistant message are not
   answered one by one (``test_delegation_parallel_requests_e2e.py``).
 """
@@ -373,7 +375,7 @@ async def test_w8_unknown_or_failed_answers_leave_the_request_pending(bridge):
         await computer.close()
 
 
-# W9: the timeline's own cursor pages the timeline.
+# W9: the timeline's own cursor pages the timeline (newest first since #843).
 async def test_w9_get_tasks_pages_a_delegation_timeline_with_its_cursor(bridge):
     computer = await _computer(bridge).start()
     try:
@@ -384,13 +386,16 @@ async def test_w9_get_tasks_pages_a_delegation_timeline_with_its_cursor(bridge):
                 await computer.event(operation.id, "progress", {"text": text})
             first = await control.tool_outcome("get_tasks", {"id": identity, "limit": 2}, "page-1")
             assert first.ok, first
+            assert first.data["timeline"]["order"] == "newest_first"
+            texts = [event["payload"].get("text") for event in first.data["timeline"]["events"]]
+            assert texts == ["three", "two"]
             cursor = first.data["timeline"]["next_cursor"]
             assert cursor is not None
             second = await control.tool_outcome(
-                "get_tasks", {"id": identity, "limit": 2, "cursor": str(cursor)}, "page-2"
+                "get_tasks", {"id": identity, "limit": 2, "cursor": cursor}, "page-2"
             )
             assert second.ok, second
             texts = [event["payload"].get("text") for event in second.data["timeline"]["events"]]
-            assert "three" in texts and "one" not in texts
+            assert "one" in texts and "three" not in texts and "two" not in texts
     finally:
         await computer.close()

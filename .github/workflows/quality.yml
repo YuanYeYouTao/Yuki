@@ -96,6 +96,9 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Tests (the dedicated-Chrome test opens a real window)
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}uv run --no-sync pytest -q
+      - name: Claude native task review artifacts (#843, O20-O23)
+        shell: bash
+        run: test "$(ls ../../test-results/connector-stability/claude-native-*.json | wc -l)" -eq 5
       - run: uv build --out-dir dist
       - name: Install actual connector wheel without the Bot package
         run: uv run --no-sync python scripts/verify_wheel.py
@@ -207,6 +210,11 @@ jobs:
       - name: ACP connector delegation E2E artifact (steer, resume cwd)
         if: matrix.suite == 'integration'
         run: test -s test-results/acp-connector-delegation/run.json
+      - name: External agent observability E2E artifacts (#843, ACP and Bot side)
+        if: matrix.suite == 'integration'
+        run: >-
+          test "$(ls test-results/external-agent-observability/acp-*.json
+          test-results/external-agent-observability/backend-*.json | wc -l)" -eq 9
       - name: Connector protocol range E2E artifacts (#825)
         if: matrix.suite == 'integration'
         run: test "$(ls test-results/connector-protocol-range/*.json | wc -l)" -eq 3
@@ -239,6 +247,7 @@ jobs:
       CODEX_TEST: tests/integration/test_codex_connector_delegation_e2e.py
       RELEASE_TEST: tests/integration/test_claude_release_pending_request_e2e.py
       PARALLEL_TEST: tests/integration/test_delegation_parallel_requests_e2e.py
+      OBSERVABILITY_TEST: tests/integration/test_claude_observability_e2e.py
     steps:
       - uses: actions/checkout@v4
         with:
@@ -261,7 +270,7 @@ jobs:
               --strict-markers -o pythonpath="$PYTHONPATH_PAIR"
           }
           PYTHONPATH_PAIR="src packages/yuki-agent-connector/src" \
-            run "$TEST" "$CODEX_TEST" "$RELEASE_TEST" "$PARALLEL_TEST"
+            run "$TEST" "$CODEX_TEST" "$RELEASE_TEST" "$PARALLEL_TEST" "$OBSERVABILITY_TEST"
           PYTHONPATH_PAIR="src $RUNNER_TEMP/released/packages/yuki-agent-connector/src" run "$TEST"
           ls test-results/claude-connector-cross-version/ test-results/codex-connector-delegation/ \
             test-results/delegation-parallel-requests/
@@ -270,6 +279,9 @@ jobs:
           test -f test-results/claude-connector-full-access/run.json
           test -f test-results/claude-release-pending-request/result.json
           test -f test-results/delegation-parallel-requests/result.json
+          for case in background followup sdk-exit followup-registration; do
+            test -f "test-results/external-agent-observability/claude-$case.json"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -280,6 +292,7 @@ jobs:
             test-results/claude-connector-full-access/
             test-results/claude-release-pending-request/
             test-results/delegation-parallel-requests/
+            test-results/external-agent-observability/
           retention-days: 7
 
   desktop-headed:

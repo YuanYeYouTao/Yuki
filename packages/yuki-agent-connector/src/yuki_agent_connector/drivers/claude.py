@@ -16,6 +16,7 @@ from typing import Any, cast
 from uuid import uuid4
 
 from claude_agent_sdk import (
+    TERMINAL_TASK_STATUSES,
     AssistantMessage,
     ClaudeAgentOptions,
     ClaudeSDKClient,
@@ -23,6 +24,10 @@ from claude_agent_sdk import (
     PermissionResultDeny,
     ResultMessage,
     SystemMessage,
+    TaskNotificationMessage,
+    TaskProgressMessage,
+    TaskStartedMessage,
+    TaskUpdatedMessage,
     TextBlock,
     ToolPermissionContext,
     ToolUseBlock,
@@ -86,10 +91,54 @@ def observed(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _followup_route(owner: str, execution: str) -> dict[str, Any]:
+    """Event keys of a turn the CLI started inside the held owner (§4.8)."""
+    return {
+        "execution_id": execution,
+        "operation_id": None,
+        "owner_operation_id": owner,
+        "followup_execution": execution,
+    }
+
+
+def _with_tasks(
+    session: ManagedSession, route: dict[str, Any], payload: dict[str, Any]
+) -> dict[str, Any]:
+    """The payload plus the tasks filed under this route with no end receipt seen."""
+    return {
+        **payload,
+        "background_tasks": [
+            {"task_id": key, "task_type": task.task_type, "description": task.description}
+            for key, task in session.tasks.items()
+            if task.route == route and not task.ended
+        ],
+    }
+
+
 def _waiting(row: dict[str, Any]) -> str | None:
     if row.get("status") != "waiting":
         return None
     return f"{row.get('sessionId')}:{row.get('statusUpdatedAt')}"
+
+
+TaskFrame = TaskStartedMessage | TaskProgressMessage | TaskNotificationMessage | TaskUpdatedMessage
+
+
+@dataclass
+class NativeTask:
+    """A background task the CLI reported, filed under the turn its first frame came in.
+
+    ``route`` holds the event keys of that turn's receiver: its operation, or the
+    held owner's follow-up. Nothing is inferred: ``ended=False`` only says no end
+    receipt was seen; a frame says the CLI named the task, not that it ran (its only
+    frame may be a ``pending`` update).
+    """
+
+    owner: str | None
+    route: dict[str, Any]
+    task_type: str | None = None
+    description: str | None = None
+    ended: bool = False
 
 
 @dataclass
@@ -124,6 +173,9 @@ class ManagedSession:
     followup: str | None = None
     followup_owner: str | None = None
     release_after_turn: bool = False
+    # Background tasks of this CLI process by native task ID, kept with their first
+    # route so late or repeated frames never move to a later owner.
+    tasks: dict[str, NativeTask] = field(default_factory=dict)
 
 
 @dataclass
@@ -258,9 +310,18 @@ class ClaudeDriver:
         )
 
     async def _publish(
-        self, session: ManagedSession, kind: str, payload: dict[str, Any]
+        self,
+        session: ManagedSession,
+        kind: str,
+        payload: dict[str, Any],
+        *,
+        background: bool = False,
     ) -> set[str]:
-        """Send to the turn's owner and matching watches; return who may answer it."""
+        """Send to the turn's owner and matching watches; return who may answer it.
+
+        ``background`` adds, for the turn's own receivers, the tasks that turn started
+        and has seen no end receipt for (an empty list says it reported none).
+        """
         if payload.get("status") != "unknown":
             payload.setdefault("admitted", True)
         operations = {
@@ -272,15 +333,13 @@ class ClaudeDriver:
         answerers = set()
         if session.followup is not None and session.followup_owner is not None:
             # A turn the CLI started by itself inside this held owner (§4.8).
+            route = _followup_route(session.followup_owner, session.followup)
             await self.emit(
                 kind,
                 {
                     "session_id": session.id,
-                    "execution_id": session.followup,
-                    "operation_id": None,
-                    "owner_operation_id": session.followup_owner,
-                    "followup_execution": session.followup,
-                    "payload": payload,
+                    **route,
+                    "payload": _with_tasks(session, route, payload) if background else payload,
                 },
             )
             answerers.add(followup_id(session.followup_owner, session.followup))
@@ -301,14 +360,11 @@ class ClaudeDriver:
                 event_payload = observed(payload)
             elif request:
                 answerers.add(operation)
+            route = {"execution_id": session.execution, "operation_id": operation}
+            if background and operation == session.operation:
+                event_payload = _with_tasks(session, route, event_payload)
             await self.emit(
-                event_kind,
-                {
-                    "session_id": session.id,
-                    "execution_id": session.execution,
-                    "operation_id": operation,
-                    "payload": event_payload,
-                },
+                event_kind, {"session_id": session.id, **route, "payload": event_payload}
             )
         return answerers
 
@@ -641,6 +697,9 @@ class ClaudeDriver:
                     },
                 )
             session.inputs.clear()
+            # The process is gone: no frame of its tasks can follow. Their open
+            # state was already reported with the results; keep no descriptions.
+            session.tasks.clear()
 
     def owners(self) -> list[str]:
         """Operations whose input a live SDK owner of this process took up and holds."""
@@ -680,10 +739,16 @@ class ClaudeDriver:
                 self._forget_scope(previous)
             if previous != operation:
                 self.owners_version += 1
-        if session.active and operation is not None and session.operation is None:
+        if (
+            session.active
+            and operation is not None
+            and session.operation is None
+            and session.followup is None
+        ):
             # Absorbed into a turn no operation owns (the CLI started it by itself just
             # before taking this input up): the turn now also answers this input, so
             # its remaining results and questions go to the operation that wrote it.
+            # A self-started turn of the held owner is that follow-up's: below.
             session.execution = identity
             session.operation = session.active_operation = operation
             await self._publish(
@@ -741,10 +806,92 @@ class ClaudeDriver:
                 session, "progress", {"status": "running", "pending": True, "self_started": True}
             )
 
+    async def _native_task(self, session: ManagedSession, message: TaskFrame) -> None:
+        """Forward a task frame to the receiver of the turn its first frame came in.
+
+        Only the SDK's own fields leave this computer: never ``output_file``, the
+        summary, or anything inferred. The receiver is fixed by the first frame, so a
+        later turn, prompt or new owner never takes it over; once that receiver is
+        detached the frames go nowhere.
+        """
+        task = session.tasks.get(message.task_id)
+        if task is None:
+            owner: str | None
+            if session.operation is not None:
+                owner = session.operation
+                route = {"execution_id": session.execution, "operation_id": owner}
+            elif session.followup is not None and session.followup_owner is not None:
+                owner = session.followup_owner
+                route = _followup_route(owner, session.followup)
+            elif not session.active and not session.inputs:
+                # The held owner between turns; the turn it answered has ended.
+                owner = session.owner_operation
+                route = {"execution_id": None, "operation_id": owner}
+            else:
+                # An input of ours is written and not yet taken up: the CLI may already
+                # run a turn of its own (``_self_started`` cannot tell yet) or be idle.
+                # Neither has a known owner, so nobody is told of this task.
+                owner, route = None, {}
+            task = session.tasks[message.task_id] = NativeTask(owner, route)
+        fields: dict[str, Any]
+        match message:
+            case TaskStartedMessage():
+                fields = {
+                    "frame": "started",
+                    "task_type": message.task_type,
+                    "tool_use_id": message.tool_use_id,
+                    "description": message.description,
+                }
+            case TaskProgressMessage():
+                fields = {
+                    "frame": "progress",
+                    "tool_use_id": message.tool_use_id,
+                    "description": message.description,
+                    "last_tool_name": message.last_tool_name,
+                    "usage": message.usage,
+                }
+            case TaskNotificationMessage():
+                fields = {
+                    "frame": "notification",
+                    "tool_use_id": message.tool_use_id,
+                    "status": message.status,
+                    "usage": message.usage,
+                    "ended": True,
+                }
+            case TaskUpdatedMessage():
+                # The SDK: a terminal status may arrive only here.
+                fields = {
+                    "frame": "updated",
+                    "status": message.status,
+                    "ended": message.status in TERMINAL_TASK_STATUSES or None,
+                }
+        task.ended = task.ended or bool(fields.get("ended"))
+        task.task_type = task.task_type or fields.get("task_type")
+        task.description = task.description or fields.get("description")
+        if task.owner is None or task.owner in self.detached:
+            return
+        # ``ended``: by the SDK, this receipt ends the task.
+        native = {"task_id": message.task_id, **fields}
+        await self.emit(
+            "progress",
+            {
+                "session_id": session.id,
+                **task.route,
+                "payload": {
+                    "native_task": {
+                        key: value for key, value in native.items() if value is not None
+                    }
+                },
+            },
+        )
+
     async def _receive(self, session: ManagedSession) -> None:
         async for message in session.client.receive_messages():
             if isinstance(message, UserMessage) and message.uuid in session.inputs:
                 await self._taken_up(session, message.uuid)
+                continue
+            if isinstance(message, TaskFrame):
+                await self._native_task(session, message)
                 continue
             if (
                 isinstance(message, SystemMessage)
@@ -779,6 +926,7 @@ class ClaudeDriver:
                         "errors": message.errors,
                         "total_cost_usd": message.total_cost_usd,
                     },
+                    background=True,
                 )
                 ended_owner = session.followup_owner
                 session.followup = session.followup_owner = None

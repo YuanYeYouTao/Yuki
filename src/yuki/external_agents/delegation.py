@@ -13,12 +13,14 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from datetime import UTC
+from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from sqlalchemy import ColumnElement, Select, func, or_, select, true, update
 from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.external_agents.cards import encode_card
@@ -29,7 +31,7 @@ from yuki.external_agents.db_models import (
     AgentSessionModel,
 )
 from yuki.persistence.database import Database
-from yuki.runtime.subagent_schema import children, result_revision
+from yuki.runtime.subagent_schema import RESULT_EVENT, children, current_result, result_revision
 from yuki.runtime.work_repository import (
     TERMINAL,
     WorkConflict,
@@ -304,7 +306,7 @@ class Delegations:
                     checkpoint_json=checkpoint,
                 )
             )
-            await self._publish_result(session, record["id"], ending, card)
+            await self._publish_result(session, record["id"], ending, card, event_id)
             return
         # The executor is gone or its result is unknown: told once per fact, never failed.
         reason = str(payload.get("reason") or "executor_lost")[:128]
@@ -318,7 +320,9 @@ class Delegations:
         )
 
     @staticmethod
-    async def _publish_result(session: AsyncSession, record_id: str, state: str, card: str) -> None:
+    async def _publish_result(
+        session: AsyncSession, record_id: str, state: str, card: str, event_id: str
+    ) -> None:
         """The result card reaches the parent in the same writer as the settlement.
 
         Same input (key, shape) and notification watermark as the ordinary subtask
@@ -376,7 +380,7 @@ class Delegations:
             .values(
                 notified_revision=row["revision"],
                 result_json=json.dumps(
-                    {"child_id": record_id, "state": state, "text": card},
+                    {"child_id": record_id, "state": state, "text": card, RESULT_EVENT: event_id},
                     ensure_ascii=False,
                     sort_keys=True,
                 ),
@@ -717,6 +721,42 @@ class Delegations:
         session_id = executor.get("session_id") or next(
             (item.session_id for item in reversed(operations) if item.session_id), None
         )
+        facts = (
+            await reader.execute(
+                select(
+                    AgentEventModel.id,
+                    AgentEventModel.kind,
+                    func.json_extract(AgentEventModel.payload_json, "$.payload.native_task"),
+                    func.json_extract(AgentEventModel.payload_json, "$.payload.background_tasks"),
+                )
+                .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
+                .where(
+                    AgentOperationModel.work_id == work_id,
+                    or_(
+                        AgentEventModel.kind == "completed",
+                        func.json_type(AgentEventModel.payload_json, "$.payload.native_task")
+                        == "object",
+                    ),
+                )
+                .order_by(AgentEventModel.id)
+            )
+        ).all()
+        background = background_tasks(facts)
+        # Activity after the result the parent was given: a fact for the reader, never
+        # a gate.
+        boundary = await result_boundary(reader, work_id)
+        after_result = None
+        if row["state"] in TERMINAL and boundary is not None:
+            after_result = {
+                "events": await reader.scalar(
+                    select(func.count())
+                    .select_from(AgentEventModel)
+                    .join(
+                        AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id
+                    )
+                    .where(AgentOperationModel.work_id == work_id, AgentEventModel.id > boundary)
+                )
+            }
         state = delegation_state(row["state"], row["reason"])
         agent = catalog.get("label") or executor.get("agent_label")
         ended = {"completed": "已完成", "failed": "已失败", "cancelled": "已结束"}
@@ -725,8 +765,14 @@ class Delegations:
             "waiting": f"{agent} 在等待回答",
             "unknown": f"{agent} 状态未知（{row['reason']}）",
         }.get(state, f"{agent} {ended.get(state, state)}")
+        if after_result is not None and after_result["events"]:
+            status_line = (
+                f"{agent} 本轮{ended.get(state, state)}，之后收到 {after_result['events']} 条进展"
+            )
         if executor["relationship"] == "observe":
             status_line = f"正在观察 {agent} 的会话"
+        if isinstance(background, dict) and background["open"]:
+            status_line += f"；{len(background['open'])} 个后台任务未见结束回执"
         return {
             "id": work_id,
             "executor": {
@@ -744,13 +790,19 @@ class Delegations:
             "last_event_at": last_event.replace(tzinfo=UTC).isoformat()
             if last_event is not None
             else None,
+            **({"after_result": after_result} if after_result is not None else {}),
+            "background": background,
             "read": {"get_tasks": {"id": work_id}},
         }
 
     async def timeline(
-        self, reader: AsyncSession, work_id: str, cursor: int, limit: int
+        self, reader: AsyncSession, work_id: str, cursor: int | None, limit: int
     ) -> dict[str, Any]:
-        """Dispatch, receipts, native facts and who answered, read from original rows."""
+        """Dispatch, receipts, native facts and who answered, read from original rows.
+
+        Newest first: the first page holds the latest facts, ``next_cursor`` pages to
+        older ones until every event was read once.
+        """
         operations = list(
             await reader.scalars(
                 select(AgentOperationModel)
@@ -758,16 +810,28 @@ class Delegations:
                 .order_by(AgentOperationModel.created_at, AgentOperationModel.id)
             )
         )
+        query = (
+            select(AgentEventModel)
+            .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
+            .where(AgentOperationModel.work_id == work_id)
+        )
+        if cursor is not None:
+            query = query.where(AgentEventModel.id < cursor)
+        # One row past the page tells whether an older one exists: an exactly full last
+        # page ends the paging itself, with no empty read after it.
         rows = list(
-            await reader.scalars(
-                select(AgentEventModel)
-                .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
-                .where(AgentOperationModel.work_id == work_id, AgentEventModel.id > cursor)
-                .order_by(AgentEventModel.id)
-                .limit(limit)
-            )
+            await reader.scalars(query.order_by(AgentEventModel.id.desc()).limit(limit + 1))
+        )
+        older, rows = len(rows) > limit, rows[:limit]
+        # Only the current result's own settling event: a later round still running
+        # keeps the earlier event unmarked, and a result no native event settled has none.
+        settled_by = await reader.scalar(
+            select(func.json_extract(children.c.result_json, f"$.{RESULT_EVENT}"))
+            .join(work, work.c.id == children.c.work_id)
+            .where(children.c.work_id == work_id, current_result)
         )
         return {
+            "order": "newest_first",
             "operations": [operation_entry(item) for item in operations],
             "events": [
                 {
@@ -777,10 +841,13 @@ class Delegations:
                     "received_at": row.created_at.replace(tzinfo=UTC).isoformat(),
                     "payload": json.loads(row.payload_json).get("payload"),
                     **({"permission_id": str(row.id)} if row.kind in _REQUESTS else {}),
+                    # The native result this round's result card was settled from.
+                    **({"result": True} if row.event_id == settled_by else {}),
                 }
                 for row in rows
             ],
-            "next_cursor": rows[-1].id if len(rows) == limit else None,
+            # A string, as get_tasks declares its cursor: fed back exactly as returned.
+            "next_cursor": str(rows[-1].id) if older else None,
         }
 
 
@@ -815,6 +882,85 @@ def operation_entry(item: AgentOperationModel) -> dict[str, Any]:
             error=result.get("error"),
         )
     return {key: value for key, value in entry.items() if value is not None}
+
+
+async def result_boundary(reader: AsyncSession, work_id: str) -> int | None:
+    """The record's last event before the result its parent was given, 0 with none.
+
+    A result a native event settled ends at that event (``RESULT_EVENT``). One no
+    native event settled (a cancel, a refused input) ends at the last event stored
+    before its ``worker-result`` notice: that input row is written after every event
+    already stored and before any later one (one writer). None: no current result (none
+    published, or the parent ended a later round itself, as a release while it ran).
+    """
+    stored = (
+        await reader.execute(
+            select(func.json_extract(children.c.result_json, f"$.{RESULT_EVENT}"), result_revision)
+            .join(work, work.c.id == children.c.work_id)
+            .where(children.c.work_id == work_id, current_result)
+        )
+    ).first()
+    if stored is None:
+        return None
+    settled_by = await reader.scalar(
+        select(AgentEventModel.id)
+        .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
+        .where(AgentOperationModel.work_id == work_id, AgentEventModel.event_id == stored[0])
+    )
+    if settled_by is not None:
+        return int(settled_by)
+    published = await reader.scalar(
+        select(inputs.c.created).where(
+            inputs.c.source_key == f"worker-result:{work_id}:{stored[1]}"
+        )
+    )
+    if published is None:
+        return None
+    return int(
+        await reader.scalar(
+            select(func.coalesce(func.max(AgentEventModel.id), 0))
+            .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
+            .where(
+                AgentOperationModel.work_id == work_id,
+                AgentEventModel.created_at <= datetime.fromtimestamp(published, UTC),
+            )
+        )
+    )
+
+
+def background_tasks(facts: Sequence[Row[Any]]) -> dict[str, Any] | str:
+    """A record's native background tasks, from the task facts its executor published.
+
+    ``facts`` are the record's events in order as (id, kind, native_task JSON, a
+    completed result's background_tasks JSON). A task with a frame seen and no end
+    receipt seen is open: no claim that it ran or runs (its only frame may be a
+    ``pending`` update); an end receipt ends it without judging it. With no
+    task fact at all (Codex, ACP, an older connector) it is ``unknown``.
+    """
+    tasks: dict[str, dict[str, Any]] = {}
+    ended: set[str] = set()
+    known = False
+    for _, _, native_json, listed_json in facts:
+        if native_json is not None:
+            native = json.loads(native_json)
+            listed = [native]
+            if native.get("ended"):
+                ended.add(native["task_id"])
+        elif listed_json is not None:
+            listed = json.loads(listed_json)
+        else:
+            continue
+        known = True
+        for item in listed:
+            entry = tasks.setdefault(
+                item["task_id"],
+                {"task_id": item["task_id"], "task_type": None, "description": None},
+            )
+            for key in ("task_type", "description"):
+                entry[key] = entry[key] or item.get(key)
+    if not known:
+        return "unknown"
+    return {"open": [item for key, item in tasks.items() if key not in ended], "ended": len(ended)}
 
 
 def _session_input(

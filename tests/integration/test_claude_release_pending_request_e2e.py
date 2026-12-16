@@ -145,7 +145,7 @@ async def test_release_settles_a_pending_native_request_and_the_owner_closes(
             later = (await _inputs(bridge, control.current["id"]))[before:]
             assert not any("deny_only" in row["payload_json"] for row in later)
             async with bridge.database.read_session() as reader:
-                timeline = await Delegations(bridge.database).timeline(reader, identity, 0, 100)
+                timeline = await Delegations(bridge.database).timeline(reader, identity, None, 100)
                 answers = list(
                     await reader.scalars(
                         select(AgentOperationModel).where(

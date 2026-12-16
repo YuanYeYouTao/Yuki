@@ -28,10 +28,25 @@ children = sa.Table(
 # ended itself) keeps the revision it was really published at under this key. A new
 # result replaces ``result_json`` and drops it. Private: never shown with the result.
 PUBLISHED_REVISION = "published_revision"
+# The device event a delegation's stored result was settled from (none when no native
+# event settled it: a cancel, a refused input). Private like the revision above.
+RESULT_EVENT = "result_event"
 # The revision the stored result was published at (its ``worker-result`` notice key).
 result_revision = sa.func.coalesce(
     sa.func.json_extract(children.c.result_json, f"$.{PUBLISHED_REVISION}"),
     children.c.notified_revision,
+)
+
+
+# The stored result is the child's current one: published for its present revision, no
+# later round (a resume, a turn its native owner started) has reopened it since, and it
+# is the state the child is in. A watermark moved without a result (``watermark``) keeps
+# an earlier result: still current when the record was restored to it (a refused
+# resume), not once its parent ended a later round itself (a release while it ran).
+current_result = (
+    (children.c.notified_revision == work.c.revision)
+    & (children.c.result_json != "{}")
+    & (sa.func.json_extract(children.c.result_json, "$.state") == work.c.state)
 )
 
 

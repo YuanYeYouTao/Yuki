@@ -5,10 +5,19 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from yuki.domain.messages import ChatTool
 from yuki.runtime.subagent_repository import SubagentRepository
-from yuki.runtime.subagent_schema import PUBLISHED_REVISION
+from yuki.runtime.subagent_schema import (
+    PUBLISHED_REVISION,
+    RESULT_EVENT,
+    children,
+    current_result,
+)
 from yuki.runtime.work_queries import WorkQueries
+from yuki.runtime.work_schema_v1 import work
 
 
 def subagent_tools() -> tuple[ChatTool, ...]:
@@ -216,12 +225,33 @@ async def subtask_result(control: Any, identity: str) -> dict[str, Any] | None:
         )
     except ValueError:
         return None
+    return result_view(row["result_json"], row["archived_at"])
+
+
+async def current_record_result(reader: AsyncSession, identity: str) -> dict[str, Any] | None:
+    """A delegation record's current result, for a reader its native access admitted.
+
+    Only the result published for the record's present revision: while a later round
+    runs (a resume, a turn its native owner started) there is none yet.
+    """
+    row = (
+        await reader.execute(
+            select(children.c.result_json, children.c.archived_at)
+            .join(work, work.c.id == children.c.work_id)
+            .where(children.c.work_id == identity, current_result)
+        )
+    ).first()
+    return result_view(*row) if row is not None else None
+
+
+def result_view(result_json: str, archived_at: float | None) -> dict[str, Any] | None:
+    """A stored child result as tools show it, without its private bookkeeping."""
     result = {
         k: v
-        for k, v in json.loads(row["result_json"]).items()
-        if k not in {"cache_samples", PUBLISHED_REVISION}
+        for k, v in json.loads(result_json).items()
+        if k not in {"cache_samples", PUBLISHED_REVISION, RESULT_EVENT}
     }
-    if row["archived_at"]:
+    if archived_at:
         result["archived"] = True
     return result or None
 

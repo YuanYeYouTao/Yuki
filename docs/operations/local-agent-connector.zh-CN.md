@@ -2,7 +2,7 @@
 
 Yuki 继续运行在服务器，Codex、Claude Code 或 ACP Agent 留在用户电脑。电脑主动连接原 Yuki HTTP 服务上的 `/agents/v1/connect`，不用开放电脑入站端口，不上传原生登录文件，也不用在服务器安装 Codex。
 
-连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.5`，设备协议为 `5`。Bot 接受一段协议 `[min_connector_protocol, connector_protocol]`，范围内较旧的连接器照常连接，只用该协议已有的能力；低于下限或高于 Bot 最高协议的一端在握手时以 1008 `unsupported_connector_protocol` 被拒，连接器停在 `protocol_unsupported`，不循环重连，更新较旧的一端。Bot 改协议时先提高 `connector_protocol`、保留旧下限，等配套 Desktop 发版后再提高下限。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
+连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.6`，设备协议为 `5`。Bot 接受一段协议 `[min_connector_protocol, connector_protocol]`，范围内较旧的连接器照常连接，只用该协议已有的能力；低于下限或高于 Bot 最高协议的一端在握手时以 1008 `unsupported_connector_protocol` 被拒，连接器停在 `protocol_unsupported`，不循环重连，更新较旧的一端。Bot 改协议时先提高 `connector_protocol`、保留旧下限，等配套 Desktop 发版后再提高下限。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
 
 ## 本机完整访问
 
@@ -57,7 +57,7 @@ journal 按原 `device_id` 归属。新版本沿原初始化路径识别属于�
 安装本次构建的独立 wheel；正式包是否已发布应查发行回执，不把源码版本当成公开发行：
 
 ```sh
-python -m pip install --upgrade /path/to/yuki_agent_connector-0.10.5-py3-none-any.whl
+python -m pip install --upgrade /path/to/yuki_agent_connector-0.10.6-py3-none-any.whl
 yuki-agent-connector --version
 ```
 
@@ -265,7 +265,7 @@ stdout 新增三种行，不改变状态行的形状：
 
 `list` 与会话级 `get`（不带 operation_id）是在线只读查询：连接器从本机记录读取会话目录和历史，不经过原生 SDK 会话或权限回调，但这次调用会等设备回复，设备连接断开时随之失败。所以“不占住工作”的承诺覆盖所有改动类动作和按原 operation 的查询，不覆盖这两种在线读。查证设备重连后的回执丢失只按原 ID 进行：控制动作只在目标仍未结算或发起它的 Work 仍未结束时读回，之后保持未知回执；设备对原 ID 答 not_found 只作为这条连接上的诊断显示，连接结束即失效。
 
-Claude（连接器 0.8.0 起）每条输入用自己的 UUID 写入并开启 `--replay-user-messages`；CLI 取用这条输入时回放同一 UUID，才算接纳，prompt 返回只表示已写入（`submitted`）。prompt 只接受空闲会话，会话正执行自己发起的回合（例如后台任务完成通知）或已有输入排队时直接返回冲突。`queue` 追加一条输入，落点由 CLI 决定：它在当前回合的下一个工具边界并入（回执 `disposition: merged_into_running_turn`，只告知这条追加的去向，不转交该回合的结果、问题或控制），或在回合结束后开启新回合（`started_new_turn`，归追加它的操作）；挂起的权限请求会让它一直排着。这不是 steer：Claude 不能把输入绑定到指定回合，也不能撤回排队中的单条输入（interrupt 只停止当前回合，排队输入随后仍会执行），对排队输入的 cancel 返回 `queued_input_not_withdrawable`。行为依据 2026-11-18 在隔离目录用 Claude Code 2.1.311 做的实测；连接器启动时读取 CLI 的 `-v`，低于 2.1.311 时不声明 prompt／queue（返回 `cli_outdated` 并说明原因），查询与控制照常。子代理的帧（带 `parent_tool_use_id`）不算 CLI 自行开启的回合。还排在 CLI 里的输入，其操作被 detach 后，它开启或并入的回合不归任何操作；回合的所有接收者被 detach 后，仍挂起的权限请求转为只含元信息的无主等待。写入的 prompt 并入 CLI 自行开启、无主的回合时，该回合余下的结果归这条 prompt 的操作（`disposition: merged_into_unowned_turn`）。0.9.0 起，委派持有 SDK owner 期间 CLI 自行开启的回合归该委派的后续执行，只有 owner 被 detach 或释放之后才是无主（见下文 0.9.0 一节）。0.10.5 起 Claude 声明 `followup`：空闲时（没有回合或后续执行）SDK owner 消失，连接器向仍持有、未 detach 的 owner 操作报一条 `status: unknown`、`reason: native_sdk_connection_lost`，不指明执行。
+Claude（连接器 0.8.0 起）每条输入用自己的 UUID 写入并开启 `--replay-user-messages`；CLI 取用这条输入时回放同一 UUID，才算接纳，prompt 返回只表示已写入（`submitted`）。prompt 只接受空闲会话，会话正执行自己发起的回合（例如后台任务完成通知）或已有输入排队时直接返回冲突。`queue` 追加一条输入，落点由 CLI 决定：它在当前回合的下一个工具边界并入（回执 `disposition: merged_into_running_turn`，只告知这条追加的去向，不转交该回合的结果、问题或控制），或在回合结束后开启新回合（`started_new_turn`，归追加它的操作）；挂起的权限请求会让它一直排着。这不是 steer：Claude 不能把输入绑定到指定回合，也不能撤回排队中的单条输入（interrupt 只停止当前回合，排队输入随后仍会执行），对排队输入的 cancel 返回 `queued_input_not_withdrawable`。行为依据 2026-11-18 在隔离目录用 Claude Code 2.1.311 做的实测；连接器启动时读取 CLI 的 `-v`，低于 2.1.311 时不声明 prompt／queue（返回 `cli_outdated` 并说明原因），查询与控制照常。子代理的帧（带 `parent_tool_use_id`）不算 CLI 自行开启的回合。还排在 CLI 里的输入，其操作被 detach 后，它开启或并入的回合不归任何操作；回合的所有接收者被 detach 后，仍挂起的权限请求转为只含元信息的无主等待。写入的 prompt 并入 CLI 自行开启、无主的回合时，该回合余下的结果归这条 prompt 的操作（`disposition: merged_into_unowned_turn`）。0.9.0 起，委派持有 SDK owner 期间 CLI 自行开启的回合归该委派的后续执行，只有 owner 被 detach 或释放之后才是无主（见下文 0.9.0 一节）；输入并入这种后续执行的回合时与并入运行中回合相同（`merged_into_running_turn`，`merged_into_execution` 为该自启回合，0.10.6 起），回合的结果、请求与任务仍只归后续执行。0.10.5 起 Claude 声明 `followup`：空闲时（没有回合或后续执行）SDK owner 消失，连接器向仍持有、未 detach 的 owner 操作报一条 `status: unknown`、`reason: native_sdk_connection_lost`，不指明执行。
 
 没有任何操作或 watch 接收的原生等待（例如 CLI 为已完成后台任务自行开启的回合请求 Bash 权限）只上传元信息：工具名、请求 ID、SDK owner 连接 ID 与时间，不上传命令、路径或正文。会话查询的 `pending_unowned_requests` 列出仍待处理者，仅该电脑所属人物族可见；只能以 deny 回答（内容未上传，盲目允许等于批准看不见的命令），允许须在本机 Claude 中处理。回答绑定原 SDK owner 与仍挂起的原 callback，只消费一次。重要事件先进入服务器原回执和 Work 私有输入，再确认设备事件；同一事件重传不重复产生输入。高频 token 不作为持久进度洪流，原生完整上下文不灌入 Yuki 的公共历史。
 
@@ -274,6 +274,14 @@ operation 回执，包括没有 run 的 steer／respond／cancel／detach。它�
 投影，但不联网、不重新派发，也不要求设备在线或原人物仍启用。控制已接纳不等于原生任务
 完成；未知保留原操作 ID，已知失败仍是失败。公开查询和新效果继续核当前权限，隐私清退
 已删除的回执不从当前设备或其他操作重建。
+
+结果之后的活动与后台任务（#843）。父 Work 用 `get_tasks` 读委派记录：卡片的 `after_result` 统计父项拿到的那份结果之后到达的事件，`background` 汇总执行者公开的后台任务事实，时间线从新到旧。三种驱动能证明的不同：
+
+- Claude（连接器 0.10.6 起）：SDK 的 `task_started`／`task_progress`／`task_notification`／`task_updated` 帧作为进度上报，只带 `native_task` 下的 task ID、类型、tool_use ID、描述（SDK 给的任务描述，后台命令可能就是命令本身）、最近工具名、用量、Claude 报的状态和 `ended`（SDK 认定这条回执结束了任务），不上传输出文件、摘要或进程列表。帧按 task ID 归首帧到达时持有会话的操作：当前回合、委派的后续执行，或空闲时的 owner 操作；该操作已 detach 时丢弃。CLI 在我们的输入尚未被取用时自行开始的回合（或只报了 running、尚未取用输入）没有确定的持有者，其间首次出现的任务不归任何操作。任务帧可以晚于所在后续回合的结果，它只送达已登记的后续操作：连接器不因此重新登记已结束的后续操作，Bot 也不为它新开后续操作。回合结果附 `background_tasks`，列出归本回合、到回合结束仍未见结束回执的任务，空列表表示没有。驱动只报告见过的帧：能证明的是 CLI 报过这个 task ID、收到过结束回执及 Claude 报的结束状态；只见过 `pending` 等非结束帧的任务不说明它执行过，未见回执的任务只是 open，不声称仍在运行，CLI 退出或 SDK 连接丢失后它会一直 open。连接器只在 SDK owner 存活期间按 task ID 记住任务的归属与描述，进程结束后即释放。
+- ACP：协议没有后台任务概念。已结束回合之后的文字记入原时间线（0.10.4），计入 `after_result`；`background` 为 `unknown`。
+- Codex 与 0.10.6 之前的连接器：不公开后台任务，`background` 为 `unknown`；结果之后若还有事件，同样只计入 `after_result`。
+
+这些事实都是普通进度：不唤醒父 Work，不改委派结算，原生的 `failed` 等结束状态只说明那个任务，不说明委派失败。
 
 设备撤销后，已有长连接也不能继续接纳新效果；已发生的原回执仍按事实保留。配对、在线、目录、原生接纳、执行终态、Work 完成和聊天送达是分别核对的事实。
 
@@ -302,6 +310,12 @@ python -m pytest tests/integration/test_local_codex_bridge_live.py -q -s
 
 2026-10-23 在 Windows 上以 `codex-cli 0.163.0` 和连接器 `0.1.0` 完成一次真实模型全链路验收：原生审批经内部问题 ID 回答，隔离目录写入和读回各有一条成功命令回执，最终标记与文件内容一致，原执行终态进入原 Work 的 continuation；测试通过，耗时 34.98 秒。9 条重要事件中含 3 条工具回执，其中首次沙盒执行失败、随后精确授权后的写入与读回成功，失败事实仍保留。该次缓存字段未提供，记录为 unknown。测试只归档自己的新原生会话，未停止用户 daemon；这份记录不涵盖生产上线、真实 QQ 投递、Claude 付费执行或其他 OS 的实机服务验收。
 
+
+## 0.10.6 Claude 后台任务帧归原回合（#843）
+
+协议仍为 5，不加能力声明。Claude 驱动把 SDK 的四种 task 帧作为进度上报，只带 `native_task` 下的结构化字段（含 `ended`），按首帧到达时持有会话的操作归属，结果附 `background_tasks`（见上文“状态、断线与原执行”）。后续回合结果之后的任务帧不再让连接器重新登记该后续操作，实例改配置时旧驱动能按时停下。排队输入并入已归后续执行的自启回合时只得到并入回执，结果与请求不再双投。SDK owner 结束后不再保留任务描述。旧 Bot 把它们当普通进度保存；Codex、ACP 驱动不变。
+
+验证：[`test_claude_native_tasks.py`](../../packages/yuki-agent-connector/tests/test_claude_native_tasks.py) 用真实 SDK 解析与确定性 transport，覆盖回合内外、CLI 自行开启的后续回合、排队并入（含并入已持有的后续回合）、输入未取用或已 detach 时的无主回合、SDK 退出后释放任务记录、detach 后丢弃与不上传的字段，产物 `test-results/connector-stability/claude-native-<场景>.json`（5 份）。Bot 侧见 [`test_claude_observability_e2e.py`](../../tests/integration/test_claude_observability_e2e.py)（真实 Bot、连接器与 Claude 驱动，CLI 为确定性 stream-json 对端）、[`test_external_agent_observability_e2e.py`](../../tests/integration/test_external_agent_observability_e2e.py)、[`test_delegation_result_review_e2e.py`](../../tests/integration/test_delegation_result_review_e2e.py) 与 [`test_acp_connector_delegation_e2e.py`](../../tests/integration/test_acp_connector_delegation_e2e.py)，产物 `test-results/external-agent-observability/<执行者>-<场景>.json`。未用真实 Claude 账户或付费模型。
 
 ## 0.10.5 Claude 声明 followup，空闲 owner 消失时告知持有者（#844）
 
