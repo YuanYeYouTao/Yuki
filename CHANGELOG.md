@@ -8,6 +8,8 @@ See the [4.1.0 release notes](docs/releases/v4.1.0.en.md) and [upgrade guide](do
 
 ### 开发记录
 
+- SQLite 语句被取消后，连接关闭前先释放 SQLAlchemy 游标，让未结束的写事务随连接关闭而回滚。修复 Bot 停机时连接器断线收尾遇到写锁、活动工具批次被取消后 Work 无法写入恢复记录的问题。无需迁移。
+- A cancelled SQLite statement could retain a write lock after connection shutdown. Closing SQLAlchemy cursors first lets SQLite roll back the unfinished transaction, so connector shutdown and Work recovery after tool batch cancellation can finish their writes. No migration is required.
 - 父任务被子项提问提前唤醒后，可以从 `get_tasks(id)` 复制带时区的 `at`，按原到期时间再次等待。每个可表示的 `time_due` 保留微秒和原 `due`，超出日期范围时仍可读取 `due`。调度、工具声明和存储不变。
 - After a subtask wakes its parent early, the parent can copy a time from `get_tasks(id)` into a new wait. Each representable `time_due` keeps its original `due` and adds a timezone-aware `at` with microsecond precision. Out-of-range values keep `due` alone. Scheduling, tool declarations and storage are unchanged.
 - Bot 接受一段本机连接器设备协议，不再一次硬切（#825）：握手此前要求协议号与 Bot 完全相等，Bot 一改协议，所有电脑在 Desktop 发版、用户点击「更新连接器」之前都连不上。现在 Bot 接受 `[MIN_CONNECTOR_PROTOCOL, CONNECTOR_PROTOCOL]`（目前都是 5），范围内的旧连接器照常连接；低于下限或高于上限才以 1008 `unsupported_connector_protocol` 拒绝，连接器照旧停在 `protocol_unsupported`。`GET /agents/v1/devices` 增 `min_connector_protocol`，供 Desktop 判断是否提示更新；连接器 runtime 的 `manifest.json` 协议号改读 `PROTOCOL_VERSION`。连接器协议与版本不变；无迁移、无配置。

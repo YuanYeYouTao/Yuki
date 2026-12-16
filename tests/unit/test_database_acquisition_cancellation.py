@@ -9,6 +9,7 @@ from sqlalchemy import text
 
 from yuki.persistence.database import Database
 from yuki.persistence.schema_guard import require_canonical_schema
+from yuki.persistence.sqlite_connection import CursorClosingConnection
 
 
 async def test_cancelled_connector_closes_the_connection_returned_by_its_thread(
@@ -19,13 +20,13 @@ async def test_cancelled_connector_closes_the_connection_returned_by_its_thread(
     closed = []
     connect = sqlite3.connect
 
-    class Connection(sqlite3.Connection):
+    class Connection(CursorClosingConnection):
         def close(self):
             closed.append(self)
             return super().close()
 
     def blocked_connect(*args, **kwargs):
-        connection = connect(*args, **kwargs, factory=Connection)
+        connection = connect(*args, **kwargs | {"factory": Connection})
         native.append(connection)
         entered.set()
         assert release.wait(5)
@@ -190,13 +191,13 @@ async def test_invalidated_native_driver_is_closed_and_replaced(tmp_path, monkey
     connect = sqlite3.connect
     native, closed = [], []
 
-    class Connection(sqlite3.Connection):
+    class Connection(CursorClosingConnection):
         def close(self):
             closed.append(self)
             return super().close()
 
     def instrumented_connect(*args, **kwargs):
-        connection = connect(*args, **kwargs, factory=Connection)
+        connection = connect(*args, **kwargs | {"factory": Connection})
         native.append(connection)
         return connection
 
