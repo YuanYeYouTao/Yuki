@@ -30,6 +30,7 @@ from yuki.external_agents.repository import (
     CONTROLS,
     AgentRepository,
     CatalogSuperseded,
+    RetirementSuperseded,
     encode,
     session_observation,
 )
@@ -1724,6 +1725,8 @@ class ExternalAgentService:
         prefix = base[: 256 - len(connection) - 1]
         attempt = connection
         async with self.database.read_session() as reader:
+            # A local refusal before writing says nothing about an older write.
+            # Keep NULL (no receipt) and the connector's own refusals.
             last = await reader.scalar(
                 select(AgentOperationModel)
                 .where(
@@ -1731,11 +1734,14 @@ class ExternalAgentService:
                     AgentOperationModel.action == "cancel",
                     func.json_extract(AgentOperationModel.source_json, "$.source_cleanup")
                     == source,
+                    func.json_extract(AgentOperationModel.result_json, "$.error").is_distinct_from(
+                        "source_or_connection_changed_before_dispatch"
+                    ),
                 )
                 .order_by(AgentOperationModel.created_at.desc())
                 .limit(1)
             )
-            if last and _refusal_code(last) != "source_or_connection_changed_before_dispatch":
+            if last:
                 result = json.loads(last.result_json or "{}")
                 if result.get("executed") is not False and result.get("admitted") is not False:
                     # Sent but unanswered or accepted: protocol 5 retransmits the
@@ -1775,10 +1781,10 @@ class ExternalAgentService:
                         return None
                 # Recovery can happen on the same socket. Key the next attempt to
                 # the one it supersedes, including when the original ID was long.
-                attempt = last.id
-        token = uuid5(NAMESPACE_URL, f"{base}:{attempt}")
-        identity = f"{prefix}:{token}"
-        return None if last and last.id == identity else identity
+                attempt = f"{connection}:{last.id}"
+            token = uuid5(NAMESPACE_URL, f"{base}:{attempt}")
+            identity = f"{prefix}:{token}"
+            return None if await reader.get(AgentOperationModel, identity) else identity
 
     async def cleanup_tasks(  # noqa: C901
         self, tasks: Any, operation_id: str, *, purge: bool = False
@@ -1939,7 +1945,10 @@ class ExternalAgentService:
         )
 
         async def retire(identity: str) -> None:
-            await self.cleanup_tasks([identity], f"external-retire:{identity}")
+            try:
+                await self.cleanup_tasks([identity], f"external-retire:{identity}")
+            except RetirementSuperseded:
+                return
 
         after: str | None = None
         while True:

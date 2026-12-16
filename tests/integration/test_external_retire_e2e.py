@@ -4,6 +4,9 @@ Fail if an offline scan registers anything, if a new socket, an unrelated SDK ow
 a task frame or a restart retries a refusal/unknown/admission, or if a real recovery
 is ignored. A late terminal belongs only to the original run. Exercise pre-upgrade
 control IDs and receipts, including an unanswered write, with no new server state.
+
+Review: a newer pre-write refusal cannot hide a previous unanswered write. Native
+completion can also overtake the scan before registration or before sending.
 """
 
 import asyncio
@@ -77,9 +80,10 @@ async def _scan(bridge, operation, phase, trace):
     return len(controls), len(actual), run.status
 
 
-async def _history(bridge, operation):
+async def _history(bridge, operation, *, prewrite=False):
     # Shape used by the old connection-keyed producer. A lost receipt, then a refusal.
-    for result in (None, {"error": {"code": "not_live"}, "executed": False, "admitted": False}):
+    refusal = "source_or_connection_changed_before_dispatch" if prewrite else {"code": "not_live"}
+    for result in (None, {"error": refusal, "executed": False, "admitted": False}):
         cleanup = f"external-retire:{operation.id}"
         identity = f"{cleanup}:{operation.id}:cancel:{uuid4()}"
         await bridge.service.repository.prepare(
@@ -217,6 +221,42 @@ async def test_reconnect_and_retire_original(bridge, case, monkeypatch):
         assert trace[-1]["completion"]["status"] == "cancelled"
         assert (await _row(bridge, parent))["state"] == "cancelled"
         assert await _inputs(bridge, parent) == original_inputs
+    finally:
+        await peer.close()
+        OUTPUT.mkdir(parents=True, exist_ok=True)
+        (OUTPUT / f"{case}.json").write_text(json.dumps(trace, indent=2), encoding="utf-8")
+
+
+@pytest.mark.parametrize("case", ["mixed", "ended-before-registration", "ended-before-write"])
+async def test_retirement_keeps_the_original_outcome(bridge, case, monkeypatch):
+    peer = await NativeComputer(bridge).start()
+    trace = []
+    try:
+        instance, session = await directory(bridge)
+        async with accepted_work(bridge) as control:
+            _, op = await _delegate(bridge, control, instance, session)
+        async with bridge.database.immediate_session() as writer:
+            await manage_work(writer, control.current["id"], control.current["revision"], "cancel")
+        await _history(bridge, op, prewrite=case == "mixed")
+        if case == "mixed":
+            assert await _scan(bridge, op, case, trace) == (2, 0, "waiting")
+            return
+
+        await peer.event(op.id, "progress", {"status": "running"})
+        prepare = bridge.service.repository.prepare
+
+        async def finish_during_cleanup(**kwargs):
+            if case == "ended-before-registration":
+                await peer.event(op.id, "completed", {"status": "completed"})
+            result = await prepare(**kwargs)
+            if case == "ended-before-write":
+                await peer.event(op.id, "completed", {"status": "completed"})
+            return result
+
+        monkeypatch.setattr(bridge.service.repository, "prepare", finish_during_cleanup)
+        registered = 2 if case == "ended-before-registration" else 3
+        assert await _scan(bridge, op, case, trace) == (registered, 0, "completed")
+        assert trace[-1]["completion"]["status"] == "succeeded"
     finally:
         await peer.close()
         OUTPUT.mkdir(parents=True, exist_ok=True)

@@ -109,6 +109,35 @@ class CatalogSuperseded(Exception):
     """The connection owning a prepared catalog was replaced before publication."""
 
 
+class RetirementSuperseded(Exception):
+    """Maintenance no longer has the waiting native target it read."""
+
+
+async def _retirement_current(
+    session: AsyncSession, source: dict[str, Any], command: dict[str, Any], session_id: str | None
+) -> bool:
+    arguments = command.get("arguments", {})
+    target = arguments.get("operation_id")
+    if source.get("source_cleanup") != f"external-retire:{target}":
+        return True
+    # A final receipt, release or transition from queue to turn can overtake
+    # preparation. The next maintenance pass reads any new target from scratch.
+    current = await session.scalar(
+        select(AgentOperationModel.id)
+        .join(SandboxTaskRunModel, SandboxTaskRunModel.request_id == AgentOperationModel.id)
+        .where(
+            AgentOperationModel.id == target,
+            AgentOperationModel.session_id == session_id,
+            AgentOperationModel.detached_at.is_(None),
+            AgentOperationModel.native_execution_id == command.get("execution_id"),
+            func.json_extract(AgentOperationModel.result_json, "$.queued_submission_id")
+            == arguments.get("queued_submission_id"),
+            SandboxTaskRunModel.status == "waiting",
+        )
+    )
+    return current is not None
+
+
 class AgentRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -577,6 +606,10 @@ class AgentRepository:
                     raise ValueError("external_agent_request_conflict")
                 return existing, False
             await self.identity.require_device(session, instance.device_id)
+            if action == "cancel" and not await _retirement_current(
+                session, source, command, session_id
+            ):
+                raise RetirementSuperseded
             if lease is not None:
                 await WorkRepository(self.database)._assert_lease(session, lease)
                 owner = (
@@ -1248,7 +1281,12 @@ class AgentRepository:
             if row.detached_at is not None:
                 return False
             if row.work_id is None:
-                return True
+                return row.action != "cancel" or await _retirement_current(
+                    reader,
+                    json.loads(row.source_json),
+                    json.loads(row.command_json),
+                    row.session_id,
+                )
             owner = await reader.scalar(
                 select(work.c.id)
                 .join(
