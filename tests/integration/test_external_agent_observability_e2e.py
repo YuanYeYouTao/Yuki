@@ -22,7 +22,9 @@ call. Failure cases written before the implementation:
   ``completed`` event. A cancelled record whose native owner then starts a turn by
   itself (the record stays cancelled) hides that turn's events after its own
   completed; a resumed run cancelled without a native result counts its events from
-  before the cancel card as after the result;
+  before the cancel card as after the result; a result no native event settled (a
+  cancel right after a resume) marks the previous turn's completed as the result and
+  drops the real result card from ``get_tasks``;
 - O7 late frame: a task frame naming a self-started turn whose operation was never
   registered (its first events were refused) opens that follow-up, reopens and
   settles the record again and wakes the parent with a second result;
@@ -274,7 +276,25 @@ async def test_after_result_starts_at_the_result_the_parent_was_given(bridge):
             )
             assert stop.ok, stop
             await settled(bridge)
-            resumed_card = (await read(control, resumed, "resumed"))["card"]
+            resumed_view = await read(control, resumed, "resumed")
+            resumed_card = resumed_view["card"]
+            # (5) Cancelled right after a resume, before any native event of that run.
+            quick, quick_op = await _delegate(bridge, control, instance, key="q", cwd="/q")
+            await _set_state(bridge, parent, "waiting_external")
+            await computer.event(quick_op.id, "completed", {"status": "completed", "text": "old"})
+            await settled(bridge)
+            await _set_state(bridge, parent, "running")
+            again = await control.tool_outcome(
+                "manage_task", {"action": "resume", "id": quick, "text": "more"}, "resume-q"
+            )
+            assert again.ok, again
+            await settled(bridge)
+            stop = await control.tool_outcome(
+                "manage_task", {"action": "cancel", "id": quick}, "cancel-q"
+            )
+            assert stop.ok, stop
+            await settled(bridge)
+            quick_view = await read(control, quick, "quick")
             parent_inputs = reasons(await _inputs(bridge, parent))
         first_page = fresh["timeline"]["events"]
         write(
@@ -300,6 +320,12 @@ async def test_after_result_starts_at_the_result_the_parent_was_given(bridge):
                 },
                 "parent_inputs": parent_inputs,
                 "late_frame_for_unregistered_followup": late_frame,
+                "cancelled_before_any_event": {
+                    "marked": [
+                        e["kind"] for e in quick_view["timeline"]["events"] if e.get("result")
+                    ],
+                    "result_state": (quick_view.get("result") or {}).get("state"),
+                },
             },
         )
         assert late_frame == {"inputs_added": 0, "record_state": "completed", "operations": 1}
@@ -324,6 +350,11 @@ async def test_after_result_starts_at_the_result_the_parent_was_given(bridge):
         assert resumed_card["state"] == "cancelled"
         assert resumed_card["after_result"] == {"events": 0}
         assert resumed_card["status_line"] == "Local Codex 已结束"
+        assert not any(e.get("result") for e in resumed_view["timeline"]["events"])
+        assert resumed_view["result"]["state"] == "cancelled"
+        # No native event settled the cancel: the old turn's completed is not the result.
+        assert not any(e.get("result") for e in quick_view["timeline"]["events"])
+        assert quick_view["result"]["state"] == "cancelled"
     finally:
         await computer.close()
 
