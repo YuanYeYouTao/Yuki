@@ -18,6 +18,17 @@ call. Failure cases written before the implementation:
   counted again;
 - after_result: counts events before the record's last result, or is shown for a
   record that is still running; the status line hides activity after the result;
+- after_result boundary: it is the result the parent was given, not the last
+  ``completed`` event. A cancelled record whose native owner then starts a turn by
+  itself (the record stays cancelled) hides that turn's events after its own
+  completed; a resumed run cancelled without a native result counts its events from
+  before the cancel card as after the result;
+- O7 late frame: a task frame naming a self-started turn whose operation was never
+  registered (its first events were refused) opens that follow-up, reopens and
+  settles the record again and wakes the parent with a second result;
+- O17 duplicate: right after a result the first page already holds the settling
+  event (the result's full text) and ``result`` repeats it; the settling event is
+  not marked, so a reader cannot tell which event the result came from;
 - O18: progress (including ``native_task`` frames, before or after the result) makes
   the parent's model run; the result makes it run more than once (one activation).
 
@@ -31,7 +42,12 @@ from uuid import uuid4
 
 from tests.integration.test_desktop_native_work_fixture import eventually
 from tests.integration.test_desktop_native_work_fixture import native_app as native_app
-from tests.integration.test_external_agent_bridge import NativeComputer, accepted_work, directory
+from tests.integration.test_external_agent_bridge import (
+    NativeComputer,
+    accepted_work,
+    directory,
+    settled,
+)
 from tests.integration.test_external_agent_bridge import bridge as bridge
 from tests.integration.test_external_agent_delegation import _delegate, _inputs, _row, _set_state
 from tests.support.desktop_native_work_fixture import DesktopNativeWorkScenario
@@ -52,8 +68,8 @@ def task(frame: str, task_id: str, **fields: Any) -> dict[str, Any]:
     return {"native_task": {"frame": frame, "task_id": task_id, **fields}}
 
 
-async def read(control, record: str, key: str) -> dict[str, Any]:
-    view = await control.tool_outcome("get_tasks", {"id": record}, key)
+async def read(control, record: str, key: str, **extra: Any) -> dict[str, Any]:
+    view = await control.tool_outcome("get_tasks", {"id": record, **extra}, key)
     assert view.ok, view
     return view.data
 
@@ -98,7 +114,7 @@ async def test_unknown_and_empty_background_differ_and_late_facts_never_wake(bri
             # O10: the native agent repeats the start (a new event, same task).
             await computer.event(claude_op.id, "progress", started)
             await computer.event(
-                claude_op.id, "progress", task("updated", "late-1", status="failed")
+                claude_op.id, "progress", task("updated", "late-1", status="failed", ended=True)
             )
             late_codex = (await read(control, codex, "codex-late"))["card"]
             late_claude = (await read(control, claude, "claude-late"))["card"]
@@ -144,6 +160,170 @@ async def test_unknown_and_empty_background_differ_and_late_facts_never_wake(bri
         # O6/O18: one card per result; nothing after the results woke the parent.
         assert parent_inputs == ["worker-result", "worker-result"]
         assert parent_row["state"] == "waiting_external"
+    finally:
+        await computer.close()
+
+
+async def self_started(
+    computer, owner: str, execution: str, kind: str, payload, *, ended: bool = False
+) -> None:
+    """A turn the native agent started inside the held owner (Claude's follow-up keys).
+
+    ``ended``: the connector journal already holds that turn's result.
+    """
+    computer.sequence += 1
+    key = f"followup:{owner}:{execution}"
+    state = {
+        **computer.results.get(key, {}),
+        **payload,
+        "session_id": computer.native_session,
+        "execution_id": execution,
+        "pending": kind != "completed" and not ended,
+        "state_sequence": computer.sequence,
+        **({"status": "completed"} if ended else {}),
+    }
+    computer.results[key] = state
+    event = {
+        "type": "event",
+        "event_id": str(uuid4()),
+        "instance_id": computer.local_id,
+        "operation_id": None,
+        "owner_operation_id": owner,
+        "followup_execution": execution,
+        "session_id": computer.native_session,
+        "execution_id": execution,
+        "kind": kind,
+        "payload": payload,
+        "sequence": computer.sequence,
+        "operation_state": state,
+    }
+    await computer.socket.send(json.dumps(event))
+    assert await computer.acknowledged.get() == event["event_id"]
+
+
+async def test_after_result_starts_at_the_result_the_parent_was_given(bridge):
+    """after_result boundary, O7 late frame, O17 duplicate."""
+    computer = await NativeComputer(bridge).start()
+    try:
+        instance, session_id = await directory(bridge)
+        async with accepted_work(bridge) as control:
+            parent = control.current["id"]
+            # (1) Settled by a native result: the settling event is marked and the
+            # first page already holds it, so ``result`` is not repeated.
+            done, done_op = await _delegate(bridge, control, instance, key="done", cwd="/d")
+            await _set_state(bridge, parent, "waiting_external")
+            await computer.event(done_op.id, "progress", {"text": "work"})
+            settling = await computer.event(
+                done_op.id, "completed", {"status": "completed", "text": "full result text"}
+            )
+            fresh = await read(control, done, "fresh")
+            for index in range(8):
+                await computer.event(done_op.id, "progress", {"text": f"late {index}"})
+            paged = await read(control, done, "paged")
+            # (4) A task frame for a follow-up turn never registered on this record.
+            before = reasons(await _inputs(bridge, parent))
+            await self_started(
+                computer,
+                done_op.id,
+                "never-opened",
+                "progress",
+                task("updated", "x-1", status="completed", ended=True),
+                ended=True,
+            )
+            await settled(bridge)
+            late_frame = {
+                "inputs_added": len(reasons(await _inputs(bridge, parent))) - len(before),
+                "record_state": (await _row(bridge, done))["state"],
+                "operations": len((await read(control, done, "late"))["timeline"]["operations"]),
+            }
+            # (2) Cancelled by the parent; its owner then starts a turn by itself.
+            cancelled, op = await _delegate(
+                bridge, control, instance, session_id, key="cancelled", cwd="/c"
+            )
+            await _set_state(bridge, parent, "waiting_external")
+            await computer.event(op.id, "progress", {"text": "work"})
+            stop = await control.tool_outcome(
+                "manage_task", {"action": "cancel", "id": cancelled}, "cancel"
+            )
+            assert stop.ok, stop
+            await settled(bridge)
+            await computer.event(op.id, "completed", {"status": "cancelled", "text": "stopped"})
+            await settled(bridge)
+            for text in ("bg 1", "bg 2", "bg 3"):
+                await self_started(computer, op.id, "f1", "progress", {"text": text})
+            await self_started(computer, op.id, "f1", "completed", {"status": "completed"})
+            await settled(bridge)
+            followed = await read(control, cancelled, "followed")
+            cancelled_state = (await _row(bridge, cancelled))["state"]
+            # (3) A resumed run cancelled before any native result.
+            resumed, resumed_op = await _delegate(bridge, control, instance, key="r", cwd="/r")
+            await _set_state(bridge, parent, "waiting_external")
+            await computer.event(resumed_op.id, "completed", {"status": "completed", "text": "A"})
+            await settled(bridge)
+            await _set_state(bridge, parent, "running")
+            again = await control.tool_outcome(
+                "manage_task", {"action": "resume", "id": resumed, "text": "also B"}, "resume"
+            )
+            assert again.ok, again
+            await settled(bridge)
+            second = [c for c in computer.commands if c["action"] in ("prompt", "queue")][-1]
+            for text in ("b1", "b2", "b3"):
+                await computer.event(second["id"], "progress", {"text": text})
+            stop = await control.tool_outcome(
+                "manage_task", {"action": "cancel", "id": resumed}, "cancel-resumed"
+            )
+            assert stop.ok, stop
+            await settled(bridge)
+            resumed_card = (await read(control, resumed, "resumed"))["card"]
+            parent_inputs = reasons(await _inputs(bridge, parent))
+        first_page = fresh["timeline"]["events"]
+        write(
+            "result-boundary",
+            {
+                "fresh": {
+                    "first_page": [[e["kind"], e.get("result", False)] for e in first_page],
+                    "result_present": "result" in fresh,
+                },
+                "paged": {
+                    "after_result_events": paged["card"]["after_result"]["events"],
+                    "result_present": "result" in paged,
+                },
+                "cancelled_then_self_started": {
+                    "state": cancelled_state,
+                    "status_line": followed["card"]["status_line"],
+                    "after_result_events": followed["card"]["after_result"]["events"],
+                },
+                "resumed_then_cancelled": {
+                    "state": resumed_card["state"],
+                    "status_line": resumed_card["status_line"],
+                    "after_result_events": resumed_card["after_result"]["events"],
+                },
+                "parent_inputs": parent_inputs,
+                "late_frame_for_unregistered_followup": late_frame,
+            },
+        )
+        assert late_frame == {"inputs_added": 0, "record_state": "completed", "operations": 1}
+        marked = [e for e in first_page if e.get("result")]
+        assert [e["kind"] for e in marked] == ["completed"]
+        assert marked[0]["payload"]["text"] == "full result text"
+        assert settling["payload"]["text"] == "full result text"
+        assert "result" not in fresh
+        assert fresh["card"]["after_result"] == {"events": 0}
+        # Eight later events push the settling one off the first page: ``result``
+        # is then the only place the result is readable without paging.
+        assert paged["card"]["after_result"] == {"events": 8}
+        assert not any(e.get("result") for e in paged["timeline"]["events"])
+        assert paged["result"]["text"]
+        # The owner's own turn after the cancel is activity after the result.
+        assert cancelled_state == "cancelled"
+        assert followed["card"]["after_result"] == {"events": 5}
+        assert followed["card"]["status_line"] == "Local Codex 本轮已结束，之后收到 5 条进展"
+        assert not any(e.get("result") for e in followed["timeline"]["events"])
+        assert followed["result"]["state"] == "cancelled"
+        # Events of the cancelled run came before its cancel card.
+        assert resumed_card["state"] == "cancelled"
+        assert resumed_card["after_result"] == {"events": 0}
+        assert resumed_card["status_line"] == "Local Codex 已结束"
     finally:
         await computer.close()
 
@@ -210,7 +390,7 @@ async def test_task_frames_never_run_the_parent_model_and_the_result_runs_it_onc
         ),
         task("progress", "agent-1", last_tool_name="Grep", usage={"tool_uses": 1}),
         # A nested native status: never a lost executor, never a wake.
-        task("updated", "bash-1", status="failed"),
+        task("updated", "bash-1", status="failed", ended=True),
     ]
     for payload in frames:
         await f.peer.event(prompt["id"], "progress", payload)
@@ -234,7 +414,7 @@ async def test_task_frames_never_run_the_parent_model_and_the_result_runs_it_onc
     output = tool_output(captured[read_at + 1][0])
     for payload in (
         task("progress", "agent-1", last_tool_name="Edit"),
-        task("notification", "agent-1", status="completed"),
+        task("notification", "agent-1", status="completed", ended=True),
     ):
         await f.peer.event(prompt["id"], "progress", payload)
     late = await eventually(facts, lambda v: len(v["events"]) >= len(progressed["events"]) + 3)

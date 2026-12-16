@@ -23,6 +23,9 @@ SDK 0.2.172 ``TaskStartedMessage``/``TaskProgressMessage``/``TaskNotificationMes
   for the running prompt's result;
 - O10: a repeated ``task_started`` or a second terminal frame (``task_updated`` then
   ``task_notification``) moves the task to another operation, or reopens it;
+- O20: the CLI starts a turn by itself while an input of ours is still queued (the
+  turn has no owner): a task it starts before that input is taken up is filed under
+  the previous owner, whose turn had ended;
 - O13: after its owner is detached, a task's frames reach the next owner of the same
   SDK process (or anyone);
 - O19: ``output_file`` or the notification ``summary`` leaves this computer.
@@ -41,6 +44,7 @@ from test_claude_driver import _driver, _result, _until_finished
 Events = asyncio.Queue[tuple[str, dict[str, Any]]]
 ALLOWED = {
     "frame",
+    "ended",
     "task_id",
     "task_type",
     "tool_use_id",
@@ -193,6 +197,7 @@ async def test_task_frames_follow_the_turn_that_started_them(
                 "frame": "notification",
                 "task_id": "quick-1",
                 "status": "completed",
+                "ended": True,
                 "tool_use_id": "toolu-quick-1",
                 "usage": USAGE,
             },
@@ -239,11 +244,12 @@ async def test_task_frames_follow_the_turn_that_started_them(
                 "last_tool_name": "Grep",
                 "usage": USAGE,
             },
-            {"frame": "updated", "task_id": "agent-1", "status": "killed"},
+            {"frame": "updated", "task_id": "agent-1", "status": "killed", "ended": True},
             {
                 "frame": "notification",
                 "task_id": "agent-1",
                 "status": "stopped",
+                "ended": True,
                 "tool_use_id": "toolu-agent-1",
                 "usage": USAGE,
             },
@@ -314,7 +320,12 @@ async def test_tasks_of_a_self_started_turn_belong_to_its_follow_up(
         assert kind == "progress" and late["operation_id"] is None
         assert late["owner_operation_id"] == "owner"
         assert late["followup_execution"] == "self-turn"
-        assert native(late) == {"frame": "updated", "task_id": "follow-1", "status": "completed"}
+        assert native(late) == {
+            "frame": "updated",
+            "task_id": "follow-1",
+            "status": "completed",
+            "ended": True,
+        }
     finally:
         await asyncio.wait_for(driver.stop(), 3)
 
@@ -448,5 +459,50 @@ async def test_frames_of_a_detached_owners_task_reach_nobody(
         kind, completed = await next_event(events)
         assert kind == "completed" and completed["operation_id"] == "b"
         assert completed["payload"]["background_tasks"] == []
+    finally:
+        await asyncio.wait_for(driver.stop(), 3)
+
+
+@pytest.mark.asyncio
+async def test_a_task_of_an_ownerless_turn_reaches_no_previous_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """O20."""
+    driver, transports, events = await _driver(tmp_path, monkeypatch)
+    try:
+        opened = await driver.execute(
+            {"id": "x", "action": "prompt", "arguments": {"prompt": "work"}}
+        )
+        session_id = opened["session_id"]
+        await next_event(events)
+        transport = transports[0]
+        await transport.incoming.put(_result(session_id, "x done"))
+        await _until_finished(events)
+        transport.echo = False
+        await driver.execute(
+            {
+                "id": "y",
+                "action": "prompt",
+                "session_id": session_id,
+                "arguments": {"prompt": "next"},
+            }
+        )
+        # The CLI starts a turn by itself before taking up y.
+        await transport.incoming.put(
+            {
+                "type": "system",
+                "subtype": "session_state_changed",
+                "state": "running",
+                "uuid": "own-turn",
+                "session_id": session_id,
+            }
+        )
+        await transport.incoming.put(started(session_id, "early", "local_bash", "Early"))
+        # y is taken up into that turn; its text is the sync point.
+        await transport.take_up()
+        await transport.incoming.put(assistant(session_id, "y working"))
+        seen = await until_text(events, "y working")
+        assert task_events(seen) == [], seen
+        assert {value["operation_id"] for _, value in seen} == {"y"}, seen
     finally:
         await asyncio.wait_for(driver.stop(), 3)

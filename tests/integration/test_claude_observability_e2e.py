@@ -15,7 +15,8 @@ SDK 0.2.172 parser into the real driver, journal, device socket, Bot settlement 
   disappears; it stays "started, no end receipt";
 - O3: a task started and ended before the result is listed as open;
 - O7: a task started inside the self-started turn is not filed under that follow-up,
-  or its frame after the follow-up's result moves elsewhere;
+  or its frame after the follow-up's result moves elsewhere or registers the ended
+  follow-up in the connector again (its driver could then never stop);
 - O10: a repeated task frame counts the task twice or wakes the parent;
 - O12: the SDK exits with a task still open: the task is closed or judged, or the
   record is failed or dispatched again, instead of "executor lost" with the task open;
@@ -284,7 +285,17 @@ async def test_claude_background_tasks_stay_on_the_record_that_started_them(
             assert parent_after == ["worker-result"]
             assert first_card["state"] == "completed"
             assert first_card["after_result"]["events"] == 2
-            assert first_card["after_result"]["first_cursor"] == after[-2]["id"]
+            # The result card that woke the parent names the tasks still open then.
+            [woke] = await _inputs(bridge, parent)
+            notice = json.loads(json.loads(woke["payload_json"])["text"])
+            assert json.loads(notice["text"])["background_tasks"] == [
+                {
+                    "task_id": "agent-1",
+                    "task_type": "local_agent",
+                    "description": "Explore the repository",
+                },
+                {"task_id": "bash-1", "task_type": "local_bash", "description": "Watch the build"},
+            ]
             assert first_card["background"] == {
                 "open": [
                     {
@@ -305,16 +316,19 @@ async def test_claude_background_tasks_stay_on_the_record_that_started_them(
                 "frame": "notification",
                 "task_id": "agent-1",
                 "status": "completed",
+                "ended": True,
                 "tool_use_id": "toolu-agent-1",
                 "usage": USAGE,
             }
             assert paging["to_newest"] == 1
             assert sorted(paging["cursors"]) == [item["id"] for item in after]
             assert len(set(paging["cursors"])) == len(paging["cursors"])
-            # O17: this turn's result is readable without paging.
-            assert view.data["result"]["state"] == "completed"
-            assert "first turn done" in view.data["result"]["text"]
-            assert "checkpoint" not in view.data["result"]
+            # O17: this turn's result is readable without paging: its native result is
+            # on the first page, marked, so the result card is not repeated beside it.
+            [settled_by] = [item for item in first_page["events"] if item.get("result")]
+            assert settled_by["kind"] == "completed"
+            assert "first turn done" in json.dumps(settled_by["payload"])
+            assert "result" not in view.data
             # O19
             assert "secret summary" not in json.dumps(view.data)
             assert "/Users/someone" not in json.dumps(after)
@@ -345,6 +359,9 @@ async def test_claude_background_tasks_stay_on_the_record_that_started_them(
             followup = next(
                 item["operation_id"] for item in final_events if item["operation_id"] != prompt
             )
+            # O7: a task frame arriving after the follow-up's result does not hold the
+            # follow-up open in the connector (it would keep the old driver from stopping).
+            assert followup not in connector.operations, sorted(connector.operations)
             owners = {
                 (item["payload"].get("native_task") or {}).get("task_id"): item["operation_id"]
                 for item in final_events
