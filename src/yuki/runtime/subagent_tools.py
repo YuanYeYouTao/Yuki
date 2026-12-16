@@ -5,10 +5,14 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from yuki.domain.messages import ChatTool
 from yuki.runtime.subagent_repository import SubagentRepository
-from yuki.runtime.subagent_schema import PUBLISHED_REVISION
+from yuki.runtime.subagent_schema import PUBLISHED_REVISION, children, current_result
 from yuki.runtime.work_queries import WorkQueries
+from yuki.runtime.work_schema_v1 import work
 
 
 def subagent_tools() -> tuple[ChatTool, ...]:
@@ -207,23 +211,42 @@ async def manage_subtask(
     return {"id": identity, "status": child_state(row)}
 
 
-async def subtask_result(
-    control: Any, identity: str, *, checkpoint: bool = True
-) -> dict[str, Any] | None:
+async def subtask_result(control: Any, identity: str) -> dict[str, Any] | None:
     """The committed result of an owned child, as subagent results were read."""
     try:
         parent_id = await owned_child_parent(control, identity)
         row = await SubagentRepository(control.repository).related(
-            parent_id, identity, include_checkpoint=checkpoint
+            parent_id, identity, include_checkpoint=True
         )
     except ValueError:
         return None
+    return result_view(row["result_json"], row["archived_at"])
+
+
+async def current_record_result(reader: AsyncSession, identity: str) -> dict[str, Any] | None:
+    """A delegation record's current result, for a reader its native access admitted.
+
+    Only the result published for the record's present revision: while a later round
+    runs (a resume, a turn its native owner started) there is none yet.
+    """
+    row = (
+        await reader.execute(
+            select(children.c.result_json, children.c.archived_at)
+            .join(work, work.c.id == children.c.work_id)
+            .where(children.c.work_id == identity, current_result)
+        )
+    ).first()
+    return result_view(*row) if row is not None else None
+
+
+def result_view(result_json: str, archived_at: float | None) -> dict[str, Any] | None:
+    """A stored child result as tools show it, without its private bookkeeping."""
     result = {
         k: v
-        for k, v in json.loads(row["result_json"]).items()
+        for k, v in json.loads(result_json).items()
         if k not in {"cache_samples", PUBLISHED_REVISION}
     }
-    if row["archived_at"]:
+    if archived_at:
         result["archived"] = True
     return result or None
 

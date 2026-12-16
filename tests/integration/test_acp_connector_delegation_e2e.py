@@ -678,7 +678,7 @@ async def test_acp_activity_after_end_turn_is_on_the_card_and_the_first_page(
             while True:
                 page = await control.tool_outcome(
                     "get_tasks",
-                    {"id": record, **({"cursor": str(cursor)} if cursor else {})},
+                    {"id": record, **({"cursor": cursor} if cursor else {})},
                     f"after-page-{pages}",
                 )
                 assert page.ok, page

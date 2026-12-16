@@ -825,7 +825,12 @@ class Delegations:
         )
         if cursor is not None:
             query = query.where(AgentEventModel.id < cursor)
-        rows = list(await reader.scalars(query.order_by(AgentEventModel.id.desc()).limit(limit)))
+        # One row past the page tells whether an older one exists: an exactly full last
+        # page ends the paging itself, with no empty read after it.
+        rows = list(
+            await reader.scalars(query.order_by(AgentEventModel.id.desc()).limit(limit + 1))
+        )
+        older, rows = len(rows) > limit, rows[:limit]
         return {
             "order": "newest_first",
             "operations": [operation_entry(item) for item in operations],
@@ -840,7 +845,8 @@ class Delegations:
                 }
                 for row in rows
             ],
-            "next_cursor": rows[-1].id if len(rows) == limit else None,
+            # A string, as get_tasks declares its cursor: fed back exactly as returned.
+            "next_cursor": str(rows[-1].id) if older else None,
         }
 
 

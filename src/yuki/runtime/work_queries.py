@@ -14,7 +14,7 @@ from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.identity.person_identity import person_root_id, same_person_condition
 from yuki.runtime.effect_outcomes import historical_evidence
-from yuki.runtime.subagent_schema import children
+from yuki.runtime.subagent_schema import children, current_result, result_revision
 from yuki.runtime.work_query_schema import OPEN_WORK, source_scope_column, work_statuses
 from yuki.runtime.work_repository import WorkLease, WorkRepository
 from yuki.runtime.work_schema_v1 import effects, work
@@ -65,7 +65,11 @@ class WorkQueries:
     def _result_revisions(
         self, lease: WorkLease, source: WorkSource, page: list[str]
     ) -> Select[Any]:
-        """Published child results on this page, under the single-item read scopes."""
+        """Current child results on this page, under the single-item read scopes.
+
+        The revision is the one each result was really published at, not a watermark a
+        restore moved without a new result.
+        """
         local = (
             self._query(lease, source, local=True, include_workers=True)
             .with_only_columns(work.c.id)
@@ -73,12 +77,11 @@ class WorkQueries:
         )
         native = self.native_access(source).where(work.c.id.in_(page))
         return (
-            select(children.c.work_id, children.c.notified_revision)
+            select(children.c.work_id, result_revision)
             .join(work, work.c.id == children.c.work_id)
             .where(
                 children.c.work_id.in_(page),
-                children.c.notified_revision == work.c.revision,
-                children.c.result_json != "{}",
+                current_result,
                 or_(
                     children.c.executor_json.is_(None) & children.c.work_id.in_(local),
                     children.c.work_id.in_(native),

@@ -1261,6 +1261,32 @@ class WorkControl:
             move = await move_tool_result(reader, location) if location else None
         return {"move": move, "destinations": choices}
 
+    async def _native_record(
+        self, queries: Any, identity: str, cursor: str | None, limit: int
+    ) -> dict[str, Any]:
+        """A delegation record's card, timeline page and current result, in one read.
+
+        Empty unless the record's device owner is this source's Person. Only the first
+        page carries the result; later pages only page the timeline.
+        """
+        from yuki.external_agents.delegation import Delegations
+        from yuki.runtime.subagent_tools import current_record_result
+
+        delegations = Delegations(self.repository.database)
+        async with self.repository.database.read_session() as reader:
+            if not await reader.scalar(
+                queries.native_access(self.source).where(work.c.id == identity)
+            ):
+                return {}
+            native = {
+                "card": await delegations.card(reader, identity),
+                "timeline": await delegations.timeline(
+                    reader, identity, int(cursor) if cursor else None, limit
+                ),
+            }
+            result = None if cursor else await current_record_result(reader, identity)
+        return native | ({"result": result} if result is not None else {})
+
     async def _get_tasks(self, args: dict[str, Any]) -> dict[str, Any]:
         from yuki.runtime.work_queries import WorkQueries
 
@@ -1273,18 +1299,7 @@ class WorkControl:
 
             return await browse(self, args["agents"], args)
         if identity is not None:
-            from yuki.external_agents.delegation import Delegations
-
-            delegations = Delegations(self.repository.database)
-            native = {}
-            async with self.repository.database.read_session() as reader:
-                if await reader.scalar(
-                    queries.native_access(self.source).where(work.c.id == identity)
-                ):
-                    native["card"] = await delegations.card(reader, identity)
-                    native["timeline"] = await delegations.timeline(
-                        reader, identity, int(cursor) if cursor else None, limit
-                    )
+            native = await self._native_record(queries, identity, cursor, limit)
             from yuki.runtime.work_context_note import reader_access
 
             # A delegation record has no Yuki loop: its cursor pages its timeline only.
@@ -1308,11 +1323,10 @@ class WorkControl:
                 view.update(await self._destinations(identity))
             if native:
                 view.update(native)
-            if row["parent_work_id"] is not None:
+            elif row["parent_work_id"] is not None:
                 from yuki.runtime.subagent_tools import subtask_result
 
-                # A delegation record's checkpoint only repeats its result card.
-                result = await subtask_result(self, identity, checkpoint=not native)
+                result = await subtask_result(self, identity)
                 if result is not None:
                     view["result"] = result
             return view

@@ -392,7 +392,7 @@ async def test_w9_get_tasks_pages_a_delegation_timeline_with_its_cursor(bridge):
             cursor = first.data["timeline"]["next_cursor"]
             assert cursor is not None
             second = await control.tool_outcome(
-                "get_tasks", {"id": identity, "limit": 2, "cursor": str(cursor)}, "page-2"
+                "get_tasks", {"id": identity, "limit": 2, "cursor": cursor}, "page-2"
             )
             assert second.ok, second
             texts = [event["payload"].get("text") for event in second.data["timeline"]["events"]]
