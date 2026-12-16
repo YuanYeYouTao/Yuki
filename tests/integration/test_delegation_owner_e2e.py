@@ -56,6 +56,40 @@ Added after the first review, written before the implementation:
       catalog lists the instance available without A's owner, the wait ends once as
       ``unknown``. Fails before the change (it never ends).
 
+Added with the instance-removal review, written before the implementation. The
+connector's real paths: ``refresh_config`` (on every connection, and on each device
+resource command while connected) pops an instance whose configuration was removed or
+changed; ``_stop_if_unused`` then calls ``ClaudeDriver.stop``, which only sets
+``stopped`` (``_serve`` takes the stop branch: no ``_lost``, no ``owners_version``
+change), unless a running operation still uses that driver (it is stopped when its
+last operation is released). Its catalog lists configured instances only, so a
+removed instance is simply absent; a changed one is listed ``unavailable`` while its
+new driver starts, then ``available`` holding nothing.
+
+* O12 Device online, hot removal on the same socket: the catalog no longer lists A's
+      instance; its driver was stopped, so A's owner is gone without a loss fact.
+      Nothing tells the wait (only instances that appear report owners): it waits
+      forever. It must end once as ``unknown`` (``original_owner_not_attached``),
+      with no device-offline card and no later delivery. With a sibling B still
+      running on that instance (its driver kept for B), B's own wait still gets B's
+      real terminal afterwards, not ``unknown``. Fails before the change.
+* O13 A new connection (a new process, or the same process reconnecting after its
+      configuration dropped the instance) whose hello lacks A's instance replaces the
+      old one: as O12, once ``unknown``, no card. Fails before the change.
+* O14 Control: another instance appears and is removed from the catalog while A's
+      owner is still held: nothing ends, and A's follow-up result is delivered on the
+      next tick.
+* O15 Control (O11 on the same socket): A's instance's configuration changes; it is
+      listed ``unavailable`` while its new driver starts: nothing ends then; once
+      listed ``available`` holding nothing, the wait ends once as ``unknown``.
+* O16 Boundary: the real connector states owners only ahead of a driver fact, and a
+      detach receipt is none, so after A is released its catalog still lists A's
+      owner. The stored release decides: the wait ends once as ``unknown``
+      (``released``), never hangs and never succeeds.
+
+Not covered: an instance whose changed configuration never starts stays listed
+``unavailable``; as in O11, unavailable alone says nothing about owners.
+
 Not repeated here: a pure Bot restart is not a device offline fact
 (``test_external_agent_review_fixes.py::test_bot_shutdown_is_not_a_device_offline_fact``);
 the reconnect half is O2/O5. Executors without ``followup`` keep the read terminal
@@ -108,10 +142,16 @@ class OwnerDevice(nr.Device):
         same_process: OwnerDevice | None = None,
         followup=True,
         starting=False,
+        listed=True,
     ):
         super().__init__(bridge, followup=followup)
         # A new process whose native instance has not finished starting yet.
         self.starting = starting
+        # Whether its configuration still has this instance; other configured ones.
+        self.listed = listed
+        self.others: list[dict[str, Any]] = []
+        # The real connector sends no catalog for a detach receipt (no driver fact).
+        self.detach_states_owners = True
         if same_process is not None:
             self.owners = dict(same_process.owners)
             self.results = same_process.results
@@ -132,12 +172,48 @@ class OwnerDevice(nr.Device):
             }
         return super().instance()
 
-    async def available(self) -> None:
-        """The native instance finished starting: the catalog says so."""
-        self.starting = False
+    def instances(self) -> list[dict[str, Any]]:
+        """What ``Connector.hello()`` and its catalog list: configured instances only."""
+        return [*([self.instance()] if self.listed else []), *self.others]
+
+    async def start(self):
+        self.socket = await nr.connect(
+            self.bridge.websocket_url,
+            ssl=self.bridge.ssl,
+            proxy=None,
+            additional_headers={"Authorization": f"Bearer {self.bridge.device['token']}"},
+        )
+        await self.socket.send(
+            json.dumps({"type": "hello", "protocol_version": 5, "instances": self.instances()})
+        )
+        self.reader = asyncio.create_task(self.read())
+        self.ready.clear()
+        await self.socket.send(json.dumps({"type": "ping"}))
+        await asyncio.wait_for(self.ready.wait(), 5)
+        return self
+
+    async def catalog(self) -> None:
+        await self.socket.send(json.dumps({"type": "catalog", "instances": self.instances()}))
+
+    async def declare(self) -> None:
+        """The catalog after a change on this socket, acknowledged by the server."""
         self.catalog_ready.clear()
         await self.catalog()
         await asyncio.wait_for(self.catalog_ready.wait(), 5)
+
+    async def available(self) -> None:
+        """The native instance finished starting: the catalog says so."""
+        self.starting = False
+        await self.declare()
+
+    async def reply(self, message, result, *, error=None):
+        if message["action"] == "detach" and not self.detach_states_owners:
+            # The driver drops the owner; its catalog waits for the next driver fact.
+            detached = message.get("arguments", {}).get("operation_id")
+            self.owners = {k: v for k, v in self.owners.items() if v != detached}
+            await super(nr.Device, self).reply(message, result, error=error)
+            return
+        await super().reply(message, result, error=error)
 
     async def refuse(self, command: dict[str, Any]) -> None:
         """The connector's receipt of an input the Claude driver refused (``conflict``):
@@ -182,7 +258,12 @@ async def _open(name, database, bridge, *, pauses=()) -> OwnerScene:
 
 
 async def _replace(
-    s: OwnerScene, *, same_process: bool, close_first: bool, starting: bool = False
+    s: OwnerScene,
+    *,
+    same_process: bool,
+    close_first: bool,
+    starting: bool = False,
+    listed: bool = True,
 ) -> None:
     """The device comes back: a new socket of the same process, or a new process."""
     old: OwnerDevice = s.peer
@@ -195,7 +276,9 @@ async def _replace(
 
         await nr._until(offline)
         await settled(s.bridge)
-    new = OwnerDevice(s.bridge, same_process=old if same_process else None, starting=starting)
+    new = OwnerDevice(
+        s.bridge, same_process=old if same_process else None, starting=starting, listed=listed
+    )
     await new.start()
     if not close_first:
         # The server replaced the old connection (connection_replaced).
@@ -207,6 +290,7 @@ async def _replace(
             "connection": len(s.peers),
             "kind": "socket" if same_process else "process",
             "old_closed_first": close_first,
+            "listed": listed,
             "owners": ["A" if item == s.ops.get("A") else "other" for item in new.owners.values()],
         }
     )
@@ -549,5 +633,147 @@ async def test_starting_instance_ends_nothing_until_it_is_available(database, br
         assert s.check("loss_latency_ticks", await s.until_delivered("available")) == 1
         assert _matched(await s.mailbox()) == _next("unknown", "original_owner_not_attached")
         assert _cards(await s.mailbox()) == []
+
+    await _run(s, body)
+
+
+# ---------------------------------------------------------------- O12 O13 O14 O15 O16
+
+
+def _held(s: OwnerScene) -> list[str] | None:
+    """The owners the Bot holds in memory for A's instance now, as labels."""
+    held = s.bridge.service.held_owners(s.bridge.device["device_id"], s.peer.local_id)
+    if held is None:
+        return None
+    return sorted("A" if item == s.ops.get("A") else "other" for item in held)
+
+
+@pytest.mark.parametrize("sibling", [False, True])
+async def test_removed_instance_ends_the_wait_once(database, bridge, sibling):
+    s = await _open(f"removed_hot{'_sibling' if sibling else ''}", database, bridge)
+
+    async def body(s: OwnerScene) -> None:
+        if sibling:
+            # B keeps running on the same instance (its driver is kept for B).
+            await s.begin("巡检仓库", "AB", s.wait("wait-1", "A"))
+            s.devices[0]["owners"] = ["A", "other"]
+            await s.peer.fact(s.ops["A"], "completed", {"status": "completed", "text": "A 第一轮"})
+            assert s.check("first_round_delivered", await s.tick("a_first_round")) == 1
+            s.responder.steps = [s.wait("wait-2", "A", "B")]
+            assert await s.drain("a_first_round") == 1
+            assert s.check("stale_delivered", await s.tick("read_a_waits_again")) == 0
+            s.check(
+                "bound", [v["conditions"] for v in await s.waits_view() if v["status"] == "active"]
+            )
+        else:
+            await _read_a_then_wait(s)
+        # O12: the configuration drops A's instance; refresh_config stops its driver.
+        s.peer.listed = False
+        await s.peer.declare()
+        s.devices.append({"connection": len(s.peers), "kind": "catalog", "listed": False})
+        await settled(s.bridge)
+        s.check("held_after_removal", _held(s))
+        assert s.bridge.service.connections.online(s.bridge.device["device_id"])
+        assert s.check("offline_cards", _cards(await s.mailbox())) == []
+        assert s.check("loss_latency_ticks", await s.until_delivered("removed")) == 1
+        assert _matched(await s.mailbox()) == _next("unknown", "original_owner_not_attached")
+        assert s.check("after_loss", await s.tick("after_loss")) == 0
+        if not sibling:
+            return
+        # B's own result still ends P's wait on B as B's real terminal.
+        s.responder.steps = [s.wait("wait-3", "B")]
+        assert await s.drain("removed") == 1
+        await s.peer.fact(s.ops["B"], "completed", {"status": "completed", "text": "B 完成"})
+        assert s.check("b_latency_ticks", await s.until_delivered("b_result")) == 1
+        succeeded = {"kind": "owned_run", "status": "succeeded"}
+        assert _matched(await s.mailbox()) == [
+            {"kind": "owned_run", "run": "B", "matched": succeeded}
+        ]
+
+    await _run(s, body)
+
+
+@pytest.mark.parametrize("restart", ["process", "socket"])
+async def test_new_connection_without_the_instance_ends_the_wait_once(database, bridge, restart):
+    s = await _open(f"replaced_without_instance_{restart}", database, bridge)
+
+    async def body(s: OwnerScene) -> None:
+        await _read_a_then_wait(s)
+        # O13: the hello of the replacing connection lists no instance for A.
+        await _replace(s, same_process=restart == "socket", close_first=False, listed=False)
+        s.check("held_after_replace", _held(s))
+        assert s.check("offline_cards", _cards(await s.mailbox())) == []
+        assert s.check("loss_latency_ticks", await s.until_delivered("replaced")) == 1
+        assert _matched(await s.mailbox()) == _next("unknown", "original_owner_not_attached")
+        assert s.check("after_loss", await s.tick("after_loss")) == 0
+
+    await _run(s, body)
+
+
+async def test_another_removed_instance_keeps_a_held_owner(database, bridge):
+    s = await _open("other_instance_removed", database, bridge)
+
+    async def body(s: OwnerScene) -> None:
+        await _read_a_then_wait(s)
+        # O14: another configured instance comes and goes; A's owner stays held.
+        s.peer.others = [
+            {
+                "id": "claude-other",
+                "label": "Other Claude",
+                "driver": "claude",
+                "capabilities": s.peer.capabilities,
+                "owners": [],
+            }
+        ]
+        await s.peer.declare()
+        s.peer.others = []
+        await s.peer.declare()
+        await settled(s.bridge)
+        assert s.check("held_after_other_removed", _held(s)) == ["A"]
+        assert s.check("other_removed_delivered", await s.tick("other_removed")) == 0
+        await _followup_result(s, "after-other-removed")
+        assert s.check("followup_latency_ticks", await s.until_delivered("followup")) == 1
+        assert _matched(await s.mailbox()) == _next("completed")
+
+    await _run(s, body)
+
+
+async def test_changed_instance_ends_nothing_until_it_is_available(database, bridge):
+    s = await _open("changed_instance", database, bridge)
+
+    async def body(s: OwnerScene) -> None:
+        await _read_a_then_wait(s)
+        # O15: A's instance's configuration changes on the same socket: the old driver
+        # is stopped (A's owner with it, no loss fact) and the new one starts.
+        s.peer.owners = {}
+        s.peer.starting = True
+        await s.peer.declare()
+        await settled(s.bridge)
+        assert s.check("starting_delivered", await s.tick("starting")) == 0
+        await s.peer.available()
+        assert s.check("loss_latency_ticks", await s.until_delivered("available")) == 1
+        assert _matched(await s.mailbox()) == _next("unknown", "original_owner_not_attached")
+        assert _cards(await s.mailbox()) == []
+
+    await _run(s, body)
+
+
+async def test_release_decides_while_the_catalog_still_lists_the_owner(database, bridge):
+    s = await _open("released_stale_owners", database, bridge)
+
+    async def body(s: OwnerScene) -> None:
+        s.peer.detach_states_owners = False
+        await _a_completed_under_its_owner(s, s.wait("wait-1", "A"))
+        s.responder.steps = [
+            ("manage_task", {"action": "release", "id": s.labels["A"]}, "release"),
+            s.wait("wait-2", "A"),
+        ]
+        assert await s.drain("a_first_round") == 2
+        # O16: the catalog still lists A's owner after its release.
+        assert s.check("held_after_release", _held(s)) == ["A"]
+        s.check("bound", [v["conditions"] for v in await s.waits_view() if v["status"] == "active"])
+        assert s.check("released_latency_ticks", await s.until_delivered("released")) == 1
+        assert _matched(await s.mailbox()) == _next("unknown", "released")
+        assert s.check("after_release", await s.tick("after_release")) == 0
 
     await _run(s, body)
