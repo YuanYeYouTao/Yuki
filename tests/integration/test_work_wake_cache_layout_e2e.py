@@ -1,6 +1,7 @@
 """Work 唤醒首请求的缓存布局：离线复现实验与对照（#845，保留现行路径，不改 src）。
 
-依据 issue #845 第 4 条与 docs/architecture/Yuki-Agent操作系统与自主接续任务书-2026-12-15.md §4.3。
+依据 issue #845 第 4 条与 docs/architecture/Yuki-Agent操作系统与自主接续任务书-2026-12-15.md
+§4 第 3 条。
 结论见 docs/architecture/Yuki-Work唤醒首请求缓存布局实验-2026-12-15.md。
 
 Main、Work、内建工作者、Social、WorkScheduler、Gemini 与 Responses 生产适配器、执行器、
@@ -15,7 +16,7 @@ socket 桩。运行资料的 current_time 由测试的虚拟时钟提供。不�
 * L2  期间有插话。(a) 与 A 无关的闲聊 X 进入公共历史；(b) 插话纠正 A 的要求，前台用
       manage_task(resume, id, event_id) 交给 A，A 立即被唤醒。
 * L3  同一回执更新。A 的 run_command 回执由 Manager 回报，从 running 结算为 succeeded。
-* L4  增加回执。窗口未满时加一条；新增一条未决回执；一次加 25 条把窗口填满；窗口满后再加一条，
+* L4  增加回执。窗口未满时加一条；新增一条未决回执；一次加 24 条把窗口填满；窗口满后再加一条，
       最旧项滑出。
 * L5  公共压缩（/ai compact），分别看 A 与 B。
 * L6  交替处理其他 Work。同一会话有两个根 A、B，按 A→B→闲聊 X→A→B 唤醒。每次同时和同根
@@ -39,7 +40,8 @@ responses 的 input 项表示。
 离线反事实只在抓到的请求上重排，再用同一个生产适配器重新序列化：
 a1 运行资料整块后置；a2 只把 current_time 移到末尾；b 证据按稳定键升序，分 effect_key、
 创建时间（窗口 32）和创建时间（不设上限）；c 只带与同根上次不同的证据项；d 删重复投影，
-分别删与未观察轮同 effect_key 的证据项、删与根相同的 work_id 字段、两者都删。
+分别删与未观察轮同 effect_key 的证据项、删与根相同的 work_id 字段、两者都删；
+e start_subtask 回执不强设 pending，按生产窗口规则重算证据。
 四种布局与回执窗口策略分开比，分别是现行、仅移动态材料、工作期间固定会话公共前缀、逐根保留
 公共边界。后两种装配为 H、当前 Work 稳定材料与已结算回执、边界后可见新聊天 X（原序、恰好
 一次）、未决回执、未读工具结果、时间、本次触发。旧 H 逐字节仍是当前公共投影的前缀时才复用，
@@ -59,6 +61,14 @@ a1 运行资料整块后置；a2 只把 current_time 移到末尾；b 证据按�
 * F8  L0 两次重放不逐字节相同。
 * F9  L8 恢复请求换链、改写原请求的任何字节或重新购买；子项再次激活不沿原链追加。
 * F10 离线重序列化与生产适配器实际发出的请求体不一致，测量方法失效。
+* F11 仍有未完成子项时，唤醒首请求里既没有 start_subtask 回执，也没有任何未完成子项的 ID。
+      每个对照方案也核对这一项。
+
+另记 M1（只记录，不设门槛）：start_subtask 回执在子项全部交回后的 pending 与 Desktop 步骤
+状态。e_started_settled 离线重算"该回执不强设 pending"时同一窗口规则下的证据。
+
+F2 取整棵 Work 树最新更新的回执，不只取窗口内。F4 要求未观察轮每个调用的 effect_key
+是该调用自己的原回执。产物另列 scenarios_missing，某个用例中途失败或未运行即不算通过。
 
 位置、字节和反事实收益只写入产物，不设阈值。共同前缀若停在字母数字中间，就退到上一个
 非字母数字字节之后，随机标识偶然同前缀不计。请求链 ID 由固定种子生成，回执的 effect_key
@@ -104,6 +114,7 @@ from tests.support.runtime_execution import make_child_executor, make_work_resum
 from tests.support.social_identity_cases import social_env
 from tests.unit.test_history_dispatch_ownership import retry_due_now
 
+from yuki.client_api.work_projection import public_step
 from yuki.domain.conversations import ConversationScope
 from yuki.domain.messages import ChatMessage, ChatResponse
 from yuki.identity.db_models import CanonicalPersonModel
@@ -112,6 +123,8 @@ from yuki.llm.fake import FakeLLMProvider
 from yuki.model_runtime.capacity import estimate_request_tokens
 from yuki.persistence.database import Database
 from yuki.persistence.people_repository import PeopleRepository
+from yuki.runtime.effect_outcomes import historical_evidence
+from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.work_control import WORK_CONTROL_NAMES
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_scheduler import WorkScheduler
@@ -149,6 +162,7 @@ VARIANTS = (
     "d_unobserved_dup",
     "d_root_work_id",
     "d_dedup",
+    "e_started_settled",
     "L_dyn",
     "L_fix",
     "L_root",
@@ -173,6 +187,19 @@ def _write_artifact():
         for name, ok in run.get("scenarios", {}).items()
         if not ok
     )
+    # A test that crashed or was deselected registers nothing; that is not a pass.
+    expected = (
+        "L0_identical_replay",
+        "L8_unpaired_exact_recovery",
+        "story_evaluated",
+        *(f"wake:{label}" for label in SCENARIOS),
+    )
+    missing = [
+        f"{kind}:{name}"
+        for kind in PROTOCOLS
+        for name in expected
+        if name not in RESULTS.get(kind, {}).get("scenarios", {})
+    ]
     ARTIFACT.parent.mkdir(parents=True, exist_ok=True)
     ARTIFACT.write_text(
         json.dumps(
@@ -188,7 +215,8 @@ def _write_artifact():
                 "unit": "UTF-8 bytes of Host message content / of sorted-key JSON per wire unit",
                 "scenarios_passed": passed,
                 "scenarios_failed": failed,
-                "all_scenarios_passed": bool(passed) and not failed,
+                "scenarios_missing": missing,
+                "all_scenarios_passed": bool(passed) and not failed and not missing,
                 "runs": RESULTS,
             },
             ensure_ascii=False,
@@ -273,6 +301,7 @@ class Story:
             lease = session.control.lease
             every = await repository.effect_evidence(lease, identity)
             pending = await repository.effect_evidence(lease, identity, only_unresolved=True)
+            unfinished = await SubagentRepository(repository).unfinished(identity)
             async with repository.database.read_session() as reader:
                 times = {
                     row.effect_key: (row.created, row.updated)
@@ -289,6 +318,7 @@ class Story:
                     "all": every,
                     "pending": [item["effect_key"] for item in pending],
                     "times": times,
+                    "unfinished_subtasks": [row["work_id"] for row in unfinished],
                 }
             )
             return window
@@ -448,6 +478,24 @@ class Story:
         async with self.database.read_session() as reader:
             return [dict(row) for row in (await reader.execute(select(work))).mappings()]
 
+    async def subtask_steps(self) -> list[dict[str, Any]]:
+        """Each start_subtask receipt as the Desktop step and as Work evidence see it."""
+        async with self.database.read_session() as reader:
+            rows = [dict(row) for row in (await reader.execute(select(effects))).mappings()]
+        return [
+            {
+                "effect_key": row["effect_key"],
+                "status": public_step(row, b"845")["status"],
+                "subtask_id": public_step(row, b"845")["detail"].get("subtask_id"),
+                "pending": historical_evidence(
+                    json.loads(row["receipt_json"]), state=row["state"], kind=row["kind"]
+                ).get("pending"),
+            }
+            for row in rows
+            if json.loads(row["receipt_json"]).get("invocation", {}).get("tool_id")
+            == "start_subtask"
+        ]
+
     async def effect_keys(self) -> list[str]:
         async with self.database.read_session() as reader:
             return list(await reader.scalars(select(effects.c.effect_key)))
@@ -526,7 +574,11 @@ def _material_message(message: ChatMessage, value: dict[str, Any]) -> ChatMessag
 
 
 def _material_pieces(content: str) -> list[tuple[str, int, int]]:
-    """Byte spans of header, execution_evidence[i] and tail inside the material message."""
+    """Contiguous byte spans of header, execution_evidence[i] and tail in the material message.
+
+    Each evidence span owns the ", " that follows it, so a difference at an item boundary
+    belongs to that item.
+    """
     value = json.loads(content)
     items = [json.dumps(item, ensure_ascii=False) for item in value["execution_evidence"]]
     key = '"execution_evidence": ['
@@ -535,9 +587,8 @@ def _material_pieces(content: str) -> list[tuple[str, int, int]]:
     cursor = start
     for index, item in enumerate(items):
         begin = len(content[:cursor].encode())
-        cursor += len(item)
+        cursor += len(item) + (2 if index < len(items) - 1 else 0)
         pieces.append((f"material.evidence[{index}]", begin, len(content[:cursor].encode())))
-        cursor += 2
     pieces.append(("material.tail", pieces[-1][2], len(content.encode())))
     return pieces
 
@@ -730,17 +781,22 @@ def _captures(story: Story, roots: dict[str, str]) -> list[dict[str, Any]]:
     return out
 
 
-def _unobserved_keys(parts) -> list[str | None]:
+def _unobserved_calls(parts) -> list[tuple[str, str | None]]:
     return [
-        call.get("effect_key")
+        (call["call_id"], call.get("effect_key"))
         for name, message in parts
         if name == "unobserved_round"
         for call in json.loads(message.content)["calls"]
     ]
 
 
+def _unobserved_keys(parts) -> list[str | None]:
+    return [key for _, key in _unobserved_calls(parts)]
+
+
 def _latest(record) -> str:
-    return max(record["window"], key=lambda key: (record["times"][key][1], key))
+    """The most recently updated receipt of the whole Work tree, not only of the window."""
+    return max(record["times"], key=lambda key: (record["times"][key][1], key))
 
 
 def _replace_part(parts, name, message) -> list[tuple[str, ChatMessage]]:
@@ -788,6 +844,11 @@ def _boundary_layout(cap, boundary, *, settled_order=None, unlimited=False):
     current = [(m.role, m.content) for _, m in history]
     valid = boundary is not None and current[: len(boundary)] == boundary
     head = history[: len(boundary)] if valid else history
+    # The message that started this Work is its own input, not new chat after H. H at
+    # the start ended just before it; take it in its history rendering.
+    start = f"PROJECT_{cap['root']}:"
+    if len(history) > len(head) and start in (history[len(head)][1].content or ""):
+        head = history[: len(head) + 1]
     fresh = [("x_chat", m) for _, m in history[len(head) :]]
     material = cap["material"]
     record = cap["record"]
@@ -840,6 +901,22 @@ def _variant(name, cap, previous, state) -> list[tuple[str, ChatMessage]]:
         )
         changed = [i for i in evidence if json.dumps(i, sort_keys=True) not in before]
         return _with_evidence(parts, material, changed)
+    if name == "e_started_settled":
+        # As if start_subtask receipts were not forced pending: the same production
+        # window (32 most recently updated plus every unresolved item), recomputed.
+        started = {i["effect_key"] for i in record["all"] if i.get("tool") == "start_subtask"}
+        items = [
+            {**i, "pending": False} if i["effect_key"] in started else i for i in record["all"]
+        ]
+        recent = sorted(
+            items, key=lambda i: (times[i["effect_key"]][1], i["effect_key"]), reverse=True
+        )[:32]
+        unresolved = sorted(
+            (i for i in items if i["effect_key"] in set(record["pending"]) - started),
+            key=lambda i: i["effect_key"],
+        )
+        merged = list({i["effect_key"]: i for i in [*recent, *unresolved]}.values())
+        return _with_evidence(parts, material, merged)
     if name.startswith("d_"):
         seen = set(_unobserved_keys(parts)) if name != "d_root_work_id" else set()
         kept = [i for i in evidence if i["effect_key"] not in seen]
@@ -874,6 +951,15 @@ def _losses(cap, parts) -> list[str]:
     lost = []
     if any(key not in text for key in record["pending"]):
         lost.append("pending_effect_key")
+    # A rebased wake opens a new chain: a window receipt left out is nowhere in context.
+    if any(key not in text for key in record["window"]):
+        lost.append("window_receipt")
+    # Subtasks still running must leave some trace: a start_subtask receipt or an id.
+    if record["unfinished_subtasks"] and not (
+        '"tool": "start_subtask"' in text
+        or any(identity in text for identity in record["unfinished_subtasks"])
+    ):
+        lost.append("unfinished_subtask_trace")
     if _latest(record) not in text:
         lost.append("latest_updated_effect_key")
     if SUPPLEMENT in _text(m for _, m in cap["parts"]) and SUPPLEMENT not in text:
@@ -909,20 +995,30 @@ async def _analyse(story: Story, scenarios: dict[str, list[str]]) -> dict[str, A
             leaks.append(c["label"])
         if c["root"] is None and any(marker in _text(c["request"].messages) for marker in PRIVATE):
             leaks.append(c["label"])
+    # The public compaction input is public history too.
+    compactions = [
+        item
+        for item, label in zip(story.sent, story.labels, strict=True)
+        if label == "public_compact"
+    ]
+    leaks.extend(
+        "public_compact"
+        for item in compactions
+        if any(marker in _text(item["request"].messages) for marker in PRIVATE)
+    )
+    checks["public_compactions_seen"] = len(compactions)
     checks["private_material_leaks"] = leaks
 
     transformed: dict[str, list[tuple[list, list]]] = {name: [] for name in VARIANTS}
     state: dict[Any, Any] = {}
     for c in caps:
+        boundary = [(m.role, m.content) for n, m in c["parts"] if n in {"system", "history"}]
         if c["label"] == "startA":
-            boundary = [(m.role, m.content) for n, m in c["parts"] if n in {"system", "history"}]
             for name in BOUNDARY:
                 state[(name, "session" if name == "L_fix" else "A")] = boundary
         if c["label"] == "startB":
             for name in BOUNDARY[1:]:
-                state[(name, "B")] = [
-                    (m.role, m.content) for n, m in c["parts"] if n in {"system", "history"}
-                ]
+                state[(name, "B")] = boundary
     wakes = []
     for position, c in enumerate(caps):
         previous = next(
@@ -937,13 +1033,19 @@ async def _analyse(story: Story, scenarios: dict[str, list[str]]) -> dict[str, A
         before = caps.index(previous) if previous is not None else None
         record = c["record"]
         text = _text(c["request"].messages)
-        unobserved = _unobserved_keys(c["parts"])
+        unobserved = _unobserved_calls(c["parts"])
+        receipts = {item["effect_key"] for item in record["all"]}
         invariants = {
             "F1_pending_present": all(key in text for key in record["pending"]),
             "F2_latest_present": _latest(record) in text,
             "F3_supplement_present": c["index"] < story.supplemented.get(c["root"], len(story.sent))
             or SUPPLEMENT in text,
-            "F4_unobserved_with_keys": bool(unobserved) and all(unobserved),
+            # The original receipt of that very call, not merely some key.
+            "F4_unobserved_with_keys": bool(unobserved)
+            and all(
+                key is not None and key in receipts and key.endswith(":" + call_id)
+                for call_id, key in unobserved
+            ),
             "F7_history_private_free": c["label"] not in leaks,
         }
         closing = None
@@ -1009,6 +1111,13 @@ async def _analyse(story: Story, scenarios: dict[str, list[str]]) -> dict[str, A
                 "receipts_total": len(record["all"]),
                 "unobserved_calls": len(unobserved),
                 "current_inputs": sum(n == "current_input" for n, _ in c["parts"]),
+                "unfinished_subtasks": len(record["unfinished_subtasks"]),
+                # Subtask ids the wake request names anywhere (only a count is kept).
+                "subtask_ids_named": sum(i in text for i in story.children.values()),
+                "subtask_ids_named_outside_evidence": sum(
+                    i in _text(m for n, m in c["parts"] if n != "material")
+                    for i in story.children.values()
+                ),
             },
             "segments": _segments(c["parts"]),
             "evidence_bytes": [len(json.dumps(i, ensure_ascii=False).encode()) for i in evidence],
@@ -1024,9 +1133,11 @@ async def _analyse(story: Story, scenarios: dict[str, list[str]]) -> dict[str, A
             "variants": variants,
         }
         if closing is not None:
+            # The closing request's own messages, named after the first request's segments.
+            names = [n for n, _ in previous["parts"]]
             closing_parts = [
-                *previous["parts"],
-                *(("appended", m) for m in closing["request"].messages[len(previous["parts"]) :]),
+                (names[i] if i < len(names) else "appended", m)
+                for i, m in enumerate(closing["request"].messages)
             ]
             entry["prev_close"] = {
                 "host": _host_prefix(c["parts"], closing_parts),
@@ -1291,11 +1402,20 @@ async def test_wake_first_request_layout_story(database, tmp_path, kind, monkeyp
         for m in meters.values()
     )
     run["scenarios"]["F6_tool_declarations"] = checks["tool_declarations_digests"] == 1
-    run["scenarios"]["F7_private_material"] = not checks["private_material_leaks"]
+    run["scenarios"]["F7_private_material"] = (
+        not checks["private_material_leaks"] and checks["public_compactions_seen"] > 0
+    )
     run["scenarios"]["F9_child_original_chain"] = all(
         checks["child_chain"][key] for key in ("same_chain", "messages_extend", "wire_units_extend")
     )
     run["scenarios"]["F10_offline_serialization"] = checks["offline_serialization_matches_wire"]
+    # The previous chain only appended to its first request, so a prefix measured
+    # against that first request is the prefix against its closing request.
+    run["scenarios"]["previous_chain_appends_only"] = all(
+        w["prev_close"]["messages_extend_first_request"]
+        for w in analysis["wakes"]
+        if "prev_close" in w
+    )
     # The experiment measured each situation only if the situation actually happened.
     by = {w["label"]: w for w in analysis["wakes"]}
     run["scenarios"]["setup:L3_receipt_settled"] = len(story.manager_calls) == 1 and (
@@ -1311,9 +1431,26 @@ async def test_wake_first_request_layout_story(database, tmp_path, kind, monkeyp
     run["scenarios"]["setup:revocation_hides_note"] = by["A16"]["material_keys_changed"] == [
         "context_note"
     ]
+    # M1 (recorded, not a gate): how the start_subtask receipts read once every
+    # subtask has returned, as Work evidence and as the Desktop step.
+    steps = await story.subtask_steps()
+    started = {step["effect_key"] for step in steps}
+    checks["subtask_steps_after_all_returned"] = [
+        {"pending": s["pending"], "status": s["status"], "links_subtask": bool(s["subtask_id"])}
+        for s in steps
+    ]
+    checks["wakes_with_started_subtask_pending"] = sum(
+        bool(started & set(record["pending"])) for record in story.evidence
+    )
+    # F11: while a subtask is unfinished, the wake request keeps some trace of it.
+    run["scenarios"]["F11_unfinished_subtask_trace"] = all(
+        "unfinished_subtask_trace" not in w["variants"]["cur"]["losses"] for w in analysis["wakes"]
+    )
     run["scenarios"]["setup:compaction_breaks_old_H"] = not any(
         by[label]["variants"]["L_root"]["boundary_reused"] for label in ("A17", "B3")
     )
+    # Registered last: every story scenario above was evaluated.
+    run["scenarios"]["story_evaluated"] = labels == list(SCENARIOS)
 
     assert labels == list(SCENARIOS), labels
     failed = {k: v for k, v in run["scenarios"].items() if not v}
