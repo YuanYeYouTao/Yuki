@@ -10,6 +10,8 @@ Yuki 继续运行在服务器，Codex、Claude Code 或 ACP Agent 留在用户�
 
 `run_command`、`get_environment`、`computer` 和 `browser` 可选 `device`；不传继续使用 Yuki 自己的 Linux 电脑，传入则使用所选本机（`computer`／`browser` 见下文[屏幕与 Yuki 专用浏览器](#屏幕与-yuki-专用浏览器)）。后续 `read_command`／`control_command` 只认原 run，不能切换设备；普通 Shell 不要求先登记 Work。本机使用 PowerShell 或原 POSIX Shell，支持管道 stdin 与字节游标日志，不宣称已提供完整 PTY/ConPTY。关闭完整访问拒绝新的 Shell、文件、浏览器效果和 stdin，原查询、interrupt/cancel/close 仍可操作。已运行的任意用户脚本需显式取消；开关不撤销进程已经取得的操作系统权限。
 
+本人电脑上的新命令在首次派发前已经离线时，服务器按原执行 ID 记录 `device_offline`、`executed=false`、`pending=false`，所属 Work 可以正常收尾。相同请求只查原执行，重连后仍可读取这份未执行回执。命令写出期间断线或查询原执行时离线，保留已知回执，未确认的结果仍为 `unknown`，不重新启动命令。
+
 桌面管理的 Connector 由桌面进程以 `run --desktop-stdin` 启动，桌面持有其 stdin pipe；退出桌面进程或父进程意外结束时，EOF 沿原 Connector 关闭流程停止连接与自己持有的执行。窗口隐藏到托盘仍是 App 在运行。手动 CLI `run` 和用户明确安装的独立服务保留各自生命周期。设备撤销仍使用原凭据机制，Connector 重启后的旧进程失联保原回执与 unknown，不重新执行原命令。Windows 按本次 Job Object、POSIX 按本次进程组取消，不按同名进程扫描，不结束用户 daemon 或整个浏览器。
 
 本机终端可以直接运行 OpenCLI 等已安装程序。Connector 不自研或捆绑浏览器 CLI，不管理第三方工具的扩展、调试会话、安装依赖或网页动作回执。OpenCLI 是示例，不是唯一允许的程序；工具缺失不阻止设备、Shell 和文件连接。第三方工具的实际许可、结果与后台进程沿原工具处理。

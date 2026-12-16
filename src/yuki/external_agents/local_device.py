@@ -274,11 +274,10 @@ class LocalDeviceService:
         if name == "terminal_exec":
             device_id = str(args["device_id"])
             await self.authorize(device_id, actor)
-            existing = await self.tasks.get(request_id)
             target = {"device_id": device_id, "command": args["command"], "cwd": args.get("cwd")}
             run_id = str(uuid5(NAMESPACE_URL, f"yuki:local-terminal:{request_id}"))
             # ``name`` is the Manager RPC method; the original row payload keeps it.
-            row = await self.tasks.prepare(
+            row, created = await self.tasks.prepare_once(
                 request_id,
                 {"tool": name, "arguments": args},
                 {**cast(dict[str, Any], source), "terminal_target": target},
@@ -295,7 +294,7 @@ class LocalDeviceService:
                     "run_id": run_id,
                     "arguments": {"operation_id": request_id},
                 }
-                if existing is not None
+                if not created
                 else {
                     "type": "command",
                     "resource": "terminal",
@@ -317,6 +316,15 @@ class LocalDeviceService:
             row = candidate
             target = original_target
             await self.authorize_run(row, actor)
+            if name != "terminal_control" and row.completion_json is not None:
+                completion = json.loads(row.completion_json)
+                if completion.get("executed") is False:
+                    # A refusal has no device-side process or output to look up.
+                    return {
+                        **completion,
+                        "request_id": row.request_id,
+                        "device_id": target["device_id"],
+                    }
             try:
                 await self.authorize(target["device_id"], actor)
             except ClientError as authorization_error:
@@ -353,13 +361,18 @@ class LocalDeviceService:
                         key: args[key] for key in ("cursor", "wait_seconds") if key in args
                     },
                 }
+        connection = None
         try:
             connection = self.agents.connections.get(target["device_id"])
             result = await connection.request(command)
         except (DeviceOffline, OSError) as exc:
-            if name != "terminal_control":
+            if name == "terminal_control":
+                return self.unknown(row, str(exc))
+            # A lookup says nothing about the original dispatch. Even an exec may
+            # have reached the device once we entered connection.request().
+            if command["action"] != "exec" or connection is not None:
                 return self.unavailable(row, str(exc))
-            return self.unknown(row, str(exc))
+            result = {"error": str(exc), "executed": False}
         if result.get("status") == "not_found":
             return self.unknown(row, "original_terminal_not_confirmed")
         if result.get("run_id") not in (None, row.run_id):
