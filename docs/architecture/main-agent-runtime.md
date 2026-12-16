@@ -759,6 +759,21 @@ AutomationWorker 只扫描未来安排、接纳唯一发生并结算真实结果
 `get_tasks(id=…)` 的 `wait` 给出原 Work 的绑定及条件，`time_due` 保留原 `due`，并附可原样填回 `wait` 的带时区 `at`（超出 datetime 范围时只有 `due`）；模型不再单独撤销等待（原 wait_status／cancel_wait 已删除），新的 wait、resume 或目标修改会替换它；
 `waiting_user` 只由原提问内部发送事件所收到的同一 Person 回复自动恢复，普通群消息仍按新输入处理。
 
+跟进外部状态时，Main 优先等现有执行或事件。只有单次查询时，可让一条命令持续观察，
+在得到结果、观察源失联或遇到需要判断的阻塞时退出。Manager 通道中断只影响回执的取得，
+恢复后仍认原运行。例如已配置 GitHub CLI 的环境可先记下提交，再用
+[`gh pr checks <PR> --watch`](https://cli.github.com/manual/gh_pr_checks)。
+命令仍在运行时，原 Work 用 `wait(for=[{"run": id}])` 等 `run_command` 返回的执行，
+醒来按同一 ID 用 `read_command` 核对退出码和输出。报 CI 结论前核对检查对应的提交与当前 HEAD。
+缺少检查、取消、失联和旧提交成功都不能证明当前提交通过。命令观察仍会查询外部 API。
+提醒、真实截止和没有可等来源时的复查保留原时间条件。命令先结束时，组合等待已交付，
+Main 可从 `get_tasks(id)` 取回原 `at`，重新登记尚未兑现的提醒。
+
+`uv run pytest -q tests/integration/test_command_watch_e2e.py` 将每个场景的实际提示片段、
+脚本模型请求、模拟查询和原运行回执写到 `test-results/command-watch/`。
+对照 `timer.json` 与 `watch.json` 时，模拟源都在第 870 秒变化，分别每 120 秒和 60 秒观察，
+交付延迟按模拟时间计算。脚本模型没有提供商用量，未缓存输入为未知。
+
 时钟轮询先分页只读观察等待条件、原 Work 终态及 Conversation/Work generation，
 没有变化时不取得 SQLite 写锁。有变化的最多 128 个候选在短写事务中重新核验，
 再更新部分命中、失效状态或向原 Work 投递；所属子 Agent 的状态取自原 Work。
