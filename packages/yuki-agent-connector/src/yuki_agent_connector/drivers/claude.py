@@ -696,6 +696,9 @@ class ClaudeDriver:
                     },
                 )
             session.inputs.clear()
+            # The process is gone: no frame of its tasks can follow. Their open
+            # state was already reported with the results; keep no descriptions.
+            session.tasks.clear()
 
     def owners(self) -> list[str]:
         """Operations whose input a live SDK owner of this process took up and holds."""
@@ -735,10 +738,16 @@ class ClaudeDriver:
                 self._forget_scope(previous)
             if previous != operation:
                 self.owners_version += 1
-        if session.active and operation is not None and session.operation is None:
+        if (
+            session.active
+            and operation is not None
+            and session.operation is None
+            and session.followup is None
+        ):
             # Absorbed into a turn no operation owns (the CLI started it by itself just
             # before taking this input up): the turn now also answers this input, so
             # its remaining results and questions go to the operation that wrote it.
+            # A self-started turn of the held owner is that follow-up's: below.
             session.execution = identity
             session.operation = session.active_operation = operation
             await self._publish(

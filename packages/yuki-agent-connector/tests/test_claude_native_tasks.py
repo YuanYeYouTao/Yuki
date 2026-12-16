@@ -724,7 +724,9 @@ async def test_input_taken_up_inside_a_held_follow_up_gets_only_its_merge_receip
         await transport.incoming.put(_result(session_id, "owner done"))
         log += await collect(events, finished)
         await transport.incoming.put(running_by_itself(session_id, "self-turn"))
-        log += await collect(events, lambda item: (item[1].get("payload") or {}).get("self_started"))
+        log += await collect(
+            events, lambda item: (item[1].get("payload") or {}).get("self_started")
+        )
         transport.echo = False
         await driver.execute(
             {
@@ -782,7 +784,12 @@ async def test_input_taken_up_inside_a_held_follow_up_gets_only_its_merge_receip
         ("work_finished", None, None),
     ]
     assert [item["to"] for item in seen if item["kind"] == "permission"] == [follow]
-    [result] = [item for item in seen if item["kind"] == "completed" and item["to"] != "appender"]
+    # Every result after the owner's own first turn, other than the merge receipt.
+    [result] = [
+        item
+        for item in seen
+        if item["kind"] == "completed" and item["to"] != "owner" and "disposition" not in item
+    ]
     assert result["to"] == follow and result["background"] == ["f-task"]
     assert [item["to"] for item in frames_of(seen, "f-task")] == [follow] * 2
 
@@ -831,8 +838,9 @@ async def test_an_ended_sdk_owner_keeps_no_task_descriptions(
         await asyncio.wait_for(serving, 3)
         log += await collect(
             events,
-            lambda item: (item[1].get("payload") or {}).get("reason")
-            == "native_sdk_connection_lost",
+            lambda item: (
+                (item[1].get("payload") or {}).get("reason") == "native_sdk_connection_lost"
+            ),
         )
         gc.collect()
         retained = [
