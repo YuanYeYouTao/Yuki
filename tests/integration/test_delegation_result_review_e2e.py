@@ -51,6 +51,22 @@ After-result anchor (review 3)
   with a receipt) while the earlier round's completed is the record's last event: that
   event is marked ``result: true`` and the new result is withheld from the first page.
 
+Released during a later round (review 5)
+
+- L1 A completed and its notice reached the parent; the parent resumed the record, the
+  native side took B up and B is still running; the parent then releases the record
+  (``manage_task(action=release)``: cancelled/released, settled by the parent with no
+  result notice). A comes back as this round's result: the directory lists its
+  ``result_ref``, A's event is marked ``result: true`` on the first page, or a first
+  page without A's event (B's progress pushed it off) supplies A's success card;
+- L2 the released record's card counts ``after_result`` from A, as if B's events
+  followed this round's result;
+- L3 the release rewrites what happened: A's event leaves the timeline or changes, a
+  ``worker-result`` notice is added or removed, the record ends other than
+  cancelled/released;
+- L4 (control) releasing a record still at its original completed A loses A: no
+  marker, no result card off the first page, no ``result_ref``, or a changed notice.
+
 ``after_result`` gives only ``events`` (d24413b4 dropped ``first_cursor``/``last_at``);
 which event it counts from is read from the ``result: true`` marker instead.
 
@@ -490,5 +506,117 @@ async def test_next_cursor_round_trips_and_an_exactly_full_last_page_ends(bridge
             "cursor_types": ["str", "NoneType"],
             "events": newest_first,
         }
+    finally:
+        await peer.close()
+
+
+async def test_releasing_a_running_round_does_not_bring_back_the_earlier_result(bridge):
+    """L1–L4."""
+    peer = await Device(bridge).start()
+    try:
+        instance, _ = await directory(bridge)
+        async with accepted_work(bridge) as control:
+            root = control.current["id"]
+
+            async def look(record: str, step: str) -> dict[str, Any]:
+                first = await tasks(control, {"id": record}, f"{step}-first")
+                # B's progress (or the control's) is the newest event: A is off this page.
+                pushed = await tasks(control, {"id": record, "limit": 1}, f"{step}-pushed")
+                everything = await tasks(control, {"id": record, "limit": 50}, f"{step}-all")
+                row = await _row(bridge, record)
+                return {
+                    "record": [row["state"], row["reason"]],
+                    **card_anchor(first["card"]),
+                    "first_page": round_result(first),
+                    "pushed_out": round_result(pushed),
+                    "result_ref": await ref_of(control, root, record, f"{step}-ref"),
+                    "timeline": [
+                        [e["kind"], (e["payload"] or {}).get("text")]
+                        for e in reversed(everything["timeline"]["events"])
+                    ],
+                    "notices": await notices(bridge, root, record),
+                }
+
+            release = {"action": "release"}
+            # The released round: A completed, B resumed and running, then released.
+            record, operation = await _delegate(bridge, control, instance, key="l1", cwd="/l")
+            await peer.fact(operation.id, "completed", {"status": "completed", "text": "A"})
+            resumed = await control.tool_outcome(
+                "manage_task", {"action": "resume", "id": record, "text": "B"}, "resume"
+            )
+            await settled(bridge)
+            b_op = [c for c in peer.commands if c["action"] == "prompt"][-1]["id"]
+            await peer.fact(b_op, "progress", {"text": "B working"})
+            before = await look(record, "running")
+            released = await control.tool_outcome(
+                "manage_task", {**release, "id": record}, "release-running"
+            )
+            await settled(bridge)
+            after = await look(record, "released")
+            # L4 control: released while still at its original completed A.
+            kept, kept_op = await _delegate(bridge, control, instance, key="l4", cwd="/k")
+            await peer.fact(kept_op.id, "completed", {"status": "completed", "text": "K"})
+            await peer.fact(kept_op.id, "progress", {"text": "after K"})
+            kept_before = await look(kept, "kept")
+            kept_release = await control.tool_outcome(
+                "manage_task", {**release, "id": kept}, "release-kept"
+            )
+            await settled(bridge)
+            kept_after = await look(kept, "kept-released")
+        facts = {
+            "resume_ok": resumed.ok,
+            "release_ok": [released.ok, kept_release.ok],
+            "running": before,
+            "released": after,
+            "kept_before": kept_before,
+            "kept_released": kept_after,
+        }
+        write(
+            "released",
+            facts,
+            {record: "<record>", kept: "<kept>", root: "<root>", b_op: "<b-op>"},
+        )
+        assert facts["resume_ok"] and facts["release_ok"] == [True, True]
+        assert before["record"][0] == "waiting_external" and before["state"] == "running"
+        assert before["first_page"] == before["pushed_out"] == {"marked": [], "result": None}
+        assert before["result_ref"] is None
+        a_notices = before["notices"]
+        assert len(a_notices) == 1
+        assert {
+            # L3: what happened stays; the release only ends the relationship.
+            "record": after["record"],
+            "timeline": after["timeline"],
+            "notices": after["notices"],
+            # L1: no earlier result as this round's, on or off the first page.
+            "first_page": after["first_page"],
+            "pushed_out": after["pushed_out"],
+            "result_ref": after["result_ref"],
+            # L2
+            "after_result": after["after_result"],
+        } == {
+            "record": ["cancelled", "released"],
+            "timeline": before["timeline"],
+            "notices": a_notices,
+            "first_page": {"marked": [], "result": None},
+            "pushed_out": {"marked": [], "result": None},
+            "result_ref": None,
+            "after_result": None,
+        }
+        assert ["completed", "A"] in after["timeline"]
+        # L4: the original terminal stays the result, marked, carded off-page, listed.
+        kept_card = kept_before["pushed_out"]["result"]
+        assert kept_card is not None and "K" in kept_card["text"]
+        assert {
+            key: kept_after[key]
+            for key in ("record", "first_page", "pushed_out", "result_ref", "notices", "timeline")
+        } == {
+            "record": kept_before["record"],
+            "first_page": {"marked": ["K"], "result": None},
+            "pushed_out": {"marked": [], "result": kept_card},
+            "result_ref": kept_before["result_ref"],
+            "notices": kept_before["notices"],
+            "timeline": kept_before["timeline"],
+        }
+        assert kept_after["result_ref"]["revision"] == kept_after["notices"][-1]
     finally:
         await peer.close()
