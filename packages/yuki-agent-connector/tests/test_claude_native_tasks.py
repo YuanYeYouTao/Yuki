@@ -19,7 +19,8 @@ SDK 0.2.172 ``TaskStartedMessage``/``TaskProgressMessage``/``TaskNotificationMes
 - O8: after an explicit new prompt on the session, a frame of a task the first prompt
   started goes to the new prompt, or the new prompt's completion lists it;
 - O9: a task started after a queued input merged into the running turn goes to the
-  queued input instead of the turn's owner;
+  queued input instead of the turn's owner, or the queue's earlier receipt is taken
+  for the running prompt's result;
 - O10: a repeated ``task_started`` or a second terminal frame (``task_updated`` then
   ``task_notification``) moves the task to another operation, or reopens it;
 - O13: after its owner is detached, a task's frames reach the next owner of the same
@@ -383,6 +384,8 @@ async def test_a_task_started_after_a_merged_queue_belongs_to_the_turn_owner(
             }
         )
         kind, merged = await next_event(events)
+        # The queue's receipt lands first, on its own operation; the prompt still runs.
+        assert kind == "completed" and merged["operation_id"] == "appender"
         assert merged["payload"]["disposition"] == "merged_into_running_turn"
         await _until_finished(events)
         await transports[0].incoming.put(started(session_id, "after-merge", "local_bash", "Test"))

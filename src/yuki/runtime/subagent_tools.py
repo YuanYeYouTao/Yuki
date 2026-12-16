@@ -207,12 +207,14 @@ async def manage_subtask(
     return {"id": identity, "status": child_state(row)}
 
 
-async def subtask_result(control: Any, identity: str) -> dict[str, Any] | None:
+async def subtask_result(
+    control: Any, identity: str, *, checkpoint: bool = True
+) -> dict[str, Any] | None:
     """The committed result of an owned child, as subagent results were read."""
     try:
         parent_id = await owned_child_parent(control, identity)
         row = await SubagentRepository(control.repository).related(
-            parent_id, identity, include_checkpoint=True
+            parent_id, identity, include_checkpoint=checkpoint
         )
     except ValueError:
         return None

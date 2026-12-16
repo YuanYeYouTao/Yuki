@@ -166,7 +166,7 @@ async def test_a_released_sessions_wait_is_denied_once_on_the_record_and_wakes_n
             await computer.answer(respond["id"], SUBMITTED)
             await settled(bridge)
             async with bridge.database.read_session() as reader:
-                timeline = await Delegations(bridge.database).timeline(reader, identity, 0, 50)
+                timeline = await Delegations(bridge.database).timeline(reader, identity, None, 50)
             [answer] = [item for item in timeline["operations"] if item["action"] == "respond"]
             assert answer["answered_via"] == "release" and answer["option"] == "deny"
             assert answer["request"] == {"kind": "permission", "tool": "Bash"}

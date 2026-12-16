@@ -1283,7 +1283,7 @@ class WorkControl:
                 ):
                     native["card"] = await delegations.card(reader, identity)
                     native["timeline"] = await delegations.timeline(
-                        reader, identity, int(cursor) if cursor else 0, limit
+                        reader, identity, int(cursor) if cursor else None, limit
                     )
             from yuki.runtime.work_context_note import reader_access
 
@@ -1308,10 +1308,11 @@ class WorkControl:
                 view.update(await self._destinations(identity))
             if native:
                 view.update(native)
-            elif row["parent_work_id"] is not None:
+            if row["parent_work_id"] is not None:
                 from yuki.runtime.subagent_tools import subtask_result
 
-                result = await subtask_result(self, identity)
+                # A delegation record's checkpoint only repeats its result card.
+                result = await subtask_result(self, identity, checkpoint=not native)
                 if result is not None:
                     view["result"] = result
             return view

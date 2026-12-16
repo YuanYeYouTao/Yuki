@@ -310,7 +310,7 @@ async def test_acp_background_continuation_stays_idle_and_resumes(bridge, tmp_pa
 
         async def timeline_of(record):
             async with bridge.database.read_session() as reader:
-                return await delegations.timeline(reader, record, 0, 100)
+                return await delegations.timeline(reader, record, None, 100)
 
         async def work_row(record):
             async with bridge.database.read_session() as reader:
@@ -721,6 +721,7 @@ async def test_acp_activity_after_end_turn_is_on_the_card_and_the_first_page(
                 },
                 indent=2,
                 sort_keys=True,
+                ensure_ascii=False,
             )
             + "\n"
         )

@@ -2,7 +2,7 @@
 
 Yuki 继续运行在服务器，Codex、Claude Code 或 ACP Agent 留在用户电脑。电脑主动连接原 Yuki HTTP 服务上的 `/agents/v1/connect`，不用开放电脑入站端口，不上传原生登录文件，也不用在服务器安装 Codex。
 
-连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.5`，设备协议为 `5`。Bot 接受一段协议 `[min_connector_protocol, connector_protocol]`，范围内较旧的连接器照常连接，只用该协议已有的能力；低于下限或高于 Bot 最高协议的一端在握手时以 1008 `unsupported_connector_protocol` 被拒，连接器停在 `protocol_unsupported`，不循环重连，更新较旧的一端。Bot 改协议时先提高 `connector_protocol`、保留旧下限，等配套 Desktop 发版后再提高下限。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
+连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.6`，设备协议为 `5`。Bot 接受一段协议 `[min_connector_protocol, connector_protocol]`，范围内较旧的连接器照常连接，只用该协议已有的能力；低于下限或高于 Bot 最高协议的一端在握手时以 1008 `unsupported_connector_protocol` 被拒，连接器停在 `protocol_unsupported`，不循环重连，更新较旧的一端。Bot 改协议时先提高 `connector_protocol`、保留旧下限，等配套 Desktop 发版后再提高下限。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
 
 ## 本机完整访问
 
@@ -57,7 +57,7 @@ journal 按原 `device_id` 归属。新版本沿原初始化路径识别属于�
 安装本次构建的独立 wheel；正式包是否已发布应查发行回执，不把源码版本当成公开发行：
 
 ```sh
-python -m pip install --upgrade /path/to/yuki_agent_connector-0.10.5-py3-none-any.whl
+python -m pip install --upgrade /path/to/yuki_agent_connector-0.10.6-py3-none-any.whl
 yuki-agent-connector --version
 ```
 
@@ -275,6 +275,14 @@ operation 回执，包括没有 run 的 steer／respond／cancel／detach。它�
 完成；未知保留原操作 ID，已知失败仍是失败。公开查询和新效果继续核当前权限，隐私清退
 已删除的回执不从当前设备或其他操作重建。
 
+结果之后的活动与后台任务（#843）。父 Work 用 `get_tasks` 读委派记录：卡片的 `after_result` 统计本记录最后一份结果之后到达的事件，`background` 汇总执行者公开的后台任务事实，时间线从新到旧。三种驱动能证明的不同：
+
+- Claude（连接器 0.10.6 起）：SDK 的 `task_started`／`task_progress`／`task_notification`／`task_updated` 帧作为进度上报，只带 `native_task` 下的 task ID、类型、tool_use ID、描述、最近工具名、用量和结束状态，不上传输出文件、摘要或进程列表。帧按 task ID 归任务开始时持有会话的操作：当前回合、委派的后续执行，或空闲时的 owner 操作；该操作已 detach 时丢弃。回合结果附 `background_tasks`，列出本回合开始、到回合结束仍未见结束回执的任务，空列表表示没有。能证明的是任务开始过、收到过结束回执及 Claude 报的结束状态；未见回执的任务只是 open，不声称仍在运行，CLI 退出或 SDK 连接丢失后它会一直 open。
+- ACP：协议没有后台任务概念。已结束回合之后的文字记入原时间线（0.10.4），计入 `after_result`；`background` 为 `unknown`。
+- Codex 与 0.10.6 之前的连接器：不公开后台任务，`background` 为 `unknown`；结果之后若还有事件，同样只计入 `after_result`。
+
+这些事实都是普通进度：不唤醒父 Work，不改委派结算，原生的 `failed` 等结束状态只说明那个任务，不说明委派失败。
+
 设备撤销后，已有长连接也不能继续接纳新效果；已发生的原回执仍按事实保留。配对、在线、目录、原生接纳、执行终态、Work 完成和聊天送达是分别核对的事实。
 
 ## 验证范围
@@ -302,6 +310,12 @@ python -m pytest tests/integration/test_local_codex_bridge_live.py -q -s
 
 2026-10-23 在 Windows 上以 `codex-cli 0.163.0` 和连接器 `0.1.0` 完成一次真实模型全链路验收：原生审批经内部问题 ID 回答，隔离目录写入和读回各有一条成功命令回执，最终标记与文件内容一致，原执行终态进入原 Work 的 continuation；测试通过，耗时 34.98 秒。9 条重要事件中含 3 条工具回执，其中首次沙盒执行失败、随后精确授权后的写入与读回成功，失败事实仍保留。该次缓存字段未提供，记录为 unknown。测试只归档自己的新原生会话，未停止用户 daemon；这份记录不涵盖生产上线、真实 QQ 投递、Claude 付费执行或其他 OS 的实机服务验收。
 
+
+## 0.10.6 Claude 后台任务帧归原回合（#843）
+
+协议仍为 5，不加能力声明。Claude 驱动把 SDK 的四种 task 帧作为进度上报，只带 `native_task` 下的结构化字段，按任务开始时持有会话的操作归属，结果附 `background_tasks`（见上文“状态、断线与原执行”）。旧 Bot 把它们当普通进度保存；Codex、ACP 驱动不变。
+
+验证：[`test_claude_native_tasks.py`](../../packages/yuki-agent-connector/tests/test_claude_native_tasks.py) 用真实 SDK 解析与确定性 transport，覆盖回合内外、CLI 自行开启的后续回合、排队并入、detach 后丢弃与不上传的字段。Bot 侧见 [`test_claude_observability_e2e.py`](../../tests/integration/test_claude_observability_e2e.py)（真实 Bot、连接器与 Claude 驱动，CLI 为确定性 stream-json 对端）、[`test_external_agent_observability_e2e.py`](../../tests/integration/test_external_agent_observability_e2e.py) 与 [`test_acp_connector_delegation_e2e.py`](../../tests/integration/test_acp_connector_delegation_e2e.py)，产物 `test-results/external-agent-observability/<执行者>-<场景>.json`。未用真实 Claude 账户或付费模型。
 
 ## 0.10.5 Claude 声明 followup，空闲 owner 消失时告知持有者（#844）
 

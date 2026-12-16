@@ -13,12 +13,14 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from collections.abc import Sequence
 from datetime import UTC
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from sqlalchemy import ColumnElement, Select, func, or_, select, true, update
 from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.external_agents.cards import encode_card
@@ -55,6 +57,9 @@ _TERMINAL_NATIVE = {
     "cancelled": "cancelled",
     "interrupted": "cancelled",
 }
+# A native task's end receipts (Claude task_notification and task_updated statuses): they
+# end the task on the card and judge nothing.
+_TASK_ENDINGS = frozenset({"completed", "failed", "stopped", "killed"})
 
 
 def native_prompt(brief: dict[str, Any]) -> str:
@@ -717,6 +722,49 @@ class Delegations:
         session_id = executor.get("session_id") or next(
             (item.session_id for item in reversed(operations) if item.session_id), None
         )
+        facts = (
+            await reader.execute(
+                select(
+                    AgentEventModel.id,
+                    AgentEventModel.kind,
+                    func.json_extract(AgentEventModel.payload_json, "$.payload.native_task"),
+                    func.json_extract(AgentEventModel.payload_json, "$.payload.background_tasks"),
+                )
+                .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
+                .where(
+                    AgentOperationModel.work_id == work_id,
+                    or_(
+                        AgentEventModel.kind == "completed",
+                        func.json_type(AgentEventModel.payload_json, "$.payload.native_task")
+                        == "object",
+                    ),
+                )
+                .order_by(AgentEventModel.id)
+            )
+        ).all()
+        background = background_tasks(facts)
+        # Activity after the record's last result: a fact for the reader, never a gate.
+        anchor = max((fact[0] for fact in facts if fact[1] == "completed"), default=None)
+        after_result = None
+        if row["state"] in TERMINAL and anchor is not None:
+            later, first, last = (
+                await reader.execute(
+                    select(
+                        func.count(),
+                        func.min(AgentEventModel.id),
+                        func.max(AgentEventModel.created_at),
+                    )
+                    .join(
+                        AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id
+                    )
+                    .where(AgentOperationModel.work_id == work_id, AgentEventModel.id > anchor)
+                )
+            ).one()
+            after_result = {
+                "events": later,
+                "first_cursor": first,
+                "last_at": last.replace(tzinfo=UTC).isoformat() if last is not None else None,
+            }
         state = delegation_state(row["state"], row["reason"])
         agent = catalog.get("label") or executor.get("agent_label")
         ended = {"completed": "已完成", "failed": "已失败", "cancelled": "已结束"}
@@ -725,8 +773,14 @@ class Delegations:
             "waiting": f"{agent} 在等待回答",
             "unknown": f"{agent} 状态未知（{row['reason']}）",
         }.get(state, f"{agent} {ended.get(state, state)}")
+        if after_result is not None and after_result["events"]:
+            status_line = (
+                f"{agent} 本轮{ended.get(state, state)}，之后收到 {after_result['events']} 条进展"
+            )
         if executor["relationship"] == "observe":
             status_line = f"正在观察 {agent} 的会话"
+        if isinstance(background, dict) and background["open"]:
+            status_line += f"；{len(background['open'])} 个后台任务未见结束回执"
         return {
             "id": work_id,
             "executor": {
@@ -744,13 +798,19 @@ class Delegations:
             "last_event_at": last_event.replace(tzinfo=UTC).isoformat()
             if last_event is not None
             else None,
+            **({"after_result": after_result} if after_result is not None else {}),
+            "background": background,
             "read": {"get_tasks": {"id": work_id}},
         }
 
     async def timeline(
-        self, reader: AsyncSession, work_id: str, cursor: int, limit: int
+        self, reader: AsyncSession, work_id: str, cursor: int | None, limit: int
     ) -> dict[str, Any]:
-        """Dispatch, receipts, native facts and who answered, read from original rows."""
+        """Dispatch, receipts, native facts and who answered, read from original rows.
+
+        Newest first: the first page holds the latest facts, ``next_cursor`` pages to
+        older ones until every event was read once.
+        """
         operations = list(
             await reader.scalars(
                 select(AgentOperationModel)
@@ -758,16 +818,16 @@ class Delegations:
                 .order_by(AgentOperationModel.created_at, AgentOperationModel.id)
             )
         )
-        rows = list(
-            await reader.scalars(
-                select(AgentEventModel)
-                .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
-                .where(AgentOperationModel.work_id == work_id, AgentEventModel.id > cursor)
-                .order_by(AgentEventModel.id)
-                .limit(limit)
-            )
+        query = (
+            select(AgentEventModel)
+            .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
+            .where(AgentOperationModel.work_id == work_id)
         )
+        if cursor is not None:
+            query = query.where(AgentEventModel.id < cursor)
+        rows = list(await reader.scalars(query.order_by(AgentEventModel.id.desc()).limit(limit)))
         return {
+            "order": "newest_first",
             "operations": [operation_entry(item) for item in operations],
             "events": [
                 {
@@ -815,6 +875,40 @@ def operation_entry(item: AgentOperationModel) -> dict[str, Any]:
             error=result.get("error"),
         )
     return {key: value for key, value in entry.items() if value is not None}
+
+
+def background_tasks(facts: Sequence[Row[Any]]) -> dict[str, Any] | str:
+    """A record's native background tasks, from the task facts its executor published.
+
+    ``facts`` are the record's events in order as (id, kind, native_task JSON, a
+    completed result's background_tasks JSON). A task started and not seen ending is
+    open (no claim that it runs); an end receipt ends it without judging it. With no
+    task fact at all (Codex, ACP, an older connector) it is ``unknown``.
+    """
+    tasks: dict[str, dict[str, Any]] = {}
+    ended: set[str] = set()
+    known = False
+    for _, _, native_json, listed_json in facts:
+        if native_json is not None:
+            native = json.loads(native_json)
+            listed = [native]
+            if native["frame"] == "notification" or native.get("status") in _TASK_ENDINGS:
+                ended.add(native["task_id"])
+        elif listed_json is not None:
+            listed = json.loads(listed_json)
+        else:
+            continue
+        known = True
+        for item in listed:
+            entry = tasks.setdefault(
+                item["task_id"],
+                {"task_id": item["task_id"], "task_type": None, "description": None},
+            )
+            for key in ("task_type", "description"):
+                entry[key] = entry[key] or item.get(key)
+    if not known:
+        return "unknown"
+    return {"open": [item for key, item in tasks.items() if key not in ended], "ended": len(ended)}
 
 
 def _session_input(
