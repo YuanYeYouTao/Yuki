@@ -1121,7 +1121,7 @@ class WorkControl:
             capture.outcome = outcome
         return json.dumps(outcome.model_payload(), ensure_ascii=False)
 
-    async def tool_outcome(  # noqa: C901
+    async def tool_outcome(
         self,
         name: str,
         args: dict[str, Any],
@@ -1153,10 +1153,9 @@ class WorkControl:
                 raise ValueError("unknown_work_control")
             payload = control_result_payload(result)
             # The receipt evidence reads ``status`` as an execution status; a
-            # lifecycle state is not one. A started subtask stays pending as before.
+            # lifecycle state is not one. Starting a subtask is a finished call; the
+            # subtask's own state is read from the subtask itself.
             typed = {"state" if key == "status" else key: value for key, value in result.items()}
-            if name == "start_subtask":
-                typed["pending"] = True
             return ToolExecutionResult(
                 ok=True,
                 data=typed,
