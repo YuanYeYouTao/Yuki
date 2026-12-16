@@ -189,6 +189,7 @@ def test_declarations_are_the_new_work_and_schedule_tools():
         "history",
         "id",
         "limit",
+        "native_usage",
         "parent",
         "status",
     ]

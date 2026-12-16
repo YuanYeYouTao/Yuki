@@ -139,6 +139,7 @@ class NativeTask:
     task_type: str | None = None
     description: str | None = None
     ended: bool = False
+    task_id: str | None = None
 
 
 @dataclass
@@ -176,6 +177,19 @@ class ManagedSession:
     # Background tasks of this CLI process by native task ID, kept with their first
     # route so late or repeated frames never move to a later owner.
     tasks: dict[str, NativeTask] = field(default_factory=dict)
+    # A child assistant names the tool that started it, even after a later prompt.
+    tools: dict[str, NativeTask] = field(default_factory=dict)
+
+    # Frames can precede the corresponding tool, or be replayed across turns.
+    # Store only their attribution and numeric/model facts for this SDK owner.
+    messages: dict[str, NativeTask] = field(default_factory=dict)
+    assistant_frames: set[str] = field(default_factory=set)
+    unlinked: dict[str, list[tuple[dict[str, Any], list[str]]]] = field(default_factory=dict)
+
+    @property
+    def selection(self) -> dict[str, str]:
+        model = self.client.options.model
+        return {"accepted_model": model} if model else {}
 
 
 @dataclass
@@ -207,6 +221,7 @@ CAPABILITIES = (
     "cancel",
     "detach",
     "scope",
+    "model",
     "observe",
     "release",
     # Turns it starts by itself are reported as follow-ups of the held owner, and the
@@ -255,7 +270,9 @@ class ClaudeDriver:
         if version is not None and version < REPLAYED_INPUTS_VERSION:
             # Without UUID replay an input's admission cannot be observed: keep the
             # read and control actions, refuse new input with the reason.
-            self.capabilities = [item for item in CAPABILITIES if item not in _INPUTS]
+            self.capabilities = [
+                item for item in CAPABILITIES if item not in _INPUTS and item != "model"
+            ]
             needed = ".".join(map(str, REPLAYED_INPUTS_VERSION))
             self._inputs_refused = (
                 f"Claude Code {'.'.join(map(str, version))} cannot confirm which input it took "
@@ -494,6 +511,7 @@ class ClaudeDriver:
         cwd: str | None = None,
         scope: dict[str, Any] | None = None,
         fork: bool = False,
+        model: str | None = None,
     ) -> ManagedSession:
         """Concurrent resumes of one session share a single SDK owner."""
         lock = self._opening.setdefault(session_id, asyncio.Lock())
@@ -502,7 +520,9 @@ class ClaudeDriver:
                 current = self.sessions.get(session_id)
                 if current is not None and not current.stopped.is_set() and not fork:
                     return current
-                return await self._open(session_id, resume=resume, cwd=cwd, scope=scope, fork=fork)
+                return await self._open(
+                    session_id, resume=resume, cwd=cwd, scope=scope, fork=fork, model=model
+                )
         finally:
             # A caller still waiting holds this lock object; a later one finds the
             # session already registered under its own lock.
@@ -533,6 +553,7 @@ class ClaudeDriver:
         cwd: str | None = None,
         scope: dict[str, Any] | None = None,
         fork: bool = False,
+        model: str | None = None,
     ) -> ManagedSession:
         # Yuki may write the directory relative to this user's home (~/...).
         cwd = expand_home(cwd or self.spec.cwd)
@@ -573,6 +594,7 @@ class ClaudeDriver:
         identity = str(uuid4()) if fork else session_id
         options = ClaudeAgentOptions(
             cli_path=self.spec.command,
+            model=model,
             cwd=cwd,
             env=environment,
             system_prompt={"type": "preset", "preset": "claude_code"},
@@ -700,6 +722,10 @@ class ClaudeDriver:
             # The process is gone: no frame of its tasks can follow. Their open
             # state was already reported with the results; keep no descriptions.
             session.tasks.clear()
+            session.tools.clear()
+            session.messages.clear()
+            session.assistant_frames.clear()
+            session.unlinked.clear()
 
     def owners(self) -> list[str]:
         """Operations whose input a live SDK owner of this process took up and holds."""
@@ -775,6 +801,7 @@ class ClaudeDriver:
                         "admitted": True,
                         "disposition": "merged_into_running_turn",
                         "merged_into_execution": session.execution,
+                        **session.selection,
                     },
                 },
             )
@@ -806,6 +833,26 @@ class ClaudeDriver:
                 session, "progress", {"status": "running", "pending": True, "self_started": True}
             )
 
+    @staticmethod
+    def _receiver(session: ManagedSession) -> NativeTask:
+        owner: str | None
+        if session.operation is not None:
+            owner = session.operation
+            route = {"execution_id": session.execution, "operation_id": owner}
+        elif session.followup is not None and session.followup_owner is not None:
+            owner = session.followup_owner
+            route = _followup_route(owner, session.followup)
+        elif not session.active and not session.inputs:
+            # The held owner between turns; the turn it answered has ended.
+            owner = session.owner_operation
+            route = {"execution_id": None, "operation_id": owner}
+        else:
+            # An input of ours is written and not yet taken up: the CLI may already
+            # run a turn of its own (``_self_started`` cannot tell yet) or be idle.
+            # Neither has a known owner, so nobody is told of this task.
+            owner, route = None, {}
+        return NativeTask(owner, route)
+
     async def _native_task(self, session: ManagedSession, message: TaskFrame) -> None:
         """Forward a task frame to the receiver of the turn its first frame came in.
 
@@ -814,25 +861,16 @@ class ClaudeDriver:
         later turn, prompt or new owner never takes it over; once that receiver is
         detached the frames go nowhere.
         """
+        tool = getattr(message, "tool_use_id", None)
         task = session.tasks.get(message.task_id)
         if task is None:
-            owner: str | None
-            if session.operation is not None:
-                owner = session.operation
-                route = {"execution_id": session.execution, "operation_id": owner}
-            elif session.followup is not None and session.followup_owner is not None:
-                owner = session.followup_owner
-                route = _followup_route(owner, session.followup)
-            elif not session.active and not session.inputs:
-                # The held owner between turns; the turn it answered has ended.
-                owner = session.owner_operation
-                route = {"execution_id": None, "operation_id": owner}
-            else:
-                # An input of ours is written and not yet taken up: the CLI may already
-                # run a turn of its own (``_self_started`` cannot tell yet) or be idle.
-                # Neither has a known owner, so nobody is told of this task.
-                owner, route = None, {}
-            task = session.tasks[message.task_id] = NativeTask(owner, route)
+            task = session.tools.get(tool) if tool else None
+            if task is None or task.task_id is not None:
+                task = self._receiver(session)
+            task.task_id = message.task_id
+            session.tasks[message.task_id] = task
+        if tool:
+            await self._link_tool(session, tool, task)
         fields: dict[str, Any]
         match message:
             case TaskStartedMessage():
@@ -903,7 +941,7 @@ class ClaudeDriver:
                 await self._self_started(session, message.data.get("uuid") or str(uuid4()))
                 continue
             if (
-                isinstance(message, (UserMessage, AssistantMessage))
+                isinstance(message, UserMessage)
                 and message.parent_tool_use_id is None
                 and not session.active
             ):
@@ -925,6 +963,8 @@ class ClaudeDriver:
                         "stop_reason": message.stop_reason,
                         "errors": message.errors,
                         "total_cost_usd": message.total_cost_usd,
+                        **session.selection,
+                        **({"model_usage": message.model_usage} if message.model_usage else {}),
                     },
                     background=True,
                 )
@@ -945,18 +985,83 @@ class ClaudeDriver:
                     # user's `claude --resume` without a fork (§4.11, §15 E8).
                     session.stopped.set()
             elif isinstance(message, AssistantMessage):
-                for block in message.content:
-                    # Only completed assistant/tool blocks, never thinking/deltas.
-                    if isinstance(block, (TextBlock, ToolUseBlock)):
-                        payload = (
-                            {"text": block.text}
-                            if isinstance(block, TextBlock)
-                            else {
-                                "tool": block.name,
-                                "native_item_id": block.id,
-                            }
-                        )
-                        await self._publish(session, "progress", payload)
+                await self._assistant(session, message)
+
+    async def _link_tool(self, session: ManagedSession, tool: str, receiver: NativeTask) -> None:
+        # A tool block and a task update may have arrived separately before a
+        # task frame finally supplies both IDs. Keep the tool's original route.
+        linked = session.tools.setdefault(tool, receiver)
+        if linked.task_id is None:
+            linked.task_id = receiver.task_id
+        for facts, nested in session.unlinked.pop(tool, []):
+            await self._report_assistant(session, linked, facts, nested, [])
+
+    async def _assistant(self, session: ManagedSession, message: AssistantMessage) -> None:
+        # A replay of an older fragment must not replace the latest usage
+        # snapshot of the same message. Distinct fragments have distinct UUIDs.
+        if message.uuid:
+            if message.uuid in session.assistant_frames:
+                return
+            session.assistant_frames.add(message.uuid)
+        parent = message.parent_tool_use_id
+        facts = {
+            "model": message.model,
+            "request_id": message.message_id,
+            "parent_tool_use_id": parent,
+            "usage": message.usage,
+        }
+        blocks: list[dict[str, Any]] = []
+        tools = []
+        for block in message.content:
+            if isinstance(block, ToolUseBlock):
+                tools.append(block.id)
+                blocks.append({"tool": block.name, "native_item_id": block.id})
+            elif isinstance(block, TextBlock):
+                blocks.append({"text": block.text})
+        if parent is not None:
+            receiver = session.tools.get(parent)
+            if receiver is None:
+                # Never assign an unidentified child to the current turn. Retain
+                # neither its text nor its tool arguments while waiting for a link.
+                session.unlinked.setdefault(parent, []).append((facts, tools))
+                return
+        else:
+            key = message.message_id
+            receiver = session.messages.get(key) if key else None
+            if receiver is None:
+                if not session.active:
+                    await self._self_started(session, message.uuid or str(uuid4()))
+                receiver = self._receiver(session)
+                if key:
+                    session.messages[key] = receiver
+        await self._report_assistant(session, receiver, facts, tools, blocks)
+
+    async def _report_assistant(
+        self,
+        session: ManagedSession,
+        receiver: NativeTask,
+        facts: dict[str, Any],
+        tools: list[str],
+        blocks: list[dict[str, Any]],
+    ) -> None:
+        for tool in tools:
+            await self._link_tool(session, tool, NativeTask(receiver.owner, receiver.route))
+        if receiver.task_id is not None:
+            facts["task_id"] = receiver.task_id
+        report = {k: v for k, v in facts.items() if v is not None}
+        if not session.active or receiver.route != self._receiver(session).route:
+            if receiver.owner is not None and receiver.owner not in self.detached:
+                await self.emit(
+                    "progress",
+                    {"session_id": session.id, **receiver.route, "payload": {"assistant": report}},
+                )
+            return
+        # One snapshot per message, even when it has only thinking blocks.
+        if not blocks:
+            blocks.append({})
+        blocks[0]["assistant"] = report
+        for payload in blocks:
+            await self._publish(session, "progress", payload)
 
     async def _inspect(self, action: str, arguments: dict[str, Any]) -> dict[str, Any]:
         process = await asyncio.create_subprocess_exec(
@@ -1109,6 +1214,11 @@ class ClaudeDriver:
                 )
             return result
         if action in _INPUTS:
+            model = arguments.get("model")
+            if arguments.get("model_scope", "main") != "main":
+                raise DriverError(
+                    "model_scope_unsupported", "Claude cannot constrain every internal agent"
+                )
             if self._inputs_refused is not None:
                 raise DriverError("cli_outdated", self._inputs_refused)
             if session and session.stopped.is_set() and arguments.get("resume"):
@@ -1125,11 +1235,16 @@ class ClaudeDriver:
                     cwd=arguments.get("cwd"),
                     scope=arguments.get("scope"),
                     fork=bool(identity and arguments.get("fork")),
+                    model=model,
                 )
             # A session another command is still opening is written only once connected.
             await asyncio.shield(session.ready)
             if session.stopped.is_set():
                 raise DriverError("owner_disconnected", "Original SDK session owner has exited")
+            if model is not None and model != session.client.options.model:
+                raise DriverError(
+                    "model_conflict", "A live Claude process cannot switch its launch model"
+                )
             scope = Scope.parse(arguments.get("scope"), session.cwd)
             if scope is not None and not session.scoped:
                 # Its process was opened without the `ask` override: the user's allow
@@ -1177,6 +1292,7 @@ class ClaudeDriver:
                 "pending": True,
                 "admitted": False,
                 "landing": "native_decides",
+                **session.selection,
                 **({"forked_from": identity} if session.id != identity and identity else {}),
             }
         if action == "steer":

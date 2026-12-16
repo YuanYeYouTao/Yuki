@@ -42,6 +42,42 @@ JSON 叶文本保布尔、数值、null 与缺失的区别，继续沿原 `str(r
 恢复决策处理，返回当时未答的问题，原回合不会收到另一份相同提示。附明确的新要求时使用原会话的追加能力。
 观察恢复仍是观察。明确取消执行或交还关系分别用 `cancel`、`release`。
 
+## 外部委派的选型与用量
+
+用户明确选型时，`start_subtask` 的 `executor` 可给 `model`。例如
+`{"agent":"实例 ID","model":"opus"}` 只指定这一委派的主会话（`model_scope=main`）。
+用户要求所有内部子代理也使用该模型时给 `model_scope=all`。两个范围分别要求实例声明
+`model`、`model_all`。当前 Claude 支持前者，所有驱动均未承诺后者。旧连接器没有声明时
+拒绝显式选型，省略选型仍按原路径执行。观察不接受选型。
+
+请求随原委派的 `executor_json` 保存。启动、queue 和 resume 均带这份选择，steer 只追加到
+原回合。连接器视实际 SDK 进程决定能否接受。对同一调用重放时读原回执，避免向今天的实例
+重新派发。具体能力见[连接器](../operations/local-agent-connector.zh-CN.md)。
+
+`get_tasks(id=委派)` 只读设备所属 Person 获准查看的原始操作与事件。
+
+- `card.models` 的 `requested` 和 `scope` 来自委派，`accepted` 来自驱动回执。
+  `main` 和 `children` 分别列出整条记录的主会话和内部子代理实报过的模型。缺失为
+  `unknown`，即使驱动接受了别名也不据此填实际模型。
+- `timeline.operations` 给出每笔输入的原操作和执行 ID、选型及接收情况。
+  `timeline.events` 保留按事件归属的 `payload.assistant`，含原生实报的模型、请求 ID、
+  用量及子项的 `parent_tool_use_id`。能关联原生任务时另有 `task_id`。
+  `reported_usage`、`model_usage`、`total_cost_usd` 是驱动随操作报告的原始汇总，
+  `native_task.usage` 是子项快照。两者覆盖范围可能重叠，分别读原值。
+- `card.request_usage.known` 只计有请求 ID 的 assistant 事件，按原操作与原生请求 ID
+  取各 token 字段在 journal 顺序中的最后一份数据，分别加总输入、输出、缓存写入与读取。
+  相同内容的独立请求各计一次，拆块和重放只计一次，任务快照、原生汇总不再相加。
+  未报告的字段省略，全部缺失为 `unknown`。`reported_requests` 计已识别的请求，
+  `requests_without_usage` 计其中未报告这些用量的请求，`unidentified_frames` 计没有
+  请求 ID 的帧数。驱动没报告的调用数量未知，不能据此推断整笔账单。
+
+`get_tasks(id=根任务, native_usage=true)` 在 `native_usage` 按上述口径给出本人可见的
+原生委派小计。归属认每笔操作派发时保存的 `delegation_root_id`，后续委派换父不迁移历史
+用量。迟到事件在下次读取时可见，不唤醒父项、不改变本轮结果或等待条件。
+可复跑[协议回放](../../tests/integration/test_delegation_models_e2e.py)和
+[Claude SDK 联调](../../tests/integration/test_claude_model_selection_e2e.py)，
+产物在 `test-results/delegation-models/`。
+
 ## 外部委派的运行、控制和交还
 
 同一会话有实际持有者时，新建和恢复旧委派核对同一持有事实。新的观察不会取得控制权。

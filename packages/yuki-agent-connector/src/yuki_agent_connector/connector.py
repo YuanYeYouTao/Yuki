@@ -388,7 +388,7 @@ class Connector:
                     assert driver is not None
                     if kind == "completed":
                         self._release_operation(followup)
-                    elif "native_task" not in value["payload"]:
+                    elif not {"native_task", "assistant"}.intersection(value["payload"]):
                         # A task frame can follow the turn's result (the task it started
                         # ends later); it names that turn but must not reopen it here.
                         self.operations[followup] = driver
@@ -629,6 +629,10 @@ class Connector:
                 ):
                     raise DriverError(
                         "instance_unavailable", "The configured native instance is unavailable"
+                    )
+                if "model" in arguments and "model" not in driver.capabilities:
+                    raise DriverError(
+                        "model_unsupported", "This instance cannot select a model per delegation"
                     )
                 self.operations[key] = driver
                 self.dispatching.add(key)

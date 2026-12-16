@@ -82,6 +82,11 @@ def _actor(control: Any) -> str:
     return actor
 
 
+def _input_options(executor: dict[str, Any]) -> dict[str, Any]:
+    """A new input keeps this delegation's own scope and explicit model choice."""
+    return {k: executor[k] for k in ("scope", "model", "model_scope") if k in executor}
+
+
 async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[str, Any]:  # noqa: C901, PLR0912
     """Register a delegation (or observation) record, then dispatch its native action."""
     relationship = args.get("relationship", "delegate")
@@ -115,6 +120,14 @@ async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[s
         "instance_id": instance.id,
         "relationship": relationship,
     }
+    if "model" in executor_arg or "model_scope" in executor_arg:
+        if relationship == "observe":
+            raise ExternalAgentArgumentError("observe_only", "观察不能指定原生会话的模型。")
+        if not executor_arg.get("model", "").strip():
+            raise ExternalAgentArgumentError("model_required", "请提供明确的 executor.model。")
+        executor.update(
+            model=executor_arg["model"], model_scope=executor_arg.get("model_scope", "main")
+        )
     for name in ("cwd", "scope"):
         if name in args:
             executor[name] = args[name]
@@ -158,9 +171,9 @@ async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[s
             native["resume"] = True
         if args.get("fork"):
             native["fork"] = True
-        for name in ("cwd", "scope"):
-            if name in args:
-                native[name] = args[name]
+        if "cwd" in args:
+            native["cwd"] = args["cwd"]
+        native.update(_input_options(executor))
     try:
         result = await service.execute(
             native,
@@ -301,9 +314,8 @@ async def message_external(  # noqa: C901
         )
     mode = args.get("mode", "queue")
     native = {"action": mode, "prompt": text}
-    if mode == "queue" and "scope" in executor:
-        # The fixed scope travels with every dispatch of the delegation (§4.4).
-        native["scope"] = executor["scope"]
+    if mode == "queue":
+        native.update(_input_options(executor))
     if mode == "steer":
         native["operation_id"] = latest.id
     else:
@@ -520,8 +532,7 @@ async def manage_external(  # noqa: C901, PLR0912
         }
         if session is not None:
             native["session_id"] = session
-        if "scope" in executor:
-            native["scope"] = executor["scope"]
+        native.update(_input_options(executor))
         try:
             result = await service.execute(
                 native,
