@@ -227,6 +227,13 @@ jobs:
       - name: SQLite cancel rollback-on-close artifacts (F1-F6, E1-E2)
         if: matrix.suite == 'integration'
         run: test "$(ls test-results/sqlite-cancel-rollback/*.json | wc -l)" -eq 10
+      - name: Work wake cache layout E2E artifact (#845, L0-L8, F1-F11)
+        if: matrix.suite == 'integration'
+        run: >-
+          python3 -c "import json, sys;
+          d = json.load(open('test-results/work-wake-cache-layout-e2e.json'));
+          print(d['source_revision'], d['scenarios_passed'], d['scenarios_missing']);
+          sys.exit(0 if d['all_scenarios_passed'] else 1)"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
