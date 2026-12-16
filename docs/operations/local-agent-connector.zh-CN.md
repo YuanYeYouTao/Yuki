@@ -323,7 +323,8 @@ python -m pytest tests/integration/test_local_codex_bridge_live.py -q -s
 在 `get_tasks(id=委派ID)` 核对请求、驱动接受的启动值和实际报告的模型。模型别名可能和
 实际模型名不同。Claude 的 AssistantMessage 有原生 message ID 时才按请求记用量快照，
 带 parent_tool_use_id 的消息沿原生工具和任务关联归原回合，无法定位的子消息不归给新回合。
-只上传已完成的文本、工具标识及模型与用量字段，忽略思考块和工具参数。
+子消息先到时，只在该 SDK 进程存活期间保留未关联的模型、用量和标识，收到关联帧后补记。
+已见消息在回合结束后重放时仍归原执行，不开启新回合。忽略思考块和工具参数。
 ResultMessage 的 usage、modelUsage、total_cost_usd 和后台任务累计量单列，覆盖范围可能重叠。
 `get_tasks(id=根任务ID, native_usage=true)` 只加总能归属的请求快照，缺项保留未知。
 不扫描本机会话文件，不为这些进度唤醒父任务。

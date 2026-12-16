@@ -180,6 +180,11 @@ class ManagedSession:
     # A child assistant names the tool that started it, even after a later prompt.
     tools: dict[str, NativeTask] = field(default_factory=dict)
 
+    # Frames can precede the corresponding tool, or be replayed across turns.
+    # Store only their attribution and numeric/model facts for this SDK owner.
+    messages: dict[str, NativeTask] = field(default_factory=dict)
+    unlinked: dict[str, list[tuple[dict[str, Any], list[str]]]] = field(default_factory=dict)
+
     @property
     def selection(self) -> dict[str, str]:
         model = self.client.options.model
@@ -717,6 +722,8 @@ class ClaudeDriver:
             # state was already reported with the results; keep no descriptions.
             session.tasks.clear()
             session.tools.clear()
+            session.messages.clear()
+            session.unlinked.clear()
 
     def owners(self) -> list[str]:
         """Operations whose input a live SDK owner of this process took up and holds."""
@@ -852,16 +859,14 @@ class ClaudeDriver:
         later turn, prompt or new owner never takes it over; once that receiver is
         detached the frames go nowhere.
         """
+        tool = getattr(message, "tool_use_id", None)
         task = session.tasks.get(message.task_id)
         if task is None:
-            tool = getattr(message, "tool_use_id", None)
-            task = session.tools.get(tool) if tool else None
-            if task is None or task.task_id is not None:
-                task = self._receiver(session)
+            task = self._receiver(session)
             task.task_id = message.task_id
             session.tasks[message.task_id] = task
-        if tool := getattr(message, "tool_use_id", None):
-            session.tools.setdefault(tool, task)
+        if tool:
+            await self._link_tool(session, tool, task)
         fields: dict[str, Any]
         match message:
             case TaskStartedMessage():
@@ -932,7 +937,7 @@ class ClaudeDriver:
                 await self._self_started(session, message.data.get("uuid") or str(uuid4()))
                 continue
             if (
-                isinstance(message, (UserMessage, AssistantMessage))
+                isinstance(message, UserMessage)
                 and message.parent_tool_use_id is None
                 and not session.active
             ):
@@ -978,46 +983,73 @@ class ClaudeDriver:
             elif isinstance(message, AssistantMessage):
                 await self._assistant(session, message)
 
+    async def _link_tool(self, session: ManagedSession, tool: str, receiver: NativeTask) -> None:
+        # A tool block and a task update may have arrived separately before a
+        # task frame finally supplies both IDs. Keep the tool's original route.
+        linked = session.tools.setdefault(tool, receiver)
+        if linked.task_id is None:
+            linked.task_id = receiver.task_id
+        for facts, nested in session.unlinked.pop(tool, []):
+            await self._report_assistant(session, linked, facts, nested, [])
+
     async def _assistant(self, session: ManagedSession, message: AssistantMessage) -> None:
         parent = message.parent_tool_use_id
-        child = session.tools.get(parent) if parent is not None else None
-        if parent is not None and (
-            child is None or child.owner is None or child.owner in self.detached
-        ):
-            # A parent tool ID alone cannot link an old child's output to this turn.
-            return
         facts = {
             "model": message.model,
             "request_id": message.message_id,
             "parent_tool_use_id": parent,
-            "task_id": child.task_id if child else None,
             "usage": message.usage,
         }
         blocks: list[dict[str, Any]] = []
+        tools = []
         for block in message.content:
             if isinstance(block, ToolUseBlock):
-                receiver = self._receiver(session)
-                if child is not None:
-                    receiver = NativeTask(child.owner, child.route)
-                session.tools.setdefault(block.id, receiver)
+                tools.append(block.id)
                 blocks.append({"tool": block.name, "native_item_id": block.id})
             elif isinstance(block, TextBlock):
                 blocks.append({"text": block.text})
-        # One message can contain several blocks, including only thinking. File
-        # its model and usage once. Never publish thinking or tool arguments.
+        if parent is not None:
+            receiver = session.tools.get(parent)
+            if receiver is None:
+                # Never assign an unidentified child to the current turn. Retain
+                # neither its text nor its tool arguments while waiting for a link.
+                session.unlinked.setdefault(parent, []).append((facts, tools))
+                return
+        else:
+            key = message.message_id or message.uuid
+            receiver = session.messages.get(key) if key else None
+            if receiver is None:
+                if not session.active:
+                    await self._self_started(session, message.uuid or str(uuid4()))
+                receiver = self._receiver(session)
+                if key:
+                    session.messages[key] = receiver
+        await self._report_assistant(session, receiver, facts, tools, blocks)
+
+    async def _report_assistant(
+        self,
+        session: ManagedSession,
+        receiver: NativeTask,
+        facts: dict[str, Any],
+        tools: list[str],
+        blocks: list[dict[str, Any]],
+    ) -> None:
+        for tool in tools:
+            await self._link_tool(session, tool, NativeTask(receiver.owner, receiver.route))
+        if receiver.task_id is not None:
+            facts["task_id"] = receiver.task_id
+        report = {k: v for k, v in facts.items() if v is not None}
+        if not session.active or receiver.route != self._receiver(session).route:
+            if receiver.owner is not None and receiver.owner not in self.detached:
+                await self.emit(
+                    "progress",
+                    {"session_id": session.id, **receiver.route, "payload": {"assistant": report}},
+                )
+            return
+        # One snapshot per message, even when it has only thinking blocks.
         if not blocks:
             blocks.append({})
-        blocks[0]["assistant"] = {key: v for key, v in facts.items() if v is not None}
-        if child is not None and child.route != self._receiver(session).route:
-            await self.emit(
-                "progress",
-                {
-                    "session_id": session.id,
-                    **child.route,
-                    "payload": {"assistant": blocks[0]["assistant"]},
-                },
-            )
-            return
+        blocks[0]["assistant"] = report
         for payload in blocks:
             await self._publish(session, "progress", payload)
 

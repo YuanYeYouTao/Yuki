@@ -16,6 +16,7 @@ pytest.importorskip("claude_agent_sdk")
 from tests.integration.test_claude_connector_cross_version_e2e import _connector, until
 from tests.integration.test_claude_observability_e2e import (
     events_of,
+    frame,
     notified,
     online_instance,
     reasons,
@@ -45,7 +46,10 @@ def assistant(session, model, request, parent=None):
     }
 
 
-async def test_two_selections_survive_reconnect_without_rebuying(bridge, tmp_path, monkeypatch):
+@pytest.mark.parametrize("order", ["normal", "child-first", "late-replay", "idle", "split-ids"])
+async def test_two_selections_survive_reconnect_without_rebuying(
+    bridge, tmp_path, monkeypatch, order
+):
     wires = []
     connector = _connector(bridge, tmp_path, monkeypatch, wires)
     running = asyncio.create_task(connector.run())
@@ -75,11 +79,26 @@ async def test_two_selections_survive_reconnect_without_rebuying(bridge, tmp_pat
             first = records["opus"]
             sid = sessions["opus"]
             wire = by_model["opus"]
-            await wire.incoming.put(started(sid, "child", "local_agent", "research"))
+            child = assistant(sid, "haiku-actual", "child-msg", "toolu-child")
+            if order == "child-first":
+                await wire.incoming.put(child)
+            if order == "split-ids":
+                tool = assistant(sid, "opus-actual", "main-msg")
+                tool["message"]["content"] = [
+                    {"type": "tool_use", "id": "toolu-child", "name": "Agent", "input": {}}
+                ]
+                await wire.incoming.put(tool)
+                await wire.incoming.put(
+                    frame(sid, "task_updated", "child", patch={"status": "pending"})
+                )
+            launch_child = started(sid, "child", "local_agent", "research")
+            if order != "idle":
+                await wire.incoming.put(launch_child)
 
             async def active():
                 return any(
-                    "native_task" in item["payload"] for item in await events_of(bridge, first)
+                    item["payload"].get("disposition") == "started_new_turn"
+                    for item in await events_of(bridge, first)
                 )
 
             await until(active)
@@ -98,7 +117,7 @@ async def test_two_selections_survive_reconnect_without_rebuying(bridge, tmp_pat
             for item in (
                 main,
                 main,
-                assistant(sid, "haiku-actual", "child-msg", "toolu-child"),
+                *([] if order in {"idle", "child-first"} else [child]),
                 {
                     **result(sid, "done"),
                     "usage": {"input_tokens": 14, "output_tokens": 6},
@@ -116,6 +135,11 @@ async def test_two_selections_survive_reconnect_without_rebuying(bridge, tmp_pat
                 )
 
             await until(completed)
+            if order == "idle":
+                await wire.incoming.put(launch_child)
+                await wire.incoming.put(child)
+            if order == "late-replay":
+                await wire.incoming.put(main)
             await wire.incoming.put(notified(sid, "child"))
 
             async def settled():
@@ -125,6 +149,7 @@ async def test_two_selections_survive_reconnect_without_rebuying(bridge, tmp_pat
                 )
 
             await until(settled)
+            assert await completed()
             cards = {}
             for key, record in records.items():
                 view = await control.tool_outcome("get_tasks", {"id": record}, f"read-{key}")
@@ -145,6 +170,12 @@ async def test_two_selections_survive_reconnect_without_rebuying(bridge, tmp_pat
             assert returns == ["delegation", "delegation", "worker-result", "worker-result"]
             writes = [sum(m["type"] == "user" for m in w.writes) for w in wires]
             assert writes == [1, 1]
+            child_messages = [
+                item["payload"]["assistant"]
+                for item in await events_of(bridge, first)
+                if item["payload"].get("assistant", {}).get("parent_tool_use_id")
+            ]
+            assert [item.get("task_id") for item in child_messages] == ["child"]
             OUTPUT.mkdir(parents=True, exist_ok=True)
             facts = {
                 "record_ids": records,
@@ -156,6 +187,7 @@ async def test_two_selections_survive_reconnect_without_rebuying(bridge, tmp_pat
                 "returns": returns,
                 "events": await events_of(bridge, first),
             }
-            (OUTPUT / "claude-sdk.json").write_text(json.dumps(facts, indent=2), encoding="utf-8")
+            name = "claude-sdk" if order == "normal" else f"claude-sdk-{order}"
+            (OUTPUT / f"{name}.json").write_text(json.dumps(facts, indent=2), encoding="utf-8")
     finally:
         await stop(connector, running)
