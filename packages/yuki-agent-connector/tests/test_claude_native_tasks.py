@@ -26,17 +26,48 @@ SDK 0.2.172 ``TaskStartedMessage``/``TaskProgressMessage``/``TaskNotificationMes
 - O13: after its owner is detached, a task's frames reach the next owner of the same
   SDK process (or anyone);
 - O19: ``output_file`` or the notification ``summary`` leaves this computer.
+
+Ownership and release review of the #843 candidate, written before any driver change
+(artifacts ``test-results/qa/claude-native-<case>.json``: receivers, dispositions and task
+IDs only, no text, paths or session IDs):
+
+- O20: a task started inside a turn nobody owns (an input whose operation was detached
+  while still queued in the CLI, taken up after the owner's result: running, no
+  operation, no follow-up) is filed under the held owner or a later holder: its start,
+  progress or end reaches either, or the next holder's completion lists it. Controls:
+  a frame of a task routed earlier keeps its receiver; a task started while the session
+  is truly idle goes to the held owner with no execution;
+- O21: the same for a turn the CLI started by itself while an input of ours was still
+  queued (the turn is nobody's); after that input merges into it
+  (``merged_into_unowned_turn``, still the contract) the earlier task reaches neither
+  the held owner nor the merged input, and the input's completion does not list it;
+- O22: an input taken up inside a self-started turn the held owner's follow-up already
+  owns is reported ``merged_into_unowned_turn``: the input's operation then also
+  receives the follow-up's text, requests and result (a request offered to two
+  receivers, a result delivered twice), or a task started after the merge is filed
+  under the input. Expected: the input gets only its merge receipt
+  (``merged_into_running_turn`` naming the self-started execution) and its own
+  ``work_finished``; the follow-up keeps the turn, its tasks and its single result;
+- O23: once an SDK owner has ended (CLI exit), the driver still holds its tasks'
+  descriptions for the driver's lifetime. Control: inside a live owner an ended task
+  keeps its route, so a late frame never reaches the next prompt. No time-based
+  expiry is the answer.
 """
 
 from __future__ import annotations
 
 import asyncio
+import gc
+import json
+import re
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import pytest
-from test_claude_driver import _driver, _result, _until_finished
+from test_claude_driver import _driver, _permission, _result, _until_finished
+
+from yuki_agent_connector.drivers import claude as module
 
 Events = asyncio.Queue[tuple[str, dict[str, Any]]]
 ALLOWED = {
@@ -450,3 +481,382 @@ async def test_frames_of_a_detached_owners_task_reach_nobody(
         assert completed["payload"]["background_tasks"] == []
     finally:
         await asyncio.wait_for(driver.stop(), 3)
+
+
+# O20–O23: every wait below ends on an event that must arrive (a sync frame routed to a
+# known receiver); absence is read from the ordered event log, never from a timeout.
+QA = Path(__file__).resolve().parents[3] / "test-results" / "qa"
+_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-")
+Log = list[tuple[str, dict[str, Any]]]
+
+
+def _receiver(value: dict[str, Any]) -> str:
+    if value.get("operation_id"):
+        return str(value["operation_id"])
+    if value.get("followup_execution"):
+        return f"followup:{value['owner_operation_id']}:{value['followup_execution']}"
+    return "nobody"
+
+
+def _label(execution: str | None) -> str | None:
+    # Written inputs are named by random UUIDs; self-started turns by the test.
+    return "input" if execution and _UUID.match(execution) else execution
+
+
+def brief(kind: str, value: dict[str, Any]) -> dict[str, Any]:
+    """Receiver and structured facts only: no descriptions, paths or session IDs."""
+    payload = value.get("payload") or {}
+    item: dict[str, Any] = {
+        "kind": kind,
+        "to": _receiver(value),
+        "execution": _label(value.get("execution_id")),
+    }
+    for key in ("disposition", "self_started", "native_request_id", "status", "reason", "text"):
+        if key in payload:
+            item[key] = payload[key]
+    if "merged_into_execution" in payload:
+        item["merged_into"] = _label(payload["merged_into_execution"])
+    if task := payload.get("native_task"):
+        item["task"] = f"{task['task_id']}/{task['frame']}"
+    if "background_tasks" in payload:
+        item["background"] = [entry["task_id"] for entry in payload["background_tasks"]]
+    return item
+
+
+def qa(case: str, log: Log, **facts: Any) -> None:
+    QA.mkdir(parents=True, exist_ok=True)
+    (QA / f"claude-native-{case}.json").write_text(
+        json.dumps({"events": [brief(*item) for item in log], **facts}, indent=2, sort_keys=True)
+        + "\n"
+    )
+
+
+async def collect(events: Events, done: Any) -> Log:
+    """Every event up to and including the first one ``done`` accepts."""
+    seen: Log = []
+    while True:
+        item = await next_event(events)
+        seen.append(item)
+        if done(item):
+            return seen
+
+
+def task_is(task_id: str, name: str) -> Any:
+    def match(item: tuple[str, dict[str, Any]]) -> bool:
+        task = (item[1].get("payload") or {}).get("native_task") or {}
+        return task.get("task_id") == task_id and task.get("frame") == name
+
+    return match
+
+
+def disposed(name: str) -> Any:
+    return lambda item: (item[1].get("payload") or {}).get("disposition") == name
+
+
+def finished(item: tuple[str, dict[str, Any]]) -> bool:
+    return item[0] == "work_finished"
+
+
+def frames_of(seen: list[dict[str, Any]], task_id: str) -> list[dict[str, Any]]:
+    return [item for item in seen if item.get("task", "").startswith(f"{task_id}/")]
+
+
+def running_by_itself(session_id: str, turn: str) -> dict[str, Any]:
+    return {
+        "type": "system",
+        "subtype": "session_state_changed",
+        "state": "running",
+        "uuid": turn,
+        "session_id": session_id,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_task_started_in_a_turn_nobody_owns_reaches_nobody(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """O20, with the controls: an earlier route is kept, a truly idle frame goes to the holder."""
+    driver, transports, events = await _driver(tmp_path, monkeypatch)
+    log: Log = []
+    try:
+        opened = await driver.execute(
+            {"id": "owner", "action": "prompt", "arguments": {"prompt": "long work"}}
+        )
+        session_id, transport = opened["session_id"], transports[0]
+        log += await collect(events, disposed("started_new_turn"))
+        await transport.incoming.put(started(session_id, "a-early", "local_agent", "Audit"))
+        log += await collect(events, task_is("a-early", "started"))
+        transport.echo = False
+        await driver.execute(
+            {
+                "id": "appender",
+                "action": "queue",
+                "session_id": session_id,
+                "arguments": {"prompt": "later"},
+            }
+        )
+        await driver.execute(
+            {
+                "id": "release",
+                "action": "detach",
+                "session_id": session_id,
+                "arguments": {"operation_id": "appender"},
+            }
+        )
+        await transport.incoming.put(_result(session_id, "owner done"))
+        log += await collect(events, finished)
+        # The CLI takes the detached input up after the owner's result: nobody's turn.
+        await transport.take_up()
+        for item in (
+            started(session_id, "b-task", "local_bash", "Unowned build"),
+            progressed(session_id, "b-task"),
+            # Sync and control: the owner's earlier task keeps its receiver.
+            frame(session_id, "task_updated", "a-early", patch={"status": "running"}),
+        ):
+            await transport.incoming.put(item)
+        log += await collect(events, task_is("a-early", "updated"))
+        await transport.incoming.put(_result(session_id, "unowned done"))
+        await transport.incoming.put(notified(session_id, "a-early"))
+        log += await collect(events, task_is("a-early", "notification"))
+        # A new holder of the same SDK owner.
+        transport.echo = True
+        await driver.execute(
+            {
+                "id": "holder",
+                "action": "prompt",
+                "session_id": session_id,
+                "arguments": {"prompt": "next"},
+            }
+        )
+        for item in (
+            progressed(session_id, "b-task"),
+            notified(session_id, "b-task"),
+            assistant(session_id, "holder working"),
+            _result(session_id, "holder done"),
+        ):
+            await transport.incoming.put(item)
+        log += await collect(events, finished)
+        # Control: truly idle, the held owner receives a task between turns.
+        await transport.incoming.put(started(session_id, "idle-1", "local_bash", "Between"))
+        log += await collect(events, task_is("idle-1", "started"))
+    finally:
+        qa("unowned-turn", log)
+        await asyncio.wait_for(driver.stop(), 3)
+    seen = [brief(*item) for item in log]
+    assert [item["to"] for item in frames_of(seen, "a-early")] == ["owner"] * 3
+    [idle] = frames_of(seen, "idle-1")
+    assert idle["to"] == "holder" and idle["execution"] is None
+    [holder] = [item for item in seen if item["kind"] == "completed" and item["to"] == "holder"]
+    assert holder["background"] == []
+    # O20: the unowned turn's task reaches neither the earlier owner nor the new holder.
+    assert frames_of(seen, "b-task") == []
+
+
+@pytest.mark.asyncio
+async def test_a_task_of_a_self_started_turn_nobody_owns_reaches_nobody(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """O21: the turn is nobody's because an input of ours was still queued."""
+    driver, transports, events = await _driver(tmp_path, monkeypatch)
+    log: Log = []
+    try:
+        opened = await driver.execute(
+            {"id": "owner", "action": "prompt", "arguments": {"prompt": "work"}}
+        )
+        session_id, transport = opened["session_id"], transports[0]
+        log += await collect(events, disposed("started_new_turn"))
+        await transport.incoming.put(started(session_id, "a-early", "local_agent", "Audit"))
+        await transport.incoming.put(_result(session_id, "owner done"))
+        log += await collect(events, finished)
+        transport.echo = False
+        await driver.execute(
+            {
+                "id": "late-input",
+                "action": "queue",
+                "session_id": session_id,
+                "arguments": {"prompt": "also"},
+            }
+        )
+        for item in (
+            # The CLI starts a turn by itself before taking the input up.
+            assistant(session_id, "self text"),
+            started(session_id, "u-task", "local_bash", "Unowned rerun"),
+            progressed(session_id, "a-early"),  # sync: an earlier route
+        ):
+            await transport.incoming.put(item)
+        log += await collect(events, task_is("a-early", "progress"))
+        await transport.take_up()
+        for item in (
+            progressed(session_id, "u-task"),
+            notified(session_id, "u-task"),
+            assistant(session_id, "merged working"),
+            _result(session_id, "merged done"),
+        ):
+            await transport.incoming.put(item)
+        log += await collect(events, finished)
+    finally:
+        qa("unowned-self-started", log)
+        await asyncio.wait_for(driver.stop(), 3)
+    seen = [brief(*item) for item in log]
+    assert [item["to"] for item in frames_of(seen, "a-early")] == ["owner"] * 2
+    [merged] = [item for item in seen if item.get("disposition") == "merged_into_unowned_turn"]
+    assert merged["to"] == "late-input"
+    [done] = [item for item in seen if item["kind"] == "completed" and item["to"] == "late-input"]
+    assert done["background"] == []
+    # O21
+    assert frames_of(seen, "u-task") == []
+
+
+@pytest.mark.asyncio
+async def test_input_taken_up_inside_a_held_follow_up_gets_only_its_merge_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """O22: O7 with O9; the follow-up keeps its turn, tasks, request and result."""
+    driver, transports, events = await _driver(tmp_path, monkeypatch)
+    log: Log = []
+    follow = "followup:owner:self-turn"
+    try:
+        opened = await driver.execute(
+            {"id": "owner", "action": "prompt", "arguments": {"prompt": "work"}}
+        )
+        session_id, transport = opened["session_id"], transports[0]
+        log += await collect(events, disposed("started_new_turn"))
+        await transport.incoming.put(_result(session_id, "owner done"))
+        log += await collect(events, finished)
+        await transport.incoming.put(running_by_itself(session_id, "self-turn"))
+        log += await collect(
+            events, lambda item: (item[1].get("payload") or {}).get("self_started")
+        )
+        transport.echo = False
+        await driver.execute(
+            {
+                "id": "appender",
+                "action": "queue",
+                "session_id": session_id,
+                "arguments": {"prompt": "also this"},
+            }
+        )
+        await transport.take_up()
+        for item in (
+            started(session_id, "f-task", "local_bash", "Re-run"),
+            assistant(session_id, "follow working"),
+            _permission("f-ask", "make test"),
+        ):
+            await transport.incoming.put(item)
+        asked = await collect(events, lambda item: item[0] == "permission")
+        log += asked
+        await driver.execute(
+            {
+                "id": "answer",
+                "action": "respond",
+                "session_id": session_id,
+                "arguments": {
+                    "connection_id": asked[-1][1]["payload"]["connection_id"],
+                    "permission_id": "f-ask",
+                    "option_id": "deny",
+                },
+            }
+        )
+        for item in (
+            assistant(session_id, "after ask"),
+            _result(session_id, "follow-up done"),
+            frame(session_id, "task_updated", "f-task", patch={"status": "completed"}),
+        ):
+            await transport.incoming.put(item)
+        log += await collect(events, task_is("f-task", "updated"))
+    finally:
+        qa("merge-into-held-follow-up", log)
+        await asyncio.wait_for(driver.stop(), 3)
+    seen = [brief(*item) for item in log]
+    # Control: the follow-up still hears its own turn.
+    assert [item.get("text") for item in seen if item["to"] == follow and "text" in item] == [
+        "follow working",
+        "after ask",
+        "follow-up done",
+    ]
+    # O22: the input learns only where it went; the request and result have one receiver.
+    assert [
+        (item["kind"], item.get("disposition"), item.get("merged_into"))
+        for item in seen
+        if item["to"] == "appender"
+    ] == [
+        ("completed", "merged_into_running_turn", "self-turn"),
+        ("work_finished", None, None),
+    ]
+    assert [item["to"] for item in seen if item["kind"] == "permission"] == [follow]
+    # Every result after the owner's own first turn, other than the merge receipt.
+    [result] = [
+        item
+        for item in seen
+        if item["kind"] == "completed" and item["to"] != "owner" and "disposition" not in item
+    ]
+    assert result["to"] == follow and result["background"] == ["f-task"]
+    assert [item["to"] for item in frames_of(seen, "f-task")] == [follow] * 2
+
+
+@pytest.mark.asyncio
+async def test_an_ended_sdk_owner_keeps_no_task_descriptions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """O23, with the live control: an ended task keeps its route while the owner lives."""
+    driver, transports, events = await _driver(tmp_path, monkeypatch)
+    mark = f"qa-{uuid4()}"
+    log: Log = []
+    retained: list[str] = []
+    try:
+        opened = await driver.execute(
+            {"id": "owner", "action": "prompt", "arguments": {"prompt": "work"}}
+        )
+        session_id, transport = opened["session_id"], transports[0]
+        log += await collect(events, disposed("started_new_turn"))
+        for item in (
+            started(session_id, "t-open", "local_bash", f"{mark} serve"),
+            started(session_id, "t-done", "local_agent", f"{mark} review"),
+            notified(session_id, "t-done"),
+            _result(session_id, "owner done"),
+        ):
+            await transport.incoming.put(item)
+        log += await collect(events, finished)
+        await driver.execute(
+            {
+                "id": "next",
+                "action": "prompt",
+                "session_id": session_id,
+                "arguments": {"prompt": "go"},
+            }
+        )
+        for item in (
+            frame(session_id, "task_updated", "t-done", patch={"status": "completed"}),
+            progressed(session_id, "t-open"),
+            assistant(session_id, "next working"),
+            _result(session_id, "next done"),
+        ):
+            await transport.incoming.put(item)
+        log += await collect(events, finished)
+        serving = driver.sessions[session_id].task
+        await transport.close()  # the CLI exits
+        await asyncio.wait_for(serving, 3)
+        log += await collect(
+            events,
+            lambda item: (
+                (item[1].get("payload") or {}).get("reason") == "native_sdk_connection_lost"
+            ),
+        )
+        gc.collect()
+        retained = [
+            str(item.description)
+            for item in gc.get_objects()
+            if isinstance(item, module.NativeTask) and mark in (item.description or "")
+        ]
+    finally:
+        qa("ended-owner-tasks", log, retained_task_descriptions=len(retained))
+        await asyncio.wait_for(driver.stop(), 3)
+    seen = [brief(*item) for item in log]
+    # Control: in the live owner, late frames of ended and open tasks keep their receiver.
+    late = {"t-done/updated", "t-open/progress"}
+    assert [item["to"] for item in seen if item.get("task") in late] == ["owner", "owner"]
+    [following] = [item for item in seen if item["kind"] == "completed" and item["to"] == "next"]
+    assert following["background"] == []
+    assert any(item.get("reason") == "native_sdk_connection_lost" for item in seen)
+    # O23: once the owner ended, none of its task descriptions is kept.
+    assert retained == []
