@@ -386,9 +386,12 @@ class Connector:
                     # its requests are answered through this owner until it ends.
                     followup = followup_id(value["owner_operation_id"], value["followup_execution"])
                     assert driver is not None
-                    self.operations[followup] = driver
                     if kind == "completed":
                         self._release_operation(followup)
+                    elif "native_task" not in value["payload"]:
+                        # A task frame can follow the turn's result (the task it started
+                        # ends later); it names that turn but must not reopen it here.
+                        self.operations[followup] = driver
                 if value.get("operation_id"):
                     if kind == "completed":
                         self.detached_work.discard(value["operation_id"])

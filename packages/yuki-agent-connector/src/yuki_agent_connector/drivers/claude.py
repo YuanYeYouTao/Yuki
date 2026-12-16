@@ -813,10 +813,14 @@ class ClaudeDriver:
             elif session.followup is not None and session.followup_owner is not None:
                 owner = session.followup_owner
                 route = _followup_route(owner, session.followup)
-            else:
+            elif not session.active and not session.inputs:
                 # The held owner between turns; the turn it answered has ended.
                 owner = session.owner_operation
                 route = {"execution_id": None, "operation_id": owner}
+            else:
+                # A turn the CLI runs with an input of ours outstanding and not yet
+                # taken up has no known owner (``_self_started``): nobody is told.
+                owner, route = None, {}
             task = session.tasks[message.task_id] = NativeTask(owner, route)
         fields: dict[str, Any]
         match message:
@@ -851,7 +855,8 @@ class ClaudeDriver:
         task.description = task.description or fields.get("description")
         if task.owner is None or task.owner in self.detached:
             return
-        native = {"task_id": message.task_id, **fields}
+        # ``ended`` is the SDK's own verdict that this receipt ends the task.
+        native = {"task_id": message.task_id, **fields, "ended": task.ended or None}
         await self.emit(
             "progress",
             {

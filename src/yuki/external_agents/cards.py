@@ -118,6 +118,12 @@ def external_agent_card(
             "summary": _bounded(summary, budget, "summary", truncated)
             if summary is not None
             else None,
+            # Tasks the turn started and the executor has seen no end receipt for.
+            "background_tasks": _bounded(
+                payload["background_tasks"], budget, "background_tasks", truncated
+            )
+            if payload.get("background_tasks")
+            else None,
             "truncated": sorted(truncated) or None,
             "read": read,
         }

@@ -848,15 +848,7 @@ class AgentRepository:
         delegation as a deterministic follow-up operation with its own run and
         receipt; it never claims the original prompt's execution slot.
         """
-        wanted: dict[str, str] = {}
-        for event in events:
-            owner = event.get("owner_operation_id")
-            turn = event.get("followup_execution")
-            if event.get("operation_id") or not isinstance(owner, str) or not turn:
-                continue
-            identity = f"followup:{owner}:{turn}"[:256]
-            event["operation_id"] = identity
-            wanted[identity] = owner
+        wanted, opening = _name_followups(events)
         if not wanted:
             return
         async with self.database.read_session() as reader:
@@ -878,7 +870,13 @@ class AgentRepository:
                     )
                 )
             }
-        missing = {key: value for key, value in wanted.items() if key not in existing}
+        for event in events:
+            identity = event.get("operation_id")
+            if identity in wanted and identity not in existing and identity not in opening:
+                event["operation_id"] = None
+        missing = {
+            key: value for key, value in wanted.items() if key not in existing and key in opening
+        }
         if not missing:
             return
         now = datetime.now(UTC)
@@ -1615,3 +1613,25 @@ class AgentRepository:
                 else None,
             }
         return result
+
+
+def _name_followups(events: list[dict[str, Any]]) -> tuple[dict[str, str], set[str]]:
+    """Name each follow-up event's operation; return {operation: owner} and those that
+    may open it.
+
+    A task frame names the turn that started the task and may follow its result: it
+    reaches that follow-up if one was registered, never opens one.
+    """
+    wanted: dict[str, str] = {}
+    opening: set[str] = set()
+    for event in events:
+        owner = event.get("owner_operation_id")
+        turn = event.get("followup_execution")
+        if event.get("operation_id") or not isinstance(owner, str) or not turn:
+            continue
+        identity = f"followup:{owner}:{turn}"[:256]
+        event["operation_id"] = identity
+        wanted[identity] = owner
+        if "native_task" not in event["payload"]:
+            opening.add(identity)
+    return wanted, opening

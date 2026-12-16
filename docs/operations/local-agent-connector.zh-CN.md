@@ -275,9 +275,9 @@ operation 回执，包括没有 run 的 steer／respond／cancel／detach。它�
 完成；未知保留原操作 ID，已知失败仍是失败。公开查询和新效果继续核当前权限，隐私清退
 已删除的回执不从当前设备或其他操作重建。
 
-结果之后的活动与后台任务（#843）。父 Work 用 `get_tasks` 读委派记录：卡片的 `after_result` 统计本记录最后一份结果之后到达的事件，`background` 汇总执行者公开的后台任务事实，时间线从新到旧。三种驱动能证明的不同：
+结果之后的活动与后台任务（#843）。父 Work 用 `get_tasks` 读委派记录：卡片的 `after_result` 统计父项拿到的那份结果之后到达的事件，`background` 汇总执行者公开的后台任务事实，时间线从新到旧。三种驱动能证明的不同：
 
-- Claude（连接器 0.10.6 起）：SDK 的 `task_started`／`task_progress`／`task_notification`／`task_updated` 帧作为进度上报，只带 `native_task` 下的 task ID、类型、tool_use ID、描述、最近工具名、用量和结束状态，不上传输出文件、摘要或进程列表。帧按 task ID 归任务开始时持有会话的操作：当前回合、委派的后续执行，或空闲时的 owner 操作；该操作已 detach 时丢弃。回合结果附 `background_tasks`，列出本回合开始、到回合结束仍未见结束回执的任务，空列表表示没有。能证明的是任务开始过、收到过结束回执及 Claude 报的结束状态；未见回执的任务只是 open，不声称仍在运行，CLI 退出或 SDK 连接丢失后它会一直 open。
+- Claude（连接器 0.10.6 起）：SDK 的 `task_started`／`task_progress`／`task_notification`／`task_updated` 帧作为进度上报，只带 `native_task` 下的 task ID、类型、tool_use ID、描述（SDK 给的任务描述，后台命令可能就是命令本身）、最近工具名、用量、Claude 报的状态和 `ended`（SDK 认定这条回执结束了任务），不上传输出文件、摘要或进程列表。帧按 task ID 归任务开始时持有会话的操作：当前回合、委派的后续执行，或空闲时的 owner 操作；该操作已 detach 时丢弃。CLI 在我们的输入尚未被取用时自行开始的回合没有确定的持有者，其间开始的任务不归任何操作。任务帧可以晚于所在后续回合的结果，它只送达已登记的后续操作：连接器不因此重新登记已结束的后续操作，Bot 也不为它新开后续操作。回合结果附 `background_tasks`，列出本回合开始、到回合结束仍未见结束回执的任务，空列表表示没有。能证明的是任务开始过、收到过结束回执及 Claude 报的结束状态；未见回执的任务只是 open，不声称仍在运行，CLI 退出或 SDK 连接丢失后它会一直 open。
 - ACP：协议没有后台任务概念。已结束回合之后的文字记入原时间线（0.10.4），计入 `after_result`；`background` 为 `unknown`。
 - Codex 与 0.10.6 之前的连接器：不公开后台任务，`background` 为 `unknown`；结果之后若还有事件，同样只计入 `after_result`。
 
@@ -313,9 +313,9 @@ python -m pytest tests/integration/test_local_codex_bridge_live.py -q -s
 
 ## 0.10.6 Claude 后台任务帧归原回合（#843）
 
-协议仍为 5，不加能力声明。Claude 驱动把 SDK 的四种 task 帧作为进度上报，只带 `native_task` 下的结构化字段，按任务开始时持有会话的操作归属，结果附 `background_tasks`（见上文“状态、断线与原执行”）。旧 Bot 把它们当普通进度保存；Codex、ACP 驱动不变。
+协议仍为 5，不加能力声明。Claude 驱动把 SDK 的四种 task 帧作为进度上报，只带 `native_task` 下的结构化字段（含 `ended`），按任务开始时持有会话的操作归属，结果附 `background_tasks`（见上文“状态、断线与原执行”）。后续回合结果之后的任务帧不再让连接器重新登记该后续操作，实例改配置时旧驱动能按时停下。旧 Bot 把它们当普通进度保存；Codex、ACP 驱动不变。
 
-验证：[`test_claude_native_tasks.py`](../../packages/yuki-agent-connector/tests/test_claude_native_tasks.py) 用真实 SDK 解析与确定性 transport，覆盖回合内外、CLI 自行开启的后续回合、排队并入、detach 后丢弃与不上传的字段。Bot 侧见 [`test_claude_observability_e2e.py`](../../tests/integration/test_claude_observability_e2e.py)（真实 Bot、连接器与 Claude 驱动，CLI 为确定性 stream-json 对端）、[`test_external_agent_observability_e2e.py`](../../tests/integration/test_external_agent_observability_e2e.py) 与 [`test_acp_connector_delegation_e2e.py`](../../tests/integration/test_acp_connector_delegation_e2e.py)，产物 `test-results/external-agent-observability/<执行者>-<场景>.json`。未用真实 Claude 账户或付费模型。
+验证：[`test_claude_native_tasks.py`](../../packages/yuki-agent-connector/tests/test_claude_native_tasks.py) 用真实 SDK 解析与确定性 transport，覆盖回合内外、CLI 自行开启的后续回合、排队并入、输入未取用时的无主回合、detach 后丢弃与不上传的字段。Bot 侧见 [`test_claude_observability_e2e.py`](../../tests/integration/test_claude_observability_e2e.py)（真实 Bot、连接器与 Claude 驱动，CLI 为确定性 stream-json 对端）、[`test_external_agent_observability_e2e.py`](../../tests/integration/test_external_agent_observability_e2e.py) 与 [`test_acp_connector_delegation_e2e.py`](../../tests/integration/test_acp_connector_delegation_e2e.py)，产物 `test-results/external-agent-observability/<执行者>-<场景>.json`。未用真实 Claude 账户或付费模型。
 
 ## 0.10.5 Claude 声明 followup，空闲 owner 消失时告知持有者（#844）
 

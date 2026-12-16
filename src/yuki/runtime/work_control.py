@@ -1276,7 +1276,7 @@ class WorkControl:
             from yuki.external_agents.delegation import Delegations
 
             delegations = Delegations(self.repository.database)
-            native = {}
+            native: dict[str, Any] = {}
             async with self.repository.database.read_session() as reader:
                 if await reader.scalar(
                     queries.native_access(self.source).where(work.c.id == identity)
@@ -1308,10 +1308,17 @@ class WorkControl:
                 view.update(await self._destinations(identity))
             if native:
                 view.update(native)
-            if row["parent_work_id"] is not None:
+            # A delegation record's result card goes on its first page only, unless the
+            # native result it came from is already there; its checkpoint only repeats it.
+            if row["parent_work_id"] is not None and (
+                not native
+                or (
+                    not cursor
+                    and not any(event.get("result") for event in native["timeline"]["events"])
+                )
+            ):
                 from yuki.runtime.subagent_tools import subtask_result
 
-                # A delegation record's checkpoint only repeats its result card.
                 result = await subtask_result(self, identity, checkpoint=not native)
                 if result is not None:
                     view["result"] = result

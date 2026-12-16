@@ -210,7 +210,8 @@ jobs:
       - name: External agent observability E2E artifacts (#843, ACP and Bot side)
         if: matrix.suite == 'integration'
         run: |
-          for case in acp-after-result backend-background backend-parent-requests; do
+          for case in acp-after-result backend-background backend-parent-requests \
+            backend-result-boundary; do
             test -s "test-results/external-agent-observability/$case.json"
           done
       - name: Connector protocol range E2E artifacts (#825)

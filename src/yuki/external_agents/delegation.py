@@ -14,7 +14,7 @@ import hashlib
 import json
 import time
 from collections.abc import Sequence
-from datetime import UTC
+from datetime import UTC, datetime
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -57,9 +57,6 @@ _TERMINAL_NATIVE = {
     "cancelled": "cancelled",
     "interrupted": "cancelled",
 }
-# A native task's end receipts (Claude task_notification and task_updated statuses): they
-# end the task on the card and judge nothing.
-_TASK_ENDINGS = frozenset({"completed", "failed", "stopped", "killed"})
 
 
 def native_prompt(brief: dict[str, Any]) -> str:
@@ -743,27 +740,20 @@ class Delegations:
             )
         ).all()
         background = background_tasks(facts)
-        # Activity after the record's last result: a fact for the reader, never a gate.
-        anchor = max((fact[0] for fact in facts if fact[1] == "completed"), default=None)
+        # Activity after the result the parent was given: a fact for the reader, never
+        # a gate.
+        boundary = await result_boundary(reader, work_id)
         after_result = None
-        if row["state"] in TERMINAL and anchor is not None:
-            later, first, last = (
-                await reader.execute(
-                    select(
-                        func.count(),
-                        func.min(AgentEventModel.id),
-                        func.max(AgentEventModel.created_at),
-                    )
+        if row["state"] in TERMINAL and boundary is not None:
+            after_result = {
+                "events": await reader.scalar(
+                    select(func.count())
+                    .select_from(AgentEventModel)
                     .join(
                         AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id
                     )
-                    .where(AgentOperationModel.work_id == work_id, AgentEventModel.id > anchor)
+                    .where(AgentOperationModel.work_id == work_id, AgentEventModel.id > boundary)
                 )
-            ).one()
-            after_result = {
-                "events": later,
-                "first_cursor": first,
-                "last_at": last.replace(tzinfo=UTC).isoformat() if last is not None else None,
             }
         state = delegation_state(row["state"], row["reason"])
         agent = catalog.get("label") or executor.get("agent_label")
@@ -826,6 +816,7 @@ class Delegations:
         if cursor is not None:
             query = query.where(AgentEventModel.id < cursor)
         rows = list(await reader.scalars(query.order_by(AgentEventModel.id.desc()).limit(limit)))
+        boundary = await result_boundary(reader, work_id)
         return {
             "order": "newest_first",
             "operations": [operation_entry(item) for item in operations],
@@ -837,6 +828,8 @@ class Delegations:
                     "received_at": row.created_at.replace(tzinfo=UTC).isoformat(),
                     "payload": json.loads(row.payload_json).get("payload"),
                     **({"permission_id": str(row.id)} if row.kind in _REQUESTS else {}),
+                    # The native result the parent's result card was settled from.
+                    **({"result": True} if row.id == boundary and row.kind == "completed" else {}),
                 }
                 for row in rows
             ],
@@ -877,6 +870,37 @@ def operation_entry(item: AgentOperationModel) -> dict[str, Any]:
     return {key: value for key, value in entry.items() if value is not None}
 
 
+async def result_boundary(reader: AsyncSession, work_id: str) -> int | None:
+    """The record's last event before the result its parent was given, 0 with none.
+
+    That result is the ``worker-result`` notice at the revision it was published at
+    (``result_revision``); its input row was written in the same writer as the event
+    that settled it, and any later event arrives after it. None: no result published.
+    """
+    published = await reader.scalar(
+        select(inputs.c.created).where(
+            inputs.c.source_key
+            == func.printf(
+                "worker-result:%s:%d",
+                work_id,
+                select(result_revision).where(children.c.work_id == work_id).scalar_subquery(),
+            )
+        )
+    )
+    if published is None:
+        return None
+    return int(
+        await reader.scalar(
+            select(func.coalesce(func.max(AgentEventModel.id), 0))
+            .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
+            .where(
+                AgentOperationModel.work_id == work_id,
+                AgentEventModel.created_at <= datetime.fromtimestamp(published, UTC),
+            )
+        )
+    )
+
+
 def background_tasks(facts: Sequence[Row[Any]]) -> dict[str, Any] | str:
     """A record's native background tasks, from the task facts its executor published.
 
@@ -892,7 +916,7 @@ def background_tasks(facts: Sequence[Row[Any]]) -> dict[str, Any] | str:
         if native_json is not None:
             native = json.loads(native_json)
             listed = [native]
-            if native["frame"] == "notification" or native.get("status") in _TASK_ENDINGS:
+            if native.get("ended"):
                 ended.add(native["task_id"])
         elif listed_json is not None:
             listed = json.loads(listed_json)
