@@ -38,7 +38,7 @@ class SandboxTaskRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
 
-    async def prepare(  # noqa: C901
+    async def prepare(
         self,
         request_id: str,
         arguments: dict[str, Any],
@@ -46,7 +46,18 @@ class SandboxTaskRepository:
         *,
         run_id: str | None = None,
     ) -> SandboxTaskRunModel:
-        """Called by the host before socket submission, with host-derived source data."""
+        row, _ = await self.prepare_once(request_id, arguments, source, run_id=run_id)
+        return row
+
+    async def prepare_once(  # noqa: C901
+        self,
+        request_id: str,
+        arguments: dict[str, Any],
+        source: dict[str, Any],
+        *,
+        run_id: str | None = None,
+    ) -> tuple[SandboxTaskRunModel, bool]:
+        """Return the durable run and whether this caller inserted it."""
         if not isinstance(request_id, str) or not 1 <= len(request_id) <= 256:
             raise ValueError("invalid_request_id")
         if not isinstance(source.get("conversation_id"), str):
@@ -131,8 +142,8 @@ class SandboxTaskRepository:
                 or (run_id is not None and existing.run_id != run_id)
             ):
                 raise ValueError("sandbox_task_idempotency_conflict") from None
-            return existing
-        return row
+            return existing, False
+        return row, True
 
     async def get(self, request_id: str) -> SandboxTaskRunModel | None:
         async with self.database.read_session() as session:
