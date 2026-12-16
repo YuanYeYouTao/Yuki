@@ -67,10 +67,37 @@ Review round 2 (written before any change that answers it):
       same person's other Work cancels the failed record. Fails if P's wait never ends,
       ends with the stale ``failed`` instead of the real ``cancelled``, or if P, having
       consumed it, waits on A again and the real ``cancelled`` does not satisfy it at once.
-* F28 P waits all(A, time); A's next result is committed but not yet ticked when A's
-      device goes offline. Fails if the offline sends a card or withdraws the all wait,
-      the next tick does not record A's result as matched, or the time condition is
-      lost or fires before it is due.
+* F28 P waits all(A, time) past A's read result; A's next result is committed but not
+      yet ticked when A's device goes offline. Fails if A's ended terminal is not
+      matched from the first tick (ruling below), the offline sends a card or withdraws
+      the all wait, or the time condition is lost or fires before it is due.
+* F28b The same offline under any(A, time), where A's read result still subscribes to
+      its next one. Fails if an offline card is sent, the next tick does not deliver
+      A's real next result exactly once (the time condition unmatched), or anything is
+      delivered again afterwards, at the time's due included.
+
+Ruling on explicit all (both reviews: a possible permanent wait), written before the
+change. In ``all=true`` a bare run that has ended when the wait is registered is
+satisfied by its terminal, read or unread, with or without a native owner; a batch
+running at registration must still be collected. ``any`` (the default single run
+included) keeps waiting for the next result past a read one (F2, F3); unread results,
+no owner and older connectors keep their terminal (F7, F21, F23). A replayed wait call
+returns its stored binding before any binding is computed (``register``), so stored
+active waits, replays and paid requests keep their contract; the tool contract is
+unchanged.
+
+* F29 all(A, B), no deadline: A's result was delivered and read and A will not start
+      again by itself; B still runs. Fails if A's condition waits for a next result
+      (the group then ends only if A starts again), the group is delivered before B
+      ends, or not on the next tick after B's completion.
+* F30 B's permission card withdraws that all wait (#849 F13, unchanged: the old
+      binding is not revived); P answers B and waits all(A, B) again. Fails if the new
+      binding loses A's real ended fact as its evidence, B's completion does not deliver
+      the group once on the next tick, a native prompt is sent again, the answer goes to
+      anything but B's request, or the matched facts mix A's and B's.
+* F13 (all part, with the ruling) all(A, B) with a deadline after A was read: A is
+      matched by its terminal at once, B's running batch is not, and nothing is
+      delivered until B ends.
 
 Boundary: real group ingress, real Main and WorkScheduler activations with a
 scripted provider, real SQLite, the bridge suite's TLS device WebSocket with its
@@ -98,6 +125,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import func, select
 from tests.conftest import MemorySender, make_settings
 from tests.integration import test_execution_continuity_e2e as scene
@@ -648,6 +676,21 @@ def _at(stamp: float) -> str:
     return datetime.fromtimestamp(stamp, UTC).isoformat()
 
 
+def _a_ended_b_running(b: str | None = None) -> list[dict[str, Any]]:
+    """all(A, B): A matched by its ended terminal; B's run, matched once it ends."""
+    run_b: dict[str, Any] = {"kind": "owned_run", "run": "B"}
+    if b is not None:
+        run_b["matched"] = {"kind": "owned_run", "status": b}
+    return [
+        {
+            "kind": "owned_run:native_terminal",
+            "run": "A",
+            "matched": {"kind": "owned_run", "status": "completed"},
+        },
+        run_b,
+    ]
+
+
 async def test_timer_all_and_deadline_keep_their_own_conditions(database, bridge):
     s = await _open("timers_and_deadline", database, bridge)
 
@@ -662,24 +705,16 @@ async def test_timer_all_and_deadline_keep_their_own_conditions(database, bridge
         assert [item["kind"] for item in signal["matched"]] == ["time_due"], signal
         s.responder.steps = [s.wait("wait-3", "A", "B", all=True, deadline=_at(s.clock + 1800))]
         assert await s.drain("timer_due") == 1
-        # all: B's completion is a partial match; A's next result completes the set.
-        await s.peer.fact(s.ops["B"], "completed", {"status": "completed", "text": "B"})
-        assert s.check("all_partial_delivered", await s.tick("b_completed")) == 0
+        # all (F13 with the ruling): A had ended, its terminal is its evidence at once;
+        # B's batch was running when the wait was bound and is not collected yet.
+        assert s.check("all_partial_delivered", await s.tick("all_registered")) == 0
         (active,) = [view for view in await s.waits_view() if view["status"] == "active"]
-        # B was running when the wait was bound: its own run receipt matches (unchanged).
-        assert [c.get("matched", {}).get("status") for c in active["conditions"]] == [
-            None,
-            "succeeded",
-        ], active
-        await s.peer.fact(
-            s.ops["A"], "progress", {"status": "running", "self_started": True}, turn="later"
-        )
-        await s.peer.fact(
-            s.ops["A"], "completed", {"status": "completed", "text": "A 后续"}, turn="later"
-        )
-        assert s.check("all_latency_ticks", await s.until_delivered("a_followup_result")) == 1
+        partial = s.check("all_partial", active["conditions"])
+        await s.peer.fact(s.ops["B"], "completed", {"status": "completed", "text": "B"})
+        assert s.check("all_latency_ticks", await s.until_delivered("b_completed")) == 1
+        assert partial == _a_ended_b_running()
         signal = _signal(await s.mailbox())
-        assert [item["run"] for item in signal["matched"]] == ["A", "B"], signal
+        assert signal["matched"] == _a_ended_b_running(b="succeeded"), signal
         # A deadline with no next result expires as a deadline, never as A's result.
         s.responder.steps = [s.wait("wait-4", "A", deadline=_at(s.clock + 60))]
         assert await s.drain("all_delivered") == 1
@@ -687,6 +722,72 @@ async def test_timer_all_and_deadline_keep_their_own_conditions(database, bridge
         assert s.check("deadline", await s.tick("deadline", now=s.clock + 61)) == 1
         signal = _signal(await s.mailbox())
         assert signal["reason"] == "deadline" and signal["matched"] == [], signal
+
+    await _run(s, body)
+
+
+@pytest.mark.parametrize("card", [False, True])
+async def test_all_keeps_a_returned_terminal_until_the_running_one_ends(database, bridge, card):
+    s = await _open(f"all_returned_and_running{'_card' if card else ''}", database, bridge)
+
+    async def body(s: Scene) -> None:
+        # F29: A returned and was read; B still runs; P waits all(A, B), no deadline.
+        await _read_a_then_wait(s, "A", "B", children="AB", all=True)
+        assert s.check("partial_delivered", await s.tick("all_registered")) == 0
+        (active,) = [view for view in await s.waits_view() if view["status"] == "active"]
+        bound = [s.check("partial", active["conditions"])]
+        if card:
+            # F30: B's permission card withdraws the all wait (#849 F13, unchanged).
+            await s.peer.fact(
+                s.ops["B"],
+                "permission",
+                {
+                    "native_request_id": "bash-b",
+                    "tool": "Bash",
+                    "connection_id": "c1",
+                    "options": ["allow", "deny"],
+                },
+            )
+            assert [view["status"] for view in await s.waits_view()][-1] == "cancelled"
+            assert s.check("card_delivered", await s.tick("b_permission")) == 0
+            request = _card(await s.rows(inputs, inputs.c.work_id == s.labels["P"]), s.labels["B"])
+            s.responder.steps = [
+                (
+                    "message_task",
+                    {
+                        "id": s.labels["B"],
+                        "reply_to": request["permission_id"],
+                        "answer": "allow",
+                        "text": "可以运行",
+                    },
+                    "answer",
+                ),
+                s.wait("wait-3", "A", "B", all=True),
+            ]
+            assert await s.drain("b_permission") == 2
+            runs = {operation: key for key, operation in s.ops.items()}
+            responds = [
+                runs.get(c["arguments"]["operation_id"], "other")
+                for c in s.peer.commands
+                if c["action"] == "respond"
+            ]
+            assert s.check("respond_to", responds) == ["B"]
+            assert s.check("rewait_delivered", await s.tick("rewaited")) == 0
+            (active,) = [view for view in await s.waits_view() if view["status"] == "active"]
+            bound.append(s.check("rewait", active["conditions"]))
+        await s.peer.fact(s.ops["B"], "completed", {"status": "completed", "text": "B"})
+        # Delivery first: before the ruling A waits for a next result that never comes.
+        assert s.check("all_latency_ticks", await s.until_delivered("b_completed")) == 1
+        assert bound == [_a_ended_b_running()] * len(bound)
+        signal = _signal(await s.mailbox())
+        assert signal["matched"] == _a_ended_b_running(b="succeeded"), signal
+        assert s.check("delivered_again", await s.tick("after_all")) == 0
+        cards = [item["child"] for item in await s.mailbox() if item["kind"] == "card"]
+        assert s.check("cards", cards) == (["B"] if card else [])
+        writes = sorted(
+            c["action"] for c in s.peer.commands if c["action"] in {"prompt", "queue", "respond"}
+        )
+        assert s.check("native_writes", writes) == ["prompt", "prompt", *(["respond"] * card)]
 
     await _run(s, body)
 
@@ -1345,6 +1446,38 @@ async def test_failed_record_cancelled_by_another_work_ends_the_wait_as_cancelle
     await _run(s, body)
 
 
+async def _result_then_offline(s: Scene, monkeypatch) -> float:
+    """A's next result is committed, then its device goes offline before any tick.
+
+    Returns the wait's time due. Ordered by the disconnect handler's own return.
+    """
+    (binding,) = [row for row in await s.bindings() if row["status"] == "active"]
+    due = next(c["due"] for c in json.loads(binding["conditions_json"]) if "due" in c)
+    await _followup(s, "later")
+    s.check("record_after_result", await _record(s))
+    done = asyncio.Event()
+    event = s.bridge.service.repository.connection_event
+
+    async def connection(device_id, connection_id, online):
+        try:
+            await event(device_id, connection_id, online)
+        finally:
+            if not online:
+                done.set()
+
+    monkeypatch.setattr(s.bridge.service.repository, "connection_event", connection)
+    await s.peer.close()
+    async with asyncio.timeout(5):
+        await done.wait()
+    cards = [item for item in await s.mailbox() if item["kind"] == "card"]
+    views = s.check("after_offline", await s.waits_view())
+    parent = await s.parent()
+    s.check("parent_after_offline", [parent["state"], parent["reason"]])
+    assert s.check("offline_cards", cards) == []
+    assert [view["status"] for view in views] == ["delivered", "active"]
+    return due
+
+
 async def test_offline_after_an_unticked_next_result_keeps_the_all_wait(
     database, bridge, monkeypatch
 ):
@@ -1352,41 +1485,42 @@ async def test_offline_after_an_unticked_next_result_keeps_the_all_wait(
 
     async def body(s: Scene) -> None:
         await _read_a_then_wait(s, "A", seconds=600, all=True)
+        # F28: A's ended terminal is matched from the first tick; the time is not due.
+        terminal = [*_next_result("completed", "owned_run:native_terminal"), {"kind": "time_due"}]
         assert s.check("f2_stale_delivered", await s.tick("read_a_waits_all")) == 0
-        (binding,) = [row for row in await s.bindings() if row["status"] == "active"]
-        due = next(c["due"] for c in json.loads(binding["conditions_json"]) if "due" in c)
-        await _followup(s, "later")
-        s.check("record_after_result", await _record(s))
-        done = asyncio.Event()
-        event = s.bridge.service.repository.connection_event
-
-        async def connection(device_id, connection_id, online):
-            try:
-                await event(device_id, connection_id, online)
-            finally:
-                if not online:
-                    done.set()
-
-        monkeypatch.setattr(s.bridge.service.repository, "connection_event", connection)
-        await s.peer.close()
-        async with asyncio.timeout(5):
-            await done.wait()
-        cards = [item for item in await s.mailbox() if item["kind"] == "card"]
-        views = s.check("after_offline", await s.waits_view())
-        parent = await s.parent()
-        s.check("parent_after_offline", [parent["state"], parent["reason"]])
-        assert s.check("offline_cards", cards) == []
-        assert [view["status"] for view in views] == ["delivered", "active"]
+        (active,) = [view for view in await s.waits_view() if view["status"] == "active"]
+        assert s.check("first_tick", active["conditions"]) == terminal
+        due = await _result_then_offline(s, monkeypatch)
         assert s.check("partial_delivered", await s.tick("result_before_offline")) == 0
         (active,) = [view for view in await s.waits_view() if view["status"] == "active"]
-        assert s.check("partial", active["conditions"]) == [
-            *_next_result("completed"),
-            {"kind": "time_due"},
-        ]
+        assert s.check("partial", active["conditions"]) == terminal
         assert s.check("due_delivered", await s.tick("time_due", now=due)) == 1
         assert [c["kind"] for c in _signal(await s.mailbox())["matched"]] == [
-            "owned_run:next_result",
+            "owned_run:native_terminal",
             "time_due",
         ]
+
+    await _run(s, body)
+
+
+async def test_offline_after_an_unticked_next_result_wakes_any_once(database, bridge, monkeypatch):
+    s = await _open("offline_after_result_any", database, bridge)
+
+    async def body(s: Scene) -> None:
+        await _read_a_then_wait(s, "A", seconds=600)
+        assert s.check("f2_stale_delivered", await s.tick("read_a_waits_any")) == 0
+        # F28b: A's read result still subscribes to the next one under any.
+        (active,) = [view for view in await s.waits_view() if view["status"] == "active"]
+        assert s.check("bound", active["conditions"]) == [
+            {"kind": "owned_run:next_result", "run": "A"},
+            {"kind": "time_due"},
+        ]
+        due = await _result_then_offline(s, monkeypatch)
+        assert s.check("result_delivered", await s.tick("result_before_offline")) == 1
+        assert _signal(await s.mailbox())["matched"] == _next_result("completed")
+        assert s.check("delivered_again", await s.tick("after_result")) == 0
+        assert s.check("due_delivered", await s.tick("time_due", now=due)) == 0
+        signals = [item for item in await s.mailbox() if item["kind"] == "wait_signal"]
+        assert s.check("signals", len(signals)) == 2
 
     await _run(s, body)
