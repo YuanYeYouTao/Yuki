@@ -563,8 +563,9 @@ async def manage_external(  # noqa: C901, PLR0912
             raise ValueError("version_conflict")
         # Cancel also ends a failed record (gives up its recovery), so the reply matches
         # its stored state. Its native run already ended: only the retire sweep cancels
-        # waiting runs.
-        if row["state"] not in TERMINAL or (abandon and row["state"] == "failed"):
+        # waiting runs. Any other ended record stays as it is and the reply names it.
+        state = row["state"]
+        if state not in TERMINAL or (abandon and state == "failed"):
             if action == "release" or observe:
                 # A repeated release belongs to its original set of runs. A resume
                 # also changes the revision before its new prompt is registered.
@@ -597,7 +598,8 @@ async def manage_external(  # noqa: C901, PLR0912
                 except WorkManagementError as exc:
                     raise ValueError(exc.code) from exc
             await _settled_by_parent(writer, identity)
-    return {"id": identity, "status": "cancelled", "relationship": executor["relationship"]}
+            state = "cancelled"
+    return {"id": identity, "status": state, "relationship": executor["relationship"]}
 
 
 async def _resumer(writer: Any, control: Any, identity: str) -> str | None:
