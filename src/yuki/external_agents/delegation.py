@@ -31,7 +31,7 @@ from yuki.external_agents.db_models import (
     AgentSessionModel,
 )
 from yuki.persistence.database import Database
-from yuki.runtime.subagent_schema import children, result_revision
+from yuki.runtime.subagent_schema import RESULT_EVENT, children, result_revision
 from yuki.runtime.work_repository import (
     TERMINAL,
     WorkConflict,
@@ -306,7 +306,7 @@ class Delegations:
                     checkpoint_json=checkpoint,
                 )
             )
-            await self._publish_result(session, record["id"], ending, card)
+            await self._publish_result(session, record["id"], ending, card, event_id)
             return
         # The executor is gone or its result is unknown: told once per fact, never failed.
         reason = str(payload.get("reason") or "executor_lost")[:128]
@@ -320,7 +320,9 @@ class Delegations:
         )
 
     @staticmethod
-    async def _publish_result(session: AsyncSession, record_id: str, state: str, card: str) -> None:
+    async def _publish_result(
+        session: AsyncSession, record_id: str, state: str, card: str, event_id: str
+    ) -> None:
         """The result card reaches the parent in the same writer as the settlement.
 
         Same input (key, shape) and notification watermark as the ordinary subtask
@@ -378,7 +380,7 @@ class Delegations:
             .values(
                 notified_revision=row["revision"],
                 result_json=json.dumps(
-                    {"child_id": record_id, "state": state, "text": card},
+                    {"child_id": record_id, "state": state, "text": card, RESULT_EVENT: event_id},
                     ensure_ascii=False,
                     sort_keys=True,
                 ),
@@ -816,7 +818,11 @@ class Delegations:
         if cursor is not None:
             query = query.where(AgentEventModel.id < cursor)
         rows = list(await reader.scalars(query.order_by(AgentEventModel.id.desc()).limit(limit)))
-        boundary = await result_boundary(reader, work_id)
+        settled_by = await reader.scalar(
+            select(func.json_extract(children.c.result_json, f"$.{RESULT_EVENT}")).where(
+                children.c.work_id == work_id
+            )
+        )
         return {
             "order": "newest_first",
             "operations": [operation_entry(item) for item in operations],
@@ -829,7 +835,7 @@ class Delegations:
                     "payload": json.loads(row.payload_json).get("payload"),
                     **({"permission_id": str(row.id)} if row.kind in _REQUESTS else {}),
                     # The native result the parent's result card was settled from.
-                    **({"result": True} if row.id == boundary and row.kind == "completed" else {}),
+                    **({"result": True} if row.event_id == settled_by else {}),
                 }
                 for row in rows
             ],
@@ -873,18 +879,28 @@ def operation_entry(item: AgentOperationModel) -> dict[str, Any]:
 async def result_boundary(reader: AsyncSession, work_id: str) -> int | None:
     """The record's last event before the result its parent was given, 0 with none.
 
-    That result is the ``worker-result`` notice at the revision it was published at
-    (``result_revision``); its input row was written in the same writer as the event
-    that settled it, and any later event arrives after it. None: no result published.
+    A result a native event settled ends at that event (``RESULT_EVENT``). One no
+    native event settled (a cancel, a refused input) ends at the last event stored
+    before its ``worker-result`` notice: that input row is written after every event
+    already stored and before any later one (one writer). None: no result published.
     """
+    stored = (
+        await reader.execute(
+            select(
+                func.json_extract(children.c.result_json, f"$.{RESULT_EVENT}"), result_revision
+            ).where(children.c.work_id == work_id)
+        )
+    ).one()
+    settled_by = await reader.scalar(
+        select(AgentEventModel.id)
+        .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
+        .where(AgentOperationModel.work_id == work_id, AgentEventModel.event_id == stored[0])
+    )
+    if settled_by is not None:
+        return int(settled_by)
     published = await reader.scalar(
         select(inputs.c.created).where(
-            inputs.c.source_key
-            == func.printf(
-                "worker-result:%s:%d",
-                work_id,
-                select(result_revision).where(children.c.work_id == work_id).scalar_subquery(),
-            )
+            inputs.c.source_key == f"worker-result:{work_id}:{stored[1]}"
         )
     )
     if published is None:
