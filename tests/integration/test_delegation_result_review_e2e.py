@@ -65,7 +65,16 @@ Released during a later round (review 5)
   ``worker-result`` notice is added or removed, the record ends other than
   cancelled/released;
 - L4 (control) releasing a record still at its original completed A loses A: no
-  marker, no result card off the first page, no ``result_ref``, or a changed notice.
+  marker, no result card off the first page, no ``result_ref``, or a changed notice;
+- L5 the ``manage_task`` receipt of a release that left the record at its original
+  completed (the writer skips a terminal record) still says ``state: cancelled``;
+  the receipt must name the record's stored state (control: releasing the running
+  round says cancelled and the record is cancelled);
+- L6 the same for ``cancel`` of a completed record (only a failed one is ended by
+  cancel): the receipt says cancelled while the record stays completed.
+
+Stopping an observation is the same code path, but an observation only ends as
+cancelled (``observed_session_gone``), so its cancelled receipt matches the record.
 
 ``after_result`` gives only ``events`` (d24413b4 dropped ``first_cursor``/``last_at``);
 which event it counts from is read from the ``result: true`` marker instead.
@@ -563,9 +572,21 @@ async def test_releasing_a_running_round_does_not_bring_back_the_earlier_result(
             )
             await settled(bridge)
             kept_after = await look(kept, "kept-released")
+            # L6: cancel of the same completed record.
+            kept_cancel = await control.tool_outcome(
+                "manage_task", {"action": "cancel", "id": kept}, "cancel-kept"
+            )
+            await settled(bridge)
+            kept_cancelled = (await _row(bridge, kept))["state"]
         facts = {
             "resume_ok": resumed.ok,
-            "release_ok": [released.ok, kept_release.ok],
+            "release_ok": [released.ok, kept_release.ok, kept_cancel.ok],
+            # Each tool receipt's status beside the record's stored state after it.
+            "receipts": {
+                "release_running": [released.data["state"], after["record"][0]],
+                "release_completed": [kept_release.data["state"], kept_after["record"][0]],
+                "cancel_completed": [kept_cancel.data["state"], kept_cancelled],
+            },
             "running": before,
             "released": after,
             "kept_before": kept_before,
@@ -576,7 +597,7 @@ async def test_releasing_a_running_round_does_not_bring_back_the_earlier_result(
             facts,
             {record: "<record>", kept: "<kept>", root: "<root>", b_op: "<b-op>"},
         )
-        assert facts["resume_ok"] and facts["release_ok"] == [True, True]
+        assert facts["resume_ok"] and facts["release_ok"] == [True, True, True]
         assert before["record"][0] == "waiting_external" and before["state"] == "running"
         assert before["first_page"] == before["pushed_out"] == {"marked": [], "result": None}
         assert before["result_ref"] is None
@@ -618,5 +639,11 @@ async def test_releasing_a_running_round_does_not_bring_back_the_earlier_result(
             "timeline": kept_before["timeline"],
         }
         assert kept_after["result_ref"]["revision"] == kept_after["notices"][-1]
+        # L5/L6: a receipt names the state the record is really in.
+        assert facts["receipts"] == {
+            "release_running": ["cancelled", "cancelled"],
+            "release_completed": ["completed", "completed"],
+            "cancel_completed": ["completed", "completed"],
+        }
     finally:
         await peer.close()
