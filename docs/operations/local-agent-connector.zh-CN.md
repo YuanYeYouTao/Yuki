@@ -309,12 +309,25 @@ python -m pytest tests/integration/test_local_codex_bridge_live.py -q -s
 CLI 自行开启的回合作为后续执行上报；声明 `followup` 后，Bot 才让已读过该委派本轮结果的父 Work 等它的下一份结果，
 而不是立即拿到旧终态。空闲时 SDK owner 消失原本只发给监督（此时没有当前操作），父项会一直等；现在同一条
 `native_sdk_connection_lost` 也发给仍持有的 owner 操作，Bot 据此判定不再有后续结果并向等待交付 unknown。
-owner 已 detach 或释放时不发。连接器重启与断线仍由 Bot 的设备离线事实覆盖，不另加机制。
+owner 已 detach 或释放时不发。
+
+声明 `followup` 的实例在握手与目录里带 `owners`：本进程活着的 SDK owner 实际取用并仍持有的操作 ID
+（`session.owner_operation`）。CLI 回放 UUID 取用输入时加入，SDK owner 消失或 detach 时移除；被拒绝或尚未
+取用的输入从不出现，重启后的新进程为空。持有集合变化时，驱动只递增一个计数；连接器在下一条事实写入日志前
+比较这个计数，需要时在同一条 socket 上先发一次目录、再发该事实，不为每条进度比较列表或重编码目录。
+`owners` 只放在 Bot 的连接内存里，不入库。Bot 以此判断等待能否跟进下一份结果：没有持有者就按原终态交付；
+实例在新连接上首次可用（进程重启、升级或替换连接）而声明里没有该记录的 owner 时，已登记的等待收到一次
+`unknown`（`original_owner_not_attached`）；启动中暂不可用的实例不作判断，普通 socket 重连与 Bot 重启时
+声明仍包含该 owner，不受影响。离线仍由设备离线事实覆盖。
 
 验证：[`test_claude_phase2.py`](../../packages/yuki-agent-connector/tests/test_claude_phase2.py) 用真实 SDK
-与确定性 transport：空闲 owner 消失时持有者收到这条事实，detach 后不收到。Bot 侧见
-[`test_delegation_next_result_e2e.py`](../../tests/integration/test_delegation_next_result_e2e.py)，产物
-`test-results/delegation-next-result/<场景>.json`。
+与确定性 transport：空闲 owner 消失时持有者收到这条事实，detach 后不收到。
+[`test_owner_catalog.py`](../../packages/yuki-agent-connector/tests/test_owner_catalog.py)：`owners` 只含实际
+取用的输入，busy 时被拒的输入不在其中，失联、detach、重启后为空；真实 `Connector` 在接纳事件之前发出列出
+新 owner 的目录。Bot 侧见
+[`test_delegation_next_result_e2e.py`](../../tests/integration/test_delegation_next_result_e2e.py) 与
+[`test_delegation_owner_e2e.py`](../../tests/integration/test_delegation_owner_e2e.py)，产物
+`test-results/delegation-next-result/<场景>.json`、`test-results/delegation-owner/<场景>.json`。
 
 ## 0.10.4 保留 ACP 回合停止原因和后续文字
 

@@ -42,6 +42,20 @@ Failure cases written before the change (owner review of #844 F12/F23):
       scheduler tick: the newest-event check no longer sees the loss and the wait
       hangs. The loss must still be delivered. Fails before the change.
 
+Added after the first review, written before the implementation:
+
+* O9  (#843) A nested native task reports ``status: unknown`` on the owner's
+      operation (not the SDK owner's loss): the wait ends as ``unknown`` although
+      the owner is still held, instead of waiting for A's next result. Fails before
+      the change.
+* O10 A's next result is published, and before the scheduler tick a new process
+      replaces the connection: the not-held evidence must not pre-empt it; the tick
+      delivers A's completed result, never ``unknown``.
+* O11 A new process replaces the connection while its instance is still starting
+      (hello lists it unavailable, no owners yet): nothing ends then; once its
+      catalog lists the instance available without A's owner, the wait ends once as
+      ``unknown``. Fails before the change (it never ends).
+
 Not repeated here: a pure Bot restart is not a device offline fact
 (``test_external_agent_review_fixes.py::test_bot_shutdown_is_not_a_device_offline_fact``);
 the reconnect half is O2/O5. Executors without ``followup`` keep the read terminal
@@ -73,7 +87,6 @@ from tests.integration.test_external_agent_bridge import directory, settled
 from tests.integration.test_work_completion_lookup_e2e import start
 from tests.integration.test_work_foreground_e2e import _reopen
 from tests.support.work_deployment import redeploy
-from websockets.asyncio.client import connect
 
 from yuki.external_agents.db_models import AgentOperationModel
 from yuki.runtime.work_schema_v1 import work
@@ -88,40 +101,43 @@ class OwnerDevice(nr.Device):
     its socket (its SDK owners and facts); a new process starts empty.
     """
 
-    def __init__(self, bridge, *, same_process: OwnerDevice | None = None, followup=True):
+    def __init__(
+        self,
+        bridge,
+        *,
+        same_process: OwnerDevice | None = None,
+        followup=True,
+        starting=False,
+    ):
         super().__init__(bridge, followup=followup)
-        self.owners: list[str] = []
+        # A new process whose native instance has not finished starting yet.
+        self.starting = starting
         if same_process is not None:
-            self.owners = list(same_process.owners)
+            self.owners = dict(same_process.owners)
             self.results = same_process.results
             self.states = same_process.states
             self.sequence = same_process.sequence
             self.commands = same_process.commands
 
     def instance(self) -> dict[str, Any]:
-        return {
-            "id": self.local_id,
-            "label": "Local Claude",
-            "driver": "claude",
-            "capabilities": self.capabilities,
-            "owners": list(self.owners),
-        }
+        if self.starting:
+            # What Connector.hello() says while the driver starts.
+            return {
+                "id": self.local_id,
+                "label": "Local Claude",
+                "driver": "claude",
+                "capabilities": [],
+                "status": "unavailable",
+                "error_type": "starting",
+            }
+        return super().instance()
 
-    async def start(self):
-        self.socket = await connect(
-            self.bridge.websocket_url,
-            ssl=self.bridge.ssl,
-            proxy=None,
-            additional_headers={"Authorization": f"Bearer {self.bridge.device['token']}"},
-        )
-        await self.socket.send(
-            json.dumps({"type": "hello", "protocol_version": 5, "instances": [self.instance()]})
-        )
-        self.reader = asyncio.create_task(self.read())
-        self.ready.clear()
-        await self.socket.send(json.dumps({"type": "ping"}))
-        await asyncio.wait_for(self.ready.wait(), 5)
-        return self
+    async def available(self) -> None:
+        """The native instance finished starting: the catalog says so."""
+        self.starting = False
+        self.catalog_ready.clear()
+        await self.catalog()
+        await asyncio.wait_for(self.catalog_ready.wait(), 5)
 
     async def refuse(self, command: dict[str, Any]) -> None:
         """The connector's receipt of an input the Claude driver refused (``conflict``):
@@ -142,13 +158,6 @@ class OwnerDevice(nr.Device):
                 },
             },
         )
-
-    async def take_up(self, *operations: str) -> None:
-        """The CLI took these inputs up: the catalog says so before any later fact."""
-        self.owners = list(operations)
-        self.catalog_ready.clear()
-        await self.socket.send(json.dumps({"type": "catalog", "instances": [self.instance()]}))
-        await asyncio.wait_for(self.catalog_ready.wait(), 5)
 
 
 class OwnerScene(nr.Scene):
@@ -172,7 +181,9 @@ async def _open(name, database, bridge, *, pauses=()) -> OwnerScene:
     return s
 
 
-async def _replace(s: OwnerScene, *, same_process: bool, close_first: bool) -> None:
+async def _replace(
+    s: OwnerScene, *, same_process: bool, close_first: bool, starting: bool = False
+) -> None:
     """The device comes back: a new socket of the same process, or a new process."""
     old: OwnerDevice = s.peer
     device = s.bridge.device["device_id"]
@@ -184,7 +195,7 @@ async def _replace(s: OwnerScene, *, same_process: bool, close_first: bool) -> N
 
         await nr._until(offline)
         await settled(s.bridge)
-    new = OwnerDevice(s.bridge, same_process=old if same_process else None)
+    new = OwnerDevice(s.bridge, same_process=old if same_process else None, starting=starting)
     await new.start()
     if not close_first:
         # The server replaced the old connection (connection_replaced).
@@ -196,7 +207,7 @@ async def _replace(s: OwnerScene, *, same_process: bool, close_first: bool) -> N
             "connection": len(s.peers),
             "kind": "socket" if same_process else "process",
             "old_closed_first": close_first,
-            "owners": ["A" if item == s.ops.get("A") else "other" for item in new.owners],
+            "owners": ["A" if item == s.ops.get("A") else "other" for item in new.owners.values()],
         }
     )
     await settled(s.bridge)
@@ -223,7 +234,7 @@ async def _run(s: OwnerScene, body) -> None:
 async def _a_completed_under_its_owner(s: OwnerScene, park) -> None:
     """P delegates A; the CLI takes A's prompt up (A's owner); A's first round wakes P."""
     await s.begin("巡检仓库", "A", park)
-    await s.peer.take_up(s.ops["A"])
+    assert list(s.peer.owners.values()) == [s.ops["A"]]
     s.devices[0]["owners"] = ["A"]
     await s.peer.fact(s.ops["A"], "completed", {"status": "completed", "text": "A 第一轮"})
     assert s.check("first_round_delivered", await s.tick("a_first_round")) == 1
@@ -479,5 +490,64 @@ async def test_later_progress_never_hides_an_owner_loss(database, bridge):
         await s.peer.fact(s.ops["A"], "progress", {"text": "嵌套任务仍在报告进展"})
         assert s.check("loss_latency_ticks", await s.until_delivered("owner_lost")) == 1
         assert _matched(await s.mailbox()) == _next("unknown", "native_sdk_connection_lost")
+
+    await _run(s, body)
+
+
+# ---------------------------------------------------------------- O9 O10 O11
+
+
+async def test_nested_unknown_progress_is_not_an_owner_loss(database, bridge):
+    s = await _open("nested_unknown", database, bridge)
+
+    async def body(s: OwnerScene) -> None:
+        await _read_a_then_wait(s)
+        # O9: a nested native task's own unknown status; A's SDK owner is still held.
+        await s.peer.fact(
+            s.ops["A"],
+            "progress",
+            {
+                "status": "unknown",
+                "pending": True,
+                "reason": "native_task_status_unknown",
+                "native_task": {"id": "background-1", "status": "unknown"},
+            },
+        )
+        assert s.check("nested_unknown_delivered", await s.tick("nested_unknown")) == 0
+        await _followup_result(s, "after-nested")
+        assert s.check("followup_latency_ticks", await s.until_delivered("followup")) == 1
+        assert _matched(await s.mailbox()) == _next("completed")
+
+    await _run(s, body)
+
+
+async def test_published_result_wins_over_a_later_replacement(database, bridge):
+    s = await _open("result_then_replaced", database, bridge)
+
+    async def body(s: OwnerScene) -> None:
+        await _read_a_then_wait(s)
+        # O10: A's next result is published, then a new process replaces the connection
+        # before the scheduler ticks.
+        await _followup_result(s, "before-replace")
+        await _replace(s, same_process=False, close_first=False)
+        assert s.check("result_latency_ticks", await s.until_delivered("result")) == 1
+        assert _matched(await s.mailbox()) == _next("completed")
+        assert s.check("after_result", await s.tick("after_result")) == 0
+
+    await _run(s, body)
+
+
+async def test_starting_instance_ends_nothing_until_it_is_available(database, bridge):
+    s = await _open("replaced_while_starting", database, bridge)
+
+    async def body(s: OwnerScene) -> None:
+        await _read_a_then_wait(s)
+        await _replace(s, same_process=False, close_first=False, starting=True)
+        # O11: an instance still starting says nothing about the owners it holds.
+        assert s.check("starting_delivered", await s.tick("starting")) == 0
+        await s.peer.available()
+        assert s.check("loss_latency_ticks", await s.until_delivered("available")) == 1
+        assert _matched(await s.mailbox()) == _next("unknown", "original_owner_not_attached")
+        assert _cards(await s.mailbox()) == []
 
     await _run(s, body)

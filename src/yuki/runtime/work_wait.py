@@ -20,6 +20,7 @@ from sqlalchemy import (
     func,
     literal,
     select,
+    true,
     tuple_,
     update,
     values,
@@ -163,9 +164,10 @@ class WorkWaitRepository:
         conditions: list[dict[str, Any]],
         deadline_at: str | None,
         accepted: dict[str, Any] | None = None,
-        followups: Callable[[str, str], bool] | None = None,
+        followups: Callable[[str, str], frozenset[str] | None] | None = None,
     ) -> dict[str, Any]:
-        """Bind a one-shot wait; ``followups(device, instance)`` reads live connections."""
+        """Bind a one-shot wait; ``followups(device, instance)`` reads the native owners
+        the live connection states it holds."""
         if mode not in {"any", "all"} or not isinstance(call_key, str) or not call_key:
             raise ValueError("invalid_wait_registration")
         now = time.time()
@@ -924,6 +926,8 @@ class WorkWaitRepository:
                         "run_id": condition["run_id"],
                         **state,
                     }
+                    # A recorded owner loss is carried by the match (its reason).
+                    condition.pop("lost", None)
                     changed = True
         done = (
             any(c["matched"] is not None for c in conditions)
@@ -946,11 +950,13 @@ class WorkWaitRepository:
         if "after_result" in condition:
             # Only a result published after the one this Work read, or the fact that
             # none can come any more; progress, a new turn or silence is neither.
+            # A newer result wins over the loss of its owner recorded before this tick.
             following = states[owner, condition["run_id"]]
             if following["revision"] > condition["after_result"]:
                 return {"status": following["status"]}
-            if following["lost"] is not None:
-                return {"status": "unknown", "reason": following["lost"]}
+            lost = following["lost"] or condition.get("lost")
+            if lost is not None:
+                return {"status": "unknown", "reason": lost}
             return None
         current = states.get((owner, condition["run_id"]))
         native_runs = condition.get("native_runs")
@@ -973,13 +979,14 @@ class WorkWaitRepository:
         session: AsyncSession,
         conditions: list[dict[str, Any]],
         work_id: str,
-        followups: Callable[[str, str], bool] | None,
+        followups: Callable[[str, str], frozenset[str] | None] | None,
     ) -> None:
         """Register the pending native batch before the same child can be reused.
 
         An ended record whose current result this Work has already read waits for its
-        next result (``after_result``) when its executor reports follow-up turns on a
-        live connection. Otherwise its terminal satisfies the wait.
+        next result (``after_result``) when the live process of its executor states
+        it holds that record's native owner (``followups(device, instance)`` reads the
+        connection's ``owners``). Otherwise its terminal satisfies the wait.
         """
         from yuki.external_agents.db_models import AgentOperationModel
         from yuki.runtime.subagent_schema import children
@@ -1031,18 +1038,64 @@ class WorkWaitRepository:
                 condition["native_runs"] = sorted(batches[record])
 
     @staticmethod
+    async def owner_lost(session: AsyncSession, records: set[str], reason: str) -> None:
+        """No native owner can send these records' next results any more (writer).
+
+        Written once on the active waits for them, beside ``after_result``; the next
+        tick delivers it as ``unknown`` unless a newer result was published first.
+        """
+        if not records:
+            return
+        conditions = func.json_each(waits.c.conditions_json).table_valued("value")
+        rows = await session.execute(
+            select(waits.c.id, waits.c.conditions_json)
+            .select_from(waits)
+            .join(conditions, true())
+            .where(
+                waits.c.status == "active",
+                func.json_extract(conditions.c.value, "$.kind") == "owned_run",
+                func.json_extract(conditions.c.value, "$.after_result").is_not(None),
+                func.json_extract(conditions.c.value, "$.matched").is_(None),
+                func.json_extract(conditions.c.value, "$.lost").is_(None),
+                func.json_extract(conditions.c.value, "$.run_id").in_(records),
+            )
+            .distinct()
+        )
+        for identity, encoded in rows.all():
+            decoded = json.loads(encoded)
+            for condition in decoded:
+                if (
+                    condition["kind"] == "owned_run"
+                    and "after_result" in condition
+                    and condition["matched"] is None
+                    and condition["run_id"] in records
+                ):
+                    condition.setdefault("lost", reason)
+            await session.execute(
+                update(waits)
+                .where(waits.c.id == identity, waits.c.status == "active")
+                .values(conditions_json=encode_json(decoded), updated=time.time())
+            )
+
+    @staticmethod
     async def _follows_read_result(
         session: AsyncSession,
         work_id: str,
         record: str,
         revision: int,
         executor: dict[str, Any],
-        followups: Callable[[str, str], bool],
+        followups: Callable[[str, str], frozenset[str] | None],
     ) -> bool:
-        """This Work read the record's current result and its native owner reports
-        follow-ups."""
+        """This Work read the record's current result, its executor follows up on a live
+        connection, and either that process states it holds the native owner of one of
+        the record's inputs, or stored facts say why no next result can come (released,
+        session taken over: delivered as ``unknown`` with that reason)."""
         from yuki.external_agents.db_models import AgentInstanceModel
-        from yuki.external_agents.delegation import native_owner
+        from yuki.external_agents.delegation import (
+            holds_owner,
+            native_owner,
+            relationship_ended,
+        )
 
         read = await session.scalar(
             select(inputs.c.id).where(
@@ -1051,7 +1104,7 @@ class WorkWaitRepository:
                 inputs.c.state.in_(("staged", "consumed")),
             )
         )
-        if read is None or await session.scalar(native_owner(record)) is None:
+        if read is None:
             return False
         device_id, local_id = (
             await session.execute(
@@ -1060,7 +1113,13 @@ class WorkWaitRepository:
                 )
             )
         ).one()
-        return followups(device_id, local_id)
+        held = followups(device_id, local_id)
+        if held is None:
+            return False
+        if await holds_owner(session, record, held):
+            return True
+        owner = await session.scalar(native_owner(record))
+        return owner is not None and await relationship_ended(session, owner) is not None
 
     @staticmethod
     def _requested_runs(bindings: Any, conditions: dict[str, list[dict[str, Any]]]) -> str:

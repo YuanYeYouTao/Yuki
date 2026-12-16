@@ -1775,7 +1775,7 @@ class WorkControl:
             deadline_at=deadline,
             accepted={"action": action, "call_key": call_key},
             followups=(
-                self.deployment.external_agents.follows_up
+                self.deployment.external_agents.held_owners
                 if self.deployment.external_agents is not None
                 else None
             ),

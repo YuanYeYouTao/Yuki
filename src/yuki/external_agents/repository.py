@@ -30,12 +30,16 @@ from yuki.external_agents.db_models import (
     AgentSessionModel,
 )
 from yuki.external_agents.delegation import (
+    OWNER_LOST,
+    OWNER_NOT_ATTACHED,
     Delegations,
     answer_taken,
     executor_of,
     final_receipt,
+    holds_owner,
     holds_session_wait,
     idle_waited,
+    owners_gone,
     release_answer,
     release_reference,
 )
@@ -944,7 +948,15 @@ class AgentRepository:
                     )
                 )
 
-    async def receive_events(self, device_id: str, events: list[dict[str, Any]]) -> None:  # noqa: C901, PLR0912
+    async def receive_events(  # noqa: C901, PLR0912
+        self,
+        device_id: str,
+        events: list[dict[str, Any]],
+        *,
+        held: frozenset[str] = frozenset(),
+    ) -> None:
+        """Commit native facts. ``held``: operations whose native owner the device's
+        current connection states it holds (none without a connection)."""
         await self._followups(device_id, events)
         # Decode/serialize before taking the writer. No model, native RPC or network under it.
         prepared: list[tuple[dict[str, Any], str, str, Any, Any, bool]] = []
@@ -1102,6 +1114,17 @@ class AgentRepository:
                     ):
                         await self._bind_native(session, operation, state)
                     await self._project(session, operation, state, state_json)
+                    if (
+                        event["kind"] == "progress"
+                        and payload.get("status") == "unknown"
+                        and payload.get("reason") == OWNER_LOST
+                        and not await holds_owner(session, operation.work_id, held)
+                    ):
+                        # The SDK owner is gone and the current process holds no other
+                        # owner of this record (a late fact never ends a held one).
+                        await WorkWaitRepository.owner_lost(
+                            session, {operation.work_id}, OWNER_LOST
+                        )
                     executor = await executor_of(session, operation.work_id)
                     if executor is not None:
                         await self._settle_record(
@@ -1323,6 +1346,20 @@ class AgentRepository:
             await waits.signal_external_action(
                 session, row.work_id, waiting_run, prepared=prepared[row.work_id]
             )
+
+    async def owners_reported(self, device_id: str, reported: dict[str, frozenset[str]]) -> None:
+        """Instances that became available on a connection stated the owners they hold.
+
+        A record waited on past a read result whose operations hold none of them has
+        no owner that could send its next result (a restarted or replaced process).
+        Recorded on the wait; the next tick delivers it unless a newer result is there.
+        """
+        async with self.database.read_session() as reader:
+            if not await owners_gone(reader, device_id, reported):
+                return
+        async with self.database.immediate_session() as writer:
+            gone = await owners_gone(writer, device_id, reported)
+            await WorkWaitRepository.owner_lost(writer, set(gone), OWNER_NOT_ATTACHED)
 
     async def connection_event(self, device_id: str, connection_id: str, online: bool) -> None:  # noqa: C901
         """Record transport facts in original Work inputs, never in native receipts."""

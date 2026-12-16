@@ -42,9 +42,9 @@ Failure cases written before the change (issue #844, its brief, and #849 §4.2):
 
 Boundary: real group ingress, real Main and WorkScheduler activations with a
 scripted provider, real SQLite, the bridge suite's TLS device WebSocket with its
-protocol double (one native session per delegation, declaring ``followup`` as the
-Claude driver does, or not). ``deliver_due(now=...)`` is the scheduler's clock tick.
-No paid call, no real device.
+protocol double (one native session per delegation, declaring ``followup`` and the
+``owners`` its process holds as the Claude connector does, or not).
+``deliver_due(now=...)`` is the scheduler's clock tick. No paid call, no real device.
 
 Artifact: ``test-results/delegation-next-result/<scenario>.json`` with labels and
 counts only: wait registrations by condition kind, deliveries per tick with their
@@ -81,6 +81,7 @@ from tests.integration.test_work_completion_lookup_e2e import start
 from tests.integration.test_work_foreground_e2e import _reopen
 from tests.support.runtime_execution import make_work_resumer
 from tests.support.work_deployment import redeploy
+from websockets.asyncio.client import connect
 
 from yuki.external_agents.db_models import AgentOperationModel
 from yuki.runtime.work_repository import WorkRepository
@@ -98,17 +99,67 @@ class Device(NativeComputer):
     """The bridge protocol double, with one native session per new delegation.
 
     Separate Claude SDK processes each own their session; ``followup`` is declared
-    as the Claude driver declares it. Facts are folded as the connector journal does:
-    a terminal operation state stays terminal.
+    as the Claude driver declares it, with the ``owners`` its process holds (the
+    input each session's SDK owner took up last). As the connector does, a catalog
+    stating changed owners precedes the facts that follow the change. Facts are
+    folded as the connector journal does: a terminal operation state stays terminal.
     """
 
     local_id = "claude-profile"
 
     def __init__(self, bridge, *, followup: bool = True):
         super().__init__(bridge)
+        self.followup = followup
         if followup:
             self.capabilities = [*self.capabilities, "followup"]
         self.states: dict[str, dict[str, Any]] = {}
+        # Native session -> the operation whose input its SDK owner took up last.
+        self.owners: dict[str, str] = {}
+
+    def instance(self) -> dict[str, Any]:
+        entry: dict[str, Any] = {
+            "id": self.local_id,
+            "label": "Local Claude",
+            "driver": "claude",
+            "capabilities": self.capabilities,
+        }
+        if self.followup:
+            entry["owners"] = sorted(self.owners.values())
+        return entry
+
+    async def start(self):
+        self.socket = await connect(
+            self.bridge.websocket_url,
+            ssl=self.bridge.ssl,
+            proxy=None,
+            additional_headers={"Authorization": f"Bearer {self.bridge.device['token']}"},
+        )
+        await self.socket.send(
+            json.dumps({"type": "hello", "protocol_version": 5, "instances": [self.instance()]})
+        )
+        self.reader = asyncio.create_task(self.read())
+        self.ready.clear()
+        await self.socket.send(json.dumps({"type": "ping"}))
+        await asyncio.wait_for(self.ready.wait(), 5)
+        return self
+
+    async def catalog(self) -> None:
+        """The owners changed: stated on the same ordered socket before later facts."""
+        await self.socket.send(json.dumps({"type": "catalog", "instances": [self.instance()]}))
+
+    async def reply(self, message, result, *, error=None):
+        action = message["action"]
+        if self.followup and error is None and result is not None:
+            if action in {"prompt", "queue"} and result.get("admitted") is True:
+                # The CLI took the input up: the session's owner is now this operation.
+                self.owners[result["session_id"]] = message["id"]
+                await self.catalog()
+            elif action == "detach":
+                detached = message.get("arguments", {}).get("operation_id")
+                if detached in self.owners.values():
+                    self.owners = {k: v for k, v in self.owners.items() if v != detached}
+                    await self.catalog()
+        await super().reply(message, result, error=error)
 
     @property
     def native_session(self) -> str:
@@ -129,6 +180,14 @@ class Device(NativeComputer):
         else:
             state = {**previous, **payload, "pending": kind != "completed"}
         execution = turn or original["execution_id"]
+        if (
+            turn is None
+            and payload.get("reason") == "native_sdk_connection_lost"
+            and self.owners.get(original["session_id"]) == operation_id
+        ):
+            # The SDK owner is gone: the catalog stops listing it before this fact.
+            del self.owners[original["session_id"]]
+            await self.catalog()
         state.update(
             session_id=original["session_id"], execution_id=execution, state_sequence=self.sequence
         )

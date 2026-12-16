@@ -951,17 +951,39 @@ async def waiting_on_parent(reader: AsyncSession, work_id: str) -> list[dict[str
     ]
 
 
-def native_owner(record_id: str) -> Select[tuple[AgentOperationModel]]:
-    """The record's newest input bound to a native session: the owner a follow-up needs.
+# The connector's fact that the SDK owner holding an operation is gone (#844).
+OWNER_LOST = "native_sdk_connection_lost"
+# A connected process states the owners it holds, and a record's is not among them.
+OWNER_NOT_ATTACHED = "original_owner_not_attached"
 
-    A start refused before any session existed has none; nothing can follow it.
+
+async def holds_owner(session: AsyncSession, record_id: str, held: frozenset[str]) -> bool:
+    """Whether one of the record's operations is a native owner a live process holds.
+
+    ``held`` is that process's own statement (``owners``); a refused input, or one
+    the native side has not taken up, is never in it.
+    """
+    return bool(held) and (
+        await session.scalar(
+            select(AgentOperationModel.id)
+            .where(AgentOperationModel.work_id == record_id, AgentOperationModel.id.in_(held))
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def native_owner(record_id: str) -> Select[tuple[AgentOperationModel]]:
+    """The record's newest native input: its detach or its lost session ends follow-ups.
+
+    Which input holds the native owner is the connector's live statement
+    (``holds_owner``), never this row.
     """
     return (
         select(AgentOperationModel)
         .where(
             AgentOperationModel.work_id == record_id,
             AgentOperationModel.action.in_(("prompt", "queue")),
-            AgentOperationModel.session_id.is_not(None),
         )
         .order_by(AgentOperationModel.created_at.desc(), AgentOperationModel.id.desc())
         .limit(1)
@@ -972,10 +994,9 @@ async def next_result(reader: AsyncSession, record_id: str) -> dict[str, Any]:
     """What a parent waiting past a read result of this record can learn now.
 
     The newest published result (its revision and state), and why no further result
-    can come: the session input that holds the native owner was detached, another
-    record took the session (``can_follow``), or that owner's newest fact says the
-    native owner is unknown (an idle SDK owner was lost). Only bound when that owner
-    existed (``native_owner``).
+    can come from stored facts: the record's inputs were released (detached), or
+    another record took the session (``can_follow``). An owner lost or not attached
+    is written on the wait's own condition when its fact arrives (``owner_lost``).
     """
     revision, state = (
         await reader.execute(
@@ -985,47 +1006,67 @@ async def next_result(reader: AsyncSession, record_id: str) -> dict[str, Any]:
         )
     ).one()
     owner = (await reader.scalars(native_owner(record_id))).one()
-    lost: str | None = None
+    return {"revision": revision, "status": state, "lost": await relationship_ended(reader, owner)}
+
+
+async def relationship_ended(session: AsyncSession, owner: AgentOperationModel) -> str | None:
+    """Why the record's native relationship can bring no next result, from stored facts:
+    its inputs were released (detached), or another record took the session."""
     if owner.detached_at is not None:
-        lost = "released"
-    elif not await Delegations.can_follow(reader, owner):
-        lost = "session_taken_over"
-    else:
-        newest = await reader.scalar(
-            select(AgentEventModel.payload_json)
-            .where(AgentEventModel.operation_id == owner.id)
-            .order_by(AgentEventModel.id.desc())
-            .limit(1)
-        )
-        fact = json.loads(newest).get("payload") if newest is not None else None
-        if isinstance(fact, dict) and fact.get("status") == "unknown":
-            lost = str(fact.get("reason") or "unknown")[:128]
-    return {"revision": revision, "status": state, "lost": lost}
+        return "released"
+    if not await Delegations.can_follow(session, owner):
+        return "session_taken_over"
+    return None
 
 
-async def idle_waited(reader: AsyncSession, device_id: str) -> list[str]:
-    """Ended records on this device that an active wait expects a next result from."""
+async def next_result_waits(session: AsyncSession, device_id: str) -> list[tuple[str, str, str]]:
+    """Records on this device an active wait expects a next result from, with no lost
+    owner recorded yet: (record, instance local ID, record state). Active waits only."""
     conditions = func.json_each(waits.c.conditions_json).table_valued("value")
     record = func.json_extract(conditions.c.value, "$.run_id")
-    return sorted(
-        set(
-            await reader.scalars(
-                select(record)
-                .select_from(waits)
-                .join(conditions, true())
-                .join(children, children.c.work_id == record)
-                .join(work, work.c.id == record)
-                .where(
-                    waits.c.status == "active",
-                    func.json_extract(conditions.c.value, "$.kind") == "owned_run",
-                    func.json_extract(conditions.c.value, "$.after_result").is_not(None),
-                    func.json_extract(conditions.c.value, "$.matched").is_(None),
-                    func.json_extract(children.c.executor_json, "$.device_id") == device_id,
-                    work.c.state.in_(TERMINAL),
-                )
-            )
+    rows = await session.execute(
+        select(record, AgentInstanceModel.local_id, work.c.state)
+        .select_from(waits)
+        .join(conditions, true())
+        .join(children, children.c.work_id == record)
+        .join(work, work.c.id == record)
+        .join(
+            AgentInstanceModel,
+            AgentInstanceModel.id == func.json_extract(children.c.executor_json, "$.instance_id"),
+        )
+        .where(
+            waits.c.status == "active",
+            func.json_extract(conditions.c.value, "$.kind") == "owned_run",
+            func.json_extract(conditions.c.value, "$.after_result").is_not(None),
+            func.json_extract(conditions.c.value, "$.matched").is_(None),
+            func.json_extract(conditions.c.value, "$.lost").is_(None),
+            AgentInstanceModel.device_id == device_id,
         )
     )
+    return sorted({(str(a), str(b), str(c)) for a, b, c in rows})
+
+
+async def idle_waited(session: AsyncSession, device_id: str) -> list[str]:
+    """Ended records on this device that an active wait expects a next result from."""
+    return sorted(
+        {
+            record
+            for record, _, state in await next_result_waits(session, device_id)
+            if state in TERMINAL
+        }
+    )
+
+
+async def owners_gone(
+    session: AsyncSession, device_id: str, reported: dict[str, frozenset[str]]
+) -> list[str]:
+    """Waited-on records of the instances that just stated the owners they hold
+    (``reported``, by local ID) whose operations hold none of them."""
+    return [
+        record
+        for record, local_id, _ in await next_result_waits(session, device_id)
+        if local_id in reported and not await holds_owner(session, record, reported[local_id])
+    ]
 
 
 def final_receipt(result: dict[str, Any]) -> bool:

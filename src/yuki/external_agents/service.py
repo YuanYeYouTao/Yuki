@@ -258,23 +258,42 @@ class ExternalAgentService:
             return False
         if not self.connections.current(connection):
             return False
-        connection.instances = {
-            item["id"] for item in instances if item.get("status") != "unavailable"
-        }
+        available = {item["id"] for item in instances if item.get("status") != "unavailable"}
+        # First seen available on this connection (its hello, or once it finished
+        # starting): its owners are what this process holds; later changes on the
+        # same connection arrive ahead of their own facts.
+        appeared = available - connection.instances
+        connection.instances = available
         connection.declared = {
             item["id"]: frozenset(str(action) for action in item["capabilities"])
             for item in instances
             if item["id"] in connection.instances and isinstance(item.get("capabilities"), list)
         }
+        connection.owners = {
+            item["id"]: frozenset(str(operation) for operation in item.get("owners", ()))
+            for item in instances
+            if item["id"] in connection.instances
+        }
         if device_capabilities is not None:
             connection.device_capabilities = device_capabilities
+        if appeared:
+            await self.repository.owners_reported(
+                device_id, {local_id: connection.owners[local_id] for local_id in appeared}
+            )
         return True
 
-    def follows_up(self, device_id: str, local_id: str) -> bool:
-        """Whether the instance declared ``followup`` on its live connection (memory only)."""
-        return self.connections.online(device_id) and FOLLOWUP in (
-            self.connections.get(device_id).declared.get(local_id, frozenset())
-        )
+    def held_owners(self, device_id: str, local_id: str) -> frozenset[str] | None:
+        """Operations whose native owner the instance's live process holds (memory only).
+
+        None when the device is offline or the instance unavailable or not declaring
+        ``followup`` on this connection: it reports no follow-up results.
+        """
+        if not self.connections.online(device_id):
+            return None
+        connection = self.connections.get(device_id)
+        if FOLLOWUP not in connection.declared.get(local_id, frozenset()):
+            return None
+        return connection.owners[local_id]
 
     async def drain(self) -> None:
         """Wait for this process's in-flight device work (shutdown and tests)."""
@@ -1436,7 +1455,12 @@ class ExternalAgentService:
         """Commit native facts and receipts; the caller ACKs only after this returns."""
         facts = [event for event in events if event.get("kind") != "receipt"]
         if facts:
-            await self.repository.receive_events(device_id, facts)
+            held = (
+                frozenset().union(*self.connections.get(device_id).owners.values())
+                if self.connections.online(device_id)
+                else frozenset()
+            )
+            await self.repository.receive_events(device_id, facts, held=held)
         unowned = {
             (str(fact.get("instance_id")), str(fact.get("session_id")))
             for fact in facts

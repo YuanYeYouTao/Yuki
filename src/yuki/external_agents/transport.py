@@ -27,6 +27,9 @@ class DeviceConnection:
         self.instances: set[str] = set()
         # Native actions each available instance declared on this very connection.
         self.declared: dict[str, frozenset[str]] = {}
+        # Operations whose native owner the connected process holds now, per available
+        # instance declaring `followup` (#844). Memory only, gone with the connection.
+        self.owners: dict[str, frozenset[str]] = {}
         # Original operations this connection answered without a record (for example
         # not_found). Diagnostic only, never a receipt, and gone with the connection.
         self.reconciliation: dict[str, str] = {}
