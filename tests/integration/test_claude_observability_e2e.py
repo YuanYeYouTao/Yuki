@@ -27,8 +27,15 @@ SDK 0.2.172 parser into the real driver, journal, device socket, Bot settlement 
   reasons, and how many ``get_tasks`` reads reach the newest fact;
 - O19: ``output_file``, the summary text or anything read from the process list, private
   logs, directory names or natural language reaches the Bot.
+- O24: a task frame after the follow-up's result (late ``task_updated``) registers the
+  follow-up in ``Connector.operations`` again; nothing releases it, so its driver counts
+  as in use for good. Neither may the late frame be dropped from the record's timeline,
+  reopen the follow-up's journal state or wake the parent. Control: releasing on every
+  event is wrong too: while the follow-up runs, a request whose answer comes after a
+  later task frame of the same follow-up must still reach the CLI.
 
-Artifacts: ``test-results/external-agent-observability/claude-<case>.json``.
+Artifacts: ``test-results/external-agent-observability/claude-<case>.json``; the
+ownership review case writes ``test-results/qa/claude-followup-registration.json``.
 """
 
 import asyncio
@@ -441,3 +448,178 @@ async def test_claude_sdk_exit_keeps_an_open_task_without_a_verdict(bridge, tmp_
         assert sum(item["type"] == "user" for item in wire.writes) == 1
     finally:
         await stop(connector, running)
+
+
+QA = ARTIFACT.parent / "qa"
+
+
+def task_frame(item: dict[str, Any]) -> tuple[Any, Any]:
+    task = (item["payload"] or {}).get("native_task") or {}
+    return task.get("task_id"), task.get("frame")
+
+
+async def cards(bridge, parent: str, record: str) -> list[dict[str, Any]]:
+    return [
+        json.loads(json.loads(item["payload_json"])["text"])
+        for item in await _inputs(bridge, parent)
+        if item["source_key"].startswith(f"delegation:{record}:")
+    ]
+
+
+def cli_answer(wire: CliWire, request_id: str) -> dict[str, Any] | None:
+    return next(
+        (
+            item["response"]["response"]
+            for item in wire.writes
+            if item["type"] == "control_response"
+            and item["response"].get("request_id") == request_id
+        ),
+        None,
+    )
+
+
+async def test_claude_late_task_frame_after_a_followup_result_keeps_no_registration(
+    bridge, tmp_path, monkeypatch
+):
+    """O24, with the control that a running follow-up still answers after a task frame."""
+    wires: list[CliWire] = []
+    connector = _connector(bridge, tmp_path, monkeypatch, wires)
+    running = asyncio.create_task(connector.run())
+    facts: dict[str, Any] = {}
+
+    def registered() -> int:
+        return sum(key.startswith("followup:") for key in connector.operations)
+
+    try:
+        instance = await online_instance(bridge, running)
+        async with accepted_work(bridge) as control:
+            parent = control.current["id"]
+            record, wire, native = await delegate(bridge, control, instance, wires, "late")
+            await wire.incoming.put(result(native, "first turn done"))
+
+            async def completed():
+                return (await _row(bridge, record))["state"] == "completed"
+
+            await until(completed)
+            await wire.incoming.put(
+                {
+                    "type": "system",
+                    "subtype": "session_state_changed",
+                    "state": "running",
+                    "uuid": "self-turn",
+                    "session_id": native,
+                }
+            )
+            await wire.incoming.put(started(native, "follow-1", "local_bash", "Re-run"))
+            # SendMessage is reported even under the full scope (never auto-approved).
+            await wire.incoming.put(
+                {
+                    "type": "control_request",
+                    "request_id": "ask-1",
+                    "request": {
+                        "subtype": "can_use_tool",
+                        "tool_name": "SendMessage",
+                        "tool_use_id": "follow-ask",
+                        "input": {"to": "peer", "message": "status"},
+                    },
+                }
+            )
+
+            async def carded():
+                return bool(await cards(bridge, parent, record))
+
+            await until(carded)
+            # A task frame of the running follow-up after its request, before the answer.
+            await wire.incoming.put(
+                frame(
+                    native,
+                    "task_progress",
+                    "follow-1",
+                    description="Re-run",
+                    usage=USAGE,
+                    tool_use_id="toolu-follow-1",
+                    last_tool_name="Bash",
+                )
+            )
+
+            async def progressed():
+                return ("follow-1", "progress") in map(task_frame, await events_of(bridge, record))
+
+            await until(progressed)
+            facts["registered_while_running"] = registered()
+            [card] = await cards(bridge, parent, record)
+            answered = await control.tool_outcome(
+                "message_task",
+                {"id": record, "reply_to": card["permission_id"], "answer": "deny"},
+                "answer-ask",
+            )
+            facts["answer_accepted"] = answered.ok
+
+            async def reached_cli():
+                return cli_answer(wire, "ask-1") is not None
+
+            await until(reached_cli)
+            facts["cli_answer"] = cli_answer(wire, "ask-1")["behavior"]
+            await wire.incoming.put(result(native, "follow-up done"))
+
+            async def followup_done():
+                return any(
+                    item["kind"] == "completed" and item["operation_id"].startswith("followup:")
+                    for item in await events_of(bridge, record)
+                )
+
+            await until(followup_done)
+            facts["registered_after_result"] = registered()
+            facts["parent_inputs_before_late"] = reasons(await _inputs(bridge, parent))
+            await wire.incoming.put(
+                frame(native, "task_updated", "follow-1", patch={"status": "killed"})
+            )
+
+            async def late():
+                return ("follow-1", "updated") in map(task_frame, await events_of(bridge, record))
+
+            # The connector registers before the event leaves it, so this is ordered.
+            await until(late)
+            facts["registered_after_late_frame"] = registered()
+            timeline = await events_of(bridge, record)
+            followup = next(
+                item["operation_id"]
+                for item in timeline
+                if item["operation_id"].startswith("followup:")
+            )
+            facts["late_frame_owner"] = [
+                "followup" if item["operation_id"] == followup else "prompt"
+                for item in timeline
+                if task_frame(item) == ("follow-1", "updated")
+            ]
+            facts["journal_followup_status"] = connector.journal.operation(followup)["status"]
+            view = await control.tool_outcome("get_tasks", {"id": record}, "read-late")
+            assert view.ok, view
+            facts["card_state"] = view.data["card"]["state"]
+            facts["newest_timeline_frame"] = view.data["timeline"]["events"][0]["payload"].get(
+                "native_task"
+            )
+            facts["parent_inputs_after_late"] = reasons(await _inputs(bridge, parent))
+    finally:
+        QA.mkdir(parents=True, exist_ok=True)
+        (QA / "claude-followup-registration.json").write_text(
+            json.dumps(facts, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+        )
+        await stop(connector, running)
+    # Control: registered while running, so the answer after a task frame reaches the CLI.
+    assert facts["registered_while_running"] == 1
+    assert facts["answer_accepted"] is True
+    assert facts["cli_answer"] == "deny"
+    assert facts["registered_after_result"] == 0
+    # The late frame stays on the original timeline; nothing reopens or wakes.
+    assert facts["late_frame_owner"] == ["followup"]
+    assert facts["newest_timeline_frame"] == {
+        "frame": "updated",
+        "task_id": "follow-1",
+        "status": "killed",
+    }
+    assert facts["journal_followup_status"] == "completed"
+    assert facts["card_state"] == "completed"
+    assert facts["parent_inputs_after_late"] == facts["parent_inputs_before_late"]
+    # O24: the ended follow-up is not registered again.
+    assert facts["registered_after_late_frame"] == 0
