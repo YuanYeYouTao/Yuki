@@ -73,12 +73,18 @@ async def test_late_child_keeps_its_execution_and_never_creates_a_turn(tmp_path,
         sid = first["session_id"]
         wire = transports[0]
         await next_event(events)
-        await wire.incoming.put(started(sid, "child", "local_agent", "research"))
+        tool = assistant(sid, "start")
+        tool["message"]["content"] = [
+            {"type": "tool_use", "name": "Agent", "input": {}, "id": "toolu-child"}
+        ]
+        await wire.incoming.put(tool)
         await wire.incoming.put(_result(sid, "done"))
         while (await next_event(events))[0] != "work_finished":
             pass
         second = await driver.execute({**command("two", prompt="more"), "session_id": sid})
         await next_event(events)
+        # The first task frame for the original tool reaches the next turn.
+        await wire.incoming.put(started(sid, "child", "local_agent", "research"))
         child = assistant(sid, "late")
         child["parent_tool_use_id"] = "toolu-child"
         child["message"].update(model="child-actual", id="req-1", usage={"output_tokens": 4})
@@ -91,6 +97,8 @@ async def test_late_child_keeps_its_execution_and_never_creates_a_turn(tmp_path,
             seen.append(event)
             if event["payload"].get("text") == "main":
                 break
+        [task] = [event for event in seen if "native_task" in event["payload"]]
+        assert (task["operation_id"], task["execution_id"]) == ("one", first["execution_id"])
         late, main = [event for event in seen if "assistant" in event["payload"]]
         assert (late["operation_id"], late["execution_id"]) == ("one", first["execution_id"])
         assert late["payload"]["assistant"] == {

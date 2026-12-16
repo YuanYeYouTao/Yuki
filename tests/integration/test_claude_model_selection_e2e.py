@@ -9,6 +9,7 @@ An aggregate without attribution must not turn into main-session usage.
 import asyncio
 import json
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -114,8 +115,12 @@ async def test_two_selections_survive_reconnect_without_rebuying(
             await until(reconnected)
             await connector.dispatch(original)
             main = assistant(sid, "opus-actual", "main-msg")
+            early = assistant(sid, "opus-actual", "main-msg")
+            early["uuid"] = str(uuid4())
+            early["message"]["usage"]["output_tokens"] = 1
+            main["uuid"] = str(uuid4())
             for item in (
-                main,
+                early,
                 main,
                 *([] if order in {"idle", "child-first"} else [child]),
                 {
@@ -139,7 +144,7 @@ async def test_two_selections_survive_reconnect_without_rebuying(
                 await wire.incoming.put(launch_child)
                 await wire.incoming.put(child)
             if order == "late-replay":
-                await wire.incoming.put(main)
+                await wire.incoming.put(early)
             await wire.incoming.put(notified(sid, "child"))
 
             async def settled():
@@ -160,6 +165,7 @@ async def test_two_selections_survive_reconnect_without_rebuying(
             assert cards["opus"]["models"]["main"] == ["opus-actual"]
             assert cards["opus"]["models"]["children"] == ["haiku-actual"]
             assert cards["opus"]["request_usage"]["known"]["input_tokens"] == 14
+            assert cards["opus"]["request_usage"]["known"]["output_tokens"] == 6
             assert cards["sonnet"]["models"]["main"] == "unknown"
             assert cards["sonnet"]["request_usage"]["known"] == "unknown"
             after = connector.journal.operation(operation)

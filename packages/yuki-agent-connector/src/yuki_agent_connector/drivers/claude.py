@@ -183,6 +183,7 @@ class ManagedSession:
     # Frames can precede the corresponding tool, or be replayed across turns.
     # Store only their attribution and numeric/model facts for this SDK owner.
     messages: dict[str, NativeTask] = field(default_factory=dict)
+    assistant_frames: set[str] = field(default_factory=set)
     unlinked: dict[str, list[tuple[dict[str, Any], list[str]]]] = field(default_factory=dict)
 
     @property
@@ -723,6 +724,7 @@ class ClaudeDriver:
             session.tasks.clear()
             session.tools.clear()
             session.messages.clear()
+            session.assistant_frames.clear()
             session.unlinked.clear()
 
     def owners(self) -> list[str]:
@@ -862,7 +864,9 @@ class ClaudeDriver:
         tool = getattr(message, "tool_use_id", None)
         task = session.tasks.get(message.task_id)
         if task is None:
-            task = self._receiver(session)
+            task = session.tools.get(tool) if tool else None
+            if task is None or task.task_id is not None:
+                task = self._receiver(session)
             task.task_id = message.task_id
             session.tasks[message.task_id] = task
         if tool:
@@ -993,6 +997,12 @@ class ClaudeDriver:
             await self._report_assistant(session, linked, facts, nested, [])
 
     async def _assistant(self, session: ManagedSession, message: AssistantMessage) -> None:
+        # A replay of an older fragment must not replace the latest usage
+        # snapshot of the same message. Distinct fragments have distinct UUIDs.
+        if message.uuid:
+            if message.uuid in session.assistant_frames:
+                return
+            session.assistant_frames.add(message.uuid)
         parent = message.parent_tool_use_id
         facts = {
             "model": message.model,
@@ -1016,7 +1026,7 @@ class ClaudeDriver:
                 session.unlinked.setdefault(parent, []).append((facts, tools))
                 return
         else:
-            key = message.message_id or message.uuid
+            key = message.message_id
             receiver = session.messages.get(key) if key else None
             if receiver is None:
                 if not session.active:
