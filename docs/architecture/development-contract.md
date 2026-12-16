@@ -114,8 +114,13 @@ hash 或 updated_at 不能单独代替真实依赖。变化后重备同一个领
 租约时间以取得 writer / 执行 SQL 时为准，过期资格不能因排队延长。
 
 公共入口负责提交、回滚和取消收尾。取消后等实际 driver 操作或物理关闭退出，才释放 owner；
-关闭未能确认时停止接纳 writer。保原异常和原生错误码，分别说明 begin / execute / flush /
-commit，以及已提交、已回滚或未知。没有通用快照升级重试；未知不授予重放资格，不重调模型、
+关闭未能确认时停止接纳 writer。物理关闭先关本连接经 `cursor()` 建的游标，再关句柄：未
+finalize 的语句让 `sqlite3_close_v2` 留下僵尸句柄，事务、写锁和读快照保留到语句被回收，被
+取消的语句正是这样（SQLAlchemy 作废连接不关游标，取消的 traceback 还引用着它）。游标关掉后
+句柄真正关闭，SQLite 自行回滚未结束的事务；空闲连接关闭不执行语句。`execute` /
+`executemany` / `executescript` 的 C 快捷路径不经 `cursor()`，不在跟踪内，Database 没有
+这类调用。保原异常和原生错误码，分别说明 begin / execute / flush / commit，以及已提交、
+已回滚或未知。没有通用快照升级重试；未知不授予重放资格，不重调模型、
 重发消息或重做外部效果。健康分别报告读连通和 writer 是否接纳，不能用 SELECT 1 证明写健康。
 
 根提交确认成功且 owner 释放后同步发布 CommitHint，取消不能丢掉成功提交的最后通知。

@@ -68,9 +68,15 @@ async def native_app(tmp_path, monkeypatch):
                 )
             ).start()
             yield SimpleNamespace(
-                client=client, headers=headers, state=state, peer=peer, device=device
+                client=client,
+                headers=headers,
+                state=state,
+                peer=peer,
+                device=device,
+                serving=serving,
             )
-            assert (await client.post("__test/shutdown")).status_code == 200
+            if not serving.done():
+                assert (await client.post("__test/shutdown")).status_code == 200
             await asyncio.wait_for(serving, 10)
     finally:
         if peer is not None:
