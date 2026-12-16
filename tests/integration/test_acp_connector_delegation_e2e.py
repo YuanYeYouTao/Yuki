@@ -12,12 +12,28 @@ written first:
   same session fails with ``cwd_unknown``, or loads it in another cwd than the one the
   delegation created it in.
 
-No model, no paid call. Artifact: ``test-results/acp-connector-delegation/run.json``.
+Observability (#843), written before the implementation:
+
+- O4: updates after ``end_turn`` (tool call, text) stay on the original operation but
+  the card only says "completed", and the first ``get_tasks(id)`` page shows the
+  oldest events, so reading the newest fact takes several paid parent round trips;
+- O5: ACP publishes no background-task facts, yet the card shows an empty list (which
+  would claim none are open) instead of ``unknown``;
+- O15/O16: the first page lacks the newest event, or ``next_cursor`` paging skips or
+  repeats one;
+- O17: ``get_tasks(id)`` returns no ``result`` for the delegation;
+- O18: an update after the result becomes a parent input or wake. The artifact
+  records agent RPCs (``FAKE_ACP_TRACE``), parent inputs and reasons, and the reads
+  needed to reach the newest fact.
+
+No model, no paid call. Artifacts: ``test-results/acp-connector-delegation/run.json``,
+``test-results/external-agent-observability/acp-after-result.json``.
 """
 
 import asyncio
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -33,12 +49,13 @@ from yuki_agent_connector.drivers.acp import ACPDriver
 from yuki_agent_connector.journal import Journal
 
 from yuki.external_agents import service as service_module
-from yuki.external_agents.db_models import AgentOperationModel
-from yuki.runtime.work_schema_v1 import work
+from yuki.external_agents.db_models import AgentEventModel, AgentOperationModel
+from yuki.runtime.work_schema_v1 import inputs, work
 
 ROOT = Path(__file__).resolve().parents[2]
 AGENT = ROOT / "packages" / "yuki-agent-connector" / "tests" / "fakes" / "acp_scope_agent.py"
 ARTIFACT = ROOT / "test-results" / "acp-connector-delegation"
+OBSERVABILITY = ROOT / "test-results" / "external-agent-observability"
 
 pytestmark = pytest.mark.skipif(
     not service_module.MIN_CONNECTOR_PROTOCOL
@@ -535,6 +552,200 @@ async def test_acp_background_continuation_stays_idle_and_resumes(bridge, tmp_pa
             )
             + "\n"
         )
+    finally:
+        running.cancel()
+        if connector.stream is not None:
+            await connector.stream.close()
+        await asyncio.gather(running, return_exceptions=True)
+        await asyncio.gather(
+            *(driver.stop() for driver in connector.drivers.values()), return_exceptions=True
+        )
+        connector.journal.close()
+
+
+async def test_acp_activity_after_end_turn_is_on_the_card_and_the_first_page(
+    bridge, tmp_path, monkeypatch
+):
+    """O4, O5, O15, O16, O17, O18 with the real connector and ACP driver."""
+    project = tmp_path / "project"
+    project.mkdir()
+    trace = tmp_path / "agent-trace.jsonl"
+    monkeypatch.setattr(
+        connector_module,
+        "connect",
+        lambda url, **kw: connect(url, ssl=bridge.ssl, proxy=None, **kw),
+    )
+    connector = Connector(
+        Config(
+            bridge.websocket_url,
+            bridge.device["device_id"],
+            bridge.device["token"],
+            instances=[
+                Instance(
+                    "acp-after",
+                    "acp",
+                    "ACP",
+                    sys.executable,
+                    args=[str(AGENT)],
+                    cwd=str(tmp_path),
+                    env={"FAKE_ACP_TRACE": str(trace), "FAKE_ACP_MODES": "default,auto"},
+                )
+            ],
+        ),
+        Journal(tmp_path / "journal-after.sqlite3", namespace=bridge.device["device_id"]),
+    )
+    running = asyncio.create_task(connector.run())
+    try:
+
+        async def online():
+            catalog = await bridge.service.catalog(bridge.env.person)
+            return next((item for item in catalog["instances"] if item["online"]), None)
+
+        instance = await until(online)
+        after = [
+            {"tool": {"toolCallId": "bg-build", "title": "build", "kind": "execute"}},
+            *({"say": f"step {index}"} for index in range(10)),
+            {
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "bg-build",
+                    "status": "completed",
+                }
+            },
+            {"say": "background finished"},
+        ]
+
+        async def events(record):
+            async with bridge.database.read_session() as reader:
+                return list(
+                    (
+                        await reader.execute(
+                            select(AgentEventModel.id, AgentEventModel.kind)
+                            .join(
+                                AgentOperationModel,
+                                AgentOperationModel.id == AgentEventModel.operation_id,
+                            )
+                            .where(AgentOperationModel.work_id == record)
+                            .order_by(AgentEventModel.id)
+                        )
+                    ).all()
+                )
+
+        async def parent_inputs(parent):
+            async with bridge.database.read_session() as reader:
+                return [
+                    key.split(":")[0]
+                    for key in await reader.scalars(
+                        select(inputs.c.source_key)
+                        .where(inputs.c.work_id == parent)
+                        .order_by(inputs.c.id)
+                    )
+                ]
+
+        async with accepted_work(bridge) as control:
+            parent = control.current["id"]
+            started = await control.tool_outcome(
+                "start_subtask",
+                {
+                    "goal": json.dumps({"during": [{"say": "turn done"}], "after": after}),
+                    "executor": {"agent": instance["id"]},
+                    "cwd": str(project),
+                },
+                "after-start",
+            )
+            assert started.ok, started
+            record = started.data["id"]
+
+            async def finished():
+                async with bridge.database.read_session() as reader:
+                    payloads = await reader.scalars(
+                        select(AgentEventModel.payload_json)
+                        .join(
+                            AgentOperationModel,
+                            AgentOperationModel.id == AgentEventModel.operation_id,
+                        )
+                        .where(AgentOperationModel.work_id == record)
+                    )
+                    return any("background finished" in item for item in payloads)
+
+            await until(finished)
+            rows = await events(record)
+            anchor = max(identity for identity, kind in rows if kind == "completed")
+            later = [identity for identity, _ in rows if identity > anchor]
+            view = await control.tool_outcome("get_tasks", {"id": record}, "after-read")
+            assert view.ok, view
+            pages, seen, cursor, to_newest = 0, [], None, None
+            while True:
+                page = await control.tool_outcome(
+                    "get_tasks",
+                    {"id": record, **({"cursor": str(cursor)} if cursor else {})},
+                    f"after-page-{pages}",
+                )
+                assert page.ok, page
+                pages += 1
+                seen.extend(item["cursor"] for item in page.data["timeline"]["events"])
+                if to_newest is None and rows[-1][0] in seen:
+                    to_newest = pages
+                cursor = page.data["timeline"]["next_cursor"]
+                if cursor is None:
+                    break
+            woken = await parent_inputs(parent)
+        card, timeline = view.data["card"], view.data["timeline"]
+        OBSERVABILITY.mkdir(parents=True, exist_ok=True)
+        (OBSERVABILITY / "acp-after-result.json").write_text(
+            json.dumps(
+                {
+                    "events": len(rows),
+                    "events_after_result": len(later),
+                    "card": {
+                        "state": card["state"],
+                        "status_line": card["status_line"],
+                        "after_result_events": (card.get("after_result") or {}).get("events"),
+                        "background": card.get("background"),
+                    },
+                    "order": timeline.get("order"),
+                    "first_page_newest": bool(timeline["events"])
+                    and timeline["events"][0]["cursor"] == rows[-1][0],
+                    "result_present": "result" in view.data,
+                    "get_tasks_reads_to_newest": to_newest,
+                    "get_tasks_reads_to_end": pages,
+                    "parent_inputs": woken,
+                    "agent_rpc": dict(
+                        sorted(
+                            Counter(
+                                json.loads(line)["method"]
+                                for line in trace.read_text().splitlines()
+                            ).items()
+                        )
+                    ),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+            + "\n"
+        )
+        # O4: the activity after the result, on the card and on the first page.
+        assert len(later) >= len(after) > 8
+        assert card["state"] == "completed"
+        assert card["after_result"] == {
+            "events": len(later),
+            "first_cursor": later[0],
+            # The newest fact's own receipt time, as the first page shows it.
+            "last_at": timeline["events"][0]["received_at"],
+        }
+        assert card["status_line"].endswith(f"本轮已完成，之后收到 {len(later)} 条进展")
+        # O5: ACP publishes no background-task facts: unknown, never an empty list.
+        assert card["background"] == "unknown"
+        assert timeline["order"] == "newest_first"
+        assert [item["cursor"] for item in timeline["events"]] == sorted(later, reverse=True)[:8]
+        # O15, O16
+        assert to_newest == 1
+        assert sorted(seen) == [identity for identity, _ in rows] and len(set(seen)) == len(seen)
+        # O17
+        assert view.data["result"]["state"] == "completed"
+        assert "turn done" in view.data["result"]["text"]
+        # O18: one result card; nothing after it reached the parent.
+        assert woken == ["worker-result"]
     finally:
         running.cancel()
         if connector.stream is not None:
