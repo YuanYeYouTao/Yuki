@@ -760,12 +760,14 @@ AutomationWorker 只扫描未来安排、接纳唯一发生并结算真实结果
 `waiting_user` 只由原提问内部发送事件所收到的同一 Person 回复自动恢复，普通群消息仍按新输入处理。
 
 跟进外部状态时，Main 优先等现有执行或事件。只有单次查询时，可让一条命令持续观察，
-在得到结果、失联或遇到需要判断的阻塞时退出。例如已配置 GitHub CLI 的环境可先记下提交，再用
+在得到结果、观察源失联或遇到需要判断的阻塞时退出。Manager 通道中断只影响回执的取得，
+恢复后仍认原运行。例如已配置 GitHub CLI 的环境可先记下提交，再用
 [`gh pr checks <PR> --watch`](https://cli.github.com/manual/gh_pr_checks)。
 命令仍在运行时，原 Work 用 `wait(for=[{"run": id}])` 等 `run_command` 返回的执行，
 醒来按同一 ID 用 `read_command` 核对退出码和输出。报 CI 结论前核对检查对应的提交与当前 HEAD。
 缺少检查、取消、失联和旧提交成功都不能证明当前提交通过。命令观察仍会查询外部 API。
-提醒、真实截止和没有可等来源时的复查保留原时间条件。以上选择由 Main 作出。
+提醒、真实截止和没有可等来源时的复查保留原时间条件。命令先结束时，组合等待已交付，
+Main 可从 `get_tasks(id)` 取回原 `at`，重新登记尚未兑现的提醒。
 
 `uv run pytest -q tests/integration/test_command_watch_e2e.py` 将每个场景的实际提示片段、
 脚本模型请求、模拟查询和原运行回执写到 `test-results/command-watch/`。

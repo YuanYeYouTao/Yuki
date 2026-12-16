@@ -8,6 +8,8 @@ Failure cases before implementation:
 * Failure, missing checks, cancellation, loss of the check source or a new HEAD
   are reported as success. A lost submit reply replays the command instead of
   recovering it. An explicit reminder or deadline is early, late or suppressed.
+* Losing the Manager completion channel is mistaken for a CI result or loses
+  the original run. A run that exits first eats an independent later reminder.
 
 The baseline replays repeated one-shot checks, not an inference about which
 tool a model would select. Both strategies observe the same synthetic clock.
@@ -16,6 +18,7 @@ tool a model would select. Both strategies observe the same synthetic clock.
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -29,6 +32,7 @@ from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import work
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.runtime.work_wait_schema import waits
+from yuki.sandbox.completion_receiver import CompletionReceiver
 from yuki.sandbox.task_repository import SandboxTaskRepository
 
 ARTIFACT = Path(__file__).resolve().parents[2] / "test-results" / "command-watch"
@@ -57,11 +61,13 @@ def trace(case):
         "cancelled",
         "offline",
         "transport",
+        "manager",
         "changed",
         "early",
         "restart",
         "update",
         "reminder",
+        "run-first",
         "deadline",
     ],
 )
@@ -69,7 +75,7 @@ async def test_command_watch(database, tmp_path, monkeypatch, case, trace):
     timer = case == "timer"
     start = datetime.now(UTC).replace(microsecond=0)
     elapsed = 0
-    changed_at = 0 if case in {"early", "missing"} else 870
+    changed_at = {"early": 0, "missing": 0, "run-first": 120}.get(case, 870)
     final = case if case in {"failed", "missing", "cancelled", "offline"} else "passed"
     run = str(uuid4())
     results = {}
@@ -107,6 +113,10 @@ async def test_command_watch(database, tmp_path, monkeypatch, case, trace):
             yield ConnectionResetError()
         while exit_result is None:
             yield {"run_id": run, "pending": True, "status": "running", "output": ""}
+        if case == "manager":
+            yield ConnectionResetError()
+            yield {"events": [completion()]}
+            yield {"run_id": run, "acknowledged": True}
         while True:
             yield {**exit_result, "completion": exit_result}
 
@@ -118,6 +128,8 @@ async def test_command_watch(database, tmp_path, monkeypatch, case, trace):
         name, args, key = step(request) if callable(step) else step
         if key in {"again", "check"} and not timer:
             assert results["watch"]["id"] in scene._plain(request)
+        if key == "self":
+            assert args["id"] in scene._plain(request)
         event("main", tool=name, args=args, owner=provider.ownership[-1])
         return scene._call(name, args, key)
 
@@ -132,7 +144,7 @@ async def test_command_watch(database, tmp_path, monkeypatch, case, trace):
     def park(_request):
         conditions = [{"run": results["watch"]["id"]}]
         args = {"for": conditions}
-        if case == "reminder":
+        if case in {"reminder", "run-first"}:
             conditions.append({"at": at(300)})
         if case == "deadline":
             args["deadline"] = at(300)
@@ -142,6 +154,10 @@ async def test_command_watch(database, tmp_path, monkeypatch, case, trace):
         check = json.loads(results["check"]["output"])
         state = check["state"] if check["head"] == check["checked"] else "changed"
         return "send", {"text": f"{check['head']}: {state}"}, "report"
+
+    def rearm(_request):
+        (original,) = [c["at"] for c in results["self"]["wait"]["for"] if "at" in c]
+        return "wait", {"for": [{"at": original}]}, "rearm"
 
     steps = []
     if timer:
@@ -162,20 +178,44 @@ async def test_command_watch(database, tmp_path, monkeypatch, case, trace):
         if case in {"update", "reminder", "deadline"}:
             steps.append(lambda _: ("wait", {"for": [{"run": results["watch"]["id"]}]}, "again"))
         steps.append(lambda _: ("read_command", {"id": results["watch"]["id"]}, "check"))
-    steps.extend([report, ("manage_task", {"action": "finish"}, "done")])
+    steps.append(report)
+    if case == "run-first":
+        steps.extend(
+            [
+                lambda _: ("get_tasks", {"id": owner["id"]}, "self"),
+                rearm,
+                ("send", {"text": "五分钟提醒"}, "remind"),
+            ]
+        )
+    steps.append(("manage_task", {"action": "finish"}, "done"))
 
     provider = scene.ScriptedProvider(respond)
-    env, harness, _, settings = await scene._private_scene(database, tmp_path, provider)
+    env, harness, chat, settings = await scene._private_scene(database, tmp_path, provider)
     router = env.router
     db = database
 
-    async def exit_command():
-        command = wire[0]["request_id"]
-        await SandboxTaskRepository(db).receive(
-            {"request_id": command, "run_id": run, "result": exit_result}
-        )
-        await WorkRepository(db).route_child_completion(command)
-        event("exit", request_id=command, run_id=run, result=exit_result)
+    def completion():
+        return {"request_id": wire[0]["request_id"], "run_id": run, "result": exit_result}
+
+    async def exit_command(*, replay=False):
+        tasks = SandboxTaskRepository(db)
+        if case == "manager" and not replay:
+            receiver = CompletionReceiver(
+                chat._tools.sandbox_client, tasks, external_agents=AsyncMock()
+            )
+            count = len(provider.entered)
+            with pytest.raises(RuntimeError, match="sandbox_completion_read_failed"):
+                await receiver.drain_once()
+            event("channel_lost", run_id=run)
+            assert await tick(elapsed) == 0
+            assert (await tasks.by_run(run)).status == "waiting"
+            assert len(provider.entered) == count and not scene._private_sends(env)
+            assert await receiver.drain_once() == 1
+            assert wire[-1]["method"] == "ack_code_completion" and wire[-1]["args"]["run_id"] == run
+        else:
+            await tasks.receive(completion())
+        await WorkRepository(db).route_child_completion(wire[0]["request_id"])
+        event("replay" if replay else "exit", **completion())
 
     if case == "early":
         register = WorkWaitRepository.register
@@ -190,6 +230,7 @@ async def test_command_watch(database, tmp_path, monkeypatch, case, trace):
 
     goal = GOAL + {
         "reminder": "五分钟后也提醒我。",
+        "run-first": "即使提前结束，五分钟后也提醒我。",
         "deadline": "最迟五分钟后回来核对一次。",
     }.get(case, "")
     await harness.processor.handle(scene._private(env, goal, "start"), MemorySender())
@@ -254,16 +295,26 @@ async def test_command_watch(database, tmp_path, monkeypatch, case, trace):
         event("delivery", result=expected)
         count = len(provider.entered)
         if not timer:
-            await exit_command()
+            await exit_command(replay=True)
         assert await tick(elapsed) == 0
         assert len(provider.entered) == count and scene._private_sends(env) == deliveries
+        delay = elapsed - changed_at
+        if case == "run-first":
+            elapsed = 300
+            assert await tick(elapsed - 0.001) == 0
+            assert scene._private_sends(env) == deliveries
+            assert await tick(elapsed) == 1
+            assert await tick(elapsed) == 0
+            after = scene._private_sends(env)
+            assert len(after) == 2 and "五分钟提醒" in str(after[-1])
+            event("reminder")
         (settled,) = await scene._rows(db, work)
         assert settled["id"] == owner["id"] and settled["state"] == "completed"
         assert not steps
         trace.update(
-            main_requests=count,
+            main_requests=len(provider.entered),
             external_queries=sum(e["kind"] == "query" for e in events),
-            virtual_delay_seconds=elapsed - changed_at,
+            virtual_delay_seconds=delay,
             wire=wire,
             waits=[json.loads(w["conditions_json"]) for w in await scene._rows(db, waits)],
         )
@@ -272,13 +323,16 @@ async def test_command_watch(database, tmp_path, monkeypatch, case, trace):
                 assert wire[1]["method"] == "get_code_run_by_request"
                 assert wire[1]["args"]["request_id"] == wire[0]["request_id"]
             assert wire[0]["method"] == "terminal_exec"
-            reads = wire[2:] if case == "transport" else wire[1:]
-            assert all(c["method"] == "terminal_read" and c["args"]["run_id"] == run for c in reads)
+            assert sum(c["method"] == "terminal_exec" for c in wire) == 1
+            reads = [c for c in wire if c["method"] == "terminal_read"]
+            assert reads and all(c["args"]["run_id"] == run for c in reads)
             assert results["check"]["status"] == exit_result["status"]
         if case == "watch":
             assert "run_command" in prompt and "--watch" in prompt and "HEAD" in prompt
             assert "wait(for=" in prompt and "run:" in prompt
             assert "wait" in tools["run_command"] and "read_command" in tools["run_command"]
+        if case == "run-first":
+            assert "提前唤醒" in prompt and "原时间" in prompt
     finally:
         if db is not database:
             await db.close()
