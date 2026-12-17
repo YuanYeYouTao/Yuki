@@ -768,15 +768,15 @@ class AgentToolService:
                             if invocation is not None
                             else None,
                         )
-                        error = str(workspace_result.get("error") or "") or None
+                        workspace_error = str(workspace_result.get("error") or "")
                         return self._result(
                             data=workspace_result,
                             # An unconfirmed copy is reported as unknown, never as done.
-                            error=error
+                            error=workspace_error
                             or ("copy_unconfirmed" if workspace_result.get("uncertain") else None),
                             detail=str(
                                 workspace_result.get("message")
-                                or WORKSPACE_ERROR_DETAILS.get(error or "", "")
+                                or WORKSPACE_ERROR_DETAILS.get(workspace_error, "")
                             ),
                             uncertain=bool(workspace_result.get("uncertain")),
                         )
