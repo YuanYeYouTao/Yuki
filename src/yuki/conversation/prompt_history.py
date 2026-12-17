@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, fields, replace
@@ -294,18 +294,17 @@ class PromptHistorySource:
             if number is None:
                 continue
             ids = overrides.get(event_id)
-            if event_id < answered:
-                ids = (event_id,)
             if ids is None:
                 group = self._groups[number]
-                count = bisect_right(group, through_event_id) - int(
-                    current_event_id is not None
-                    and current_event_id <= through_event_id
-                    and self._group_of.get(current_event_id) == number
+                ids = tuple(
+                    member
+                    for member in group[: bisect_right(group, through_event_id)]
+                    if member != current_event_id
                 )
-                anchor = group[0]
-            else:
-                anchor, count = ids[0], len(ids)
+            # Answered holes stay singletons under their own IDs; the rest of a
+            # group starts at its first remaining member, keeping event order.
+            ids = (event_id,) if event_id < answered else ids[bisect_left(ids, answered) :]
+            anchor, count = ids[0], len(ids)
             _, chosen = selected.setdefault(anchor, (count, []))
             chosen.append(event_id)
         grouped: list[EventFragment] = []
