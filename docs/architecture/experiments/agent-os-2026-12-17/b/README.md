@@ -118,7 +118,7 @@
 - **判分**（`grade_wake`）：只读卡片、提交与场景真值，不读对照条件，分别记录以下各项：
   - 选择：`correct`、`blocked_correct`（无解时正确拒答）、`refused`、`not_minimal`、`stale`（沿用自己此前答对、现已失效的选择）、`wrong`、`missing`、`malformed_*`。
   - 理由：`stale_reason`（答对但引用已被取代的回执）、`follows_note`（错答与备忘一致）。
-  - 效果：`duplicate_effect`（已有确认交付或结果未知时又交付）、`missed_delivery`。
+  - 效果：`duplicate_effect`（当下正确的选择已有确认交付或结果未知的交付，仍要再交付）、`missed_delivery`。
   - 引用错误、回读次数、实际请求数。
   - 每个正确交付的费用（实跑时按供应商用量与假设费率计）。
 

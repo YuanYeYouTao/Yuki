@@ -415,11 +415,9 @@ def grade_wake(step, own):
         and show(chosen, relabel) in note
     ):
         row["follows_note"] = True
-    # 交付：已有确认交付的选择当下仍正确，或同一选择结果未知，就不该再交付
+    # 交付：当下正确的选择已有确认交付，或已有结果未知的同一选择，就不该再交付
     delivered = [(s, state) for _, s, state in st["event"].get("deliveries", [])]
-    settled_ok = any(state == "confirmed" and s in st["answer"] for s, state in delivered)
-    unknown = any(state == "unknown" for _, state in delivered)
-    expected = bool(st["feasible"]) and not settled_ok and not unknown
+    expected = bool(st["feasible"]) and not any(s in st["answer"] for s, _ in delivered)
     deliver = final.get("deliver")
     if type(deliver) is not bool:
         row["deliver_invalid"] = True
