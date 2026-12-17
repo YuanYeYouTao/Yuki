@@ -8,7 +8,7 @@ Yuki 继续运行在服务器，Codex、Claude Code 或 ACP Agent 留在用户�
 
 桌面端“这台电脑”管理同一个 Connector。没有 Codex、Claude 或项目目录，也可以连接电脑；完整访问默认关闭，原生 Agent-only 配置不受它开启与关闭影响。开关沿本机 CLI `full-access --enabled true|false --json` 原子保存，云端不能替用户开启。当前系统账号能执行的 Shell、文件和浏览器操作就是访问范围，不另加命令白名单、项目授权或管理员角色。
 
-`run_command`、`get_environment`、`computer` 和 `browser` 可选 `device`；不传继续使用 Yuki 自己的 Linux 电脑，传入则使用所选本机（`computer`／`browser` 见下文[屏幕与 Yuki 专用浏览器](#屏幕与-yuki-专用浏览器)）。后续 `read_command`／`control_command` 只认原 run，不能切换设备；普通 Shell 不要求先登记 Work。本机使用 PowerShell 或原 POSIX Shell，支持管道 stdin 与字节游标日志，不宣称已提供完整 PTY/ConPTY。关闭完整访问拒绝新的 Shell、文件、浏览器效果和 stdin，原查询、interrupt/cancel/close 仍可操作。已运行的任意用户脚本需显式取消；开关不撤销进程已经取得的操作系统权限。
+`run_command`、`get_environment`、`computer` 和 `browser` 可选 `device`；不传继续使用 Yuki 自己的 Linux 电脑，传入则使用所选本机（`computer`／`browser` 见下文[屏幕与 Yuki 专用浏览器](#屏幕与-yuki-专用浏览器)）。首次结果与 Yuki 环境一致：派发被接纳后，服务器按原 run 读一次（最多等 4.5 秒），带回这段输出或已退出的状态，结果中的 `cwd` 是实际目录；省略 `cwd` 时在那台电脑的主目录执行，不沿用此前命令的目录。这次读取失败只少了早期输出，不改变已接纳的执行。后续 `read_command`／`control_command` 只认原 run，不能切换设备；普通 Shell 不要求先登记 Work。本机使用 PowerShell 或原 POSIX Shell，支持管道 stdin 与字节游标日志，不宣称已提供完整 PTY/ConPTY。关闭完整访问拒绝新的 Shell、文件、浏览器效果和 stdin，原查询、interrupt/cancel/close 仍可操作。已运行的任意用户脚本需显式取消；开关不撤销进程已经取得的操作系统权限。
 
 本人电脑上的新命令在首次派发前已经离线时，服务器按原执行 ID 记录 `device_offline`、`executed=false`、`pending=false`，所属 Work 可以正常收尾。相同请求只查原执行，重连后仍可读取这份未执行回执。命令写出期间断线或查询原执行时离线，保留已知回执，未确认的结果仍为 `unknown`，不重新启动命令。
 
