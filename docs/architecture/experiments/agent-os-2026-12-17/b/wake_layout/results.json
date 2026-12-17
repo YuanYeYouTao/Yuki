@@ -1,0 +1,4244 @@
+{
+ "boundary": "offline simulation; token counts estimated; provider rules are models calibrated only on 2026-12-16 Terra Responses",
+ "calibration_responses_rule": {
+  "L_dyn_b": {
+   "mean_abs_read_error": 13.3,
+   "predicted_minus_real_read_total": -292,
+   "wakes": 22,
+   "within_tolerance": 22
+  },
+  "a2": {
+   "mean_abs_read_error": 13.3,
+   "predicted_minus_real_read_total": -292,
+   "wakes": 22,
+   "within_tolerance": 22
+  },
+  "bound-0": {
+   "mean_abs_read_error": 2.9,
+   "predicted_minus_real_read_total": 29,
+   "requests": 10,
+   "within_tolerance": 10
+  },
+  "bound-1": {
+   "mean_abs_read_error": 4.3,
+   "predicted_minus_real_read_total": 43,
+   "requests": 10,
+   "within_tolerance": 10
+  },
+  "cur": {
+   "mean_abs_read_error": 13.3,
+   "predicted_minus_real_read_total": -292,
+   "wakes": 22,
+   "within_tolerance": 22
+  },
+  "growth-even": {
+   "mean_abs_read_error": 14.9,
+   "predicted_minus_real_read_total": 208,
+   "requests": 14,
+   "within_tolerance": 14
+  },
+  "growth-skew": {
+   "mean_abs_read_error": 14.3,
+   "predicted_minus_real_read_total": 200,
+   "requests": 14,
+   "within_tolerance": 14
+  },
+  "pack": {
+   "mean_abs_read_error": 18.6,
+   "predicted_minus_real_read_total": -408,
+   "wakes": 22,
+   "within_tolerance": 22
+  }
+ },
+ "head_tokens": 19059,
+ "rates_assumed_usd_per_mtok": {
+  "breakpoints": {
+   "plain": 1.0,
+   "read": 0.1,
+   "write": 1.25
+  },
+  "byte_prefix": {
+   "plain": 1.0,
+   "read": 0.1,
+   "write": 0.0
+  },
+  "model_boundary": {
+   "plain": 1.0,
+   "read": 0.25,
+   "write": 0.0
+  },
+  "responses": {
+   "plain": 1.0,
+   "read": 0.05,
+   "write": 1.25
+  }
+ },
+ "tokenizer_fit": {
+  "max_abs": 72.78,
+  "mean_abs": 12.06,
+  "requests": 430
+ },
+ "trajectories": {
+  "ab_chat_a": {
+   "after_window_full": {
+    "cur": {
+     "breakpoints": {
+      "input": 189066,
+      "read": 155755,
+      "usd_assumed": 0.048905,
+      "vs_cur": "+0.00%",
+      "write": 73
+     },
+     "byte_prefix": {
+      "input": 189066,
+      "read": 154368,
+      "usd_assumed": 0.050135,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "first_change": {
+      "history": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 189066,
+      "read": 155813,
+      "usd_assumed": 0.072206,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "responses": {
+      "input": 189066,
+      "read": 155755,
+      "usd_assumed": 0.049427,
+      "vs_cur": "+0.00%",
+      "write": 33311
+     },
+     "shown": 256,
+     "wakes": 8
+    },
+    "dyn": {
+     "breakpoints": {
+      "input": 189212,
+      "read": 155755,
+      "usd_assumed": 0.057145,
+      "vs_cur": "+16.85%",
+      "write": 32450
+     },
+     "byte_prefix": {
+      "input": 189212,
+      "read": 154368,
+      "usd_assumed": 0.050281,
+      "vs_cur": "+0.29%",
+      "write": 0
+     },
+     "first_change": {
+      "history": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 189212,
+      "read": 155813,
+      "usd_assumed": 0.072353,
+      "vs_cur": "+0.20%",
+      "write": 0
+     },
+     "responses": {
+      "input": 189212,
+      "read": 155755,
+      "usd_assumed": 0.049609,
+      "vs_cur": "+0.37%",
+      "write": 33457
+     },
+     "shown": 256,
+     "wakes": 8
+    },
+    "pack": {
+     "breakpoints": {
+      "input": 189212,
+      "read": 155755,
+      "usd_assumed": 0.057145,
+      "vs_cur": "+16.85%",
+      "write": 32450
+     },
+     "byte_prefix": {
+      "input": 189212,
+      "read": 154368,
+      "usd_assumed": 0.050281,
+      "vs_cur": "+0.29%",
+      "write": 0
+     },
+     "first_change": {
+      "history": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 189212,
+      "read": 155813,
+      "usd_assumed": 0.072353,
+      "vs_cur": "+0.20%",
+      "write": 0
+     },
+     "responses": {
+      "input": 189212,
+      "read": 155755,
+      "usd_assumed": 0.049609,
+      "vs_cur": "+0.37%",
+      "write": 33457
+     },
+     "shown": 256,
+     "wakes": 8
+    },
+    "page16_ceil": {
+     "breakpoints": {
+      "input": 178533,
+      "read": 155755,
+      "usd_assumed": 0.043797,
+      "vs_cur": "-10.44%",
+      "write": 21771
+     },
+     "byte_prefix": {
+      "input": 178533,
+      "read": 154368,
+      "usd_assumed": 0.039602,
+      "vs_cur": "-21.01%",
+      "write": 0
+     },
+     "first_change": {
+      "history": 8
+     },
+     "missing_vs_current": 88,
+     "model_boundary": {
+      "input": 178533,
+      "read": 155813,
+      "usd_assumed": 0.061674,
+      "vs_cur": "-14.59%",
+      "write": 0
+     },
+     "responses": {
+      "input": 178533,
+      "read": 155755,
+      "usd_assumed": 0.036261,
+      "vs_cur": "-26.64%",
+      "write": 22779
+     },
+     "shown": 168,
+     "wakes": 8
+    },
+    "page16_floor": {
+     "breakpoints": {
+      "input": 194515,
+      "read": 155755,
+      "usd_assumed": 0.063774,
+      "vs_cur": "+30.40%",
+      "write": 37753
+     },
+     "byte_prefix": {
+      "input": 194515,
+      "read": 154368,
+      "usd_assumed": 0.055584,
+      "vs_cur": "+10.87%",
+      "write": 0
+     },
+     "first_change": {
+      "history": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 194515,
+      "read": 155813,
+      "usd_assumed": 0.077656,
+      "vs_cur": "+7.55%",
+      "write": 0
+     },
+     "responses": {
+      "input": 194515,
+      "read": 155755,
+      "usd_assumed": 0.056238,
+      "vs_cur": "+13.78%",
+      "write": 38761
+     },
+     "shown": 296,
+     "wakes": 8
+    },
+    "page8_floor": {
+     "breakpoints": {
+      "input": 192626,
+      "read": 155755,
+      "usd_assumed": 0.061413,
+      "vs_cur": "+25.58%",
+      "write": 35864
+     },
+     "byte_prefix": {
+      "input": 192626,
+      "read": 154368,
+      "usd_assumed": 0.053695,
+      "vs_cur": "+7.10%",
+      "write": 0
+     },
+     "first_change": {
+      "history": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 192626,
+      "read": 155813,
+      "usd_assumed": 0.075767,
+      "vs_cur": "+4.93%",
+      "write": 0
+     },
+     "responses": {
+      "input": 192626,
+      "read": 155755,
+      "usd_assumed": 0.053877,
+      "vs_cur": "+9.00%",
+      "write": 36872
+     },
+     "shown": 280,
+     "wakes": 8
+    }
+   },
+   "all": {
+    "cur": {
+     "breakpoints": {
+      "input": 879902,
+      "read": 772833,
+      "usd_assumed": 0.184464,
+      "vs_cur": "+0.00%",
+      "write": 447
+     },
+     "byte_prefix": {
+      "input": 879902,
+      "read": 749056,
+      "usd_assumed": 0.205752,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 2,
+      "history": 38
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 879902,
+      "read": 754056,
+      "usd_assumed": 0.31436,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "responses": {
+      "input": 879902,
+      "read": 772833,
+      "usd_assumed": 0.172478,
+      "vs_cur": "+0.00%",
+      "write": 107069
+     },
+     "shown": 800,
+     "wakes": 40
+    },
+    "dyn": {
+     "breakpoints": {
+      "input": 880632,
+      "read": 772833,
+      "usd_assumed": 0.210774,
+      "vs_cur": "+14.26%",
+      "write": 102763
+     },
+     "byte_prefix": {
+      "input": 880632,
+      "read": 749120,
+      "usd_assumed": 0.206424,
+      "vs_cur": "+0.33%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 2,
+      "history": 38
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 880632,
+      "read": 754056,
+      "usd_assumed": 0.31509,
+      "vs_cur": "+0.23%",
+      "write": 0
+     },
+     "responses": {
+      "input": 880632,
+      "read": 772833,
+      "usd_assumed": 0.173391,
+      "vs_cur": "+0.53%",
+      "write": 107800
+     },
+     "shown": 800,
+     "wakes": 40
+    },
+    "pack": {
+     "breakpoints": {
+      "input": 883539,
+      "read": 772833,
+      "usd_assumed": 0.214407,
+      "vs_cur": "+16.23%",
+      "write": 105670
+     },
+     "byte_prefix": {
+      "input": 883539,
+      "read": 749120,
+      "usd_assumed": 0.209331,
+      "vs_cur": "+1.74%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 2,
+      "history": 38
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 883539,
+      "read": 754056,
+      "usd_assumed": 0.317997,
+      "vs_cur": "+1.16%",
+      "write": 0
+     },
+     "responses": {
+      "input": 883539,
+      "read": 771239,
+      "usd_assumed": 0.178937,
+      "vs_cur": "+3.74%",
+      "write": 112300
+     },
+     "shown": 800,
+     "wakes": 40
+    },
+    "page16_ceil": {
+     "breakpoints": {
+      "input": 871165,
+      "read": 772833,
+      "usd_assumed": 0.198939,
+      "vs_cur": "+7.85%",
+      "write": 93295
+     },
+     "byte_prefix": {
+      "input": 871165,
+      "read": 749120,
+      "usd_assumed": 0.196957,
+      "vs_cur": "-4.27%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 2,
+      "history": 38
+     },
+     "missing_vs_current": 88,
+     "model_boundary": {
+      "input": 871165,
+      "read": 754056,
+      "usd_assumed": 0.305623,
+      "vs_cur": "-2.78%",
+      "write": 0
+     },
+     "responses": {
+      "input": 871165,
+      "read": 772833,
+      "usd_assumed": 0.161557,
+      "vs_cur": "-6.33%",
+      "write": 98332
+     },
+     "shown": 712,
+     "wakes": 40
+    },
+    "page16_floor": {
+     "breakpoints": {
+      "input": 887147,
+      "read": 772833,
+      "usd_assumed": 0.218916,
+      "vs_cur": "+18.68%",
+      "write": 109277
+     },
+     "byte_prefix": {
+      "input": 887147,
+      "read": 749120,
+      "usd_assumed": 0.212939,
+      "vs_cur": "+3.49%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 2,
+      "history": 38
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 887147,
+      "read": 754056,
+      "usd_assumed": 0.321604,
+      "vs_cur": "+2.30%",
+      "write": 0
+     },
+     "responses": {
+      "input": 887147,
+      "read": 772833,
+      "usd_assumed": 0.181534,
+      "vs_cur": "+5.25%",
+      "write": 114314
+     },
+     "shown": 840,
+     "wakes": 40
+    },
+    "page8_floor": {
+     "breakpoints": {
+      "input": 884919,
+      "read": 772833,
+      "usd_assumed": 0.216132,
+      "vs_cur": "+17.17%",
+      "write": 107049
+     },
+     "byte_prefix": {
+      "input": 884919,
+      "read": 749120,
+      "usd_assumed": 0.210711,
+      "vs_cur": "+2.41%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 2,
+      "history": 38
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 884919,
+      "read": 754056,
+      "usd_assumed": 0.319377,
+      "vs_cur": "+1.60%",
+      "write": 0
+     },
+     "responses": {
+      "input": 884919,
+      "read": 772833,
+      "usd_assumed": 0.178749,
+      "vs_cur": "+3.64%",
+      "write": 112086
+     },
+     "shown": 824,
+     "wakes": 40
+    }
+   },
+   "ceiling_responses": {
+    "after_window_full": {
+     "input": 189066,
+     "read": 155813,
+     "usd_assumed": 0.049357,
+     "write": 33253
+    },
+    "all": {
+     "input": 879902,
+     "read": 773115,
+     "usd_assumed": 0.172139,
+     "write": 106787
+    }
+   },
+   "wakes": 40
+  },
+  "ab_sparse_chat": {
+   "after_window_full": {
+    "cur": {
+     "breakpoints": {
+      "input": 186942,
+      "read": 153704,
+      "usd_assumed": 0.048608,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "byte_prefix": {
+      "input": 186942,
+      "read": 153088,
+      "usd_assumed": 0.049163,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "first_change": {
+      "runtime": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 186942,
+      "read": 153762,
+      "usd_assumed": 0.071621,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "responses": {
+      "input": 186942,
+      "read": 153704,
+      "usd_assumed": 0.049233,
+      "vs_cur": "+0.00%",
+      "write": 33238
+     },
+     "shown": 256,
+     "wakes": 8
+    },
+    "dyn": {
+     "breakpoints": {
+      "input": 187088,
+      "read": 153704,
+      "usd_assumed": 0.056849,
+      "vs_cur": "+16.95%",
+      "write": 32377
+     },
+     "byte_prefix": {
+      "input": 187088,
+      "read": 154112,
+      "usd_assumed": 0.048387,
+      "vs_cur": "-1.58%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 187088,
+      "read": 153762,
+      "usd_assumed": 0.071767,
+      "vs_cur": "+0.20%",
+      "write": 0
+     },
+     "responses": {
+      "input": 187088,
+      "read": 153704,
+      "usd_assumed": 0.049415,
+      "vs_cur": "+0.37%",
+      "write": 33384
+     },
+     "shown": 256,
+     "wakes": 8
+    },
+    "pack": {
+     "breakpoints": {
+      "input": 187088,
+      "read": 153704,
+      "usd_assumed": 0.056849,
+      "vs_cur": "+16.95%",
+      "write": 32377
+     },
+     "byte_prefix": {
+      "input": 187088,
+      "read": 154112,
+      "usd_assumed": 0.048387,
+      "vs_cur": "-1.58%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 187088,
+      "read": 153762,
+      "usd_assumed": 0.071767,
+      "vs_cur": "+0.20%",
+      "write": 0
+     },
+     "responses": {
+      "input": 187088,
+      "read": 153704,
+      "usd_assumed": 0.049415,
+      "vs_cur": "+0.37%",
+      "write": 33384
+     },
+     "shown": 256,
+     "wakes": 8
+    },
+    "page16_ceil": {
+     "breakpoints": {
+      "input": 176409,
+      "read": 169196,
+      "usd_assumed": 0.025684,
+      "vs_cur": "-47.16%",
+      "write": 6205
+     },
+     "byte_prefix": {
+      "input": 176409,
+      "read": 168768,
+      "usd_assumed": 0.024518,
+      "vs_cur": "-50.13%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 88,
+     "model_boundary": {
+      "input": 176409,
+      "read": 153762,
+      "usd_assumed": 0.061088,
+      "vs_cur": "-14.71%",
+      "write": 0
+     },
+     "responses": {
+      "input": 176409,
+      "read": 169196,
+      "usd_assumed": 0.017476,
+      "vs_cur": "-64.50%",
+      "write": 7213
+     },
+     "shown": 168,
+     "wakes": 8
+    },
+    "page16_floor": {
+     "breakpoints": {
+      "input": 192391,
+      "read": 189301,
+      "usd_assumed": 0.022541,
+      "vs_cur": "-53.63%",
+      "write": 2082
+     },
+     "byte_prefix": {
+      "input": 192391,
+      "read": 188416,
+      "usd_assumed": 0.022817,
+      "vs_cur": "-53.59%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 192391,
+      "read": 153762,
+      "usd_assumed": 0.07707,
+      "vs_cur": "+7.61%",
+      "write": 0
+     },
+     "responses": {
+      "input": 192391,
+      "read": 189301,
+      "usd_assumed": 0.013327,
+      "vs_cur": "-72.93%",
+      "write": 3090
+     },
+     "shown": 296,
+     "wakes": 8
+    },
+    "page8_floor": {
+     "breakpoints": {
+      "input": 190502,
+      "read": 179766,
+      "usd_assumed": 0.031145,
+      "vs_cur": "-35.93%",
+      "write": 9729
+     },
+     "byte_prefix": {
+      "input": 190502,
+      "read": 179072,
+      "usd_assumed": 0.029338,
+      "vs_cur": "-40.33%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 190502,
+      "read": 153762,
+      "usd_assumed": 0.075181,
+      "vs_cur": "+4.97%",
+      "write": 0
+     },
+     "responses": {
+      "input": 190502,
+      "read": 179766,
+      "usd_assumed": 0.022408,
+      "vs_cur": "-54.49%",
+      "write": 10736
+     },
+     "shown": 280,
+     "wakes": 8
+    }
+   },
+   "all": {
+    "cur": {
+     "breakpoints": {
+      "input": 874042,
+      "read": 767266,
+      "usd_assumed": 0.183541,
+      "vs_cur": "+0.00%",
+      "write": 154
+     },
+     "byte_prefix": {
+      "input": 874042,
+      "read": 746240,
+      "usd_assumed": 0.202426,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 2,
+      "history": 6,
+      "runtime": 32
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 874042,
+      "read": 748490,
+      "usd_assumed": 0.312675,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "responses": {
+      "input": 874042,
+      "read": 767266,
+      "usd_assumed": 0.171834,
+      "vs_cur": "+0.00%",
+      "write": 106776
+     },
+     "shown": 800,
+     "wakes": 40
+    },
+    "dyn": {
+     "breakpoints": {
+      "input": 874773,
+      "read": 767266,
+      "usd_assumed": 0.209851,
+      "vs_cur": "+14.33%",
+      "write": 102470
+     },
+     "byte_prefix": {
+      "input": 874773,
+      "read": 792576,
+      "usd_assumed": 0.161454,
+      "vs_cur": "-20.24%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 2,
+      "history": 6,
+      "settled": 32
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 874773,
+      "read": 748490,
+      "usd_assumed": 0.313405,
+      "vs_cur": "+0.23%",
+      "write": 0
+     },
+     "responses": {
+      "input": 874773,
+      "read": 767266,
+      "usd_assumed": 0.172747,
+      "vs_cur": "+0.53%",
+      "write": 107507
+     },
+     "shown": 800,
+     "wakes": 40
+    },
+    "pack": {
+     "breakpoints": {
+      "input": 877680,
+      "read": 815653,
+      "usd_assumed": 0.157839,
+      "vs_cur": "-14.00%",
+      "write": 56990
+     },
+     "byte_prefix": {
+      "input": 877680,
+      "read": 793856,
+      "usd_assumed": 0.163209,
+      "vs_cur": "-19.37%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 2,
+      "history": 6,
+      "settled": 32
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 877680,
+      "read": 748490,
+      "usd_assumed": 0.316312,
+      "vs_cur": "+1.16%",
+      "write": 0
+     },
+     "responses": {
+      "input": 877680,
+      "read": 815517,
+      "usd_assumed": 0.118479,
+      "vs_cur": "-31.05%",
+      "write": 62162
+     },
+     "shown": 800,
+     "wakes": 40
+    },
+    "page16_ceil": {
+     "breakpoints": {
+      "input": 865305,
+      "read": 826356,
+      "usd_assumed": 0.130063,
+      "vs_cur": "-29.14%",
+      "write": 33912
+     },
+     "byte_prefix": {
+      "input": 865305,
+      "read": 804928,
+      "usd_assumed": 0.14087,
+      "vs_cur": "-30.41%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 2,
+      "history": 6,
+      "settled": 32
+     },
+     "missing_vs_current": 88,
+     "model_boundary": {
+      "input": 865305,
+      "read": 748490,
+      "usd_assumed": 0.303938,
+      "vs_cur": "-2.79%",
+      "write": 0
+     },
+     "responses": {
+      "input": 865305,
+      "read": 826356,
+      "usd_assumed": 0.090004,
+      "vs_cur": "-47.62%",
+      "write": 38949
+     },
+     "shown": 712,
+     "wakes": 40
+    },
+    "page16_floor": {
+     "breakpoints": {
+      "input": 881287,
+      "read": 846461,
+      "usd_assumed": 0.126919,
+      "vs_cur": "-30.85%",
+      "write": 29789
+     },
+     "byte_prefix": {
+      "input": 881287,
+      "read": 824576,
+      "usd_assumed": 0.139169,
+      "vs_cur": "-31.25%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 2,
+      "history": 6,
+      "settled": 32
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 881287,
+      "read": 748490,
+      "usd_assumed": 0.31992,
+      "vs_cur": "+2.32%",
+      "write": 0
+     },
+     "responses": {
+      "input": 881287,
+      "read": 846461,
+      "usd_assumed": 0.085855,
+      "vs_cur": "-50.04%",
+      "write": 34826
+     },
+     "shown": 840,
+     "wakes": 40
+    },
+    "page8_floor": {
+     "breakpoints": {
+      "input": 879059,
+      "read": 829310,
+      "usd_assumed": 0.143859,
+      "vs_cur": "-21.62%",
+      "write": 44713
+     },
+     "byte_prefix": {
+      "input": 879059,
+      "read": 815104,
+      "usd_assumed": 0.145466,
+      "vs_cur": "-28.14%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 2,
+      "history": 6,
+      "settled": 32
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 879059,
+      "read": 748490,
+      "usd_assumed": 0.317692,
+      "vs_cur": "+1.60%",
+      "write": 0
+     },
+     "responses": {
+      "input": 879059,
+      "read": 829310,
+      "usd_assumed": 0.103652,
+      "vs_cur": "-39.68%",
+      "write": 49750
+     },
+     "shown": 824,
+     "wakes": 40
+    }
+   },
+   "ceiling_responses": {
+    "after_window_full": {
+     "input": 186942,
+     "read": 185103,
+     "usd_assumed": 0.011553,
+     "write": 1838
+    },
+    "all": {
+     "input": 874042,
+     "read": 846581,
+     "usd_assumed": 0.076655,
+     "write": 27461
+    }
+   },
+   "wakes": 40
+  },
+  "compact": {
+   "after_window_full": {
+    "cur": {
+     "breakpoints": {
+      "input": 185986,
+      "read": 153068,
+      "usd_assumed": 0.04823,
+      "vs_cur": "+0.00%",
+      "write": 18
+     },
+     "byte_prefix": {
+      "input": 185986,
+      "read": 152576,
+      "usd_assumed": 0.048668,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "first_change": {
+      "history": 1,
+      "runtime": 7
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 185986,
+      "read": 153126,
+      "usd_assumed": 0.071142,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "responses": {
+      "input": 185986,
+      "read": 153068,
+      "usd_assumed": 0.048802,
+      "vs_cur": "+0.00%",
+      "write": 32919
+     },
+     "shown": 256,
+     "wakes": 8
+    },
+    "dyn": {
+     "breakpoints": {
+      "input": 186133,
+      "read": 153068,
+      "usd_assumed": 0.056386,
+      "vs_cur": "+16.91%",
+      "write": 32057
+     },
+     "byte_prefix": {
+      "input": 186133,
+      "read": 153856,
+      "usd_assumed": 0.047662,
+      "vs_cur": "-2.07%",
+      "write": 0
+     },
+     "first_change": {
+      "history": 1,
+      "settled": 7
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 186133,
+      "read": 153126,
+      "usd_assumed": 0.071288,
+      "vs_cur": "+0.21%",
+      "write": 0
+     },
+     "responses": {
+      "input": 186133,
+      "read": 153068,
+      "usd_assumed": 0.048984,
+      "vs_cur": "+0.37%",
+      "write": 33065
+     },
+     "shown": 256,
+     "wakes": 8
+    },
+    "pack": {
+     "breakpoints": {
+      "input": 186133,
+      "read": 153068,
+      "usd_assumed": 0.056386,
+      "vs_cur": "+16.91%",
+      "write": 32057
+     },
+     "byte_prefix": {
+      "input": 186133,
+      "read": 153856,
+      "usd_assumed": 0.047662,
+      "vs_cur": "-2.07%",
+      "write": 0
+     },
+     "first_change": {
+      "history": 1,
+      "settled": 7
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 186133,
+      "read": 153126,
+      "usd_assumed": 0.071288,
+      "vs_cur": "+0.21%",
+      "write": 0
+     },
+     "responses": {
+      "input": 186133,
+      "read": 153068,
+      "usd_assumed": 0.048984,
+      "vs_cur": "+0.37%",
+      "write": 33065
+     },
+     "shown": 256,
+     "wakes": 8
+    },
+    "page16_ceil": {
+     "breakpoints": {
+      "input": 175273,
+      "read": 168682,
+      "usd_assumed": 0.024854,
+      "vs_cur": "-48.47%",
+      "write": 5583
+     },
+     "byte_prefix": {
+      "input": 175273,
+      "read": 168256,
+      "usd_assumed": 0.023842,
+      "vs_cur": "-51.01%",
+      "write": 0
+     },
+     "first_change": {
+      "history": 1,
+      "settled": 7
+     },
+     "missing_vs_current": 92,
+     "model_boundary": {
+      "input": 175273,
+      "read": 153126,
+      "usd_assumed": 0.060428,
+      "vs_cur": "-15.06%",
+      "write": 0
+     },
+     "responses": {
+      "input": 175273,
+      "read": 168682,
+      "usd_assumed": 0.016672,
+      "vs_cur": "-65.84%",
+      "write": 6590
+     },
+     "shown": 164,
+     "wakes": 8
+    },
+    "page16_floor": {
+     "breakpoints": {
+      "input": 191086,
+      "read": 184559,
+      "usd_assumed": 0.026362,
+      "vs_cur": "-45.34%",
+      "write": 5519
+     },
+     "byte_prefix": {
+      "input": 191086,
+      "read": 184000,
+      "usd_assumed": 0.025486,
+      "vs_cur": "-47.63%",
+      "write": 0
+     },
+     "first_change": {
+      "history": 1,
+      "settled": 7
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 191086,
+      "read": 153126,
+      "usd_assumed": 0.076241,
+      "vs_cur": "+7.17%",
+      "write": 0
+     },
+     "responses": {
+      "input": 191086,
+      "read": 184559,
+      "usd_assumed": 0.017386,
+      "vs_cur": "-64.37%",
+      "write": 6526
+     },
+     "shown": 292,
+     "wakes": 8
+    },
+    "page8_floor": {
+     "breakpoints": {
+      "input": 190200,
+      "read": 179743,
+      "usd_assumed": 0.030794,
+      "vs_cur": "-36.15%",
+      "write": 9450
+     },
+     "byte_prefix": {
+      "input": 190200,
+      "read": 179264,
+      "usd_assumed": 0.028863,
+      "vs_cur": "-40.69%",
+      "write": 0
+     },
+     "first_change": {
+      "history": 1,
+      "settled": 7
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 190200,
+      "read": 153126,
+      "usd_assumed": 0.075356,
+      "vs_cur": "+5.92%",
+      "write": 0
+     },
+     "responses": {
+      "input": 190200,
+      "read": 179743,
+      "usd_assumed": 0.022058,
+      "vs_cur": "-54.80%",
+      "write": 10457
+     },
+     "shown": 284,
+     "wakes": 8
+    }
+   },
+   "all": {
+    "cur": {
+     "breakpoints": {
+      "input": 869982,
+      "read": 766124,
+      "usd_assumed": 0.180535,
+      "vs_cur": "+0.00%",
+      "write": 256
+     },
+     "byte_prefix": {
+      "input": 869982,
+      "read": 744960,
+      "usd_assumed": 0.199518,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "history": 7,
+      "runtime": 32
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 869982,
+      "read": 728281,
+      "usd_assumed": 0.323771,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "responses": {
+      "input": 869982,
+      "read": 766124,
+      "usd_assumed": 0.168129,
+      "vs_cur": "+0.00%",
+      "write": 103858
+     },
+     "shown": 784,
+     "wakes": 40
+    },
+    "dyn": {
+     "breakpoints": {
+      "input": 870712,
+      "read": 766124,
+      "usd_assumed": 0.206089,
+      "vs_cur": "+14.15%",
+      "write": 99552
+     },
+     "byte_prefix": {
+      "input": 870712,
+      "read": 795520,
+      "usd_assumed": 0.154744,
+      "vs_cur": "-22.44%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "history": 7,
+      "settled": 32
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 870712,
+      "read": 728281,
+      "usd_assumed": 0.324502,
+      "vs_cur": "+0.23%",
+      "write": 0
+     },
+     "responses": {
+      "input": 870712,
+      "read": 766124,
+      "usd_assumed": 0.169042,
+      "vs_cur": "+0.54%",
+      "write": 104589
+     },
+     "shown": 784,
+     "wakes": 40
+    },
+    "pack": {
+     "breakpoints": {
+      "input": 876720,
+      "read": 820461,
+      "usd_assumed": 0.15111,
+      "vs_cur": "-16.30%",
+      "write": 51222
+     },
+     "byte_prefix": {
+      "input": 876720,
+      "read": 798592,
+      "usd_assumed": 0.157987,
+      "vs_cur": "-20.82%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "history": 7,
+      "settled": 32
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 876720,
+      "read": 728281,
+      "usd_assumed": 0.330509,
+      "vs_cur": "+2.08%",
+      "write": 0
+     },
+     "responses": {
+      "input": 876720,
+      "read": 820232,
+      "usd_assumed": 0.111622,
+      "vs_cur": "-33.61%",
+      "write": 56488
+     },
+     "shown": 784,
+     "wakes": 40
+    },
+    "page16_ceil": {
+     "breakpoints": {
+      "input": 862590,
+      "read": 829650,
+      "usd_assumed": 0.12288,
+      "vs_cur": "-31.94%",
+      "write": 27903
+     },
+     "byte_prefix": {
+      "input": 862590,
+      "read": 809536,
+      "usd_assumed": 0.134007,
+      "vs_cur": "-32.83%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "history": 7,
+      "settled": 32
+     },
+     "missing_vs_current": 92,
+     "model_boundary": {
+      "input": 862590,
+      "read": 728281,
+      "usd_assumed": 0.316379,
+      "vs_cur": "-2.28%",
+      "write": 0
+     },
+     "responses": {
+      "input": 862590,
+      "read": 829603,
+      "usd_assumed": 0.082713,
+      "vs_cur": "-50.80%",
+      "write": 32986
+     },
+     "shown": 692,
+     "wakes": 40
+    },
+    "page16_floor": {
+     "breakpoints": {
+      "input": 878403,
+      "read": 845527,
+      "usd_assumed": 0.124388,
+      "vs_cur": "-31.10%",
+      "write": 27839
+     },
+     "byte_prefix": {
+      "input": 878403,
+      "read": 825280,
+      "usd_assumed": 0.135651,
+      "vs_cur": "-32.01%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "history": 7,
+      "settled": 32
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 878403,
+      "read": 728281,
+      "usd_assumed": 0.332192,
+      "vs_cur": "+2.60%",
+      "write": 0
+     },
+     "responses": {
+      "input": 878403,
+      "read": 845480,
+      "usd_assumed": 0.083427,
+      "vs_cur": "-50.38%",
+      "write": 32923
+     },
+     "shown": 820,
+     "wakes": 40
+    },
+    "page8_floor": {
+     "breakpoints": {
+      "input": 876379,
+      "read": 835919,
+      "usd_assumed": 0.132907,
+      "vs_cur": "-26.38%",
+      "write": 35423
+     },
+     "byte_prefix": {
+      "input": 876379,
+      "read": 819328,
+      "usd_assumed": 0.138984,
+      "vs_cur": "-30.34%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "history": 7,
+      "settled": 32
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 876379,
+      "read": 728281,
+      "usd_assumed": 0.330168,
+      "vs_cur": "+1.98%",
+      "write": 0
+     },
+     "responses": {
+      "input": 876379,
+      "read": 835919,
+      "usd_assumed": 0.092371,
+      "vs_cur": "-45.06%",
+      "write": 40460
+     },
+     "shown": 812,
+     "wakes": 40
+    }
+   },
+   "ceiling_responses": {
+    "after_window_full": {
+     "input": 185986,
+     "read": 181164,
+     "usd_assumed": 0.015086,
+     "write": 4822
+    },
+    "all": {
+     "input": 869982,
+     "read": 845659,
+     "usd_assumed": 0.072686,
+     "write": 24323
+    }
+   },
+   "wakes": 40
+  },
+  "full_window": {
+   "after_window_full": {
+    "cur": {
+     "breakpoints": {
+      "input": 628306,
+      "read": 517267,
+      "usd_assumed": 0.162765,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "byte_prefix": {
+      "input": 628306,
+      "read": 516672,
+      "usd_assumed": 0.163301,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "first_change": {
+      "runtime": 27
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 628306,
+      "read": 517463,
+      "usd_assumed": 0.240209,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "responses": {
+      "input": 628306,
+      "read": 517267,
+      "usd_assumed": 0.164662,
+      "vs_cur": "+0.00%",
+      "write": 111039
+     },
+     "shown": 864,
+     "wakes": 27
+    },
+    "dyn": {
+     "breakpoints": {
+      "input": 628799,
+      "read": 517267,
+      "usd_assumed": 0.190291,
+      "vs_cur": "+16.91%",
+      "write": 108132
+     },
+     "byte_prefix": {
+      "input": 628799,
+      "read": 520128,
+      "usd_assumed": 0.160683,
+      "vs_cur": "-1.60%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 27
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 628799,
+      "read": 517463,
+      "usd_assumed": 0.240702,
+      "vs_cur": "+0.21%",
+      "write": 0
+     },
+     "responses": {
+      "input": 628799,
+      "read": 517267,
+      "usd_assumed": 0.165278,
+      "vs_cur": "+0.37%",
+      "write": 111532
+     },
+     "shown": 864,
+     "wakes": 27
+    },
+    "pack": {
+     "breakpoints": {
+      "input": 628799,
+      "read": 517267,
+      "usd_assumed": 0.190291,
+      "vs_cur": "+16.91%",
+      "write": 108132
+     },
+     "byte_prefix": {
+      "input": 628799,
+      "read": 520128,
+      "usd_assumed": 0.160683,
+      "vs_cur": "-1.60%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 27
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 628799,
+      "read": 517463,
+      "usd_assumed": 0.240702,
+      "vs_cur": "+0.21%",
+      "write": 0
+     },
+     "responses": {
+      "input": 628799,
+      "read": 517267,
+      "usd_assumed": 0.165278,
+      "vs_cur": "+0.37%",
+      "write": 111532
+     },
+     "shown": 864,
+     "wakes": 27
+    },
+    "page16_ceil": {
+     "breakpoints": {
+      "input": 603202,
+      "read": 580802,
+      "usd_assumed": 0.085231,
+      "vs_cur": "-47.64%",
+      "write": 19001
+     },
+     "byte_prefix": {
+      "input": 603202,
+      "read": 583104,
+      "usd_assumed": 0.078409,
+      "vs_cur": "-51.98%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 27
+     },
+     "missing_vs_current": 221,
+     "model_boundary": {
+      "input": 603202,
+      "read": 517463,
+      "usd_assumed": 0.215105,
+      "vs_cur": "-10.45%",
+      "write": 0
+     },
+     "responses": {
+      "input": 603202,
+      "read": 580802,
+      "usd_assumed": 0.057041,
+      "vs_cur": "-65.36%",
+      "write": 22401
+     },
+     "shown": 643,
+     "wakes": 27
+    },
+    "page16_floor": {
+     "breakpoints": {
+      "input": 652617,
+      "read": 634361,
+      "usd_assumed": 0.085406,
+      "vs_cur": "-47.53%",
+      "write": 14856
+     },
+     "byte_prefix": {
+      "input": 652617,
+      "read": 632576,
+      "usd_assumed": 0.083299,
+      "vs_cur": "-48.99%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 27
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 652617,
+      "read": 517463,
+      "usd_assumed": 0.26452,
+      "vs_cur": "+10.12%",
+      "write": 0
+     },
+     "responses": {
+      "input": 652617,
+      "read": 634361,
+      "usd_assumed": 0.054538,
+      "vs_cur": "-66.88%",
+      "write": 18256
+     },
+     "shown": 1043,
+     "wakes": 27
+    },
+    "page8_floor": {
+     "breakpoints": {
+      "input": 641740,
+      "read": 612809,
+      "usd_assumed": 0.096594,
+      "vs_cur": "-40.65%",
+      "write": 25531
+     },
+     "byte_prefix": {
+      "input": 641740,
+      "read": 611200,
+      "usd_assumed": 0.09166,
+      "vs_cur": "-43.87%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 27
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 641740,
+      "read": 517463,
+      "usd_assumed": 0.253643,
+      "vs_cur": "+5.59%",
+      "write": 0
+     },
+     "responses": {
+      "input": 641740,
+      "read": 612809,
+      "usd_assumed": 0.066804,
+      "vs_cur": "-59.43%",
+      "write": 28931
+     },
+     "shown": 955,
+     "wakes": 27
+    }
+   },
+   "all": {
+    "cur": {
+     "breakpoints": {
+      "input": 1076347,
+      "read": 919487,
+      "usd_assumed": 0.248834,
+      "vs_cur": "+0.00%",
+      "write": 99
+     },
+     "byte_prefix": {
+      "input": 1076347,
+      "read": 899392,
+      "usd_assumed": 0.266894,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "runtime": 47
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 1076347,
+      "read": 900768,
+      "usd_assumed": 0.400771,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "responses": {
+      "input": 1076347,
+      "read": 919487,
+      "usd_assumed": 0.24205,
+      "vs_cur": "+0.00%",
+      "write": 156861
+     },
+     "shown": 1205,
+     "wakes": 48
+    },
+    "dyn": {
+     "breakpoints": {
+      "input": 1077224,
+      "read": 919487,
+      "usd_assumed": 0.287609,
+      "vs_cur": "+15.58%",
+      "write": 151693
+     },
+     "byte_prefix": {
+      "input": 1077224,
+      "read": 941248,
+      "usd_assumed": 0.2301,
+      "vs_cur": "-13.79%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 47
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 1077224,
+      "read": 900768,
+      "usd_assumed": 0.401648,
+      "vs_cur": "+0.22%",
+      "write": 0
+     },
+     "responses": {
+      "input": 1077224,
+      "read": 919487,
+      "usd_assumed": 0.243146,
+      "vs_cur": "+0.45%",
+      "write": 157737
+     },
+     "shown": 1205,
+     "wakes": 48
+    },
+    "pack": {
+     "breakpoints": {
+      "input": 1079767,
+      "read": 961368,
+      "usd_assumed": 0.242625,
+      "vs_cur": "-2.50%",
+      "write": 112355
+     },
+     "byte_prefix": {
+      "input": 1079767,
+      "read": 942528,
+      "usd_assumed": 0.231492,
+      "vs_cur": "-13.26%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 47
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 1079767,
+      "read": 900768,
+      "usd_assumed": 0.404191,
+      "vs_cur": "+0.85%",
+      "write": 0
+     },
+     "responses": {
+      "input": 1079767,
+      "read": 961368,
+      "usd_assumed": 0.196068,
+      "vs_cur": "-19.00%",
+      "write": 118399
+     },
+     "shown": 1205,
+     "wakes": 48
+    },
+    "page16_ceil": {
+     "breakpoints": {
+      "input": 1052838,
+      "read": 1021665,
+      "usd_assumed": 0.139623,
+      "vs_cur": "-43.89%",
+      "write": 25130
+     },
+     "byte_prefix": {
+      "input": 1052838,
+      "read": 1003072,
+      "usd_assumed": 0.150074,
+      "vs_cur": "-43.77%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 47
+     },
+     "missing_vs_current": 221,
+     "model_boundary": {
+      "input": 1052838,
+      "read": 900768,
+      "usd_assumed": 0.377262,
+      "vs_cur": "-5.87%",
+      "write": 0
+     },
+     "responses": {
+      "input": 1052838,
+      "read": 1021665,
+      "usd_assumed": 0.090051,
+      "vs_cur": "-62.80%",
+      "write": 31174
+     },
+     "shown": 984,
+     "wakes": 48
+    },
+    "page16_floor": {
+     "breakpoints": {
+      "input": 1102254,
+      "read": 1075224,
+      "usd_assumed": 0.139798,
+      "vs_cur": "-43.82%",
+      "write": 20985
+     },
+     "byte_prefix": {
+      "input": 1102254,
+      "read": 1052544,
+      "usd_assumed": 0.154964,
+      "vs_cur": "-41.94%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 47
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 1102254,
+      "read": 900768,
+      "usd_assumed": 0.426677,
+      "vs_cur": "+6.46%",
+      "write": 0
+     },
+     "responses": {
+      "input": 1102254,
+      "read": 1075224,
+      "usd_assumed": 0.087548,
+      "vs_cur": "-63.83%",
+      "write": 27029
+     },
+     "shown": 1384,
+     "wakes": 48
+    },
+    "page8_floor": {
+     "breakpoints": {
+      "input": 1090977,
+      "read": 1051589,
+      "usd_assumed": 0.152883,
+      "vs_cur": "-38.56%",
+      "write": 33344
+     },
+     "byte_prefix": {
+      "input": 1090977,
+      "read": 1030912,
+      "usd_assumed": 0.163156,
+      "vs_cur": "-38.87%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 47
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 1090977,
+      "read": 900768,
+      "usd_assumed": 0.4154,
+      "vs_cur": "+3.65%",
+      "write": 0
+     },
+     "responses": {
+      "input": 1090977,
+      "read": 1051589,
+      "usd_assumed": 0.101814,
+      "vs_cur": "-57.94%",
+      "write": 39388
+     },
+     "shown": 1296,
+     "wakes": 48
+    }
+   },
+   "ceiling_responses": {
+    "after_window_full": {
+     "input": 628306,
+     "read": 623828,
+     "usd_assumed": 0.036788,
+     "write": 4477
+    },
+    "all": {
+     "input": 1076347,
+     "read": 1066814,
+     "usd_assumed": 0.065258,
+     "write": 9534
+    }
+   },
+   "wakes": 48
+  },
+  "interleaved": {
+   "after_window_full": {
+    "cur": {
+     "breakpoints": {
+      "input": 187168,
+      "read": 153264,
+      "usd_assumed": 0.04923,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "byte_prefix": {
+      "input": 187168,
+      "read": 153088,
+      "usd_assumed": 0.049389,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "first_change": {
+      "runtime": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 187168,
+      "read": 153322,
+      "usd_assumed": 0.072176,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "responses": {
+      "input": 187168,
+      "read": 153264,
+      "usd_assumed": 0.050043,
+      "vs_cur": "+0.00%",
+      "write": 33904
+     },
+     "shown": 264,
+     "wakes": 8
+    },
+    "dyn": {
+     "breakpoints": {
+      "input": 187484,
+      "read": 153264,
+      "usd_assumed": 0.057556,
+      "vs_cur": "+16.91%",
+      "write": 32039
+     },
+     "byte_prefix": {
+      "input": 187484,
+      "read": 154112,
+      "usd_assumed": 0.048783,
+      "vs_cur": "-1.23%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 187484,
+      "read": 153322,
+      "usd_assumed": 0.072492,
+      "vs_cur": "+0.44%",
+      "write": 0
+     },
+     "responses": {
+      "input": 187484,
+      "read": 153264,
+      "usd_assumed": 0.050437,
+      "vs_cur": "+0.79%",
+      "write": 34219
+     },
+     "shown": 264,
+     "wakes": 8
+    },
+    "pack": {
+     "breakpoints": {
+      "input": 187484,
+      "read": 153264,
+      "usd_assumed": 0.057556,
+      "vs_cur": "+16.91%",
+      "write": 32039
+     },
+     "byte_prefix": {
+      "input": 187484,
+      "read": 154112,
+      "usd_assumed": 0.048783,
+      "vs_cur": "-1.23%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 187484,
+      "read": 153322,
+      "usd_assumed": 0.072492,
+      "vs_cur": "+0.44%",
+      "write": 0
+     },
+     "responses": {
+      "input": 187484,
+      "read": 153264,
+      "usd_assumed": 0.050437,
+      "vs_cur": "+0.79%",
+      "write": 34219
+     },
+     "shown": 264,
+     "wakes": 8
+    },
+    "page16_ceil": {
+     "breakpoints": {
+      "input": 176624,
+      "read": 171324,
+      "usd_assumed": 0.023212,
+      "vs_cur": "-52.85%",
+      "write": 3120
+     },
+     "byte_prefix": {
+      "input": 176624,
+      "read": 170688,
+      "usd_assumed": 0.023005,
+      "vs_cur": "-53.42%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 92,
+     "model_boundary": {
+      "input": 176624,
+      "read": 153322,
+      "usd_assumed": 0.061632,
+      "vs_cur": "-14.61%",
+      "write": 0
+     },
+     "responses": {
+      "input": 176624,
+      "read": 171324,
+      "usd_assumed": 0.015191,
+      "vs_cur": "-69.64%",
+      "write": 5300
+     },
+     "shown": 172,
+     "wakes": 8
+    },
+    "page16_floor": {
+     "breakpoints": {
+      "input": 192437,
+      "read": 189177,
+      "usd_assumed": 0.022447,
+      "vs_cur": "-54.40%",
+      "write": 1079
+     },
+     "byte_prefix": {
+      "input": 192437,
+      "read": 188416,
+      "usd_assumed": 0.022862,
+      "vs_cur": "-53.71%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 192437,
+      "read": 153322,
+      "usd_assumed": 0.077445,
+      "vs_cur": "+7.30%",
+      "write": 0
+     },
+     "responses": {
+      "input": 192437,
+      "read": 189177,
+      "usd_assumed": 0.013533,
+      "vs_cur": "-72.96%",
+      "write": 3259
+     },
+     "shown": 300,
+     "wakes": 8
+    },
+    "page8_floor": {
+     "breakpoints": {
+      "input": 191551,
+      "read": 184386,
+      "usd_assumed": 0.026851,
+      "vs_cur": "-45.46%",
+      "write": 4985
+     },
+     "byte_prefix": {
+      "input": 191551,
+      "read": 183680,
+      "usd_assumed": 0.026239,
+      "vs_cur": "-46.87%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 191551,
+      "read": 153322,
+      "usd_assumed": 0.07656,
+      "vs_cur": "+6.07%",
+      "write": 0
+     },
+     "responses": {
+      "input": 191551,
+      "read": 184386,
+      "usd_assumed": 0.018176,
+      "vs_cur": "-63.68%",
+      "write": 7166
+     },
+     "shown": 292,
+     "wakes": 8
+    }
+   },
+   "all": {
+    "cur": {
+     "breakpoints": {
+      "input": 874941,
+      "read": 766222,
+      "usd_assumed": 0.185365,
+      "vs_cur": "+0.00%",
+      "write": 99
+     },
+     "byte_prefix": {
+      "input": 874941,
+      "read": 746304,
+      "usd_assumed": 0.203267,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "runtime": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 874941,
+      "read": 747446,
+      "usd_assumed": 0.314356,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "responses": {
+      "input": 874941,
+      "read": 766222,
+      "usd_assumed": 0.174209,
+      "vs_cur": "+0.00%",
+      "write": 108718
+     },
+     "shown": 824,
+     "wakes": 40
+    },
+    "dyn": {
+     "breakpoints": {
+      "input": 876519,
+      "read": 766222,
+      "usd_assumed": 0.211768,
+      "vs_cur": "+14.24%",
+      "write": 99395
+     },
+     "byte_prefix": {
+      "input": 876519,
+      "read": 808768,
+      "usd_assumed": 0.148628,
+      "vs_cur": "-26.88%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 876519,
+      "read": 747446,
+      "usd_assumed": 0.315934,
+      "vs_cur": "+0.50%",
+      "write": 0
+     },
+     "responses": {
+      "input": 876519,
+      "read": 766222,
+      "usd_assumed": 0.176182,
+      "vs_cur": "+1.13%",
+      "write": 110297
+     },
+     "shown": 824,
+     "wakes": 40
+    },
+    "pack": {
+     "breakpoints": {
+      "input": 882526,
+      "read": 835106,
+      "usd_assumed": 0.14006,
+      "vs_cur": "-24.44%",
+      "write": 36518
+     },
+     "byte_prefix": {
+      "input": 882526,
+      "read": 812864,
+      "usd_assumed": 0.150949,
+      "vs_cur": "-25.74%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 882526,
+      "read": 747446,
+      "usd_assumed": 0.321942,
+      "vs_cur": "+2.41%",
+      "write": 0
+     },
+     "responses": {
+      "input": 882526,
+      "read": 835106,
+      "usd_assumed": 0.10103,
+      "vs_cur": "-42.01%",
+      "write": 47420
+     },
+     "shown": 824,
+     "wakes": 40
+    },
+    "page16_ceil": {
+     "breakpoints": {
+      "input": 868396,
+      "read": 846149,
+      "usd_assumed": 0.109699,
+      "vs_cur": "-40.82%",
+      "write": 11346
+     },
+     "byte_prefix": {
+      "input": 868396,
+      "read": 823744,
+      "usd_assumed": 0.127027,
+      "vs_cur": "-37.51%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 92,
+     "model_boundary": {
+      "input": 868396,
+      "read": 747446,
+      "usd_assumed": 0.307812,
+      "vs_cur": "-2.08%",
+      "write": 0
+     },
+     "responses": {
+      "input": 868396,
+      "read": 846149,
+      "usd_assumed": 0.070117,
+      "vs_cur": "-59.75%",
+      "write": 22248
+     },
+     "shown": 732,
+     "wakes": 40
+    },
+    "page16_floor": {
+     "breakpoints": {
+      "input": 884209,
+      "read": 864002,
+      "usd_assumed": 0.108934,
+      "vs_cur": "-41.23%",
+      "write": 9306
+     },
+     "byte_prefix": {
+      "input": 884209,
+      "read": 841472,
+      "usd_assumed": 0.126884,
+      "vs_cur": "-37.58%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 884209,
+      "read": 747446,
+      "usd_assumed": 0.323625,
+      "vs_cur": "+2.95%",
+      "write": 0
+     },
+     "responses": {
+      "input": 884209,
+      "read": 864002,
+      "usd_assumed": 0.068459,
+      "vs_cur": "-60.70%",
+      "write": 20207
+     },
+     "shown": 860,
+     "wakes": 40
+    },
+    "page8_floor": {
+     "breakpoints": {
+      "input": 882185,
+      "read": 858317,
+      "usd_assumed": 0.112941,
+      "vs_cur": "-39.07%",
+      "write": 12966
+     },
+     "byte_prefix": {
+      "input": 882185,
+      "read": 836352,
+      "usd_assumed": 0.129469,
+      "vs_cur": "-36.31%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 882185,
+      "read": 747446,
+      "usd_assumed": 0.321601,
+      "vs_cur": "+2.30%",
+      "write": 0
+     },
+     "responses": {
+      "input": 882185,
+      "read": 858317,
+      "usd_assumed": 0.072751,
+      "vs_cur": "-58.24%",
+      "write": 23868
+     },
+     "shown": 852,
+     "wakes": 40
+    }
+   },
+   "ceiling_responses": {
+    "after_window_full": {
+     "input": 187168,
+     "read": 185366,
+     "usd_assumed": 0.01152,
+     "write": 1802
+    },
+    "all": {
+     "input": 874941,
+     "read": 863486,
+     "usd_assumed": 0.057493,
+     "write": 11455
+    }
+   },
+   "wakes": 40
+  },
+  "revise": {
+   "after_window_full": {
+    "cur": {
+     "breakpoints": {
+      "input": 186165,
+      "read": 153264,
+      "usd_assumed": 0.048227,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "byte_prefix": {
+      "input": 186165,
+      "read": 153088,
+      "usd_assumed": 0.048385,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "first_change": {
+      "runtime": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 186165,
+      "read": 153322,
+      "usd_assumed": 0.071173,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "responses": {
+      "input": 186165,
+      "read": 153264,
+      "usd_assumed": 0.048789,
+      "vs_cur": "+0.00%",
+      "write": 32900
+     },
+     "shown": 256,
+     "wakes": 8
+    },
+    "dyn": {
+     "breakpoints": {
+      "input": 186311,
+      "read": 153264,
+      "usd_assumed": 0.056383,
+      "vs_cur": "+16.91%",
+      "write": 32039
+     },
+     "byte_prefix": {
+      "input": 186311,
+      "read": 154112,
+      "usd_assumed": 0.04761,
+      "vs_cur": "-1.60%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 186311,
+      "read": 153322,
+      "usd_assumed": 0.071319,
+      "vs_cur": "+0.21%",
+      "write": 0
+     },
+     "responses": {
+      "input": 186311,
+      "read": 153264,
+      "usd_assumed": 0.048971,
+      "vs_cur": "+0.37%",
+      "write": 33046
+     },
+     "shown": 256,
+     "wakes": 8
+    },
+    "pack": {
+     "breakpoints": {
+      "input": 186311,
+      "read": 153264,
+      "usd_assumed": 0.056383,
+      "vs_cur": "+16.91%",
+      "write": 32039
+     },
+     "byte_prefix": {
+      "input": 186311,
+      "read": 154112,
+      "usd_assumed": 0.04761,
+      "vs_cur": "-1.60%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 186311,
+      "read": 153322,
+      "usd_assumed": 0.071319,
+      "vs_cur": "+0.21%",
+      "write": 0
+     },
+     "responses": {
+      "input": 186311,
+      "read": 153264,
+      "usd_assumed": 0.048971,
+      "vs_cur": "+0.37%",
+      "write": 33046
+     },
+     "shown": 256,
+     "wakes": 8
+    },
+    "page16_ceil": {
+     "breakpoints": {
+      "input": 175451,
+      "read": 171324,
+      "usd_assumed": 0.022039,
+      "vs_cur": "-54.30%",
+      "write": 3120
+     },
+     "byte_prefix": {
+      "input": 175451,
+      "read": 170688,
+      "usd_assumed": 0.021832,
+      "vs_cur": "-54.88%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 92,
+     "model_boundary": {
+      "input": 175451,
+      "read": 153322,
+      "usd_assumed": 0.060459,
+      "vs_cur": "-15.05%",
+      "write": 0
+     },
+     "responses": {
+      "input": 175451,
+      "read": 171324,
+      "usd_assumed": 0.013725,
+      "vs_cur": "-71.87%",
+      "write": 4127
+     },
+     "shown": 164,
+     "wakes": 8
+    },
+    "page16_floor": {
+     "breakpoints": {
+      "input": 191264,
+      "read": 175508,
+      "usd_assumed": 0.036994,
+      "vs_cur": "-23.29%",
+      "write": 14749
+     },
+     "byte_prefix": {
+      "input": 191264,
+      "read": 175808,
+      "usd_assumed": 0.033037,
+      "vs_cur": "-31.72%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 191264,
+      "read": 153322,
+      "usd_assumed": 0.076272,
+      "vs_cur": "+7.16%",
+      "write": 0
+     },
+     "responses": {
+      "input": 191264,
+      "read": 175508,
+      "usd_assumed": 0.028471,
+      "vs_cur": "-41.64%",
+      "write": 15756
+     },
+     "shown": 292,
+     "wakes": 8
+    },
+    "page8_floor": {
+     "breakpoints": {
+      "input": 190378,
+      "read": 175629,
+      "usd_assumed": 0.035748,
+      "vs_cur": "-25.88%",
+      "write": 13742
+     },
+     "byte_prefix": {
+      "input": 190378,
+      "read": 175488,
+      "usd_assumed": 0.032439,
+      "vs_cur": "-32.96%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 190378,
+      "read": 153322,
+      "usd_assumed": 0.075387,
+      "vs_cur": "+5.92%",
+      "write": 0
+     },
+     "responses": {
+      "input": 190378,
+      "read": 175629,
+      "usd_assumed": 0.027219,
+      "vs_cur": "-44.21%",
+      "write": 14750
+     },
+     "shown": 284,
+     "wakes": 8
+    }
+   },
+   "all": {
+    "cur": {
+     "breakpoints": {
+      "input": 869924,
+      "read": 766222,
+      "usd_assumed": 0.180348,
+      "vs_cur": "+0.00%",
+      "write": 99
+     },
+     "byte_prefix": {
+      "input": 869924,
+      "read": 746304,
+      "usd_assumed": 0.19825,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "runtime": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 869924,
+      "read": 747446,
+      "usd_assumed": 0.309339,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "responses": {
+      "input": 869924,
+      "read": 766222,
+      "usd_assumed": 0.167938,
+      "vs_cur": "+0.00%",
+      "write": 103701
+     },
+     "shown": 784,
+     "wakes": 40
+    },
+    "dyn": {
+     "breakpoints": {
+      "input": 870654,
+      "read": 766222,
+      "usd_assumed": 0.205903,
+      "vs_cur": "+14.17%",
+      "write": 99395
+     },
+     "byte_prefix": {
+      "input": 870654,
+      "read": 791296,
+      "usd_assumed": 0.158488,
+      "vs_cur": "-20.06%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 870654,
+      "read": 747446,
+      "usd_assumed": 0.31007,
+      "vs_cur": "+0.24%",
+      "write": 0
+     },
+     "responses": {
+      "input": 870654,
+      "read": 766222,
+      "usd_assumed": 0.168851,
+      "vs_cur": "+0.54%",
+      "write": 104432
+     },
+     "shown": 784,
+     "wakes": 40
+    },
+    "pack": {
+     "breakpoints": {
+      "input": 871139,
+      "read": 809119,
+      "usd_assumed": 0.157177,
+      "vs_cur": "-12.85%",
+      "write": 56983
+     },
+     "byte_prefix": {
+      "input": 871139,
+      "read": 791360,
+      "usd_assumed": 0.158915,
+      "vs_cur": "-19.84%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 871139,
+      "read": 747446,
+      "usd_assumed": 0.310554,
+      "vs_cur": "+0.39%",
+      "write": 0
+     },
+     "responses": {
+      "input": 871139,
+      "read": 809119,
+      "usd_assumed": 0.117981,
+      "vs_cur": "-29.75%",
+      "write": 62020
+     },
+     "shown": 784,
+     "wakes": 40
+    },
+    "page16_ceil": {
+     "breakpoints": {
+      "input": 861551,
+      "read": 824023,
+      "usd_assumed": 0.128052,
+      "vs_cur": "-29.00%",
+      "write": 32491
+     },
+     "byte_prefix": {
+      "input": 861551,
+      "read": 806720,
+      "usd_assumed": 0.135503,
+      "vs_cur": "-31.65%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 92,
+     "model_boundary": {
+      "input": 861551,
+      "read": 747446,
+      "usd_assumed": 0.300966,
+      "vs_cur": "-2.71%",
+      "write": 0
+     },
+     "responses": {
+      "input": 861551,
+      "read": 824023,
+      "usd_assumed": 0.08811,
+      "vs_cur": "-47.53%",
+      "write": 37527
+     },
+     "shown": 692,
+     "wakes": 40
+    },
+    "page16_floor": {
+     "breakpoints": {
+      "input": 877363,
+      "read": 828207,
+      "usd_assumed": 0.143007,
+      "vs_cur": "-20.70%",
+      "write": 44120
+     },
+     "byte_prefix": {
+      "input": 877363,
+      "read": 811840,
+      "usd_assumed": 0.146707,
+      "vs_cur": "-26.00%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 877363,
+      "read": 747446,
+      "usd_assumed": 0.316779,
+      "vs_cur": "+2.41%",
+      "write": 0
+     },
+     "responses": {
+      "input": 877363,
+      "read": 828207,
+      "usd_assumed": 0.102856,
+      "vs_cur": "-38.75%",
+      "write": 49157
+     },
+     "shown": 820,
+     "wakes": 40
+    },
+    "page8_floor": {
+     "breakpoints": {
+      "input": 876248,
+      "read": 824335,
+      "usd_assumed": 0.146065,
+      "vs_cur": "-19.01%",
+      "write": 46876
+     },
+     "byte_prefix": {
+      "input": 876248,
+      "read": 811648,
+      "usd_assumed": 0.145765,
+      "vs_cur": "-26.47%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 876248,
+      "read": 747446,
+      "usd_assumed": 0.315663,
+      "vs_cur": "+2.04%",
+      "write": 0
+     },
+     "responses": {
+      "input": 876248,
+      "read": 824335,
+      "usd_assumed": 0.106108,
+      "vs_cur": "-36.82%",
+      "write": 51913
+     },
+     "shown": 812,
+     "wakes": 40
+    }
+   },
+   "ceiling_responses": {
+    "after_window_full": {
+     "input": 186165,
+     "read": 185366,
+     "usd_assumed": 0.010266,
+     "write": 798
+    },
+    "all": {
+     "input": 869924,
+     "read": 862339,
+     "usd_assumed": 0.052598,
+     "write": 7585
+    }
+   },
+   "wakes": 40
+  },
+  "revoke": {
+   "after_window_full": {
+    "cur": {
+     "breakpoints": {
+      "input": 186165,
+      "read": 153264,
+      "usd_assumed": 0.048227,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "byte_prefix": {
+      "input": 186165,
+      "read": 153088,
+      "usd_assumed": 0.048385,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "first_change": {
+      "runtime": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 186165,
+      "read": 153322,
+      "usd_assumed": 0.071173,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "responses": {
+      "input": 186165,
+      "read": 153264,
+      "usd_assumed": 0.048789,
+      "vs_cur": "+0.00%",
+      "write": 32900
+     },
+     "shown": 256,
+     "wakes": 8
+    },
+    "dyn": {
+     "breakpoints": {
+      "input": 186311,
+      "read": 153264,
+      "usd_assumed": 0.056383,
+      "vs_cur": "+16.91%",
+      "write": 32039
+     },
+     "byte_prefix": {
+      "input": 186311,
+      "read": 154112,
+      "usd_assumed": 0.04761,
+      "vs_cur": "-1.60%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 186311,
+      "read": 153322,
+      "usd_assumed": 0.071319,
+      "vs_cur": "+0.21%",
+      "write": 0
+     },
+     "responses": {
+      "input": 186311,
+      "read": 153264,
+      "usd_assumed": 0.048971,
+      "vs_cur": "+0.37%",
+      "write": 33046
+     },
+     "shown": 256,
+     "wakes": 8
+    },
+    "pack": {
+     "breakpoints": {
+      "input": 186311,
+      "read": 153264,
+      "usd_assumed": 0.056383,
+      "vs_cur": "+16.91%",
+      "write": 32039
+     },
+     "byte_prefix": {
+      "input": 186311,
+      "read": 154112,
+      "usd_assumed": 0.04761,
+      "vs_cur": "-1.60%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 186311,
+      "read": 153322,
+      "usd_assumed": 0.071319,
+      "vs_cur": "+0.21%",
+      "write": 0
+     },
+     "responses": {
+      "input": 186311,
+      "read": 153264,
+      "usd_assumed": 0.048971,
+      "vs_cur": "+0.37%",
+      "write": 33046
+     },
+     "shown": 256,
+     "wakes": 8
+    },
+    "page16_ceil": {
+     "breakpoints": {
+      "input": 175451,
+      "read": 171324,
+      "usd_assumed": 0.022039,
+      "vs_cur": "-54.30%",
+      "write": 3120
+     },
+     "byte_prefix": {
+      "input": 175451,
+      "read": 170688,
+      "usd_assumed": 0.021832,
+      "vs_cur": "-54.88%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 92,
+     "model_boundary": {
+      "input": 175451,
+      "read": 153322,
+      "usd_assumed": 0.060459,
+      "vs_cur": "-15.05%",
+      "write": 0
+     },
+     "responses": {
+      "input": 175451,
+      "read": 171324,
+      "usd_assumed": 0.013725,
+      "vs_cur": "-71.87%",
+      "write": 4127
+     },
+     "shown": 164,
+     "wakes": 8
+    },
+    "page16_floor": {
+     "breakpoints": {
+      "input": 191264,
+      "read": 189177,
+      "usd_assumed": 0.021274,
+      "vs_cur": "-55.89%",
+      "write": 1079
+     },
+     "byte_prefix": {
+      "input": 191264,
+      "read": 188416,
+      "usd_assumed": 0.021689,
+      "vs_cur": "-55.17%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 191264,
+      "read": 153322,
+      "usd_assumed": 0.076272,
+      "vs_cur": "+7.16%",
+      "write": 0
+     },
+     "responses": {
+      "input": 191264,
+      "read": 189177,
+      "usd_assumed": 0.012067,
+      "vs_cur": "-75.27%",
+      "write": 2086
+     },
+     "shown": 292,
+     "wakes": 8
+    },
+    "page8_floor": {
+     "breakpoints": {
+      "input": 190378,
+      "read": 184386,
+      "usd_assumed": 0.025678,
+      "vs_cur": "-46.76%",
+      "write": 4985
+     },
+     "byte_prefix": {
+      "input": 190378,
+      "read": 183680,
+      "usd_assumed": 0.025066,
+      "vs_cur": "-48.19%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 190378,
+      "read": 153322,
+      "usd_assumed": 0.075387,
+      "vs_cur": "+5.92%",
+      "write": 0
+     },
+     "responses": {
+      "input": 190378,
+      "read": 184386,
+      "usd_assumed": 0.01671,
+      "vs_cur": "-65.75%",
+      "write": 5993
+     },
+     "shown": 284,
+     "wakes": 8
+    }
+   },
+   "all": {
+    "cur": {
+     "breakpoints": {
+      "input": 870525,
+      "read": 766222,
+      "usd_assumed": 0.180949,
+      "vs_cur": "+0.00%",
+      "write": 99
+     },
+     "byte_prefix": {
+      "input": 870525,
+      "read": 746304,
+      "usd_assumed": 0.198851,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "runtime": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 870525,
+      "read": 747446,
+      "usd_assumed": 0.30994,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "responses": {
+      "input": 870525,
+      "read": 766222,
+      "usd_assumed": 0.168689,
+      "vs_cur": "+0.00%",
+      "write": 104302
+     },
+     "shown": 784,
+     "wakes": 40
+    },
+    "dyn": {
+     "breakpoints": {
+      "input": 871255,
+      "read": 766222,
+      "usd_assumed": 0.206504,
+      "vs_cur": "+14.12%",
+      "write": 99395
+     },
+     "byte_prefix": {
+      "input": 871255,
+      "read": 808768,
+      "usd_assumed": 0.143364,
+      "vs_cur": "-27.90%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 871255,
+      "read": 747446,
+      "usd_assumed": 0.310671,
+      "vs_cur": "+0.24%",
+      "write": 0
+     },
+     "responses": {
+      "input": 871255,
+      "read": 766222,
+      "usd_assumed": 0.169602,
+      "vs_cur": "+0.54%",
+      "write": 105033
+     },
+     "shown": 784,
+     "wakes": 40
+    },
+    "pack": {
+     "breakpoints": {
+      "input": 877262,
+      "read": 835106,
+      "usd_assumed": 0.134796,
+      "vs_cur": "-25.51%",
+      "write": 36518
+     },
+     "byte_prefix": {
+      "input": 877262,
+      "read": 812864,
+      "usd_assumed": 0.145685,
+      "vs_cur": "-26.74%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 877262,
+      "read": 747446,
+      "usd_assumed": 0.316678,
+      "vs_cur": "+2.17%",
+      "write": 0
+     },
+     "responses": {
+      "input": 877262,
+      "read": 835106,
+      "usd_assumed": 0.09445,
+      "vs_cur": "-44.01%",
+      "write": 42156
+     },
+     "shown": 784,
+     "wakes": 40
+    },
+    "page16_ceil": {
+     "breakpoints": {
+      "input": 863132,
+      "read": 846149,
+      "usd_assumed": 0.104435,
+      "vs_cur": "-42.28%",
+      "write": 11346
+     },
+     "byte_prefix": {
+      "input": 863132,
+      "read": 823744,
+      "usd_assumed": 0.121763,
+      "vs_cur": "-38.77%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 92,
+     "model_boundary": {
+      "input": 863132,
+      "read": 747446,
+      "usd_assumed": 0.302548,
+      "vs_cur": "-2.38%",
+      "write": 0
+     },
+     "responses": {
+      "input": 863132,
+      "read": 846149,
+      "usd_assumed": 0.063537,
+      "vs_cur": "-62.33%",
+      "write": 16984
+     },
+     "shown": 692,
+     "wakes": 40
+    },
+    "page16_floor": {
+     "breakpoints": {
+      "input": 878945,
+      "read": 864002,
+      "usd_assumed": 0.10367,
+      "vs_cur": "-42.71%",
+      "write": 9306
+     },
+     "byte_prefix": {
+      "input": 878945,
+      "read": 841472,
+      "usd_assumed": 0.121621,
+      "vs_cur": "-38.84%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 878945,
+      "read": 747446,
+      "usd_assumed": 0.318361,
+      "vs_cur": "+2.72%",
+      "write": 0
+     },
+     "responses": {
+      "input": 878945,
+      "read": 864002,
+      "usd_assumed": 0.061879,
+      "vs_cur": "-63.32%",
+      "write": 14943
+     },
+     "shown": 820,
+     "wakes": 40
+    },
+    "page8_floor": {
+     "breakpoints": {
+      "input": 876921,
+      "read": 858317,
+      "usd_assumed": 0.107678,
+      "vs_cur": "-40.49%",
+      "write": 12966
+     },
+     "byte_prefix": {
+      "input": 876921,
+      "read": 836352,
+      "usd_assumed": 0.124205,
+      "vs_cur": "-37.54%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 876921,
+      "read": 747446,
+      "usd_assumed": 0.316337,
+      "vs_cur": "+2.06%",
+      "write": 0
+     },
+     "responses": {
+      "input": 876921,
+      "read": 858317,
+      "usd_assumed": 0.066171,
+      "vs_cur": "-60.77%",
+      "write": 18604
+     },
+     "shown": 812,
+     "wakes": 40
+    }
+   },
+   "ceiling_responses": {
+    "after_window_full": {
+     "input": 186165,
+     "read": 185366,
+     "usd_assumed": 0.010266,
+     "write": 798
+    },
+    "all": {
+     "input": 870525,
+     "read": 863486,
+     "usd_assumed": 0.051973,
+     "write": 7039
+    }
+   },
+   "wakes": 40
+  },
+  "skew": {
+   "after_window_full": {
+    "cur": {
+     "breakpoints": {
+      "input": 225120,
+      "read": 153264,
+      "usd_assumed": 0.087182,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "byte_prefix": {
+      "input": 225120,
+      "read": 153088,
+      "usd_assumed": 0.08734,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "first_change": {
+      "runtime": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 225120,
+      "read": 153322,
+      "usd_assumed": 0.110128,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "responses": {
+      "input": 225120,
+      "read": 153264,
+      "usd_assumed": 0.097482,
+      "vs_cur": "+0.00%",
+      "write": 71855
+     },
+     "shown": 256,
+     "wakes": 8
+    },
+    "dyn": {
+     "breakpoints": {
+      "input": 225266,
+      "read": 153264,
+      "usd_assumed": 0.105076,
+      "vs_cur": "+20.52%",
+      "write": 70994
+     },
+     "byte_prefix": {
+      "input": 225266,
+      "read": 154112,
+      "usd_assumed": 0.086565,
+      "vs_cur": "-0.89%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 225266,
+      "read": 153322,
+      "usd_assumed": 0.110274,
+      "vs_cur": "+0.13%",
+      "write": 0
+     },
+     "responses": {
+      "input": 225266,
+      "read": 153264,
+      "usd_assumed": 0.097665,
+      "vs_cur": "+0.19%",
+      "write": 72001
+     },
+     "shown": 256,
+     "wakes": 8
+    },
+    "pack": {
+     "breakpoints": {
+      "input": 225266,
+      "read": 153264,
+      "usd_assumed": 0.105076,
+      "vs_cur": "+20.52%",
+      "write": 70994
+     },
+     "byte_prefix": {
+      "input": 225266,
+      "read": 154112,
+      "usd_assumed": 0.086565,
+      "vs_cur": "-0.89%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 225266,
+      "read": 153322,
+      "usd_assumed": 0.110274,
+      "vs_cur": "+0.13%",
+      "write": 0
+     },
+     "responses": {
+      "input": 225266,
+      "read": 153264,
+      "usd_assumed": 0.097665,
+      "vs_cur": "+0.19%",
+      "write": 72001
+     },
+     "shown": 256,
+     "wakes": 8
+    },
+    "page16_ceil": {
+     "breakpoints": {
+      "input": 198175,
+      "read": 190801,
+      "usd_assumed": 0.028045,
+      "vs_cur": "-67.83%",
+      "write": 6366
+     },
+     "byte_prefix": {
+      "input": 198175,
+      "read": 190272,
+      "usd_assumed": 0.02693,
+      "vs_cur": "-69.17%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 92,
+     "model_boundary": {
+      "input": 198175,
+      "read": 153322,
+      "usd_assumed": 0.083183,
+      "vs_cur": "-24.47%",
+      "write": 0
+     },
+     "responses": {
+      "input": 198175,
+      "read": 190801,
+      "usd_assumed": 0.018756,
+      "vs_cur": "-80.76%",
+      "write": 7373
+     },
+     "shown": 164,
+     "wakes": 8
+    },
+    "page16_floor": {
+     "breakpoints": {
+      "input": 239957,
+      "read": 236789,
+      "usd_assumed": 0.027388,
+      "vs_cur": "-68.59%",
+      "write": 2161
+     },
+     "byte_prefix": {
+      "input": 239957,
+      "read": 236160,
+      "usd_assumed": 0.027413,
+      "vs_cur": "-68.61%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 239957,
+      "read": 153322,
+      "usd_assumed": 0.124966,
+      "vs_cur": "+13.47%",
+      "write": 0
+     },
+     "responses": {
+      "input": 239957,
+      "read": 236789,
+      "usd_assumed": 0.0158,
+      "vs_cur": "-83.79%",
+      "write": 3169
+     },
+     "shown": 292,
+     "wakes": 8
+    },
+    "page8_floor": {
+     "breakpoints": {
+      "input": 236908,
+      "read": 225505,
+      "usd_assumed": 0.036553,
+      "vs_cur": "-58.07%",
+      "write": 10396
+     },
+     "byte_prefix": {
+      "input": 236908,
+      "read": 225024,
+      "usd_assumed": 0.034386,
+      "vs_cur": "-60.63%",
+      "write": 0
+     },
+     "first_change": {
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 236908,
+      "read": 153322,
+      "usd_assumed": 0.121916,
+      "vs_cur": "+10.70%",
+      "write": 0
+     },
+     "responses": {
+      "input": 236908,
+      "read": 225505,
+      "usd_assumed": 0.025529,
+      "vs_cur": "-73.81%",
+      "write": 11403
+     },
+     "shown": 284,
+     "wakes": 8
+    }
+   },
+   "all": {
+    "cur": {
+     "breakpoints": {
+      "input": 1006266,
+      "read": 766222,
+      "usd_assumed": 0.316691,
+      "vs_cur": "+0.00%",
+      "write": 99
+     },
+     "byte_prefix": {
+      "input": 1006266,
+      "read": 746304,
+      "usd_assumed": 0.334592,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "runtime": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 1006266,
+      "read": 747446,
+      "usd_assumed": 0.445682,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "responses": {
+      "input": 1006266,
+      "read": 766222,
+      "usd_assumed": 0.338366,
+      "vs_cur": "+0.00%",
+      "write": 240044
+     },
+     "shown": 784,
+     "wakes": 40
+    },
+    "dyn": {
+     "breakpoints": {
+      "input": 1006996,
+      "read": 766222,
+      "usd_assumed": 0.376331,
+      "vs_cur": "+18.83%",
+      "write": 235737
+     },
+     "byte_prefix": {
+      "input": 1006996,
+      "read": 900736,
+      "usd_assumed": 0.196334,
+      "vs_cur": "-41.32%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 1006996,
+      "read": 747446,
+      "usd_assumed": 0.446412,
+      "vs_cur": "+0.16%",
+      "write": 0
+     },
+     "responses": {
+      "input": 1006996,
+      "read": 766222,
+      "usd_assumed": 0.339279,
+      "vs_cur": "+0.27%",
+      "write": 240774
+     },
+     "shown": 784,
+     "wakes": 40
+    },
+    "pack": {
+     "breakpoints": {
+      "input": 1013004,
+      "read": 927083,
+      "usd_assumed": 0.19885,
+      "vs_cur": "-37.21%",
+      "write": 80884
+     },
+     "byte_prefix": {
+      "input": 1013004,
+      "read": 904704,
+      "usd_assumed": 0.19877,
+      "vs_cur": "-40.59%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 1013004,
+      "read": 747446,
+      "usd_assumed": 0.452419,
+      "vs_cur": "+1.51%",
+      "write": 0
+     },
+     "responses": {
+      "input": 1013004,
+      "read": 927083,
+      "usd_assumed": 0.153755,
+      "vs_cur": "-54.56%",
+      "write": 85921
+     },
+     "shown": 784,
+     "wakes": 40
+    },
+    "page16_ceil": {
+     "breakpoints": {
+      "input": 982643,
+      "read": 952193,
+      "usd_assumed": 0.132023,
+      "vs_cur": "-58.31%",
+      "write": 25413
+     },
+     "byte_prefix": {
+      "input": 982643,
+      "read": 930816,
+      "usd_assumed": 0.144908,
+      "vs_cur": "-56.69%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 92,
+     "model_boundary": {
+      "input": 982643,
+      "read": 747446,
+      "usd_assumed": 0.422058,
+      "vs_cur": "-5.30%",
+      "write": 0
+     },
+     "responses": {
+      "input": 982643,
+      "read": 952193,
+      "usd_assumed": 0.085672,
+      "vs_cur": "-74.68%",
+      "write": 30450
+     },
+     "shown": 692,
+     "wakes": 40
+    },
+    "page16_floor": {
+     "breakpoints": {
+      "input": 1024425,
+      "read": 998180,
+      "usd_assumed": 0.131366,
+      "vs_cur": "-58.52%",
+      "write": 21209
+     },
+     "byte_prefix": {
+      "input": 1024425,
+      "read": 976704,
+      "usd_assumed": 0.145392,
+      "vs_cur": "-56.55%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 1024425,
+      "read": 747446,
+      "usd_assumed": 0.463841,
+      "vs_cur": "+4.07%",
+      "write": 0
+     },
+     "responses": {
+      "input": 1024425,
+      "read": 998180,
+      "usd_assumed": 0.082716,
+      "vs_cur": "-75.55%",
+      "write": 26245
+     },
+     "shown": 820,
+     "wakes": 40
+    },
+    "page8_floor": {
+     "breakpoints": {
+      "input": 1020237,
+      "read": 987085,
+      "usd_assumed": 0.13889,
+      "vs_cur": "-56.14%",
+      "write": 28116
+     },
+     "byte_prefix": {
+      "input": 1020237,
+      "read": 966400,
+      "usd_assumed": 0.150477,
+      "vs_cur": "-55.03%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 1,
+      "settled": 39
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 1020237,
+      "read": 747446,
+      "usd_assumed": 0.459653,
+      "vs_cur": "+3.13%",
+      "write": 0
+     },
+     "responses": {
+      "input": 1020237,
+      "read": 987085,
+      "usd_assumed": 0.090795,
+      "vs_cur": "-73.17%",
+      "write": 33152
+     },
+     "shown": 812,
+     "wakes": 40
+    }
+   },
+   "ceiling_responses": {
+    "after_window_full": {
+     "input": 225120,
+     "read": 223239,
+     "usd_assumed": 0.013512,
+     "write": 1880
+    },
+    "all": {
+     "input": 1006266,
+     "read": 993335,
+     "usd_assumed": 0.06583,
+     "write": 12931
+    }
+   },
+   "wakes": 40
+  },
+  "t845": {
+   "after_window_full": {
+    "cur": {
+     "breakpoints": {
+      "input": 316778,
+      "read": 240330,
+      "usd_assumed": 0.10072,
+      "vs_cur": "+0.00%",
+      "write": 959
+     },
+     "byte_prefix": {
+      "input": 316778,
+      "read": 241792,
+      "usd_assumed": 0.099165,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "first_change": {
+      "history": 4,
+      "runtime": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 316778,
+      "read": 184795,
+      "usd_assumed": 0.178181,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "responses": {
+      "input": 316778,
+      "read": 240330,
+      "usd_assumed": 0.107576,
+      "vs_cur": "+0.00%",
+      "write": 76447
+     },
+     "shown": 396,
+     "wakes": 12
+    },
+    "dyn": {
+     "breakpoints": {
+      "input": 317215,
+      "read": 240330,
+      "usd_assumed": 0.117551,
+      "vs_cur": "+16.71%",
+      "write": 66536
+     },
+     "byte_prefix": {
+      "input": 317215,
+      "read": 243904,
+      "usd_assumed": 0.097701,
+      "vs_cur": "-1.48%",
+      "write": 0
+     },
+     "first_change": {
+      "history": 4,
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 317215,
+      "read": 184795,
+      "usd_assumed": 0.178618,
+      "vs_cur": "+0.25%",
+      "write": 0
+     },
+     "responses": {
+      "input": 317215,
+      "read": 240330,
+      "usd_assumed": 0.108122,
+      "vs_cur": "+0.51%",
+      "write": 76884
+     },
+     "shown": 396,
+     "wakes": 12
+    },
+    "pack": {
+     "breakpoints": {
+      "input": 317215,
+      "read": 240330,
+      "usd_assumed": 0.117551,
+      "vs_cur": "+16.71%",
+      "write": 66536
+     },
+     "byte_prefix": {
+      "input": 317215,
+      "read": 243904,
+      "usd_assumed": 0.097701,
+      "vs_cur": "-1.48%",
+      "write": 0
+     },
+     "first_change": {
+      "history": 4,
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 317215,
+      "read": 184795,
+      "usd_assumed": 0.178618,
+      "vs_cur": "+0.25%",
+      "write": 0
+     },
+     "responses": {
+      "input": 317215,
+      "read": 240330,
+      "usd_assumed": 0.108122,
+      "vs_cur": "+0.51%",
+      "write": 76884
+     },
+     "shown": 396,
+     "wakes": 12
+    },
+    "page16_ceil": {
+     "breakpoints": {
+      "input": 305547,
+      "read": 257157,
+      "usd_assumed": 0.083615,
+      "vs_cur": "-16.98%",
+      "write": 38041
+     },
+     "byte_prefix": {
+      "input": 305547,
+      "read": 261440,
+      "usd_assumed": 0.070251,
+      "vs_cur": "-29.16%",
+      "write": 0
+     },
+     "first_change": {
+      "history": 4,
+      "settled": 8
+     },
+     "missing_vs_current": 75,
+     "model_boundary": {
+      "input": 305547,
+      "read": 184795,
+      "usd_assumed": 0.16695,
+      "vs_cur": "-6.30%",
+      "write": 0
+     },
+     "responses": {
+      "input": 305547,
+      "read": 257157,
+      "usd_assumed": 0.073344,
+      "vs_cur": "-31.82%",
+      "write": 48389
+     },
+     "shown": 321,
+     "wakes": 12
+    },
+    "page16_floor": {
+     "breakpoints": {
+      "input": 331739,
+      "read": 278547,
+      "usd_assumed": 0.091757,
+      "vs_cur": "-8.90%",
+      "write": 42844
+     },
+     "byte_prefix": {
+      "input": 331739,
+      "read": 279104,
+      "usd_assumed": 0.080545,
+      "vs_cur": "-18.78%",
+      "write": 0
+     },
+     "first_change": {
+      "history": 4,
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 331739,
+      "read": 184795,
+      "usd_assumed": 0.193142,
+      "vs_cur": "+8.40%",
+      "write": 0
+     },
+     "responses": {
+      "input": 331739,
+      "read": 278547,
+      "usd_assumed": 0.080417,
+      "vs_cur": "-25.25%",
+      "write": 53192
+     },
+     "shown": 481,
+     "wakes": 12
+    },
+    "page8_floor": {
+     "breakpoints": {
+      "input": 323791,
+      "read": 269274,
+      "usd_assumed": 0.092486,
+      "vs_cur": "-8.18%",
+      "write": 44169
+     },
+     "byte_prefix": {
+      "input": 323791,
+      "read": 270592,
+      "usd_assumed": 0.080258,
+      "vs_cur": "-19.07%",
+      "write": 0
+     },
+     "first_change": {
+      "history": 4,
+      "settled": 8
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 323791,
+      "read": 184795,
+      "usd_assumed": 0.185194,
+      "vs_cur": "+3.94%",
+      "write": 0
+     },
+     "responses": {
+      "input": 323791,
+      "read": 269274,
+      "usd_assumed": 0.081609,
+      "vs_cur": "-24.14%",
+      "write": 54517
+     },
+     "shown": 433,
+     "wakes": 12
+    }
+   },
+   "all": {
+    "cur": {
+     "breakpoints": {
+      "input": 550413,
+      "read": 438925,
+      "usd_assumed": 0.155873,
+      "vs_cur": "+0.00%",
+      "write": 1968
+     },
+     "byte_prefix": {
+      "input": 550413,
+      "read": 421952,
+      "usd_assumed": 0.170656,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 2,
+      "history": 7,
+      "runtime": 13
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 550413,
+      "read": 345718,
+      "usd_assumed": 0.291125,
+      "vs_cur": "+0.00%",
+      "write": 0
+     },
+     "responses": {
+      "input": 550413,
+      "read": 438925,
+      "usd_assumed": 0.161307,
+      "vs_cur": "+0.00%",
+      "write": 111488
+     },
+     "shown": 552,
+     "wakes": 22
+    },
+    "dyn": {
+     "breakpoints": {
+      "input": 551163,
+      "read": 438925,
+      "usd_assumed": 0.17955,
+      "vs_cur": "+15.19%",
+      "write": 93676
+     },
+     "byte_prefix": {
+      "input": 551163,
+      "read": 439040,
+      "usd_assumed": 0.156027,
+      "vs_cur": "-8.57%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 2,
+      "history": 7,
+      "settled": 13
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 551163,
+      "read": 345718,
+      "usd_assumed": 0.291875,
+      "vs_cur": "+0.26%",
+      "write": 0
+     },
+     "responses": {
+      "input": 551163,
+      "read": 438925,
+      "usd_assumed": 0.162244,
+      "vs_cur": "+0.58%",
+      "write": 112238
+     },
+     "shown": 552,
+     "wakes": 22
+    },
+    "pack": {
+     "breakpoints": {
+      "input": 551429,
+      "read": 454929,
+      "usd_assumed": 0.161478,
+      "vs_cur": "+3.60%",
+      "write": 77939
+     },
+     "byte_prefix": {
+      "input": 551429,
+      "read": 439232,
+      "usd_assumed": 0.156121,
+      "vs_cur": "-8.52%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 2,
+      "history": 7,
+      "settled": 13
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 551429,
+      "read": 345718,
+      "usd_assumed": 0.292141,
+      "vs_cur": "+0.35%",
+      "write": 0
+     },
+     "responses": {
+      "input": 551429,
+      "read": 454929,
+      "usd_assumed": 0.143372,
+      "vs_cur": "-11.12%",
+      "write": 96500
+     },
+     "shown": 552,
+     "wakes": 22
+    },
+    "page16_ceil": {
+     "breakpoints": {
+      "input": 539713,
+      "read": 469164,
+      "usd_assumed": 0.130462,
+      "vs_cur": "-16.30%",
+      "write": 51988
+     },
+     "byte_prefix": {
+      "input": 539713,
+      "read": 456640,
+      "usd_assumed": 0.128737,
+      "vs_cur": "-24.56%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 2,
+      "history": 7,
+      "settled": 13
+     },
+     "missing_vs_current": 75,
+     "model_boundary": {
+      "input": 539713,
+      "read": 345718,
+      "usd_assumed": 0.280424,
+      "vs_cur": "-3.68%",
+      "write": 0
+     },
+     "responses": {
+      "input": 539713,
+      "read": 469164,
+      "usd_assumed": 0.111645,
+      "vs_cur": "-30.79%",
+      "write": 70549
+     },
+     "shown": 477,
+     "wakes": 22
+    },
+    "page16_floor": {
+     "breakpoints": {
+      "input": 565905,
+      "read": 490554,
+      "usd_assumed": 0.138604,
+      "vs_cur": "-11.08%",
+      "write": 56790
+     },
+     "byte_prefix": {
+      "input": 565905,
+      "read": 474304,
+      "usd_assumed": 0.139032,
+      "vs_cur": "-18.53%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 2,
+      "history": 7,
+      "settled": 13
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 565905,
+      "read": 345718,
+      "usd_assumed": 0.306617,
+      "vs_cur": "+5.32%",
+      "write": 0
+     },
+     "responses": {
+      "input": 565905,
+      "read": 490554,
+      "usd_assumed": 0.118717,
+      "vs_cur": "-26.40%",
+      "write": 75352
+     },
+     "shown": 637,
+     "wakes": 22
+    },
+    "page8_floor": {
+     "breakpoints": {
+      "input": 558042,
+      "read": 481329,
+      "usd_assumed": 0.139383,
+      "vs_cur": "-10.58%",
+      "write": 58151
+     },
+     "byte_prefix": {
+      "input": 558042,
+      "read": 465920,
+      "usd_assumed": 0.138714,
+      "vs_cur": "-18.72%",
+      "write": 0
+     },
+     "first_change": {
+      "first": 2,
+      "history": 7,
+      "settled": 13
+     },
+     "missing_vs_current": 0,
+     "model_boundary": {
+      "input": 558042,
+      "read": 345718,
+      "usd_assumed": 0.298753,
+      "vs_cur": "+2.62%",
+      "write": 0
+     },
+     "responses": {
+      "input": 558042,
+      "read": 481329,
+      "usd_assumed": 0.119957,
+      "vs_cur": "-25.63%",
+      "write": 76713
+     },
+     "shown": 589,
+     "wakes": 22
+    }
+   },
+   "ceiling_responses": {
+    "after_window_full": {
+     "input": 316778,
+     "read": 281787,
+     "usd_assumed": 0.057828,
+     "write": 34991
+    },
+    "all": {
+     "input": 550413,
+     "read": 497867,
+     "usd_assumed": 0.090576,
+     "write": 52546
+    }
+   },
+   "wakes": 22
+  }
+ }
+}
