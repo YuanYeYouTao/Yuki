@@ -13,6 +13,7 @@ from PIL import Image
 from tests.support.service_dependencies import workspace_service
 from tests.support.workspace_snapshots import artifact_ids
 
+from yuki.llm.request_media import MediaSourceUnavailable
 from yuki.services.image_preprocessor import ImagePreprocessingError, ImagePreprocessor
 from yuki.services.native_media import NativeMediaPreparer
 from yuki.vision.models import DownloadedMedia
@@ -122,8 +123,9 @@ async def test_selected_manager_file_pixels_and_dispatch_version_guard(tmp_path)
     await service.validate_images(result.images)
     assert sandbox.execute.await_args.args[0] == "workspace_media_validate"
     sandbox.execute.return_value = {"error": "version_conflict"}
-    with pytest.raises(WorkspaceError, match="version_changed"):
+    with pytest.raises(MediaSourceUnavailable) as failed:
         await service.validate_images(result.images)
+    assert failed.value.failures == {result.images[0]: "version_conflict"}
     with pytest.raises(WorkspaceError, match="choose_one_source"):
         await service.execute(
             "view_file", {"path": "selected.png", "artifact_id": "x", "question": "q"}

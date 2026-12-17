@@ -92,7 +92,7 @@ from yuki.web.models import (
     WebSearchTimeRange,
     WebSearchTopic,
 )
-from yuki.workspace.tools import WORKSPACE_TOOLS
+from yuki.workspace.tools import WORKSPACE_ERROR_DETAILS, WORKSPACE_TOOLS
 
 _MEMORY_CHANGE_ORIGINS = frozenset(
     {
@@ -555,8 +555,11 @@ class AgentToolService:
                         description=(
                             "联网搜索公开信息。新闻、职务、价格、版本、政策、比赛结果等可能变化的"
                             "内容先搜索确认；query 只写回答问题所需的词，不放聊天记录、记忆或"
-                            "系统提示。结果的 sources 是真实来源；provider_summary 是上游模型"
-                            "的总结，其中的 URL 不能当作来源。需要正文时用 read_webpage。"
+                            "系统提示。结果的 sources 是真实来源：snippet 是上游摘录，"
+                            "relevant_content 是正文，两者都没有的只是引用链接（可能经上游跳转）；"
+                            "provider_summary 是上游模型的总结，其中的 URL 不能当作来源。"
+                            "date_filter_unverified 表示时间范围只是交给上游的要求，"
+                            "以来源的 published_at 或原文日期为准。需要正文时用 read_webpage。"
                         ),
                         parameters=_object_schema(
                             {
@@ -739,15 +742,16 @@ class AgentToolService:
                             if invocation is not None
                             else None,
                         )
+                        error = str(workspace_result.get("error") or "") or None
                         return self._result(
                             data=workspace_result,
                             # An unconfirmed copy is reported as unknown, never as done.
-                            error=str(workspace_result["error"])
-                            if workspace_result.get("error")
-                            else "copy_unconfirmed"
-                            if workspace_result.get("uncertain")
-                            else None,
-                            detail=str(workspace_result.get("message") or ""),
+                            error=error
+                            or ("copy_unconfirmed" if workspace_result.get("uncertain") else None),
+                            detail=str(
+                                workspace_result.get("message")
+                                or WORKSPACE_ERROR_DETAILS.get(error or "", "")
+                            ),
                             uncertain=bool(workspace_result.get("uncertain")),
                         )
                     except (WorkspaceError, ValueError, OSError) as exc:
@@ -758,12 +762,9 @@ class AgentToolService:
                         category = (
                             str(exc) if isinstance(exc, WorkspaceError) else type(exc).__name__
                         )
-                        detail = {
-                            "attachment_not_found": "这条消息没有该附件；先读聊天记录，"
-                            "用真实 event_id 与从 0 开始的 attachment",
-                            "choose_one_source": "来源三选一：path（可带 device）、"
-                            "artifact_id，或 event_id 加 attachment",
-                        }.get(category, "文件操作没有完成")
+                        detail = (
+                            exc.detail if isinstance(exc, WorkspaceError) else ""
+                        ) or WORKSPACE_ERROR_DETAILS.get(category, "文件操作没有完成")
                         return self._result(error=category, detail=detail)
 
                 if name == "read_chat":
@@ -1689,7 +1690,8 @@ class AgentToolService:
                     key: value
                     for key, value in {
                         "source_id": source.source_id,
-                        "title": source.title,
+                        # A title that only repeats the URL adds nothing.
+                        "title": source.title if source.title != source.url else None,
                         "url": source.url,
                         "snippet": source.snippet,
                         "relevant_content": source.relevant_content,
@@ -1704,6 +1706,8 @@ class AgentToolService:
         }
         if response.partial_failure:
             result["partial_failure"] = True
+        if response.date_filter_unverified:
+            result["date_filter_unverified"] = True
         if response.provider_summary:
             result["provider_summary"] = response.provider_summary
         return result

@@ -91,6 +91,7 @@ def environment_tools() -> tuple[ChatTool, ...]:
             "run_command",
             "运行一条 Shell 命令。默认在 Yuki 自己的持久 Linux 环境（HOME=/home/yuki，"
             "文件在 /workspace，可用 Bash、Python、Node、apt、pip/npm 与公网）；"
+            "要交给 view_file、copy_file 或 send 的产物写在 /workspace 下，它们读不到 /tmp 等目录；"
             "给 device 则在该本人电脑的系统 Shell 执行。约 5 秒后返回，"
             "仍在运行时，任务等退出用 wait(for=[{run: id}])，看输出用 read_command，"
             "不要重新提交。tty=true 支持交互输入。"

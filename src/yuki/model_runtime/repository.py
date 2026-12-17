@@ -87,8 +87,12 @@ class ModelInvocationRepository:
         request_kind: ModelRequestKind | None = None,
         request_chain_id: str | None = None,
     ) -> ModelInvocationRecord | None:
+        scope = current_trace.get()
         row = ModelInvocationModel(
-            runtime_turn_id=claim_runtime_turn_id(),
+            # The trace that holds this call names its actual turn, also when
+            # no inbound correlation was bound (Work wake, automation). Without
+            # a trace only the bound correlation, or unknown, remains.
+            runtime_turn_id=scope.turn_id if scope is not None else claim_runtime_turn_id(),
             task=task.value if isinstance(task, ModelTask) else task,
             profile_id=profile_id,
             provider=provider,
@@ -111,7 +115,6 @@ class ModelInvocationRepository:
             request_chain_id=request_chain_id or None,
         )
         if self.writer is not None:
-            scope = current_trace.get()
             # Missing original privacy provenance is a coverage gap, never a
             # reason to recapture today's generation after the model returned.
             capacity = self.writer.capacity()
