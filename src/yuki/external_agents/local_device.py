@@ -32,6 +32,8 @@ if TYPE_CHECKING:
 
 
 FIRST_RESULT_SECONDS = 4.5
+# What the exec answer itself established; the first read reports later facts only.
+ADMISSION = ("run_id", "request_id", "admitted", "shell", "cwd")
 
 
 def terminal_target(row: SandboxTaskRunModel) -> dict[str, Any] | None:
@@ -401,10 +403,21 @@ class LocalDeviceService:
                 "arguments": {"wait_seconds": FIRST_RESULT_SECONDS},
             }
             try:
-                result = {**result, **await connection.request(first)}
+                observed = await connection.request(first)
             except (DeviceOffline, OSError):
-                # Only this observation is lost; the admitted run stands as admitted.
-                pass
+                observed = {}
+            if observed.get("run_id") not in (None, row.run_id):
+                raise ValueError("local_terminal_run_mismatch")
+            if observed.get("run_id") == row.run_id:
+                # A report on this run: its later status and output. The admission's own
+                # facts stay the exec's.
+                result = {
+                    **result,
+                    **observed,
+                    **{key: result[key] for key in ADMISSION if key in result},
+                }
+            # Otherwise (offline, refused, unconfirmed) only this observation is lost; the
+            # admitted run stands as admitted.
         error = result.get("error")
         if error and (
             result.get("executed") is False

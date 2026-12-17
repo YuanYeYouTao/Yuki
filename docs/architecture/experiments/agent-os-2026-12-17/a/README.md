@@ -123,6 +123,21 @@ Codex、ACP 卡片断言随之更新（它们不声明 followup，卡上如实�
 代价：本人电脑上不在 4.5 s 内退出的命令，`run_command` 返回晚 4.5 s，与服务器环境相同；读取失败（断线）只少了早期输出，
 已接纳的执行照旧。
 
+首读只并入它对同一次运行的观察（交叉复审意见）：
+- 只有带同一 `run_id` 的回复才算观察。
+- 回复了别的 run_id：与 exec 的回复一样报 `local_terminal_run_mismatch`。
+- 被拒（`executed: False`）、未确认（`unknown`）或断线：不改写已接纳的 exec。
+- exec 自己的接纳事实（run、request、admitted、shell、cwd）不被 read 同名键覆盖。
+
+改前的实测（R1–R4）：
+- 被拒的 read 把已接纳的 exec 记成未执行的失败，并写入 completion。
+- 未确认的 read 把它报成 `unknown`。
+- 别的 run 被并入了结果。
+- `cwd` 被 read 覆盖。
+
+改后 R1–R5 全部通过：[`test_device_first_read_e2e.py`](../../../../../tests/integration/test_device_first_read_e2e.py)，
+产物在 [`artifacts/device-first-read/`](artifacts/device-first-read/)。
+
 **待验证**：真实模型在看到首个结果里的 git 报错后是否会改用 `--repo` 重启监看，而不是等截止。
 
 ### #862 插话与公平性
@@ -194,7 +209,7 @@ Codex、ACP 卡片断言随之更新（它们不声明 followup，卡上如实�
 | `sandbox/environment_tools.py` `run_command` | `cwd` 由裸字符串改为带说明的字段 | 上一轮 A、B 的 `run_command` 文案冲突处；只动 `cwd` 一个属性 |
 | `social/tools.py` `send.reply_to` | 说明写明答插话的效果 | B/C 若改 `send` |
 | `external_agents/delegation.py` `Delegations.card()` | 新增可选参数 `held_owners`；结果通知 `detail` 文字 | C 组（Connector/委派）；Client API 调用方不传，行为不变 |
-| `external_agents/local_device.py` | 设备 `terminal_exec` 被接纳后追加一次 `read`（`wait_seconds=4.5`，命令 ID `terminal-first-read:<request_id>`） | C 组（连接器）；不改连接器协议，旧连接器同样适用 |
+| `external_agents/local_device.py` | 设备 `terminal_exec` 被接纳后追加一次 `read`（`wait_seconds=4.5`，命令 ID `terminal-first-read:<request_id>`），只并入同一 `run_id` 的观察，不覆盖接纳字段 | C 组（连接器）；不改连接器协议，旧连接器同样适用 |
 | `runtime/work_control.py` | 委派 `get_tasks` 把 `held_owners` 传给 `card()` | — |
 
 固定工具清单变化：只有说明文字与 `run_command.cwd` 的描述，没有新增或删除工具、参数。
@@ -204,6 +219,7 @@ Codex、ACP 卡片断言随之更新（它们不声明 followup，卡上如实�
 ```sh
 uv run pytest -q tests/integration/test_delegation_next_result_e2e.py      # #844（含 F1–F30）
 uv run pytest -q tests/integration/test_device_ci_watch_e2e.py             # #891
+uv run pytest -q tests/integration/test_device_first_read_e2e.py            # #891 首读只并入同一运行
 uv run pytest -q tests/integration/test_work_interjection_latency_e2e.py   # #862（约 100 s）
 sh docs/architecture/experiments/agent-os-2026-12-17/a/baseline.sh tests/integration/test_device_ci_watch_e2e.py
 uv run python docs/architecture/experiments/agent-os-2026-12-17/a/summary.py test-results --write
@@ -231,7 +247,11 @@ E2E 产物写在 `test-results/`（被 git 忽略），入库的副本在 [`arti
   但这个前提从未随提示增长重新校准。实测 voice 用例的关键请求在基线上估计为 29997 token，只差 3 个；
   本分支三处说明文字让固定前缀多 119 token（17666 → 17785），于是变成 30124，越过了触发线。
   修法应当是让触发线按实测固定前缀自校准，一次覆盖这 14 个用例；B/C 组改提示时同样会碰到。
-  这属于跨组共享夹具，本分支没有单方面改，留给 Yuki 指派。
+  这属于跨组共享夹具，已指派 B 组在 #895 统一改写这三个夹具；A 不改这些测试常数。
 * 本地起初漏掉的两处，CI 上已修：`test_claude_observability_e2e.py`（本机缺 `claude_agent_sdk` 而跳过）的卡片断言；
   `test_failed_work_abandon_storage_e2e.py` 的 native 替身把一切属性当作异步调用，不认识同步的连接内存读取 `held_owners`。
   两处都已用 CI 同版本 SDK 或本地重跑确认通过。
+* A×C 接缝（交叉复审）：委派卡判断能否等到下一份结果时（`external_agents/delegation.py` 的 `card()`），
+  只看连接内存里的 owner、释放和接管事实，不看共享授权是否已被撤销。C 组 #897 合并后，撤销了共享的记录
+  仍可能写「已读这份结果后 wait(run) 等它自己交回的下一份结果」，而 C 会扣留撤销后结果的正文。
+  本分支不依赖 C 的授权表；等合并顺序确定后，再把 C 的 `_share_ended` 加进这个判断。
