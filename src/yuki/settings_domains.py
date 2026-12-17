@@ -237,6 +237,8 @@ class WebSettings(DomainSettings):
     web_search_depth: str
     web_search_max_results: int = Field(gt=0)
     web_timeout_seconds: float = Field(default=180.0, gt=0)
+    # Optional RFC 8484 endpoint for page reading behind a fake-IP resolver.
+    web_doh_url: str = Field(default="", pattern=r"^(https://\S+)?$")
     web_max_retries: int = Field(ge=0)
     web_global_concurrency: int = Field(gt=0)
     web_source_retention_days: int = Field(gt=0)

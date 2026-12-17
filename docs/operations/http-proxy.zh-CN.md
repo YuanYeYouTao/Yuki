@@ -52,6 +52,12 @@ CA 文件或目录须挂载到容器内可读路径，不能直接使用仅存�
 持久工作环境仍使用独立 Squid 隔离出口，配置见[持久环境](persistent-environment.zh-CN.md)，不继承 Bot 的 `NO_PROXY`。
 代理变量可能含认证信息，勿公开 `.env`、完整环境或 `docker compose config` 输出；诊断时只记录脱敏错误类别。
 
+## 网页读取与 fake-ip（`WEB_DOH_URL`）
+
+Clash/Mihomo、Surge 等 TUN 的 fake-ip 模式会把域名解析成 `198.18.0.0/15` 虚拟地址。网页读取需要核验真实公网地址才连接，所以这时返回 `proxy_virtual_address`，说明是本机代理 DNS，不会连接网站。
+
+只想让 Yuki 的网页读取取得真实地址时，配置 `WEB_DOH_URL`（RFC 8484 DoH 地址，例如 `https://223.5.5.5/dns-query` 或 `https://1.1.1.1/dns-query`）。仅当系统解析结果不全是公网地址时才查询它；DoH 结果同样必须是公网地址（返回虚拟或内网地址仍拒绝），每次跳转重新解析与校验，连接固定在校验过的地址上并照常经 `HTTPS_PROXY` 出站。DoH 请求本身沿标准代理与 CA 设置。它不改变宿主 DNS、模型、插件或其他下载。留空则不查询 DoH。
+
 ## 插件 HTTP 与 Clash fake-ip
 
 插件通用 HTTP 会校验解析出的地址并固定连接获准的公网 IP；它不使用 `HTTP_PROXY`、`HTTPS_PROXY` 等环境代理来绕过这一检查。如果 Bot 使用的 DNS 返回 fake-ip，插件请求可能被拒绝。不要通过放行 fake-ip 或关闭地址校验来解决。

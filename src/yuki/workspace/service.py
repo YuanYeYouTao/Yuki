@@ -15,6 +15,7 @@ from uuid import uuid4
 from yuki.capabilities.media import PreparedMediaData
 from yuki.conversation.media_service import ConversationMediaError, ConversationMediaService
 from yuki.domain.messages import ChatImage
+from yuki.llm.request_media import MediaSourceUnavailable
 from yuki.sandbox.client import SandboxClient
 from yuki.services.native_media import MAX_IMAGE_BYTES
 from yuki.workspace.inspect import WorkspaceInspector
@@ -357,37 +358,73 @@ class WorkspaceService:
         return None
 
     async def validate_images(self, images: tuple[ChatImage, ...]) -> None:
-        """Execution-time authority and current source versions, without fetching pixels."""
-        validated: set[tuple[str | None, str | None, str | None]] = set()
+        """Execution-time authority and current source versions, without fetching pixels.
+
+        Every image that fails is reported with its own sanitized reason, so the
+        caller can stop carrying exactly those observations.
+        """
+        failures: dict[ChatImage, str] = {}
+        checked: dict[tuple[str | None, str | None, str | None], str | None] = {}
         for image in images:
             if image.source != "workspace":
                 continue
             if image.content_hash != image.version:
-                raise WorkspaceError("workspace_media_version_changed")
-            dependency = (image.artifact_id, image.workspace_path, image.version)
-            if dependency in validated:
+                failures[image] = "workspace_media_version_changed"
                 continue
-            validated.add(dependency)
-            if image.artifact_id:
-                await self.visual_inspector.validate_artifact(image)
-            elif image.workspace_path and image.version:
-                result = await self.sandbox.execute(
-                    "workspace_media_validate",
-                    {
-                        "path": image.workspace_path,
-                        "expected_version": image.version,
-                    },
-                    request_id=str(uuid4()),
+            dependency = (image.artifact_id, image.workspace_path, image.version)
+            if dependency not in checked:
+                checked[dependency] = await self._workspace_image_failure(image)
+            if (reason := checked[dependency]) is not None:
+                failures[image] = reason
+        failures.update(
+            await self._history_failures(
+                tuple(
+                    image
+                    for image in images
+                    if image.source == "history" or image.source_event_id is not None
                 )
-                if result.get("error") or result.get("version") != image.version:
-                    raise WorkspaceError("workspace_media_version_changed")
-            else:
-                raise WorkspaceError("workspace_source_missing")
-        if any(image.source == "history" or image.source_event_id is not None for image in images):
+            )
+        )
+        if failures:
+            raise MediaSourceUnavailable(failures)
+
+    async def _history_failures(self, images: tuple[ChatImage, ...]) -> dict[ChatImage, str]:
+        if not images:
+            return {}
+        try:
+            await self.conversation_media.validate_images(images)
+            return {}
+        except ConversationMediaError:
+            pass
+        # Rare: find which ones, each against its own original source.
+        failures: dict[ChatImage, str] = {}
+        for image in images:
             try:
-                await self.conversation_media.validate_images(images)
+                await self.conversation_media.validate_images((image,))
             except ConversationMediaError as exc:
-                raise WorkspaceError(str(exc)) from exc
+                failures[image] = str(exc)
+        return failures
+
+    async def _workspace_image_failure(self, image: ChatImage) -> str | None:
+        if image.artifact_id:
+            try:
+                await self.visual_inspector.validate_artifact(image)
+            except WorkspaceError as exc:
+                return str(exc)
+            return None
+        if not image.workspace_path or not image.version:
+            return "workspace_source_missing"
+        result = await self.sandbox.execute(
+            "workspace_media_validate",
+            {"path": image.workspace_path, "expected_version": image.version},
+            request_id=str(uuid4()),
+        )
+        if result.get("error"):
+            # e.g. FileNotFoundError, PermissionError, version_conflict, sandbox_unavailable
+            return str(result["error"])
+        if result.get("version") != image.version:
+            return "workspace_media_version_changed"
+        return None
 
     async def copy_from_cache(
         self,

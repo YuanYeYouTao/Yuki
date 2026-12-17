@@ -85,6 +85,17 @@ Tavily 密钥是否存在推断外部搜索。全局 `WEB_MODE=disabled` 仍禁�
 提取失败时明确返回错误，
 不把 `provider_summary` 冒充网页原文；总结保留上游模型生成的来源说明。
 
+模型看到的来源字段各有其义：`snippet` 是上游给出的摘录，`relevant_content` 只放真正取得的
+正文，两者都没有的来源只是引用链接（可能是上游跳转地址，如 Gemini 的 grounding 跳转），
+正文用 `read_webpage` 读取。没有标题时不拿 URL 充当标题，同一 URL 的多次引用合并取首个
+非空标题。时间范围只是交给上游的要求，搜索结果带 `date_filter_unverified`，日期以来源的
+`published_at` 或原文为准；`partial_failure` 只表示某个原生搜索步骤没有完成。没有可核对
+来源时 `no_search_evidence` 说明上游是否执行过搜索；上游超时、限流或 5xx 返回
+`search_upstream_unavailable`。`read_webpage` 的标题取页面 `<title>`，正文只出现一次。
+网页读取失败按阶段返回：`dns_failed`、`proxy_virtual_address`、`private_url`、`timeout`、
+`http_error`（含状态码）、`unsupported_page`（含实际内容类型）、`empty_page`，错误不带 URL、
+响应正文或代理设置。
+
 ## 预算、缓存与升级
 
 搜索使用所选 Profile 的超时、输出预算与显式限额，实际付费调用计入原 Work 的辅助请求
@@ -95,8 +106,8 @@ Tavily 密钥是否存在推断外部搜索。全局 `WEB_MODE=disabled` 仍禁�
 模型、参数及凭据隔离。缓存不代替执行处的来源、权限或预算核验。配置热保存只影响新
 Runner，运行中的模型和搜索连接保持原固定版本，不在同一轮中切换。
 
-新版独立搜索缓存使用 `independent-native-search-v2`；旧搜索缓存自然到期，
-明确读页的 `direct-page-v2` URL/问题键和保留时间不变。这与模型前缀缓存无关。
+新版独立搜索缓存使用 `independent-native-search-v3`，明确读页使用 `direct-page-v3`
+URL/问题键（来源字段语义变化后不复用旧条目）；旧缓存自然到期，保留时间不变。这与模型前缀缓存无关。
 迁移 `0130` 删除 `web.extract_max_results`、`web.source_max_runs_per_conversation`
 在全部 scope 的现行覆盖，保留管理历史；对应环境变量与热配置已退出，不提供兼容开关。
 新结果保存在原工具回执及 artifact 链，不再向 `web_search_runs/web_search_sources`

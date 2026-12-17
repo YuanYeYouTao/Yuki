@@ -46,9 +46,11 @@ from yuki.llm.base import (
     provider_may_have_accepted,
 )
 from yuki.llm.request_media import (
+    MediaSourceUnavailable,
     RequestImage,
     carry_request_media,
     is_tool_media_observation,
+    observation_call_id,
     request_media,
 )
 from yuki.model_runtime.capacity import estimate_request_tokens
@@ -108,6 +110,9 @@ class TurnState:
     # This activation's responses when no Work session records them.
     response_observations: list[dict[str, Any]] = field(default_factory=list)
     coordinated: CoordinatedToolResult = field(default_factory=lambda: CoordinatedToolResult((), 0))
+    # Tool observations whose source failed validation, by call ID: their
+    # pixels stop riding along in this activation; the reason stays visible.
+    withheld_media: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,7 +198,12 @@ class _PrimaryDispatch:
 
     async def admit(self) -> None:  # noqa: C901, PLR0912
         self.runner._check_request_media_budget(self.carried_media, self.runtime, self.tools)
-        await self.runner._validate_tool_media(self.tools, self.runtime, self.selected_media)
+        try:
+            await self.runner._validate_tool_media(self.tools, self.runtime, self.selected_media)
+        except MediaSourceUnavailable as exc:
+            # An HTTP retry of an admitted request keeps its original reservation.
+            exc.after_admission = self.prepared
+            raise
         # The executor invokes this only after real admission.
         # HTTP retries must not reserve this logical request again.
         if self.runtime.before_model_request is not None:
@@ -590,7 +600,40 @@ class TurnExecution:
                 return End(waiting)
         return None
 
-    async def request(self, request_index: int) -> ChatResponse | End:  # noqa: C901, PLR0912
+    async def request(self, request_index: int) -> ChatResponse | End:
+        """Prepare and send one request; stale observed media is withheld, never fatal."""
+        while True:
+            try:
+                return await self._request(request_index)
+            except MediaSourceUnavailable as exc:
+                withheld = self._withheld_observations(exc)
+                if withheld is None:
+                    raise
+                # Nothing was reserved or sent: validation is admission's first step.
+                self.state.withheld_media.update(withheld)
+
+    def _withheld_observations(self, exc: MediaSourceUnavailable) -> dict[str, str] | None:
+        """Observation calls newly withheld for ``exc``, or None when it cannot apply.
+
+        Only tool observations can stop riding along; a failing fixed or inbound
+        image, or a retry of an admitted request, keeps the original failure.
+        """
+        if exc.after_admission:
+            return None
+        remaining = dict(exc.failures)
+        found: dict[str, str] = {}
+        for message in self.state.transcript.portable_entries():
+            if not isinstance(message, ChatMessage) or not is_tool_media_observation(message):
+                continue
+            call_id = observation_call_id(message.content or "")
+            for image in message.images:
+                if image in exc.failures and call_id is not None:
+                    found.setdefault(call_id, exc.failures[image])
+                    remaining.pop(image, None)
+        new = {key: value for key, value in found.items() if key not in self.state.withheld_media}
+        return new if new and not remaining else None
+
+    async def _request(self, request_index: int) -> ChatResponse | End:  # noqa: C901, PLR0912
 
         if self.tools is not None:
             self.tools.refresh_catalog(self.runtime)
@@ -1015,7 +1058,9 @@ class TurnExecution:
     def _carry_media(self, request: ChatRequest) -> ChatRequest:
         """Replace old tool media observations in this outgoing request only."""
         frames, limit = self.runner._media_limits(self.runtime, self.tools)
-        return carry_request_media(request, max_frames=frames, max_bytes=limit)
+        return carry_request_media(
+            request, max_frames=frames, max_bytes=limit, withheld=self.state.withheld_media
+        )
 
     def _prepare_capacity(self, request: ChatRequest) -> PreparedModelInput:
         return self.runner._models.prepare_capacity(self.runner._task, self._carry_media(request))

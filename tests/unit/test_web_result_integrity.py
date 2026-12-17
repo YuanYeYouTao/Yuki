@@ -142,7 +142,8 @@ async def test_anthropic_native_search_keeps_wire_evidence_without_local_respons
     assert captured[0]["tools"][0]["name"] == "web_search"
     assert [source.url for source in result.sources] == urls
     assert all(
-        source.title == title and source.relevant_content == content for source in result.sources
+        source.title == title and source.snippet == content and not source.relevant_content
+        for source in result.sources
     )
 
 

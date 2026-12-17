@@ -124,6 +124,13 @@ view_file 重看”。不新增阈值，不调用付费压缩。入站图像（c
 `media_read: false`（按 typed `mutation_committed` 保留效果）或未读失败；不再按整轮累计拒收。
 模型不支持图像输入时仍为 `image_capability_unavailable`。
 
+**来源已变化的旧观察**：派发前复核到某条旧工具媒体观察的来源已删除、被替换、无权读取或
+Manager 暂不可达时（`MediaSourceUnavailable` 按图列出原因），只把这些观察改为文字（保留
+原观察文字，追加“来源已变化、删除或当前无法核验（原因）……需要现在的文件时重新 view_file”），
+记在本轮状态里并重组请求，不计入帧/字节上限，之后的请求保持同一文字。仍通过复核的观察
+照常携带。失败的不是旧观察（入站固定输入、本批刚取得名额之后才发现的）时照原样拒绝，
+不替换、不重试；已发出的请求与转写不改写。
+
 **续写**：四种方言都由 Host 重放自己保存的续写载荷，没有 provider 侧持有的历史——Responses
 `store: false` 且不发 `previous_response_id`，`input = [*inputs, *continuation_items]`；Chat
 Completions（带 reasoning_details 等时）、Claude Messages、Gemini 的续写也都从本次请求逐条生成。

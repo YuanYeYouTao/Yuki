@@ -297,6 +297,7 @@ class Settings(BaseSettings):
     web_search_depth: str = "advanced"
     web_search_max_results: int = 5
     web_timeout_seconds: float = 180.0
+    web_doh_url: str = ""
     web_max_retries: int = 1
     web_global_concurrency: int = 4
     web_source_retention_days: int = 7

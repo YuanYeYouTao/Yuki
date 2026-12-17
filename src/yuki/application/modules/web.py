@@ -296,6 +296,7 @@ class WebModule:
             extractor=DirectPageExtractor(
                 state=BridgeState(settings.web_search_bridge_state_path),
                 timeout_seconds=settings.web_timeout_seconds,
+                doh_url=settings.web_doh_url,
             ),
         )
 
@@ -310,6 +311,7 @@ class WebModule:
             extractor=DirectPageExtractor(
                 state=BridgeState(settings.web_search_bridge_state_path),
                 timeout_seconds=settings.web_timeout_seconds,
+                doh_url=settings.web_doh_url,
             ),
             invocations=self._invocations,
         )
