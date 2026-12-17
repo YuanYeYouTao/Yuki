@@ -38,6 +38,7 @@ C06 recent work
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import re
 from dataclasses import replace
@@ -65,6 +66,8 @@ from yuki.domain.messages import (
     ToolCall,
     ToolFunction,
 )
+from yuki.execution_trace.db_models import ExecutionTraceEntryModel
+from yuki.execution_trace.recorder import TraceRecorder
 from yuki.llm.base import LLMUnavailableError
 from yuki.llm.fake import FakeLLMProvider
 from yuki.persistence.models import AutomationRunModel, ChatEventModel
@@ -224,9 +227,15 @@ def _private_sends(env) -> list[dict[str, Any]]:
     return [params for action, params in env.bot.calls if action == "send_private_msg"]
 
 
-async def test_private_reply_hint_keeps_internal_text_private(database, tmp_path):
-    provider = ScriptedProvider(lambda request: "仅供内部使用的结果")
-    env, harness, _, _ = await _private_scene(database, tmp_path, provider)
+@pytest.mark.parametrize(
+    ("final", "has_text"),
+    [("仅供内部使用的结果", True), ("NO_REPLY", False), ("", False)],
+    ids=["internal", "no_reply", "empty"],
+)
+async def test_private_reply_hint_keeps_internal_text_private(database, tmp_path, final, has_text):
+    provider = ScriptedProvider(lambda request: final)
+    env, harness, chat, _ = await _private_scene(database, tmp_path, provider)
+    chat.runtime.runner._models.traces = TraceRecorder(database)
     await harness.processor.handle(_private(env, "在吗？", "reply-hint"), MemorySender())
     first = provider.requests[0]
     hint = _runtime_context(first)["reply_hint"]
@@ -234,7 +243,19 @@ async def test_private_reply_hint_keeps_internal_text_private(database, tmp_path
     assert _plain(first).index(hint) < _plain(first).index("在吗？")
     assert not _private_sends(env)
     assert not await _rows(database, work)
-    RESULTS["private_reply_hint"] = {"hint": hint, "private_sends": len(_private_sends(env))}
+    async with database.read_session() as reader:
+        (entry,) = (
+            await reader.scalars(
+                select(ExecutionTraceEntryModel).where(ExecutionTraceEntryModel.kind == "turn_end")
+            )
+        ).all()
+    payload = gzip.decompress(entry.payload_gzip).decode()
+    assert not final or final not in payload
+    result = json.loads(payload)["data"]["result"]
+    assert result["has_final_text"] is has_text
+    assert result["messages_sent"] == 0
+    assert "text" in hint
+    RESULTS.setdefault("private_reply_hint", []).append({"hint": hint, "result": result})
 
 
 def _tool_results(request) -> dict[str, Any]:

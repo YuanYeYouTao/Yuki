@@ -314,6 +314,7 @@ class AgentRunner:
                     "tool_calls_used": result.tool_calls_used,
                     "model_requests": result.model_requests,
                     "messages_sent": result.messages_sent,
+                    "has_final_text": bool(result.text.strip()),
                     "response_status": result.response_status.value,
                     "suppress_delivery": result.suppress_delivery,
                     "work_state": result.work_state,
