@@ -225,3 +225,13 @@ E2E 产物写在 `test-results/`（被 git 忽略），入库的副本在 [`arti
   `test_shared_media_cache_mount`、`test_telegram_http_environment` 各一例；以 CI（Linux）结果为准。
 * 定向集成（委派、外部 Agent、设备、等待、提示相关 71 个文件）657 通过、7 跳过（缺 `claude_agent_sdk` 或需付费开关）；
   其中 `test_device_terminal_offline_e2e.py` 冻结了并发提交只发 `exec`、`get`，#891 首读后多一次同一运行的 `read`，已改断言。
+* CI 集成套件在 main（e9220328）上已有 10 个失败（`test_public_compact_mid_round_e2e.py` 全部参数）。本分支另有 4 个同类失败：
+  `test_public_checkpoint_scope_e2e.py` 3 个、`test_event_render_purity_e2e.py::…[off_ledger]` 1 个。
+  原因相同：这些用例把 `TRIGGER = 30000` 与固定的 `HISTORY` 长度配在一起，前提是「固定前缀加历史刚好低于触发线」，
+  但这个前提从未随提示增长重新校准。实测 voice 用例的关键请求在基线上估计为 29997 token，只差 3 个；
+  本分支三处说明文字让固定前缀多 119 token（17666 → 17785），于是变成 30124，越过了触发线。
+  修法应当是让触发线按实测固定前缀自校准，一次覆盖这 14 个用例；B/C 组改提示时同样会碰到。
+  这属于跨组共享夹具，本分支没有单方面改，留给 Yuki 指派。
+* 本地起初漏掉的两处，CI 上已修：`test_claude_observability_e2e.py`（本机缺 `claude_agent_sdk` 而跳过）的卡片断言；
+  `test_failed_work_abandon_storage_e2e.py` 的 native 替身把一切属性当作异步调用，不认识同步的连接内存读取 `held_owners`。
+  两处都已用 CI 同版本 SDK 或本地重跑确认通过。
