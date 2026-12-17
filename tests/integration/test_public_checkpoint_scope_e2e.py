@@ -59,6 +59,7 @@ import pytest
 from sqlalchemy import select, text
 from tests.conftest import MemorySender, build_harness, make_settings
 from tests.integration.test_model_invocation_request_kind_e2e import chained, oracle, tool
+from tests.support.compact_trigger import compact_trigger  # noqa: F401
 from tests.support.fixed_contract_fixture import bind_main_contract
 from tests.support.social_identity_cases import social_env
 from tests.unit.test_auto_reply_merge import VOICE_REQUIREMENT, _asr
@@ -69,7 +70,8 @@ from yuki.domain.messages import AttachmentKind, ChatResponse, MessageAttachment
 from yuki.llm.fake import FakeLLMProvider
 from yuki.persistence.models import ChatEventModel
 
-TRIGGER = 30000
+# Set from the measured fixed prefix (tests/support/compact_trigger.py) before each test.
+TRIGGER = 0
 HISTORY = "HISTORY_FACT shared earlier discussion; " * 850
 ROUND = "round detail; " * 300
 SENDS = [f"PART_{index} " + ROUND for index in range(1, 7)]
@@ -78,6 +80,12 @@ TRIGGER_TEXT = "OVERTAKEN_TRIGGER please answer this"
 NEIGHBOUR = "NEIGHBOUR_LINE arrived before assembly"
 LARGE_NEIGHBOUR = NEIGHBOUR + " " + "neighbour detail; " * 1200
 ARTIFACTS = Path(__file__).resolve().parents[2] / "test-results" / "public-checkpoint-scope"
+
+
+@pytest.fixture(autouse=True)
+def _measured_trigger(compact_trigger: int) -> None:  # noqa: F811
+    global TRIGGER
+    TRIGGER = compact_trigger
 
 
 def _artifact(case: str, value: dict[str, Any]) -> None:

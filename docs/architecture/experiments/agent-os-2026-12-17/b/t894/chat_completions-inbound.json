@@ -1,0 +1,20 @@
+{
+ "source_revision": "e92203282d4325b4b4a91d0870ed693b3abdb470",
+ "case": "inbound",
+ "probe_sizes": [
+  4326,
+  8675,
+  8761,
+  4720
+ ],
+ "probe_http": 2,
+ "probe_compactions": [],
+ "trigger": 8760,
+ "http": 2,
+ "compactions_prepared_at": [
+  3
+ ],
+ "failures": [
+  "FileNotFoundError"
+ ]
+}

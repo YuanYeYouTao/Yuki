@@ -1,0 +1,57 @@
+{
+ "source_revision": "e92203282d4325b4b4a91d0870ed693b3abdb470",
+ "dialect": "gemini",
+ "case": "compact_cleanup",
+ "probe": {
+  "sizes": [
+   212,
+   4566,
+   4664,
+   635
+  ],
+  "http": 3,
+  "result": "done",
+  "compactions": []
+ },
+ "trigger": 4663,
+ "sizes": [
+  212,
+  4566,
+  4664,
+  635
+ ],
+ "result": "done",
+ "http": 3,
+ "compact_bodies": [],
+ "compactions_prepared_at": [
+  3
+ ],
+ "images_per_body": [
+  0,
+  1,
+  0
+ ],
+ "notes_per_body": [
+  0,
+  0,
+  1
+ ],
+ "validations": [
+  {
+   "paths": [
+    "/workspace/a.png"
+   ]
+  },
+  {
+   "paths": [
+    "/workspace/a.png"
+   ],
+   "failed": [
+    [
+     "/workspace/a.png",
+     "FileNotFoundError"
+    ]
+   ]
+  }
+ ]
+}
