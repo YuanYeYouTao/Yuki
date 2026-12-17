@@ -1,0 +1,155 @@
+{
+ "activations": [
+  {
+   "after": "request",
+   "model_requests": 1
+  },
+  {
+   "after": "a_first_round",
+   "model_requests": 2,
+   "parent": "waiting_external"
+  },
+  {
+   "after": "woken",
+   "model_requests": 1,
+   "parent": "completed"
+  }
+ ],
+ "checks": {
+  "w1_condition_in_card": false,
+  "w2_w3_status_line": "Local Claude 已完成；1 个后台任务未见结束回执；已读这份结果后 wait(run) 等它自己交回的下一份结果",
+  "w4_signal_binding": true,
+  "w6_wait_result_shown": false
+ },
+ "deliveries": [
+  {
+   "after": "a_first_round",
+   "delivered": 1,
+   "parent": {
+    "reason": "wait_signal_arrived",
+    "state": "queued"
+   },
+   "tick": 1
+  },
+  {
+   "after": "read_a_waits_again",
+   "delivered": 0,
+   "parent": {
+    "reason": "waiting_external",
+    "state": "waiting_external"
+   },
+   "tick": 2
+  },
+  {
+   "after": "a_followup_result",
+   "delivered": 1,
+   "parent": {
+    "reason": "wait_signal_arrived",
+    "state": "queued"
+   },
+   "tick": 3
+  }
+ ],
+ "latency_ticks": {
+  "a_followup_result": 1
+ },
+ "mailbox": [
+  {
+   "child": "A",
+   "kind": "result",
+   "state": "consumed"
+  },
+  {
+   "kind": "wait_signal",
+   "matched": [
+    {
+     "kind": "owned_run",
+     "matched": {
+      "kind": "owned_run",
+      "status": "succeeded"
+     },
+     "run": "A"
+    }
+   ],
+   "reason": "signal",
+   "state": "consumed"
+  },
+  {
+   "child": "A",
+   "kind": "result",
+   "state": "consumed"
+  },
+  {
+   "kind": "wait_signal",
+   "matched": [
+    {
+     "kind": "owned_run:next_result",
+     "matched": {
+      "kind": "owned_run",
+      "status": "completed"
+     },
+     "run": "A"
+    }
+   ],
+   "reason": "signal",
+   "state": "consumed"
+  }
+ ],
+ "model_requests": 6,
+ "native_commands": {
+  "list": 1,
+  "prompt": 1
+ },
+ "parent_activations": 3,
+ "parent_final": {
+  "reason": "completed",
+  "state": "completed"
+ },
+ "registrations": 2,
+ "registrations_by_condition": {
+  "owned_run": 1,
+  "owned_run:next_result": 1
+ },
+ "replays": [],
+ "scenario": "card_next_result_followed",
+ "source_patch_sha256": "bdc97f7491e5351d4dd2275318f31cbc67e93fe63c11e4a737b929639c90794c",
+ "source_revision": "3da5def174e080c007d62c8c7a6cbc6958fa06b2",
+ "status": "passed",
+ "unscripted_finals": 1,
+ "waits": [
+  {
+   "conditions": [
+    {
+     "kind": "owned_run",
+     "matched": {
+      "kind": "owned_run",
+      "status": "succeeded"
+     },
+     "run": "A"
+    }
+   ],
+   "deadline": false,
+   "mode": "any",
+   "status": "delivered"
+  },
+  {
+   "conditions": [
+    {
+     "kind": "owned_run:next_result",
+     "matched": {
+      "kind": "owned_run",
+      "status": "completed"
+     },
+     "run": "A"
+    }
+   ],
+   "deadline": false,
+   "mode": "any",
+   "status": "delivered"
+  }
+ ],
+ "wake_reasons": [
+  "signal",
+  "signal"
+ ]
+}

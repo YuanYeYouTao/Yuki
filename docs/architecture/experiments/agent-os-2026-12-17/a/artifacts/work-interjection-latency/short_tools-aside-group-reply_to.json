@@ -1,0 +1,155 @@
+{
+ "a_state": "completed",
+ "case": "short_tools-aside-group-reply_to",
+ "deliveries": {
+  "今天开会吗": 1
+ },
+ "extra_requests": 0,
+ "inputs": [
+  {
+   "disposition": "answered",
+   "event_id": 3,
+   "kind": "message",
+   "state": "consumed",
+   "work": "A"
+  }
+ ],
+ "model_requests": {
+  "A": 11
+ },
+ "seen_by": {
+  "今天开会吗": "A"
+ },
+ "segments": {
+  "今天开会吗": {
+   "delivery_after_model": 0.03,
+   "execution_right": null,
+   "handle_returned": 0.029,
+   "inbox": 0.019,
+   "model": 0.05,
+   "request_owner": "A",
+   "to_model_request": 0.269,
+   "total_to_first_delivery": 0.349
+  }
+ },
+ "status": "passed",
+ "timeline": [
+  {
+   "kind": "a_arrival",
+   "t": 0.0
+  },
+  {
+   "acquired": true,
+   "conversation": "39f36160-4f1e-4e24-a593-102d225e6740",
+   "kind": "lease",
+   "t": 0.081
+  },
+  {
+   "entered": 1797518744.841512,
+   "kind": "request",
+   "model": 0.05,
+   "owner": null,
+   "t": 0.1
+  },
+  {
+   "entered": 1797518744.9199371,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "475ba9cd-4072-43e9-91e5-76782fa599e5",
+   "t": 0.178
+  },
+  {
+   "entered": 1797518745.1593611,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "475ba9cd-4072-43e9-91e5-76782fa599e5",
+   "t": 0.417
+  },
+  {
+   "entered": 1797518745.395047,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "475ba9cd-4072-43e9-91e5-76782fa599e5",
+   "t": 0.653
+  },
+  {
+   "kind": "arrival",
+   "marker": "今天开会吗",
+   "t": 0.728
+  },
+  {
+   "kind": "handled",
+   "marker": "今天开会吗",
+   "t": 0.757
+  },
+  {
+   "kind": "seen",
+   "marker": "今天开会吗",
+   "owner": "475ba9cd-4072-43e9-91e5-76782fa599e5",
+   "t": 0.997
+  },
+  {
+   "entered": 1797518745.739406,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "475ba9cd-4072-43e9-91e5-76782fa599e5",
+   "t": 0.998
+  },
+  {
+   "action": "send_group_msg",
+   "kind": "send",
+   "t": 1.077,
+   "text": "{\"group_id\": 20001, \"message\": [{\"type\": \"reply\", \"data\": {\"id\": \"aside-0\"}}, {\"type\": \"text\", \"data\": {\"text\": \"回：今天开会吗\"}}]}"
+  },
+  {
+   "entered": 1797518745.8466141,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "475ba9cd-4072-43e9-91e5-76782fa599e5",
+   "t": 1.105
+  },
+  {
+   "entered": 1797518746.093688,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "475ba9cd-4072-43e9-91e5-76782fa599e5",
+   "t": 1.352
+  },
+  {
+   "entered": 1797518746.328604,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "475ba9cd-4072-43e9-91e5-76782fa599e5",
+   "t": 1.587
+  },
+  {
+   "entered": 1797518746.5685089,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "475ba9cd-4072-43e9-91e5-76782fa599e5",
+   "t": 1.827
+  },
+  {
+   "entered": 1797518746.801781,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "475ba9cd-4072-43e9-91e5-76782fa599e5",
+   "t": 2.06
+  },
+  {
+   "entered": 1797518747.036167,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "475ba9cd-4072-43e9-91e5-76782fa599e5",
+   "t": 2.294
+  },
+  {
+   "kind": "a_handle_returned",
+   "t": 2.376
+  },
+  {
+   "kind": "observation_ended",
+   "t": 3.376
+  }
+ ]
+}

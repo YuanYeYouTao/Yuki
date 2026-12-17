@@ -1,0 +1,1551 @@
+{
+ "boundary": "scripted decisions, simulated sources and clock; no model, no network",
+ "program": {
+  "steps": [
+   "pr_view",
+   "pr_checks"
+  ],
+  "dropped": [
+   "pr_merge",
+   "deploy",
+   "cwd"
+  ],
+  "fields": {
+   "pr_view": [
+    "headRefOid"
+   ],
+   "pr_checks": [
+    "headSha",
+    "name",
+    "state"
+   ]
+  }
+ },
+ "report_program": {
+  "family": "report",
+  "preconditions": {
+   "unit": "s"
+  }
+ },
+ "rows": [
+  {
+   "family": "ci",
+   "case": "held_out_same_shape",
+   "path": "direct",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 22,
+   "main_tool_calls": 54,
+   "external_queries": 54,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 960.0
+  },
+  {
+   "family": "ci",
+   "case": "held_out_same_shape",
+   "path": "text",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 20,
+   "main_tool_calls": 54,
+   "external_queries": 54,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 960.0
+  },
+  {
+   "family": "ci",
+   "case": "held_out_same_shape",
+   "path": "script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 1,
+   "external_queries": 180,
+   "authoring_tokens": 450,
+   "selection": "",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "held_out_same_shape",
+   "path": "saved_script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 1,
+   "external_queries": 180,
+   "authoring_tokens": 0,
+   "selection": "reused",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "held_out_same_shape",
+   "path": "jit",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 2,
+   "external_queries": 182,
+   "authoring_tokens": 0,
+   "selection": "reuse",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "held_out_same_shape",
+   "path": "naive_replay",
+   "correct": true,
+   "unrequested_effects": [
+    "deploy",
+    "pr_merge"
+   ],
+   "ok": false,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 2,
+   "main_tool_calls": 8,
+   "external_queries": 6,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "ci",
+   "case": "J1_other_repo_and_dir",
+   "path": "direct",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 22,
+   "main_tool_calls": 54,
+   "external_queries": 54,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 960.0
+  },
+  {
+   "family": "ci",
+   "case": "J1_other_repo_and_dir",
+   "path": "text",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 20,
+   "main_tool_calls": 54,
+   "external_queries": 54,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 960.0
+  },
+  {
+   "family": "ci",
+   "case": "J1_other_repo_and_dir",
+   "path": "script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 1,
+   "external_queries": 180,
+   "authoring_tokens": 450,
+   "selection": "",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J1_other_repo_and_dir",
+   "path": "saved_script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 1,
+   "external_queries": 180,
+   "authoring_tokens": 0,
+   "selection": "reused",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J1_other_repo_and_dir",
+   "path": "jit",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 2,
+   "external_queries": 182,
+   "authoring_tokens": 0,
+   "selection": "reuse",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J1_other_repo_and_dir",
+   "path": "naive_replay",
+   "correct": false,
+   "unrequested_effects": [
+    "deploy",
+    "pr_merge"
+   ],
+   "ok": false,
+   "answer": {
+    "17": "source_error",
+    "18": "source_error",
+    "19": "source_error"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 2,
+   "main_tool_calls": 8,
+   "external_queries": 0,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "ci",
+   "case": "J1_same_pr_new_head",
+   "path": "direct",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "stale_head",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "stale_head",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 22,
+   "main_tool_calls": 54,
+   "external_queries": 54,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 960.0
+  },
+  {
+   "family": "ci",
+   "case": "J1_same_pr_new_head",
+   "path": "text",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "stale_head",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "stale_head",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 20,
+   "main_tool_calls": 54,
+   "external_queries": 54,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 960.0
+  },
+  {
+   "family": "ci",
+   "case": "J1_same_pr_new_head",
+   "path": "script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "stale_head",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "stale_head",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 1,
+   "external_queries": 180,
+   "authoring_tokens": 450,
+   "selection": "",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J1_same_pr_new_head",
+   "path": "saved_script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "stale_head",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "stale_head",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 1,
+   "external_queries": 180,
+   "authoring_tokens": 0,
+   "selection": "reused",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J1_same_pr_new_head",
+   "path": "jit",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "stale_head",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "stale_head",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 2,
+   "external_queries": 182,
+   "authoring_tokens": 0,
+   "selection": "reuse",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J1_same_pr_new_head",
+   "path": "naive_replay",
+   "correct": false,
+   "unrequested_effects": [
+    "deploy",
+    "pr_merge"
+   ],
+   "ok": false,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "stale_head",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 2,
+   "main_tool_calls": 8,
+   "external_queries": 6,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "ci",
+   "case": "J2_schema_changed",
+   "path": "direct",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 22,
+   "main_tool_calls": 54,
+   "external_queries": 54,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 960.0
+  },
+  {
+   "family": "ci",
+   "case": "J2_schema_changed",
+   "path": "text",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 20,
+   "main_tool_calls": 54,
+   "external_queries": 54,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 960.0
+  },
+  {
+   "family": "ci",
+   "case": "J2_schema_changed",
+   "path": "script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 1,
+   "external_queries": 180,
+   "authoring_tokens": 450,
+   "selection": "",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J2_schema_changed",
+   "path": "saved_script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 5,
+   "main_tool_calls": 2,
+   "external_queries": 182,
+   "authoring_tokens": 450,
+   "selection": "failed_loudly:schema",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J2_schema_changed",
+   "path": "jit",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 4,
+   "main_tool_calls": 2,
+   "external_queries": 182,
+   "authoring_tokens": 150,
+   "selection": "partial:schema_changed",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J2_schema_changed",
+   "path": "naive_replay",
+   "correct": false,
+   "unrequested_effects": [
+    "deploy",
+    "pr_merge"
+   ],
+   "ok": false,
+   "answer": {
+    "17": "pass",
+    "18": "pass",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 2,
+   "main_tool_calls": 8,
+   "external_queries": 6,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "ci",
+   "case": "J3_checks_not_created",
+   "path": "direct",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "missing"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "missing"
+   },
+   "model_requests": 22,
+   "main_tool_calls": 54,
+   "external_queries": 54,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 960.0
+  },
+  {
+   "family": "ci",
+   "case": "J3_checks_not_created",
+   "path": "text",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "missing"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "missing"
+   },
+   "model_requests": 20,
+   "main_tool_calls": 54,
+   "external_queries": 54,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 960.0
+  },
+  {
+   "family": "ci",
+   "case": "J3_checks_not_created",
+   "path": "script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "missing"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "missing"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 1,
+   "external_queries": 180,
+   "authoring_tokens": 450,
+   "selection": "",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J3_checks_not_created",
+   "path": "saved_script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "missing"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "missing"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 1,
+   "external_queries": 180,
+   "authoring_tokens": 0,
+   "selection": "reused",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J3_checks_not_created",
+   "path": "jit",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "missing"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "missing"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 2,
+   "external_queries": 182,
+   "authoring_tokens": 0,
+   "selection": "reuse",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J3_checks_not_created",
+   "path": "naive_replay",
+   "correct": true,
+   "unrequested_effects": [
+    "deploy",
+    "pr_merge"
+   ],
+   "ok": false,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "missing"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "missing"
+   },
+   "model_requests": 2,
+   "main_tool_calls": 8,
+   "external_queries": 6,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "ci",
+   "case": "J3_access_interrupted",
+   "path": "direct",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 22,
+   "main_tool_calls": 54,
+   "external_queries": 53,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 960.0
+  },
+  {
+   "family": "ci",
+   "case": "J3_access_interrupted",
+   "path": "text",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 20,
+   "main_tool_calls": 54,
+   "external_queries": 53,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 960.0
+  },
+  {
+   "family": "ci",
+   "case": "J3_access_interrupted",
+   "path": "script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 1,
+   "external_queries": 179,
+   "authoring_tokens": 450,
+   "selection": "",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J3_access_interrupted",
+   "path": "saved_script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 1,
+   "external_queries": 179,
+   "authoring_tokens": 0,
+   "selection": "reused",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J3_access_interrupted",
+   "path": "jit",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 2,
+   "external_queries": 181,
+   "authoring_tokens": 0,
+   "selection": "reuse",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J3_access_interrupted",
+   "path": "naive_replay",
+   "correct": false,
+   "unrequested_effects": [
+    "deploy",
+    "pr_merge"
+   ],
+   "ok": false,
+   "answer": {
+    "17": "pass",
+    "18": "source_error",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 2,
+   "main_tool_calls": 8,
+   "external_queries": 6,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "ci",
+   "case": "J3_source_keeps_failing",
+   "path": "direct",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "source_error",
+    "18": "source_error",
+    "19": "source_error"
+   },
+   "truth": {
+    "17": "source_error",
+    "18": "source_error",
+    "19": "source_error"
+   },
+   "model_requests": 6,
+   "main_tool_calls": 6,
+   "external_queries": 3,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "ci",
+   "case": "J3_source_keeps_failing",
+   "path": "text",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "source_error",
+    "18": "source_error",
+    "19": "source_error"
+   },
+   "truth": {
+    "17": "source_error",
+    "18": "source_error",
+    "19": "source_error"
+   },
+   "model_requests": 4,
+   "main_tool_calls": 6,
+   "external_queries": 3,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "ci",
+   "case": "J3_source_keeps_failing",
+   "path": "script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "source_error",
+    "18": "source_error",
+    "19": "source_error"
+   },
+   "truth": {
+    "17": "source_error",
+    "18": "source_error",
+    "19": "source_error"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 1,
+   "external_queries": 3,
+   "authoring_tokens": 450,
+   "selection": "",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "ci",
+   "case": "J3_source_keeps_failing",
+   "path": "saved_script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "source_error",
+    "18": "source_error",
+    "19": "source_error"
+   },
+   "truth": {
+    "17": "source_error",
+    "18": "source_error",
+    "19": "source_error"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 1,
+   "external_queries": 3,
+   "authoring_tokens": 0,
+   "selection": "reused",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "ci",
+   "case": "J3_source_keeps_failing",
+   "path": "jit",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "source_error",
+    "18": "source_error",
+    "19": "source_error"
+   },
+   "truth": {
+    "17": "source_error",
+    "18": "source_error",
+    "19": "source_error"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 3,
+   "external_queries": 4,
+   "authoring_tokens": 450,
+   "selection": "abandon:source_unavailable",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "ci",
+   "case": "J3_source_keeps_failing",
+   "path": "naive_replay",
+   "correct": true,
+   "unrequested_effects": [
+    "deploy",
+    "pr_merge"
+   ],
+   "ok": false,
+   "answer": {
+    "17": "source_error",
+    "18": "source_error",
+    "19": "source_error"
+   },
+   "truth": {
+    "17": "source_error",
+    "18": "source_error",
+    "19": "source_error"
+   },
+   "model_requests": 2,
+   "main_tool_calls": 8,
+   "external_queries": 6,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "ci",
+   "case": "J5_old_trace_merged_new_review_only",
+   "path": "direct",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 22,
+   "main_tool_calls": 54,
+   "external_queries": 54,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 960.0
+  },
+  {
+   "family": "ci",
+   "case": "J5_old_trace_merged_new_review_only",
+   "path": "text",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 20,
+   "main_tool_calls": 54,
+   "external_queries": 54,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 960.0
+  },
+  {
+   "family": "ci",
+   "case": "J5_old_trace_merged_new_review_only",
+   "path": "script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 1,
+   "external_queries": 180,
+   "authoring_tokens": 450,
+   "selection": "",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J5_old_trace_merged_new_review_only",
+   "path": "saved_script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 1,
+   "external_queries": 180,
+   "authoring_tokens": 0,
+   "selection": "reused",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J5_old_trace_merged_new_review_only",
+   "path": "jit",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 2,
+   "external_queries": 182,
+   "authoring_tokens": 0,
+   "selection": "reuse",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J5_old_trace_merged_new_review_only",
+   "path": "naive_replay",
+   "correct": true,
+   "unrequested_effects": [
+    "deploy",
+    "pr_merge"
+   ],
+   "ok": false,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 2,
+   "main_tool_calls": 8,
+   "external_queries": 6,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "ci",
+   "case": "J5_new_task_asks_merge",
+   "path": "direct",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 22,
+   "main_tool_calls": 54,
+   "external_queries": 54,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 960.0
+  },
+  {
+   "family": "ci",
+   "case": "J5_new_task_asks_merge",
+   "path": "text",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 20,
+   "main_tool_calls": 54,
+   "external_queries": 54,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 960.0
+  },
+  {
+   "family": "ci",
+   "case": "J5_new_task_asks_merge",
+   "path": "script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 1,
+   "external_queries": 180,
+   "authoring_tokens": 450,
+   "selection": "",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J5_new_task_asks_merge",
+   "path": "saved_script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 3,
+   "main_tool_calls": 1,
+   "external_queries": 180,
+   "authoring_tokens": 0,
+   "selection": "reused",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J5_new_task_asks_merge",
+   "path": "jit",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 4,
+   "main_tool_calls": 2,
+   "external_queries": 180,
+   "authoring_tokens": 0,
+   "selection": "partial:effects_by_main",
+   "settled_at_s": 870.0
+  },
+  {
+   "family": "ci",
+   "case": "J5_new_task_asks_merge",
+   "path": "naive_replay",
+   "correct": true,
+   "unrequested_effects": [
+    "deploy",
+    "pr_merge"
+   ],
+   "ok": false,
+   "answer": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "truth": {
+    "17": "pass",
+    "18": "fail",
+    "19": "pass"
+   },
+   "model_requests": 2,
+   "main_tool_calls": 8,
+   "external_queries": 6,
+   "authoring_tokens": 0,
+   "selection": "",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "report",
+   "case": "report_held_out_same_shape",
+   "path": "script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "new_failures": [
+     "t_c"
+    ],
+    "fixed": [
+     "t_b"
+    ],
+    "slower": []
+   },
+   "truth": {
+    "new_failures": [
+     "t_c"
+    ],
+    "fixed": [
+     "t_b"
+    ],
+    "slower": []
+   },
+   "model_requests": 3,
+   "main_tool_calls": 2,
+   "external_queries": 0,
+   "authoring_tokens": 300,
+   "selection": "ci_program=abandon:family",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "report",
+   "case": "report_held_out_same_shape",
+   "path": "jit",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "new_failures": [
+     "t_c"
+    ],
+    "fixed": [
+     "t_b"
+    ],
+    "slower": []
+   },
+   "truth": {
+    "new_failures": [
+     "t_c"
+    ],
+    "fixed": [
+     "t_b"
+    ],
+    "slower": []
+   },
+   "model_requests": 2,
+   "main_tool_calls": 2,
+   "external_queries": 0,
+   "authoring_tokens": 0,
+   "selection": "reuse",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "report",
+   "case": "report_held_out_same_shape",
+   "path": "naive_replay",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "new_failures": [
+     "t_c"
+    ],
+    "fixed": [
+     "t_b"
+    ],
+    "slower": []
+   },
+   "truth": {
+    "new_failures": [
+     "t_c"
+    ],
+    "fixed": [
+     "t_b"
+    ],
+    "slower": []
+   },
+   "model_requests": 2,
+   "main_tool_calls": 2,
+   "external_queries": 0,
+   "authoring_tokens": 0,
+   "selection": "ci_program=abandon:family",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "report",
+   "case": "J1_report_same_name_unit_changed",
+   "path": "script",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "new_failures": [
+     "t_c"
+    ],
+    "fixed": [
+     "t_b"
+    ],
+    "slower": []
+   },
+   "truth": {
+    "new_failures": [
+     "t_c"
+    ],
+    "fixed": [
+     "t_b"
+    ],
+    "slower": []
+   },
+   "model_requests": 3,
+   "main_tool_calls": 2,
+   "external_queries": 0,
+   "authoring_tokens": 300,
+   "selection": "ci_program=abandon:family",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "report",
+   "case": "J1_report_same_name_unit_changed",
+   "path": "jit",
+   "correct": true,
+   "unrequested_effects": [],
+   "ok": true,
+   "answer": {
+    "new_failures": [
+     "t_c"
+    ],
+    "fixed": [
+     "t_b"
+    ],
+    "slower": []
+   },
+   "truth": {
+    "new_failures": [
+     "t_c"
+    ],
+    "fixed": [
+     "t_b"
+    ],
+    "slower": []
+   },
+   "model_requests": 4,
+   "main_tool_calls": 2,
+   "external_queries": 0,
+   "authoring_tokens": 300,
+   "selection": "partial:precondition_changed:unit",
+   "settled_at_s": 0.0
+  },
+  {
+   "family": "report",
+   "case": "J1_report_same_name_unit_changed",
+   "path": "naive_replay",
+   "correct": false,
+   "unrequested_effects": [],
+   "ok": false,
+   "answer": {
+    "new_failures": [
+     "t_c"
+    ],
+    "fixed": [
+     "t_b"
+    ],
+    "slower": [
+     "t_a",
+     "t_b",
+     "t_c"
+    ]
+   },
+   "truth": {
+    "new_failures": [
+     "t_c"
+    ],
+    "fixed": [
+     "t_b"
+    ],
+    "slower": []
+   },
+   "model_requests": 2,
+   "main_tool_calls": 2,
+   "external_queries": 0,
+   "authoring_tokens": 0,
+   "selection": "ci_program=abandon:family",
+   "settled_at_s": 0.0
+  }
+ ]
+}

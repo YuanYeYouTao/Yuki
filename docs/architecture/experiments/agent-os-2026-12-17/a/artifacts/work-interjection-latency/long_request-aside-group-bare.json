@@ -1,0 +1,126 @@
+{
+ "a_state": "completed",
+ "case": "long_request-aside-group-bare",
+ "deliveries": {
+  "今天开会吗": 1
+ },
+ "extra_requests": 1,
+ "inputs": [
+  {
+   "disposition": "transferred",
+   "event_id": 3,
+   "kind": "message",
+   "state": "consumed",
+   "work": "A"
+  }
+ ],
+ "model_requests": {
+  "A": 4,
+  "处理尚未答复的直接请求 event:3": 1
+ },
+ "seen_by": {
+  "今天开会吗": "A"
+ },
+ "segments": {
+  "今天开会吗": {
+   "delivery_after_model": 0.028,
+   "execution_right": null,
+   "handle_returned": 0.056,
+   "inbox": 0.042,
+   "model": 0.05,
+   "request_owner": "A",
+   "to_model_request": 1.361,
+   "total_to_first_delivery": 1.44
+  }
+ },
+ "status": "passed",
+ "timeline": [
+  {
+   "kind": "a_arrival",
+   "t": 0.0
+  },
+  {
+   "acquired": true,
+   "conversation": "c3516caf-12f1-44a9-87a7-dea08d8e3ca4",
+   "kind": "lease",
+   "t": 0.072
+  },
+  {
+   "entered": 1797518705.626382,
+   "kind": "request",
+   "model": 0.05,
+   "owner": null,
+   "t": 0.091
+  },
+  {
+   "entered": 1797518705.7058392,
+   "kind": "request",
+   "model": 1.6,
+   "owner": "2d0030bd-ab5d-4ac1-ad37-afad472ed1a9",
+   "t": 0.17
+  },
+  {
+   "kind": "arrival",
+   "marker": "今天开会吗",
+   "t": 0.471
+  },
+  {
+   "kind": "handled",
+   "marker": "今天开会吗",
+   "t": 0.527
+  },
+  {
+   "kind": "seen",
+   "marker": "今天开会吗",
+   "owner": "2d0030bd-ab5d-4ac1-ad37-afad472ed1a9",
+   "t": 1.833
+  },
+  {
+   "entered": 1797518707.3682802,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "2d0030bd-ab5d-4ac1-ad37-afad472ed1a9",
+   "t": 1.833
+  },
+  {
+   "action": "send_group_msg",
+   "kind": "send",
+   "t": 1.911,
+   "text": "{\"group_id\": 20001, \"message\": [{\"type\": \"text\", \"data\": {\"text\": \"回：今天开会吗\"}}]}"
+  },
+  {
+   "entered": 1797518707.471972,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "2d0030bd-ab5d-4ac1-ad37-afad472ed1a9",
+   "t": 1.936
+  },
+  {
+   "kind": "a_handle_returned",
+   "t": 2.027
+  },
+  {
+   "acquired": true,
+   "conversation": "c3516caf-12f1-44a9-87a7-dea08d8e3ca4",
+   "kind": "lease",
+   "t": 2.04
+  },
+  {
+   "acquired": true,
+   "conversation": "c3516caf-12f1-44a9-87a7-dea08d8e3ca4",
+   "kind": "lease",
+   "t": 2.057
+  },
+  {
+   "entered": 1797518707.6402922,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "d2367f5e-544c-4e33-83b8-a39c247fdd28",
+   "t": 2.105
+  },
+  {
+   "kind": "observation_ended",
+   "t": 3.028
+  }
+ ]
+}
