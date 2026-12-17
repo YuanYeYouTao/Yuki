@@ -18,6 +18,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from yuki.admin.config_service import RuntimeConfigService
 from yuki.admin.models import RuntimeConfigSnapshot
 from yuki.capabilities.results import ToolExecutionResult
+from yuki.client_api.errors import ClientError
 from yuki.config import Settings
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.conversation.scope import ConversationTurnSnapshot
@@ -126,6 +127,19 @@ _OBSERVED_MEMORY_READS = frozenset({"search_memory"})
 
 logger = logging.getLogger(__name__)
 _CODE = re.compile(r"[a-z][a-z0-9_]{2,80}")
+# What a failed terminal/environment call tells the model, by error code, then by tool.
+# A failed read or status query says nothing about the original command's own result.
+_COMMAND_DETAILS = {
+    "device_not_found": "没有这台本人电脑（或已移除），本次没有执行；"
+    "设备 ID 用 get_tasks(agents={}) 列出的 devices[].id",
+    "device_offline": "这台电脑的连接器不在线，本次没有执行",
+    "device_authorization_ended": "原命令所在电脑的授权已结束，本次没有发出",
+    "run_not_found": "没有这个命令 id；用 run_command 返回的 id",
+    "run_command": "执行没有完成",
+    "control_command": "控制没有执行",
+    "read_command": "这次读取没有结果，不代表原命令失败",
+    "get_environment": "这次查询没有结果",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -699,6 +713,17 @@ class AgentToolService:
                             source=source,
                         )
                         view = None if name == "get_environment" else command_view
+                    except ClientError as exc:
+                        # Not this person's computer or run (absent, removed, another
+                        # person's): nothing was sent anywhere.
+                        error = (
+                            "device_not_found"
+                            if "device" in arguments
+                            else "device_authorization_ended"
+                            if exc.code == "unauthenticated"
+                            else "run_not_found"
+                        )
+                        return self._result(error=error, detail=_COMMAND_DETAILS[error])
                     except ValueError as exc:
                         from yuki.persistence.database import write_failure_phase
 
@@ -711,12 +736,13 @@ class AgentToolService:
                     uncertain = bool(execution_result.get("uncertain"))
                     shown = view(execution_result) if view is not None else None
                     if execution_result.get("error"):
+                        error = str(execution_result["error"])
                         failed = self._result(
                             data=execution_result,
-                            error=str(execution_result["error"]),
+                            error=error,
                             detail="结果未知，不要重新提交；按 id 或 operation_id 查询原执行。"
                             if uncertain
-                            else "执行没有完成",
+                            else _COMMAND_DETAILS.get(error) or _COMMAND_DETAILS[name],
                             uncertain=uncertain,
                         )
                         return replace(failed, view=shown)
@@ -742,15 +768,15 @@ class AgentToolService:
                             if invocation is not None
                             else None,
                         )
-                        error = str(workspace_result.get("error") or "") or None
+                        workspace_error = str(workspace_result.get("error") or "")
                         return self._result(
                             data=workspace_result,
                             # An unconfirmed copy is reported as unknown, never as done.
-                            error=error
+                            error=workspace_error
                             or ("copy_unconfirmed" if workspace_result.get("uncertain") else None),
                             detail=str(
                                 workspace_result.get("message")
-                                or WORKSPACE_ERROR_DETAILS.get(error or "", "")
+                                or WORKSPACE_ERROR_DETAILS.get(workspace_error, "")
                             ),
                             uncertain=bool(workspace_result.get("uncertain")),
                         )

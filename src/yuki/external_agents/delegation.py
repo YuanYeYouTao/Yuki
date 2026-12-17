@@ -787,6 +787,8 @@ class Delegations:
                 "agent": executor.get("instance_id"),
                 "label": agent,
                 "session": session_id,
+                # What the instance last declared (queue, steer, …); the device decides.
+                "capabilities": catalog.get("capabilities"),
             },
             "relationship": executor["relationship"],
             "state": state,

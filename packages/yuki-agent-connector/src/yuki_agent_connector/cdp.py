@@ -816,7 +816,11 @@ class Browser:
             raise Failure(
                 {
                     "error": "tab_not_found",
-                    "message": "找不到這個分頁；可用 open 開新分頁或從清單選擇。",
+                    # An omitted tab never falls back to another Work's page.
+                    "message": "這個分頁已關閉或不存在；從 tabs 選擇，或用 open 開新分頁。"
+                    if identity
+                    else "省略 tab 時只選本任務開過的分頁，本任務還沒有；"
+                    "要接著看已開的頁面就從 tabs 選擇 tab，或用 open 開新分頁。",
                     "tabs": self.tabs(),
                 }
             )

@@ -2,7 +2,7 @@
 
 Yuki 继续运行在服务器，Codex、Claude Code 或 ACP Agent 留在用户电脑。电脑主动连接原 Yuki HTTP 服务上的 `/agents/v1/connect`，不用开放电脑入站端口，不上传原生登录文件，也不用在服务器安装 Codex。
 
-连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.7`，设备协议为 `5`。Bot 接受一段协议 `[min_connector_protocol, connector_protocol]`，范围内较旧的连接器照常连接，只用该协议已有的能力；低于下限或高于 Bot 最高协议的一端在握手时以 1008 `unsupported_connector_protocol` 被拒，连接器停在 `protocol_unsupported`，不循环重连，更新较旧的一端。Bot 改协议时先提高 `connector_protocol`、保留旧下限，等配套 Desktop 发版后再提高下限。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
+连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.8`，设备协议为 `5`。Bot 接受一段协议 `[min_connector_protocol, connector_protocol]`，范围内较旧的连接器照常连接，只用该协议已有的能力；低于下限或高于 Bot 最高协议的一端在握手时以 1008 `unsupported_connector_protocol` 被拒，连接器停在 `protocol_unsupported`，不循环重连，更新较旧的一端。Bot 改协议时先提高 `connector_protocol`、保留旧下限，等配套 Desktop 发版后再提高下限。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
 
 ## 本机完整访问
 
@@ -59,7 +59,7 @@ journal 按原 `device_id` 归属。新版本沿原初始化路径识别属于�
 安装本次构建的独立 wheel；正式包是否已发布应查发行回执，不把源码版本当成公开发行：
 
 ```sh
-python -m pip install --upgrade /path/to/yuki_agent_connector-0.10.7-py3-none-any.whl
+python -m pip install --upgrade /path/to/yuki_agent_connector-0.10.8-py3-none-any.whl
 yuki-agent-connector --version
 ```
 
@@ -312,6 +312,15 @@ python -m pytest tests/integration/test_local_codex_bridge_live.py -q -s
 
 2026-10-23 在 Windows 上以 `codex-cli 0.163.0` 和连接器 `0.1.0` 完成一次真实模型全链路验收：原生审批经内部问题 ID 回答，隔离目录写入和读回各有一条成功命令回执，最终标记与文件内容一致，原执行终态进入原 Work 的 continuation；测试通过，耗时 34.98 秒。9 条重要事件中含 3 条工具回执，其中首次沙盒执行失败、随后精确授权后的写入与读回成功，失败事实仍保留。该次缓存字段未提供，记录为 unknown。测试只归档自己的新原生会话，未停止用户 daemon；这份记录不涵盖生产上线、真实 QQ 投递、Claude 付费执行或其他 OS 的实机服务验收。
 
+
+## 0.10.8 省略 tab 与已关闭 tab 分开提示（#883）
+
+协议仍为 5，只改 `tab_not_found` 的说明文字。`browser` 省略 `tab` 时仍只选当前 Work
+最近用过、由它打开的标签页，不落到别的 Work 或无主页面上；没有时的提示说明这一规则，
+并照旧附全部标签页（`id`、`url`、`title`、所属 `work_id`），从中显式选 `tab` 即可继续。
+给出的 `tab` 已关闭或不存在时另有一句提示。Yuki 自己的环境与本人电脑共用这份
+`cdp.py`，验证见 [真实 Chromium 的标签页用例](../../tests/unit/test_computer_driver.py)，
+产物 `test-results/tool-intent-873/browser-tabs.json`。
 
 ## 0.10.7 按次选择 Claude 主会话模型（#859）
 

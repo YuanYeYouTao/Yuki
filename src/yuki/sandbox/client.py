@@ -177,27 +177,22 @@ class SandboxClient:
                     if name == "get_code_run_by_request"
                     else await self.tasks.by_run(str(args["run_id"]))
                 )
-                if row is None:
-                    return {
-                        **{key: args[key] for key in ("run_id", "request_id") if key in args},
-                        "status": "unknown",
-                        "pending": True,
-                        "uncertain": True,
-                        "error": "original_execution_target_not_confirmed",
-                        "retryable": False,
-                    }
                 from yuki.external_agents.local_device import terminal_target
 
-                if terminal_target(row) is not None:
+                if row is not None and terminal_target(row) is not None:
                     return await self.local_devices.execute(
                         name,
                         args,
                         request_id=request_id,
                         source=source,
                     )
-                if json.loads(row.progress_json).get("kind") == "external_agent":
+                if row is not None and json.loads(row.progress_json).get("kind") == (
+                    "external_agent"
+                ):
                     return await self._native_terminal(name, args, request_id, source)
-                # Existing host-owned rows from before protocol 4 belong to the Manager.
+                # A device run always has its row before dispatch. Everything else
+                # (Yuki-environment rows, the Manager's own runs, and IDs nobody issued)
+                # is answered by the Manager: ``run_not_found`` when it never had it.
         execution = name in EXECUTION_TOOLS
         wire_args = args
         if name == "terminal_exec":

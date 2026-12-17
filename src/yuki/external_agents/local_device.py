@@ -270,7 +270,10 @@ class LocalDeviceService:
         actor = self.actor(source)
         command: dict[str, Any]
         if name == "environment_status":
-            return await self.status(args["device_id"], actor)
+            try:
+                return await self.status(args["device_id"], actor)
+            except (DeviceOffline, OSError):
+                return {"device_id": args["device_id"], "online": False, "error": "device_offline"}
         if name == "terminal_exec":
             device_id = str(args["device_id"])
             await self.authorize(device_id, actor)

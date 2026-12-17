@@ -537,13 +537,33 @@ def test_new_tabs_are_reachable_and_owned_by_the_opener_work(driver, site):
     assert owners[opened[0]["id"]] == owners[second[0]] == "work-tabs"
     # Omitted tab: the Work's most recently used tab.
     assert act(driver, owner="work-tabs", action="snapshot")["tab"]["id"] == page["tab"]["id"]
+    # #883: another Work omitting tab gets every candidate, never this Work's page.
     missing = act(driver, owner="another-work", action="snapshot")
-    assert missing["error"] == "tab_not_found"
+    assert missing["error"] == "tab_not_found" and "snapshot" not in missing
     assert {tab["id"] for tab in missing["tabs"]} >= {page["tab"]["id"], second[0]}
+    listed = {tab["id"]: tab.get("work_id") for tab in missing["tabs"]}
+    assert listed[page["tab"]["id"]] == "work-tabs"
+    # Chosen from that list, the page is read as any explicit tab.
+    chosen = act(driver, owner="another-work", action="snapshot", tab=page["tab"]["id"])
+    assert chosen["tab"]["id"] == page["tab"]["id"] and "snapshot" in chosen
     closed = act(driver, owner="another-work", action="close", tab=second[0])
     assert closed == {"tab": {"id": second[0], "closed": True}, "events": []}
     gone = act(driver, owner="work-tabs", action="snapshot", tab=second[0])
     assert gone["error"] == "tab_not_found"
+    # An omitted tab and a tab that is gone are told apart.
+    assert gone["message"] != missing["message"]
+    assert second[0] not in {tab["id"] for tab in gone["tabs"]}
+    artifact = Path(__file__).resolve().parents[2] / "test-results" / "tool-intent-873"
+    artifact.mkdir(parents=True, exist_ok=True)
+    (artifact / "browser-tabs.json").write_text(
+        json.dumps(
+            {"omitted_by_another_work": missing, "chosen": chosen["tab"], "closed_tab": gone},
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
 
 # Lease check before every input (C8) --------------------------------------------
