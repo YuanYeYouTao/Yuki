@@ -11,7 +11,7 @@ import os
 import sys
 from pathlib import Path
 
-from yuki_agent_connector.environment import environment_id, isolation, instance_environment
+from yuki_agent_connector.environment import environment_id, instance_environment, isolation
 
 sentinel = Path(sys.argv[1])
 home = Path(sys.argv[2])

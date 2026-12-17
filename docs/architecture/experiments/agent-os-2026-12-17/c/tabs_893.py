@@ -89,7 +89,7 @@ async def scenario(
             if setup is not None:
                 profile = root / "chrome-profile"
                 profile.mkdir()
-                process = subprocess.Popen(
+                process = subprocess.Popen(  # noqa: ASYNC220 - the browser outlives this call
                     [chrome, "--headless=new", "--remote-debugging-port=0",
                      f"--user-data-dir={profile}", "--no-first-run",
                      "--no-default-browser-check", "about:blank"],
@@ -168,7 +168,7 @@ async def scenario(
     return out
 
 
-async def main(destination: str) -> None:
+async def main() -> list[dict[str, Any]]:
     chrome = find_chrome()
     if chrome is None:
         raise SystemExit("Google Chrome is required")
@@ -199,13 +199,18 @@ async def main(destination: str) -> None:
         await scenario("pages_of_two_works", chrome, two_works, report),
         await scenario("connector_restarted", chrome, one, report, restart=True),
     ]
+    return results
+
+
+def write_results(destination: str, results: list[dict[str, Any]]) -> None:
     Path(destination).write_text(json.dumps(results, indent=2, ensure_ascii=False))
+    keys = ("extra_failures", "chosen", "visible_after_calls")
     print(json.dumps(
         [{"scenario": item["scenario"],
-          **{path: {k: item[path].get(k) for k in ("extra_failures", "chosen", "visible_after_calls")}
+          **{path: {k: item[path].get(k) for k in keys}
              for path in ("probe", "read") if item.get(path, {}).get("executed")}}
          for item in results], ensure_ascii=False))
 
 
 if __name__ == "__main__":
-    asyncio.run(main(sys.argv[1]))
+    write_results(sys.argv[1], asyncio.run(main()))
