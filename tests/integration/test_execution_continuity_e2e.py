@@ -224,6 +224,19 @@ def _private_sends(env) -> list[dict[str, Any]]:
     return [params for action, params in env.bot.calls if action == "send_private_msg"]
 
 
+async def test_private_reply_hint_keeps_internal_text_private(database, tmp_path):
+    provider = ScriptedProvider(lambda request: "仅供内部使用的结果")
+    env, harness, _, _ = await _private_scene(database, tmp_path, provider)
+    await harness.processor.handle(_private(env, "在吗？", "reply-hint"), MemorySender())
+    first = provider.requests[0]
+    hint = _runtime_context(first)["reply_hint"]
+    assert "send" in hint and "最终正文" in hint
+    assert _plain(first).index(hint) < _plain(first).index("在吗？")
+    assert not _private_sends(env)
+    assert not await _rows(database, work)
+    RESULTS["private_reply_hint"] = {"hint": hint, "private_sends": len(_private_sends(env))}
+
+
 def _tool_results(request) -> dict[str, Any]:
     results = {}
     for message in request.messages:

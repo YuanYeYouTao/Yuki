@@ -293,6 +293,10 @@ async def test_actual_main_http_separates_host_material_before_final_user_body(
             )
             state = json.loads(state_json)
             assert state["state"] == "no_active_work"
+            assert next(reversed(state)) == "reply_hint"
+            hint = state["reply_hint"]
+            assert "send" in hint and "最终正文" in hint
+            assert joined.count(hint) == 1
             # #566: every prepared runtime context carries the absolute current time.
             shown = re.fullmatch(
                 r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) 星期(.) \(UTC\+8\)",
@@ -328,6 +332,7 @@ async def test_actual_main_http_separates_host_material_before_final_user_body(
                     reader, (await reader.scalars(select(PromptProjectionModel))).one()
                 )
                 assert "<runtime_context>" not in saved.payload_json
+                assert hint not in saved.payload_json
                 assert "CURRENT_MATERIAL_VALUE" not in saved.payload_json
                 assert "cache_breakpoint" not in saved.payload_json
         finally:
@@ -566,6 +571,8 @@ async def test_current_deployment_three_entries_share_full_contract_and_fresh_ma
             assert final_child["state"] == "completed"
             assert final_child["source_json"] == before_child["source_json"]
             assert len(wire) == 4 and "WORKER_CURRENT_INSTRUCTION" in _text(wire[3])
+            assert "reply_hint" in _text(wire[0])
+            assert all("reply_hint" not in _text(body) for body in wire[1:])
             assert sessions[3] == f"yuki:{scope.id}:g{scope.generation}:work:{child_id}"
             assert wire[3]["tools"] == wire[0]["tools"]
             guidance_checks = []

@@ -899,6 +899,9 @@ class ChatService:
                     actor_is_superuser=await self._person_is_superuser(inbound.person_id),
                     runtime_config=runtime_config,
                     origin=turn_origin,
+                    activation_context=lambda: {
+                        "reply_hint": "此处只有 send 能向当前会话发言，最终正文仅供内部使用。"
+                    },
                     turn_token=turn_token,
                     turn_snapshot=turn_snapshot,
                     visible_event_ids=visible_event_ids,

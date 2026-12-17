@@ -920,11 +920,11 @@ class TurnExecution:
             replace(message, content="\n\n" + (message.content or "") + "\n\n") for message in host
         )
         state = await control.runtime_state() if control is not None else {}
-        if self.runtime.activation_context is not None:
-            state.update(self.runtime.activation_context())
         participation = await self._participation_context(0)
         if participation:
             state["participation"] = participation
+        if self.runtime.activation_context is not None:
+            state.update(self.runtime.activation_context())
         runtime = self._runtime_message(state)
         fork = None
         if layout is not None:
