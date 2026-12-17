@@ -428,9 +428,13 @@ def compacted_transcript(state: dict[str, Any]) -> TurnTranscript:
             render_context_checkpoint(state["response"], public["coverage"]),
             *FrozenFragments.load(public["items"]).messages(),
         )
-        result = TurnTranscript((*public_prefix, *messages[public["public_count"] :]))
         layout = state.get("layout")
-        if layout is not None:
+        if layout is None:
+            result = TurnTranscript((*public_prefix, *messages[public["public_count"] :]))
+        else:
+            # A private fork can interleave chat and Work blocks. public_count
+            # is an offset in the canonical composition, not the physical input.
+            result = TurnTranscript(())
             original_layout = decode_transcript(layout["public"]).request().messages
             result.finalize_initial(
                 (*public_prefix, *original_layout[public["public_count"] :]),

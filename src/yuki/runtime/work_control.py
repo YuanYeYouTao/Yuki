@@ -736,16 +736,8 @@ class WorkControl:
         if self.current is None:
             self.known_effects = []
         else:
-            recent = await self.repository.effect_evidence(
-                self.lease,
-                self.current["id"],
-                limit=64,
-            )
-            unresolved = await self.repository.effect_evidence(
-                self.lease, self.current["id"], only_unresolved=True
-            )
-            self.known_effects = list(
-                {item["effect_key"]: item for item in [*recent, *unresolved]}.values()
+            self.known_effects, _ = await self.repository.effect_window(
+                self.lease, self.current["id"], limit=64
             )
 
     async def reconcile_completed_children(self) -> None:  # noqa: C901

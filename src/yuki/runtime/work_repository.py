@@ -56,6 +56,7 @@ from yuki.runtime.work_schema_v1 import (
 )
 from yuki.runtime.work_source import AutomationWorkSource, SelfWorkSource, WorkSource
 from yuki.runtime.work_wait_schema import waits
+from yuki.time.formatting import view_moment
 
 TERMINAL = frozenset({"completed", "failed", "cancelled"})
 
@@ -1089,6 +1090,8 @@ class WorkRepository:
                 )
             ):
                 raise WorkConflict("work_context_note_source_changed")
+            # Keep the write time outside the payload checked on same-call replay.
+            saved_at = time.time()
             row = (
                 (
                     await session.execute(
@@ -1108,9 +1111,13 @@ class WorkRepository:
                         )
                         .values(
                             checkpoint_json=func.json_set(
-                                work.c.checkpoint_json, "$.context_note", func.json(encoded)
+                                work.c.checkpoint_json,
+                                "$.context_note",
+                                func.json(encoded),
+                                "$.context_note.saved_at",
+                                saved_at,
                             ),
-                            updated=time.time(),
+                            updated=saved_at,
                         )
                         .returning(work)
                     )
@@ -2364,6 +2371,35 @@ class WorkRepository:
         limit: int | None = None,
     ) -> list[dict[str, Any]]:
         """Exact durable facts; callers must not use a presentation page as completeness."""
+        async with self.database.read_session() as reader:
+            await self._assert_lease_readonly(reader, lease)
+            return await self._read_effect_evidence(
+                reader, identity, only_unresolved=only_unresolved, limit=limit
+            )
+
+    async def effect_window(
+        self, lease: WorkLease, identity: str, *, limit: int
+    ) -> tuple[list[dict[str, Any]], set[str]]:
+        """Read recent and unresolved facts at the same point in a child's settlement."""
+        async with self.database.read_session() as reader:
+            await self._assert_lease_readonly(reader, lease)
+            recent = await self._read_effect_evidence(reader, identity, limit=limit)
+            unresolved = await self._read_effect_evidence(reader, identity, only_unresolved=True)
+        window = {item["effect_key"]: item for item in recent}
+        pending = {item["effect_key"]: item for item in unresolved}
+        window.update(pending)
+        return list(window.values()), set(pending)
+
+    async def _read_effect_evidence(
+        self,
+        reader: AsyncSession,
+        identity: str,
+        *,
+        only_unresolved: bool = False,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        from yuki.runtime.effect_outcomes import historical_evidence
+
         scope = [self._effect_scope(identity)]
         if only_unresolved:
             scope.append(UNRESOLVED_EFFECT)
@@ -2373,46 +2409,47 @@ class WorkRepository:
             effects.c.state,
             effects.c.kind,
             effects.c.receipt_json,
+            effects.c.created,
+            effects.c.updated,
         )
         newest = (effects.c.updated.desc(), effects.c.effect_key.desc())
         result: list[dict[str, Any]] = []
         cursor = ""
-        async with self.database.read_session() as session:
-            if not await session.scalar(
-                select(self._lease_table(lease).c.fence).where(self._fence(lease))
-            ):
-                raise WorkConflict("work_activation_obsolete")
-            while True:
-                if limit is not None:
-                    # Rank keys on the covering index; read only the ranked receipts.
-                    ranked = (
-                        select(effects.c.effect_key)
-                        .where(*scope)
-                        .order_by(*newest)
-                        .limit(limit)
-                        .correlate(None)
-                    )
-                    query = facts.where(effects.c.effect_key.in_(ranked)).order_by(*newest)
-                else:
-                    query = (
-                        facts.where(*scope, effects.c.effect_key > cursor)
-                        .order_by(effects.c.effect_key)
-                        .limit(128)
-                    )
-                rows = (await session.execute(query)).mappings().all()
-                if not rows:
-                    break
-                for row in rows:
-                    from yuki.runtime.effect_outcomes import historical_evidence
-
-                    outcome = historical_evidence(
-                        json.loads(row["receipt_json"]), state=row["state"], kind=row["kind"]
-                    )
-                    outcome.update(effect_key=row["effect_key"], work_id=row["work_id"])
-                    result.append(outcome)
-                cursor = rows[-1]["effect_key"]
-                if limit is not None:
-                    break
+        while True:
+            if limit is not None:
+                # Rank keys on the covering index; read only the ranked receipts.
+                ranked = (
+                    select(effects.c.effect_key)
+                    .where(*scope)
+                    .order_by(*newest)
+                    .limit(limit)
+                    .correlate(None)
+                )
+                query = facts.where(effects.c.effect_key.in_(ranked)).order_by(*newest)
+            else:
+                query = (
+                    facts.where(*scope, effects.c.effect_key > cursor)
+                    .order_by(effects.c.effect_key)
+                    .limit(128)
+                )
+            rows = (await reader.execute(query)).mappings().all()
+            if not rows:
+                break
+            for row in rows:
+                outcome = historical_evidence(
+                    json.loads(row["receipt_json"]), state=row["state"], kind=row["kind"]
+                )
+                # The row's own times: when the call was registered and last changed.
+                outcome.update(
+                    effect_key=row["effect_key"],
+                    work_id=row["work_id"],
+                    created=view_moment(row["created"]),
+                    updated=view_moment(row["updated"]),
+                )
+                result.append(outcome)
+            cursor = rows[-1]["effect_key"]
+            if limit is not None:
+                break
         return result
 
     async def resolve_terminal_receipt(

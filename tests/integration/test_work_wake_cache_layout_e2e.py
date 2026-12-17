@@ -1,7 +1,23 @@
-"""Work 唤醒首请求的缓存布局：离线复现实验与对照（#845，保留现行布局）。
+"""Work 唤醒首请求的缓存布局：真实分块请求与 #845 离线对照。
+
+分块接续失败清单（先于本次适配）：
+* W1  记录布局时丢了分叉点，H、稳定材料、X、动态段、触发和追加输入不符合实际 HTTP 顺序；
+      为调整缓存断点修改了公共原件，或 X 抢走 H 的断点。
+* W2  分块重组丢失或重复真实回执，较早回执混入未决段，未决集合、已结次序或状态与数据库不符；
+      不能靠从数据库补进缺失项让测试通过。
+* W3  动态段遗漏未结束子项、错误地列出已结束子项或混入另一棵树；冷重放只比较了旧版合成材料。
+      同一快照只改时钟时，工作材料跟着一起变化，或发送时仍沿用上次激活的时间。
+* W4  把离线还原的单块基线误当成实际发送或拿它和真实链尾相比；原有单变量对照失效。
+* W5  多次穿插时丢掉中间的 X，或把新批次挪到已经读过的旧聊天前。多条材料可以共用
+      一个公共位置；两次追加的聊天之间也可以恰好有一批回执，最后一批之后仍可追加聊天。
+* W6  多个插入位置让 H 的断点跟着新聊天移动，旧聊天断点丢失、重复，稳定材料末尾
+      丢失断点，或修改了逻辑公共历史。消息比较默认不核对断点，必须单独核实。
+
+下文 cur 与各变体沿用 12-15 对照口径，从实际传出的材料还原旧版单块顺序。
+physical、prev_close、L0、L8 与 HTTP 校验使用当次真实请求。
 
 依据 issue #845 第 4 条与 docs/architecture/Yuki-Agent操作系统与自主接续任务书-2026-12-15.md
-§4 第 3 条。唯一的 src 改动是 F11：start_subtask 回执不再强设 pending。
+§4 第 3 条。当时唯一的 src 改动是 F11：start_subtask 回执不再强设 pending。
 结论见 docs/architecture/Yuki-Work唤醒首请求缓存布局实验-2026-12-15.md。
 
 Main、Work、内建工作者、Social、WorkScheduler、Gemini 与 Responses 生产适配器、执行器、
@@ -41,7 +57,7 @@ responses 的 input 项表示。
 a1 运行资料整块后置；a2 只把 current_time 移到末尾；b 证据按稳定键升序，分 effect_key、
 创建时间（窗口 32）和创建时间（不设上限）；c 只带与同根上次不同的证据项；d 删重复投影，
 分别删与未观察轮同 effect_key 的证据项、删与根相同的 work_id 字段、两者都删。
-四种布局与回执窗口策略分开比，分别是现行、仅移动态材料、工作期间固定会话公共前缀、逐根保留
+四种布局与回执窗口策略分开比，分别是旧版、仅移动态材料、工作期间固定会话公共前缀、逐根保留
 公共边界。后两种装配为 H、当前 Work 稳定材料与已结算回执、边界后可见新聊天 X（原序、恰好
 一次）、未决回执、未读工具结果、时间、本次触发。旧 H 逐字节仍是当前公共投影的前缀时才复用，
 否则用最新合法组合。另记两行组合，不计入四种布局：逐根边界＋已结算回执按创建时间升序，
@@ -142,7 +158,7 @@ R5 补充对照（issue 未完成项：仅后置高频变化字段、相同回�
       R5a5 前提不成立：没有一次唤醒 L_dyn_b 与 L_dyn 不同（排序从未起作用），没有一次唤醒
            L_dyn_b 与 L_root_b 不同（X 从未后移），或没有不含 X 的唤醒，即控制对什么也没量到。
 * c_required 即 c_changed 再带回必需项：与同根上一首请求不同的证据项，加全部未决项与同一
-      快照全量回执中 (updated, effect_key) 最新的一项，保持现行证据次序，材料头、U、补充
+      快照全量回执中 (updated, effect_key) 最新的一项，保持旧版证据次序，材料头、U、补充
       要求、触发、本轮输入都不动。只取本快照的现行事实，不引入过期回执或新存储。失败情形：
       R5c1 c_changed→c_required 或 c_required→cur 不是只增删证据项（段序列变化，或小者不是大者
            证据键序列的有序子列）；
@@ -153,11 +169,11 @@ R5 补充对照（issue 未完成项：仅后置高频变化字段、相同回�
       X 恰好一次）。c_changed 的丢失照常只记录。R5a1、R5a2、R5c1 计入 R1b 的单变量核对。
 * R5w 窗口回执缺失与“丢必需项”分开记：每个变体逐次记 window_receipt_missing（本快照窗口内
       回执的键不在请求中的条数），summary 记 wakes_missing_window_receipts。它只是测量，不并入
-      losses，R5x 不因此放宽。以下任一即失败：现行 cur 在任一唤醒有窗口回执缺失（测量失效）；
+      losses，R5x 不因此放宽。以下任一即失败：旧版 cur 在任一唤醒有窗口回执缺失（测量失效）；
       c_changed 或 c_required 任一唤醒的缺失数不等于该唤醒省略且键未在本请求他处出现的条数。
-* 产物 review.R5c 逐次记带回与省略的条数、比 c_changed 多带回的条数、相对现行省下的规范化
+* 产物 review.R5c 逐次记带回与省略的条数、比 c_changed 多带回的条数、相对旧版省下的规范化
       字节、被省略项的键是否仍经 U 等出现在本请求中、上一首请求是否在另一条链；summary 旁的
-      controls 记每个控制对的 ΔT、ΔA。c 判定“变化”比的是同根上一份未经删减的基线（现行首请求的
+      controls 记每个控制对的 ΔT、ΔA。c 判定“变化”比的是同根上一份未经删减的基线（还原旧版首请求的
       材料），不是上一次删减后的请求，所以不能假定被省略项曾出现在任何已发的删减请求里；本请求
       看不到它们的状态与证据。模型不靠它们能否完成工作、判定“与上次不同”所需的额外查询及其代价
       都没有实测。字节是本地代理，不是付费；只写入产物，不设阈值，不据此声称可以无代价删历史。
@@ -276,16 +292,30 @@ NOTE_MARK = "PRIVATE_NOTE_A keep the vendor quote private"
 SUPPLEMENT = "SUPPLEMENT_A also compare the shipping fee"
 PUBLIC_CHECKPOINT = "PUBLIC_CHECKPOINT: the earlier shared discussion is summarised."
 EXECUTION_CHECKPOINT = "EXECUTION_CHECKPOINT: unexpected in this experiment."
-PRIVATE = ("work_current_material", "work_unobserved_tool_round", NOTE_MARK)
+PRIVATE = (
+    "work_current_material",
+    "work_unobserved_tool_round",
+    "work_receipts",
+    "work_live",
+    NOTE_MARK,
+)
 RUN = "00000000-0000-4000-8000-000000000845"
 HOLD = "startA-hold"
 HOLD_RUN = "00000000-0000-4000-8000-000000000846"
 ENDED = frozenset({"completed", "failed", "cancelled"})
 OTHER = "30001"
 CHILDREN = range(1, 6)
-UNROUND = '{"kind": "work_unobserved_tool_round"'
-MATERIAL = '{"kind": "work_current_material"'
+WORK_PARTS = {
+    "work_unobserved_tool_round": "unobserved_round",
+    "work_current_material": "material",
+    "work_checkpoint": "checkpoint",
+    "work_receipts": "receipts",
+    "work_judgment": "judgment",
+    "work_live": "live",
+}
+STABLE = {"material", "checkpoint", "receipts", "judgment"}
 VARIANTS = (
+    "physical",
     "cur",
     "a1",
     "a2",
@@ -306,6 +336,18 @@ VARIANTS = (
     "e_no_unfinished_ids",
 )
 BOUNDARY = ("L_fix", "L_root", "L_root_b", "L_root_b_all")
+
+
+def _source_patch_sha256() -> str:
+    """Tracked patch, followed by each untracked source path, NUL and its SHA-256."""
+    digest = hashlib.sha256(subprocess.check_output(["git", "diff", "HEAD", "--", "src"], cwd=ROOT))
+    paths = subprocess.check_output(
+        ["git", "ls-files", "--others", "--exclude-standard", "-z", "--", "src"], cwd=ROOT
+    )
+    for path in paths.split(b"\0")[:-1]:
+        digest.update(path + b"\0")
+        digest.update(hashlib.sha256((ROOT / path.decode()).read_bytes()).digest())
+    return digest.hexdigest()
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -346,12 +388,12 @@ def _write_artifact():
                 "source_revision": subprocess.check_output(
                     ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
                 ).strip(),
-                "source_patch_sha256": hashlib.sha256(
-                    subprocess.check_output(["git", "diff", "HEAD", "--", "src"], cwd=ROOT)
-                ).hexdigest(),
+                "source_patch_sha256": _source_patch_sha256(),
                 "unit": "UTF-8 bytes of Host message content / of sorted-key JSON per wire unit",
                 "metric_scope": "local proxies over normalized items; not upstream cache hits, "
                 "model quality or spend",
+                "layout_scope": "physical, prev_close and cold replay use sent requests; "
+                "cur reconstructs the pre-split baseline for offline comparisons",
                 "scenarios_passed": passed,
                 "scenarios_failed": failed,
                 "scenarios_missing": missing,
@@ -412,6 +454,7 @@ class Story:
         self.sent: list[dict[str, Any]] = []
         self.raw: list[bytes] = []
         self.layouts: dict[str, tuple[tuple[ChatMessage, ...], ...]] = {}
+        self.forks: dict[str, tuple[int, ...] | None] = {}
         self.evidence: list[dict[str, Any]] = []
         self.roots: dict[str, str] = {}
         self.children: dict[int, str] = {}
@@ -432,15 +475,18 @@ class Story:
         monkeypatch.setattr("yuki.services.turn_execution.datetime", VirtualClock)
         finalize = TurnTranscript.finalize_initial
 
-        def capture(transcript, public, host, current_inputs):
+        def capture(transcript, public, host, current_inputs, *, fork=None):
             self.layouts[transcript.chain_id] = (public, host, current_inputs)
-            return finalize(transcript, public, host, current_inputs)
+            self.forks[transcript.chain_id] = fork
+            markers = [m.cache_breakpoint for m in public]
+            finalize(transcript, public, host, current_inputs, fork=fork)
+            assert [m.cache_breakpoint for m in public] == markers
 
         monkeypatch.setattr(TurnTranscript, "finalize_initial", capture)
         evidence = WorkSession.execution_evidence
 
         async def record(session):
-            window = await evidence(session)
+            window, pending_keys = await evidence(session)
             repository = session.control.repository
             identity = session.control.current["id"]
             lease = session.control.lease
@@ -468,6 +514,7 @@ class Story:
             while frontier:
                 frontier = [row.id for row in tree if row.parent_work_id in frontier]
                 below += [row.id for row in tree if row.id in frontier and row.state not in ENDED]
+            assert pending_keys == {item["effect_key"] for item in pending}
             self.evidence.append(
                 {
                     "work_id": identity,
@@ -482,7 +529,7 @@ class Story:
                     "unfinished": below,
                 }
             )
-            return window
+            return window, pending_keys
 
         monkeypatch.setattr(WorkSession, "execution_evidence", record)
 
@@ -712,20 +759,49 @@ def _parts(layout) -> list[tuple[str, ChatMessage]]:
             name == "system" for name, _ in parts
         )
         parts.append(("system" if system else "history", message))
-    for index, message in enumerate(host):
+    for message in host:
         content = (message.content or "").lstrip()
-        name = (
-            "runtime_context"
-            if index == 0 and content.startswith("<runtime_context>")
-            else "unobserved_round"
-            if content.startswith(UNROUND)
-            else "material"
-            if content.startswith(MATERIAL)
-            else "host_other"
-        )
+        name = "host_other"
+        if content.startswith("<runtime_context>"):
+            name = "runtime_context"
+        elif content.startswith('{"kind"'):
+            name = WORK_PARTS.get(json.loads(content)["kind"], name)
         parts.append((name, message))
     parts.append(("trigger", public[-1]))
     parts.extend(("current_input", message) for message in current)
+    return parts
+
+
+def _physical_parts(story, request, layout):
+    """Independently reconstruct the physical order and markers from the canonical split."""
+    parts = _parts(layout)
+    fork = story.forks[request.request_chain_id]
+    if fork is not None:
+        public, _, _ = layout
+        end = len(public) - 1
+        assert fork and fork == tuple(sorted(fork)) and 0 <= fork[0] <= fork[-1] <= end
+        stable = parts[end : end + len(fork)]
+        names = [n for n, _ in stable]
+        assert names[0] == "material"
+        assert names == [n for n, _ in parts if n in STABLE]
+        assert [i for i, (_, m) in enumerate(stable) if m.cache_breakpoint] == [len(stable) - 1]
+        # Independently group stable items by gaps between canonical public messages.
+        gaps = [[] for _ in range(end + 1)]
+        for position, part in zip(fork, stable, strict=True):
+            gaps[position].append(part)
+        h = fork[0]
+        last = next((i for i in reversed(range(h)) if public[i].role == "user"), None)
+        history = []
+        for i, (name, m) in enumerate(parts[:end]):
+            history.extend(gaps[i])
+            if m.role == "user":
+                m = replace(m, cache_breakpoint=i == last)
+            history.append((name if i < h else "x_chat", m))
+        parts = [*history, *gaps[end], *parts[end + len(fork) :]]
+    expected = tuple(m for _, m in parts)
+    assert request.messages == expected
+    # ChatMessage excludes breakpoints from dataclass equality.
+    assert [m.cache_breakpoint for m in request.messages] == [m.cache_breakpoint for m in expected]
     return parts
 
 
@@ -736,6 +812,68 @@ def _material(parts) -> dict[str, Any] | None:
 
 def _material_message(message: ChatMessage, value: dict[str, Any]) -> ChatMessage:
     return replace(message, content="\n\n" + json.dumps(value, ensure_ascii=False) + "\n\n")
+
+
+def _live(parts):
+    blocks = [json.loads(m.content) for name, m in parts if name == "live"]
+    assert len(blocks) <= 1
+    return blocks[0] if blocks else {}
+
+
+def _legacy_parts(layout, material, record):
+    """Undo only the split for the #845 controls. Never fill in evidence from the DB."""
+    public, _, current = layout
+    parts = _parts(layout)
+    live = _live(parts)
+    settled = _items(parts, {"receipts"})
+    pending = live.get("execution_evidence", [])
+    by_key = {item["effect_key"]: item for item in [*settled, *pending]}
+    assert len(by_key) == len(settled) + len(pending)
+    assert set(by_key) == set(record["window"])
+    unresolved = set(record["pending"])
+    assert [item["effect_key"] for item in pending] == [
+        k for k in record["window"] if k in unresolved
+    ]
+    # Settled order is a layout choice; each receipt still carries its own times.
+    assert {item["effect_key"] for item in settled} == by_key.keys() - unresolved
+    assert (
+        not {
+            "execution_evidence",
+            "unfinished_subtask_ids",
+            "task_material",
+            "context_note",
+        }
+        & material.keys()
+    )
+    (checkpoint,) = [json.loads(m.content) for n, m in parts if n == "checkpoint"]
+    (judgment,) = [json.loads(m.content) for n, m in parts if n == "judgment"]
+    value = {}
+    for key, field in material.items():
+        value[key] = field
+        if key == "work_id":
+            value["task_material"] = checkpoint["task_material"]
+        if key == "original_request":
+            value["context_note"] = judgment["context_note"]
+        if key == "original_inputs" and "open_inputs" in live:
+            value["open_inputs"] = live["open_inputs"]
+            value["open_inputs_instruction"] = live["open_inputs_instruction"]
+    instruction = value.pop("instruction")
+    # Recreate the former query order independently of the captured list (R4e):
+    # newest 32 by (updated, key), then the remaining unresolved keys in key order.
+    recent = sorted(by_key, key=lambda k: (record["times"][k][1], k), reverse=True)[:32]
+    original = [*recent, *sorted(by_key.keys() - set(recent))]
+    value["execution_evidence"] = [by_key[key] for key in original]
+    if "unfinished_subtask_ids" in live:
+        value["unfinished_subtask_ids"] = live["unfinished_subtask_ids"]
+    value["instruction"] = instruction
+    (base,) = [m for n, m in parts if n == "material"]
+    (runtime,) = [m for n, m in parts if n == "runtime_context"]
+    host = (
+        runtime,
+        *(m for n, m in parts if n in {"host_other", "unobserved_round"}),
+        _material_message(replace(base, cache_breakpoint=False), value),
+    )
+    return _parts((public, host, current))
 
 
 def _material_pieces(content: str) -> list[tuple[str, int, int]]:
@@ -800,7 +938,7 @@ def _host_prefix(a, b) -> dict[str, Any]:
             segment=name,
             index=position,
         )
-        if name == "material":
+        if name == "material" and "execution_evidence" in json.loads(left.content):
             for piece, begin, end in _material_pieces(left.content or ""):
                 if begin <= first["offset"] < end or piece == "material.tail":
                     first.update(piece=piece, piece_offset=first["offset"] - begin)
@@ -911,12 +1049,9 @@ def _captures(story: Story, roots: dict[str, str]) -> list[dict[str, Any]]:
         if layout is None or chain in seen or oracle(request) != "main":
             continue
         seen.add(chain)
-        public, host, current = layout
-        # F10 precondition: the captured split is exactly the request that was sent.
-        assert request.messages == (*public[:-1], *host, public[-1], *current), index
-        parts = _parts(layout)
+        physical = _physical_parts(story, request, layout)
         label = story.labels[index]
-        material = _material(parts)
+        material = _material(physical)
         root = (
             label
             if label.startswith("child")
@@ -930,6 +1065,7 @@ def _captures(story: Story, roots: dict[str, str]) -> list[dict[str, Any]]:
         # R4e: this Work's last snapshot taken before this request was sent.
         before = [r for r in story.evidence if r["sent"] <= index]
         record = [r for r in before if r["work_id"] == material["work_id"]][-1] if wake else None
+        parts = _legacy_parts(layout, material, record) if wake else physical
         out.append(
             {
                 "index": index,
@@ -938,8 +1074,10 @@ def _captures(story: Story, roots: dict[str, str]) -> list[dict[str, Any]]:
                 "wake": wake,
                 "request": request,
                 "body": item["body"],
+                "physical": physical,
+                "fork": story.forks[chain],
                 "parts": parts,
-                "material": material,
+                "material": _material(parts),
                 "record": record,
             }
         )
@@ -1131,7 +1269,8 @@ async def _analyse(story: Story, scenarios: dict[str, list[str]]) -> dict[str, A
     checks: dict[str, Any] = {}
     # F10: offline serialization equals what the production adapter sent.
     checks["offline_serialization_matches_wire"] = all(
-        serializer.units(c["request"], c["request"].messages) == _wire_units(story.kind, c["body"])
+        serializer.units(c["request"], [m for _, m in c["physical"]])
+        == _wire_units(story.kind, c["body"])
         for c in caps
     )
     # F6: one tool declaration digest across Main (non-worker) requests.
@@ -1144,7 +1283,7 @@ async def _analyse(story: Story, scenarios: dict[str, list[str]]) -> dict[str, A
     # F7: no private material in any public history or plain chat request.
     leaks = []
     for c in caps:
-        history = _text(m for n, m in c["parts"] if n == "history")
+        history = _text(m for n, m in c["physical"] if n in {"history", "x_chat"})
         if any(marker in history for marker in PRIVATE):
             leaks.append(c["label"])
         if c["root"] is None and any(marker in _text(c["request"].messages) for marker in PRIVATE):
@@ -1179,15 +1318,18 @@ async def _analyse(story: Story, scenarios: dict[str, list[str]]) -> dict[str, A
             (p for p in reversed(caps[:position]) if p["root"] == c["root"] and c["root"]), None
         )
         for name in VARIANTS:
-            parts = _variant(name, c, previous, state)
-            units = serializer.units(c["request"], [m for _, m in parts])
+            if name == "physical":
+                parts, units = c["physical"], _wire_units(story.kind, c["body"])
+            else:
+                parts = _variant(name, c, previous, state)
+                units = serializer.units(c["request"], [m for _, m in parts])
             transformed[name].append((parts, units))
         if not c["wake"]:
             continue
         before = caps.index(previous) if previous is not None else None
         record = c["record"]
         text = _text(c["request"].messages)
-        unobserved = _unobserved_calls(c["parts"])
+        unobserved = _unobserved_calls(c["physical"])
         receipts = {item["effect_key"] for item in record["all"]}
         invariants = {
             "F1_pending_present": all(key in text for key in record["pending"]),
@@ -1201,6 +1343,8 @@ async def _analyse(story: Story, scenarios: dict[str, list[str]]) -> dict[str, A
                 for call_id, key in unobserved
             ),
             "F7_history_private_free": c["label"] not in leaks,
+            "W1_public_projection_preserved": _pairs(p for p in c["physical"] if p[0] in SHARED)
+            == _pairs(p for p in c["parts"] if p[0] in SHARED),
         }
         closing = None
         if previous is not None:
@@ -1246,6 +1390,7 @@ async def _analyse(story: Story, scenarios: dict[str, list[str]]) -> dict[str, A
             )
             if name in BOUNDARY:
                 row["boundary_reused"] = state["valid"][(name, c["label"])]
+            if name in BOUNDARY or name == "physical":
                 row["x_chat_bytes"] = sum(
                     len((m.content or "").encode()) for n, m in parts if n == "x_chat"
                 )
@@ -1258,6 +1403,14 @@ async def _analyse(story: Story, scenarios: dict[str, list[str]]) -> dict[str, A
                 row["material_prefix_bytes"] = _common(mine.encode(), theirs.encode())
             variants[name] = row
         evidence = c["material"]["execution_evidence"]
+        actual, wire = transformed["physical"][position]
+        live = _live(actual)
+        variants["physical"].update(
+            fork=c["fork"],
+            settled_in_blocks=len(_items(actual, {"receipts"})),
+            pending=len(live.get("execution_evidence", [])),
+            unfinished=len(live.get("unfinished_subtask_ids", [])),
+        )
         entry = {
             "label": c["label"],
             "root": c["root"],
@@ -1276,7 +1429,8 @@ async def _analyse(story: Story, scenarios: dict[str, list[str]]) -> dict[str, A
                     for i in story.children.values()
                 ),
             },
-            "segments": _segments(c["parts"]),
+            "segments": _segments(actual),
+            "legacy_segments": _segments(c["parts"]),
             "evidence_bytes": [len(json.dumps(i, ensure_ascii=False).encode()) for i in evidence],
             "evidence_alignment": _alignment(evidence, previous),
             "material_keys_changed": sorted(
@@ -1291,20 +1445,20 @@ async def _analyse(story: Story, scenarios: dict[str, list[str]]) -> dict[str, A
         }
         if closing is not None:
             # The closing request's own messages, named after the first request's segments.
-            names = [n for n, _ in previous["parts"]]
+            names = [n for n, _ in previous["physical"]]
             closing_parts = [
                 (names[i] if i < len(names) else "appended", m)
                 for i, m in enumerate(closing["request"].messages)
             ]
             entry["prev_close"] = {
-                "host": _host_prefix(c["parts"], closing_parts),
+                "host": _host_prefix(actual, closing_parts),
                 "wire": _wire_prefix(
-                    _wire_units(story.kind, c["body"]),
+                    wire,
                     _wire_units(story.kind, closing["body"]),
-                    c["parts"],
+                    actual,
                 ),
                 "messages_extend_first_request": closing["request"].messages[
-                    : len(previous["parts"])
+                    : len(previous["physical"])
                 ]
                 == previous["request"].messages,
             }
@@ -1616,7 +1770,7 @@ def _r5(caps, transformed) -> dict[str, Any]:
             and any(r["restored_over_c_changed"] for r in rows.values()),
             "window_measure_mismatch": window_mismatch,
             "scope": "change is judged against the previous untrimmed same-root baseline "
-            "(the current layout's first request), not against a previously trimmed request; "
+            "(the reconstructed request), not against a previously trimmed request; "
             "an omitted receipt may never have been in any trimmed request sent. Its state "
             "and evidence are absent here. Whether the model works without them, and the "
             "extra lookup needed to know what changed, were not measured. Bytes are local "
@@ -1758,8 +1912,9 @@ def _r7(story: Story, caps) -> dict[str, Any]:
         record = c["record"]
         truth = record["unfinished"]
         # Presence is the key itself: an explicit null or [] with no truth still fails.
-        present = "unfinished_subtask_ids" in c["material"]
-        listed = c["material"].get("unfinished_subtask_ids") if present else None
+        live = _live(c["physical"])
+        present = "unfinished_subtask_ids" in live
+        listed = live.get("unfinished_subtask_ids")
         valid = isinstance(listed, list) and bool(listed)
         tools = _tools(record)
         started = sum(tools[key] == "start_subtask" for key in record["pending"])
@@ -2022,7 +2177,8 @@ async def test_wake_first_request_layout_story(database, tmp_path, kind, monkeyp
             "appended_messages": len(woken.messages) - len(first.messages),
         },
         prev_close_equals_prev_root=all(
-            w["prev_close"]["host"]["bytes"] == w["variants"]["cur"]["prev_root"]["host"]["bytes"]
+            w["prev_close"]["host"]["bytes"]
+            == w["variants"]["physical"]["prev_root"]["host"]["bytes"]
             for w in analysis["wakes"]
             if "prev_close" in w
         ),
@@ -2212,7 +2368,8 @@ async def _replay_from(story: Story, snapshot: Path, label: str, hours: float, *
         )
         item = story.wire.sent[index]
         layout = story.layouts[item["request"].request_chain_id]
-        return {"raw": story.raw[raw + index], "parts": _parts(layout), "body": item["body"]}
+        physical = _physical_parts(story, item["request"], layout)
+        return {"raw": story.raw[raw + index], "parts": physical, "body": item["body"]}
     finally:
         await story.close()
         await story.database.close()
@@ -2257,13 +2414,25 @@ async def test_identical_snapshot_replays_are_byte_identical(database, tmp_path,
     run["scenarios"]["L0_identical_replay"] = (
         result["raw_body_sha256_equal"] and result["host_equal"]
     )
+    changed = [
+        (name, before, after)
+        for (name, before), (_, after) in zip(same["parts"], later["parts"], strict=True)
+        if before != after
+    ]
+    result["clock_plus_one_minute"]["changed_segments"] = [name for name, _, _ in changed]
+    run["scenarios"]["L0_only_clock_changes"] = (
+        result["clock_plus_one_minute"]["changed_segments"] == ["runtime_context"]
+        and _runtime_split(changed[0][1])[0] == _runtime_split(changed[0][2])[0]
+        and units[1] != units[2]
+    )
     # R7f: the replayed material names exactly the five subtasks (compared in memory only).
-    listed = (_material(same["parts"]) or {}).get("unfinished_subtask_ids")
+    listed = _live(same["parts"]).get("unfinished_subtask_ids")
     result["unfinished_subtask_ids_count"] = len(listed) if isinstance(listed, list) else None
     run["scenarios"]["R7f_replay_unfinished_subtask_ids"] = isinstance(listed, list) and sorted(
         listed
     ) == sorted(story.children.values())
     assert run["scenarios"]["L0_identical_replay"], result
+    assert run["scenarios"]["L0_only_clock_changes"], result
     assert run["scenarios"]["R7f_replay_unfinished_subtask_ids"], result
 
 
@@ -2342,6 +2511,41 @@ def _fixture(name: str, ok: bool) -> None:
     RESULTS.setdefault("fixtures", {"scenarios": {}})["scenarios"][f"review:{name}"] = ok
 
 
+def test_receipt_between_two_public_updates():
+    """W5/W6: two old stable blocks, X1, a new batch, X2, another batch, X3."""
+    system = ChatMessage("system", "S")
+    head, x1, x2, trigger, followup = [ChatMessage("user", s) for s in ("H", "X1", "X2", "T", "I")]
+    x3 = ChatMessage("user", "X3", cache_breakpoint=True)
+    public = (system, head, x1, x2, x3, trigger)
+    material = ChatMessage("user", '{"kind":"work_current_material"}')
+    a, b, c = [
+        ChatMessage(
+            "user",
+            json.dumps({"kind": "work_receipts", "execution_evidence": [{"effect_key": key}]}),
+            cache_breakpoint=key == "c",
+        )
+        for key in ("a", "b", "c")
+    ]
+    runtime = ChatMessage("user", "<runtime_context>\n{}\n</runtime_context>")
+    layout = (public, (material, a, b, c, runtime), (followup,))
+    fork = (2, 2, 3, 4)
+    transcript = TurnTranscript(public)
+    transcript.finalize_initial(*layout, fork=fork)
+    actual = transcript.request().messages
+    expected = (system, head, material, a, x1, b, x2, c, x3, runtime, trigger, followup)
+    marked = [m for m in actual if m.cache_breakpoint]
+    ok = (
+        actual == expected
+        and marked == [head, c]
+        and [m for m in public if m.cache_breakpoint] == [x3]
+    )
+    _fixture("W5_W6_receipts_between_updates", ok)
+    assert ok, (actual, marked)
+    request = ChatRequest(messages=actual, request_chain_id="example")
+    parts = _physical_parts(SimpleNamespace(forks={"example": fork}), request, layout)
+    assert [m for name, m in parts if name == "x_chat"] == [x1, x2, x3]
+
+
 CLOCK = '<runtime_context>\n{"current_time":"2026-12-15T09:00:00+08:00","mode":"work"}'
 TOKEN = '{"run_id":"' + "a" * 48 + "%s" + '","state":"running"}'
 
@@ -2409,19 +2613,35 @@ def test_review_r4a_latest_is_judged_outside_the_window():
 
 def test_review_r4e_capture_takes_its_own_snapshot():
     """R4e: two snapshots with the same key list; the capture belongs to the earlier one."""
-    material = {
-        "kind": "work_current_material",
-        "work_id": "W",
+    material = {"kind": "work_current_material", "work_id": "W", "instruction": "continue"}
+    checkpoint = {"kind": "work_checkpoint", "task_material": {}}
+    judgment = {"kind": "work_judgment", "context_note": None}
+    live = {
+        "kind": "work_live",
         "execution_evidence": [{"effect_key": "k1", "status": "running"}],
     }
     system, trigger = ChatMessage("system", "S"), ChatMessage("user", "wake")
-    host = (ChatMessage("user", "\n\n" + json.dumps(material) + "\n\n"),)
+    host = (
+        ChatMessage("user", json.dumps(material)),
+        ChatMessage("user", json.dumps(checkpoint)),
+        ChatMessage("user", json.dumps(judgment), cache_breakpoint=True),
+        ChatMessage("user", json.dumps(live)),
+        ChatMessage("user", "<runtime_context>\n{}\n</runtime_context>"),
+    )
     request = ChatRequest(messages=(system, *host, trigger), request_chain_id="c1")
-    earlier = {"work_id": "W", "window": ["k1"], "states": {"k1": "running"}, "sent": 0}
-    later = {"work_id": "W", "window": ["k1"], "states": {"k1": "succeeded"}, "sent": 1}
+    earlier = {
+        "work_id": "W",
+        "window": ["k1"],
+        "times": {"k1": (1.0, 1.0)},
+        "pending": ["k1"],
+        "states": {"k1": "running"},
+        "sent": 0,
+    }
+    later = {**earlier, "pending": [], "states": {"k1": "succeeded"}, "sent": 1}
     story = SimpleNamespace(
         sent=[{"request": request, "body": {}}],
         layouts={"c1": ((system, trigger), host, ())},
+        forks={"c1": (1, 1, 1)},
         labels=["A6"],
         evidence=[earlier, later],
     )

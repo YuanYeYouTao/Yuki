@@ -196,19 +196,7 @@ class MainAgentTurnService:
                         raise HistorySourceChangedError(ordinary_source_guard.version)
                 if sequence.origin is not DispatchOrigin.COMPOSED_INITIAL or projection_closed:
                     return
-                approved_initial = composition.messages
-                if sequence.layout_public_initial is not None:
-                    valid_layout = sequence.layout_public_initial == composition.messages
-                    expected = (
-                        *composition.messages[:-1],
-                        *sequence.layout_host_initial,
-                        composition.messages[-1],
-                        *sequence.layout_current_inputs,
-                    )
-                    valid_layout = valid_layout and sequence.messages[: len(expected)] == expected
-                else:
-                    valid_layout = sequence.messages[: len(approved_initial)] == approved_initial
-                if not valid_layout:
+                if not sequence.matches_public(composition.messages, with_trigger=True):
                     projection_closed = True
                     return
                 # Shared history freezes only admitted canonical chat events.

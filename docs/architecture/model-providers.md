@@ -467,10 +467,10 @@ GPT-5.6 及以后版本时，默认生成该 capability。其他型号、兼容�
 capability，原先未声明的连接仍不发送显式点。旧安装需核对实际协议、端点和型号后
 自行显式启用；已声明的连接在更换型号或端点时也需重新核对支持范围。支持范围与内容块格式见
 [OpenAI 缓存文档](https://developers.openai.com/api/docs/guides/prompt-caching)。
-OpenAI／兼容 Responses 适配器将初始静态说明放入可标记的 developer 内容块，
-并标记 Main 已有公共历史的最后一条 user 消息；后续 assistant 原文、本轮资料、
-当前触发（纯形态，本轮资料尾部接在其后）和 Host 初始化仍在其后。Responses 的 output_text 不支持缓存断点，
-不向 assistant 内容块注入该字段；只有 assistant 的公共历史仍使用静态 developer 断点。
+启用显式断点后，OpenAI／兼容 Responses 将初始静态说明放入可标记的 developer 内容块。
+公共通路在历史最后一条 user 消息上标记。已配对根 Work 正常唤醒时，额外标记最后一个稳定工作块。
+如果工作块穿插在公共历史之间，公共断点保留在第一块之前的最后一条 user，后续聊天的公共断点只在本次私有渲染中移除。
+没有可标记的历史 user 时省去公共断点。Responses 的 output_text 不支持断点，assistant 内容保持原样。
 继续使用默认 implicit 缓存，工具回合沿原协议尾部追加；显式点不改变消息正文、
 固定工具或执行顺序。缓存提示随原私有消息持久化，公共 FrozenFragments 只保留原事件内容；
 重新装配和 compact 沿实际公共边界产生新提示，不常驻旧运行资料、不新增缓存账本。

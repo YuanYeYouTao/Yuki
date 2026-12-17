@@ -15,6 +15,7 @@ from yuki.identity.person_identity import same_person_id
 from yuki.persistence.models import ChatEventModel, ToolArtifactModel
 from yuki.runtime.work_schema_v1 import effects, inputs, work
 from yuki.runtime.work_source import WorkSource, parse_work_source
+from yuki.time.formatting import view_moment
 from yuki.tool_results.access import ArtifactAccess, access_from_source
 from yuki.tool_results.artifacts import ToolArtifactRepository
 
@@ -151,7 +152,9 @@ def reader_access(control: WorkControl) -> ArtifactAccess | None:
         return None
 
 
-async def visible_context_note(control: WorkControl) -> dict[str, Any] | None:
+async def visible_context_note(
+    control: WorkControl, *, include_saved_at: bool = False
+) -> dict[str, Any] | None:
     """Select optional semantic payload using the current trusted read identity."""
     if control.current is None:
         return None
@@ -160,7 +163,10 @@ async def visible_context_note(control: WorkControl) -> dict[str, Any] | None:
     if not isinstance(saved, dict) or access is None:
         return None
     async with control.repository.database.read_session() as reader:
-        return await readable_note(reader, saved, control.current["source_json"], access)
+        payload = await readable_note(reader, saved, control.current["source_json"], access)
+    if include_saved_at and payload is not None and "saved_at" in saved:
+        payload["saved_at"] = view_moment(saved["saved_at"])
+    return payload
 
 
 async def readable_note(

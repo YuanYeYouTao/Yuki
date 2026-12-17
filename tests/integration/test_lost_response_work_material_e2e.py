@@ -31,6 +31,10 @@ L7 without a pending business input the dispatched record buys anything, or the
 L8 the bounded public search observations the Work recorded before the loss are
    dropped instead of entering the new chain the way a contract change presents
    them (and, as for the checkpoint, they must not cross an invalidated source).
+L9 a private checkpoint is dated at response or recovery time, or its original
+   input preparation time is lost or changed on another chain.
+L10 an old compact with no input time borrows another checkpoint's date or
+    the recovery time, or a revoked source leaks the checkpoint's date.
 
 Main, Work, Social, compaction, WorkScheduler, the Responses adapter, executor,
 diagnostic writer and SQLite are real; only model replies are scripted at the HTTP
@@ -55,6 +59,7 @@ import json
 import subprocess
 import time
 from dataclasses import replace
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -76,6 +81,7 @@ from yuki.runtime.work_journal import WorkJournal
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import inputs, journal, work
+from yuki.runtime.work_session import WorkSession
 from yuki.runtime.work_wait import WorkWaitRepository
 
 TRIGGER = 30000
@@ -86,11 +92,10 @@ GOAL = "WORK_GOAL: deliver every part, then wait for review."
 CHECKPOINT = "EXECUTION_CHECKPOINT: the parts delivered so far are recorded."
 LATE_INPUT = "LATE_BUSINESS_INPUT: also add a closing note."
 SOURCE = "https://example.org/part-source"
-MATERIAL = '{"kind": "work_current_material"'
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "test-results" / "lost-response-work-material-e2e.json"
 RESULTS: dict[str, Any] = {}
-SCENARIOS = ["input", "input_unrelated_revision", "input_edited_source", "no_input"]
+SCENARIOS = ["input", "input_unrelated_revision", "input_edited_source", "no_input", "legacy"]
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -129,13 +134,21 @@ def _inputs(request) -> list[ChatMessage]:
 
 
 def _material(request) -> dict[str, Any] | None:
-    found = [
-        json.loads(message.content)
-        for message in _inputs(request)
-        if (message.content or "").lstrip().startswith(MATERIAL)
-    ]
-    assert len(found) <= 1, found
-    return found[0] if found else None
+    """The wake material; on a rebased wake its checkpoint block is folded back in."""
+    blocks = {}
+    for message in _inputs(request):
+        content = (message.content or "").strip()
+        if content.startswith('{"kind"'):
+            value = json.loads(content)
+            if value["kind"] in {"work_current_material", "work_checkpoint"}:
+                assert value["kind"] not in blocks, value["kind"]
+                blocks[value["kind"]] = value
+    if "work_current_material" not in blocks:
+        return None
+    material = blocks["work_current_material"]
+    if "work_checkpoint" in blocks:
+        material["task_material"] = blocks["work_checkpoint"]["task_material"]
+    return material
 
 
 async def _journal(database) -> tuple[str, dict[str, Any]]:
@@ -150,11 +163,13 @@ async def _journal(database) -> tuple[str, dict[str, Any]]:
 async def _run(database, tmp_path, scenario: str) -> dict[str, Any]:
     state = {"phase": "turn", "parts": 0}
     phases: list[str] = []
+    compact_received = []
 
     def respond(request):
         phases.append(state["phase"])
         kind = oracle(request)
         if kind == "execution_compact":
+            compact_received.append(time.time())
             return ChatResponse(CHECKPOINT, 0)
         if kind == "public_compact":
             return ChatResponse("PUBLIC_CHECKPOINT: earlier parts delivered.", 0)
@@ -207,6 +222,7 @@ async def _run(database, tmp_path, scenario: str) -> dict[str, Any]:
 
         provider.complete = complete_then_die
         try:
+            started_at = time.time()
             await harness.processor.handle(chained(env, GOAL, "long-round"), MemorySender())
             async with database.read_session() as reader:
                 original = dict((await reader.execute(select(work))).mappings().one())
@@ -217,7 +233,15 @@ async def _run(database, tmp_path, scenario: str) -> dict[str, Any]:
                 "portable_search": turn_progress.get("portable_search"),
             }
             assert original["state"] == "waiting_external", original
-            assert turn_progress["task_material"] == {"execution_checkpoint": CHECKPOINT}
+            material = turn_progress["task_material"]
+            assert material["execution_checkpoint"] == CHECKPOINT
+            stamp = material.get("execution_checkpoint_input_prepared_at")
+            if stamp is not None:
+                prepared = datetime.fromisoformat(stamp)
+                facts["after_turn"]["dated_before_response"] = (
+                    prepared.utcoffset() == timedelta(hours=8)
+                    and started_at <= prepared.timestamp() <= compact_received[-1]
+                )
             assert [item["url"] for item in turn_progress["portable_search"]] == [SOURCE]
 
             state["phase"] = "wake"
@@ -352,7 +376,17 @@ async def _run(database, tmp_path, scenario: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)
-async def test_lost_response_recovery_keeps_the_work_checkpoint(database, tmp_path, scenario):
+async def test_lost_response_recovery_keeps_the_work_checkpoint(
+    database, tmp_path, scenario, monkeypatch
+):
+    if scenario == "legacy":
+        prepare = WorkSession.prepare_context_compaction
+
+        async def legacy_prepare(self, *args, **kwargs):
+            await prepare(self, *args, **kwargs)
+            self.progress["context_compaction"].pop("input_prepared_at", None)
+
+        monkeypatch.setattr(WorkSession, "prepare_context_compaction", legacy_prepare)
     facts = await _run(database, tmp_path, scenario)
     RESULTS[scenario] = facts
     requests = facts["requests"]
@@ -361,7 +395,12 @@ async def test_lost_response_recovery_keeps_the_work_checkpoint(database, tmp_pa
     # Precondition: the wake's Main request was the lost one, on its own chain.
     lost = [r for r in requests if r["phase"] == "wake" and r["kind"] == "main"]
     assert len(lost) == 1 and lost[0]["chain"] == facts["lost_chain"], requests
-    assert lost[0]["task_material"] == {"execution_checkpoint": CHECKPOINT}, lost[0]
+    original = facts["after_turn"]["task_material"]
+    if scenario == "legacy":
+        assert original == {"execution_checkpoint": CHECKPOINT}
+    else:
+        assert facts["after_turn"].get("dated_before_response"), facts["after_turn"]
+    assert lost[0]["task_material"] == facts["after_shutdown"]["task_material"] == original
     # L2: meters equal the requests actually sent (the lost one counts once).
     assert final["model_requests"] == len(requests), (final, len(requests))
 
@@ -392,15 +431,15 @@ async def test_lost_response_recovery_keeps_the_work_checkpoint(database, tmp_pa
     if scenario == "input_edited_source":
         # L6/L8: the invalidated read set keeps the Work material out of the new chain.
         assert first["task_material"] == {}, first
-        assert "execution_checkpoint" not in (final["task_material"] or {}), final
+        assert not final["task_material"], final
         assert all(r["search_observations"] == 0 for r in recovered), recovered
         assert final["portable_search"] == [], final
         assert final["chain_links"][0] == {**opened, "reason": "source_changed"}, final
         return
 
     # L1/L5: the Work's own checkpoint enters the new chain and stays in its journal.
-    assert first["task_material"] == {"execution_checkpoint": CHECKPOINT}, first
-    assert final["task_material"] == {"execution_checkpoint": CHECKPOINT}, final
+    assert first["task_material"] == original, first
+    assert final["task_material"] == original, final
     # L8: the search observation is presented once on the new chain and kept.
     assert first["search_observations"] == 1, first
     assert final["portable_search"] == [SOURCE], final
