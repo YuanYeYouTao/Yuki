@@ -40,6 +40,9 @@ S14 Late request: a question that arrives after revocation reaches B's parent wi
     text, moves the record to ``waiting_user``, or is listed as answerable (the parent
     or its wait expects an answer that every respond refuses as ``share_revoked``); a
     question already pending at revocation keeps the record in ``waiting_user``.
+S16 Card after revocation (A×C): with the native process still holding the run's owner
+    and declaring follow-ups, the card of a revoked share still promises that wait(run)
+    gets a next result the share no longer forwards.
 S15 Cost: the grant's operations or live records (owner view, stop, owner approvals,
     revocation notice) are found by a JSON scan instead of an index, or the records
     are searched inside the revocation's write transaction.
@@ -791,6 +794,48 @@ async def _story(bridge, desk, desks, a_box, b_box, cases, a, b, c, g_b, g2_b, g
                 "state"
             ]
             new_grant = regrant.json()["data"]["id"]
+
+            # ---- S16 a held native owner on a revoked share (A×C card) ------------------
+            third = await desk.post(
+                "/client/v1/agent-shares", json=body(shared_instance, b), headers=desks["A"]
+            )
+            third_id = third.json()["data"]["id"]
+            # Its own native session: no other live record holds it.
+            a_box.native_session = "thread-follow"
+            follow = await _start(control, "follow", third_id)
+            assert follow.ok, follow
+            follow_op = await _prompt(bridge, follow.data["id"])
+            await settled(bridge)
+            await a_box.event(follow_op.id, "completed", {"status": "completed", "text": "done"})
+            entries = a_box.entries
+            # The native process holds this run's owner and declares follow-ups.
+            await a_box.publish_catalog(
+                [
+                    {
+                        **entries[0],
+                        "capabilities": [*a_box.capabilities, "followup"],
+                        "owners": [follow_op.id],
+                    },
+                    *entries[1:],
+                ]
+            )
+
+            async def follow_line() -> str:
+                read = await control.tool_outcome(
+                    "get_tasks", {"id": follow.data["id"]}, f"follow-{uuid4()}"
+                )
+                return str(read.data["card"]["status_line"])
+
+            before_revoke = await follow_line()
+            ended = await desk.post(
+                f"/client/v1/agent-shares/{third_id}/revoke",
+                json={"request_id": str(uuid4()), "stop": False},
+                headers=desks["A"],
+            )
+            assert ended.status_code == 200, ended.text
+            cases["S16"] = {"before_revoke": before_revoke, "after_revoke": await follow_line()}
+            await a_box.publish_catalog(entries)
+            del a_box.native_session
     finally:
         gate.set()
         bridge.service._dispatch = original
@@ -926,6 +971,12 @@ async def _story(bridge, desk, desks, a_box, b_box, cases, a, b, c, g_b, g2_b, g
     assert s10["late_text_in_timeline"] is False
     assert s10["timeline_marks_revocation"] is True
     assert s10["card_says_revoked"] is True
+    s16 = cases["S16"]
+    # Control: with the owner held and follow-ups declared, the card promises one.
+    assert "等它自己交回的下一份结果" in s16["before_revoke"]
+    assert "等它自己交回的下一份结果" not in s16["after_revoke"]
+    assert "它不会自己交回下一份结果" in s16["after_revoke"]
+    assert "机主已撤销这项共享" in s16["after_revoke"]
     assert s10["regrant_state"] == "active"
     assert s10["old_record_input_after_regrant"] == "share_revoked"
     assert s10["old_record_state_after_regrant"] == "completed"

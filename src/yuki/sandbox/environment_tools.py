@@ -103,7 +103,13 @@ def environment_tools() -> tuple[ChatTool, ...]:
             {
                 "command": text,
                 **device,
-                "cwd": text,
+                "cwd": {
+                    "type": "string",
+                    "description": (
+                        "工作目录。省略时 Yuki 环境为 /workspace，本人电脑为那台电脑的主目录；"
+                        "不沿用之前命令的目录，结果中的 cwd 是实际目录。"
+                    ),
+                },
                 "tty": {"type": "boolean"},
                 "on_finish": {
                     "type": "string",

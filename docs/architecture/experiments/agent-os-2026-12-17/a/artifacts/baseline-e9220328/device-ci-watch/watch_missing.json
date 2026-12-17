@@ -1,0 +1,39 @@
+{
+ "api_queries": 1,
+ "case": "watch_missing",
+ "command": "gh pr checks 17 --repo example/repo --watch -i 0.2",
+ "connector_execs": 1,
+ "exit": {
+  "exit_code": 1,
+  "status": "failed"
+ },
+ "first_result": {
+  "cwd": "<tmp>/test_device_ci_watch_watch_mis0/home",
+  "exit_code": null,
+  "output": null,
+  "pending": true,
+  "seconds": 0.06,
+  "status": "running"
+ },
+ "git_errors": 0,
+ "signal": {
+  "matched": [
+   {
+    "kind": "owned_run",
+    "run_id": "c8055c3b-0f3b-59f6-bc6e-ab0eed744165",
+    "status": "failed"
+   }
+  ],
+  "reason": "signal"
+ },
+ "source_revision": "bbb24a5a5c9055c71d48b33fb99e4e9c42bc823b",
+ "status": "passed",
+ "ticks": [
+  {
+   "at": "next_tick",
+   "delivered": 1
+  }
+ ],
+ "uncommitted_src": false,
+ "waited": true
+}

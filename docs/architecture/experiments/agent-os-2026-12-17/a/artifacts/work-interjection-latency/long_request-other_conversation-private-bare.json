@@ -1,0 +1,111 @@
+{
+ "a_state": "completed",
+ "case": "long_request-other_conversation-private-bare",
+ "deliveries": {
+  "今天开会吗": 1
+ },
+ "extra_requests": 0,
+ "inputs": [],
+ "model_requests": {
+  "A": 3
+ },
+ "seen_by": {
+  "今天开会吗": "new_turn"
+ },
+ "segments": {
+  "今天开会吗": {
+   "delivery_after_model": 0.012,
+   "execution_right": 0.056,
+   "handle_returned": 0.198,
+   "inbox": null,
+   "model": 0.05,
+   "request_owner": "new_turn",
+   "to_model_request": 0.071,
+   "total_to_first_delivery": 0.133
+  }
+ },
+ "status": "passed",
+ "timeline": [
+  {
+   "kind": "a_arrival",
+   "t": 0.0
+  },
+  {
+   "acquired": true,
+   "conversation": "99250fee-e6bc-43c3-a555-77f0ff735e53",
+   "kind": "lease",
+   "t": 0.068
+  },
+  {
+   "entered": 1797518728.2192059,
+   "kind": "request",
+   "model": 0.05,
+   "owner": null,
+   "t": 0.087
+  },
+  {
+   "entered": 1797518728.29717,
+   "kind": "request",
+   "model": 1.6,
+   "owner": "2b17b5f8-7ab0-4c5b-83da-cff4be83cbf3",
+   "t": 0.165
+  },
+  {
+   "kind": "arrival",
+   "marker": "今天开会吗",
+   "t": 0.468
+  },
+  {
+   "acquired": true,
+   "conversation": "c4911455-99e1-4227-99be-55c87d28f3a3",
+   "kind": "lease",
+   "t": 0.524
+  },
+  {
+   "kind": "seen",
+   "marker": "今天开会吗",
+   "owner": null,
+   "t": 0.539
+  },
+  {
+   "entered": 1797518728.671402,
+   "kind": "request",
+   "model": 0.05,
+   "owner": null,
+   "t": 0.539
+  },
+  {
+   "action": "send_group_msg",
+   "kind": "send",
+   "t": 0.601,
+   "text": "{\"group_id\": 20001, \"message\": [{\"type\": \"text\", \"data\": {\"text\": \"回：今天开会吗\"}}]}"
+  },
+  {
+   "entered": 1797518728.74455,
+   "kind": "request",
+   "model": 0.05,
+   "owner": null,
+   "t": 0.612
+  },
+  {
+   "kind": "handled",
+   "marker": "今天开会吗",
+   "t": 0.666
+  },
+  {
+   "entered": 1797518729.968544,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "2b17b5f8-7ab0-4c5b-83da-cff4be83cbf3",
+   "t": 1.836
+  },
+  {
+   "kind": "a_handle_returned",
+   "t": 1.916
+  },
+  {
+   "kind": "observation_ended",
+   "t": 2.917
+  }
+ ]
+}

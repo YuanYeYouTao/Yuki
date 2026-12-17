@@ -293,6 +293,9 @@ class Recorder:
     def __init__(self) -> None:
         self.calls: list[str] = []
 
+    def held_owners(self, device_id: str, local_id: str) -> None:
+        """Connection memory, not a native call: no live process holds an owner."""
+
     def __getattr__(self, name: str):
         async def call(*args, **kwargs):
             self.calls.append(name)
@@ -1329,6 +1332,9 @@ class ReleaseRecorder:
         assert host_call_key
         self.calls.append((work_id, close_owner))
         return []
+
+    def held_owners(self, device_id: str, local_id: str) -> None:
+        """Connection memory, not a native call: no live process holds an owner."""
 
     def __getattr__(self, name: str):
         async def call(*args, **kwargs):

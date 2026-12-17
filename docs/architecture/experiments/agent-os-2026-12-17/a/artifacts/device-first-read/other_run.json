@@ -1,0 +1,8 @@
+{
+  "case": "other_run",
+  "completion": null,
+  "result": {
+    "raised": "local_terminal_run_mismatch"
+  },
+  "row_status": "waiting"
+}

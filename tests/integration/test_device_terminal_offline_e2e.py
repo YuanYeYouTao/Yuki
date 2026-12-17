@@ -211,7 +211,8 @@ async def test_same_request_entering_twice_dispatches_once(bridge, monkeypatch):
             assert first["run_id"] == second["run_id"]
             actions = sorted(cmd["action"] for cmd in peer.commands)
             record("concurrent", run=first["run_id"], actions=actions)
-            assert actions == ["exec", "get"]
+            # One dispatch; only the inserter also reads that run's first result.
+            assert actions == ["exec", "get", "read"]
     finally:
         await peer.close()
 

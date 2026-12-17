@@ -15,6 +15,7 @@ from yuki_agent_connector.config import Config
 from yuki_agent_connector.connector import Connector
 from yuki_agent_connector.journal import Journal
 
+from yuki.external_agents import local_device
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.sandbox.client import SandboxClient
 
@@ -69,6 +70,8 @@ async def actual_connector(bridge, tmp_path, monkeypatch):
 async def test_real_connector_terminal_http_incremental_completion_and_cancel(
     bridge, tmp_path, monkeypatch
 ):
+    # The first result carries up to 4.5 s of output; this test reads the rest itself.
+    monkeypatch.setattr(local_device, "FIRST_RESULT_SECONDS", 0.2)
     async with actual_connector(bridge, tmp_path, monkeypatch) as connector:
         device_id = bridge.device["device_id"]
         source = {

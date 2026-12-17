@@ -1,0 +1,14 @@
+{
+  "case": "uncertain",
+  "completion": null,
+  "result": {
+    "admitted": true,
+    "cwd": "/home/owner",
+    "pending": true,
+    "request_id": "first-read-case",
+    "run_id": "b0dda8a4-dfdd-5877-ba57-cd1d726f58d0",
+    "shell": "/bin/zsh",
+    "status": "running"
+  },
+  "row_status": "waiting"
+}

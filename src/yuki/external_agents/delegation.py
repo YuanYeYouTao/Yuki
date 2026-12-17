@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -399,7 +399,8 @@ class Delegations:
                 "detail": (
                     "这是编码 Agent 本轮回执。按原目标核对成果。"
                     "明细用 get_tasks(id=子项ID) 查时间线，不反复催它继续。"
-                    "已读后，它支持接续且仍有原生持有者时，普通 wait 等它下一份结果；"
+                    "还要它的下一份结果就 wait(run=子项ID)：能接续时等已读之后的下一份，"
+                    "不能接续时随即以现有终态唤醒（信号条件带 native_terminal）；"
                     "all 按登记时状态：已结束即满足，运行中等这次运行结束。"
                     "只列还需要结果的项。"
                 ),
@@ -733,8 +734,18 @@ class Delegations:
 
     # ---- projection ---------------------------------------------------------------
 
-    async def card(self, reader: AsyncSession, work_id: str) -> dict[str, Any] | None:
-        """The bounded card of one record, as get_tasks and the Client API show it."""
+    async def card(
+        self,
+        reader: AsyncSession,
+        work_id: str,
+        held_owners: Callable[[str, str], frozenset[str] | None] | None = None,
+    ) -> dict[str, Any] | None:
+        """The bounded card of one record, as get_tasks and the Client API show it.
+
+        With ``held_owners`` (the live connections' own statement) an ended record's
+        status line says whether its native owner can still bring a next result, the
+        fact a parent needs to choose ``wait(run)`` over a timer or its own watcher.
+        """
         row = (
             (
                 await reader.execute(
@@ -831,11 +842,35 @@ class Delegations:
             status_line = f"正在观察 {agent} 的会话"
         if isinstance(background, dict) and background["open"]:
             status_line += f"；{len(background['open'])} 个后台任务未见结束回执"
-        if executor.get("grant_id") and await _share_ended(reader, executor["grant_id"]):
+        # A revoked share takes no new input and forwards no later result text.
+        revoked = bool(executor.get("grant_id")) and await _share_ended(
+            reader, executor["grant_id"]
+        )
+        if revoked:
             status_line += "；机主已撤销这项共享：不接受新输入，之后到达的结果正文和提问都不转交"
         if row["reason"] == "resource_owner_approval" and row["state"] not in TERMINAL:
             # Only the owner answers it, on their Desktop, which is not pushed to them.
             status_line += "；在等机主审批一项资源请求（只有机主能在桌面回答，桌面不会主动提醒）"
+        if (
+            held_owners is not None
+            and instance is not None
+            and row["state"] in FOLLOWED
+            and executor["relationship"] != "observe"
+        ):
+            held = held_owners(instance.device_id, instance.local_id)
+            owner = await reader.scalar(native_owner(work_id))
+            follows = (
+                not revoked
+                and held is not None
+                and await holds_owner(reader, work_id, held)
+                and owner is not None
+                and await relationship_ended(reader, owner) is None
+            )
+            status_line += (
+                "；已读这份结果后 wait(run) 等它自己交回的下一份结果"
+                if follows
+                else "；它不会自己交回下一份结果，wait(run) 按现有终态满足"
+            )
         return {
             "id": work_id,
             "executor": {

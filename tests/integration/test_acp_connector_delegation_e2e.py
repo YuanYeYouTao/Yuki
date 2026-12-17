@@ -747,7 +747,10 @@ async def test_acp_activity_after_end_turn_is_on_the_card_and_the_first_page(
         assert len(later) >= len(after) > 8
         assert card["state"] == "completed"
         assert card["after_result"] == {"events": len(later)}
-        assert card["status_line"].endswith(f"本轮已完成，之后收到 {len(later)} 条进展")
+        assert card["status_line"].endswith(
+            f"本轮已完成，之后收到 {len(later)} 条进展；它不会自己交回下一份结果，"
+            "wait(run) 按现有终态满足"
+        )
         # O5: ACP publishes no background-task facts: unknown, never an empty list.
         assert card["background"] == "unknown"
         assert timeline["order"] == "newest_first"

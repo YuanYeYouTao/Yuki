@@ -1,0 +1,17 @@
+{
+ "case": "watch_home",
+ "command": "gh pr checks 17 --watch -i 0.2",
+ "failure": "AssertionError: {'admitted': True, 'cwd': '<tmp>/test_device_ci_watch_watch_hom0/home', 'device_id': '49bd602d-f682-4b53-8937-f35bfaeb6d3e', 'pending': True, ...}\nassert 'failed to run git: fatal: not a git repository (or any of th",
+ "first_result": {
+  "cwd": "<tmp>/test_device_ci_watch_watch_hom0/home",
+  "exit_code": null,
+  "output": null,
+  "pending": true,
+  "seconds": 0.01,
+  "status": "running"
+ },
+ "source_revision": "bbb24a5a5c9055c71d48b33fb99e4e9c42bc823b",
+ "status": "failed",
+ "ticks": [],
+ "uncommitted_src": false
+}

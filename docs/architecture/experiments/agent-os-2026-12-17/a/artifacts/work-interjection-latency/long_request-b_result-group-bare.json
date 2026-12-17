@@ -1,0 +1,125 @@
+{
+ "a_state": "completed",
+ "case": "long_request-b_result-group-bare",
+ "deliveries": {
+  "B 结果": 1
+ },
+ "extra_requests": 0,
+ "inputs": [],
+ "model_requests": {
+  "A": 3,
+  "B": 3
+ },
+ "seen_by": {
+  "B 结果": "B"
+ },
+ "segments": {
+  "B 结果": {
+   "delivery_after_model": 0.029,
+   "execution_right": 1.441,
+   "handle_returned": null,
+   "inbox": null,
+   "model": 0.05,
+   "request_owner": "B",
+   "to_model_request": 1.565,
+   "total_to_first_delivery": 1.644
+  }
+ },
+ "status": "passed",
+ "timeline": [
+  {
+   "acquired": true,
+   "conversation": "8aeab3b9-62ef-474e-bce7-c6c8e483d393",
+   "kind": "lease",
+   "t": 0.0
+  },
+  {
+   "entered": 1797518724.807572,
+   "kind": "request",
+   "model": 0.05,
+   "owner": null,
+   "t": 0.019
+  },
+  {
+   "entered": 1797518724.886912,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "b224b777-5e39-46c6-93f6-82bf8fea84ec",
+   "t": 0.099
+  },
+  {
+   "kind": "a_arrival",
+   "t": 0.18
+  },
+  {
+   "acquired": true,
+   "conversation": "8aeab3b9-62ef-474e-bce7-c6c8e483d393",
+   "kind": "lease",
+   "t": 0.218
+  },
+  {
+   "entered": 1797518725.022232,
+   "kind": "request",
+   "model": 0.05,
+   "owner": null,
+   "t": 0.234
+  },
+  {
+   "entered": 1797518725.101799,
+   "kind": "request",
+   "model": 1.6,
+   "owner": "e88cf765-0241-46cf-a4bf-71fa52d819bc",
+   "t": 0.313
+  },
+  {
+   "kind": "arrival",
+   "marker": "B 结果",
+   "t": 0.609
+  },
+  {
+   "kind": "inbox",
+   "marker": "B 结果",
+   "t": 0.616
+  },
+  {
+   "entered": 1797518726.7502668,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "e88cf765-0241-46cf-a4bf-71fa52d819bc",
+   "t": 1.962
+  },
+  {
+   "acquired": true,
+   "conversation": "8aeab3b9-62ef-474e-bce7-c6c8e483d393",
+   "kind": "lease",
+   "t": 2.05
+  },
+  {
+   "kind": "seen",
+   "marker": "B 结果",
+   "owner": "b224b777-5e39-46c6-93f6-82bf8fea84ec",
+   "t": 2.173
+  },
+  {
+   "entered": 1797518726.961689,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "b224b777-5e39-46c6-93f6-82bf8fea84ec",
+   "t": 2.173
+  },
+  {
+   "action": "send_group_msg",
+   "kind": "send",
+   "t": 2.253,
+   "text": "{\"group_id\": 20001, \"message\": [{\"type\": \"text\", \"data\": {\"text\": \"回：B 结果\"}}]}"
+  },
+  {
+   "kind": "a_handle_returned",
+   "t": 2.255
+  },
+  {
+   "kind": "observation_ended",
+   "t": 3.256
+  }
+ ]
+}

@@ -1,0 +1,174 @@
+{
+ "a_state": "completed",
+ "case": "short_tools-b_result-group-bare",
+ "deliveries": {
+  "B 结果": 1
+ },
+ "extra_requests": 0,
+ "inputs": [],
+ "model_requests": {
+  "A": 10,
+  "B": 3
+ },
+ "seen_by": {
+  "B 结果": "B"
+ },
+ "segments": {
+  "B 结果": {
+   "delivery_after_model": 0.028,
+   "execution_right": 1.58,
+   "handle_returned": null,
+   "inbox": null,
+   "model": 0.05,
+   "request_owner": "B",
+   "to_model_request": 1.631,
+   "total_to_first_delivery": 1.709
+  }
+ },
+ "status": "passed",
+ "timeline": [
+  {
+   "acquired": true,
+   "conversation": "8c8fca11-2125-4c98-9a2f-c2376c525fd0",
+   "kind": "lease",
+   "t": 0.0
+  },
+  {
+   "entered": 1797518758.747203,
+   "kind": "request",
+   "model": 0.05,
+   "owner": null,
+   "t": 0.021
+  },
+  {
+   "entered": 1797518758.828608,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "4852be54-5679-494d-8ceb-43e268e80ce1",
+   "t": 0.102
+  },
+  {
+   "kind": "a_arrival",
+   "t": 0.189
+  },
+  {
+   "acquired": true,
+   "conversation": "8c8fca11-2125-4c98-9a2f-c2376c525fd0",
+   "kind": "lease",
+   "t": 0.228
+  },
+  {
+   "entered": 1797518758.971657,
+   "kind": "request",
+   "model": 0.05,
+   "owner": null,
+   "t": 0.245
+  },
+  {
+   "entered": 1797518759.049143,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "3a034d43-2449-4db5-bc7d-36c5f1ed042b",
+   "t": 0.323
+  },
+  {
+   "entered": 1797518759.373468,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "3a034d43-2449-4db5-bc7d-36c5f1ed042b",
+   "t": 0.647
+  },
+  {
+   "kind": "arrival",
+   "marker": "B 结果",
+   "t": 0.867
+  },
+  {
+   "kind": "inbox",
+   "marker": "B 结果",
+   "t": 0.878
+  },
+  {
+   "entered": 1797518759.6144829,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "3a034d43-2449-4db5-bc7d-36c5f1ed042b",
+   "t": 0.888
+  },
+  {
+   "entered": 1797518759.846633,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "3a034d43-2449-4db5-bc7d-36c5f1ed042b",
+   "t": 1.12
+  },
+  {
+   "entered": 1797518760.0871758,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "3a034d43-2449-4db5-bc7d-36c5f1ed042b",
+   "t": 1.361
+  },
+  {
+   "entered": 1797518760.336276,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "3a034d43-2449-4db5-bc7d-36c5f1ed042b",
+   "t": 1.61
+  },
+  {
+   "entered": 1797518760.5824268,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "3a034d43-2449-4db5-bc7d-36c5f1ed042b",
+   "t": 1.856
+  },
+  {
+   "entered": 1797518760.819072,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "3a034d43-2449-4db5-bc7d-36c5f1ed042b",
+   "t": 2.093
+  },
+  {
+   "entered": 1797518761.0506501,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "3a034d43-2449-4db5-bc7d-36c5f1ed042b",
+   "t": 2.324
+  },
+  {
+   "acquired": true,
+   "conversation": "8c8fca11-2125-4c98-9a2f-c2376c525fd0",
+   "kind": "lease",
+   "t": 2.447
+  },
+  {
+   "kind": "seen",
+   "marker": "B 结果",
+   "owner": "4852be54-5679-494d-8ceb-43e268e80ce1",
+   "t": 2.498
+  },
+  {
+   "entered": 1797518761.2248561,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "4852be54-5679-494d-8ceb-43e268e80ce1",
+   "t": 2.498
+  },
+  {
+   "action": "send_group_msg",
+   "kind": "send",
+   "t": 2.577,
+   "text": "{\"group_id\": 20001, \"message\": [{\"type\": \"text\", \"data\": {\"text\": \"回：B 结果\"}}]}"
+  },
+  {
+   "kind": "a_handle_returned",
+   "t": 2.592
+  },
+  {
+   "kind": "observation_ended",
+   "t": 3.592
+  }
+ ]
+}

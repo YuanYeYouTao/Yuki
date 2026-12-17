@@ -123,6 +123,10 @@
         "SEARCH external_agent_operations USING INDEX ix_external_agent_operations_grant (<expr>=?)"
       ]
     },
+    "S16": {
+      "after_revoke": "Codex 已完成；机主已撤销这项共享：不接受新输入，之后到达的结果正文和提问都不转交；它不会自己交回下一份结果，wait(run) 按现有终态满足",
+      "before_revoke": "Codex 已完成；已读这份结果后 wait(run) 等它自己交回的下一份结果"
+    },
     "S2": {
       "grantee_sees_owner_instances": [],
       "grantee_sees_received": [
