@@ -314,6 +314,7 @@ async def test_claude_background_tasks_stay_on_the_record_that_started_them(
             }
             assert first_card["status_line"] == (
                 "Claude 本轮已完成，之后收到 2 条进展；1 个后台任务未见结束回执"
+                "；已读这份结果后 wait(run) 等它自己交回的下一份结果"
             )
             # O15: the newest fact is on the first page; O16: every event exactly once.
             assert first_page["order"] == "newest_first"
