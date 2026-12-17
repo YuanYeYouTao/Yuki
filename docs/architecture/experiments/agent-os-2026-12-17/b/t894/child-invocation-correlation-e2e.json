@@ -1,0 +1,179 @@
+{
+  "test": "tests/integration/test_child_invocation_correlation_e2e.py",
+  "issue": 894,
+  "source_revision": "e92203282d4325b4b4a91d0870ed693b3abdb470",
+  "source_patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "aggregation_sql": "WITH trace_turns AS (\n    SELECT turn_id,\n           MAX(CASE WHEN kind = 'turn_start' THEN origin END) AS origin,\n           SUM(kind = 'turn_start') AS turn_starts,\n           SUM(kind = 'model_phases') AS logical_calls\n    FROM execution_trace_entries\n    GROUP BY turn_id\n),\ninvocation_turns AS (\n    SELECT COALESCE(runtime_turn_id, '<null>') AS turn_id,\n           COUNT(*) AS invocations,\n           SUM(physical_request_count) AS physical_requests,\n           SUM(success) AS successes\n    FROM model_invocations\n    GROUP BY COALESCE(runtime_turn_id, '<null>')\n)\nSELECT t.turn_id, t.origin, t.turn_starts, t.logical_calls,\n       COALESCE(i.invocations, 0) AS invocations, i.physical_requests, i.successes\nFROM trace_turns t LEFT JOIN invocation_turns i ON i.turn_id = t.turn_id\nUNION ALL\nSELECT i.turn_id, NULL, 0, 0, i.invocations, i.physical_requests, i.successes\nFROM invocation_turns i\nWHERE NOT EXISTS (SELECT 1 FROM trace_turns t WHERE t.turn_id = i.turn_id)\nORDER BY 1",
+  "run": {
+    "labels": [
+      "start",
+      "start",
+      "start",
+      "child",
+      "child_return",
+      "time_due",
+      "outside"
+    ],
+    "sent_by_label": {
+      "start": 3,
+      "child": 2,
+      "child_return": 1,
+      "time_due": 1,
+      "outside": 1
+    },
+    "http_posts": 8,
+    "aggregation": [
+      {
+        "turn_id": "id-0",
+        "origin": "user_message",
+        "turn_starts": 1,
+        "logical_calls": 3,
+        "invocations": 3,
+        "physical_requests": 3,
+        "successes": 3
+      },
+      {
+        "turn_id": "id-1",
+        "origin": "user_message",
+        "turn_starts": 1,
+        "logical_calls": 1,
+        "invocations": 1,
+        "physical_requests": 2,
+        "successes": 1
+      },
+      {
+        "turn_id": "id-2",
+        "origin": "user_message",
+        "turn_starts": 1,
+        "logical_calls": 1,
+        "invocations": 1,
+        "physical_requests": 1,
+        "successes": 1
+      },
+      {
+        "turn_id": "id-3",
+        "origin": "user_message",
+        "turn_starts": 1,
+        "logical_calls": 1,
+        "invocations": 1,
+        "physical_requests": 1,
+        "successes": 1
+      },
+      {
+        "turn_id": "id-4",
+        "origin": null,
+        "turn_starts": 0,
+        "logical_calls": 1,
+        "invocations": 1,
+        "physical_requests": 1,
+        "successes": 1
+      }
+    ],
+    "turns": {
+      "id-0": {
+        "origin": "user_message",
+        "work": null
+      },
+      "id-1": {
+        "origin": "user_message",
+        "work": "child"
+      },
+      "id-2": {
+        "origin": "user_message",
+        "work": "parent"
+      },
+      "id-3": {
+        "origin": "user_message",
+        "work": "parent"
+      }
+    },
+    "invocations": [
+      {
+        "turn": "id-0",
+        "task": "chat_agent",
+        "success": 1,
+        "physical_request_count": 1,
+        "request_kind": "main"
+      },
+      {
+        "turn": "id-0",
+        "task": "chat_agent",
+        "success": 1,
+        "physical_request_count": 1,
+        "request_kind": "main"
+      },
+      {
+        "turn": "id-0",
+        "task": "chat_agent",
+        "success": 1,
+        "physical_request_count": 1,
+        "request_kind": "main"
+      },
+      {
+        "turn": "id-1",
+        "task": "chat_agent",
+        "success": 1,
+        "physical_request_count": 2,
+        "request_kind": "main"
+      },
+      {
+        "turn": "id-2",
+        "task": "chat_agent",
+        "success": 1,
+        "physical_request_count": 1,
+        "request_kind": "main"
+      },
+      {
+        "turn": "id-3",
+        "task": "chat_agent",
+        "success": 1,
+        "physical_request_count": 1,
+        "request_kind": "main"
+      },
+      {
+        "turn": "id-4",
+        "task": "chat_agent",
+        "success": 1,
+        "physical_request_count": 1,
+        "request_kind": null
+      }
+    ],
+    "logical_calls": [
+      {
+        "turn": "id-0",
+        "outcome": "success",
+        "physical_attempt_count": 1
+      },
+      {
+        "turn": "id-0",
+        "outcome": "success",
+        "physical_attempt_count": 1
+      },
+      {
+        "turn": "id-0",
+        "outcome": "success",
+        "physical_attempt_count": 1
+      },
+      {
+        "turn": "id-1",
+        "outcome": "success",
+        "physical_attempt_count": 2
+      },
+      {
+        "turn": "id-2",
+        "outcome": "success",
+        "physical_attempt_count": 1
+      },
+      {
+        "turn": "id-3",
+        "outcome": "success",
+        "physical_attempt_count": 1
+      },
+      {
+        "turn": "id-4",
+        "outcome": "success",
+        "physical_attempt_count": 1
+      }
+    ]
+  }
+}

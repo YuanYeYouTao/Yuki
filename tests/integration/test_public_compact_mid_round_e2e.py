@@ -58,6 +58,7 @@ import pytest
 from sqlalchemy import select, text
 from tests.conftest import MemorySender, build_harness, make_settings
 from tests.integration.test_model_invocation_request_kind_e2e import Wire, chained, oracle, tool
+from tests.support.compact_trigger import compact_trigger  # noqa: F401
 from tests.support.fixed_contract_fixture import bind_main_contract
 from tests.support.social_identity_cases import social_env
 
@@ -71,7 +72,8 @@ from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import journal, work
 from yuki.runtime.work_session import WorkSession
 
-TRIGGER = 30000
+# Set from the measured fixed prefix (tests/support/compact_trigger.py) before each test.
+TRIGGER = 0
 # The seeded public history; the next turn starts just below the trigger.
 HISTORY = "HISTORY_FACT shared earlier discussion; " * 830
 ROUND = "round detail; " * 300
@@ -82,6 +84,12 @@ NATIVE = ["responses", "deepseek", "gemini", "anthropic"]
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "test-results" / "public-compact-mid-round-e2e.json"
 RESULTS: dict[str, Any] = {}
+
+
+@pytest.fixture(autouse=True)
+def _measured_trigger(compact_trigger: int) -> None:  # noqa: F811
+    global TRIGGER
+    TRIGGER = compact_trigger
 
 
 @pytest.fixture(scope="module", autouse=True)

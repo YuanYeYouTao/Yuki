@@ -60,6 +60,7 @@ from sqlalchemy import select, update
 from tests.conftest import MemorySender, build_harness, make_settings
 from tests.integration.test_model_invocation_request_kind_e2e import chained, oracle, tool
 from tests.support.canonical_identity import ensure_space
+from tests.support.compact_trigger import compact_trigger  # noqa: F401
 from tests.support.event_seed import seed_scoped_event
 from tests.support.fixed_contract_fixture import bind_main_contract
 from tests.support.social_identity_cases import Bot, social_env
@@ -86,7 +87,8 @@ from yuki.persistence.models import ChatEventModel, ConversationMediaItemModel
 from yuki.persistence.repository_helpers import _event_record
 from yuki.persistence.scoped_event_uow import ScopedEventLedgerUnitOfWork
 
-TRIGGER = 30000
+# Set from the measured fixed prefix (tests/support/compact_trigger.py) before each test.
+TRIGGER = 0
 HISTORY = "HISTORY_FACT shared earlier discussion; " * 850
 ROUND = "round detail; " * 300
 SENDS = [f"PART_{index} " + ROUND for index in range(1, 7)]
@@ -94,6 +96,12 @@ TEXT = "PURE_TRIGGER look at this"
 QUOTED = "QUOTED_OFF_LEDGER_LINE"
 NEIGHBOUR = "NEIGHBOUR_LINE right after the trigger"
 ARTIFACTS = Path(__file__).resolve().parents[2] / "test-results" / "event-render-purity"
+
+
+@pytest.fixture(autouse=True)
+def _measured_trigger(compact_trigger: int) -> None:  # noqa: F811
+    global TRIGGER
+    TRIGGER = compact_trigger
 
 
 def _artifact(case: str, value: dict[str, Any]) -> None:
