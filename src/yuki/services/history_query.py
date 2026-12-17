@@ -53,11 +53,9 @@ class HistoryQuery(BaseModel):
 
     @model_validator(mode="after")
     def around_alone(self) -> "HistoryQuery":
+        # limit counts matched results, never neighbours; around has one, its anchor.
         if self.around is not None and (
-            self.filtered
-            or self.cursor is not None
-            or self.limit is not None
-            or "order" in self.model_fields_set
+            self.filtered or self.cursor is not None or "order" in self.model_fields_set
         ):
             raise ValueError("around_with_filters")
         return self

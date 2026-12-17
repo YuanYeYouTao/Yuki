@@ -20,6 +20,8 @@ def missing_receipt_source():
     operation = SimpleNamespace(
         id=operation_id,
         action="send_message",
+        source_turn_id="original-turn",
+        tool_call_id="original-call",
         source_conversation_id=source_id,
         event_id=None,
         original_event_id=912,
@@ -37,7 +39,10 @@ def missing_receipt_source():
     session = SimpleNamespace(
         get=AsyncMock(side_effect=get),
         execute=AsyncMock(return_value=SimpleNamespace(all=lambda: [])),
-        scalar=AsyncMock(return_value=0),
+        # No asynchronous sticker belongs to this send; the privacy generation is 0.
+        scalar=AsyncMock(
+            side_effect=lambda statement: None if "social_emoji_intents" in str(statement) else 0
+        ),
         no_autoflush=nullcontext(),
     )
 

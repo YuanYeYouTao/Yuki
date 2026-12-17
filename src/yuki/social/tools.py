@@ -116,7 +116,8 @@ def social_tool_definitions() -> tuple[ChatTool, ...]:
             "read_chat",
             "读取已入账的聊天记录。省略 target 且不带筛选时读当前会话；"
             "带 query、author、has、platform、scope、since 或 until 时检索所有获准的聊天。"
-            "around 按事件 ID 读取前后各 context 条邻文，此时不接受其他筛选；"
+            "limit 是每页命中条数，context 是每条命中前后各附带的邻文条数，不计入 limit。"
+            "around 只命中该事件 ID 本身，limit 不改变结果，不接受其他筛选、cursor 或 order；"
             "该事件含合并转发时，forwards 附带其第一层消息（内层转发不展开），"
             "其中附件用该事件 ID 与 attachment 序号交给 view_file。"
             "since/until 为带时区的时间，until 不含。只读已入账内容，不接受平台消息号。",
@@ -155,10 +156,12 @@ def social_tool_definitions() -> tuple[ChatTool, ...]:
         ),
         _tool(
             "find_contacts",
-            "查找人物或群，返回其当前可联系入口与历史会话。name 按名称包含查询；"
-            "已知内部 ID 用 target；同名返回多个候选，不猜目标。",
+            "查找人物或群，返回其当前可联系入口与历史会话。name 按人物显示名、别名或群名包含查询，"
+            "人物只含曾发来消息的；account 按平台账号或群号精确查当前归属；"
+            "已知内部 ID 用 target；platform 与 type 只收窄范围。同名返回多个候选，不猜目标。",
             {
                 "name": {"type": "string", "maxLength": 128},
+                "account": {"type": "string", "minLength": 1, "maxLength": 255},
                 "target": target_schema(
                     "person_id",
                     "space_id",

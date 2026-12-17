@@ -303,7 +303,7 @@ def test_read_chat_query_rejects_ambiguous_targets_naive_times_and_filtered_arou
         {"target": {"person_id": str(uuid4()), "space_id": str(uuid4())}},
         {"since": "2026-10-22T00:00:00"},
         {"around": 5, "query": "x"},
-        {"around": 5, "limit": 3},
+        {"around": 5, "cursor": "3"},
         {"around": 5, "order": "oldest"},
         {"cursor": "abc"},
         {"author": "someone"},

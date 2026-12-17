@@ -10,6 +10,7 @@ from yuki.services.history_query import HistoryTarget
 class ContactsQuery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(default="", max_length=128)
+    account: str | None = Field(default=None, min_length=1, max_length=255)
     target: HistoryTarget | None = None
     type: Literal["person", "group"] | None = None
     platform: str | None = None

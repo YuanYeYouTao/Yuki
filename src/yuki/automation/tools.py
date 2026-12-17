@@ -330,12 +330,16 @@ class AutomationToolService:
         except (PermissionError, ValueError) as exc:
             if write_failure_phase(exc) is not None and write_failure_committed(exc) is not False:
                 raise
-            return _result(
-                error="permission_denied"
-                if isinstance(exc, PermissionError)
-                else "invalid_arguments",
-                detail=str(exc) or "安排参数无效",
+            if not isinstance(exc, PermissionError):
+                return _result(error="invalid_arguments", detail=str(exc) or "安排参数无效")
+            # One owner rule; the refusal names the request actually made.
+            consequence = (
+                "完整定义和运行记录只对创建者或超级管理员开放；"
+                "不带 id 的 get_schedules 仍可读取摘要"
+                if operation in {"get", "history"}
+                else "本次未改动任何安排"
             )
+            return _result(error="permission_denied", detail=f"{exc}；{consequence}")
 
     @staticmethod
     def _valid_runtime(runtime: ToolRuntime) -> bool:

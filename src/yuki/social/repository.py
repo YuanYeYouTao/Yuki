@@ -45,6 +45,48 @@ def sequence_prefix(tool_call_id: str) -> str:
     return f"seq:{hashlib.sha256(tool_call_id.encode()).hexdigest()[:24]}:"
 
 
+def model_status(value: object) -> object:
+    """One delivery vocabulary for the model: never handed over reads ``not_sent``."""
+    if value in {"uncertain", "executing"}:
+        return "unknown"
+    return "not_sent" if value == "prepared" else value
+
+
+def part_views(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Planned parts in their original order, for the send result and the receipt query.
+
+    Each part names what it carried and its own receipt; chat text is never copied.
+    """
+    views = []
+    for index, part in enumerate(parts):
+        status = model_status(part.get("status"))
+        media = "sticker" if part.get("is_sticker") else part.get("attachment_kind")
+        kinds = [str(media)] if media else []
+        if part.get("text_planned"):
+            kinds.append("text")
+        view = {
+            "index": index,
+            "kind": "+".join(kinds) or None,
+            "status": status,
+            # A part never handed to the platform has no attempt to check.
+            "operation_id": part.get("operation_id") if status != "not_sent" else None,
+            "event_id": part.get("event_id"),
+            "error": part.get("error_category"),
+        }
+        views.append({key: value for key, value in view.items() if value is not None})
+    return views
+
+
+def sticker_view(emoji: dict[str, Any]) -> dict[str, Any]:
+    """The asynchronous sticker's own outcome, kept apart from the text parts."""
+    view = {
+        "status": model_status(emoji.get("status")),
+        "operation_id": emoji.get("operation_id"),
+        "error": emoji.get("error") or emoji.get("error_category"),
+    }
+    return {key: value for key, value in view.items() if value}
+
+
 def payload_hash(
     action: str, target: SocialTarget, payload: dict[str, Any], conversation_id: str
 ) -> str:
