@@ -279,6 +279,28 @@ class Delegations:
                 .values(reason="resource_owner_approval", updated=now)
             )
             return
+        if kind in _REQUESTS and grant_id and await _share_ended(session, grant_id):
+            # Nobody can answer it any more (every respond is share_revoked): its text is
+            # not forwarded and the record keeps waiting for its run, not for an answer.
+            withheld = json.dumps(
+                {
+                    "kind": "external_agent_card",
+                    "event": kind,
+                    "operation_id": operation.id,
+                    "withheld": "share_revoked",
+                    "detail": "这项共享已被机主撤销；撤销后原生 Agent 提出的请求不转交、"
+                    "也不能再回答。在途执行以原操作回执结束，不再需要就 cancel 这项委派。",
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+            await self._tell_parent(
+                session,
+                record,
+                f"delegation:{record['id']}:{scope}:withheld:{request_key or event_id}"[:256],
+                withheld,
+            )
+            return
         if kind in _REQUESTS:
             await session.execute(
                 move_work(
@@ -809,6 +831,11 @@ class Delegations:
             status_line = f"正在观察 {agent} 的会话"
         if isinstance(background, dict) and background["open"]:
             status_line += f"；{len(background['open'])} 个后台任务未见结束回执"
+        if executor.get("grant_id") and await _share_ended(reader, executor["grant_id"]):
+            status_line += "；机主已撤销这项共享：不接受新输入，之后到达的结果正文和提问都不转交"
+        if row["reason"] == "resource_owner_approval" and row["state"] not in TERMINAL:
+            # Only the owner answers it, on their Desktop, which is not pushed to them.
+            status_line += "；在等机主审批一项资源请求（只有机主能在桌面回答，桌面不会主动提醒）"
         return {
             "id": work_id,
             "executor": {
@@ -1373,7 +1400,18 @@ async def pending_requests(
     requests = list(pending.values())
     if relationship != "observe":
         requests.extend((await _unowned_waits(reader, work_id)).values())
+        requests = await _answerable(reader, work_id, requests)
     return requests
+
+
+async def _answerable(
+    reader: AsyncSession, work_id: str, requests: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """After a share's revocation every respond by the grantee's side is share_revoked;
+    only the owner still decides approvals on their own resource."""
+    if await _share_revoked_at(reader, work_id) is None:
+        return requests
+    return [item for item in requests if item["answer_at"] == "resource_owner"]
 
 
 async def _resource_owner_answers(session: AsyncSession, operation: AgentOperationModel) -> bool:

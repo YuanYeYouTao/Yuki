@@ -115,6 +115,10 @@ Index(
     AgentOperationModel.session_id,
     sqlite_where=ANSWER_COMMAND,
 )
+# The grant a grantee's operation went through (#865): an owner's view, stop, approvals
+# and revocation find a grant's operations and live records by this index.
+GRANT_OF = func.json_extract(AgentOperationModel.source_json, literal_column("'$.grant_id'"))
+Index("ix_external_agent_operations_grant", GRANT_OF, AgentOperationModel.work_id)
 
 
 class AgentReleaseModel(Base):

@@ -29,6 +29,7 @@ from yuki.client_api.db_models import ClientDeviceModel
 from yuki.client_api.errors import ClientError
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.external_agents.db_models import (
+    GRANT_OF,
     AgentEventModel,
     AgentGrantModel,
     AgentInstanceModel,
@@ -307,7 +308,7 @@ class AgentShares:
             await session.scalars(
                 select(AgentOperationModel)
                 .where(
-                    func.json_extract(AgentOperationModel.source_json, "$.grant_id") == grant.id,
+                    GRANT_OF == grant.id,
                     AgentOperationModel.action.in_(("prompt", "queue")),
                 )
                 .order_by(AgentOperationModel.created_at, AgentOperationModel.id)
@@ -513,7 +514,14 @@ class AgentShares:
             )
         told = await self._tell_records(grant.id)
         denied = [
-            await self._answer(owner, request["permission_id"], f"{request_id}:deny", "deny", None)
+            # One respond per approval: each needs its own request ID.
+            await self._answer(
+                owner,
+                request["permission_id"],
+                f"{request_id}:deny:{request['permission_id']}",
+                "deny",
+                None,
+            )
             for request in await self._pending(grant_ids=[grant.id])
         ]
         stopped = await self.stop(owner, grant.id, f"{request_id}:stop") if stop else []
@@ -539,8 +547,7 @@ class AgentShares:
             runs = list(
                 await session.scalars(
                     select(AgentOperationModel).where(
-                        func.json_extract(AgentOperationModel.source_json, "$.grant_id")
-                        == grant.id,
+                        GRANT_OF == grant.id,
                         AgentOperationModel.action.in_(("prompt", "queue")),
                         AgentOperationModel.detached_at.is_(None),
                         func.coalesce(
@@ -576,10 +583,13 @@ class AgentShares:
         return receipts
 
     async def _tell_records(self, grant_id: str) -> int:
-        """Each live delegation through this grant: its parent hears once, without waiting."""
+        """Each live delegation through this grant: its parent hears once, without waiting.
+
+        A question the grantee can no longer answer does not hold the record in
+        ``waiting_user``: it waits for its run like any other running delegation.
+        """
         from yuki.external_agents.delegation import Delegations
-        from yuki.runtime.subagent_schema import children
-        from yuki.runtime.work_repository import TERMINAL
+        from yuki.runtime.work_repository import TERMINAL, move_work
         from yuki.runtime.work_schema_v1 import work
 
         card = json.dumps(
@@ -587,23 +597,38 @@ class AgentShares:
                 "kind": "external_agent_share_ended",
                 "grant_id": grant_id,
                 "detail": "机主已撤销这项共享：不再接受新的输入，未派发的输入记为未执行；"
-                "在途执行是否停止以原操作回执为准；之后到达的结果正文不再转交。"
-                "已交付的成果仍然有效，可按原目标说明已有成果与未确认的部分。",
+                "在途执行是否停止以原操作回执为准；之后到达的结果正文和提问不再转交，"
+                "未回答的提问也不能再回答。已交付的成果仍然有效，"
+                "可按原目标说明已有成果与未确认的部分；不再需要它就 cancel 这项委派。",
             },
             ensure_ascii=False,
             sort_keys=True,
         )
-        told = 0
         delegations = Delegations(self.database)
+        async with self.database.read_session() as reader:
+            live = list(
+                await reader.scalars(
+                    select(AgentOperationModel.work_id)
+                    .join(work, work.c.id == AgentOperationModel.work_id)
+                    .where(GRANT_OF == grant_id, work.c.state.not_in(TERMINAL))
+                    .distinct()
+                )
+            )
+        if not live:
+            return 0
+        told = 0
         async with self.database.immediate_session() as writer:
+            await writer.execute(
+                move_work(
+                    work.c.id.in_(live),
+                    work.c.state == "waiting_user",
+                    state="waiting_external",
+                    reason="share_revoked",
+                )
+            )
             records = (
                 await writer.execute(
-                    select(work)
-                    .join(children, children.c.work_id == work.c.id)
-                    .where(
-                        func.json_extract(children.c.executor_json, "$.grant_id") == grant_id,
-                        work.c.state.not_in(TERMINAL),
-                    )
+                    select(work).where(work.c.id.in_(live), work.c.state.not_in(TERMINAL))
                 )
             ).mappings()
             for record in list(records):
@@ -627,24 +652,23 @@ class AgentShares:
         return await self._pending(grant_ids=grants)
 
     async def _pending(self, *, grant_ids: list[str]) -> list[dict[str, Any]]:
-        """Resource approvals on the owner's shared runs: only what the decision needs."""
+        """Resource approvals on the owner's shared runs: only what the decision needs.
+
+        Only live records can wait for an answer, so only those are read (one read of
+        each live record's requests; ended records are not visited).
+        """
         from yuki.external_agents.delegation import pending_requests
+        from yuki.runtime.work_repository import TERMINAL
+        from yuki.runtime.work_schema_v1 import work
 
         if not grant_ids:
             return []
         async with self.database.read_session() as session:
             records = list(
                 await session.execute(
-                    select(
-                        AgentOperationModel.work_id,
-                        func.json_extract(AgentOperationModel.source_json, "$.grant_id"),
-                    )
-                    .where(
-                        func.json_extract(AgentOperationModel.source_json, "$.grant_id").in_(
-                            grant_ids
-                        ),
-                        AgentOperationModel.work_id.is_not(None),
-                    )
+                    select(AgentOperationModel.work_id, GRANT_OF)
+                    .join(work, work.c.id == AgentOperationModel.work_id)
+                    .where(GRANT_OF.in_(grant_ids), work.c.state.not_in(TERMINAL))
                     .distinct()
                 )
             )

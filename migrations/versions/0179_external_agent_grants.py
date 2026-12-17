@@ -56,7 +56,13 @@ def upgrade() -> None:
         ["grantee_person_id", "space_binding_id"],
     )
     op.create_index("ix_external_agent_grants_owner", "external_agent_grants", ["owner_person_id"])
+    # A grant's operations and live records, without scanning every operation's JSON.
+    op.execute(
+        "CREATE INDEX ix_external_agent_operations_grant ON external_agent_operations "
+        "(json_extract(source_json, '$.grant_id'), work_id)"
+    )
 
 
 def downgrade() -> None:
+    op.execute("DROP INDEX ix_external_agent_operations_grant")
     op.drop_table("external_agent_grants")

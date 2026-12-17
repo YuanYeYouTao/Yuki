@@ -261,8 +261,8 @@ def environment_tools() -> tuple[ChatTool, ...]:
             "accept_dialog、dismiss_dialog 处理弹窗（prompt 的输入写 text）。"
             "node 用快照中的 [e…] 编号，node_stale 时按附带的新快照重选。"
             "省略 tab 时只选当前任务最近用过、由它打开的标签页，当前任务还没有时返回 "
-            "tab_not_found；要接着看已打开的页面，先用 get_environment 读标签页"
-            "（id、url、title、所属 work_id）再给 tab，或用 open 新开。"
+            "tab_not_found 并附全部标签页；要接着看已打开的页面，可先用 get_environment "
+            "读标签页（id、url、title、所属 work_id）再给 tab，或用 open 新开。"
             "下载保存到 /workspace/downloads。",
             {
                 "action": {

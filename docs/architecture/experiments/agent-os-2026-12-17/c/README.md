@@ -48,6 +48,18 @@
 - S10：未写出的 prompt 回执 `executed:false`、设备未收到；1 个待审批被 deny；cancel 已发，撤销结果不含「已停止」；迟到正文不在结果与时间线中；撤销后新建与追加都是 `share_revoked`，重新授权后旧引用和旧记录仍是 `share_revoked`。
 - S11：改名后 `active`，离线时 `active`（发起的委派按 `device_offline` 失败，未派发），环境指纹变化后 `environment_changed`，新委派 `share_environment_changed` 且零 prompt 写出。
 
+### 交叉复审后的修复（S13–S15，先写失败情形再改）
+
+- **S13 撤销时有多条待审批**（blocker）：原先每条 deny 都用 `{request_id}:deny`，第二条撞上 operation ID，返回 409 `external_agent_request_conflict`，第二条审批没被拒，stop 也没执行；修复前用例复现了这个 409。改为 `{request_id}:deny:{permission_id}` 后：两条都被拒、写出 2 个 deny，cancel 已发，撤销后机主待审批为 0。
+- **S14 撤销后的提问**：撤销后到达的 question 不再原文转给父 Work，只告知一次 `withheld: share_revoked` 的卡片，记录不进入 `waiting_user`。撤销前已在等回答的提问，撤销时记录移回 `waiting_external`（`reason=share_revoked`）。`pending_requests` 对已撤销的记录只保留 `resource_owner` 项，所以父项的 wait 不会再等一个所有 respond 都会被拒的回答。修复前用例在 `answerable_after == ['yuki_or_user']` 处失败。
+- **S15 查询与事务**：新增表达式索引 `ix_external_agent_operations_grant (json_extract(source_json,'$.grant_id'), work_id)`，在迁移 0179 和 ORM 中各建一份。机主视图、stop、机主待审批、撤销通知都按它查；撤销通知先在 reader 里找出在途记录，写事务只按主键回查。机主待审批只读未结束的记录，每条在途记录读一次 `pending_requests`。E2E 记录了三类查询的 `EXPLAIN QUERY PLAN`，都是 `SEARCH … USING (COVERING) INDEX ix_external_agent_operations_grant`。经真实迁移（`yuki init-db` 到 0179）建出的库，查询计划相同。
+- **规模实测**（[grant_index_scale.sql](grant_index_scale.sql)）：20 万条操作、50 条带授权，按授权查走索引 0.06 ms，强制全表扫描（`NOT INDEXED`）33.6 ms，两者结果都是 17 行。
+- **其他**：
+  - 非新输入的分支（cancel/detach）也核对 actor 是被授权人。
+  - `browser` 说明补回「tab_not_found 会附全部标签页」。
+  - `/agent-shares*` 的响应改为具体模型（`AgentShareOverview`、`PublishedAgentShare`、`AgentShareRevocation`、`AgentShareStop`、`AgentShareRequests`、`AgentShareAnswerReceipt`）。
+  - 被授权人卡片状态行写明「在等机主审批一项资源请求（只有机主能在桌面回答，桌面不会主动提醒）」；撤销后写明「机主已撤销这项共享」。
+
 ### 真实隔离证据（真实运行）
 
 [isolation_probe.py](isolation_probe.py) 调用连接器自己的 `environment.isolation()`，并尝试读取一个只在主机临时目录里的哨兵文件与机主家目录：
@@ -81,6 +93,12 @@ npx vitest run tests/unit/connections.test.ts -t "share|Client API 18|refuses"
 
 F1–F9（失败情形写在 spec 开头）8 个用例全部通过；每个用例的调用记录与截图在 [desktop/](desktop/)。关键事实：F3/F4 被拒后改名再发是新请求 ID（[记录](desktop/F3-F4-published.json)）；F5 撤销回复丢失后再发沿用同一 ID，服务端只应用一次（[记录](desktop/F5-revoke-retried.json)）；F6 只发出被点运行的 `operation_id`；F7 勾选后才带 `stop: true`。
 
+**复审后（Desktop）**：
+- 面板打开时，收到服务器 SSE 的 `refresh` 提示就重读共享和待审批，不轮询。新增 F10：没有提示时 1.5 秒内零读取；提示到达后，新审批随即出现。去掉订阅后 F10 失败。
+- 文案写明审批请求不会主动通知。
+- 用本分支导出的 OpenAPI 生成类型，核对 Desktop 手写类型，发现两处不一致：`instances[].environment` 应是任意对象；`requests[].operation_id`、`request`、`options` 是必有字段。修正后可以互相赋值。
+- Desktop 合同仍固定在 revision 15：#897 合并后改固定到 main 的合并提交，再用生成类型替换手写类型。现在固定到分支提交，squash 合并后那个提交可能不复存在。
+
 ### 未验证（需要真实隔离条件或额度）
 
 - **真实驱动在专用环境里跑完一次共享委派**：容器里没有运行真实 Codex/Claude（需要专用执行账号与付费额度），所以「Codex 在容器里只能看到容器内文件」只由上面的容器边界证据间接支持，未用真实驱动实测。
@@ -90,6 +108,9 @@ F1–F9（失败情形写在 spec 开头）8 个用例全部通过；每个用�
 - 群内 C 插话进入 B 的 Work 时，模型是否会代 C 回答业务提问取决于模型；运行时只保证 C 自己不能用共享、不能在桌面答审批。
 - Desktop 面板只在假服务端夹具上实测（上节），未与真实后端联调；Desktop 合同仍固定在旧后端提交（revision 15），共享相关类型为手写，需后端合并后重新固定合同再换成生成类型。
 - 群内公开结论的 `send` 回执：沿用原 Work 的 send，本轮 E2E 未发群消息。
+- **审批不推送给未打开面板的机主**（评估后不做）：推送需要服务端在每次提交的同步快照里多一次查询（机主授权的最新审批事件），新增流事件，再由 Desktop 主进程发系统通知。这会给生产环境每次提交、每台在线 Desktop 增加读取。本轮只做两件事：被授权人一侧的卡片写明在等机主审批，B 的 Yuki 可在群里提醒机主；面板打开时按推送刷新。是否做推送留给 Yuki 决定。
+- **A×C 卡片措辞**：A 的 `card()` 会在已读结果后追加「wait(run) 等它自己交回的下一份结果」。该逻辑不在 C 分支，#897 无法单独修改。C 的卡片已追加「机主已撤销这项共享…」。A/C 合并后，由 A 在 `held_owners` 那段对 `executor.grant_id` 已撤销的记录跳过这句话（或者由后合并的一方补上）。
+- 撤销后才到达的 permission 仍交机主审批（机主的资源由机主决定）；撤销时已在等的审批会被统一拒绝。如果机主没有选择同时停止、也不处理，原生运行会停在那条审批上，直到机主停止或被授权人 cancel。
 
 ## 2. 跨 Work 选择已有浏览器页（#893）
 
@@ -141,10 +162,10 @@ F1–F9（失败情形写在 spec 开头）8 个用例全部通过；每个用�
 
 | 文件/接口 | 本组改动 | 可能交叉 |
 | --- | --- | --- |
-| `migrations/versions/0179_external_agent_grants.py` | 新迁移 0179（head 0178→0179） | 他组若也加迁移需重排编号 |
+| `migrations/versions/0179_external_agent_grants.py` | 新迁移 0179（head 0178→0179）；另建 `external_agent_operations` 的表达式索引 `ix_external_agent_operations_grant` | 他组若也加迁移需重排编号 |
 | `src/yuki/external_agents/repository.py` `authorize/instance/native_session/operation/prepare` | 新增可选参数 `use: GrantUse`、`new_input`；默认行为不变 | A 组改委派/等待时的调用点 |
 | `src/yuki/external_agents/service.py` `execute/_locate/_operation_target/_instance` | 由委派记录推出 `GrantUse`；被授权人回答 permission 拒绝 | A 组的事件等待、委派回执 |
-| `src/yuki/external_agents/delegation.py` `settle/pending_requests/resolved/timeline/operation_entry` | `answer_at` 新值 `resource_owner`；`reason=resource_owner_approval`；撤销后正文扣留；`answered_by` 新值 `resource_owner` | A 组的等待集合（`waiting_on_parent` 只计 `yuki_or_user/deny_only`）、B 组的卡片/材料口径 |
+| `src/yuki/external_agents/delegation.py` `settle/pending_requests/resolved/timeline/operation_entry/card` | `answer_at` 新值 `resource_owner`；`reason=resource_owner_approval` 与 `share_revoked`；撤销后正文与提问都扣留；已撤销记录的 `pending_requests` 只留 `resource_owner`；`answered_by` 新值 `resource_owner`；卡片状态行写明在等机主审批或共享已撤销 | A 组的等待集合（`waiting_on_parent` 只计 `yuki_or_user/deny_only`）、B 组的卡片/材料口径 |
 | `src/yuki/external_agents/subtasks.py` `start_external/browse` | `executor.grant_id`；`get_tasks(agents)` 增 `shared` | 委派工具说明（未改声明） |
 | `src/yuki/sandbox/environment_tools.py` | `get_environment`、`browser` 说明文字 | 工具声明文字变化影响缓存前缀一次（B 组口径） |
 | Client API revision 17→18、`/client/v1/agent-shares*` | 新端点 | Desktop 合同重新固定 |

@@ -32,6 +32,18 @@ S11 Environment: a replaced environment (fingerprint) keeps the grant active; a 
     a short disconnect ends it.
 S12 Attribution: the operation's actor is not B, or the grant is not recorded on it.
 
+Added after cross review, again before the fix:
+
+S13 Several approvals: revoking with two pending approvals sends both denies under one
+    request ID (409 conflict), leaves the second pending, or skips the stop after it.
+S14 Late request: a question that arrives after revocation reaches B's parent with its
+    text, moves the record to ``waiting_user``, or is listed as answerable (the parent
+    or its wait expects an answer that every respond refuses as ``share_revoked``); a
+    question already pending at revocation keeps the record in ``waiting_user``.
+S15 Cost: the grant's operations or live records (owner view, stop, owner approvals,
+    revocation notice) are found by a JSON scan instead of an index, or the records
+    are searched inside the revocation's write transaction.
+
 The artifact ``test-results/shared-agent-instance-e2e.json`` is written before the
 assertions; it holds labels, states and booleans, never IDs or native text.
 """
@@ -490,9 +502,8 @@ async def _story(bridge, desk, desks, a_box, b_box, cases, a, b, c, g_b, g2_b, g
         parent_inputs = await _rows(bridge, inputs, inputs.c.work_id == parent_id)
         record = await _record(bridge, shared_id)
         waited = await control.tool_outcome("wait", {"for": [{"run": shared_id}]}, "wait-share")
-        events = (await control.tool_outcome("get_tasks", {"id": shared_id}, "read-share")).data[
-            "timeline"
-        ]["events"]
+        read_share = (await control.tool_outcome("get_tasks", {"id": shared_id}, "read-share")).data
+        events = read_share["timeline"]["events"]
         [permission] = [item for item in events if item["kind"] == "permission"]
         by_tool = await control.tool_outcome(
             "message_task",
@@ -529,6 +540,9 @@ async def _story(bridge, desk, desks, a_box, b_box, cases, a, b, c, g_b, g2_b, g
             "record_state": record["state"],
             "record_reason": record["reason"],
             "grantee_wait_ok": waited.ok,
+            # B's Yuki can tell the owner in the group; the Desktop is not pushed.
+            "grantee_card_names_owner_approval": "在等机主审批"
+            in read_share["card"]["status_line"],
             "grantee_tool_answer": by_tool.error_code,
             "grantee_desktop_answer": by_b_desk.json().get("problem", {}).get("code"),
             "owner_list": [
@@ -627,6 +641,20 @@ async def _story(bridge, desk, desks, a_box, b_box, cases, a, b, c, g_b, g2_b, g
                 "permission",
                 {"native_request_id": "approve-2", "tool": "Bash", "options": ["allow", "deny"]},
             )
+            # S13: a second approval pending at the same time.
+            await a_box.event(
+                running_op.id,
+                "permission",
+                {"native_request_id": "approve-3", "tool": "Write", "options": ["allow", "deny"]},
+            )
+            # S14: a business question already pending at revocation.
+            narrowed_op = await _prompt(bridge, narrowed_id)
+            await a_box.event(
+                narrowed_op.id,
+                "question",
+                {"native_request_id": "ask-pre", "question": "Which file?", "options": ["x"]},
+            )
+            pre_question_state = (await _record(bridge, narrowed_id))["state"]
             unsent = await _start(control, "unsent", grant["id"])
             assert unsent.ok, unsent
             parent_id = control.current["id"]
@@ -645,7 +673,41 @@ async def _story(bridge, desk, desks, a_box, b_box, cases, a, b, c, g_b, g2_b, g
                 json.loads(json.loads(item["payload_json"])["text"])
                 for item in await _rows(bridge, inputs, inputs.c.work_id == parent_id)
             ]
+            # S14: a question that arrives after revocation.
+            before_late = len(await _rows(bridge, inputs, inputs.c.work_id == parent_id))
+            await a_box.event(
+                running_op.id,
+                "question",
+                {
+                    "native_request_id": "ask-late",
+                    "question": "late-secret-question",
+                    "options": ["y"],
+                },
+            )
+            late_cards = [
+                json.loads(json.loads(item["payload_json"])["text"])
+                for item in (await _rows(bridge, inputs, inputs.c.work_id == parent_id))[
+                    before_late:
+                ]
+            ]
+            late_question = {
+                "record_state": (await _record(bridge, running.data["id"]))["state"],
+                "cards_told": len(late_cards),
+                "card_withheld": [item.get("withheld") for item in late_cards],
+                "text_forwarded": "late-secret-question" in json.dumps(late_cards),
+                "answerable_after": [
+                    item["answer_at"] for item in await _pending(bridge, running.data["id"])
+                ],
+                "pending_question_record_state": (await _record(bridge, narrowed_id))["state"],
+                "pending_question_answerable": [
+                    item["answer_at"] for item in await _pending(bridge, narrowed_id)
+                ],
+            }
             await _set(bridge, parent_id, "running")
+            late_wait = await control.tool_outcome(
+                "wait", {"for": [{"run": running.data["id"]}]}, "late-wait"
+            )
+            late_question["grantee_wait_ok"] = late_wait.ok
             after_new = await _start(control, "after", grant["id"])
             after_input = await control.tool_outcome(
                 "message_task", {"id": running.data["id"], "text": "one more"}, "after-input"
@@ -657,9 +719,10 @@ async def _story(bridge, desk, desks, a_box, b_box, cases, a, b, c, g_b, g2_b, g
                 {"status": "completed", "text": "late-secret-result"},
             )
             late = await _rows(bridge, children, children.c.work_id == running.data["id"])
-            timeline = (
+            late_read = (
                 await control.tool_outcome("get_tasks", {"id": running.data["id"]}, "late-read")
-            ).data["timeline"]
+            ).data
+            timeline = late_read["timeline"]
             cancels = [item for item in a_box.commands if item["action"] == "cancel"]
             denies = [
                 item
@@ -687,7 +750,28 @@ async def _story(bridge, desk, desks, a_box, b_box, cases, a, b, c, g_b, g2_b, g
                 "late_text_forwarded": "late-secret-result" in (late[0]["result_json"] or ""),
                 "late_text_in_timeline": "late-secret-result" in json.dumps(timeline),
                 "timeline_marks_revocation": "share_revoked_at" in timeline,
+                "card_says_revoked": "机主已撤销这项共享" in late_read["card"]["status_line"],
+                "revoke_status": revoked.status_code,
+                "denied_permissions": len({item["permission_id"] for item in revocation["denied"]}),
+                "owner_requests_after_revoke": len(
+                    (await desk.get("/client/v1/agent-shares/requests", headers=desks["A"])).json()[
+                        "data"
+                    ]["requests"]
+                ),
             }
+            cases["S13"] = {
+                key: cases["S10"][key]
+                for key in (
+                    "revoke_status",
+                    "pending_denied",
+                    "denied_permissions",
+                    "deny_written",
+                    "stop_requested",
+                    "cancel_written",
+                    "owner_requests_after_revoke",
+                )
+            }
+            cases["S14"] = {"pre_question_state": pre_question_state, **late_question}
             regrant = await desk.post(
                 "/client/v1/agent-shares", json=body(shared_instance, b), headers=desks["A"]
             )
@@ -789,6 +873,7 @@ async def _story(bridge, desk, desks, a_box, b_box, cases, a, b, c, g_b, g2_b, g
     assert s6["record_state"] == "waiting_external"
     assert s6["record_reason"] == "resource_owner_approval"
     assert s6["grantee_wait_ok"] is True
+    assert s6["grantee_card_names_owner_approval"] is True
     assert s6["grantee_tool_answer"] == "resource_approval_owner_only"
     assert s6["grantee_desktop_answer"] == "resource_approval_owner_only"
     assert s6["owner_list"] == [
@@ -811,7 +896,24 @@ async def _story(bridge, desk, desks, a_box, b_box, cases, a, b, c, g_b, g2_b, g
     assert s10["revoke_state"] == "revoked"
     # The narrowed delegation, the running one and the one still unsent.
     assert s10["told_records"] == 3
-    assert s10["pending_denied"] == 1 and s10["deny_written"] == 1
+    cases["S15"] = await _plans(bridge)
+    for name, plan in cases["S15"].items():
+        assert any("ix_external_agent_operations_grant" in step for step in plan), (name, plan)
+        assert not any(step.startswith("SCAN external_agent_operations") for step in plan), plan
+    s13 = cases["S13"]
+    assert s13["revoke_status"] == 200
+    assert s13["pending_denied"] == 2 and s13["denied_permissions"] == 2
+    assert s13["deny_written"] == 2
+    assert s13["owner_requests_after_revoke"] == 0
+    s14 = cases["S14"]
+    assert s14["pre_question_state"] == "waiting_user"
+    assert s14["pending_question_record_state"] == "waiting_external"
+    assert s14["pending_question_answerable"] == []
+    assert s14["record_state"] != "waiting_user"
+    assert s14["cards_told"] == 1 and s14["card_withheld"] == ["share_revoked"]
+    assert s14["text_forwarded"] is False
+    assert s14["answerable_after"] == []
+    assert s14["grantee_wait_ok"] is True
     assert s10["stop_requested"] >= 1 and s10["cancel_written"] >= 1
     assert s10["revocation_says_stopped"] is False
     assert s10["unsent_receipt"]["executed"] is False
@@ -823,6 +925,7 @@ async def _story(bridge, desk, desks, a_box, b_box, cases, a, b, c, g_b, g2_b, g
     assert s10["late_text_forwarded"] is False
     assert s10["late_text_in_timeline"] is False
     assert s10["timeline_marks_revocation"] is True
+    assert s10["card_says_revoked"] is True
     assert s10["regrant_state"] == "active"
     assert s10["old_record_input_after_regrant"] == "share_revoked"
     assert s10["old_record_state_after_regrant"] == "completed"
@@ -837,6 +940,36 @@ async def _story(bridge, desk, desks, a_box, b_box, cases, a, b, c, g_b, g2_b, g
     assert environment["after_environment_replaced"] == "environment_changed"
     assert environment["start_after_replaced"] == "share_environment_changed"
     assert environment["prompts_written_after_replace"] == 0
+
+
+async def _plans(bridge) -> dict[str, list[str]]:
+    """EXPLAIN QUERY PLAN of the grant lookups, built as sharing.py builds them."""
+    from sqlalchemy import text
+
+    from yuki.external_agents.db_models import GRANT_OF
+    from yuki.runtime.work_repository import TERMINAL
+
+    grant = "00000000-0000-4000-8000-000000000000"
+    queries = {
+        "owner_view_and_stop": select(AgentOperationModel.id).where(
+            GRANT_OF == grant, AgentOperationModel.action.in_(("prompt", "queue"))
+        ),
+        "live_records": select(AgentOperationModel.work_id)
+        .join(work, work.c.id == AgentOperationModel.work_id)
+        .where(GRANT_OF == grant, work.c.state.not_in(TERMINAL))
+        .distinct(),
+        "owner_approvals": select(AgentOperationModel.work_id, GRANT_OF)
+        .join(work, work.c.id == AgentOperationModel.work_id)
+        .where(GRANT_OF.in_([grant, grant[:-1] + "1"]), work.c.state.not_in(TERMINAL))
+        .distinct(),
+    }
+    plans: dict[str, list[str]] = {}
+    async with bridge.database.read_session() as reader:
+        for name, query in queries.items():
+            sql = str(query.compile(compile_kwargs={"literal_binds": True}))
+            rows = await reader.execute(text("EXPLAIN QUERY PLAN " + sql))
+            plans[name] = [str(row[-1]) for row in rows]
+    return plans
 
 
 async def _set(bridge, identity: str, state: str) -> None:

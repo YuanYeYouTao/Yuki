@@ -173,12 +173,15 @@ class AgentRepository:
             await check_use(
                 session, use.grant_id, instance_id, actor_person_id, use.conversation_id
             )
-        elif not await session.scalar(
-            select(AgentGrantModel.id).where(
-                AgentGrantModel.id == use.grant_id, AgentGrantModel.instance_id == instance_id
+        else:
+            # Ending what already runs needs no active grant, but still its grantee.
+            grantee = await session.scalar(
+                select(AgentGrantModel.grantee_person_id).where(
+                    AgentGrantModel.id == use.grant_id, AgentGrantModel.instance_id == instance_id
+                )
             )
-        ):
-            raise ValueError("external_agent_not_found")
+            if grantee is None or not await same_person_id(session, grantee, actor_person_id):
+                raise ValueError("external_agent_not_found")
         return instance
 
     async def owns(self, instance: AgentInstanceModel, actor: str) -> bool:

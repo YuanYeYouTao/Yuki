@@ -60,6 +60,11 @@ from yuki.client_api.prompts import ClientPrompts
 from yuki.client_api.requests import ClientRequests
 from yuki.client_api.responses import (
     Activity,
+    AgentShareAnswerReceipt,
+    AgentShareOverview,
+    AgentShareRequests,
+    AgentShareRevocation,
+    AgentShareStop,
     DelegationPage,
     Events,
     Home,
@@ -69,6 +74,7 @@ from yuki.client_api.responses import (
     MessageReceipt,
     NativeAnswerReceipt,
     PairReceipt,
+    PublishedAgentShare,
     RequestReceipt,
     UploadReceipt,
     Work,
@@ -629,21 +635,21 @@ def attach_client_api(app: FastAPI, resolve: Callable[[], ClientApi]) -> None:  
     def shares() -> ClientShares:
         return ClientShares(works())
 
-    @router.get("/agent-shares", response_model=Envelope[dict[str, JsonValue]])
+    @router.get("/agent-shares", response_model=Envelope[AgentShareOverview])
     async def shares_overview(actor: Actor) -> Any:
         return {"data": await shares().overview(actor)}
 
-    @router.post("/agent-shares", response_model=Envelope[dict[str, JsonValue]])
+    @router.post("/agent-shares", response_model=Envelope[PublishedAgentShare])
     async def share_publish(body: SharePublishBody, actor: Actor) -> Any:
         return {"data": await shares().publish(actor, body)}
 
-    @router.post("/agent-shares/{identity}/revoke", response_model=Envelope[dict[str, JsonValue]])
+    @router.post("/agent-shares/{identity}/revoke", response_model=Envelope[AgentShareRevocation])
     async def share_revoke(identity: UUID4, body: ShareRevokeBody, actor: Actor) -> Any:
         return {
             "data": await shares().revoke(actor, str(identity), str(body.request_id), body.stop)
         }
 
-    @router.post("/agent-shares/{identity}/stop", response_model=Envelope[dict[str, JsonValue]])
+    @router.post("/agent-shares/{identity}/stop", response_model=Envelope[AgentShareStop])
     async def share_stop(identity: UUID4, body: ShareStopBody, actor: Actor) -> Any:
         return {
             "data": await shares().stop(
@@ -651,13 +657,13 @@ def attach_client_api(app: FastAPI, resolve: Callable[[], ClientApi]) -> None:  
             )
         }
 
-    @router.get("/agent-shares/requests", response_model=Envelope[dict[str, JsonValue]])
+    @router.get("/agent-shares/requests", response_model=Envelope[AgentShareRequests])
     async def share_requests(actor: Actor) -> Any:
         return {"data": await shares().requests(actor)}
 
     @router.post(
         "/agent-shares/requests/{permission_id}/answer",
-        response_model=Envelope[dict[str, JsonValue]],
+        response_model=Envelope[AgentShareAnswerReceipt],
     )
     async def share_answer(permission_id: int, body: NativeAnswerBody, actor: Actor) -> Any:
         return {
