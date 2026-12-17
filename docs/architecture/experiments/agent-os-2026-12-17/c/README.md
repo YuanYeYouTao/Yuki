@@ -68,6 +68,19 @@ docker run --rm --network none --entrypoint python -v "$PWD/src:/connector:ro" \
   -I -c "import sys; sys.path.insert(0,'/connector'); sys.argv=['p','$SENT','$HOME']; exec(open('/probe/isolation_probe.py').read())"
 ```
 
+### Desktop 面板（Yuki-Desktop 分支 `fix/agent-os-c-desktop`）
+
+设置 → 这台电脑 下新增「共享給群成員」：机主的发布表单（只列宣告专用且隔离的实例，成员不含本人）、已发布共享（对象、群、状态、范围、运行回执、单个运行停止、全部停止、撤销并可选同时停止）、等待机主审批（沿用 `NativeRequest`，只给一次性选项）、他人共享给我的（只读）。每条命令按内容持有一个请求 ID，回复丢失时再发同一命令沿用原 ID。Client API < 18 的服务器不请求、不显示。
+
+复跑（在 Desktop 仓）：
+
+```bash
+CI=1 YUKI_E2E_OUTPUT=/tmp/c-desktop-e2e npx playwright test tests/e2e/agent-shares.spec.ts
+npx vitest run tests/unit/connections.test.ts -t "share|Client API 18|refuses"
+```
+
+F1–F9（失败情形写在 spec 开头）8 个用例全部通过；每个用例的调用记录与截图在 [desktop/](desktop/)。关键事实：F3/F4 被拒后改名再发是新请求 ID（[记录](desktop/F3-F4-published.json)）；F5 撤销回复丢失后再发沿用同一 ID，服务端只应用一次（[记录](desktop/F5-revoke-retried.json)）；F6 只发出被点运行的 `operation_id`；F7 勾选后才带 `stop: true`。
+
 ### 未验证（需要真实隔离条件或额度）
 
 - **真实驱动在专用环境里跑完一次共享委派**：容器里没有运行真实 Codex/Claude（需要专用执行账号与付费额度），所以「Codex 在容器里只能看到容器内文件」只由上面的容器边界证据间接支持，未用真实驱动实测。
@@ -75,7 +88,7 @@ docker run --rm --network none --entrypoint python -v "$PWD/src:/connector:ro" \
 - 虚拟机检测（`cpuinfo hypervisor`、`kern.hv_vmm_present`）未在真实 VM 中运行；Windows 一律报 `none`。
 - 人物合并、账号转给他人：授权按 `same_person_id` 核验，沿用现有归并语义，本轮 E2E 未单独构造合并/转移场景。
 - 群内 C 插话进入 B 的 Work 时，模型是否会代 C 回答业务提问取决于模型；运行时只保证 C 自己不能用共享、不能在桌面答审批。
-- Desktop 与真实后端联调（见 Desktop PR）；Desktop 合同 `contracts/client-api.openapi.json` 仍固定在旧后端提交，需后端合并后重新固定。
+- Desktop 面板只在假服务端夹具上实测（上节），未与真实后端联调；Desktop 合同仍固定在旧后端提交（revision 15），共享相关类型为手写，需后端合并后重新固定合同再换成生成类型。
 - 群内公开结论的 `send` 回执：沿用原 Work 的 send，本轮 E2E 未发群消息。
 
 ## 2. 跨 Work 选择已有浏览器页（#893）

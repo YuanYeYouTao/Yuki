@@ -1,0 +1,8 @@
+{
+  "reads": [
+    "agent-shares",
+    "agent-share-requests"
+  ],
+  "commands": [],
+  "applied": []
+}

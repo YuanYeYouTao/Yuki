@@ -1,0 +1,29 @@
+{
+  "reads": [
+    "agent-shares",
+    "agent-share-requests",
+    "agent-shares",
+    "agent-share-requests"
+  ],
+  "commands": [
+    {
+      "action": "publish",
+      "instanceId": "5a1f0000-0000-5000-8000-000000000001",
+      "spaceBindingId": "90000000-0000-4000-8000-000000000001",
+      "granteePersonId": "b0000000-0000-4000-8000-00000000000b",
+      "label": "容器裡的 Codex",
+      "scope": {
+        "write_paths": [
+          "/work",
+          "/tmp/out"
+        ],
+        "network": false,
+        "commands": [
+          "pytest"
+        ]
+      },
+      "requestId": "fe45799c-2e37-4247-b5d7-0f16a4e81cda"
+    }
+  ],
+  "applied": []
+}
