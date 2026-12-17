@@ -313,6 +313,24 @@ python -m pytest tests/integration/test_local_codex_bridge_live.py -q -s
 2026-10-23 在 Windows 上以 `codex-cli 0.163.0` 和连接器 `0.1.0` 完成一次真实模型全链路验收：原生审批经内部问题 ID 回答，隔离目录写入和读回各有一条成功命令回执，最终标记与文件内容一致，原执行终态进入原 Work 的 continuation；测试通过，耗时 34.98 秒。9 条重要事件中含 3 条工具回执，其中首次沙盒执行失败、随后精确授权后的写入与读回成功，失败事实仍保留。该次缓存字段未提供，记录为 unknown。测试只归档自己的新原生会话，未停止用户 daemon；这份记录不涵盖生产上线、真实 QQ 投递、Claude 付费执行或其他 OS 的实机服务验收。
 
 
+## 0.10.9 专用隔离环境声明与只读标签页（#865 #893）
+
+协议仍为 5，只加字段。每个实例的目录项多一个 `environment`：`isolation`（`container`、`vm` 或 `none`，
+由连接器读操作系统事实：`/.dockerenv`、`/run/.containerenv`、systemd 容器标记、cgroup、
+CPU hypervisor 标志或 macOS `kern.hv_vmm_present`）、`evidence`、`dedicated` 与
+`fingerprint`（环境 ID 与实例来源的哈希）。`yuki-agent-connector dedicated-environment --enabled true`
+由机主声明这台容器或虚拟机不含本人账号与资料、可以运行别人发起的委派；`status --json` 同时显示
+`isolation` 与 `dedicated_environment`。只有声明专用且 `isolation` 不是 `none` 的实例才能在桌面端
+发布给群成员（见[个人客户端 API · 共享 Agent 实例](../architecture/client-api.md#共享-agent-实例)）。
+在本人电脑上直接运行时报告 `none`：cwd、scope、profile 或命令前缀不构成隔离。旧服务端忽略这个字段；
+旧连接器没有这个字段，其实例不可发布，其余行为不变。
+
+设备 `get_environment` 的结果增 `browser{browser, tabs}`：Yuki 专用 Chrome 已打开的标签页
+（`id`、`url`、`title`、打开它的 `work_id`）。读取时可以接上前一个连接器进程留下的 Chrome，但不会
+启动 Chrome。模型因此能在第一次 `browser` 前选定已有页面，不必先省略 `tab` 失败一次；省略 `tab` 仍只选
+当前 Work 打开的页面，显式选中别的 Work 的页面也不改变它的归属。Yuki 自己环境的 `get_environment`
+同样增 `browser_tabs`。验证见 [#893 实验](../architecture/experiments/agent-os-2026-12-17/c/README.md)。
+
 ## 0.10.8 省略 tab 与已关闭 tab 分开提示（#883）
 
 协议仍为 5，只改 `tab_not_found` 的说明文字。`browser` 省略 `tab` 时仍只选当前 Work

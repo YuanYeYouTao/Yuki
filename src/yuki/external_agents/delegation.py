@@ -228,7 +228,7 @@ class Delegations:
 
     # ---- settlement inside the event writer -------------------------------------
 
-    async def settle(
+    async def settle(  # noqa: C901
         self,
         session: AsyncSession,
         operation: AgentOperationModel,
@@ -269,6 +269,16 @@ class Delegations:
             )
             return
         now = time.time()
+        grant_id = executor.get("grant_id")
+        if kind == "permission" and grant_id and await _resource_owner_answers(session, operation):
+            # A resource approval on a shared instance belongs to its owner (Desktop).
+            # The grantee's Work keeps waiting for the result; nobody is woken for it.
+            await session.execute(
+                update(work)
+                .where(work.c.id == record["id"], work.c.state.not_in(TERMINAL))
+                .values(reason="resource_owner_approval", updated=now)
+            )
+            return
         if kind in _REQUESTS:
             await session.execute(
                 move_work(
@@ -289,6 +299,21 @@ class Delegations:
         if final_receipt(state):
             if await self._other_runs_pending(session, record["id"], operation.id):
                 return
+            if grant_id and await _share_ended(session, grant_id):
+                # Settled by the original operation; text the grantee was never given
+                # before revocation is not forwarded to the parent or the group.
+                card = json.dumps(
+                    {
+                        "kind": "external_agent_card",
+                        "event": kind,
+                        "operation_id": operation.id,
+                        "status": state.get("status"),
+                        "withheld": "share_revoked",
+                        "detail": "这项共享已被机主撤销；这份迟到结果按原操作结算，正文不再转交。",
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
             native = str(state.get("status") or "")
             ending = _TERMINAL_NATIVE.get(native, "failed" if state.get("error") else None)
             if ending is None:
@@ -400,7 +425,11 @@ class Delegations:
         await session.execute(
             move_work(
                 work.c.id == operation.work_id,
-                work.c.state == "waiting_user",
+                or_(
+                    work.c.state == "waiting_user",
+                    work.c.reason == "resource_owner_approval",
+                ),
+                work.c.state.not_in(TERMINAL),
                 state="waiting_external",
                 reason="native_executor",
             )
@@ -833,6 +862,10 @@ class Delegations:
         )
         if cursor is not None:
             query = query.where(AgentEventModel.id < cursor)
+        revoked = await _share_revoked_at(reader, work_id)
+        if revoked is not None:
+            # A revoked share forwards nothing new: later native facts stay with the owner.
+            query = query.where(AgentEventModel.created_at <= revoked)
         # One row past the page tells whether an older one exists: an exactly full last
         # page ends the paging itself, with no empty read after it.
         rows = list(
@@ -864,6 +897,11 @@ class Delegations:
             ],
             # A string, as get_tasks declares its cursor: fed back exactly as returned.
             "next_cursor": str(rows[-1].id) if older else None,
+            **(
+                {"share_revoked_at": revoked.replace(tzinfo=UTC).isoformat()}
+                if revoked is not None
+                else {}
+            ),
         }
 
 
@@ -904,7 +942,9 @@ def operation_entry(item: AgentOperationModel) -> dict[str, Any]:
     if item.action == "respond":
         arguments = command.get("arguments", {})
         entry.update(
-            answered_by="user" if source.get("answered_via") == "desktop" else "yuki",
+            answered_by={"desktop": "user", "resource_owner": "resource_owner"}.get(
+                source.get("answered_via"), "yuki"
+            ),
             answered_via=source.get("answered_via", "yuki"),
             option=arguments.get("option_id") or arguments.get("decision"),
             reason=source.get("answer_reason"),
@@ -1287,6 +1327,7 @@ async def pending_requests(
                 AgentEventModel.payload_json,
                 AgentEventModel.created_at,
                 AgentEventModel.operation_id,
+                AgentOperationModel,
             )
             .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
             .where(AgentOperationModel.work_id == work_id)
@@ -1295,7 +1336,8 @@ async def pending_requests(
     )
     answered = await _answered(reader, AgentOperationModel.work_id == work_id)
     pending: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for identity, kind, payload_json, created, operation_id in rows:
+    owners: dict[str, bool] = {}
+    for identity, kind, payload_json, created, operation_id, operation in rows:
         payload = json.loads(payload_json).get("payload") or {}
         if not isinstance(payload, dict):
             continue
@@ -1303,6 +1345,8 @@ async def pending_requests(
             native = _request_identity(operation_id, payload)
             if native in answered:
                 continue
+            if kind == "permission" and operation_id not in owners:
+                owners[operation_id] = await _resource_owner_answers(reader, operation)
             pending[native] = {
                 "permission_id": str(identity),
                 "kind": kind,
@@ -1311,7 +1355,12 @@ async def pending_requests(
                 "operation_id": operation_id,
                 "received_at": created.replace(tzinfo=UTC).isoformat(),
                 # Observation never answers: the user handles it at the native terminal.
-                "answer_at": "native_terminal" if relationship == "observe" else "yuki_or_user",
+                # A shared instance's resource approval is its owner's, on the Desktop.
+                "answer_at": "native_terminal"
+                if relationship == "observe"
+                else "resource_owner"
+                if kind == "permission" and owners[operation_id]
+                else "yuki_or_user",
             }
         elif (resolved := resolution_key(payload)) is not None:
             for key in list(pending):
@@ -1325,6 +1374,39 @@ async def pending_requests(
     if relationship != "observe":
         requests.extend((await _unowned_waits(reader, work_id)).values())
     return requests
+
+
+async def _resource_owner_answers(session: AsyncSession, operation: AgentOperationModel) -> bool:
+    """A grantee's operation on a shared instance: approvals go to the device's person."""
+    from yuki.client_api.db_models import ClientDeviceModel
+    from yuki.identity.person_identity import same_person_id
+
+    if not json.loads(operation.source_json).get("grant_id"):
+        return False
+    instance = await session.get(AgentInstanceModel, operation.instance_id)
+    device = (
+        await session.get(ClientDeviceModel, instance.device_id) if instance is not None else None
+    )
+    return device is not None and not await same_person_id(
+        session, device.person_id, operation.actor_person_id
+    )
+
+
+async def _share_revoked_at(reader: AsyncSession, work_id: str) -> datetime | None:
+    from yuki.external_agents.db_models import AgentGrantModel
+
+    executor = await executor_of(reader, work_id)
+    if executor is None or not executor.get("grant_id"):
+        return None
+    grant = await reader.get(AgentGrantModel, executor["grant_id"])
+    return grant.revoked_at if grant is not None else None
+
+
+async def _share_ended(session: AsyncSession, grant_id: str) -> bool:
+    from yuki.external_agents.db_models import AgentGrantModel
+
+    grant = await session.get(AgentGrantModel, grant_id)
+    return grant is not None and grant.revoked_at is not None
 
 
 def answer_taken() -> ColumnElement[bool]:

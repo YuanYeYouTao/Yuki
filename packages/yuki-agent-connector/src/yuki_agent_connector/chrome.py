@@ -119,6 +119,10 @@ class BrowserHost:
         self.requests.put((command, deliver))
         return await answer
 
+    async def tabs(self) -> dict[str, Any]:
+        """Open pages, read without starting Chrome: an unopened browser has none (#893)."""
+        return await self.execute({"action": "tabs", "arguments": {}})
+
     async def close(self) -> None:
         if self.thread is not None:
             self.requests.put(None)
@@ -145,6 +149,18 @@ class BrowserHost:
                 self._drop()
                 return
             command, deliver = item
+            if command["action"] == "tabs":
+                # A read on this thread, which owns the CDP connection. It may attach to
+                # the Yuki Chrome a previous Connector process left open, never launch one.
+                if self.browser is None:
+                    with contextlib.suppress(OSError, ValueError, IndexError):
+                        self.browser = self._connect()
+                deliver(
+                    {"browser": "stopped", "tabs": []}
+                    if self.browser is None
+                    else {"browser": "running", "tabs": self.browser.tabs()}
+                )
+                continue
             try:
                 result = self._handle(command)
             except Exception as error:

@@ -414,7 +414,8 @@ class ComputerRuntime:
         status = self._service_status()
         return {"display": status["display"], "browser": status.get("browser", "unavailable")}
 
-    def _tabs(self) -> list[Any]:
+    def tabs(self) -> list[Any]:
+        """Open pages and the Work that opened each, read from the driver's own file."""
         if self.browser_status() != "running":
             return []
         try:
@@ -424,7 +425,7 @@ class ComputerRuntime:
 
     async def _sleep(self) -> dict[str, Any]:
         """Stop the screen layer; the receipt keeps which pages were open, and their Work."""
-        tabs = self._tabs()
+        tabs = self.tabs()
         stopped = await self._stop()
         if stopped.get("error") and stopped["error"] != "service_not_found":
             return {"error": stopped["error"]}

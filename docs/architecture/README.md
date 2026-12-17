@@ -2,7 +2,7 @@
 
 开发先读[共同开发约束](development-contract.md)，再读涉及模块。下表是现行源码合同；发现源码不符合合同，记录具体缺口，不把历史设计或验收结论当成现行实现。
 
-本入口跟随当前源码：迁移 head 为 `0178`，Plugin API 为 `9.0`，个人 Client API revision 为 `17`；Main 工具声明以当前完整 manifest 为准。4.1 发行范围见 [4.1.0 发布说明与全部 PR](../releases/v4.1.0.md) 和 [升级指南](../upgrade-4.1.0.md)，上一版见 [4.0.2 发布说明](../releases/v4.0.2.md) 与 [4.0.2 升级指南](../upgrade-4.0.2.md)。两套完整评测见 [benchmark 报告](../benchmarks/2026-10-20-yuki-flash-1017/README.md)，前一发行见 [3.9.0 发布说明](../releases/v3.9.0.md) 与[升级指南](../upgrade-3.9.0.md)。
+本入口跟随当前源码：迁移 head 为 `0179`，Plugin API 为 `9.0`，个人 Client API revision 为 `18`；Main 工具声明以当前完整 manifest 为准。4.1 发行范围见 [4.1.0 发布说明与全部 PR](../releases/v4.1.0.md) 和 [升级指南](../upgrade-4.1.0.md)，上一版见 [4.0.2 发布说明](../releases/v4.0.2.md) 与 [4.0.2 升级指南](../upgrade-4.0.2.md)。两套完整评测见 [benchmark 报告](../benchmarks/2026-10-20-yuki-flash-1017/README.md)，前一发行见 [3.9.0 发布说明](../releases/v3.9.0.md) 与[升级指南](../upgrade-3.9.0.md)。
 
 | 现行文档 | 范围 |
 | --- | --- |
@@ -40,6 +40,7 @@
 
 ### 2026-12
 
+- [12-17 Agent OS C 组：共享专用实例、跨 Work 选页与最小通信](experiments/agent-os-2026-12-17/c/README.md)：群内按成员共享专用隔离实例（迁移 0179、Client API 18、连接器 0.10.9）的协议替身 E2E、真实容器边界证据，`get_environment` 只读列出标签页的真实 Chrome 对照，以及兄弟子项通信三方案的离线计数（不接入）。
 - [12-16 多 Work 前缀缓存与滑动窗口实测](Yuki-多Work前缀缓存与滑动窗口实测-2026-12-16.md)记录 Terra 的 64 路回访、消息边界和 22 次唤醒的四组装配对照。满窗后 335/352 条已结算回执原样保留，分批方案没有多读到缓存。附[459 次请求的离线复算](experiments/work-prefix-2026-12-16/)。
 - [12-15 Work 唤醒首请求缓存布局实验](Yuki-Work唤醒首请求缓存布局实验-2026-12-15.md)离线重放五个子项错峰交回与两个根交替，对照四种装配和证据排序、只带变化项、删重复投影，结论是保留现行路径；`start_subtask` 回执不再永久未决，工作材料改用 `unfinished_subtask_ids` 列出未结束子项，并与旧版、只改启动状态两版对照。附[E2E](../../tests/integration/test_work_wake_cache_layout_e2e.py)。
 - [12-15 Agent 操作系统与自主接续总任务书](Yuki-Agent操作系统与自主接续任务书-2026-12-15.md)划分模型决定与运行时职责，列出外部委派、等待、上下文与验收的交接范围。附[执行记录](experiments/agent-os-2026-12-15/README.md)。

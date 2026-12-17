@@ -77,6 +77,7 @@ from yuki.client_api.responses import (
 )
 from yuki.client_api.routes import ClientProactiveRoute
 from yuki.client_api.sessions import ClientSessions
+from yuki.client_api.shares import ClientShares
 from yuki.client_api.version import CLIENT_API_REVISION, SERVER_REVISION
 from yuki.client_api.views import ClientViews
 from yuki.client_api.works import ClientWorks
@@ -151,6 +152,38 @@ class NativeAnswerBody(BaseModel):
     request_id: UUID4
     option_id: str | None = None
     response: dict[str, JsonValue] | None = None
+
+
+class ShareScope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    write_paths: list[str]
+    network: bool
+    commands: list[str]
+
+
+class SharePublishBody(BaseModel):
+    """Publish one dedicated instance to one Person in one group (#865)."""
+
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID4
+    # Instance IDs are derived (UUID5) from the device and its local instance ID.
+    instance_id: UUID
+    space_binding_id: UUID4
+    grantee_person_id: UUID4
+    label: str = Field(min_length=1, max_length=128)
+    scope: ShareScope
+
+
+class ShareRevokeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID4
+    stop: bool = False
+
+
+class ShareStopBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID4
+    operation_id: str | None = None
 
 
 class ComputerRequest(PersonalRequest):
@@ -590,6 +623,46 @@ def attach_client_api(app: FastAPI, resolve: Callable[[], ClientApi]) -> None:  
         return {
             "data": await works().submit(
                 actor, str(identity), str(body.request_id), body.text, body.agent_target
+            )
+        }
+
+    def shares() -> ClientShares:
+        return ClientShares(works())
+
+    @router.get("/agent-shares", response_model=Envelope[dict[str, JsonValue]])
+    async def shares_overview(actor: Actor) -> Any:
+        return {"data": await shares().overview(actor)}
+
+    @router.post("/agent-shares", response_model=Envelope[dict[str, JsonValue]])
+    async def share_publish(body: SharePublishBody, actor: Actor) -> Any:
+        return {"data": await shares().publish(actor, body)}
+
+    @router.post("/agent-shares/{identity}/revoke", response_model=Envelope[dict[str, JsonValue]])
+    async def share_revoke(identity: UUID4, body: ShareRevokeBody, actor: Actor) -> Any:
+        return {
+            "data": await shares().revoke(actor, str(identity), str(body.request_id), body.stop)
+        }
+
+    @router.post("/agent-shares/{identity}/stop", response_model=Envelope[dict[str, JsonValue]])
+    async def share_stop(identity: UUID4, body: ShareStopBody, actor: Actor) -> Any:
+        return {
+            "data": await shares().stop(
+                actor, str(identity), str(body.request_id), body.operation_id
+            )
+        }
+
+    @router.get("/agent-shares/requests", response_model=Envelope[dict[str, JsonValue]])
+    async def share_requests(actor: Actor) -> Any:
+        return {"data": await shares().requests(actor)}
+
+    @router.post(
+        "/agent-shares/requests/{permission_id}/answer",
+        response_model=Envelope[dict[str, JsonValue]],
+    )
+    async def share_answer(permission_id: int, body: NativeAnswerBody, actor: Actor) -> Any:
+        return {
+            "data": await shares().answer(
+                actor, str(permission_id), str(body.request_id), body.option_id, body.response
             )
         }
 

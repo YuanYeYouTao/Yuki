@@ -26,6 +26,7 @@ from yuki.external_agents.delegation import (
     waiting_on_parent,
 )
 from yuki.external_agents.errors import ExternalAgentArgumentError
+from yuki.external_agents.sharing import AgentShares, narrowed_scope
 from yuki.runtime.work_repository import TERMINAL, move_work
 from yuki.runtime.work_schema_v1 import work
 from yuki.runtime.work_source import parse_work_source
@@ -102,11 +103,22 @@ async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[s
         )
     if relationship != "observe" and control.current is None:
         raise ValueError("subtask_requires_current_task")
-    if relationship != "observe":
-        args = {"scope": FULL_ACCESS, **args}
     service = _service(control)
     actor = _actor(control)
-    instance = await service.repository.instance(executor_arg["agent"], actor)
+    grant = None
+    try:
+        instance = await service.repository.instance(executor_arg["agent"], actor)
+    except ValueError as error:
+        if str(error) != "external_agent_not_found":
+            raise
+        # Not the actor's own instance: a share granted to them in this group, or nothing.
+        grant, instance = await AgentShares(service).usable(
+            executor_arg["agent"], actor, control.lease.conversation_id
+        )
+        _shared_delegation(args, executor_arg, relationship)
+        args = {**args, "scope": narrowed_scope(json.loads(grant.scope_json), args.get("scope"))}
+    if relationship != "observe":
+        args = {"scope": FULL_ACCESS, **args}
     if executor_arg.get("device") not in (None, instance.device_id):
         raise ValueError("external_agent_target_mismatch")
     session_id = args.get("session")
@@ -119,6 +131,7 @@ async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[s
         "device_id": instance.device_id,
         "instance_id": instance.id,
         "relationship": relationship,
+        **({"grant_id": grant.id} if grant is not None else {}),
     }
     if "model" in executor_arg or "model_scope" in executor_arg:
         if relationship == "observe":
@@ -200,6 +213,30 @@ async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[s
     }
 
 
+def _shared_delegation(
+    args: dict[str, Any], executor_arg: dict[str, Any], relationship: str
+) -> None:
+    """A share opens new delegations only: no session, history, fork, model or directory."""
+    refused = [
+        name
+        for name, present in (
+            ("relationship", relationship != "delegate"),
+            ("session", "session" in args),
+            ("fork", bool(args.get("fork"))),
+            ("cwd", "cwd" in args),
+            ("executor.model", "model" in executor_arg or "model_scope" in executor_arg),
+            ("executor.device", "device" in executor_arg),
+        )
+        if present
+    ]
+    if refused:
+        raise ExternalAgentArgumentError(
+            "share_new_delegation_only",
+            "共享实例只能新建委派（relationship=delegate），"
+            f"不能指定 {'、'.join(refused)}；运行环境、模型与目录由机主发布时确定。本次未派发。",
+        )
+
+
 async def _settled_by_parent(writer: Any, identity: str) -> None:
     """The parent ended this record itself: settled without a result notice (§4.1)."""
     from yuki.runtime.subagent_schema import children, watermark
@@ -207,9 +244,7 @@ async def _settled_by_parent(writer: Any, identity: str) -> None:
     await writer.execute(
         update(children)
         .where(children.c.work_id == identity)
-        .values(
-            watermark(select(work.c.revision).where(work.c.id == identity).scalar_subquery())
-        )
+        .values(watermark(select(work.c.revision).where(work.c.id == identity).scalar_subquery()))
     )
 
 
@@ -743,6 +778,9 @@ async def browse(control: Any, agents: dict[str, Any], args: dict[str, Any]) -> 
     running = await _running_records(control, actor)
     for device in catalog["devices"]:
         device["records"] = running.get(device["id"], [])
+    if "device" not in agents:
+        # Shares usable from this conversation: a reference and what it allows, no device.
+        catalog["shared"] = await AgentShares(service).catalog(actor, control.lease.conversation_id)
     return agent_view(catalog)
 
 

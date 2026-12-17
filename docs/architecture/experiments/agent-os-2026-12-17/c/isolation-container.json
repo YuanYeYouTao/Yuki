@@ -1,0 +1,1 @@
+{"environment_id_present": true, "evidence": ["/.dockerenv"], "host_sentinel_readable": false, "isolation": "container", "owner_home_listable": false, "shareable_when_dedicated": true, "uid": 0}

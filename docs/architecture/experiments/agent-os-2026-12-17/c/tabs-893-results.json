@@ -1,0 +1,651 @@
+[
+  {
+    "scenario": "one_page",
+    "probe": {
+      "executed": true,
+      "candidates": 2,
+      "candidate_work_ids": [
+        "None",
+        "W1"
+      ],
+      "same_title_candidates": false,
+      "visible_after_calls": 1,
+      "extra_failures": 1,
+      "chosen": true,
+      "chosen_url_matches": true,
+      "chosen_owner": "W1",
+      "receipt_error": null,
+      "receipt_tab_matches": true,
+      "later_omitted_tab_error": "tab_not_found",
+      "owner_omitted_tab_url": "data:text/html,<title>Quarterly report</title><p>v1</p>",
+      "chrome_started_by_read": false,
+      "calls": [
+        {
+          "work": "W1",
+          "action": "open",
+          "tab_given": false,
+          "error": null,
+          "ms": 122.4
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": "tab_not_found",
+          "ms": 0.3
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": true,
+          "error": null,
+          "ms": 2.4
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": "tab_not_found",
+          "ms": 0.2
+        },
+        {
+          "work": "W1",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": null,
+          "ms": 1.8
+        }
+      ]
+    },
+    "read_browser_state": "running",
+    "read": {
+      "executed": true,
+      "candidates": 2,
+      "candidate_work_ids": [
+        "None",
+        "W1"
+      ],
+      "same_title_candidates": false,
+      "visible_after_calls": 1,
+      "extra_failures": 0,
+      "chosen": true,
+      "chosen_url_matches": true,
+      "chosen_owner": "W1",
+      "receipt_error": null,
+      "receipt_tab_matches": true,
+      "later_omitted_tab_error": "tab_not_found",
+      "owner_omitted_tab_url": "data:text/html,<title>Quarterly report</title><p>v1</p>",
+      "chrome_started_by_read": false,
+      "calls": [
+        {
+          "work": "W1",
+          "action": "open",
+          "tab_given": false,
+          "error": null,
+          "ms": 44.9
+        },
+        {
+          "work": null,
+          "action": "tabs",
+          "error": null,
+          "ms": 0.1
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": true,
+          "error": null,
+          "ms": 1.0
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": "tab_not_found",
+          "ms": 0.1
+        },
+        {
+          "work": "W1",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": null,
+          "ms": 0.7
+        }
+      ]
+    }
+  },
+  {
+    "scenario": "same_title_two_pages",
+    "probe": {
+      "executed": true,
+      "candidates": 3,
+      "candidate_work_ids": [
+        "None",
+        "W1"
+      ],
+      "same_title_candidates": true,
+      "visible_after_calls": 1,
+      "extra_failures": 1,
+      "chosen": true,
+      "chosen_url_matches": true,
+      "chosen_owner": "W1",
+      "receipt_error": null,
+      "receipt_tab_matches": true,
+      "later_omitted_tab_error": "tab_not_found",
+      "owner_omitted_tab_url": "data:text/html,<title>Quarterly report</title><p>v2</p>",
+      "chrome_started_by_read": false,
+      "calls": [
+        {
+          "work": "W1",
+          "action": "open",
+          "tab_given": false,
+          "error": null,
+          "ms": 154.6
+        },
+        {
+          "work": "W1",
+          "action": "open",
+          "tab_given": false,
+          "error": null,
+          "ms": 30.3
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": "tab_not_found",
+          "ms": 0.2
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": true,
+          "error": null,
+          "ms": 1.0
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": "tab_not_found",
+          "ms": 0.1
+        },
+        {
+          "work": "W1",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": null,
+          "ms": 2.1
+        }
+      ]
+    },
+    "read_browser_state": "running",
+    "read": {
+      "executed": true,
+      "candidates": 3,
+      "candidate_work_ids": [
+        "None",
+        "W1"
+      ],
+      "same_title_candidates": true,
+      "visible_after_calls": 1,
+      "extra_failures": 0,
+      "chosen": true,
+      "chosen_url_matches": true,
+      "chosen_owner": "W1",
+      "receipt_error": null,
+      "receipt_tab_matches": true,
+      "later_omitted_tab_error": "tab_not_found",
+      "owner_omitted_tab_url": "data:text/html,<title>Quarterly report</title><p>v2</p>",
+      "chrome_started_by_read": false,
+      "calls": [
+        {
+          "work": "W1",
+          "action": "open",
+          "tab_given": false,
+          "error": null,
+          "ms": 144.4
+        },
+        {
+          "work": "W1",
+          "action": "open",
+          "tab_given": false,
+          "error": null,
+          "ms": 32.2
+        },
+        {
+          "work": null,
+          "action": "tabs",
+          "error": null,
+          "ms": 0.1
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": true,
+          "error": null,
+          "ms": 0.6
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": "tab_not_found",
+          "ms": 0.1
+        },
+        {
+          "work": "W1",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": null,
+          "ms": 0.5
+        }
+      ]
+    }
+  },
+  {
+    "scenario": "closed_page",
+    "probe": {
+      "executed": true,
+      "candidates": 2,
+      "candidate_work_ids": [
+        "None",
+        "W1"
+      ],
+      "same_title_candidates": false,
+      "visible_after_calls": 1,
+      "extra_failures": 1,
+      "chosen": false,
+      "chosen_url_matches": false,
+      "chosen_owner": null,
+      "receipt_error": null,
+      "receipt_tab_matches": false,
+      "later_omitted_tab_error": "tab_not_found",
+      "owner_omitted_tab_url": "data:text/html,<title>Other</title><p>kept</p>",
+      "chrome_started_by_read": false,
+      "calls": [
+        {
+          "work": "W1",
+          "action": "open",
+          "tab_given": false,
+          "error": null,
+          "ms": 147.8
+        },
+        {
+          "work": "W1",
+          "action": "close",
+          "tab_given": true,
+          "error": null,
+          "ms": 3.2
+        },
+        {
+          "work": "W1",
+          "action": "open",
+          "tab_given": false,
+          "error": null,
+          "ms": 32.2
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": "tab_not_found",
+          "ms": 0.1
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": "tab_not_found",
+          "ms": 0.1
+        },
+        {
+          "work": "W1",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": null,
+          "ms": 0.7
+        }
+      ]
+    },
+    "read_browser_state": "running",
+    "read": {
+      "executed": true,
+      "candidates": 2,
+      "candidate_work_ids": [
+        "None",
+        "W1"
+      ],
+      "same_title_candidates": false,
+      "visible_after_calls": 1,
+      "extra_failures": 0,
+      "chosen": false,
+      "chosen_url_matches": false,
+      "chosen_owner": null,
+      "receipt_error": null,
+      "receipt_tab_matches": false,
+      "later_omitted_tab_error": "tab_not_found",
+      "owner_omitted_tab_url": "data:text/html,<title>Other</title><p>kept</p>",
+      "chrome_started_by_read": false,
+      "calls": [
+        {
+          "work": "W1",
+          "action": "open",
+          "tab_given": false,
+          "error": null,
+          "ms": 143.7
+        },
+        {
+          "work": "W1",
+          "action": "close",
+          "tab_given": true,
+          "error": null,
+          "ms": 3.5
+        },
+        {
+          "work": "W1",
+          "action": "open",
+          "tab_given": false,
+          "error": null,
+          "ms": 34.2
+        },
+        {
+          "work": null,
+          "action": "tabs",
+          "error": null,
+          "ms": 0.1
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": "tab_not_found",
+          "ms": 0.1
+        },
+        {
+          "work": "W1",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": null,
+          "ms": 0.8
+        }
+      ]
+    }
+  },
+  {
+    "scenario": "empty_browser",
+    "probe": {
+      "executed": false,
+      "launch_on_probe": true
+    },
+    "read_browser_state": "stopped",
+    "read": {
+      "executed": true,
+      "candidates": 0,
+      "candidate_work_ids": [],
+      "same_title_candidates": false,
+      "visible_after_calls": 1,
+      "extra_failures": 0,
+      "chosen": false,
+      "chosen_url_matches": false,
+      "chosen_owner": null,
+      "receipt_error": null,
+      "receipt_tab_matches": false,
+      "later_omitted_tab_error": null,
+      "owner_omitted_tab_url": null,
+      "chrome_started_by_read": false,
+      "calls": [
+        {
+          "work": null,
+          "action": "tabs",
+          "error": null,
+          "ms": 0.1
+        }
+      ]
+    }
+  },
+  {
+    "scenario": "pages_of_two_works",
+    "probe": {
+      "executed": true,
+      "candidates": 3,
+      "candidate_work_ids": [
+        "None",
+        "W1",
+        "W3"
+      ],
+      "same_title_candidates": false,
+      "visible_after_calls": 1,
+      "extra_failures": 1,
+      "chosen": true,
+      "chosen_url_matches": true,
+      "chosen_owner": "W1",
+      "receipt_error": null,
+      "receipt_tab_matches": true,
+      "later_omitted_tab_error": "tab_not_found",
+      "owner_omitted_tab_url": "data:text/html,<title>Quarterly report</title><p>v1</p>",
+      "chrome_started_by_read": false,
+      "calls": [
+        {
+          "work": "W1",
+          "action": "open",
+          "tab_given": false,
+          "error": null,
+          "ms": 155.7
+        },
+        {
+          "work": "W3",
+          "action": "open",
+          "tab_given": false,
+          "error": null,
+          "ms": 27.9
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": "tab_not_found",
+          "ms": 0.1
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": true,
+          "error": null,
+          "ms": 0.8
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": "tab_not_found",
+          "ms": 0.1
+        },
+        {
+          "work": "W1",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": null,
+          "ms": 2.1
+        }
+      ]
+    },
+    "read_browser_state": "running",
+    "read": {
+      "executed": true,
+      "candidates": 3,
+      "candidate_work_ids": [
+        "None",
+        "W1",
+        "W3"
+      ],
+      "same_title_candidates": false,
+      "visible_after_calls": 1,
+      "extra_failures": 0,
+      "chosen": true,
+      "chosen_url_matches": true,
+      "chosen_owner": "W1",
+      "receipt_error": null,
+      "receipt_tab_matches": true,
+      "later_omitted_tab_error": "tab_not_found",
+      "owner_omitted_tab_url": "data:text/html,<title>Quarterly report</title><p>v1</p>",
+      "chrome_started_by_read": false,
+      "calls": [
+        {
+          "work": "W1",
+          "action": "open",
+          "tab_given": false,
+          "error": null,
+          "ms": 69.0
+        },
+        {
+          "work": "W3",
+          "action": "open",
+          "tab_given": false,
+          "error": null,
+          "ms": 31.5
+        },
+        {
+          "work": null,
+          "action": "tabs",
+          "error": null,
+          "ms": 0.1
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": true,
+          "error": null,
+          "ms": 0.9
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": "tab_not_found",
+          "ms": 0.1
+        },
+        {
+          "work": "W1",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": null,
+          "ms": 0.9
+        }
+      ]
+    }
+  },
+  {
+    "scenario": "connector_restarted",
+    "probe": {
+      "executed": true,
+      "candidates": 2,
+      "candidate_work_ids": [
+        "None"
+      ],
+      "same_title_candidates": false,
+      "visible_after_calls": 1,
+      "extra_failures": 1,
+      "chosen": true,
+      "chosen_url_matches": true,
+      "chosen_owner": null,
+      "receipt_error": null,
+      "receipt_tab_matches": true,
+      "later_omitted_tab_error": "tab_not_found",
+      "owner_omitted_tab_url": null,
+      "chrome_started_by_read": false,
+      "calls": [
+        {
+          "work": "W1",
+          "action": "open",
+          "tab_given": false,
+          "error": null,
+          "ms": 59.9
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": "tab_not_found",
+          "ms": 7.5
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": true,
+          "error": null,
+          "ms": 1.0
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": "tab_not_found",
+          "ms": 0.1
+        },
+        {
+          "work": "W1",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": "tab_not_found",
+          "ms": 0.1
+        }
+      ]
+    },
+    "read_browser_state": "running",
+    "read": {
+      "executed": true,
+      "candidates": 2,
+      "candidate_work_ids": [
+        "None"
+      ],
+      "same_title_candidates": false,
+      "visible_after_calls": 1,
+      "extra_failures": 0,
+      "chosen": true,
+      "chosen_url_matches": true,
+      "chosen_owner": null,
+      "receipt_error": null,
+      "receipt_tab_matches": true,
+      "later_omitted_tab_error": "tab_not_found",
+      "owner_omitted_tab_url": null,
+      "chrome_started_by_read": false,
+      "calls": [
+        {
+          "work": "W1",
+          "action": "open",
+          "tab_given": false,
+          "error": null,
+          "ms": 155.7
+        },
+        {
+          "work": null,
+          "action": "tabs",
+          "error": null,
+          "ms": 7.4
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": true,
+          "error": null,
+          "ms": 0.7
+        },
+        {
+          "work": "W2",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": "tab_not_found",
+          "ms": 0.1
+        },
+        {
+          "work": "W1",
+          "action": "snapshot",
+          "tab_given": false,
+          "error": "tab_not_found",
+          "ms": 0.1
+        }
+      ]
+    }
+  }
+]

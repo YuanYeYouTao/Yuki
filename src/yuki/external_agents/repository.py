@@ -25,6 +25,7 @@ from yuki.external_agents.db_models import (
     ANSWER_REQUEST,
     AgentEventModel,
     AgentExecutionModel,
+    AgentGrantModel,
     AgentInstanceModel,
     AgentOperationModel,
     AgentSessionModel,
@@ -46,6 +47,7 @@ from yuki.external_agents.delegation import (
 )
 from yuki.external_agents.errors import ExternalAgentArgumentError
 from yuki.external_agents.identity import ConnectorIdentityService
+from yuki.external_agents.sharing import NEW_INPUT, GrantUse, check_use, record_session
 from yuki.identity.credentials import require_person
 from yuki.identity.person_identity import person_family_condition, same_person_id
 from yuki.persistence.database import Database
@@ -145,20 +147,56 @@ class AgentRepository:
         self.delegations = Delegations(database)
 
     async def authorize(
-        self, session: AsyncSession, instance_id: str, actor_person_id: str
+        self,
+        session: AsyncSession,
+        instance_id: str,
+        actor_person_id: str,
+        use: GrantUse | None = None,
+        *,
+        new_input: bool = True,
     ) -> AgentInstanceModel:
+        """The device's person, or a grantee acting through its own shared delegation.
+
+        A grantee's new input needs the grant active now; ending what already runs
+        (cancel, detach) needs only that the record went through that grant.
+        """
         instance = await session.get(AgentInstanceModel, instance_id)
         if instance is None:
             raise ValueError("external_agent_not_found")
         device = await session.get(ClientDeviceModel, instance.device_id)
         await require_person(session, actor_person_id)
-        if device is None or not await same_person_id(session, device.person_id, actor_person_id):
+        if device is not None and await same_person_id(session, device.person_id, actor_person_id):
+            return instance
+        if device is None or use is None:
+            raise ValueError("external_agent_not_found")
+        if new_input:
+            await check_use(
+                session, use.grant_id, instance_id, actor_person_id, use.conversation_id
+            )
+        elif not await session.scalar(
+            select(AgentGrantModel.id).where(
+                AgentGrantModel.id == use.grant_id, AgentGrantModel.instance_id == instance_id
+            )
+        ):
             raise ValueError("external_agent_not_found")
         return instance
 
-    async def instance(self, identity: str, actor: str) -> AgentInstanceModel:
+    async def owns(self, instance: AgentInstanceModel, actor: str) -> bool:
         async with self.database.read_session() as session:
-            return await self.authorize(session, identity, actor)
+            device = await session.get(ClientDeviceModel, instance.device_id)
+            return device is not None and await same_person_id(session, device.person_id, actor)
+
+    async def instance(
+        self, identity: str, actor: str, use: GrantUse | None = None, *, new_input: bool = True
+    ) -> AgentInstanceModel:
+        async with self.database.read_session() as session:
+            return await self.authorize(session, identity, actor, use, new_input=new_input)
+
+    async def operation_instance(self, row: AgentOperationModel) -> AgentInstanceModel:
+        """The instance an original operation ran on, for maintenance of that operation."""
+        grant = json.loads(row.source_json).get("grant_id")
+        use = GrantUse(grant, row.work_id or "", "") if isinstance(grant, str) else None
+        return await self.instance(row.instance_id, row.actor_person_id, use, new_input=False)
 
     async def catalog(
         self, actor: str
@@ -206,7 +244,14 @@ class AgentRepository:
             str(item["id"]): encode(
                 {
                     key: item[key]
-                    for key in ("label", "driver", "capabilities", "status", "error_type")
+                    for key in (
+                        "label",
+                        "driver",
+                        "capabilities",
+                        "status",
+                        "error_type",
+                        "environment",
+                    )
                     if key in item
                 }
             )
@@ -319,7 +364,13 @@ class AgentRepository:
         return list(pending.values())
 
     async def native_session(
-        self, identity: str, actor: str, instance_id: str | None = None
+        self,
+        identity: str,
+        actor: str,
+        instance_id: str | None = None,
+        use: GrantUse | None = None,
+        *,
+        new_input: bool = True,
     ) -> AgentSessionModel:
         async with self.database.read_session() as session:
             resource = await session.get(AgentSessionModel, identity)
@@ -333,8 +384,25 @@ class AgentRepository:
                 )
             if resource is None:
                 raise ValueError("external_agent_not_found")
-            await self.authorize(session, resource.instance_id, actor)
+            await self.authorize(session, resource.instance_id, actor, use, new_input=new_input)
+            if (
+                use is not None
+                and not await self._device_person(session, resource.instance_id, actor)
+                and not await record_session(session, use.record_id, resource.id)
+            ):
+                # A grantee reaches only the native session its own delegation opened.
+                raise ValueError("external_agent_not_found")
             return resource
+
+    @staticmethod
+    async def _device_person(session: AsyncSession, instance_id: str, actor: str) -> bool:
+        instance = await session.get(AgentInstanceModel, instance_id)
+        device = (
+            await session.get(ClientDeviceModel, instance.device_id)
+            if instance is not None
+            else None
+        )
+        return device is not None and await same_person_id(session, device.person_id, actor)
 
     async def remember_sessions(
         self, instance_id: str, actor: str, native_ids: list[str]
@@ -364,7 +432,9 @@ class AgentRepository:
                     )
         return mapping
 
-    async def operation(self, identity: str, actor: str) -> AgentOperationModel:
+    async def operation(
+        self, identity: str, actor: str, use: GrantUse | None = None, *, new_input: bool = True
+    ) -> AgentOperationModel:
         async with self.database.read_session() as session:
             row = await session.scalar(
                 select(AgentOperationModel).where(
@@ -373,7 +443,14 @@ class AgentRepository:
             )
             if row is None:
                 raise ValueError("external_agent_not_found")
-            await self.authorize(session, row.instance_id, actor)
+            await self.authorize(session, row.instance_id, actor, use, new_input=new_input)
+            if (
+                use is not None
+                and row.work_id != use.record_id
+                and not await self._device_person(session, row.instance_id, actor)
+            ):
+                # A grantee addresses only its own delegation's operations.
+                raise ValueError("external_agent_not_found")
             return row
 
     async def execution_operations(
@@ -577,6 +654,7 @@ class AgentRepository:
         lease: WorkLease | None,
         issuer_work_id: str | None = None,
         host_call_key: str | None = None,
+        use: GrantUse | None = None,
     ) -> tuple[AgentOperationModel, bool]:
         digest = hashlib.sha256(encode(arguments).encode()).hexdigest()
         source_json = encode(source)
@@ -599,7 +677,9 @@ class AgentRepository:
             str(uuid5(NAMESPACE_URL, f"yuki:external-agent:{identity}")) if native_run else None
         )
         async with self.database.immediate_session() as session:
-            instance = await self.authorize(session, instance_id, actor)
+            instance = await self.authorize(
+                session, instance_id, actor, use, new_input=action in NEW_INPUT
+            )
             existing = await session.get(AgentOperationModel, identity)
             if existing is not None:
                 if existing.payload_hash != digest or existing.source_json != source_json:
@@ -1267,6 +1347,24 @@ class AgentRepository:
             row = await reader.get(AgentOperationModel, identity)
             if row is None or row.result_json is not None:
                 return False
+            source = json.loads(row.source_json)
+            if (
+                isinstance(source.get("grant_id"), str)
+                and row.action in NEW_INPUT
+                and not await self._device_person(reader, row.instance_id, row.actor_person_id)
+            ):
+                # Revocation, a replaced environment or a removed device after registration:
+                # this input is never written, and its receipt says it never ran.
+                try:
+                    await check_use(
+                        reader,
+                        source["grant_id"],
+                        row.instance_id,
+                        row.actor_person_id,
+                        str(source.get("conversation_id")),
+                    )
+                except ValueError:
+                    return False
             if row.action == "respond" and row.session_id is not None:
                 holder = json.loads(row.source_json).get("unowned_work_id")
                 if holder and not await holds_session_wait(reader, row.session_id, holder):

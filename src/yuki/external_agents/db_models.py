@@ -154,3 +154,36 @@ class AgentEventModel(Base):
     # such as unowned waits and observation timelines use the index, not JSON scans.
     instance_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     native_session_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class AgentGrantModel(Base):
+    """A device owner lets one Person start new delegations on one instance from one group.
+
+    Only the right to open new delegations is granted. The owner keeps the device, the
+    instance and its resource approvals; the published scope and environment are fixed
+    at publication, so a changed environment or a revoked device never inherits it.
+    """
+
+    __tablename__ = "external_agent_grants"
+    __table_args__ = (
+        Index("ix_external_agent_grants_instance", "instance_id", "grantee_person_id"),
+        Index("ix_external_agent_grants_grantee", "grantee_person_id", "space_binding_id"),
+        Index("ix_external_agent_grants_owner", "owner_person_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    instance_id: Mapped[str] = mapped_column(
+        ForeignKey("external_agent_instances.id", ondelete="CASCADE")
+    )
+    owner_person_id: Mapped[str] = mapped_column(ForeignKey("persons.id", ondelete="CASCADE"))
+    grantee_person_id: Mapped[str] = mapped_column(ForeignKey("persons.id", ondelete="CASCADE"))
+    space_binding_id: Mapped[str] = mapped_column(
+        ForeignKey("space_bindings.id", ondelete="CASCADE")
+    )
+    label: Mapped[str] = mapped_column(Text)
+    scope_json: Mapped[str] = mapped_column(Text)
+    environment_json: Mapped[str] = mapped_column(Text)
+    request_id: Mapped[str] = mapped_column(String(256), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoke_request_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
