@@ -9,12 +9,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.identity.db_models import (
+    AccountModel,
     CanonicalPersonModel,
     CanonicalSpaceModel,
     IdentityBindingModel,
     SpaceBindingModel,
 )
-from yuki.identity.person_identity import current_person_id, person_family_condition
+from yuki.identity.person_identity import (
+    current_person_id,
+    current_person_ids,
+    person_family_condition,
+)
 from yuki.persistence.models import ChatEventModel, PersonAliasModel
 from yuki.services.contact_query import ContactsQuery
 from yuki.services.history_query import HistorySource, HistoryTarget
@@ -25,23 +30,12 @@ if TYPE_CHECKING:
     from yuki.social.service import SocialContext, SocialService
 
 
-async def subject_contacts(
-    session: AsyncSession,
-    kind: str,
-    query: str = "",
-    *,
-    exact: bool = False,
-    target_id: str | None = None,
-    source: HistorySource | None = None,
-    limit: int | None = None,
-    cursor: str | None = None,
-) -> list[dict[str, Any]]:
-    if source is not None and source.scope is not None:
-        if source.scope != ("private" if kind == "person" else "group"):
-            return []
-    if kind == "person":
-        identity, name = CanonicalPersonModel.id, CanonicalPersonModel.display_name
-        known = (
+async def _observed_or_owned(
+    session: AsyncSession, identity: Any, account: str | None, platform: str | None
+) -> Any:
+    """Name search: Persons who spoke to Yuki. Account: its current active owner only."""
+    if account is None:
+        return (
             select(ChatEventModel.id)
             .where(
                 person_family_condition(ChatEventModel.author_person_id, identity),
@@ -50,6 +44,57 @@ async def subject_contacts(
             )
             .exists()
         )
+    # Ended Assignments keep their history with the earlier owner; they name nobody now.
+    owners = select(IdentityBindingModel.person_id).where(
+        IdentityBindingModel.account_id.in_(
+            select(AccountModel.id).where(
+                AccountModel.external_account_id == account,
+                AccountModel.platform == platform if platform is not None else true(),
+            )
+        ),
+        IdentityBindingModel.status == "active",
+    )
+    return identity.in_(
+        set((await current_person_ids(session, await session.scalars(owners))).values())
+    )
+
+
+def _space_entry(identity: Any, account: str | None, platform: str | None) -> Any:
+    """A group number names the Space of its active binding."""
+    if account is None:
+        return true()
+    return (
+        select(SpaceBindingModel.id)
+        .where(
+            SpaceBindingModel.space_id == identity,
+            SpaceBindingModel.status == "active",
+            SpaceBindingModel.external_space_id == account,
+            SpaceBindingModel.platform == platform if platform is not None else true(),
+        )
+        .exists()
+    )
+
+
+async def subject_contacts(
+    session: AsyncSession,
+    kind: str,
+    query: str = "",
+    *,
+    exact: bool = False,
+    account: str | None = None,
+    target_id: str | None = None,
+    source: HistorySource | None = None,
+    limit: int | None = None,
+    cursor: str | None = None,
+) -> list[dict[str, Any]]:
+    """Name search covers observed speakers; an exact account names its current owner."""
+    if source is not None and source.scope is not None:
+        if source.scope != ("private" if kind == "person" else "group"):
+            return []
+    platform = source.platform if source is not None else None
+    if kind == "person":
+        identity, name = CanonicalPersonModel.id, CanonicalPersonModel.display_name
+        known = await _observed_or_owned(session, identity, account, platform)
         name_match = name == query if exact else name.contains(query, autoescape=True)
         alias_match = (
             select(PersonAliasModel.id)
@@ -83,6 +128,7 @@ async def subject_contacts(
         statement = select(identity, name).where(
             CanonicalSpaceModel.enabled.is_(True),
             name == query if exact else name.contains(query, autoescape=True),
+            _space_entry(identity, account, platform),
         )
         if source is not None and source.platform is not None:
             statement = statement.where(
@@ -107,6 +153,13 @@ async def subject_contacts(
         {"target_id": row[0], "display_name": row[1], "kind": kind}
         for row in (await session.execute(statement)).all()
     ]
+
+
+_EMPTY_NOTE = (
+    "没有匹配。只覆盖 Yuki 已观察到的人物和群，不代表对方不存在、不是好友或账号无效。"
+    "name 只匹配显示名、别名和群名，平台账号或群号用 account 精确查；"
+    "可换 name 或 account，或去掉 platform、type 后再查"
+)
 
 
 async def contact_subject(session: AsyncSession, target: HistoryTarget) -> tuple[str, str]:
@@ -189,6 +242,7 @@ async def read_contacts(
                         session,
                         kind,
                         request.name,
+                        account=request.account,
                         source=source,
                         limit=request.limit + 1 - len(rows),
                         cursor=after_id if after_kind == label else None,
@@ -263,6 +317,8 @@ async def read_contacts(
             }
             items.append({key: value for key, value in item.items() if value is not None})
     page: dict[str, Any] = {"items": items}
+    if not items:
+        page["note"] = _EMPTY_NOTE
     if has_more:
         page["next_cursor"] = f"{items[-1]['type']}:{items[-1]['id']}"
     return page

@@ -27,6 +27,12 @@
   只留类型/摘要提示，原恢复 journal 保持原样。
 - 按内部 turn、Work、activation、execution、chain 与 call ID 关联；源消息使用
   chat_events.id，不用平台 message_id 猜测归属。没有聊天事件的后台工作不伪造事件。
+- `model_invocations.runtime_turn_id` 取写入时所在 trace 的 turn ID，与该轮
+  `execution_trace_entries.turn_id` 一致；Work 唤醒等没有入站关联、但在 trace 内的轮次同样
+  落到实际轮次。不在任何 trace 内的调用才沿已绑定的关联，没有则为空。
+  按轮核对：`execution_trace_entries` 中 `kind='model_phases'` 的条数与同 `turn_id` 的
+  `model_invocations` 行数对照（逻辑调用），物理请求看 `physical_request_count`。被取消的调用
+  只在 `model_phases` 标 `outcome=cancelled`，没有 `model_invocations` 行。
 - 接收与已发送正文继续查询 chat_events；投递状态继续查询原 Social 持久回执。
   Agent 结束不等于消息送达，工具返回文本不等于外部效果已确认。
 - Social 成功投递及事件入账提交之后，可添加 `social_delivery` 诊断；

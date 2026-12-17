@@ -101,7 +101,7 @@ class WorkspaceInspector:
                     )
                     mode = "image"
             except (ImagePreprocessingError, VisionProcessingError) as exc:
-                raise WorkspaceError(exc.code) from exc
+                raise _unreadable(exc) from exc
             images = tuple(
                 replace(
                     image,
@@ -135,3 +135,10 @@ class WorkspaceInspector:
         item = await asyncio.to_thread(metadata)
         if not item["immutable"] or item["sha256"] != image.version:
             raise WorkspaceError("workspace_media_version_changed")
+
+
+def _unreadable(exc: ImagePreprocessingError | VisionProcessingError) -> WorkspaceError:
+    detail = exc.detail
+    if exc.code in {"unsupported_format", "corrupt_image"}:
+        detail += "。类型按文件内容判断，扩展名不算；可用 run_command 转成 PNG 后再看"
+    return WorkspaceError(exc.code, detail=detail)

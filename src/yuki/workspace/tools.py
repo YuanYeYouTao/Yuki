@@ -10,6 +10,22 @@ from yuki.sandbox.environment_tools import tool
 WORKSPACE_READ_TOOLS = frozenset({"view_file"})
 WORKSPACE_TOOLS = WORKSPACE_READ_TOOLS | {"copy_file"}
 
+# What each failure means for the next step; codes stay the stable category.
+WORKSPACE_ERROR_DETAILS = {
+    "attachment_not_found": "这条消息没有该附件；先读聊天记录，"
+    "用真实 event_id 与从 0 开始的 attachment",
+    "choose_one_source": "来源三选一：path（可带 device）、artifact_id，或 event_id 加 attachment",
+    "path_outside_workspace": "Yuki 环境里文件工具只读写 /workspace 下的路径（可写相对路径），"
+    "另可读 /inputs/media-cache/ 的原件；/tmp、HOME 等其他目录的文件先用 run_command "
+    "复制到 /workspace。文件在本人电脑上时给 device",
+    "FileNotFoundError": "该路径没有文件；用 run_command 的 ls 核对实际路径",
+    "IsADirectoryError": "该路径是目录，不是文件",
+    "PermissionError": "当前没有读取该文件的权限",
+    "attachment_expired": "附件原件已过 24 小时保存期被清理，无法再读取",
+    "sandbox_unavailable": "Yuki 的环境暂时连不上，本次没有读写文件",
+    "device_file_read_unavailable": "本人电脑当前离线或没有回应，本次没有读取文件",
+}
+
 
 def file_source(args: dict[str, Any]) -> dict[str, Any]:
     """The one selected source; any other combination is ``choose_one_source``."""

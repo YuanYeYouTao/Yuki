@@ -1672,6 +1672,7 @@ class _WebFacade:
             "query": response.query,
             "sources": [_web_source(item) for item in response.sources],
             "partial_failure": response.partial_failure,
+            "date_filter_unverified": response.date_filter_unverified,
         }
         if response.provider_summary:
             data["provider_summary"] = response.provider_summary

@@ -18,9 +18,11 @@ class PlatformMediaFile:
 class MediaResolutionError(RuntimeError):
     """A sanitized media error that never includes credentials or signed URLs."""
 
-    def __init__(self, code: str, detail: str) -> None:
+    def __init__(self, code: str, detail: str, *, status_code: int | None = None) -> None:
         super().__init__(detail)
         self.code, self.detail = code, detail
+        # The HTTP status of a refused download, when there was one.
+        self.status_code = status_code
 
 
 class PlatformMediaGateway(Protocol):

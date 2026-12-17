@@ -44,6 +44,7 @@ from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.runtime.work_wait_schema import waits
 from yuki.social.db_models import SocialOperationModel
+from yuki.social.repository import model_status
 
 
 def arm(results, label):
@@ -204,7 +205,7 @@ async def test_revoke_between_send_parts(database, tmp_path, monkeypatch, eviden
     )
     assert [row["status"] for row in parts] == expected
     assert [part["status"] for part in result["parts"]] == [
-        "unknown" if status == "uncertain" else status for status in expected
+        model_status(status) for status in expected
     ]
     assert result["status"] != "succeeded"
     assert sum(row["event_id"] is not None for row in rows) == expected.count("succeeded")

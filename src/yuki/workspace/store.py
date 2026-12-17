@@ -19,7 +19,11 @@ from yuki.workspace.artifact_lock import ArtifactLockBusy, ArtifactRootLock
 
 
 class WorkspaceError(RuntimeError):
-    pass
+    """``str()`` is the stable category; ``detail`` explains what was found and what works."""
+
+    def __init__(self, code: str, *, detail: str = "") -> None:
+        super().__init__(code)
+        self.detail = detail
 
 
 @dataclass(frozen=True)

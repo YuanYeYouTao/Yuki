@@ -293,7 +293,7 @@ class AutomationService:
                 and await same_person_id(session, owner, actor_person_id)
             )
             if not matches:
-                raise PermissionError("任务存在，但当前主体不是任务所有者，不能修改")
+                raise PermissionError("任务存在，但当前主体不是创建者或超级管理员")
         return row
 
     async def pause(self, automation_id: int, *, actor: ToolActor, conversation_key: str) -> bool:
@@ -516,7 +516,7 @@ class AutomationService:
         if row.creator_kind == "self":
             return "self"
         if row.canonical_creator_person_id is None:
-            raise PermissionError("自动化任务没有永久创建者，不能修改")
+            raise PermissionError("自动化任务没有永久创建者")
         return row.canonical_creator_person_id
 
     def _require_enabled(self) -> None:

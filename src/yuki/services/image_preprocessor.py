@@ -18,7 +18,9 @@ from yuki.vision.models import (
     PreparedVisualInput,
 )
 
-_ALLOWED_FORMATS: Final = frozenset({"JPEG", "PNG", "WEBP", "GIF"})
+# MPO is a JPEG primary image followed by auxiliary views (stereo, depth maps);
+# phone cameras write it with a .jpg name. Only its primary image is read.
+_ALLOWED_FORMATS: Final = frozenset({"JPEG", "PNG", "WEBP", "GIF", "MPO"})
 _MAX_ASPECT_RATIO: Final = 200.0
 _MAX_SOURCE_FRAMES: Final = 1000
 
@@ -73,10 +75,16 @@ class ImagePreprocessor:
                 image = Image.open(io.BytesIO(downloaded.content))
                 image_format = (image.format or "").upper()
                 if image_format not in _ALLOWED_FORMATS:
-                    raise ImagePreprocessingError("unsupported_format", "不支持该图片格式")
+                    raise ImagePreprocessingError(
+                        "unsupported_format",
+                        f"按内容识别为 {image_format or '未知'} 格式；"
+                        "可读 JPEG（含 MPO 主图）、PNG、WebP、GIF",
+                    )
                 width, height = image.size
                 self._validate_source_geometry(width, height)
-                frame_count = int(getattr(image, "n_frames", 1) or 1)
+                frame_count = (
+                    1 if image_format == "MPO" else int(getattr(image, "n_frames", 1) or 1)
+                )
                 if frame_count < 1 or frame_count > _MAX_SOURCE_FRAMES:
                     raise ImagePreprocessingError("too_many_frames", "动画帧数异常")
                 requested_frames = self._gif_max_frames if max_frames is None else max_frames

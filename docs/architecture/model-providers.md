@@ -138,6 +138,10 @@ Tavily Extract，也不要求供应商返回 raw_content。`read_webpage` 明确
 提取失败明确报错，
 不将搜索总结充当网页正文。来源、上游已返回内容和总结保留原件，再由既有结果预算器
 整理展示或保存 artifact，不为保有来源额外抓页。
+来源的 `snippet` 是上游摘录，`relevant_content` 只放取得的正文，二者皆无即引用链接；
+日期约束只标 `date_filter_unverified`，不算 `partial_failure`。字段与错误类别见
+[独立原生搜索](../deepseek-search-bridge.md)。本机 DNS 被 fake-ip 代理改写成
+`198.18.0.0/15` 时，网页读取可经部署配置的 `WEB_DOH_URL` 取真实地址，再按同一公网校验固定连接。
 
 搜索请求沿搜索 Profile 的超时、输出预算与显式限额，沿原 Work 计入辅助请求预算；
 超时或未知付费结果不盲目重试。Tavily/网页请求的 `WEB_TIMEOUT_SECONDS` 默认 180 秒，

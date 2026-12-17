@@ -81,13 +81,12 @@ class TavilyWebSearchProvider:
         content = extracted.get(normalized, "")
         if partial_failure or not content:
             raise WebSearchError("extract_failed", "网页正文提取失败")
-        domain = urlsplit(normalized).hostname or ""
         return WebSearchSource(
             source_id=_source_id(normalized, intent),
-            title=domain,
+            title="",
             url=normalized,
-            domain=domain,
-            snippet=content,
+            domain=urlsplit(normalized).hostname or "",
+            snippet="",
             relevant_content=content,
         )
 

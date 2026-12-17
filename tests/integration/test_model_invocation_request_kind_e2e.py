@@ -177,7 +177,7 @@ def tool(name, arguments, call_id):
 class Wire:
     """The production executor with its diagnostic writer, over a scripted HTTP model."""
 
-    def __init__(self, database, provider, kind, *, fail=frozenset()):
+    def __init__(self, database, provider, kind, *, fail=frozenset(), retries=0):
         self.database = database
         self.provider = provider
         self.kind = kind
@@ -208,7 +208,7 @@ class Wire:
             base_url="https://wire.invalid",
             api_key="synthetic",
             timeout_seconds=2,
-            max_retries=0,
+            max_retries=retries,
             client=self.client,
             **({"provider_name": "openai"} if kind == "chat" else {}),
         )

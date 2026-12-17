@@ -23,7 +23,7 @@ from tests.support.workspace_snapshots import snapshot_bytes
 from yuki.domain.conversations import ConversationScope
 from yuki.domain.messages import ChatMessage, ChatRequest
 from yuki.llm.fake import FakeLLMProvider
-from yuki.llm.request_media import tool_media_observation
+from yuki.llm.request_media import MediaSourceUnavailable, tool_media_observation
 from yuki.model_runtime.models import ModelExecutionPriority
 from yuki.persistence.models import ChatEventModel, ConversationMediaItemModel
 from yuki.persistence.people_repository import PeopleRepository
@@ -184,7 +184,7 @@ async def test_real_person_forget_still_revokes_selected_pixels(attachment_tools
     )
     transcript = TurnTranscript((ChatMessage("user", "selected image", images=result.images),))
     provider = FakeLLMProvider(lambda _: "must not be called")
-    with pytest.raises(WorkspaceError, match="attachment_not_found"):
+    with pytest.raises(MediaSourceUnavailable, match="attachment_not_found"):
         await dispatch(
             case.workspace,
             case.runtime,
@@ -249,7 +249,7 @@ async def test_sent_selection_is_bound_to_its_keeper_slot_at_dispatch(
                 .values(segments_json=encoded)
             )
 
-    with pytest.raises(WorkspaceError, match=r"attachment_(not_found|source_changed)"):
+    with pytest.raises(MediaSourceUnavailable, match=r"attachment_(not_found|source_changed)"):
         await dispatch(case.workspace, case.runtime, transcript, target, provider)
     assert len(provider.requests) == 1
     await dispatch(case.workspace, case.runtime, TurnTranscript((direct_only,)), target, provider)
@@ -297,7 +297,7 @@ async def test_execution_compact_rechecks_only_the_images_it_carries(
     request = ChatRequest(messages=transcript.request().messages)
     summary = execution.compact_current(0, request, ModelExecutionPriority.FOREGROUND, None)
     if source == "forgotten":
-        with pytest.raises(WorkspaceError, match="attachment_not_found"):
+        with pytest.raises(MediaSourceUnavailable, match="attachment_not_found"):
             await summary
         assert not provider.requests
     else:
@@ -325,6 +325,6 @@ async def test_real_native_edit_still_revokes_old_selected_pixels(
     workspace.conversation_media = reader.service
     provider = FakeLLMProvider(lambda _: "must not be called")
     transcript = TurnTranscript((ChatMessage("user", "old pixels", images=selected.images),))
-    with pytest.raises(WorkspaceError, match="attachment_source_changed"):
+    with pytest.raises(MediaSourceUnavailable, match="attachment_source_changed"):
         await dispatch(workspace, None, transcript, source.canonical_conversation_id, provider)
     assert not provider.requests

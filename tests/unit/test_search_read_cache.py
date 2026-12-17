@@ -40,7 +40,7 @@ async def test_new_search_does_not_reuse_old_extracted_result_but_keeps_page_cac
         namespace + json.dumps(original_request, sort_keys=True, default=str).encode()
     ).hexdigest()
     bridge.state.access(key, legacy)
-    page_key = hashlib.sha256(f"direct-page-v2:{source.url}:read question".encode()).hexdigest()
+    page_key = hashlib.sha256(f"direct-page-v3:{source.url}:read question".encode()).hexdigest()
     page = WebSearchResponse("read question", (source,), None, 0, provider="direct_http")
     bridge.state.access(page_key, page)
     from yuki.web.page_extractor import DirectPageExtractor
@@ -95,7 +95,8 @@ async def test_completed_upstream_open_page_is_evidence_without_local_page_reque
             "https://example.com/cited",
             "https://example.com/opened",
         ]
-        assert result.sources[0].relevant_content == "upstream body"
+        assert result.sources[0].snippet == "upstream body"
+        assert result.sources[0].relevant_content == ""
         assert result.provider_summary == response.content
         assert result.partial_failure
         assert len(model.requests) == 1

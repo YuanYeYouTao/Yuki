@@ -62,3 +62,6 @@ class WebSearchResponse:
     cached_prompt_tokens: int | None = None
     # Provider-generated, untrusted synthesis; never an extracted page or source URL.
     provider_summary: str | None = None
+    # The date range reached the provider only as an instruction; source dates
+    # were not checked against it (``published_at`` is the evidence where present).
+    date_filter_unverified: bool = False

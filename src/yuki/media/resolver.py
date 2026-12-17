@@ -365,7 +365,11 @@ class MediaResolver:
                         current = urljoin(normalized, location)
                         continue
                     if response.status_code >= 400:
-                        raise MediaResolutionError("download_failed", "图片资源下载失败")
+                        raise MediaResolutionError(
+                            "download_failed",
+                            "图片资源下载失败",
+                            status_code=response.status_code,
+                        )
                     declared = _content_length(response.headers.get("Content-Length"))
                     if (
                         self._max_download_bytes is not None

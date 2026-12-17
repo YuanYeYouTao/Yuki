@@ -10,6 +10,7 @@ import pytest
 from tests.support.social_identity_cases import social_env
 
 from yuki.social.models import SocialError
+from yuki.social.repository import model_status
 
 EVIDENCE = Path(__file__).resolve().parents[2] / "test-results" / "sequence-receipts"
 
@@ -61,8 +62,9 @@ async def test_sequence_receipt_follows_physical_parts(database, tmp_path, monke
     (EVIDENCE / f"lost-{lost}.json").write_text(
         json.dumps({"receipt": view, "attempts": len(attempts)}, indent=2), encoding="utf-8"
     )
-    assert view["receipt_status"] == initial["status"]
-    assert [part["status"] for part in view["parts"]] == expected
+    # The durable facts above stay raw; the model view names them in its four words (#876).
+    assert view["receipt_status"] == model_status(initial["status"])
+    assert [part["status"] for part in view["parts"]] == [model_status(s) for s in expected]
     assert [part.get("event_id") for part in view["parts"]] == [
         part.get("event_id") for part in initial["parts"]
     ]

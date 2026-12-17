@@ -149,7 +149,9 @@ async def test_only_matching_native_receipts_and_annotations_supply_sources(tmp_
             "https://example.com/native",
             "https://example.com/opened",
         ]
-        assert result.sources[1].relevant_content == original
+        # The provider excerpt is a snippet, never the page body.
+        assert result.sources[1].snippet == original
+        assert result.sources[1].relevant_content == ""
         assert result.partial_failure
     finally:
         await bridge.close()

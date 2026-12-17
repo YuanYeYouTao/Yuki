@@ -33,9 +33,13 @@ platform 为真实平台标识，scope 可选 private/group；所有来源条件
 依据见[长期在意与跨会话感知调研](Yuki-长期在意与跨会话感知调研-2026-11-23.md) §8；与 Memory 的
 [共同群可读取舍](memory-v2.md)并列，常驻段与经历目录的自动出现规则不受这条影响。
 
-`find_contacts(name?, target?, type?, platform?, limit?, cursor?)` 查询人物（type=person）或群（type=group）
+`find_contacts(name?, account?, target?, type?, platform?, limit?, cursor?)` 查询人物（type=person）或群（type=group）
 主体，每项返回当前可联系入口（binding_id、platform）与真实历史 Conversation（原 find_conversations 已并入）。
-name 按名称包含查询，已知内部 ID 用 target 直接读取（停用的人物和已结束的入口仍可发现）；
+名称、平台账号、内部 ID 与会话是不同信息（#884）：name 按人物显示名、全局别名或群名包含查询，人物只含曾有真人入站的；
+account 按平台原生账号或群号精确匹配，人物取该账号当前 active 的 AccountAssignment 所属 Person（合并后取当前根），
+群取 active SpaceBinding，已结束的归属不产生候选，也不按昵称或旧绑定重建归属；platform 与 type 只收窄范围。
+空页附 `note` 说明只覆盖已观察的人物和群、不代表对方不存在或不是好友，并给出可换用的参数；非空页不附。
+已知内部 ID 用 target 直接读取（停用的人物和已结束的入口仍可发现）；
 原 subject_ref、current_speaker 等人物引用选择器已删除。来源按原入口事实读取，legacy 缺失时保未知，
 不按今日主动发送路由猜测。历史入口不要求目标现在启用、Binding active 或曾有真人入站；
 当前 actor、实际委托与插件批准仍在读取处核验，发送沿自己的当前资格执行。
@@ -46,8 +50,12 @@ name 按名称包含查询，已知内部 ID 用 target 直接读取（停用的
 `target.operation_id` 沿原发送回执定位。`SocialOperation.event_id` 是存活 FK，原事件和 Conversation 另存永久事实；
 原件删除后返回 missing 与原效果状态，不能用 recent 或后来消息代替。回执继续核原来源归属，
 另传锚点按其真实 Conversation 和当前读取授权定位，不借回执扩大委托范围。
-查询分条发送的父操作时，`receipt_status` 按原计划和每段回执汇总。按计划顺序返回的
-`parts` 仅含可用的操作号、状态、事件号和错误分类。计划行的 prepared 不代表已经投递。
+查询分条发送的父操作时，`receipt_status` 按原计划和每段回执汇总。`send` 的即时结果与回执查询共用
+同一段落投影（`part_views`，#876）：按原计划顺序给出 `index`、`kind`（text、image、file、同条带文字时如
+`file+text`）、`status`、`operation_id`、`event_id` 与 `error`。模型侧状态只有四种：succeeded 已确认、
+failed 明确失败、unknown 已交给平台但结果未知（原 uncertain/executing）、not_sent 未交给平台（原 prepared
+或缺失的子回执）；not_sent 的段没有可核实的尝试，不给操作号。投影不复制聊天正文。异步表情是独立结果，
+即时结果与按原操作查询都放在 `sticker`，不并入正文段落。
 未确认的段落可查原操作，不推测事件号、不重发。
 
 单会话与跨会话页均按内部整数事件 ID 排序，用 N+1 真实命中证明还有更多，next_cursor 指最后返回的命中，
@@ -59,8 +67,9 @@ limit 为正整数，没有 50/100 条经验上限；`CONVERSATION_HISTORY_AROUN
 关键词、作者、日期和媒体筛选；与匹配结果去重后标记 context，不扫描远隔锚点之间的整段。
 列表与检索的 `context` 邻文默认 0，给出时前后各取该条数；已核实结果不重查中心，
 两侧直接读取所需数量，不为侧页多探测N+1。
-around 先定位实际中心，中心仍与 target 取交集；around 只配合 target 与 context，加其他筛选、
-cursor、limit 或 order 返回 `around_with_filters`；结果按事件 ID 升序呈现。锚点自身带合并转发时
+limit 只计命中结果，邻文不计入。around 先定位实际中心，中心仍与 target 取交集；around 唯一的命中就是锚点，
+所以任何正整数 limit 都不改变结果，可随 target 与 context 一起给出（#879）；加其他筛选、cursor 或 order
+返回 `around_with_filters`；结果按事件 ID 升序呈现。锚点自身带合并转发时
 结果另附第一层 `forwards`，见[工具内核](tool-kernel.md#合并转发读取)。
 `read_result` 的 cursor 只翻阅一次调用已经保存的载荷，聊天 cursor 才查询下一批原事件。
 

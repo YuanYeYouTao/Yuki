@@ -21,7 +21,7 @@ from yuki.domain.messages import (
     NativeToolType,
     ResponseCitation,
 )
-from yuki.llm.base import LLMError, LLMProvider
+from yuki.llm.base import LLMError, LLMProvider, LLMTimeoutError, LLMUnavailableError
 from yuki.model_runtime.dispatch_guard import check_model_dispatch
 from yuki.model_runtime.models import ModelProfile
 from yuki.model_runtime.repository import ModelInvocationRepository
@@ -65,7 +65,7 @@ class NativeSearchBridge:
         self._namespace = hashlib.sha256(
             json.dumps(
                 {
-                    "version": "independent-native-search-v2",
+                    "version": "independent-native-search-v3",
                     "profile": profile.model_dump(mode="json"),
                     "credential": credential,
                 },
@@ -144,6 +144,10 @@ class NativeSearchBridge:
                     error_category=type(exc).__name__,
                     failure=exc,
                 )
+                if isinstance(exc, (LLMTimeoutError, LLMUnavailableError)):
+                    raise WebSearchError(
+                        "search_upstream_unavailable", "搜索上游暂时不可用或超时，本次没有结果"
+                    ) from exc
                 raise WebSearchError("search_failed", "原生搜索请求失败") from exc
             except Exception as exc:
                 await self._record(
@@ -195,30 +199,36 @@ class NativeSearchBridge:
                 url = normalize_public_url(citation.url)
             except WebSearchError:
                 continue
+            # A provider excerpt is a snippet, not the page body.
             snippet = citation.snippet or ""
             if url in found:
                 original = found[url]
                 found[url] = replace(
                     original,
-                    title=citation.title
-                    if original.title == url and citation.title
-                    else original.title,
+                    title=original.title or citation.title,
                     snippet=original.snippet or snippet,
-                    relevant_content=original.relevant_content or snippet,
                 )
             else:
                 found[url] = WebSearchSource(
                     source_id=hashlib.sha256(f"{url}\x1f{request.query}".encode()).hexdigest()[:24],
-                    title=citation.title or url,
+                    title=citation.title,
                     url=url,
                     domain=urlsplit(url).hostname or "",
                     snippet=snippet,
-                    relevant_content=snippet,
+                    relevant_content="",
                     provider=self.name,
                 )
         if not found:
             await self._record(response, attempts, started=started, error_category="no_grounding")
-            raise WebSearchError("no_search_evidence", "原生搜索没有返回可信的搜索来源")
+            searched = any(
+                event.status is NativeToolStatus.COMPLETED for event in search_events.values()
+            )
+            raise WebSearchError(
+                "no_search_evidence",
+                "上游执行了搜索，但没有返回可核对的来源链接；它的回答不作为证据"
+                if searched
+                else "上游没有执行搜索，也没有返回来源链接",
+            )
         await self._record(response, attempts, started=started)
         logger.info(
             "native_search_usage input_tokens=%s output_tokens=%s cached_input_tokens=%s",
@@ -238,7 +248,9 @@ class NativeSearchBridge:
                     and event.status is not NativeToolStatus.COMPLETED
                     for event in response.native_tool_events
                 )
-                or request.start_date is not None
+            ),
+            date_filter_unverified=(
+                request.start_date is not None
                 or request.end_date is not None
                 or request.time_range is not None
             ),
