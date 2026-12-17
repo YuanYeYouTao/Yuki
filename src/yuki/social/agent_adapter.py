@@ -11,6 +11,7 @@ from yuki.identity.routing import RouteSendError
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.origin import TurnOrigin
 from yuki.social.models import SocialError
+from yuki.social.repository import model_status, part_views, sticker_view
 from yuki.social.service import SocialContext, SocialService
 
 
@@ -235,15 +236,24 @@ def validation_code(exc: ValidationError) -> str:
     return "invalid_arguments"
 
 
+# Ending a turn needs no send; an empty one is neither speech nor a failed delivery.
+_EMPTY_SEND = (
+    "send 没有可发送的内容，本次未发送。已经说完或无需回应时不调用 send，直接结束；"
+    "要发言就把原话放进 text"
+)
+
 SOCIAL_ERROR_MESSAGES = {
     "invalid_arguments": "参数不符合工具说明；按 schema 检查字段名、类型与取值",
     "choose_one_source": "file 需要且只能给 path 或 artifact_id 其中之一",
     "device_requires_path": "file.device 只能与 file.path 一起使用",
     "message_media_conflict": "file 与 sticker 不能同时发送；分两次调用",
-    "message_empty": "text、file、sticker 至少给一项",
-    "empty_message_after_sanitization": "text 清理后为空；给出实际要发送的内容",
+    "message_empty": _EMPTY_SEND,
+    "empty_message_after_sanitization": _EMPTY_SEND,
     "control_token_not_message": "NO_REPLY 不是消息；不需要发言时不要调用 send",
-    "around_with_filters": "around 读取锚点邻文，只能配合 target 与 context，不能加筛选或分页",
+    "around_with_filters": (
+        "around 读取锚点及前后各 context 条邻文，不能同时加筛选、cursor 或 order；"
+        "要筛选就去掉 around"
+    ),
     "target_operation_unsupported": "find_contacts 的 target 不接受 operation_id",
     "invalid_target": "target 只能包含一个内部 ID 键",
     "invalid_target_id": "target 中的值必须是内部 UUID；当前会话可省略 target",
@@ -280,29 +290,16 @@ SOCIAL_ERROR_MESSAGES = {
 }
 
 
-def _status(value: object) -> object:
-    return "unknown" if value in {"uncertain", "executing"} else value
-
-
 def receipt_view(result: dict[str, Any]) -> dict[str, Any]:
-    """A send or recall receipt as the model needs it: status and each part's event."""
-
-    def part(item: dict[str, Any]) -> dict[str, Any]:
-        value = {
-            "status": _status(item.get("status")),
-            "event_id": item.get("event_id"),
-            "error": item.get("error_category"),
-        }
-        return {key: entry for key, entry in value.items() if entry is not None}
-
+    """A send or recall receipt as the model needs it: status and each planned part."""
     # operation_id lets an unknown outcome be checked later with read_chat.
     view: dict[str, Any] = {
-        "status": _status(result.get("status")),
+        "status": model_status(result.get("status")),
         "operation_id": result.get("operation_id"),
     }
     parts = result.get("parts")
     if isinstance(parts, list) and len(parts) > 1:
-        view["parts"] = [part(item) for item in parts if isinstance(item, dict)]
+        view["parts"] = part_views(parts)
     else:
         single = parts[0] if isinstance(parts, list) and parts else result
         if isinstance(single, dict) and single.get("event_id") is not None:
@@ -312,9 +309,7 @@ def receipt_view(result: dict[str, Any]) -> dict[str, Any]:
             view[key] = result[key]
     sticker = result.get("emoji")
     if isinstance(sticker, dict):
-        view["sticker"] = {
-            key: _status(sticker[key]) for key in ("status", "error") if sticker.get(key)
-        }
+        view["sticker"] = sticker_view(sticker)
     return {key: value for key, value in view.items() if value is not None}
 
 

@@ -31,10 +31,16 @@ from yuki.persistence.repositories import EventLedgerRepository
 from yuki.persistence.repository_helpers import _event_record
 from yuki.persistence.repository_records import EventRecord
 from yuki.services.history_query import HistoryQuery
-from yuki.social.db_models import SocialOperationModel
+from yuki.social.db_models import SocialEmojiIntentModel, SocialOperationModel
+from yuki.social.emoji_intents import EmojiIntentRepository
 from yuki.social.history_sources import history_delivery_predicates, history_source_statement
 from yuki.social.models import SocialError
-from yuki.social.repository import SocialOperationRepository
+from yuki.social.repository import (
+    SocialOperationRepository,
+    model_status,
+    part_views,
+    sticker_view,
+)
 from yuki.time.formatting import local_iso
 
 if TYPE_CHECKING:
@@ -312,6 +318,20 @@ async def _receipt_record(scope: _Scope, receipt: _Receipt, window: _Window) -> 
     return record
 
 
+async def _sticker(session: AsyncSession, operation: SocialOperationModel) -> dict[str, Any] | None:
+    """The send's own asynchronous sticker, checked from the original operation."""
+    row = await session.scalar(
+        select(SocialEmojiIntentModel).where(
+            SocialEmojiIntentModel.source_turn_id == operation.source_turn_id,
+            SocialEmojiIntentModel.tool_call_id == operation.tool_call_id,
+        )
+    )
+    if row is None:
+        return None
+    intent = EmojiIntentRepository.record(row)
+    return sticker_view(await EmojiIntentRepository.project(session, intent))
+
+
 async def _sticker_candidates(
     session: AsyncSession, records: tuple[EventRecord, ...], events: dict[int, dict[str, Any]]
 ) -> None:
@@ -407,14 +427,11 @@ async def _result(scope: _Scope, window: _Window, receipt: _Receipt | None) -> H
             )
             assert facts is not None
             receipt_view["receipt_status"] = facts["status"]
-            receipt_view["parts"] = [
-                {
-                    key: part[key]
-                    for key in ("operation_id", "status", "event_id", "error_category")
-                    if part.get(key) is not None
-                }
-                for part in facts.get("parts", ())
-            ]
+            receipt_view["parts"] = part_views(facts.get("parts", []))
+        receipt_view["receipt_status"] = model_status(receipt_view["receipt_status"])
+        sticker = await _sticker(scope.session, receipt.operation)
+        if sticker is not None:
+            receipt_view["sticker"] = sticker
         if joined is not None:
             receipt_view["event"] = events[joined.id]
         result["receipt"] = {key: value for key, value in receipt_view.items() if value}

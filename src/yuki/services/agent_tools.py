@@ -825,9 +825,9 @@ class AgentToolService:
                                 error=error,
                                 detail=SOCIAL_ERROR_MESSAGES.get(error)
                                 or (
-                                    "按原顺序核对各段。已送达或结果未知的不要重发，"
-                                    "用 read_chat(target={operation_id}) 查原回执。"
-                                    "需要交代时说明哪段未确认，可另发未派发的内容。"
+                                    "parts 按原顺序列出各段内容类型与状态。succeeded 与 unknown "
+                                    "的段不要重发，unknown 可用 read_chat(target={operation_id}) "
+                                    "查该段回执；只可另发 not_sent 的段，需要交代时说明哪段未确认。"
                                     if name == "send" and (sent_parts or uncertain)
                                     else "结果未知，不要重试。用 read_chat 查原 operation_id"
                                     if uncertain
