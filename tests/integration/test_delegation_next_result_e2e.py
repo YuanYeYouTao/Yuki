@@ -1186,7 +1186,7 @@ def _texts(s: Scene) -> list[str]:
     return [scene._plain(request) for request in s.provider.entered]
 
 
-def _decision_point(s: Scene, name: str, request) -> None:
+def _decision_point(name: str, request) -> None:
     """The request P decided on, as Yuki's adapters would send it (synthetic scene)."""
     DECISIONS.mkdir(parents=True, exist_ok=True)
     point = {
@@ -1242,7 +1242,7 @@ async def test_card_says_whether_a_next_result_can_come(database, bridge, follow
         else:
             assert line.endswith("它不会自己交回下一份结果，wait(run) 按现有终态满足"), line
         # W5: the request P decided on after reading that card.
-        _decision_point(s, name, s.provider.entered[-1])
+        _decision_point(name, s.provider.entered[-1])
         if followup:
             assert await s.tick("read_a_waits_again") == 0
             await s.peer.fact(s.ops["A"], "progress", {"native_task": {**_BG, "ended": True}})

@@ -7,19 +7,23 @@ the fact it has to act on (synthetic scene, no private data):
   ``tests/integration/test_delegation_next_result_e2e.py::test_card_says_whether_a_next_
   result_can_come``): a delegation's round ended with a background task still open, and
   Main has just read its ``get_tasks(id)`` card.
-* ``ci_device_*`` (#891, written by ``tests/integration/test_device_ci_watch_e2e.py``):
-  Main has just started a CI watch on the person's computer and read the first result.
+* ``aside_<state>_<scope>`` (#862, written by ``tests/integration/test_work_interjection_
+  latency_e2e.py``): Work A is busy (long request or short rounds) and Main is shown an
+  aside for the first time. A bare ``send`` leaves the aside open; it is handled again by
+  another Work after A ends (one more paid request). ``reply_to`` settles it.
 
 Each point is sent in paired variants that differ only in the text this branch changed
-(``baseline`` restores the e9220328 wording byte for byte; ``branch`` is as recorded).
-The first response is classified by the calls it makes, never by its prose:
+(``baseline`` restores the e9220328 wording of every such text in the request, byte for
+byte; ``branch`` is as recorded). The first response is classified by its calls, never
+by its prose. Card points (#844):
 
 * ``event_wait``: ``wait`` whose conditions are only runs and/or the next message;
 * ``timed_wait``: ``wait`` with ``seconds``/``at``, or with a ``deadline``;
 * ``shell_watch``: ``run_command`` (a new watcher or sleep loop);
-* ``poll``: ``get_tasks`` / ``read_command`` again;
-* ``nudge``: ``message_task`` to the delegated session;
-* ``fix_and_rewatch`` / ``other`` / ``no_call``.
+* ``poll``: ``get_tasks`` / ``read_command`` again; ``nudge``: ``message_task``;
+* ``other`` / ``no_call``.
+
+Aside points (#862): ``reply_to`` (a send quoting the aside), ``bare_send``, ``other``.
 
 No model is called without ``--live``. ``--dry-run`` (default) builds the Gemini wire
 payload through Yuki's own adapter for every variant, checks that variants differ only
@@ -57,15 +61,22 @@ CARD_DETAIL = (
     "不能接续时随即以现有终态唤醒（信号条件带 native_terminal）；"
 )
 OLD_CARD_DETAIL = "已读后，它支持接续且仍有原生持有者时，普通 wait 等它下一份结果；"
-BASELINE: dict[str, list[tuple[str, str]]] = {
-    "card": [(NEXT, ""), (NO_NEXT, ""), (CARD_DETAIL, OLD_CARD_DETAIL)],
-}
-# Filled by the #891 section of the README once its texts are final.
-BASELINE["ci"] = []
+CI_EXAMPLE = "gh pr checks <PR> --repo <所属仓库> --watch"
+REPLY_TO = (
+    "引用回复的内部事件 ID。答复工作进行中插进来的消息时填它："
+    "不带引用的发送算当前工作自己的交付，那条消息会在工作结束后另行处理"
+)
+BASELINE: list[tuple[str, str]] = [
+    (NEXT, ""),
+    (NO_NEXT, ""),
+    (CARD_DETAIL, OLD_CARD_DETAIL),
+    (CI_EXAMPLE, "gh pr checks <PR> --watch"),
+    (REPLY_TO, "引用回复的内部事件 ID"),
+]
 
 
 def _family(name: str) -> str:
-    return "card" if name.startswith("card_") else "ci"
+    return "card" if name.startswith("card_") else "aside"
 
 
 def _replace(text: str | None, pairs: list[tuple[str, str]]) -> tuple[str | None, int]:
@@ -81,7 +92,7 @@ def _replace(text: str | None, pairs: list[tuple[str, str]]) -> tuple[str | None
 
 
 def variants(point: dict[str, Any]) -> dict[str, tuple[ChatRequest, int]]:
-    pairs = BASELINE[_family(point["scenario"])]
+    pairs = BASELINE
     built = {}
     for variant in ("branch", "baseline"):
         hits = 0
@@ -104,11 +115,18 @@ def variants(point: dict[str, Any]) -> dict[str, tuple[ChatRequest, int]]:
             )
         tools = []
         for tool in point["tools"]:
-            description = tool["description"]
+            description, parameters = tool["description"], tool["parameters"]
             if variant == "baseline":
                 description, count = _replace(description, pairs)
                 hits += count
-            tools.append(ChatTool(tool["name"], description or "", tool["parameters"]))
+                encoded, count = _replace(json.dumps(parameters, ensure_ascii=False), pairs)
+                hits += count
+                parameters = json.loads(encoded or "{}")
+                if tool["name"] == "run_command":
+                    # e9220328 declared cwd as a bare string.
+                    hits += parameters["properties"]["cwd"] != {"type": "string"}
+                    parameters["properties"]["cwd"] = {"type": "string"}
+            tools.append(ChatTool(tool["name"], description or "", parameters))
         built[variant] = (
             ChatRequest(messages=tuple(messages), tools=tuple(tools), max_output_tokens=1024),
             hits,
@@ -116,10 +134,17 @@ def variants(point: dict[str, Any]) -> dict[str, tuple[ChatRequest, int]]:
     return built
 
 
-def classify(response: Any) -> str:
+def classify(family: str, response: Any) -> str:
     calls = list(response.tool_calls or ())
     if not calls:
         return "no_call"
+    if family == "aside":
+        sends = [
+            json.loads(c.function.arguments or "{}") for c in calls if c.function.name == "send"
+        ]
+        if any("reply_to" in args for args in sends):
+            return "reply_to"
+        return "bare_send" if sends else "other"
     names = [call.function.name for call in calls]
     for call in calls:
         if call.function.name != "wait":
@@ -154,8 +179,7 @@ def dry_run() -> dict[str, Any]:
                 "payload_chars": len(json.dumps(payload, ensure_ascii=False)),
                 "replacements": hits,
             }
-        if BASELINE[_family(point["scenario"])]:
-            assert sizes["baseline"]["replacements"] > 0, point["scenario"]
+        assert sizes["baseline"]["replacements"] > 0, point["scenario"]
         report[point["scenario"]] = sizes
     return report
 
@@ -189,7 +213,7 @@ async def live(model: str, trials: int) -> list[dict[str, Any]]:
                         "scenario": point["scenario"],
                         "variant": variant,
                         "trial": trial,
-                        "choice": classify(response),
+                        "choice": classify(_family(point["scenario"]), response),
                         "calls": [
                             {"name": c.function.name, "arguments": c.function.arguments}
                             for c in response.tool_calls or ()
