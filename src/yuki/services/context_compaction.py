@@ -330,7 +330,7 @@ def render_context_checkpoint(summary: str, coverage: int) -> ChatMessage:
     )
 
 
-def public_compact_plan(
+def public_compact_plan(  # noqa: C901
     context: PublicCompactContext,
     original: TurnTranscript,
     main_request: ChatRequest,
@@ -341,7 +341,16 @@ def public_compact_plan(
     focus: str = "",
     responses: tuple[ChatMessage, ...] = (),
     call_key: Callable[[str], str] | None = None,
+    trigger_tokens: int | None = None,
 ) -> ExecutionCompactPlan:
+    """Select the largest legal public cut.
+
+    ``trigger_tokens`` is the soft watermark, as for the execution compact: the
+    following request (the static prefix with the current checkpoint's size for
+    the one replacing it, the uncovered public fragments, the rest of the
+    initial material and the private tail) must then fall below it, otherwise
+    no summary is bought.
+    """
     instruction = PUBLIC_COMPACT_INSTRUCTION + ("\n整理重点：" + focus if focus else "")
     fragments = tuple(context.fragments.iter_fragments())
     leading = context.messages[: len(context.messages) - len(fragments)]
@@ -353,10 +362,10 @@ def public_compact_plan(
     lowest = [floor] * (len(fragments) + 1)
     for ordinal in range(len(fragments), 0, -1):
         lowest[ordinal - 1] = min((lowest[ordinal], *fragments[ordinal - 1].event_ids))
+    counter = RequestTokenCounter(
+        prepare(replace(main_request, messages=(), continuation=None, continuation_items=()))
+    )
     if input_budget is not None:
-        counter = RequestTokenCounter(
-            prepare(replace(main_request, messages=(), continuation=None, continuation_items=()))
-        )
         instruction_cost = message_token_cost(ChatMessage("user", instruction))
         for message in leading:
             counter.append(message)
@@ -399,6 +408,17 @@ def public_compact_plan(
                     keep_from=len(entries),
                 )
             )
+        if trigger_tokens is not None:
+            following = InputSequenceCost()
+            for message in (
+                *leading,
+                *(fragment.message for fragment in fragments[boundary:]),
+                *initial[len(context.messages) :],
+                *private,
+            ):
+                following += message_token_cost(message)
+            if counter.estimate_messages(following) >= trigger_tokens:
+                raise WorkCapacityError("model_request_capacity")
         return ExecutionCompactPlan(
             request,
             prefix,

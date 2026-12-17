@@ -409,7 +409,7 @@ SDK 先沿原 durable 来源取得实际 Work 租约，再准备上下文和请�
 
 旧 opaque、签名、思考、创建时聊天和更早各轮工具往返不搬入新链，当前 journal 按差额释放引用。
 `chain_links` 记 `business_resume`。同一激活后续请求的观察边界不再重复补入已装配的新聊天。
-越线时 P 的前缀匹配成立（#746），整理后仍高于触发值才轮到 E。
+越线时 P 的前缀匹配成立（#746）；P 之后的下一请求仍高于触发值就不买 P，轮到 E，E 也降不到触发值以下则不买摘要（见[会话 Compact](conversation-compact.md)）。
 [五种协议下的装配核对](experiments/agent-os-2026-12-15/visibility.md)记录了实验基线，读取权限以本页现行规则为准。
 
 准备阶段（`select_protocol_recovery`）与 `WorkSession.restore` 用同一条件：只有 Provider 暂停重放、
@@ -548,8 +548,9 @@ opaque 与会改变媒体外置的条目仍按原协议准备；复用不代替
 热配置 `context.compact_trigger_tokens` 默认 `96000`，环境变量为
 `CONTEXT_COMPACT_TRIGGER_TOKENS`，普通聊天、Work 与子任务使用同一提前整理触发值。
 本地估值包含完整工具、原生声明、媒体与私有协议，每 3 个 ASCII 字符或每个非 ASCII（中文等）
-字符计 1 token；按 2026-11-22 生产配对回放，默认 96000 约在 8 万真实 token 触发（见
-[会话 Compact](conversation-compact.md)）。触发值不限制可执行输入，也不要求
+字符计 1 token。同一请求链上已有上一笔 Main 的真实 usage 时，软触发取该真实输入加上新增部分的
+本地估值，所以同链后续请求按真实 token 触发；第一笔与上游未返回 usage 时用本地估值（DeepSeek V4
+上中文约高估 1.6–1.9 倍，见[会话 Compact](conversation-compact.md)）。触发值不限制可执行输入，也不要求
 整理结果降到该值以下。没有可整理前缀或未得到有效检查点时，仍可容纳的请求继续执行。
 硬容量只按当前 Profile 的 `max_input_tokens`、`context_window_tokens` 与本次输出额度计算；
 未声明的项保持未知，两项均未知时没有本地硬容量兜底。旧 Host 双窗口
