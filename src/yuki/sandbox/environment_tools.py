@@ -82,7 +82,10 @@ def environment_tools() -> tuple[ChatTool, ...]:
     device = {
         "device": {
             "type": "string",
-            "description": "本人电脑的设备 ID；省略时在 Yuki 自己的 Linux 环境执行。",
+            "description": (
+                "本人电脑的设备 ID，即 get_tasks(agents={}) 列出的 devices[].id；"
+                "省略时在 Yuki 自己的 Linux 环境执行。"
+            ),
         }
     }
     identity = {"id": {"type": "string", "description": "run_command 返回的 id"}}
@@ -90,8 +93,9 @@ def environment_tools() -> tuple[ChatTool, ...]:
         tool(
             "run_command",
             "运行一条 Shell 命令。默认在 Yuki 自己的持久 Linux 环境（HOME=/home/yuki，"
-            "文件在 /workspace，可用 Bash、Python、Node、apt、pip/npm 与公网）；"
-            "给 device 则在该本人电脑的系统 Shell 执行。约 5 秒后返回，"
+            "文件在 /workspace，有 Bash、Python、Node 与公网，"
+            "缺的程序和包可用 apt、pip/npm 安装）；给 device 则在该本人电脑的系统 Shell 执行，"
+            "只有那台电脑已装的程序。约 5 秒后返回，"
             "仍在运行时，任务等退出用 wait(for=[{run: id}])，看输出用 read_command，"
             "不要重新提交。tty=true 支持交互输入。"
             "不用它在本人电脑上模拟键鼠或截屏，界面操作用 computer。",
@@ -138,8 +142,10 @@ def environment_tools() -> tuple[ChatTool, ...]:
         ),
         tool(
             "get_environment",
-            "查看 Yuki 自己环境的容量、后台服务、浏览器模式、画面与会话状态、闲置休眠设置、"
-            "整机快照列表与最近一次还原；给 device 则查看该本人电脑的系统、Shell 与授权。",
+            "查看 Yuki 自己环境的容量、后台服务、浏览器模式、画面状态、闲置休眠设置、"
+            "整机快照列表与最近一次还原（tools 只列镜像与管理器安装的系统包）；"
+            "给 device 则查看该本人电脑的系统、Shell 与授权。"
+            "本人有哪些电脑、是否在线不在这里，用 get_tasks(agents={})。",
             {**device},
             read=True,
         ),
@@ -252,6 +258,9 @@ def environment_tools() -> tuple[ChatTool, ...]:
             "node 或 text=down|up|像素；screenshot 截取页面；close 关闭标签页；"
             "accept_dialog、dismiss_dialog 处理弹窗（prompt 的输入写 text）。"
             "node 用快照中的 [e…] 编号，node_stale 时按附带的新快照重选。"
+            "省略 tab 时只选当前任务最近用过、由它打开的标签页；当前任务还没有时返回 "
+            "tab_not_found 并附全部标签页（id、url、title、所属 work_id），"
+            "要接着看已打开的页面就从中选 tab 再调用，或用 open 新开。"
             "下载保存到 /workspace/downloads。",
             {
                 "action": {

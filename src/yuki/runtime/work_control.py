@@ -291,8 +291,10 @@ def work_control_tools() -> tuple[ChatTool, ...]:
                 "给根任务 id 和 native_usage=true 可查本人委派中能归属到请求的分项小计，"
                 "与原生汇总、子项快照不可相加。"
                 "不给 id 列出任务，status 默认 active，parent 列出某任务的子任务。"
-                "agents 浏览本人电脑上的编码 Agent：{} 列出设备与 Agent（含声明的能力和各设备"
-                "正在运行的委派），给 agent 列出它的会话，给 session 读最近进展，history=true "
+                "agents 浏览本人的电脑和其上的编码 Agent：{} 列出本人已配对的电脑"
+                "（devices[].id 即其他工具的 device；online 只表示连接器在线）、可委派的 Agent 实例"
+                "（含声明的能力；实例不是会话，不代表有打开的会话）和各电脑正在运行的委派，"
+                "给 agent 列出它的会话，给 session 读最近进展，history=true "
                 "带上历史。状态只说明生命周期，成果以步骤结果和交付回执为准；"
                 "在线或空闲不代表任务已完成。"
             ),
