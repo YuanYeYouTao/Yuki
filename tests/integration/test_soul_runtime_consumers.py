@@ -16,6 +16,7 @@ from tests.unit.test_history_dispatch_ownership import _scene, _tool
 from yuki.config import Settings
 from yuki.conversation.projection_models import PromptProjectionModel
 from yuki.llm.fake import FakeLLMProvider
+from yuki.model_runtime.capacity import estimate_request_tokens
 from yuki.persistence.models import ChatEventModel
 
 
@@ -167,6 +168,20 @@ async def test_public_compact_adoption_keeps_the_original_activation_soul(
     path = tmp_path / "SOUL.md"
     activate(settings, path, name="初雪", soul="原人格{{name}}", revision=1)
     await harness.processor.handle(message, MemorySender())
+    short = estimate_request_tokens(provider.requests[-1])
+    # Enough public history that a public compaction brings the next request back
+    # below the soft trigger: #903 buys P only when it does.
+    for part in range(4):
+        await harness.processor.handle(
+            replace(
+                message,
+                ingress_key=f"earlier-background-{part}",
+                native_message_id=f"earlier-background-{part}",
+                text="原决定的背景；" * 500,
+            ),
+            MemorySender(),
+        )
+    trigger = (short + estimate_request_tokens(provider.requests[-1])) // 2
     previous_count = len(provider.requests)
     run = chat._run_agent
     public_inputs = []
@@ -180,7 +195,7 @@ async def test_public_compact_adoption_keeps_the_original_activation_soul(
             replace(
                 runtime,
                 runtime_config=replace(
-                    config, context=replace(config.context, compact_trigger_tokens=1)
+                    config, context=replace(config.context, compact_trigger_tokens=trigger)
                 ),
             ),
             **kwargs,

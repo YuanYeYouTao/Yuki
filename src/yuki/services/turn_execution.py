@@ -86,6 +86,13 @@ from yuki.web.models import WebMode
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True, slots=True)
+class _MeasuredInput:
+    request_chain_id: str
+    estimated_tokens: int
+    actual_tokens: int
+
+
 @dataclass(slots=True)
 class TurnState:
     """Mutable state belonging to one activation and its original Work only."""
@@ -113,6 +120,9 @@ class TurnState:
     # Tool observations whose source failed validation, by call ID: their
     # pixels stop riding along in this activation; the reason stays visible.
     withheld_media: dict[str, str] = field(default_factory=dict)
+    # The last Main request with provider usage: its chain, local estimate and
+    # the provider's actual input tokens. Lives only in this activation.
+    measured_input: _MeasuredInput | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -704,6 +714,12 @@ class TurnExecution:
                 self.runtime.conversation_key,
                 dispatch.complete,
             )
+            if response.prompt_tokens is not None:
+                self.state.measured_input = _MeasuredInput(
+                    candidate.request.request_chain_id,
+                    candidate.capacity.input_tokens,
+                    response.prompt_tokens,
+                )
             if self.runtime.work_control is not None:
                 await self.runtime.work_control.confirm_inputs()
             receipts = current_receipts.get()
@@ -1033,8 +1049,18 @@ class TurnExecution:
                     suppress_delivery=True,
                 )
             )
+        # The soft trigger reads the provider's real input of this chain's
+        # previous Main request plus the local estimate of what was added since;
+        # without one (a new chain, no usage) the local estimate stands alone.
+        # Hard capacity and the compaction prechecks keep the local estimate.
+        measured = self.state.measured_input
+        trigger_input = (
+            measured.actual_tokens + predicted_tokens - measured.estimated_tokens
+            if measured is not None and measured.request_chain_id == request.request_chain_id
+            else predicted_tokens
+        )
         if (
-            predicted_tokens >= context.compact_trigger_tokens
+            trigger_input >= context.compact_trigger_tokens
             and (input_budget is None or predicted_tokens <= input_budget)
             and not self.state.provider_pause_replay
         ):
@@ -1138,6 +1164,7 @@ class TurnExecution:
                         focus=self.runtime.compact_focus or "",
                         responses=responses,
                         call_key=call_key,
+                        trigger_tokens=trigger_tokens,
                     )
                 except WorkCapacityError:
                     if public_requested:

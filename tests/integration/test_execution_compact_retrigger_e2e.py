@@ -27,10 +27,13 @@ R3 a known hard capacity the retained round cannot fit: the existing capacity
    execution compact is bought.
 
 Since 2026-12-02 (task book ``Yuki-执行压缩反复触发修复任务书-2026-12-02.md``) a
-provider continuation no longer excludes the public compact: when the round
-first crosses (or exceeds the hard capacity) while uncovered public history
-remains, one public compact runs in the round and the private tail continues
-as portable evidence. The execution-compact rules above are unchanged.
+provider continuation no longer excludes the public compact. Since 2026-12-17
+(``test_compact_trigger_choice_e2e.py``) the public compact at the soft trigger
+has the same precheck as the execution compact: these rounds keep their large
+private tail, the request after P would stay above the trigger, so no P is
+bought in R1/R2 (the old code bought one that saved only the small public
+history). The hard capacity path (R3) still takes the legal public compact
+first. The execution-compact rules above are unchanged.
 
 Main, Work, Social, compaction, the Responses adapter, the executor, the
 diagnostic writer and SQLite are real; only the model replies are scripted at
@@ -267,35 +270,19 @@ async def test_round_that_cannot_compact_below_trigger_continues_without_compact
     # Precondition: every request after the first large round crosses the trigger.
     assert after_first_send and all(f["estimated_tokens"] >= TRIGGER for f in after_first_send)
     kinds = _kinds(first)
-    assert kinds.count("execution_compact") == 0, kinds
-    # The uncovered public history is compacted once, where the round crosses.
-    assert kinds.count("public_compact") == 1, kinds
-    assert len(first) == len(sends) + (2 if entry == "work" else 1) + 1
-    compact = kinds.index("public_compact")
-    # The round then stays on one provider chain and delivers every part.
-    assert len({fact["request_chain_id"] for fact in first[compact + 1 :]}) == 1
-    assert all(fact["continuation"] for fact in first[compact + 2 :])
+    # Neither compact can bring the request below the trigger: none is bought.
+    assert kinds == ["main"] * len(first), kinds
+    assert len(first) == len(sends) + (2 if entry == "work" else 1)
+    # The round stays on one provider chain and delivers every part.
+    start = 1 if entry == "work" else 0
+    assert len({fact["request_chain_id"] for fact in first[start:]}) == 1
+    assert all(fact["continuation"] for fact in first[start + 1 :])
     assert _parts(facts["delivered"]) == _parts(sends)
-    if entry == "ordinary":
-        assert [r["phase"] for r in facts["compact_receipts"]] == [
-            "dispatched",
-            "response",
-            "paired",
-        ]
-    else:
-        assert facts["compact_receipts"] == []
-        assert [s["phase"] for s in facts["journal_saves"] if s["compaction"]] == [
-            "dispatched",
-            "response",
-        ]
+    assert facts["compact_receipts"] == []
+    if entry == "work":
+        assert not [s for s in facts["journal_saves"] if s["compaction"]]
         assert facts["works"][0]["model_requests"] == len(first)
-        assert [link for link in facts["chain_links"] if link["reason"] == "compact"] == [
-            {
-                "from": first[compact]["request_chain_id"],
-                "to": first[compact + 1]["request_chain_id"],
-                "reason": "compact",
-            }
-        ]
+        assert not [link for link in facts["chain_links"] if link["reason"] == "compact"]
     # The round's own large parts are new public history: the following turn
     # begins with the public compact.
     assert _kinds(facts["next_turn"])[:2] == ["public_compact", "main"]
@@ -315,10 +302,9 @@ async def test_compaction_that_reaches_below_trigger_runs_once_in_the_round(
     RESULTS[f"R2-{entry}"] = facts
     first = facts["first_turn"]
     kinds = _kinds(first)
-    # The first crossing compacts the uncovered public history once; the
-    # execution compact rule below is unchanged.
-    assert kinds.count("public_compact") == 1, kinds
-    assert kinds.index("public_compact") < kinds.index("execution_compact")
+    # The request after P would keep the large private round above the
+    # trigger, so no P; the execution compact rule below is unchanged.
+    assert kinds.count("public_compact") == 0, kinds
     assert kinds.count("execution_compact") == 1, kinds
     compact = kinds.index("execution_compact")
     # The request that retained the unobserved large round crossed the trigger
@@ -332,24 +318,22 @@ async def test_compaction_that_reaches_below_trigger_runs_once_in_the_round(
     assert [row["request_kind"] for row in facts["rows"][: len(first)]] == kinds
     assert facts["rows"][compact]["request_chain_id"] == first[compact - 1]["request_chain_id"]
     if entry == "ordinary":
-        # One owner, one ordinal per paid compact (the public one, then this one).
+        # One owner, one ordinal for the one paid compact.
         assert [receipt["phase"] for receipt in facts["compact_receipts"]] == [
             "dispatched",
             "response",
             "paired",
-        ] * 2
-        assert len({r["source_key"].rsplit(":", 2)[0] for r in facts["compact_receipts"]}) == 1
-        assert len({r["source_key"].rsplit(":", 1)[0] for r in facts["compact_receipts"]}) == 2
+        ]
     else:
         assert facts["compact_receipts"] == []
         compacting = [
             index for index, save in enumerate(facts["journal_saves"]) if save["compaction"]
         ]
         phases = [facts["journal_saves"][index]["phase"] for index in compacting]
-        assert phases == ["dispatched", "response"] * 2, facts["journal_saves"]
+        assert phases == ["dispatched", "response"], facts["journal_saves"]
         published = facts["journal_saves"][compacting[-1] + 1]
-        assert published == {"phase": "paired", "compaction": False, "compact_links": 2}
-        assert facts["journal_saves"][-1]["compact_links"] == 2
+        assert published == {"phase": "paired", "compaction": False, "compact_links": 1}
+        assert facts["journal_saves"][-1]["compact_links"] == 1
         assert CHECKPOINT in facts["execution_checkpoints"]
         assert {
             "from": first[compact]["request_chain_id"],

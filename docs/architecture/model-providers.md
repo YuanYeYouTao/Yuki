@@ -255,7 +255,7 @@ DeepSeek Responses 与其他协议保留各自的声明方式。
 
 公共和私有 compact 都使用当前 Main Profile 的超时、输出与思考设置，沿原 system、
 工具、会话元数据和协议派发。没有独立 conversation_compaction 路由或摘要输出预算。自动 compact 由统一的 `context.compact_trigger_tokens`
-提前触发，默认 `96000`（`CONTEXT_COMPACT_TRIGGER_TOKENS`）；触发值不充当容量上限或摘要目标。
+提前触发，默认 `96000`（`CONTEXT_COMPACT_TRIGGER_TOKENS`），同一请求链上按上一笔 Main 的真实输入加新增估值判断；触发值不充当容量上限或摘要目标。
 手动命令仅处理公共历史。硬容量由 Profile 的 `max_input_tokens`、`context_window_tokens`
 和本次输出额度计算，未声明项保持未知，不从模型名称猜容量，也不补隐含默认窗口。
 执行器沿已知容量核验，不静默减量或换模型；仍可容纳的请求不因软触发未产生有效检查点而失败。

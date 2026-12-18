@@ -13,7 +13,10 @@ docs/architecture/experiments/agent-os-2026-12-17/b/plan.md):
 
 A probe run with the trigger out of reach measures each request's prepared input size;
 the measured run puts the soft trigger one token below the third request, so the first
-two requests stay normal and the third prepares an execution compaction. The real
+two requests stay normal and the third prepares an execution compaction. The scripted
+replies carry no usage, so the trigger compares this local estimate: the shared replies'
+fixed 10-token usage would anchor it (#903, the same chain's previous real input) to about
+100 tokens, and no compaction would be prepared. The real
 Runner, Chat Completions / Responses / Gemini adapters, WorkspaceService and inspector,
 and a testing Manager's file layer run here; only model replies are scripted at the HTTP
 boundary. Artifact: ``test-results/compact-stale-media-e2e/<dialect>-<case>.json``.
@@ -60,6 +63,10 @@ ARTIFACT = ROOT / "test-results" / "compact-stale-media-e2e"
 STEPS = [("view_file", {"path": "a.png"}), ("run_command", {"op": "rm", "path": "a.png"})]
 
 
+def unmetered(reply: dict) -> dict:
+    return {key: value for key, value in reply.items() if key not in {"usage", "usageMetadata"}}
+
+
 def is_compact(body: dict) -> bool:
     return any(text.startswith(EXECUTION_COMPACT_INSTRUCTION) for text in wire_texts(body))
 
@@ -71,14 +78,15 @@ async def run(env, backend, dialect, messages, *, trigger, bodies=None):
         body = json.loads(request.content)
         bodies.append(body)
         if is_compact(body):
-            return httpx.Response(200, json=final_text(dialect))  # a text-only summary
+            return httpx.Response(200, json=unmetered(final_text(dialect)))  # a text-only summary
         index = sum(not is_compact(b) for b in bodies)
         if index <= len(STEPS):
             name, arguments = STEPS[index - 1]
             return httpx.Response(
-                200, json=tool_call(dialect, f"{name}-{index}", name, arguments, index)
+                200,
+                json=unmetered(tool_call(dialect, f"{name}-{index}", name, arguments, index)),
             )
-        return httpx.Response(200, json=final_text(dialect))
+        return httpx.Response(200, json=unmetered(final_text(dialect)))
 
     kind, protocol = DIALECTS[dialect]
     config = replace(
