@@ -38,7 +38,6 @@ class ModelExecutionPriority(StrEnum):
     FOREGROUND = "foreground"
     BACKGROUND = "background"
     BEST_EFFORT_BACKGROUND = "best_effort_background"
-    MAINTENANCE = "maintenance"
 
 
 class ModelCapability(StrEnum):

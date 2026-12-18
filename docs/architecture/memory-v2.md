@@ -61,6 +61,9 @@ SELF 的新资料由当前自省或 Main 的明确变更入口创建；普通提
 提取、自省和 Dream 分别绑定 `memory_extraction`、`memory_self_reflection`、`memory_dream`
 任务，可各自选择 Profile，也可共享配置；Rebuild 复用提取，Embedding 独立配置。结构化
 输出沿 Profile 显式模式，不按 Provider 或 Memory 任务强制 JSON Schema。
+提取、Dream 及其常驻核心集、画像、经历挑选步骤与定时任务、SELF 等后台 Main 同用共享模型执行器的后台档：
+已在等待的前台请求先拿到名额，全局并发大于 1 时非前台调用（含自省）给前台至少留一个名额；
+后台调用不取消在途自省，也不刷新自省的安静间隔。自省是唯一的 best-effort 档，前台到达即让路。
 自省生成结构与实际来源预算见 [自省](self-reflection.md)，Dream 运行见 [运维](../operations/memory-quality.md)。
 自省只消费本批新事件、工具回执、核心人格与必要衔接上下文，不回灌正式旧事实或旧 Episode。
 Dream 对已有正式记忆做去重、合并与重组，不接管历史 pending candidate，也不负责恢复失效事实。

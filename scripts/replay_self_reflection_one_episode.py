@@ -50,7 +50,7 @@ from yuki.memory.self_reflection.repository import SelfReflectionRepository
 from yuki.memory.self_reflection.service import _INSTRUCTION, SelfReflectionService
 from yuki.memory.service import MemoryFactService
 from yuki.model_runtime.executor import ModelExecutor
-from yuki.model_runtime.models import ModelExecutionPriority, ModelTask
+from yuki.model_runtime.models import ModelTask
 from yuki.model_runtime.structured import StructuredTaskError, StructuredTaskRunner
 from yuki.persistence.database import Database
 from yuki.persistence.models import (
@@ -189,6 +189,8 @@ async def _generate(
                     )
 
     try:
+        # Same request at the runner's background priority: the reflection's own
+        # best-effort priority would first wait out this fresh process's quiet period.
         generated = await runner.run(
             task=ModelTask.MEMORY_SELF_REFLECTION,
             instruction=(
@@ -200,9 +202,6 @@ async def _generate(
             output_model=output_model,
             temperature=TEMPERATURE,
             max_output_tokens=settings.memory_self_reflection_max_output_tokens,
-            # Same request; the reflection's best-effort priority would first wait out
-            # the foreground quiet period of this freshly started process.
-            priority=ModelExecutionPriority.MAINTENANCE,
             validation_retries=1,
             validate_output=validate,
             validation_repair_hint=(

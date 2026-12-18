@@ -139,8 +139,8 @@ async def test_cancelled_chat_releases_background_admission():
         await models.close()
 
 
-async def test_foreground_and_maintenance_keep_slots_while_background_yields_and_cancel_releases():
-    entered = {name: asyncio.Event() for name in ("maintenance", "foreground", "background")}
+async def test_foreground_keeps_its_slot_while_background_yields_and_cancel_releases():
+    entered = {name: asyncio.Event() for name in ("held", "foreground", "background")}
     release = {name: asyncio.Event() for name in entered}
 
     class ControlledProvider(FakeLLMProvider):
@@ -162,9 +162,10 @@ async def test_foreground_and_maintenance_keep_slots_while_background_yields_and
 
     tasks = []
     try:
-        maintenance = asyncio.create_task(run("maintenance", ModelExecutionPriority.MAINTENANCE))
-        tasks.append(maintenance)
-        await asyncio.wait_for(entered["maintenance"].wait(), 1)
+        # With two slots, one background call is the most non-foreground work admitted.
+        held = asyncio.create_task(run("held", ModelExecutionPriority.BACKGROUND))
+        tasks.append(held)
+        await asyncio.wait_for(entered["held"].wait(), 1)
         background = asyncio.create_task(run("background", ModelExecutionPriority.BACKGROUND))
         tasks.append(background)
         foreground = asyncio.create_task(run("foreground", ModelExecutionPriority.FOREGROUND))
@@ -175,8 +176,8 @@ async def test_foreground_and_maintenance_keep_slots_while_background_yields_and
         with pytest.raises(asyncio.CancelledError):
             await foreground
         assert not entered["background"].is_set()
-        release["maintenance"].set()
-        assert (await asyncio.wait_for(maintenance, 1)).content == "done"
+        release["held"].set()
+        assert (await asyncio.wait_for(held, 1)).content == "done"
         await asyncio.wait_for(entered["background"].wait(), 1)
         release["background"].set()
         assert (await asyncio.wait_for(background, 1)).content == "done"
