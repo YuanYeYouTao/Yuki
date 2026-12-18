@@ -95,13 +95,12 @@ class Config:
     token: str
     instances: list[Instance] = field(default_factory=list)
     full_access: bool = False
-    # The owner states this environment (container / VM) holds none of their own
-    # accounts or data and may run delegations other people start (#865).
-    dedicated_environment: bool = False
 
     @classmethod
     def load(cls, path: Path) -> Config:
         value = json.loads(path.read_text(encoding="utf-8"))
+        # Written by 0.10.9 for sharing; any configured instance can be granted now.
+        value.pop("dedicated_environment", None)
         instances = [Instance(**item) for item in value.pop("instances", [])]
         result = cls(**value, instances=instances)
         target = urlsplit(result.url)

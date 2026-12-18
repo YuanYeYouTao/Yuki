@@ -47,7 +47,7 @@ from yuki.external_agents.delegation import (
 )
 from yuki.external_agents.errors import ExternalAgentArgumentError
 from yuki.external_agents.identity import ConnectorIdentityService
-from yuki.external_agents.sharing import NEW_INPUT, GrantUse, check_use, record_session
+from yuki.external_agents.sharing import NEW_INPUT, GrantUse, check_use
 from yuki.identity.credentials import require_person
 from yuki.identity.person_identity import person_family_condition, same_person_id
 from yuki.persistence.database import Database
@@ -155,10 +155,10 @@ class AgentRepository:
         *,
         new_input: bool = True,
     ) -> AgentInstanceModel:
-        """The device's person, or a grantee acting through its own shared delegation.
+        """The device's person, or a grantee acting through a grant on this instance.
 
-        A grantee's new input needs the grant active now; ending what already runs
-        (cancel, detach) needs only that the record went through that grant.
+        A grantee's new input or read needs the grant active now; ending what already
+        runs (cancel, detach) needs only that the record went through that grant.
         """
         instance = await session.get(AgentInstanceModel, instance_id)
         if instance is None:
@@ -170,9 +170,7 @@ class AgentRepository:
         if device is None or use is None:
             raise ValueError("external_agent_not_found")
         if new_input:
-            await check_use(
-                session, use.grant_id, instance_id, actor_person_id, use.conversation_id
-            )
+            await check_use(session, use.grant_id, instance_id, actor_person_id)
         else:
             # Ending what already runs needs no active grant, but still its grantee.
             grantee = await session.scalar(
@@ -198,7 +196,7 @@ class AgentRepository:
     async def operation_instance(self, row: AgentOperationModel) -> AgentInstanceModel:
         """The instance an original operation ran on, for maintenance of that operation."""
         grant = json.loads(row.source_json).get("grant_id")
-        use = GrantUse(grant, row.work_id or "", "") if isinstance(grant, str) else None
+        use = GrantUse(grant, row.work_id) if isinstance(grant, str) else None
         return await self.instance(row.instance_id, row.actor_person_id, use, new_input=False)
 
     async def catalog(
@@ -253,7 +251,6 @@ class AgentRepository:
                         "capabilities",
                         "status",
                         "error_type",
-                        "environment",
                     )
                     if key in item
                 }
@@ -387,14 +384,8 @@ class AgentRepository:
                 )
             if resource is None:
                 raise ValueError("external_agent_not_found")
+            # A grantee reaches any session of the granted instance, as its owner does.
             await self.authorize(session, resource.instance_id, actor, use, new_input=new_input)
-            if (
-                use is not None
-                and not await self._device_person(session, resource.instance_id, actor)
-                and not await record_session(session, use.record_id, resource.id)
-            ):
-                # A grantee reaches only the native session its own delegation opened.
-                raise ValueError("external_agent_not_found")
             return resource
 
     @staticmethod
@@ -408,13 +399,13 @@ class AgentRepository:
         return device is not None and await same_person_id(session, device.person_id, actor)
 
     async def remember_sessions(
-        self, instance_id: str, actor: str, native_ids: list[str]
+        self, instance_id: str, actor: str, native_ids: list[str], use: GrantUse | None = None
     ) -> dict[str, str]:
         mapping = {value: session_key(instance_id, value) for value in native_ids}
         if not mapping:
             return mapping
         async with self.database.read_session() as session:
-            await self.authorize(session, instance_id, actor)
+            await self.authorize(session, instance_id, actor, use)
             known = set(
                 await session.scalars(
                     select(AgentSessionModel.native_id).where(
@@ -426,7 +417,7 @@ class AgentRepository:
         missing = set(mapping) - known
         if missing:
             async with self.database.immediate_session() as session:
-                await self.authorize(session, instance_id, actor)
+                await self.authorize(session, instance_id, actor, use)
                 for native_id in missing:
                     await session.execute(
                         insert(AgentSessionModel)
@@ -593,18 +584,20 @@ class AgentRepository:
             "ownership": "observe" if operation.action == "watch" else "execute",
         }
 
-    async def native_execution(self, identity: str, actor: str) -> AgentExecutionModel:
+    async def native_execution(
+        self, identity: str, actor: str, use: GrantUse | None = None
+    ) -> AgentExecutionModel:
         async with self.database.read_session() as session:
             row = await session.get(AgentExecutionModel, identity)
             if row is None:
                 raise ValueError("external_agent_not_found")
             resource = await session.get(AgentSessionModel, row.session_id)
             assert resource is not None
-            await self.authorize(session, resource.instance_id, actor)
+            await self.authorize(session, resource.instance_id, actor, use)
             return row
 
     async def remember_executions(
-        self, session_id: str, native_ids: list[str], actor: str
+        self, session_id: str, native_ids: list[str], actor: str, use: GrantUse | None = None
     ) -> dict[str, str]:
         """Publish a queried page's real native turn identities in one short writer."""
         mapping = {value: execution_key(session_id, value) for value in native_ids}
@@ -614,7 +607,7 @@ class AgentRepository:
             resource = await reader.get(AgentSessionModel, session_id)
             if resource is None:
                 raise ValueError("external_agent_not_found")
-            await self.authorize(reader, resource.instance_id, actor)
+            await self.authorize(reader, resource.instance_id, actor, use)
             instance_id = resource.instance_id
             known = set(
                 await reader.scalars(
@@ -627,7 +620,7 @@ class AgentRepository:
         missing = set(mapping) - known
         if missing:
             async with self.database.immediate_session() as writer:
-                await self.authorize(writer, instance_id, actor)
+                await self.authorize(writer, instance_id, actor, use)
                 for native_id in missing:
                     await self._execution(writer, session_id, native_id)
         return mapping
@@ -1356,15 +1349,11 @@ class AgentRepository:
                 and row.action in NEW_INPUT
                 and not await self._device_person(reader, row.instance_id, row.actor_person_id)
             ):
-                # Revocation, a replaced environment or a removed device after registration:
-                # this input is never written, and its receipt says it never ran.
+                # Revocation, a removed instance or device after registration: this
+                # input is never written, and its receipt says it never ran.
                 try:
                     await check_use(
-                        reader,
-                        source["grant_id"],
-                        row.instance_id,
-                        row.actor_person_id,
-                        str(source.get("conversation_id")),
+                        reader, source["grant_id"], row.instance_id, row.actor_person_id
                     )
                 except ValueError:
                     return False

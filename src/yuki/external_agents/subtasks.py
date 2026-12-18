@@ -26,7 +26,13 @@ from yuki.external_agents.delegation import (
     waiting_on_parent,
 )
 from yuki.external_agents.errors import ExternalAgentArgumentError
-from yuki.external_agents.sharing import AgentShares, narrowed_scope
+from yuki.external_agents.sharing import (
+    FULL_ACCESS,
+    AgentShares,
+    GrantUse,
+    narrowed_scope,
+    session_scope,
+)
 from yuki.runtime.work_repository import TERMINAL, move_work
 from yuki.runtime.work_schema_v1 import work
 from yuki.runtime.work_source import parse_work_source
@@ -34,9 +40,6 @@ from yuki.runtime.work_tree import ancestors
 from yuki.runtime.work_wait_schema import waits
 
 _BRIEF = ("goal", "context", "acceptance", "files")
-# A delegation without a scope runs with full access; the connector maps it to the
-# native agent's own full-access mode (2026-11-20 task book).
-FULL_ACCESS = {"write_paths": ["/"], "network": True, "commands": ["*"]}
 # What an answer lists of each request still waiting on the parent.
 _LISTED = ("permission_id", "kind", "tool", "received_at", "answer_at")
 
@@ -105,28 +108,25 @@ async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[s
         raise ValueError("subtask_requires_current_task")
     service = _service(control)
     actor = _actor(control)
-    grant = None
-    try:
-        instance = await service.repository.instance(executor_arg["agent"], actor)
-    except ValueError as error:
-        if str(error) != "external_agent_not_found":
-            raise
-        # Not the actor's own instance: a share granted to them in this group, or nothing.
-        grant, instance = await AgentShares(service).usable(
-            executor_arg["agent"], actor, control.lease.conversation_id
+    instance, grant = await _agent(service, executor_arg["agent"], actor)
+    if grant is not None and relationship == "observe":
+        raise ExternalAgentArgumentError(
+            "share_observe_owner_only",
+            "观察会话只由机主本人发起，不随授权开放；可以用 start_subtask 新建委派，"
+            "或带 session 接续实例上的会话。本次未派发。",
         )
-        _shared_delegation(args, executor_arg, relationship)
-        args = {**args, "scope": narrowed_scope(json.loads(grant.scope_json), args.get("scope"))}
-    if relationship != "observe":
-        args = {"scope": FULL_ACCESS, **args}
     if executor_arg.get("device") not in (None, instance.device_id):
         raise ValueError("external_agent_target_mismatch")
     session_id = args.get("session")
     if session_id is not None:
-        resource = await service.repository.native_session(session_id, actor, instance.id)
+        resource = await service.repository.native_session(
+            session_id, actor, instance.id, GrantUse(grant.id, None) if grant else None
+        )
         if resource.instance_id != instance.id:
             raise ValueError("external_agent_target_mismatch")
         session_id = resource.id
+    if relationship != "observe":
+        args = {**args, "scope": await _scope(control, session_id, args.get("scope"), grant)}
     executor: dict[str, Any] = {
         "device_id": instance.device_id,
         "instance_id": instance.id,
@@ -213,28 +213,31 @@ async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[s
     }
 
 
-def _shared_delegation(
-    args: dict[str, Any], executor_arg: dict[str, Any], relationship: str
-) -> None:
-    """A share opens new delegations only: no session, history, fork, model or directory."""
-    refused = [
-        name
-        for name, present in (
-            ("relationship", relationship != "delegate"),
-            ("session", "session" in args),
-            ("fork", bool(args.get("fork"))),
-            ("cwd", "cwd" in args),
-            ("executor.model", "model" in executor_arg or "model_scope" in executor_arg),
-            ("executor.device", "device" in executor_arg),
-        )
-        if present
-    ]
-    if refused:
-        raise ExternalAgentArgumentError(
-            "share_new_delegation_only",
-            "共享实例只能新建委派（relationship=delegate），"
-            f"不能指定 {'、'.join(refused)}；运行环境、模型与目录由机主发布时确定。本次未派发。",
-        )
+async def _agent(service: Any, agent: str, actor: str) -> tuple[Any, Any]:
+    """The actor's own instance, or the instance another Person granted to them."""
+    try:
+        return await service.repository.instance(agent, actor), None
+    except ValueError as error:
+        if str(error) != "external_agent_not_found":
+            raise
+    grant, instance = await AgentShares(service).usable(agent, actor)
+    return instance, grant
+
+
+async def _scope(control: Any, session_id: str | None, requested: Any, grant: Any) -> Any:
+    """A new session runs with full access unless narrowed; a resumed one keeps its own.
+
+    Whoever resumes, the session's latest scope stands, never one recomputed for that
+    Person. The device's owner may still name another scope; a grantee only a
+    narrower one.
+    """
+    if session_id is None:
+        return FULL_ACCESS if requested is None else requested
+    async with control.repository.database.read_session() as reader:
+        original = await session_scope(reader, session_id)
+    if requested is None:
+        return original
+    return narrowed_scope(original, requested) if grant is not None else requested
 
 
 async def _settled_by_parent(writer: Any, identity: str) -> None:
@@ -760,6 +763,12 @@ async def browse(control: Any, agents: dict[str, Any], args: dict[str, Any]) -> 
     actor = _actor(control)
     # Reads are not registered; the id only names this one device RPC.
     request_id = f"browse:{time.time_ns()}"
+    grant = None
+    if "agent" in agents:
+        # A granted instance is read through its grant, as the owner reads their own.
+        instance, grant = await _agent(service, agents["agent"], actor)
+        agents = {**agents, "agent": instance.id}
+    grant_id = grant.id if grant is not None else None
     if "session" in agents:
         wire: dict[str, Any] = {"action": "get", "session_id": agents["session"]}
         if "agent" in agents:
@@ -768,19 +777,19 @@ async def browse(control: Any, agents: dict[str, Any], args: dict[str, Any]) -> 
             wire["include_history"] = True
         if "cursor" in args:
             wire["native_cursor"] = args["cursor"]
-        return agent_view(await service.execute(wire, request_id, actor))
+        return agent_view(await service.execute(wire, request_id, actor, grant_id=grant_id))
     if "agent" in agents:
         wire = {"action": "list", "instance_id": agents["agent"]}
         if "cursor" in args:
             wire["native_cursor"] = args["cursor"]
-        return agent_view(await service.execute(wire, request_id, actor))
+        return agent_view(await service.execute(wire, request_id, actor, grant_id=grant_id))
     catalog = await service.catalog(actor, agents.get("device"))
     running = await _running_records(control, actor)
     for device in catalog["devices"]:
         device["records"] = running.get(device["id"], [])
     if "device" not in agents:
-        # Shares usable from this conversation: a reference and what it allows, no device.
-        catalog["shared"] = await AgentShares(service).catalog(actor, control.lease.conversation_id)
+        # Instances others granted to the actor: a reference and what it allows, no device.
+        catalog["shared"] = await AgentShares(service).catalog(actor)
     return agent_view(catalog)
 
 

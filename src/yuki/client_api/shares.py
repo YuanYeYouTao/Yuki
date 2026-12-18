@@ -1,4 +1,4 @@
-"""Personal-device view of shared agent instances (#865 #866): owner and grantee sides."""
+"""Personal-device view of agent instances granted to other Persons: both sides."""
 
 from __future__ import annotations
 
@@ -31,10 +31,8 @@ class ClientShares:
                 await self._person(principal),
                 f"client-share:{principal.device_id}:{body.request_id}",
                 instance_id=str(body.instance_id),
-                space_binding_id=str(body.space_binding_id),
                 grantee=str(body.grantee_person_id),
                 label=body.label,
-                scope=body.scope.model_dump(),
             )
         except ValueError as error:
             raise ClientError("not_found") from error

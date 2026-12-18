@@ -449,25 +449,7 @@ class DelegationPage(PublicProjection):
     delegations: list[Work]
 
 
-# ---- shared agent instances (#865 #866, Client API 18) ----------------------------------
-
-
-class AgentShareScope(PublicProjection):
-    write_paths: list[str]
-    network: bool
-    commands: list[str]
-
-
-class AgentShareEnvironment(PublicProjection):
-    isolation: Literal["container", "vm"]
-    fingerprint: str
-
-
-class AgentShareGroup(PublicProjection):
-    space_binding_id: str
-    # None once the group's binding is gone.
-    platform: str | None
-    external_id: str | None
+# ---- agent instances granted to other Persons (Client API 19) -----------------------
 
 
 class AgentSharePerson(PublicProjection):
@@ -490,10 +472,9 @@ class AgentShareOperation(PublicProjection):
 class AgentShareBase(PublicProjection):
     id: str
     label: str
-    state: Literal["active", "revoked", "device_revoked", "instance_removed", "environment_changed"]
-    scope: AgentShareScope
-    environment: AgentShareEnvironment
-    group: AgentShareGroup
+    # The granted instance's driver (codex, claude or an ACP agent).
+    driver: str | None
+    state: Literal["active", "revoked", "device_revoked", "instance_removed"]
     created_at: str
     revoked_at: str | None
 
@@ -514,27 +495,21 @@ class ShareableDevice(PublicProjection):
 
 
 class ShareableInstance(PublicProjection):
+    """A configured instance on one of my connectors; any of them can be granted."""
+
     instance_id: str
     label: str | None
     driver: str | None
     device: ShareableDevice
-    # What the connector declared (isolation, evidence, dedicated, fingerprint).
-    environment: dict[str, JsonValue] | None
-    shareable: bool
-
-
-class ShareGroupMembers(PublicProjection):
-    space_binding_id: str
-    platform: str
-    external_id: str
-    members: list[AgentSharePerson]
 
 
 class AgentShareOverview(PublicProjection):
     published: list[PublishedAgentShare]
     received: list[ReceivedAgentShare]
     instances: list[ShareableInstance]
-    groups: list[ShareGroupMembers]
+    # People seen in the same groups as me, for the picker; any enabled Person can be
+    # granted, and a grant is not tied to any group.
+    candidates: list[AgentSharePerson]
 
 
 class AgentShareStopReceipt(PublicProjection):
@@ -565,7 +540,7 @@ class AgentShareStop(PublicProjection):
 
 
 class AgentShareRequest(PublicProjection):
-    """A resource approval on the owner's shared run: only what the decision needs."""
+    """A resource approval on a grantee's run on my instance: only what the decision needs."""
 
     permission_id: str
     grant_id: str

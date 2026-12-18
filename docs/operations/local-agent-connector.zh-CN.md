@@ -2,7 +2,7 @@
 
 Yuki 继续运行在服务器，Codex、Claude Code 或 ACP Agent 留在用户电脑。电脑主动连接原 Yuki HTTP 服务上的 `/agents/v1/connect`，不用开放电脑入站端口，不上传原生登录文件，也不用在服务器安装 Codex。
 
-连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.8`，设备协议为 `5`。Bot 接受一段协议 `[min_connector_protocol, connector_protocol]`，范围内较旧的连接器照常连接，只用该协议已有的能力；低于下限或高于 Bot 最高协议的一端在握手时以 1008 `unsupported_connector_protocol` 被拒，连接器停在 `protocol_unsupported`，不循环重连，更新较旧的一端。Bot 改协议时先提高 `connector_protocol`、保留旧下限，等配套 Desktop 发版后再提高下限。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
+连接器是同仓独立包 [yuki-agent-connector](../../packages/yuki-agent-connector/pyproject.toml)，当前版本 `0.10.10`，设备协议为 `5`。Bot 接受一段协议 `[min_connector_protocol, connector_protocol]`，范围内较旧的连接器照常连接，只用该协议已有的能力；低于下限或高于 Bot 最高协议的一端在握手时以 1008 `unsupported_connector_protocol` 被拒，连接器停在 `protocol_unsupported`，不循环重连，更新较旧的一端。Bot 改协议时先提高 `connector_protocol`、保留旧下限，等配套 Desktop 发版后再提高下限。手动安装需要 Python 3.12，配套桌面安装包随附独立运行时。它不安装 Bot，不运行另一个 Main／Work，不替原生 Agent 重建历史，也不直接发聊天消息。Yuki 经子任务工具委派、观察或接手本机 Agent；只有需要决定的事实以卡片交给发起它的工作，汇报仍通过 Main 的 `send`。
 
 ## 本机完整访问
 
@@ -313,18 +313,15 @@ python -m pytest tests/integration/test_local_codex_bridge_live.py -q -s
 2026-10-23 在 Windows 上以 `codex-cli 0.163.0` 和连接器 `0.1.0` 完成一次真实模型全链路验收：原生审批经内部问题 ID 回答，隔离目录写入和读回各有一条成功命令回执，最终标记与文件内容一致，原执行终态进入原 Work 的 continuation；测试通过，耗时 34.98 秒。9 条重要事件中含 3 条工具回执，其中首次沙盒执行失败、随后精确授权后的写入与读回成功，失败事实仍保留。该次缓存字段未提供，记录为 unknown。测试只归档自己的新原生会话，未停止用户 daemon；这份记录不涵盖生产上线、真实 QQ 投递、Claude 付费执行或其他 OS 的实机服务验收。
 
 
-## 0.10.9 专用隔离环境声明与只读标签页（#865 #893）
+## 0.10.10 授权不需要连接器声明
 
-协议仍为 5，只加字段。每个实例的目录项多一个 `environment`：`isolation`（`container`、`vm` 或 `none`，
-由连接器读操作系统事实：`/.dockerenv`、`/run/.containerenv`、systemd 容器标记、cgroup、
-CPU hypervisor 标志或 macOS `kern.hv_vmm_present`）、`evidence`、`dedicated` 与
-`fingerprint`（环境 ID 与实例来源的哈希）。`yuki-agent-connector dedicated-environment --enabled true`
-由机主声明这台容器或虚拟机不含本人账号与资料、可以运行别人发起的委派；`status --json` 同时显示
-`isolation` 与 `dedicated_environment`。只有声明专用且 `isolation` 不是 `none` 的实例才能在桌面端
-发布给群成员（见[个人客户端 API · 共享 Agent 实例](../architecture/client-api.md#共享-agent-实例)）。
-在本人电脑上直接运行时报告 `none`：cwd、scope、profile 或命令前缀不构成隔离。旧服务端忽略这个字段；
-旧连接器没有这个字段，其实例不可发布，其余行为不变。
+协议仍为 5。机主可以把任一已配置的实例授权给另一个 Person（见[个人客户端 API · 授权他人使用我的 Agent](../architecture/client-api.md#授权他人使用我的-agent)），是否可授权不看连接器声明，因此实例目录项不再带 `environment`，`dedicated-environment` 命令删除，`status --json` 不再有 `dedicated_environment` 与 `isolation`。0.10.9 写进配置文件的 `dedicated_environment` 在读取时忽略，下次保存配置时消失。服务器不读这些字段，0.10.9 连接器照常连接，其实例同样可授权。
 
+被授权人发起的委派在连接器上与机主本人发起的相同：省略 scope 即完全权限，Claude 以 auto 模式运行。接续会话时服务器带上原会话最近一次的 scope，所以接续 Claude 的 auto 会话不会报 `scope_conflict`；显式要求更窄的 scope 时，auto 会话仍按原规则报 `scope_conflict`。
+
+## 0.10.9 只读标签页（#893）
+
+协议仍为 5，只加字段。
 设备 `get_environment` 的结果增 `browser{browser, tabs}`：Yuki 专用 Chrome 已打开的标签页
 （`id`、`url`、`title`、打开它的 `work_id`）。读取时可以接上前一个连接器进程留下的 Chrome，但不会
 启动 Chrome。模型因此能在第一次 `browser` 前选定已有页面，不必先省略 `tab` 失败一次；省略 `tab` 仍只选

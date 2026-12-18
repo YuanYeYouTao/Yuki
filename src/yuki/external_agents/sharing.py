@@ -1,16 +1,14 @@
-"""One owner's dedicated agent instance, used by one Person from one group (#864-#866).
+"""Letting another Person use my agent instance (owner decisions of 2026-12-18).
 
-A grant gives its grantee only the right to open new delegations on the instance from
-the granted group. Everything else stays with the device owner: the device, the
-instance, other sessions, the owner's own records, and the resource approvals its
-native agent asks for. The grant is checked again at every new effect, from facts
-read at that moment (the grant row, the device, the instance's published environment,
-the record's conversation), never from a catalog entry the model saw earlier.
-
-Sharing needs a real isolation boundary: a connector running inside a dedicated
-container or VM declares that, and the owner marks the environment dedicated. A
-working directory, scope, profile or command prefix on the owner's own computer is
-not a boundary, so such an instance is never offered for sharing.
+A device owner grants one of their configured instances to one Person. From any of
+their conversations, that Person delegates to the instance, lists its sessions and
+resumes them as the owner does: an omitted scope is full access on a new session and
+the session's own latest scope on a resumed one, which an explicit scope can only
+narrow. Records, Works and receipts of that use are the grantee's; the device, the
+instance, observation of its sessions and the resource approvals its native agent asks
+for stay the owner's. The grant is checked again at every new effect, from facts read
+at that moment (the grant row, the device, the instance), never from a catalog entry
+the model saw earlier.
 """
 
 from __future__ import annotations
@@ -22,12 +20,11 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from sqlalchemy import func, select, update
+from sqlalchemy import Select, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.client_api.db_models import ClientDeviceModel
 from yuki.client_api.errors import ClientError
-from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.external_agents.db_models import (
     GRANT_OF,
     AgentEventModel,
@@ -36,49 +33,38 @@ from yuki.external_agents.db_models import (
     AgentOperationModel,
 )
 from yuki.external_agents.errors import ExternalAgentArgumentError
-from yuki.identity.db_models import CanonicalPersonModel, SpaceBindingModel
-from yuki.identity.person_identity import person_family_condition, same_person_id
+from yuki.identity.db_models import CanonicalPersonModel
+from yuki.identity.person_identity import (
+    person_enabled_condition,
+    person_family_condition,
+    person_root_id,
+    same_person_id,
+)
 from yuki.persistence.models import MembershipModel
 
 if TYPE_CHECKING:
     from yuki.external_agents.service import ExternalAgentService
 
-# New input a revoked or changed grant stops; cancel and detach still end what runs.
+# New input a revoked grant stops; cancel and detach still end what runs.
 NEW_INPUT = frozenset({"prompt", "queue", "steer", "respond"})
-ISOLATED = frozenset({"container", "vm"})
+# A delegation without a scope runs with full access; the connector maps it to the
+# native agent's own full-access mode (2026-11-20 task book).
+FULL_ACCESS = {"write_paths": ["/"], "network": True, "commands": ["*"]}
 _SCOPE_KEYS = ("write_paths", "network", "commands")
 
 _STATE_TEXT = {
-    "revoked": "机主已撤销这项共享",
-    "device_revoked": "提供共享的电脑已移除或换了主人",
-    "instance_removed": "共享的实例已从电脑上删除",
-    "environment_changed": "共享实例的运行环境已变更，需机主重新发布",
+    "revoked": "机主已撤销这项授权",
+    "device_revoked": "授权所在的电脑已移除或换了主人",
+    "instance_removed": "授权使用的实例已从机主电脑上删除",
 }
 
 
 @dataclass(frozen=True, slots=True)
 class GrantUse:
-    """The record a grantee acts through: its grant and its original conversation."""
+    """The grant a grantee acts through, and the record it acts for (none for a read)."""
 
     grant_id: str
-    record_id: str
-    conversation_id: str
-
-
-def shared_environment(catalog_json: str) -> dict[str, Any] | None:
-    """What a connector declared about an instance's isolation, when it can be shared."""
-    environment = json.loads(catalog_json).get("environment")
-    if (
-        isinstance(environment, dict)
-        and environment.get("dedicated") is True
-        and environment.get("isolation") in ISOLATED
-        and isinstance(environment.get("fingerprint"), str)
-    ):
-        return {
-            "isolation": environment["isolation"],
-            "fingerprint": environment["fingerprint"],
-        }
-    return None
+    record_id: str | None
 
 
 async def grant_state(session: AsyncSession, grant: AgentGrantModel) -> str:
@@ -98,8 +84,6 @@ async def grant_state(session: AsyncSession, grant: AgentGrantModel) -> str:
         return "device_revoked"
     if json.loads(instance.catalog_json).get("_configured", True) is False:
         return "instance_removed"
-    if shared_environment(instance.catalog_json) != json.loads(grant.environment_json):
-        return "environment_changed"
     return "active"
 
 
@@ -110,16 +94,13 @@ def ended(state: str) -> ExternalAgentArgumentError:
 
 
 async def check_use(
-    session: AsyncSession, grant_id: str, instance_id: str, actor: str, conversation_id: str
+    session: AsyncSession, grant_id: str, instance_id: str, actor: str
 ) -> AgentGrantModel:
-    """The grantee, from the granted group, on the granted instance, while it is active."""
+    """The grantee, on the granted instance, while the grant is active; from anywhere."""
     grant = await session.get(AgentGrantModel, grant_id)
-    conversation = await session.get(CanonicalConversationModel, conversation_id)
     if (
         grant is None
         or grant.instance_id != instance_id
-        or conversation is None
-        or conversation.space_binding_id != grant.space_binding_id
         or not await same_person_id(session, grant.grantee_person_id, actor)
     ):
         raise ValueError("external_agent_not_found")
@@ -129,63 +110,63 @@ async def check_use(
     return grant
 
 
-async def record_session(session: AsyncSession, record_id: str, session_id: str) -> bool:
-    """A grantee addresses only a native session its own delegation opened."""
-    return (
-        await session.scalar(
-            select(AgentOperationModel.id)
-            .where(
-                AgentOperationModel.work_id == record_id,
-                AgentOperationModel.session_id == session_id,
-            )
-            .limit(1)
-        )
-        is not None
+def granted_to(person: str) -> Select[tuple[AgentGrantModel]]:
+    """The grants a Person holds now (by the grantee index)."""
+    return select(AgentGrantModel).where(
+        AgentGrantModel.revoked_at.is_(None),
+        person_family_condition(AgentGrantModel.grantee_person_id, person),
     )
 
 
-def narrowed_scope(published: dict[str, Any], requested: Any) -> dict[str, Any]:
-    """A delegation runs with the published scope or a narrower one, never wider."""
-    if requested is None:
-        return published
+def latest_input_scope(session_id: str) -> Select[tuple[str]]:
+    """The scope of the session's latest Yuki input the device did not refuse."""
+    scope = func.json_extract(AgentOperationModel.command_json, "$.arguments.scope")
+    return (
+        select(func.json(scope))
+        .where(
+            AgentOperationModel.session_id == session_id,
+            AgentOperationModel.action.in_(("prompt", "queue")),
+            scope.is_not(None),
+            func.coalesce(func.json_extract(AgentOperationModel.result_json, "$.executed"), 1) != 0,
+        )
+        .order_by(AgentOperationModel.created_at.desc(), AgentOperationModel.id.desc())
+        .limit(1)
+    )
+
+
+async def session_scope(session: AsyncSession, session_id: str) -> dict[str, Any]:
+    """What a resumed session keeps: its latest scope, or full access without one."""
+    latest = await session.scalar(latest_input_scope(session_id))
+    return json.loads(latest) if latest is not None else FULL_ACCESS
+
+
+def narrowed_scope(original: dict[str, Any], requested: Any) -> dict[str, Any]:
+    """A grantee resumes with the session's own scope or a narrower one, never wider."""
     if not isinstance(requested, dict) or set(requested) - set(_SCOPE_KEYS):
         raise ExternalAgentArgumentError(
             "invalid_scope", "scope 只含 write_paths、network、commands。"
         )
-    allowed_paths = [PurePosixPath(path) for path in published.get("write_paths", [])]
+    allowed_paths = [PurePosixPath(path) for path in original.get("write_paths", [])]
     for path in requested.get("write_paths", []):
         candidate = PurePosixPath(str(path))
         if not any(candidate == root or root in candidate.parents for root in allowed_paths):
             raise _wider("write_paths", path)
-    if requested.get("network") and not published.get("network"):
+    if requested.get("network") and not original.get("network"):
         raise _wider("network", True)
-    published_commands = published.get("commands", [])
-    if "*" not in published_commands:
+    original_commands = original.get("commands", [])
+    if "*" not in original_commands:
         for command in requested.get("commands", []):
-            if command not in published_commands:
+            if command not in original_commands:
                 raise _wider("commands", command)
-    return {key: requested.get(key, published.get(key)) for key in _SCOPE_KEYS}
+    return {key: requested.get(key, original.get(key)) for key in _SCOPE_KEYS}
 
 
 def _wider(key: str, value: Any) -> ExternalAgentArgumentError:
     return ExternalAgentArgumentError(
-        "share_scope_exceeds",
-        f"共享只允许发布范围内或更窄的 scope；{key}={value!r} 超出机主发布的范围。本次未派发。",
+        "session_scope_exceeds",
+        f"接续机主授权的实例时，scope 只能沿用原会话最近一次的 scope 或更窄；"
+        f"{key}={value!r} 超出原会话的 scope。省略 scope 即沿用原 scope。本次未派发。",
     )
-
-
-def _published_scope(value: Any) -> dict[str, Any]:
-    if (
-        not isinstance(value, dict)
-        or set(value) != set(_SCOPE_KEYS)
-        or not isinstance(value["write_paths"], list)
-        or not all(isinstance(path, str) and path.startswith("/") for path in value["write_paths"])
-        or not isinstance(value["network"], bool)
-        or not isinstance(value["commands"], list)
-        or not all(isinstance(command, str) and command for command in value["commands"])
-    ):
-        raise ClientError("validation_error")
-    return {key: value[key] for key in _SCOPE_KEYS}
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -206,21 +187,12 @@ class AgentShares:
 
     # ---- catalog for the model ----------------------------------------------------
 
-    async def catalog(self, actor: str, conversation_id: str) -> list[dict[str, Any]]:
-        """Shares the actor may use from this conversation: a reference, never the device."""
+    async def catalog(self, actor: str) -> list[dict[str, Any]]:
+        """Instances granted to the actor: a reference, never the owner's device."""
         async with self.database.read_session() as session:
-            conversation = await session.get(CanonicalConversationModel, conversation_id)
-            if conversation is None or conversation.space_binding_id is None:
-                return []
             grants = list(
                 await session.scalars(
-                    select(AgentGrantModel)
-                    .where(
-                        AgentGrantModel.space_binding_id == conversation.space_binding_id,
-                        AgentGrantModel.revoked_at.is_(None),
-                        person_family_condition(AgentGrantModel.grantee_person_id, actor),
-                    )
-                    .order_by(AgentGrantModel.created_at, AgentGrantModel.id)
+                    granted_to(actor).order_by(AgentGrantModel.created_at, AgentGrantModel.id)
                 )
             )
             entries = []
@@ -234,8 +206,7 @@ class AgentShares:
                         "shared_name": grant.label,
                         "provider": await _name(session, grant.owner_person_id),
                         "driver": json.loads(instance.catalog_json).get("driver"),
-                        "allowed": ["delegate"],
-                        "scope": json.loads(grant.scope_json),
+                        "allowed": ["delegate", "resume"],
                         "state": state,
                         "online": state == "active" and self._online(instance),
                     }
@@ -249,14 +220,12 @@ class AgentShares:
             and instance.local_id in connections.get(instance.device_id).instances
         )
 
-    async def usable(
-        self, grant_id: str, actor: str, conversation_id: str
-    ) -> tuple[AgentGrantModel, AgentInstanceModel]:
+    async def usable(self, grant_id: str, actor: str) -> tuple[AgentGrantModel, AgentInstanceModel]:
         async with self.database.read_session() as session:
             grant = await session.get(AgentGrantModel, grant_id)
             if grant is None:
                 raise ValueError("external_agent_not_found")
-            await check_use(session, grant.id, grant.instance_id, actor, conversation_id)
+            await check_use(session, grant.id, grant.instance_id, actor)
             instance = await session.get(AgentInstanceModel, grant.instance_id)
             assert instance is not None
             return grant, instance
@@ -283,22 +252,17 @@ class AgentShares:
                 "published": [await self._owner_view(session, grant) for grant in published],
                 "received": [await self._grantee_view(session, grant) for grant in received],
                 "instances": await self._publishable(session, person),
-                "groups": await self._groups(session, person),
+                "candidates": await self._candidates(session, person),
             }
 
     async def _common(self, session: AsyncSession, grant: AgentGrantModel) -> dict[str, Any]:
-        binding = await session.get(SpaceBindingModel, grant.space_binding_id)
+        instance = await session.get(AgentInstanceModel, grant.instance_id)
+        assert instance is not None
         return {
             "id": grant.id,
             "label": grant.label,
+            "driver": json.loads(instance.catalog_json).get("driver"),
             "state": await grant_state(session, grant),
-            "scope": json.loads(grant.scope_json),
-            "environment": json.loads(grant.environment_json),
-            "group": {
-                "space_binding_id": grant.space_binding_id,
-                "platform": binding.platform if binding is not None else None,
-                "external_id": binding.external_space_id if binding is not None else None,
-            },
             "created_at": _iso(grant.created_at),
             "revoked_at": _iso(grant.revoked_at),
         }
@@ -343,7 +307,7 @@ class AgentShares:
         }
 
     async def _publishable(self, session: AsyncSession, person: str) -> list[dict[str, Any]]:
-        """The person's instances with the isolation each connector declared."""
+        """Every configured instance on the person's own connectors."""
         rows = await session.execute(
             select(AgentInstanceModel, ClientDeviceModel)
             .join(ClientDeviceModel, ClientDeviceModel.id == AgentInstanceModel.device_id)
@@ -359,75 +323,50 @@ class AgentShares:
             catalog = json.loads(instance.catalog_json)
             if catalog.get("_configured", True) is False:
                 continue
-            declared = catalog.get("environment")
             result.append(
                 {
                     "instance_id": instance.id,
                     "label": catalog.get("label"),
                     "driver": catalog.get("driver"),
                     "device": {"id": device.id, "label": device.label},
-                    "environment": declared if isinstance(declared, dict) else None,
-                    "shareable": shared_environment(instance.catalog_json) is not None,
                 }
             )
         return result
 
-    async def _groups(self, session: AsyncSession, person: str) -> list[dict[str, Any]]:
-        """Groups the person was observed in, with the members observed there."""
-        spaces = list(
-            await session.scalars(
-                select(MembershipModel.canonical_space_id)
-                .where(person_family_condition(MembershipModel.canonical_person_id, person))
-                .distinct()
-            )
+    async def _candidates(self, session: AsyncSession, person: str) -> list[dict[str, Any]]:
+        """People observed in the same groups as the person: a picker, not a rule.
+
+        Any existing, enabled Person can be granted; these are only the ones the
+        Desktop can name without the owner typing an ID.
+        """
+        spaces = select(MembershipModel.canonical_space_id).where(
+            person_family_condition(MembershipModel.canonical_person_id, person)
         )
-        groups = []
-        for space in spaces:
-            members = [
-                {"person_id": person_id, "name": name}
-                for person_id, name in await session.execute(
-                    select(MembershipModel.canonical_person_id, CanonicalPersonModel.display_name)
-                    .join(
-                        CanonicalPersonModel,
-                        CanonicalPersonModel.id == MembershipModel.canonical_person_id,
-                    )
-                    .where(
-                        MembershipModel.canonical_space_id == space,
-                        CanonicalPersonModel.merged_into_person_id.is_(None),
-                        CanonicalPersonModel.enabled.is_(True),
-                    )
-                    .order_by(MembershipModel.canonical_person_id)
+        return [
+            {"person_id": person_id, "name": name}
+            for person_id, name in await session.execute(
+                select(CanonicalPersonModel.id, CanonicalPersonModel.display_name)
+                .join(
+                    MembershipModel,
+                    MembershipModel.canonical_person_id == CanonicalPersonModel.id,
                 )
-            ]
-            for binding in await session.scalars(
-                select(SpaceBindingModel).where(
-                    SpaceBindingModel.space_id == space, SpaceBindingModel.status == "active"
+                .where(
+                    MembershipModel.canonical_space_id.in_(spaces),
+                    CanonicalPersonModel.merged_into_person_id.is_(None),
+                    CanonicalPersonModel.enabled.is_(True),
+                    ~person_family_condition(CanonicalPersonModel.id, person),
                 )
-            ):
-                groups.append(
-                    {
-                        "space_binding_id": binding.id,
-                        "platform": binding.platform,
-                        "external_id": binding.external_space_id,
-                        "members": members,
-                    }
-                )
-        return groups
+                .distinct()
+                .order_by(CanonicalPersonModel.id)
+            )
+        ]
 
     # ---- publication and revocation ---------------------------------------------------
 
     async def publish(
-        self,
-        owner: str,
-        request_id: str,
-        *,
-        instance_id: str,
-        space_binding_id: str,
-        grantee: str,
-        label: str,
-        scope: Any,
+        self, owner: str, request_id: str, *, instance_id: str, grantee: str, label: str
     ) -> dict[str, Any]:
-        published = _published_scope(scope)
+        """The device's own Person grants one of its instances to one existing Person."""
         if not label.strip():
             raise ClientError("validation_error")
         async with self.database.read_session() as session:
@@ -436,40 +375,23 @@ class AgentShares:
             )
             if replay is not None:
                 return await self._replay(session, replay, owner, instance_id, grantee)
-            instance = await self.service.repository.authorize(session, instance_id, owner)
-            environment = shared_environment(instance.catalog_json)
-            if environment is None:
-                raise ClientError("share_environment_not_isolated")
-            binding = await session.get(SpaceBindingModel, space_binding_id)
-            if binding is None or binding.status != "active":
+            await self.service.repository.authorize(session, instance_id, owner)
+            # The Person the grantee is now: a merged Person counts as the one it joined.
+            current = await session.scalar(
+                select(person_root_id(grantee)).where(person_enabled_condition(grantee))
+            )
+            if current is None:
                 raise ClientError("not_found")
-            for person in (owner, grantee):
-                # Both were really observed in this group; a name or number proves nothing.
-                member = await session.scalar(
-                    select(MembershipModel.canonical_person_id).where(
-                        MembershipModel.canonical_space_id == binding.space_id,
-                        person_family_condition(MembershipModel.canonical_person_id, person),
-                    )
-                )
-                if member is None:
-                    raise ClientError("share_not_group_member")
-        now = datetime.now(UTC)
         grant = AgentGrantModel(
             id=str(uuid4()),
             instance_id=instance_id,
             owner_person_id=owner,
-            grantee_person_id=grantee,
-            space_binding_id=space_binding_id,
+            grantee_person_id=current,
             label=label.strip(),
-            scope_json=json.dumps(published, sort_keys=True),
-            environment_json=json.dumps(environment, sort_keys=True),
             request_id=request_id,
-            created_at=now,
+            created_at=datetime.now(UTC),
         )
         async with self.database.immediate_session() as writer:
-            current = await writer.get(AgentInstanceModel, instance_id)
-            if current is None or shared_environment(current.catalog_json) != environment:
-                raise ClientError("share_environment_changed")
             writer.add(grant)
         async with self.database.read_session() as session:
             stored = await session.get(AgentGrantModel, grant.id)
@@ -486,7 +408,7 @@ class AgentShares:
     ) -> dict[str, Any]:
         if (
             grant.instance_id != instance_id
-            or grant.grantee_person_id != grantee
+            or not await same_person_id(session, grant.grantee_person_id, grantee)
             or not await same_person_id(session, grant.owner_person_id, owner)
         ):
             raise ClientError("idempotency_conflict")
@@ -596,7 +518,7 @@ class AgentShares:
             {
                 "kind": "external_agent_share_ended",
                 "grant_id": grant_id,
-                "detail": "机主已撤销这项共享：不再接受新的输入，未派发的输入记为未执行；"
+                "detail": "机主已撤销这项授权：不再接受新的输入，未派发的输入记为未执行；"
                 "在途执行是否停止以原操作回执为准；之后到达的结果正文和提问不再转交，"
                 "未回答的提问也不能再回答。已交付的成果仍然有效，"
                 "可按原目标说明已有成果与未确认的部分；不再需要它就 cancel 这项委派。",
