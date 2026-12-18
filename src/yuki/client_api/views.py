@@ -70,9 +70,9 @@ class ClientViews:
         self.character, self.soul = character, soul
         self.computer = computer
         self.database = identity.database
-        self._snapshots: weakref.WeakValueDictionary[
-            tuple[ClientPrincipal, bool], _SharedSnapshot
-        ] = weakref.WeakValueDictionary()
+        self._snapshots: weakref.WeakValueDictionary[ClientPrincipal, _SharedSnapshot] = (
+            weakref.WeakValueDictionary()
+        )
 
     async def _entries(
         self, session: AsyncSession, principal: ClientPrincipal
@@ -318,25 +318,13 @@ class ClientViews:
             )
         return result
 
-    async def sync(self, principal: ClientPrincipal, *, active: bool = False) -> dict[str, Any]:
+    async def sync(self, principal: ClientPrincipal) -> dict[str, Any]:
         async with self.database.read_session() as session:
             principal = await self.identity.require_principal(session, principal)
             entries = await self._entries(session, principal)
-            query = (
-                root_work_query(principal.person_id)
-                if active
-                else (
-                    select(work)
-                    .join(
-                        CanonicalConversationModel,
-                        CanonicalConversationModel.id == work.c.conversation_id,
-                    )
-                    .where(work_access(principal.person_id))
-                )
-            )
             rows = (
                 await session.execute(
-                    query.with_only_columns(
+                    root_work_query(principal.person_id).with_only_columns(
                         work.c.id,
                         work.c.revision,
                         func.json_extract(work.c.checkpoint_json, "$.move_id").label("move_id"),
@@ -391,11 +379,9 @@ class ClientViews:
                 result["computer_revision"] = self.computer.revision
             return result
 
-    async def stream(  # noqa: C901, PLR0912
-        self, principal: ClientPrincipal, *, active: bool = False
-    ) -> AsyncIterator[str]:
+    async def stream(self, principal: ClientPrincipal) -> AsyncIterator[str]:  # noqa: C901, PLR0912
         queue = self.database.commit_hints.subscribe()
-        shared = self._snapshots.setdefault((principal, active), _SharedSnapshot())
+        shared = self._snapshots.setdefault(principal, _SharedSnapshot())
         sequence = 0
         if self.computer is not None:
             self.computer.device_connection(principal.device_id, 1)
@@ -406,7 +392,7 @@ class ClientViews:
             async with shared.lock:
                 generation = self.database.commit_hints.generation
                 if fresh or shared.generation != generation:
-                    shared.value = await self.sync(principal, active=active)
+                    shared.value = await self.sync(principal)
                     shared.generation = generation
                 return shared.value
 

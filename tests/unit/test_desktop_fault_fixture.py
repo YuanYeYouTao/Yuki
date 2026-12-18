@@ -196,7 +196,7 @@ async def test_disconnect_closes_real_client_stream_without_stopping_authority_s
     f = faults
     internal = f.database.commit_hints.subscribe()
     principal = await f.env.identity.authenticate(f.device["token"])
-    stream = f.api.views.stream(principal, active=True)
+    stream = f.api.views.stream(principal)
     try:
         assert "event: sync" in await anext(stream)
         pending = asyncio.create_task(anext(stream))
@@ -242,7 +242,7 @@ async def test_lost_delete_hint_closes_only_client_stream_and_reconnect_reads_re
     await drain(f.env)
     event_id = message.json()["data"]["event_id"]
     principal = await f.env.identity.authenticate(f.device["token"])
-    stream = f.api.views.stream(principal, active=True)
+    stream = f.api.views.stream(principal)
     internal = None
     try:
         assert "event: sync" in await anext(stream)
@@ -258,7 +258,7 @@ async def test_lost_delete_hint_closes_only_client_stream_and_reconnect_reads_re
             await anext(stream)
         assert internal in f.database.commit_hints.subscribers
         assert await internal.get() is True
-        fresh = f.api.views.stream(principal, active=True)
+        fresh = f.api.views.stream(principal)
         try:
             assert "event: sync" in await anext(fresh)
             page = await f.api.views.events(principal, principal.conversation_id)

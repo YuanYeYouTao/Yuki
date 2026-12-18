@@ -172,8 +172,8 @@ class DesktopFaultFixture:
         views = self.runtime.client_api.views
         original_stream = views.stream
 
-        def stream(principal, *, active=False):
-            return self.stream(original_stream(principal, active=active))
+        def stream(principal):
+            return self.stream(original_stream(principal))
 
         views.stream = stream
 

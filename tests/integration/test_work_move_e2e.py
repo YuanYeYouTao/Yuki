@@ -297,7 +297,7 @@ async def run_case(
         client.headers["Authorization"].split()[1]
     )
     views = app.client_api.views
-    stream = views.stream(principal, active=True)
+    stream = views.stream(principal)
     try:
         assert "event: sync" in await anext(stream)
         initial = await move(command)
@@ -307,7 +307,7 @@ async def run_case(
         observation = json.loads(delta.split("data: ")[-1])
         assert observation["move_id"] == initial["id"]
         assert observation["revision"] == original["revision"]
-        assert observation in (await views.sync(principal, active=True))["works"]
+        assert observation in (await views.sync(principal))["works"]
     finally:
         await stream.aclose()
     assert initial["conversation_id"] == target and initial["work_id"] == original["id"]
