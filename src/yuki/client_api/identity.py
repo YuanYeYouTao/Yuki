@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from yuki.admin.authority.json_types import JsonValue
 from yuki.client_api.db_models import (
@@ -25,7 +26,7 @@ from yuki.conversation.canonical_db_models import (
     ControlCommandReceiptModel,
     PersonActiveRouteModel,
 )
-from yuki.conversation.hydrate import conversation_for_binding, ensure_canonical_conversation
+from yuki.conversation.hydrate import ensure_canonical_conversation
 from yuki.identity.authority import person_is_superuser
 from yuki.identity.canonical_repository import (
     ensure_account,
@@ -47,6 +48,7 @@ from yuki.identity.person_identity import (
     current_person_id,
     merge_persons,
     person_family_condition,
+    person_root_id,
     prepare_person_merge,
     same_person_id,
 )
@@ -151,58 +153,66 @@ class ClientIdentityService:
         binding_id: str | None,
         conversation_id: str | None,
     ) -> ClientPrincipal:
-        root_id = device.person_id
+        # Recheck the selected entry in the same reader as the device. Long-lived
+        # streams need these IDs on every frame, not full account or conversation rows.
+        binding, conversation = IdentityBindingModel, CanonicalConversationModel
+        presence = aliased(PresenceModel)
+        platform = ACP_PLATFORM if conversation_id is not None else APP_PLATFORM
+        query = (
+            select(
+                binding.id.label("binding_id"),
+                binding.external_account_id.label("account"),
+                binding.person_id,
+                conversation.id.label("conversation_id"),
+                conversation.thread_id,
+                presence.id.label("presence_id"),
+            )
+            .select_from(binding)
+            .join(conversation, conversation.identity_binding_id == binding.id)
+            .outerjoin(presence, presence.id == conversation.entry_presence_id)
+            .where(
+                binding.platform == platform,
+                person_root_id(binding.person_id) == device.person_id,
+                conversation.kind == "private",
+            )
+        )
+        if binding_id is not None:
+            query = query.where(binding.id == binding_id)
         if conversation_id is not None:
-            conversation = await session.get(CanonicalConversationModel, conversation_id)
-            binding = (
-                await session.get(IdentityBindingModel, conversation.identity_binding_id)
-                if conversation is not None and conversation.kind == "private"
-                else None
+            query = query.where(
+                conversation.id == conversation_id,
+                person_root_id(conversation.person_id) == device.person_id,
             )
-            presence = (
-                await session.get(PresenceModel, conversation.entry_presence_id)
-                if conversation is not None
-                else None
-            )
-            if (
-                conversation is None
-                or binding is None
-                or binding.platform != ACP_PLATFORM
-                or (binding_id is not None and binding.id != binding_id)
-                or presence is None
-                or conversation.entry_presence_id != presence.id
-                or not await same_person_id(session, binding.person_id, root_id)
-                or not await same_person_id(session, cast(str, conversation.person_id), root_id)
-            ):
-                raise ClientError("not_found")
         else:
-            binding = await session.scalar(
-                select(IdentityBindingModel).where(
-                    IdentityBindingModel.id == binding_id
-                    if binding_id is not None
-                    else IdentityBindingModel.person_id == device.source_person_id,
-                    IdentityBindingModel.platform == APP_PLATFORM,
+            if binding_id is None:
+                # Select the original default binding before looking up its conversation.
+                default = (
+                    select(binding.id)
+                    .where(
+                        binding.person_id == device.source_person_id,
+                        binding.platform == APP_PLATFORM,
+                    )
+                    .correlate(None)
+                    .limit(1)
                 )
-            )
-            if binding is None or not await same_person_id(session, binding.person_id, root_id):
-                raise ClientError("unauthenticated")
-            conversation = await conversation_for_binding(session, binding.id)
-            if conversation is None:
-                raise ClientError("unauthenticated")
-            presence = await session.get(PresenceModel, conversation.entry_presence_id)
-            if presence is None:
-                raise ClientError("unavailable")
+                query = query.where(binding.id == default.scalar_subquery())
+            query = query.where(conversation.thread_id.is_(None))
+        entry = (await session.execute(query)).one_or_none()
+        if entry is None:
+            raise ClientError("not_found" if conversation_id is not None else "unauthenticated")
+        if entry.presence_id is None:
+            raise ClientError("not_found" if conversation_id is not None else "unavailable")
         return ClientPrincipal(
             device.device_id,
-            root_id,
-            binding.id,
-            binding.external_account_id,
-            conversation.id,
+            device.person_id,
+            entry.binding_id,
+            entry.account,
+            entry.conversation_id,
             device.source_person_id,
-            binding.person_id,
-            binding.platform,
-            presence.id,
-            conversation.thread_id,
+            entry.person_id,
+            platform,
+            entry.presence_id,
+            entry.thread_id,
         )
 
     async def require_principal(

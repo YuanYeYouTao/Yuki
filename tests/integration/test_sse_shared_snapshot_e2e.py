@@ -10,6 +10,7 @@ Failure cases, written before the fix:
 7. Cancelling a stream that waits for the shared read stalls or cancels the others.
 8. Closing the last stream leaves its commit-hint subscription behind.
 9. A stream whose fresh first sync is newer than the shared snapshot steps back to it on wake.
+10. Separate HTTP requests bypass sharing, or a link-code commit fails to refresh every reader.
 
 Real SQLite, identity, pairing and Work rows; only the chat model is faked.
 Artifact: test-results/sse-shared-snapshot/<test>.json (sync and SQL counts per phase).
@@ -18,14 +19,17 @@ Artifact: test-results/sse-shared-snapshot/<test>.json (sync and SQL counts per 
 import asyncio
 import json
 import subprocess
+from contextlib import AsyncExitStack
 from pathlib import Path
 from uuid import uuid4
 
+import httpx
 import pytest
 from sqlalchemy import event, update
+from tests.integration.test_client_continuation import live
 from tests.unit.test_admin_api import admin as admin_fixture
 from tests.unit.test_app_messages import app_env as app_fixture
-from tests.unit.test_client_api import pair
+from tests.unit.test_client_api import bearer, pair
 from tests.unit.test_client_views import decode, setup_views
 from tests.unit.test_client_works import owner, seeded
 
@@ -275,4 +279,45 @@ async def test_revocation_ends_every_shared_stream(app_env, database):
     for stream in streams:
         with pytest.raises(StopAsyncIteration):
             await asyncio.wait_for(anext(stream), 10)
+    assert not database.commit_hints.subscribers
+
+
+async def test_link_code_refresh_over_http_does_not_scale_reads_with_streams(
+    app_env, database, monkeypatch
+):
+    device, _ = await owner(app_env, database)
+    ended = await seeded(app_env, database, state="completed")
+    calls = count_syncs(app_env.files.views, monkeypatch)
+    statements = count_sql(database)
+    readers, phases = [], []
+
+    async def frame(lines):
+        return decode("\n".join([await anext(lines) for _ in range(4)]))
+
+    async with (
+        live(app_env.app) as url,
+        httpx.AsyncClient(
+            base_url=url + "/client/v1/", headers=bearer(device["token"]), trust_env=False
+        ) as client,
+        AsyncExitStack() as connections,
+    ):
+        for size in (1, 12):
+            while len(readers) < size:
+                response = await connections.enter_async_context(client.stream("GET", "stream"))
+                response.raise_for_status()
+                lines = response.aiter_lines()
+                kind, data = await frame(lines)
+                assert kind == "sync" and ended.row["id"] in {w["work_id"] for w in data["works"]}
+                readers.append(lines)
+            calls.clear()
+            statements.clear()
+            (await client.post("link-codes")).raise_for_status()
+            received = await asyncio.gather(*(frame(reader) for reader in readers))
+            assert received == [("refresh", {})] * size
+            phases.append({"streams": size, "syncs": len(calls), "sql": len(statements)})
+        (await client.delete("devices/" + device["device_id"])).raise_for_status()
+        assert await asyncio.gather(*(anext(reader, None) for reader in readers)) == [None] * size
+
+    artifact("link_codes", {"commits": phases, "closed_on_revocation": len(readers)})
+    assert phases[0]["syncs"] == phases[1]["syncs"]
     assert not database.commit_hints.subscribers
