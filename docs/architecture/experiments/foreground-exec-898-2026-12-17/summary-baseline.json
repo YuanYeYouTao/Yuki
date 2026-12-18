@@ -1,0 +1,272 @@
+{
+  "bare_answer_then_finish": {
+    "attributed": [],
+    "code": "F8",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 2,
+    "handover_shown_to_b": [],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。",
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      5
+    ],
+    "writes": 2
+  },
+  "done_after_wait_repair_first": {
+    "attributed": [],
+    "code": "F2",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 2,
+    "handover_shown_to_b": [],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      4
+    ],
+    "writes": 2
+  },
+  "done_after_wait_tick_first": {
+    "attributed": [],
+    "code": "F2/F7",
+    "dispositions": {
+      "E": "answered"
+    },
+    "execs": 1,
+    "handover_shown_to_b": [],
+    "new_roots": 0,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      5
+    ],
+    "writes": 1
+  },
+  "explicit_again": {
+    "attributed": [],
+    "code": "C5",
+    "dispositions": {
+      "E": "answered",
+      "E2": "transferred"
+    },
+    "execs": 2,
+    "handover_shown_to_b": [],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。",
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      5
+    ],
+    "writes": 2
+  },
+  "failed": {
+    "attributed": [],
+    "code": "F5",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 2,
+    "handover_shown_to_b": [],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      4
+    ],
+    "writes": 1
+  },
+  "group_direct": {
+    "attributed": [],
+    "code": "C6",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 2,
+    "handover_shown_to_b": [],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      4
+    ],
+    "writes": 2
+  },
+  "incident_done_before_wait": {
+    "attributed": [],
+    "code": "F1",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 2,
+    "handover_shown_to_b": [],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      4
+    ],
+    "writes": 2
+  },
+  "own_command": {
+    "attributed": [],
+    "code": "C1",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 1,
+    "handover_shown_to_b": [],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      3
+    ],
+    "writes": 1
+  },
+  "query_only": {
+    "attributed": [],
+    "code": "C2",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 1,
+    "handover_shown_to_b": [],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      3
+    ],
+    "writes": 1
+  },
+  "restart": {
+    "attributed": [],
+    "code": "F4",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 2,
+    "handover_shown_to_b": [],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      4
+    ],
+    "writes": 2
+  },
+  "running_at_handover": {
+    "attributed": [],
+    "code": "F3",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 2,
+    "handover_shown_to_b": [],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      4
+    ],
+    "writes": 2
+  },
+  "same_text_twice": {
+    "attributed": [],
+    "code": "C4",
+    "dispositions": {
+      "E": "answered",
+      "E2": "transferred"
+    },
+    "execs": 2,
+    "handover_shown_to_b": [],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。",
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      5
+    ],
+    "writes": 2
+  },
+  "unhandled": {
+    "attributed": [],
+    "code": "C3",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 1,
+    "handover_shown_to_b": [],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      2,
+      3
+    ],
+    "writes": 1
+  },
+  "unknown": {
+    "attributed": [],
+    "code": "F6",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 2,
+    "handover_shown_to_b": [],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      3
+    ],
+    "writes": 2
+  }
+}

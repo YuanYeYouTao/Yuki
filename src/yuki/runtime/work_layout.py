@@ -61,7 +61,12 @@ class WakeLayout:
         note = fields.pop("context_note")
         dynamic = {
             k: fields.pop(k)
-            for k in ("unfinished_subtask_ids", "open_inputs", "open_inputs_instruction")
+            for k in (
+                "unfinished_subtask_ids",
+                "open_inputs",
+                "open_inputs_instruction",
+                "handover",
+            )
             if k in fields
         }
         fields["instruction"] += (

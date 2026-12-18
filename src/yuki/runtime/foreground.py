@@ -8,6 +8,7 @@ scheduler's claim, including a preparation interrupted before publication.
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import and_, case, func, or_, select, true, update
@@ -28,11 +29,18 @@ from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_schema_v1 import effects, inputs, prompt_cancellations, work
 from yuki.runtime.work_source import MessageWorkSource
 from yuki.runtime.work_wait_schema import waits
+from yuki.time.formatting import view_moment
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from yuki.runtime.work_control import WorkControl
     from yuki.runtime.work_repository import WorkRepository
+
+# The same recent window as a Work's own receipts; get_tasks pages the rest.
+HANDOVER_WINDOW = 32
+# Enough to recognise a command; long writes are cut so a handover stays bounded.
+HANDOVER_ARGUMENT_CHARACTERS = 400
 
 
 class InputArrived(Exception):
@@ -156,6 +164,115 @@ async def bind_answer(
                     )
                 )
             )
+
+
+async def attribute_dispatch(
+    writer: AsyncSession,
+    work_id: str,
+    key: str,
+    arguments: str,
+    presented: tuple[int, ...],
+) -> None:
+    """Record the shown, still open asides at the start of this effect.
+
+    This is not an answer and resolves nothing. Whoever later handles one of
+    these asides can find this execution and check its original receipt.
+    """
+    shown = sorted(set(presented).intersection(await pending_events(writer, work_id)))
+    if not shown:
+        return
+    await writer.execute(
+        update(effects)
+        .where(effects.c.work_id == work_id, effects.c.effect_key == key)
+        .values(
+            receipt_json=func.json_set(
+                effects.c.receipt_json,
+                "$.invocation.open_event_ids",
+                func.json(json.dumps(shown)),
+                "$.invocation.arguments",
+                arguments[:HANDOVER_ARGUMENT_CHARACTERS],
+                "$.invocation.arguments_complete",
+                func.json(json.dumps(len(arguments) <= HANDOVER_ARGUMENT_CHARACTERS)),
+            )
+        )
+    )
+
+
+async def handover(control: WorkControl) -> dict[str, Any] | None:
+    """Effects the previous handler started while this request was shown and open."""
+    from yuki.runtime.effect_outcomes import historical_evidence
+    from yuki.runtime.work_queries import WorkQueries
+
+    assert control.current is not None
+    input_id = json.loads(control.current["checkpoint_json"]).get("foreground_input_id")
+    if input_id is None:
+        return None
+    async with control.repository.database.read_session() as reader:
+        origin = (
+            await reader.execute(
+                select(inputs.c.work_id, inputs.c.event_id, inputs.c.created).where(
+                    inputs.c.id == input_id
+                )
+            )
+        ).first()
+        if origin is None:
+            return None
+        # Show only what this Work could already read with get_tasks(id=…).
+        if not await reader.scalar(
+            WorkQueries._query(control.lease, control.source, local=True)
+            .with_only_columns(work.c.id)
+            .where(work.c.id == origin.work_id)
+        ):
+            return None
+        listed = func.json_each(effects.c.receipt_json, "$.invocation.open_event_ids").table_valued(
+            "value"
+        )
+        rows = (
+            (
+                await reader.execute(
+                    select(effects)
+                    .select_from(effects.join(listed, true()))
+                    .where(
+                        effects.c.work_id == origin.work_id,
+                        # Every such effect started after the request arrived.
+                        effects.c.updated >= origin.created,
+                        listed.c.value == origin.event_id,
+                    )
+                    .order_by(effects.c.created.desc(), effects.c.effect_key.desc())
+                    .limit(HANDOVER_WINDOW + 1)
+                )
+            )
+            .mappings()
+            .all()
+        )
+    if not rows:
+        return None
+    executions = []
+    for row in reversed(rows[:HANDOVER_WINDOW]):
+        receipt = json.loads(row["receipt_json"])
+        invocation = receipt["invocation"]
+        executions.append(
+            {
+                **historical_evidence(receipt, state=row["state"], kind=row["kind"]),
+                "arguments": invocation["arguments"],
+                **({} if invocation["arguments_complete"] else {"arguments_complete": False}),
+                "effect_key": row["effect_key"],
+                "created": view_moment(row["created"]),
+                "updated": view_moment(row["updated"]),
+            }
+        )
+    return {
+        "event_id": origin.event_id,
+        "work_id": origin.work_id,
+        "executions": executions,
+        **({"earlier_omitted": True} if len(rows) > HANDOVER_WINDOW else {}),
+        "instruction": (
+            "这条请求转来前已展示给 work_id 的工作。executions 是它在该请求尚未归属时"
+            "发起的发送和写操作，不一定为此请求。先按回执核对请求是否已经做到："
+            "已做到的不要重做，按需答复；未决或结果未知时用 run_id 读取原执行，"
+            "或用 get_tasks(id=work_id) 查回执，再决定。"
+        ),
+    }
 
 
 async def record_answer(

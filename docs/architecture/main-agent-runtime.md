@@ -407,7 +407,7 @@ SDK 先沿原 durable 来源取得实际 Work 租约，再准备上下文和请�
 - 私有材料按有效期分块：`work_current_material` 带 `work_id`、原要求和说明；`work_checkpoint.task_material` 紧随其后；笔记放在已结算回执之后的 `work_judgment.context_note`。原始请求已在公共历史里时，`original_request` 为空。笔记按当前读取权限投影为 `context_note` 或 null。可见时 `context_note.saved_at` 取该版实际写入时间，精确到秒，`task_material.execution_checkpoint_input_prepared_at` 取私有整理输入的准备时间。没有时间来源的旧数据不补值。二者反映当时的判断，实际回执和后续更正仍独立可见。引用可定位关联对象，原文或当时版本可能已不可取。
 - 本项和后代的最近 32 条执行回执与全部未决回执在同一 SQLite 读快照中取并集，按 `effect_key` 去重，总数可超过 32。每条回执带该行的 `created`（登记执行的时间）和 `updated`（最后一次更新的时间），与 `saved_at` 同一格式，只取 effects 行的实际值，不用窗口排名或模型首见次序代替。已结算项分在一个或多个 `work_receipts` 块中，排列先后不表示时间：沿用上次仍逐项相同的前缀，其余按 `updated`、`effect_key` 从新到旧排列，`updated` 最新的两条放在其后，较早的在前。各块合起来恰为当前已结算窗口，不增不减。窗口之外的详情仍按 `get_tasks`、`run_id` 和权限另查。
 - 稳定部分之后保留必要媒体与 `work_unobserved_tool_round`。允许沿用原观察时，后者带最近尚未观察的工具调用和配对结果。原参数可能包含写入失败的笔记，写入是否成功看回执。同一轮在重组后仍可能未读。
-- `work_live` 按需携带全部未决 `execution_evidence`、未归属的前台插话和 `unfinished_subtask_ids`。未结束子项按创建顺序列出整棵子树的 ID，没有时省略，状态可用 `get_tasks` 查询。启动子项的回执不强设未决，外部委派沿真实 `dispatch.pending`。运行现场 `runtime_context` 随后给出当前时间、活动 Work ID 和当前目标。
+- `work_live` 按需携带全部未决 `execution_evidence`、未归属的前台插话、前台转交的 `handover` 和 `unfinished_subtask_ids`。未结束子项按创建顺序列出整棵子树的 ID，没有时省略，状态可用 `get_tasks` 查询。启动子项的回执不强设未决，外部委派沿真实 `dispatch.pending`。运行现场 `runtime_context` 随后给出当前时间、活动 Work ID 和当前目标。
 
 旧 opaque、签名、思考、创建时聊天和更早各轮工具往返不搬入新链，当前 journal 按差额释放引用。
 `chain_links` 记 `business_resume`。同一激活后续请求的观察边界不再重复补入已装配的新聊天。
@@ -675,6 +675,8 @@ Executor 不在同一物理 attempt 前重复调用它。原 Work source guard �
 已交回当前 Work 的要求和已采纳的补充，无需再次采纳。仅在采纳尚未归属的前台插话时，用 `manage_task(action=update,event_id=…)` 或多条 `event_ids`。同一次选择合并去重。若更新目标或笔记时也点名了本次已呈现、已归属的业务输入，保留原分工内容和采纳回执，只对仍开放的插话做新采纳。未呈现、已撤回或已转交的输入不能采纳，任一项失效则整组不变。
 
 临时插话到达时，读操作仍可沿原调用完成。尚未派发的发送、写操作和等待要先让 Main 看到新输入。独立轮次抢占、业务补充、授权和来源核验各按原边界处理。真正能独立唤醒 Main 的计时等待保留已经看过的未决材料。任一条件即可唤醒时有计时器即可，需全部满足时剩余条件必须全是计时器。普通超时上限不算计时器。计时登记与来信交错时，未读且准备好的插话可提前交给原 Main。Main 能先查后答，交付后保留原定时信号。首条附件尚未准备好时，等待准备完成再处理，避免空转。唤醒重建上下文时，`open_inputs` 提供原内部 ID，已在公共历史里的正文不再复制。只取消 A 后，调度器继续处理仍有效且没有处理结果的独立 B。已撤回、已答复或已转交的输入不重复执行。
+
+插话已展示且仍未归属时，Main 发起的发送和写操作（读、`wait`、`get_tasks`、`manage_task` 除外）在派发同一事务里把这些插话的内部 ID 和原参数的前 400 字符记在自己的执行回执上（`invocation.open_event_ids`、`invocation.arguments`，截断时 `invocation.arguments_complete` 为 false）。这只是“开始时它们开着”的事实，不答复、不归属、不阻止转交，也不按命令文本去重。原处理者停在非计时等待时，该插话照旧整条转给新根 `foreground:<输入行>`；新根的 `handover`（首次激活在工作材料里，之后的唤醒在 `work_live` 里）按当前读取范围（与 `get_tasks(id=…)` 能读的相同）列出这些原执行的当前回执、原参数与 `effect_key`、`run_id`，最近 32 条。由模型核对请求是否已经做到：已做到的只需按需答复；未决或结果未知时按 `run_id` 读取原执行或查原工作回执，不重做。默认运行的回执在原处理者的等待或读取结清后更新（带 `terminal_on_finish` 的运行完成时由 Host 直接结清），命令已经退出而原等待尚未结清时仍显示运行中，读取原执行即得最新状态。插话只会暂交同一 Person 的活动 Main，所以不会把别人的执行展示给新根（#898，[验证](experiments/foreground-exec-898-2026-12-17/README.md)）。
 
 A 交接独立目标 B 后结束本次激活，没有其他等待或终止决定时 A 仍排队续跑。有所属执行仍在运行时按原执行等待。调度器沿会话轮转，同一会话优先选择有就绪来信的工作，再选有就绪控制或子任务消息的工作，同级按邮箱顺序。发生越序后下一次按最早可运行项选取。轮转偏好只在内存中存在，不改变租约、可运行条件或重试时间。
 
