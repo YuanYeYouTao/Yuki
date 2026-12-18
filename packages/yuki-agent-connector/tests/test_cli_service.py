@@ -17,7 +17,6 @@ import pytest
 from yuki_agent_connector import __version__, cli, config, service
 from yuki_agent_connector.computer import computer_status
 from yuki_agent_connector.config import Config, Instance
-from yuki_agent_connector.environment import isolation
 
 
 def test_pair_exchanges_explicit_code_and_status_never_exposes_secrets(
@@ -45,8 +44,6 @@ def test_pair_exchanges_explicit_code_and_status_never_exposes_secrets(
         "version": __version__,
         "protocol": 5,
         "full_access": False,
-        "dedicated_environment": False,
-        "isolation": dict(zip(("kind", "evidence"), isolation(), strict=True)),
         "computer": computer_status(),
         "runtime": sys.executable,
         "data_directory": str((tmp_path / "device").resolve()),
@@ -153,8 +150,6 @@ def test_machine_status_preserves_unicode_through_a_non_utf8_cli_pipe(
         "version": __version__,
         "protocol": 5,
         "full_access": False,
-        "dedicated_environment": False,
-        "isolation": dict(zip(("kind", "evidence"), isolation(), strict=True)),
         "computer": computer_status(),
         "runtime": sys.executable,
         "data_directory": str(directory.resolve()),
@@ -177,6 +172,47 @@ def test_machine_status_preserves_unicode_through_a_non_utf8_cli_pipe(
     assert "PRIVATE_NATIVE_SECRET" not in result.stdout.decode("utf-8")
     assert path.read_bytes() == original
     assert not (directory / "service.xml").exists()
+
+
+def test_0_10_10_config_and_status_carry_no_sharing_environment(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """0.10.10: any configured instance can be granted, so nothing is declared for it.
+
+    Failure cases written before the change:
+
+    * a 0.10.9 configuration that still holds ``dedicated_environment`` no longer loads,
+      or the key survives the next save;
+    * ``status`` still reports ``dedicated_environment`` or an ``isolation`` probe;
+    * the ``dedicated-environment`` command still exists.
+    """
+    directory = tmp_path / "device"
+    directory.mkdir()
+    path = directory / "config.json"
+    path.write_text(
+        json.dumps(
+            {
+                "url": "wss://example.invalid/agents/v1/connect",
+                "device_id": "old-device",
+                "token": "PRIVATE_TOKEN",
+                "full_access": False,
+                "dedicated_environment": True,
+                "instances": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = Config.load(path)
+    assert loaded.device_id == "old-device"
+    Config.update(path, lambda current: current)
+    assert "dedicated_environment" not in json.loads(path.read_text(encoding="utf-8"))
+    args = ["--data-dir", str(directory)]
+    assert cli.main([*args, "status", "--json"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert {"dedicated_environment", "isolation"}.isdisjoint(status)
+    with pytest.raises(SystemExit) as refused:
+        cli.main([*args, "dedicated-environment", "--enabled", "true"])
+    assert refused.value.code == 2
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows ACL subprocess flags")

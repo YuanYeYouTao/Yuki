@@ -161,17 +161,17 @@ class AgentEventModel(Base):
 
 
 class AgentGrantModel(Base):
-    """A device owner lets one Person start new delegations on one instance from one group.
+    """A device owner lets one Person use one of their instances, as the owner does.
 
-    Only the right to open new delegations is granted. The owner keeps the device, the
-    instance and its resource approvals; the published scope and environment are fixed
-    at publication, so a changed environment or a revoked device never inherits it.
+    The grant names the instance and the Person only. Where the grantee acts from and
+    what scope a delegation runs with follow the same rules as the owner's own use;
+    the owner keeps the device, the instance and its resource approvals.
     """
 
     __tablename__ = "external_agent_grants"
     __table_args__ = (
         Index("ix_external_agent_grants_instance", "instance_id", "grantee_person_id"),
-        Index("ix_external_agent_grants_grantee", "grantee_person_id", "space_binding_id"),
+        Index("ix_external_agent_grants_grantee", "grantee_person_id"),
         Index("ix_external_agent_grants_owner", "owner_person_id"),
     )
 
@@ -181,12 +181,7 @@ class AgentGrantModel(Base):
     )
     owner_person_id: Mapped[str] = mapped_column(ForeignKey("persons.id", ondelete="CASCADE"))
     grantee_person_id: Mapped[str] = mapped_column(ForeignKey("persons.id", ondelete="CASCADE"))
-    space_binding_id: Mapped[str] = mapped_column(
-        ForeignKey("space_bindings.id", ondelete="CASCADE")
-    )
     label: Mapped[str] = mapped_column(Text)
-    scope_json: Mapped[str] = mapped_column(Text)
-    environment_json: Mapped[str] = mapped_column(Text)
     request_id: Mapped[str] = mapped_column(String(256), unique=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

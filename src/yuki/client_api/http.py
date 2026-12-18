@@ -160,24 +160,15 @@ class NativeAnswerBody(BaseModel):
     response: dict[str, JsonValue] | None = None
 
 
-class ShareScope(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    write_paths: list[str]
-    network: bool
-    commands: list[str]
-
-
 class SharePublishBody(BaseModel):
-    """Publish one dedicated instance to one Person in one group (#865)."""
+    """Grant one of my instances to one Person, who then uses it as I do."""
 
     model_config = ConfigDict(extra="forbid")
     request_id: UUID4
     # Instance IDs are derived (UUID5) from the device and its local instance ID.
     instance_id: UUID
-    space_binding_id: UUID4
     grantee_person_id: UUID4
     label: str = Field(min_length=1, max_length=128)
-    scope: ShareScope
 
 
 class ShareRevokeBody(BaseModel):

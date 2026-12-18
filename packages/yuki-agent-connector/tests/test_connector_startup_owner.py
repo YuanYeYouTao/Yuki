@@ -55,10 +55,7 @@ async def test_missing_codex_executable_publishes_actual_start_error_in_catalog(
                     "capabilities": [],
                     "status": "unavailable",
                     "error_type": "native_not_installed",
-                    "environment": instances[0]["environment"],
                 }
-                # On a host computer nothing is shareable.
-                assert instances[0]["environment"]["isolation"] in {"none", "container", "vm"}
                 assert connector.config.instances[0].command == str(tmp_path / "missing-codex.exe")
                 assert journal.db.execute("SELECT COUNT(*) FROM operations").fetchone()[0] == 0
             finally:

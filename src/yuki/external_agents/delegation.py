@@ -288,7 +288,7 @@ class Delegations:
                     "event": kind,
                     "operation_id": operation.id,
                     "withheld": "share_revoked",
-                    "detail": "这项共享已被机主撤销；撤销后原生 Agent 提出的请求不转交、"
+                    "detail": "机主已撤销这项授权；撤销后原生 Agent 提出的请求不转交、"
                     "也不能再回答。在途执行以原操作回执结束，不再需要就 cancel 这项委派。",
                 },
                 ensure_ascii=False,
@@ -331,7 +331,7 @@ class Delegations:
                         "operation_id": operation.id,
                         "status": state.get("status"),
                         "withheld": "share_revoked",
-                        "detail": "这项共享已被机主撤销；这份迟到结果按原操作结算，正文不再转交。",
+                        "detail": "机主已撤销这项授权；这份迟到结果按原操作结算，正文不再转交。",
                     },
                     ensure_ascii=False,
                     sort_keys=True,
@@ -847,7 +847,7 @@ class Delegations:
             reader, executor["grant_id"]
         )
         if revoked:
-            status_line += "；机主已撤销这项共享：不接受新输入，之后到达的结果正文和提问都不转交"
+            status_line += "；机主已撤销这项授权：不接受新输入，之后到达的结果正文和提问都不转交"
         if row["reason"] == "resource_owner_approval" and row["state"] not in TERMINAL:
             # Only the owner answers it, on their Desktop, which is not pushed to them.
             status_line += "；在等机主审批一项资源请求（只有机主能在桌面回答，桌面不会主动提醒）"

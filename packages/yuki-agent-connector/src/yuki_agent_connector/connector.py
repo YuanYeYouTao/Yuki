@@ -24,7 +24,6 @@ from .config import Config, Instance
 from .desk import Desk
 from .drivers import Driver, DriverError, make_driver
 from .drivers.codex import CodexDriver
-from .environment import instance_environment
 from .files import FileTransfers
 from .journal import Journal, followup_id, receipted
 from .screen import Backend
@@ -504,9 +503,6 @@ class Connector:
             "capabilities": driver.capabilities if driver is not None else [],
             "status": "available" if driver is not None else "unavailable",
             **({"error_type": self.errors[spec.id]} if spec.id in self.errors else {}),
-            "environment": instance_environment(
-                instance_source(spec), self.config.dedicated_environment is True
-            ),
         }
         if driver is not None and "followup" in driver.capabilities:
             # `followup` comes with the operations whose native owner this very process

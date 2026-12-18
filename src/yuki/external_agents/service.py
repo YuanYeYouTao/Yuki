@@ -595,11 +595,13 @@ class ExternalAgentService:
             "device_online": device_online,
         }
 
-    async def _list(self, args: dict[str, Any], request_id: str, actor: str) -> dict[str, Any]:
+    async def _list(
+        self, args: dict[str, Any], request_id: str, actor: str, use: GrantUse | None = None
+    ) -> dict[str, Any]:
         identity = args.get("instance_id")
         if not isinstance(identity, str):
             return await self.catalog(actor, args.get("device_id"))
-        instance = await self._instance(identity, actor, args.get("device_id"))
+        instance = await self._instance(identity, actor, args.get("device_id"), use)
         try:
             connection = await self._connection(instance)
         except DeviceOffline:
@@ -617,7 +619,7 @@ class ExternalAgentService:
         if not isinstance(rows, list):
             return result
         mapping = await self.repository.remember_sessions(
-            identity, actor, [row["id"] for row in rows]
+            identity, actor, [row["id"] for row in rows], use
         )
         return {
             **result,
@@ -625,18 +627,20 @@ class ExternalAgentService:
             "sessions": [{**row, "id": mapping[row["id"]]} for row in rows],
         }
 
-    async def _get(self, args: dict[str, Any], request_id: str, actor: str) -> dict[str, Any]:  # noqa: C901, PLR0912
-        operation = await self._operation_target(args, actor, include_request=True)
+    async def _get(  # noqa: C901, PLR0912
+        self, args: dict[str, Any], request_id: str, actor: str, use: GrantUse | None = None
+    ) -> dict[str, Any]:
+        operation = await self._operation_target(args, actor, include_request=True, use=use)
         if operation is not None:
             if args.get("device_id") is not None:
-                await self._instance(operation.instance_id, actor, args["device_id"])
+                await self._instance(operation.instance_id, actor, args["device_id"], use)
             if args.get("instance_id") not in (None, operation.instance_id) or args.get(
                 "session_id"
             ) not in (None, operation.session_id):
                 raise ValueError("external_agent_target_mismatch")
             if isinstance(args.get("execution_id"), str):
                 bound_execution = await self.repository.native_execution(
-                    args["execution_id"], actor
+                    args["execution_id"], actor, use
                 )
                 if operation.session_id != bound_execution.session_id or (
                     not session_observation(operation)
@@ -653,11 +657,12 @@ class ExternalAgentService:
                     },
                     request_id,
                     actor,
+                    use,
                 )
                 return {**selected, "related_operation_id": operation.id}
             view = await self._view(operation)
             if view["pending"]:
-                instance = await self.repository.instance(operation.instance_id, actor)
+                instance = await self.repository.instance(operation.instance_id, actor, use)
                 try:
                     connection = await self._connection(instance, original=True)
                 except (DeviceOffline, ClientError) as error:
@@ -682,7 +687,7 @@ class ExternalAgentService:
             }
         session_id = args.get("session_id")
         execution = (
-            await self.repository.native_execution(args["execution_id"], actor)
+            await self.repository.native_execution(args["execution_id"], actor, use)
             if isinstance(args.get("execution_id"), str)
             else None
         )
@@ -697,12 +702,12 @@ class ExternalAgentService:
             )
         named = args.get("instance_id")
         resource = await self.repository.native_session(
-            session_id, actor, named if isinstance(named, str) else None
+            session_id, actor, named if isinstance(named, str) else None, use
         )
         if args.get("instance_id") not in (None, resource.instance_id):
             raise ValueError("external_agent_target_mismatch")
         session_id = resource.id
-        instance = await self._instance(resource.instance_id, actor, args.get("device_id"))
+        instance = await self._instance(resource.instance_id, actor, args.get("device_id"), use)
         connection = await self._connection(instance)
         result = await connection.request(
             {
@@ -743,6 +748,7 @@ class ExternalAgentService:
             ([native_execution] if isinstance(native_execution, str) else [])
             + [value["id"] for value in views if isinstance(value.get("id"), str)],
             actor,
+            use,
         )
         for value in views:
             if isinstance(value.get("id"), str):
@@ -770,17 +776,14 @@ class ExternalAgentService:
         }
 
     async def _grant_use(self, record_id: str | None) -> GrantUse | None:
-        """The grant a shared delegation record was created through, from the record."""
+        """The grant a granted delegation record was created through, from the record."""
         if record_id is None:
             return None
         async with self.database.read_session() as reader:
             executor = await executor_of(reader, record_id)
-            conversation = await reader.scalar(
-                select(work.c.conversation_id).where(work.c.id == record_id)
-            )
         if executor is None or not isinstance(executor.get("grant_id"), str):
             return None
-        return GrantUse(executor["grant_id"], record_id, str(conversation))
+        return GrantUse(executor["grant_id"], record_id)
 
     async def _business_question(self, args: dict[str, Any]) -> None:
         """A grantee answers its delegation's questions; resource approvals are the owner's."""
@@ -793,7 +796,7 @@ class ExternalAgentService:
         if event is not None and event.kind != "question":
             raise ExternalAgentArgumentError(
                 "resource_approval_owner_only",
-                "这是共享实例上的资源审批，只由提供该实例的机主在桌面端决定；"
+                "这是机主授权你使用的实例上的资源审批，只由机主在桌面端决定；"
                 "本次未派发。可以照常 wait 等它的结果。",
             )
 
@@ -826,6 +829,7 @@ class ExternalAgentService:
         provenance: Mapping[str, Any] | None = None,
         owner_work_id: str | None = None,
         host_call_key: str | None = None,
+        grant_id: str | None = None,
     ) -> dict[str, Any]:
         """Register one native action. ``owner_work_id`` is set only by trusted callers.
 
@@ -837,6 +841,8 @@ class ExternalAgentService:
 
         A delegation, observation or Desktop answer names the record that owns the
         operation; the activation's lease (when there is one) still guards the write.
+        ``grant_id`` names the grant a list or get reads a granted instance through; it
+        is set only by the caller that resolved that grant for this actor.
         """
         action = args.get("action")
         if action not in {"list", "get", *self._commands}:
@@ -851,10 +857,11 @@ class ExternalAgentService:
             **(control.source.as_json() if control is not None else {}),
             "actor_person_id": actor,
         }
-        if action == "list":
-            return await self._list(args, request_id, actor)
-        if action == "get":
-            return await self._get(args, request_id, actor)
+        if action in {"list", "get"}:
+            read = GrantUse(grant_id, None) if grant_id is not None else None
+            if action == "list":
+                return await self._list(args, request_id, actor, read)
+            return await self._get(args, request_id, actor, read)
         use = await self._grant_use(owner_work_id)
         # Recover an already-dispatched call before consulting today's mutable native state.
         try:
