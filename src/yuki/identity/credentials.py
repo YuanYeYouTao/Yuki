@@ -9,13 +9,18 @@ from datetime import datetime
 from typing import Literal
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.client_api.db_models import ClientDeviceModel, ClientLinkCodeModel
 from yuki.client_api.errors import ClientError
 from yuki.identity.db_models import CanonicalPersonModel, IdentityBindingModel
-from yuki.identity.person_identity import current_person_id, same_person_id
+from yuki.identity.person_identity import (
+    current_person_id,
+    person_enabled_condition,
+    person_root_id,
+    same_person_id,
+)
 from yuki.persistence.command_receipts import CommandReceiptRepository, aware
 from yuki.persistence.database import Database
 
@@ -52,25 +57,32 @@ class DeviceCredentials:
     async def authenticate(
         self, session: AsyncSession, token: str, *, purpose: CredentialPurpose
     ) -> DevicePrincipal:
-        device = await session.scalar(
-            select(ClientDeviceModel).where(
-                ClientDeviceModel.token_hash == secret_hash(token),
-                ClientDeviceModel.purpose == purpose,
-                ClientDeviceModel.revoked_at.is_(None),
-            )
+        return await self._device(
+            session, ClientDeviceModel.token_hash == secret_hash(token), purpose
         )
-        if device is None:
-            raise ClientError("unauthenticated")
-        return await self.require_device(session, device.id, purpose=purpose)
 
     async def require_device(
         self, session: AsyncSession, device_id: str, *, purpose: CredentialPurpose
     ) -> DevicePrincipal:
-        device = await session.get(ClientDeviceModel, device_id)
-        if device is None or device.revoked_at is not None or device.purpose != purpose:
+        return await self._device(session, ClientDeviceModel.id == device_id, purpose)
+
+    async def _device(
+        self, session: AsyncSession, match: ColumnElement[bool], purpose: CredentialPurpose
+    ) -> DevicePrincipal:
+        device = ClientDeviceModel
+        row = (
+            await session.execute(
+                select(device.id, person_root_id(device.person_id), device.person_id).where(
+                    match,
+                    device.purpose == purpose,
+                    device.revoked_at.is_(None),
+                    person_enabled_condition(device.person_id),
+                )
+            )
+        ).one_or_none()
+        if row is None:
             raise ClientError("unauthenticated")
-        person_id = await require_person(session, device.person_id)
-        return DevicePrincipal(device.id, person_id, device.person_id)
+        return DevicePrincipal(*row)
 
     async def code(
         self,
