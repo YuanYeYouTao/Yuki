@@ -1,0 +1,344 @@
+{
+ "about": "Counts only. Root Work 52755127 (first requests of its 6 business_resume wakes, local times 07:19-08:50) replayed offline with the deployed WakeLayout and the fix; F3/F4 held-out sets; the three-root trace E2E; the full-window E2E. S and D are message_token_cost estimates; miss/hit follow simcore DEEPSEEK_FLASH (128-token blocks, last full block not hit), cost = miss + 0.02 * hit.",
+ "production": {
+  "S0_tokens": 20250,
+  "wakes": [
+   {
+    "wake": 1,
+    "chain": "22eed68b",
+    "time": "07:19:28",
+    "public_count": 84,
+    "window_rows_new_evicted": "17/17/0",
+    "main": {
+     "decision": "relay"
+    },
+    "fix": {
+     "decision": "relay",
+     "seen": 0,
+     "kept": 0,
+     "cut_block": false,
+     "S": 0,
+     "D": 19202
+    },
+    "miss": {
+     "actual": 6957,
+     "contract": 6957,
+     "fixed": 6957
+    }
+   },
+   {
+    "wake": 2,
+    "chain": "24961b2f",
+    "time": "07:56:15",
+    "public_count": 84,
+    "window_rows_new_evicted": "23/6/0",
+    "main": {
+     "decision": "keep",
+     "note": "public count unchanged, split order kept"
+    },
+    "fix": {
+     "decision": "keep",
+     "seen": 84,
+     "kept": 4,
+     "cut_block": false,
+     "S": 4581,
+     "D": 0
+    },
+    "miss": {
+     "actual": 4193,
+     "contract": 4193,
+     "fixed": 4193
+    }
+   },
+   {
+    "wake": 3,
+    "chain": "bd4649e6",
+    "time": "08:05:15",
+    "public_count": 88,
+    "window_rows_new_evicted": "32/9/0",
+    "main": {
+     "decision": "keep",
+     "seen": 84,
+     "kept": 6,
+     "S": 5787,
+     "D": 565
+    },
+    "fix": {
+     "decision": "keep",
+     "seen": 84,
+     "kept": 6,
+     "cut_block": false,
+     "S": 5771,
+     "D": 565
+    },
+    "miss": {
+     "actual": 5195,
+     "contract": 5195,
+     "fixed": 5195
+    }
+   },
+   {
+    "wake": 4,
+    "chain": "4f442a08",
+    "time": "08:24:51",
+    "public_count": 102,
+    "window_rows_new_evicted": "32/2/2",
+    "main": {
+     "decision": "relay",
+     "seen": 84,
+     "kept": 2,
+     "S": 348,
+     "D": 2085
+    },
+    "fix": {
+     "decision": "keep",
+     "seen": 84,
+     "kept": 3,
+     "cut_block": true,
+     "S": 3681,
+     "D": 2085
+    },
+    "miss": {
+     "actual": 11135,
+     "contract": 8191,
+     "fixed": 8191
+    }
+   },
+   {
+    "wake": 5,
+    "chain": "f60498a4",
+    "time": "08:28:13",
+    "public_count": 106,
+    "window_rows_new_evicted": "32/8/8",
+    "main": {
+     "decision": "keep",
+     "seen": 102,
+     "kept": 2,
+     "S": 348,
+     "D": 273
+    },
+    "fix": {
+     "decision": "relay",
+     "seen": 84,
+     "kept": 3,
+     "cut_block": true,
+     "S": 1319,
+     "D": 2358
+    },
+    "miss": {
+     "actual": 11116,
+     "contract": 12122,
+     "fixed": 12122
+    }
+   },
+   {
+    "wake": 6,
+    "chain": "42fde33c",
+    "time": "08:49:55",
+    "public_count": 127,
+    "window_rows_new_evicted": "32/5/5",
+    "main": {
+     "decision": "relay",
+     "seen": 106,
+     "kept": 2,
+     "S": 348,
+     "D": 2585
+    },
+    "fix": {
+     "decision": "keep",
+     "seen": 106,
+     "kept": 3,
+     "cut_block": true,
+     "S": 6006,
+     "D": 2585
+    },
+    "miss": {
+     "actual": 11717,
+     "contract": 6743,
+     "fixed": 6743
+    }
+   }
+  ],
+  "totals": {
+   "actual": {
+    "miss": 50313,
+    "hit": 178944,
+    "cost": 53891.88
+   },
+   "contract": {
+    "miss": 43401,
+    "hit": 185856,
+    "cost": 47118.12
+   },
+   "fixed": {
+    "miss": 43401,
+    "hit": 185856,
+    "cost": 47118.12
+   },
+   "relay_only": {
+    "miss": 50295,
+    "hit": 178944,
+    "cost": 53873.88
+   }
+  },
+  "arm_names": {
+   "actual": "deployed B1 (calibrated to measured prompt/cached)",
+   "contract": "contract wording, both fixes",
+   "fixed": "this fix",
+   "relay_only": "relay canonically only"
+  }
+ },
+ "f3_heldout_cost": {
+  "shape 20-38": {
+   "fork+t": 233018,
+   "B1 model": 212959,
+   "B1 main": 213238,
+   "B1 fix": 213238,
+   "fix_vs_main_wakes": {
+    "better": 0,
+    "worse": 0,
+    "worst": 0
+   }
+  },
+  "story A": {
+   "fork+t": 95776,
+   "B1 model": 88469,
+   "B1 main": 83283,
+   "B1 fix": 72997,
+   "fix_vs_main_wakes": {
+    "better": 3,
+    "worse": 3,
+    "worst": 1004,
+    "worst_wake": "A16"
+   }
+  },
+  "synth 100-111": {
+   "fork+t": 5332594,
+   "B1 model": 4356405,
+   "B1 main": 4631174,
+   "B1 fix": 4362624,
+   "fix_vs_main_wakes": {
+    "better": 77,
+    "worse": 40,
+    "worst": 8897,
+    "worst_wake": "synth 107 W13"
+   }
+  }
+ },
+ "f4_ds_cost_pct_vs_b1_v1": {
+  "counter": [
+   0.0,
+   0.0
+  ],
+  "actual3": [
+   0.0,
+   0.0
+  ],
+  "rr8": [
+   3.56,
+   0.0
+  ],
+  "sticky3": [
+   9.61,
+   0.0
+  ],
+  "life6": [
+   2.76,
+   0.0
+  ],
+  "life12big": [
+   2.11,
+   0.0
+  ],
+  "f3_shape": [
+   0.0,
+   0.0
+  ],
+  "f3_storyA": [
+   4.67,
+   0.0
+  ],
+  "f3_synth": [
+   4.92,
+   0.0
+  ],
+  "f3_mix3rr": [
+   21.51,
+   0.0
+  ],
+  "f3_mix8rr": [
+   20.81,
+   0.0
+  ],
+  "f3_mix8rand": [
+   18.38,
+   0.0
+  ],
+  "columns": [
+   "b1/main",
+   "b1/fix"
+  ]
+ },
+ "three_root_trace_e2e_scored_cost": {
+  "main": 168044,
+  "fix": 154779,
+  "flat_main": 171180,
+  "flat_fix": 171087,
+  "wakes": 23
+ },
+ "full_window_e2e": {
+  "wakes": [
+   "W2",
+   "W3",
+   "W4",
+   "W5",
+   "W6"
+  ],
+  "main": {
+   "miss": [
+    7537,
+    7380,
+    7615,
+    7467,
+    7705
+   ],
+   "hit": [
+    19456,
+    20096,
+    20352,
+    20992,
+    21248
+   ],
+   "private_reused": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  "fix": {
+   "miss": [
+    2033,
+    4052,
+    4927,
+    5931,
+    6809
+   ],
+   "hit": [
+    24960,
+    23424,
+    23040,
+    22528,
+    22144
+   ],
+   "private_reused": [
+    5336,
+    3788,
+    3358,
+    2842,
+    2498
+   ]
+  }
+ }
+}

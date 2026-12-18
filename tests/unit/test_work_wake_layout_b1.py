@@ -16,6 +16,21 @@ Failure cases, written before the checks below:
       byte-identical prefix of the new request.
 * L8  The layout hint keeps facts or grows past the stable block count.
 * L9  The clock, live state or trigger moves before the stable blocks.
+
+Full window (2026-12-18, root 52755127 in docs/architecture/
+Yuki-多Work唤醒上下文装配任务书-2026-12-17.md "满窗修复"), written before the fix:
+
+* L10 After the window evicts the oldest receipts (the tail of the first receipts block)
+      and short chat arrived, the cut block's remaining rows are not counted as reusable,
+      do not stay before the new chat, or the byte-identical prefix with the last request
+      does not reach the last remaining row.
+* L11 When long chat sends the root back to the shared head after an eviction, the
+      private blocks keep the old relative order instead of the layout without any old
+      prefix; at the next eviction the reused private prefix falls back to zero rows.
+* L12 A revision in the middle of a block is counted as an identical row, or its old
+      text still appears in the request.
+* L13 With the public message count unchanged, the request does not keep split's order
+      (the identical prefix, including a cut block, is re-laid instead).
 """
 
 from __future__ import annotations
@@ -32,6 +47,10 @@ SYSTEM = ChatMessage("system", "S")
 INSTRUCTION = "continue"
 
 
+def _at(minute: int, second: str) -> str:
+    return f"2026-12-17T{10 + minute // 60:02d}:{minute % 60:02d}:{second}+08:00"
+
+
 def row(key: str, minute: int, text: str = "ok", *, created: int | None = None) -> dict[str, Any]:
     return {
         "tool": "run_command",
@@ -39,8 +58,8 @@ def row(key: str, minute: int, text: str = "ok", *, created: int | None = None) 
         "result": {"summary": text},
         "effect_key": key,
         "work_id": "W",
-        "created": f"2026-12-17T10:{created if created is not None else minute:02d}:00+08:00",
-        "updated": f"2026-12-17T10:{minute:02d}:30+08:00",
+        "created": _at(created if created is not None else minute, "00"),
+        "updated": _at(minute, "30"),
     }
 
 
@@ -65,18 +84,18 @@ class Root:
         self.request: tuple[ChatMessage, ...] = ()
         self.hint: dict[str, Any] = {}
         self.stable: tuple[ChatMessage, ...] = ()
+        self.fork: tuple[int, ...] | None = None
 
     def wake(self, public, fields, pending=frozenset()):
         layout = WakeLayout.resume(self.request if self.hint else (), self.hint)
         message = ChatMessage("user", json.dumps(fields, ensure_ascii=False))
         layout.material, layout.fields, layout.pending = message, fields, set(pending)
-        host, count = layout.split((message,))
+        host, self.fork = layout.split((message,), public)
         host = tuple(replace(m, content="\n\n" + (m.content or "") + "\n\n") for m in host)
         runtime = ChatMessage("user", "<runtime_context>\n{}\n</runtime_context>")
-        fork = layout.select(public, host[:count])
         self.hint = layout.hint
-        self.stable = host[:count]
-        self.request = initial_order(public, (*host, runtime), (), fork)
+        self.stable = host[: len(self.hint["positions"])]
+        self.request = initial_order(public, (*host, runtime), (), self.fork)
         return self.request
 
 
@@ -208,3 +227,110 @@ def test_l9_dynamic_tail_after_stable_blocks():
     assert tail[0].startswith('{"kind":"work_live"')
     assert tail[1].startswith("<runtime_context>")
     assert request[-1].content == "wake"
+
+
+FULL = 32  # settled receipts in the window, as work_session reads them
+CHAT = "chat " * 150  # a few hundred tokens: more than material and checkpoint alone
+LONG = "long chat " * 3000  # more than every private block together
+
+
+def window(rows, first: int, end: int) -> list[dict[str, Any]]:
+    """Settle rows first..end-1 and keep the newest FULL, as the evidence window does."""
+    return [*rows, *(row(f"k{i}", i) for i in range(first, end))][-FULL:]
+
+
+def receipt_rows(message: ChatMessage) -> list[str]:
+    block = json.loads((message.content or "").strip())
+    return [r["effect_key"] for r in block["execution_evidence"]]
+
+
+def is_receipts(message: ChatMessage) -> bool:
+    return (message.content or "").strip().startswith('{"kind":"work_receipts"')
+
+
+def reused_rows(before, after) -> int:
+    """Receipt rows ``after`` repeats byte for byte from ``before`` up to the first difference.
+
+    A receipts block cut short at its end still shares its leading rows: everything before
+    its closing bracket is a prefix of the old block.
+    """
+    count = 0
+    for old, new in zip(before, after, strict=False):
+        if old == new:
+            count += len(receipt_rows(new)) if is_receipts(new) else 0
+            continue
+        text = new.content or ""
+        if (
+            is_receipts(old)
+            and is_receipts(new)
+            and (old.content or "").startswith(text[: text.rindex("]")])
+        ):
+            count += len(receipt_rows(new))
+        break
+    return count
+
+
+def test_l10_cut_block_keeps_its_place_and_counts():
+    root = Root()
+    rows = window([], 0, FULL)
+    first = root.wake(public("h"), material(rows))
+    rows = window(rows, FULL, FULL + 2)  # k0 and k1 leave from the end of the first block
+    chat = public("h", CHAT, CHAT)
+    second = root.wake(chat, material(rows))
+    assert sorted(settled_keys(second)) == sorted(r["effect_key"] for r in rows)
+    cut = next(i for i, m in enumerate(first) if is_receipts(m))
+    # The remaining rows are reusable: they stay ahead of the new chat, at their old place.
+    assert root.fork is not None, "the cut block was not counted as reusable"
+    assert second[:cut] == first[:cut]
+    assert receipt_rows(second[cut]) == [f"k{i}" for i in range(29, 1, -1)]
+    assert cut < next(i for i, m in enumerate(second) if m.content == CHAT)
+    assert reused_rows(first, second) == 28
+
+
+def test_l11_back_to_shared_head_relays_canonically():
+    root = Root()
+    rows = window([], 0, FULL)
+    root.wake(public("h"), material(rows))
+    rows = window(rows, FULL, 48)
+    root.wake(public("h"), material(rows))  # same chat: split's order, a cut first block
+    rows = window(rows, 48, 52)
+    long = public("h", LONG)
+    third = root.wake(long, material(rows))
+    assert root.fork is None
+    # Every private block follows the new chat, so no old order is worth keeping.
+    relaid = third == Root().wake(long, material(rows))
+    rows = window(rows, 52, 62)  # the rows the old first block still held all leave
+    fourth = root.wake(long, material(rows))
+    reused = reused_rows(third, fourth)
+    assert relaid and reused > 0, {"relaid": relaid, "reused_rows": reused}
+
+
+def test_l12_mid_block_revision_is_not_an_eviction():
+    root = Root()
+    rows = window([], 0, 10)
+    first = root.wake(public("h"), material(rows))
+    rows[4] = row("k4", 20, "corrected", created=4)
+    second = root.wake(public("h", "x"), material(rows))
+    wire = "".join(m.content or "" for m in second)
+    assert settled_keys(second).count("k4") == wire.count('"effect_key":"k4"') == 1
+    assert '"summary":"corrected"' in wire
+    assert '"updated":"2026-12-17T10:04:30+08:00"' not in wire
+    # Only the identical rows before the revision stay in the old block's place.
+    cut = next(i for i, m in enumerate(first) if is_receipts(m))
+    assert receipt_rows(first[cut])[:4] == ["k7", "k6", "k5", "k4"]
+    (kept,) = [receipt_rows(m) for m in second if is_receipts(m) and "k7" in receipt_rows(m)]
+    assert kept == ["k7", "k6", "k5"]
+    assert blocks(second, "work_receipts")[-1]["execution_evidence"][-1]["effect_key"] == "k4"
+
+
+def test_l13_same_public_count_keeps_split_order():
+    root = Root()
+    rows = window([], 0, FULL)
+    first = root.wake(public("h"), material(rows))
+    rows = window(rows, FULL, FULL + 4)
+    second = root.wake(public("h"), material(rows))
+    assert root.fork is None
+    assert second != Root().wake(public("h"), material(rows))
+    cut = next(i for i, m in enumerate(first) if is_receipts(m))
+    assert second[:cut] == first[:cut]
+    assert reused_rows(first, second) == 26
