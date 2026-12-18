@@ -47,6 +47,8 @@ SELECT id, person_id, state, reason, attempts, datetime(started, 'unixepoch')
 
 ## 回合状态
 
+只有 `send` 真正发出才算告知。通知回合运行资料末尾的 `reply_hint` 和本轮指令都要求用 `send` 告诉对方；模型只写最终正文时对方收不到，记 `no_delivery`。
+
 | state | 含义 |
 |---|---|
 | pending | 等待送达：路由缺失／暂停、会话正忙或未到最小间隔（`reason` 说明） |

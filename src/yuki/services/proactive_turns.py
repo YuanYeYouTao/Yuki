@@ -38,6 +38,7 @@ from yuki.identity.routing import RouteSendError
 from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.proactive_schema import proactive_turns
+from yuki.services.reply_hint import reply_hint
 from yuki.services.turn_coordinator import TurnSupersededError
 from yuki.social.db_models import SocialOperationModel
 
@@ -357,6 +358,7 @@ class ProactivePrivateTurns:
 
         context = {"origin": TurnOrigin.PROACTIVE_PRIVATE.value, "proactive_turn_id": turn_id}
         context.update(material)
+        context.update(reply_hint())
         return await self._generate(
             content=source.content,
             identity=identity,

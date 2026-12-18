@@ -6,6 +6,7 @@ import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from sqlalchemy import select
@@ -53,6 +54,7 @@ from yuki.services.execution_sources import (
     recover_self_source,
     recover_source,
 )
+from yuki.services.reply_hint import reply_hint
 from yuki.services.turn_coordinator import ConversationTurnCoordinator, TurnToken
 
 
@@ -456,6 +458,7 @@ class WorkResumer:
                         person_id=recovered.actor_person_id,
                         space_id=recovered.target_space_id,
                         sandbox_source=source.with_work(item["id"]),
+                        activation_context=partial(reply_hint, work=True),
                     ),
                 )
                 category = (

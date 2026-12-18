@@ -92,7 +92,7 @@ Main 的系统约束、
 公共投影按原会话顺序只在末尾增长。同一激活后续请求的观察边界只把本激活未见过的事件补入自己的链；它越过的、本激活已知但尚未发布的事件（主要是自己发出的行）不回到链上，而是在下一次补入新事件时按原顺序先发布，分组与角色同下一次 Main 渲染；其后没有新事件的照旧留给下一次 Main。此前这些行被越过后成为空洞，之后发布的插话（如 Work 连发期间另一位成员的发言）排到它们前面（#901）。
 
 Provider 会话元数据沿真实 canonical conversation、generation 和已有 Work ID 传递。未接纳 Work 的主请求使用 main 分支，接纳后沿原 Work 分支；公共及私有 compact 继承原请求的身份。通用结构化请求与原生搜索辅助请求在已有 Work 控制器时沿原租约传递身份；独立结构化请求可透传已知元数据，没有明确来源时保持空值。该元数据只进入 HTTP header，正文和固定工具合同保持原有装配。
-普通私聊和群聊在首份 `runtime_context` 末尾用 `reply_hint` 区分历史记录和当前发言。模型决定发言时用 `send.text` 发送原话，也可保持安静。最终正文仅供内部使用。提醒不进入公共历史，也不追加到工具续轮、子任务或后台唤醒。
+普通私聊和群聊、这两类消息 Work 的唤醒（续跑、wait 到期、子任务结果）以及 Yuki 主动发起的私聊，在首份 `runtime_context` 末尾用 `reply_hint` 区分历史记录和当前发言：最终正文对方一个字都看不到，模型决定发言时用 `send.text` 发送原话，也可保持安静。提醒文字只在 `services/reply_hint.py` 一处维护；Work 唤醒的请求同时带私有工作材料，首句改为说明聊天记录是已送达的消息、工作材料和回执只有模型看得到，其后与普通聊天相同。提醒只属于本次激活，不进入公共历史，也不追加到工具续轮、精确恢复、子任务，以及 SELF、定时和插件入口。
 普通主轮不默认注入完整 participation 状态、管理权限证明、最近投递包装及空视觉观察。
 定时新激活在同一运行资料块说明原创建者、原 Conversation/平台、automation/run、真实创建时间、
 scheduled_for，与同块 `current_time` 一起明确当前目标已经到期，不把原相对时间从现在重新起算。
@@ -339,7 +339,8 @@ Social 回执来源键保留旧键；较长的完整内部身份沿共同 SHA256
 （`background_turn` 取得令牌并持会话锁；忙则下次再试）调用共同的 `generate_origin_turn`。
 主体是 SELF（`proactive_turn_id` 锚定，无 group、无借用的人物或事件），`ConversationTurnSnapshot`
 以 `proactive_turn_id` 为第四种锚点。真人输入使主动轮的会话令牌过期。下一次请求模型、调用工具或发起发送前，主动轮让出会话。已经受理的发送仍按这个主动轮的 Social 回执结算。来源资料只经
-`activation_context` 进入本轮 `<runtime_context>`，不建账本事件、不进公共历史；Yuki 用 `send`
+`activation_context` 进入本轮 `<runtime_context>`，不建账本事件、不进公共历史；资料末尾带与普通聊天相同的
+`reply_hint`，看门狗的本轮指令也写明用 `send` 告诉对方，每次尝试（含重试）的首个请求都带。Yuki 用 `send`
 发出的消息是普通出站事件，`origin='proactive_private'`，历史渲染标为“主动消息｜Yuki 主动发起”。
 
 只汇报：这个来源不绑定 WorkControl（`MainAgentTurnService.run` 对它不走持久调用接纳），
@@ -407,7 +408,7 @@ SDK 先沿原 durable 来源取得实际 Work 租约，再准备上下文和请�
 - 私有材料按有效期分块：`work_current_material` 带 `work_id`、原要求和说明；`work_checkpoint.task_material` 紧随其后；笔记放在已结算回执之后的 `work_judgment.context_note`。原始请求已在公共历史里时，`original_request` 为空。笔记按当前读取权限投影为 `context_note` 或 null。可见时 `context_note.saved_at` 取该版实际写入时间，精确到秒，`task_material.execution_checkpoint_input_prepared_at` 取私有整理输入的准备时间。没有时间来源的旧数据不补值。二者反映当时的判断，实际回执和后续更正仍独立可见。引用可定位关联对象，原文或当时版本可能已不可取。
 - 本项和后代的最近 32 条执行回执与全部未决回执在同一 SQLite 读快照中取并集，按 `effect_key` 去重，总数可超过 32。每条回执带该行的 `created`（登记执行的时间）和 `updated`（最后一次更新的时间），与 `saved_at` 同一格式，只取 effects 行的实际值，不用窗口排名或模型首见次序代替。已结算项分在一个或多个 `work_receipts` 块中，排列先后不表示时间：沿用上次仍逐项相同的前缀，其余按 `updated`、`effect_key` 从新到旧排列，`updated` 最新的两条放在其后，较早的在前。各块合起来恰为当前已结算窗口，不增不减。窗口之外的详情仍按 `get_tasks`、`run_id` 和权限另查。
 - 稳定部分之后保留必要媒体与 `work_unobserved_tool_round`。允许沿用原观察时，后者带最近尚未观察的工具调用和配对结果。原参数可能包含写入失败的笔记，写入是否成功看回执。同一轮在重组后仍可能未读。
-- `work_live` 按需携带全部未决 `execution_evidence`、未归属的前台插话、前台转交的 `handover` 和 `unfinished_subtask_ids`。未结束子项按创建顺序列出整棵子树的 ID，没有时省略，状态可用 `get_tasks` 查询。启动子项的回执不强设未决，外部委派沿真实 `dispatch.pending`。运行现场 `runtime_context` 随后给出当前时间、活动 Work ID 和当前目标。
+- `work_live` 按需携带全部未决 `execution_evidence`、未归属的前台插话、前台转交的 `handover` 和 `unfinished_subtask_ids`。未结束子项按创建顺序列出整棵子树的 ID，没有时省略，状态可用 `get_tasks` 查询。启动子项的回执不强设未决，外部委派沿真实 `dispatch.pending`。运行现场 `runtime_context` 随后给出当前时间、活动 Work ID 和当前目标，消息 Work 的唤醒末尾再带 `reply_hint`。
 
 旧 opaque、签名、思考、创建时聊天和更早各轮工具往返不搬入新链，当前 journal 按差额释放引用。
 `chain_links` 记 `business_resume`。同一激活后续请求的观察边界不再重复补入已装配的新聊天。

@@ -110,6 +110,7 @@ from yuki.services.plugin_events import (
 from yuki.services.processing_status import ProcessingStatusService
 from yuki.services.prompt_composer import PromptComposer
 from yuki.services.renderer import sanitize_model_output
+from yuki.services.reply_hint import reply_hint
 from yuki.services.turn_coordinator import (
     ConversationTurnCoordinator,
     TurnSupersededError,
@@ -899,13 +900,7 @@ class ChatService:
                     actor_is_superuser=await self._person_is_superuser(inbound.person_id),
                     runtime_config=runtime_config,
                     origin=turn_origin,
-                    activation_context=lambda: {
-                        "reply_hint": (
-                            "上面是聊天记录，显示的是已送达的消息，不要模仿记录续写。"
-                            "你写在最终正文里的话，对方一个字都看不到。"
-                            "想发言就直接调用 send 工具，把原话放进 text，想安静就不调用。"
-                        )
-                    },
+                    activation_context=reply_hint,
                     turn_token=turn_token,
                     turn_snapshot=turn_snapshot,
                     visible_event_ids=visible_event_ids,
