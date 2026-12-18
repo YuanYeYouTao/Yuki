@@ -1,0 +1,19 @@
+{
+  "reads": [
+    "agent-shares",
+    "agent-share-requests",
+    "agent-shares",
+    "agent-share-requests"
+  ],
+  "commands": [
+    {
+      "action": "answer",
+      "permissionId": "41",
+      "optionId": "once",
+      "requestId": "8727028f-1d8d-4243-885d-2837f47c40cd"
+    }
+  ],
+  "applied": [
+    "8727028f-1d8d-4243-885d-2837f47c40cd"
+  ]
+}

@@ -99,6 +99,24 @@ unchanged.
       matched by its terminal at once, B's running batch is not, and nothing is
       delivered until B ends.
 
+What the model is shown (2026-12-17, A group; written before the change):
+
+* W1  The result card's detail asks the model to judge "when it supports follow-up and
+      still has a native owner", which it cannot read (owners live in the connection's
+      memory). Fails if the card P is shown carries that condition.
+* W2  P reads A with ``get_tasks(id)`` after a round that ended with a background task
+      open (the #888-#890 sample). The writer would bind A's next result, but the card
+      says nothing about whether one can come: fails unless the status line says
+      ``wait(run)`` waits for the next result A brings by itself.
+* W3  The same card for an executor without ``followup``: fails unless it says no next
+      result will come by itself and ``wait(run)`` is met by the existing terminal.
+* W4  Woken by that wait, the signal P is shown must carry which binding it was
+      (``after_result`` for a next result, ``native_terminal`` for the old terminal).
+* W5  The decision point (the request where P has just read that card) is kept as a
+      synthetic, desensitized artifact for a real-model probe; no runtime fact changes.
+* W6  ``wait``'s own result never reaches a model request (the activation ends with it
+      and the wake starts a new chain): recorded, so nothing is added there.
+
 Boundary: real group ingress, real Main and WorkScheduler activations with a
 scripted provider, real SQLite, the bridge suite's TLS device WebSocket with its
 protocol double (one native session per delegation, declaring ``followup`` and the
@@ -1157,6 +1175,98 @@ async def test_executor_without_followup_keeps_the_read_terminal(database, bridg
         ], signal
 
     await _run(s, body)
+
+
+# ---------------------------------------------------------------- W1-W6
+
+DECISIONS = ROOT / "test-results" / "wait-decision-points"
+
+
+def _texts(s: Scene) -> list[str]:
+    return [scene._plain(request) for request in s.provider.entered]
+
+
+def _decision_point(name: str, request) -> None:
+    """The request P decided on, as Yuki's adapters would send it (synthetic scene)."""
+    DECISIONS.mkdir(parents=True, exist_ok=True)
+    point = {
+        "scenario": name,
+        **_source(),
+        "messages": [
+            {
+                "role": message.role,
+                "content": message.content,
+                "tool_call_id": message.tool_call_id,
+                "tool_calls": [
+                    {"id": c.id, "name": c.function.name, "arguments": c.function.arguments}
+                    for c in message.tool_calls
+                ],
+            }
+            for message in request.messages
+        ],
+        "tools": [
+            {"name": t.name, "description": t.description, "parameters": t.parameters}
+            for t in request.tools
+        ],
+    }
+    (DECISIONS / f"{name}.json").write_text(
+        json.dumps(point, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
+    )
+
+
+async def _round_with_background(s: Scene) -> None:
+    """A's round ends while a native background task it started has no end receipt."""
+    s.responder.steps = []
+    await s.begin("巡检仓库并跑完测试", "A", s.wait("wait-1", "A"))
+    await s.peer.fact(s.ops["A"], "progress", {"native_task": _BG})
+    await s.peer.fact(s.ops["A"], "completed", {"status": "completed", "text": "A 第一轮"})
+    assert await s.tick("a_first_round") == 1
+    s.responder.steps = [("get_tasks", {"id": s.labels["A"]}, "look"), s.wait("wait-2", "A")]
+    assert await s.drain("a_first_round") == 2
+
+
+@pytest.mark.parametrize("followup", [True, False], ids=["followed", "undeclared"])
+async def test_card_says_whether_a_next_result_can_come(database, bridge, followup):
+    name = f"card_next_result_{'followed' if followup else 'undeclared'}"
+    s = await _open(name, database, bridge, followup=followup)
+
+    async def body(s: Scene) -> None:
+        await _round_with_background(s)
+        notice = next(text for text in _texts(s) if "A 第一轮" in text)
+        assert s.check("w1_condition_in_card", "原生持有者" in notice) is False
+        line = s.responder.results["look"]["card"]["status_line"]
+        s.check("w2_w3_status_line", line)
+        assert "1 个后台任务未见结束回执" in line, line
+        if followup:
+            assert line.endswith("已读这份结果后 wait(run) 等它自己交回的下一份结果"), line
+        else:
+            assert line.endswith("它不会自己交回下一份结果，wait(run) 按现有终态满足"), line
+        # W5: the request P decided on after reading that card.
+        _decision_point(name, s.provider.entered[-1])
+        if followup:
+            assert await s.tick("read_a_waits_again") == 0
+            await s.peer.fact(s.ops["A"], "progress", {"native_task": {**_BG, "ended": True}})
+            await s.peer.fact(
+                s.ops["A"], "progress", {"status": "running", "self_started": True}, turn="bg"
+            )
+            await s.peer.fact(
+                s.ops["A"], "completed", {"status": "completed", "text": "测试跑完"}, turn="bg"
+            )
+            assert await s.until_delivered("a_followup_result") == 1
+        else:
+            assert await s.tick("read_a_waits_again") == 1
+        s.responder.steps = []
+        assert await s.drain("woken") == 1
+        # W4 + W6: the wake shows the binding in its signal, never wait's own result.
+        woken = _texts(s)[-1]
+        marker = "after_result" if followup else "native_terminal"
+        assert s.check("w4_signal_binding", marker in woken) is True
+        assert s.check("w6_wait_result_shown", "wait-2" in s.responder.results) is False
+
+    await _run(s, body)
+
+
+_BG = {"task_id": "bg-1", "task_type": "local_bash", "description": "pytest"}
 
 
 async def test_start_refused_without_a_session_keeps_the_read_terminal(database, bridge):

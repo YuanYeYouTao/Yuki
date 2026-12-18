@@ -17,6 +17,7 @@ import pytest
 from yuki_agent_connector import __version__, cli, config, service
 from yuki_agent_connector.computer import computer_status
 from yuki_agent_connector.config import Config, Instance
+from yuki_agent_connector.environment import isolation
 
 
 def test_pair_exchanges_explicit_code_and_status_never_exposes_secrets(
@@ -44,6 +45,8 @@ def test_pair_exchanges_explicit_code_and_status_never_exposes_secrets(
         "version": __version__,
         "protocol": 5,
         "full_access": False,
+        "dedicated_environment": False,
+        "isolation": dict(zip(("kind", "evidence"), isolation(), strict=True)),
         "computer": computer_status(),
         "runtime": sys.executable,
         "data_directory": str((tmp_path / "device").resolve()),
@@ -150,6 +153,8 @@ def test_machine_status_preserves_unicode_through_a_non_utf8_cli_pipe(
         "version": __version__,
         "protocol": 5,
         "full_access": False,
+        "dedicated_environment": False,
+        "isolation": dict(zip(("kind", "evidence"), isolation(), strict=True)),
         "computer": computer_status(),
         "runtime": sys.executable,
         "data_directory": str(directory.resolve()),

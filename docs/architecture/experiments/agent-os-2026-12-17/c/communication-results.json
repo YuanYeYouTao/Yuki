@@ -1,0 +1,52 @@
+{
+  "native_executors": {
+    "existing_direct": {
+      "delivers_to_sibling": false,
+      "forwarding_calls": 0,
+      "parent_model_wakes": 1,
+      "question_owner_kept": false,
+      "refused_calls": 0,
+      "target_wakes": 0
+    },
+    "minimal_supplement": {
+      "applicable": false,
+      "delivers_to_sibling": true,
+      "forwarding_calls": 4,
+      "parent_model_wakes": 5,
+      "question_owner_kept": false,
+      "target_wakes": 4
+    },
+    "relay_via_yuki": {
+      "delivers_to_sibling": true,
+      "forwarding_calls": 4,
+      "parent_model_wakes": 5,
+      "question_owner_kept": false,
+      "target_wakes": 4
+    }
+  },
+  "yuki_workers": {
+    "existing_direct": {
+      "delivers_to_sibling": false,
+      "forwarding_calls": 0,
+      "parent_model_wakes": 1,
+      "question_owner_kept": false,
+      "refused_calls": 4,
+      "target_wakes": 0
+    },
+    "minimal_supplement": {
+      "applicable": true,
+      "delivers_to_sibling": true,
+      "forwarding_calls": 0,
+      "parent_model_wakes": 1,
+      "question_owner_kept": true,
+      "target_wakes": 2
+    },
+    "relay_via_yuki": {
+      "delivers_to_sibling": true,
+      "forwarding_calls": 4,
+      "parent_model_wakes": 3,
+      "question_owner_kept": false,
+      "target_wakes": 4
+    }
+  }
+}

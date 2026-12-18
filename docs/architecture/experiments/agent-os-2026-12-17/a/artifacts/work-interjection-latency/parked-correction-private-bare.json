@@ -1,0 +1,104 @@
+{
+ "a_state": "waiting_external",
+ "case": "parked-correction-private-bare",
+ "deliveries": {
+  "A 改用 Documents-RED 目录": 1
+ },
+ "extra_requests": 0,
+ "inputs": [],
+ "model_requests": {
+  "A": 2
+ },
+ "seen_by": {
+  "A 改用 Documents-RED 目录": "new_turn"
+ },
+ "segments": {
+  "A 改用 Documents-RED 目录": {
+   "delivery_after_model": 0.017,
+   "execution_right": 0.027,
+   "handle_returned": 0.288,
+   "inbox": null,
+   "model": 0.05,
+   "request_owner": "new_turn",
+   "to_model_request": 0.044,
+   "total_to_first_delivery": 0.111
+  }
+ },
+ "status": "passed",
+ "timeline": [
+  {
+   "kind": "a_arrival",
+   "t": 0.0
+  },
+  {
+   "acquired": true,
+   "conversation": "bfa9900c-184b-4a25-bd16-caec2c1740a5",
+   "kind": "lease",
+   "t": 0.076
+  },
+  {
+   "entered": 1797518775.2395341,
+   "kind": "request",
+   "model": 0.05,
+   "owner": null,
+   "t": 0.096
+  },
+  {
+   "entered": 1797518775.318584,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "8ca4ee9e-19fa-4b44-a55b-2025432cd98d",
+   "t": 0.175
+  },
+  {
+   "kind": "arrival",
+   "marker": "A 改用 Documents-RED 目录",
+   "t": 0.255
+  },
+  {
+   "acquired": true,
+   "conversation": "bfa9900c-184b-4a25-bd16-caec2c1740a5",
+   "kind": "lease",
+   "t": 0.282
+  },
+  {
+   "kind": "seen",
+   "marker": "A 改用 Documents-RED 目录",
+   "owner": null,
+   "t": 0.299
+  },
+  {
+   "entered": 1797518775.442441,
+   "kind": "request",
+   "model": 0.05,
+   "owner": null,
+   "t": 0.299
+  },
+  {
+   "action": "send_private_msg",
+   "kind": "send",
+   "t": 0.366,
+   "text": "{\"user_id\": 10001, \"message\": [{\"type\": \"text\", \"data\": {\"text\": \"回：A 改用 Documents-RED 目录\"}}]}"
+  },
+  {
+   "entered": 1797518775.633347,
+   "kind": "request",
+   "model": 0.05,
+   "owner": null,
+   "t": 0.49
+  },
+  {
+   "kind": "handled",
+   "marker": "A 改用 Documents-RED 目录",
+   "t": 0.543
+  },
+  {
+   "kind": "a_handle_returned",
+   "t": 0.543
+  },
+  {
+   "kind": "observation_ended",
+   "t": 1.545
+  }
+ ]
+}

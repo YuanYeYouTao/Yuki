@@ -24,6 +24,7 @@ from .config import Config, Instance, connector_url, data_path, private_path
 from .connector import Connector, installation_lock
 from .discovery import candidates, diagnose, refresh
 from .drivers import DriverError, make_driver
+from .environment import isolation
 from .journal import Journal
 from .service import UserService
 
@@ -67,6 +68,11 @@ def parser() -> argparse.ArgumentParser:
     access = commands.add_parser("full-access", help="Enable/disable local Shell and files")
     access.add_argument("--enabled", choices=["true", "false"])
     access.add_argument("--json", action="store_true")
+    dedicated = commands.add_parser(
+        "dedicated-environment",
+        help="State that this container/VM holds none of your own accounts (for sharing)",
+    )
+    dedicated.add_argument("--enabled", choices=["true", "false"])
     discover = commands.add_parser(
         "discover", help="Read installed native agent locations without starting them"
     )
@@ -266,6 +272,8 @@ def main(argv: list[str] | None = None) -> int:
                 "data_directory": str(directory),
                 "paired": config is not None,
                 "full_access": config.full_access is True if config else False,
+                "dedicated_environment": config.dedicated_environment is True if config else False,
+                "isolation": dict(zip(("kind", "evidence"), isolation(), strict=True)),
                 "computer": computer_status(),
                 "service": service.state(),
                 "instances": [
@@ -302,6 +310,26 @@ def main(argv: list[str] | None = None) -> int:
                         path, lambda current: replace(current, full_access=args.enabled == "true")
                     )
                 print(json.dumps({"full_access": config.full_access is True}))
+            elif args.action == "dedicated-environment":
+                if args.enabled is not None:
+                    config = Config.update(
+                        path,
+                        lambda current: replace(
+                            current, dedicated_environment=args.enabled == "true"
+                        ),
+                    )
+                kind, evidence = isolation()
+                print(
+                    json.dumps(
+                        {
+                            "dedicated_environment": config.dedicated_environment is True,
+                            "isolation": kind,
+                            "evidence": evidence,
+                            # Sharing needs both: a real boundary and the owner's statement.
+                            "shareable": kind != "none" and config.dedicated_environment,
+                        }
+                    )
+                )
             elif args.action == "instance":
                 if args.operation == "list":
                     # Deliberately omit environment, tokens and owner endpoints.

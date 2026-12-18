@@ -87,7 +87,10 @@ def social_tool_definitions() -> tuple[ChatTool, ...]:
                 "reply_to": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "引用回复的内部事件 ID",
+                    "description": (
+                        "引用回复的内部事件 ID。答复工作进行中插进来的消息时填它："
+                        "不带引用的发送算当前工作自己的交付，那条消息会在工作结束后另行处理"
+                    ),
                 },
                 "target": target_schema(
                     "person_id",
