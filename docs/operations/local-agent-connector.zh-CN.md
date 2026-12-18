@@ -8,7 +8,7 @@ Yuki 继续运行在服务器，Codex、Claude Code 或 ACP Agent 留在用户�
 
 桌面端“这台电脑”管理同一个 Connector。没有 Codex、Claude 或项目目录，也可以连接电脑；完整访问默认关闭，原生 Agent-only 配置不受它开启与关闭影响。开关沿本机 CLI `full-access --enabled true|false --json` 原子保存，云端不能替用户开启。当前系统账号能执行的 Shell、文件和浏览器操作就是访问范围，不另加命令白名单、项目授权或管理员角色。
 
-`run_command`、`get_environment`、`computer` 和 `browser` 可选 `device`；不传继续使用 Yuki 自己的 Linux 电脑，传入则使用所选本机（`computer`／`browser` 见下文[屏幕与 Yuki 专用浏览器](#屏幕与-yuki-专用浏览器)）。后续 `read_command`／`control_command` 只认原 run，不能切换设备；普通 Shell 不要求先登记 Work。本机使用 PowerShell 或原 POSIX Shell，支持管道 stdin 与字节游标日志，不宣称已提供完整 PTY/ConPTY。关闭完整访问拒绝新的 Shell、文件、浏览器效果和 stdin，原查询、interrupt/cancel/close 仍可操作。已运行的任意用户脚本需显式取消；开关不撤销进程已经取得的操作系统权限。
+`run_command`、`get_environment`、`computer` 和 `browser` 可选 `device`；不传继续使用 Yuki 自己的 Linux 电脑，传入则使用所选本机（`computer`／`browser` 见下文[屏幕与 Yuki 专用浏览器](#屏幕与-yuki-专用浏览器)）。首次结果与 Yuki 环境一致：派发被接纳后，服务器按原 run 读一次（最多等 4.5 秒），带回这段输出或已退出的状态，结果中的 `cwd` 是实际目录；省略 `cwd` 时在那台电脑的主目录执行，不沿用此前命令的目录。这次读取失败只少了早期输出，不改变已接纳的执行。后续 `read_command`／`control_command` 只认原 run，不能切换设备；普通 Shell 不要求先登记 Work。本机使用 PowerShell 或原 POSIX Shell，支持管道 stdin 与字节游标日志，不宣称已提供完整 PTY/ConPTY。关闭完整访问拒绝新的 Shell、文件、浏览器效果和 stdin，原查询、interrupt/cancel/close 仍可操作。已运行的任意用户脚本需显式取消；开关不撤销进程已经取得的操作系统权限。
 
 本人电脑上的新命令在首次派发前已经离线时，服务器按原执行 ID 记录 `device_offline`、`executed=false`、`pending=false`，所属 Work 可以正常收尾。相同请求只查原执行，重连后仍可读取这份未执行回执。命令写出期间断线或查询原执行时离线，保留已知回执，未确认的结果仍为 `unknown`，不重新启动命令。
 
@@ -312,6 +312,24 @@ python -m pytest tests/integration/test_local_codex_bridge_live.py -q -s
 
 2026-10-23 在 Windows 上以 `codex-cli 0.163.0` 和连接器 `0.1.0` 完成一次真实模型全链路验收：原生审批经内部问题 ID 回答，隔离目录写入和读回各有一条成功命令回执，最终标记与文件内容一致，原执行终态进入原 Work 的 continuation；测试通过，耗时 34.98 秒。9 条重要事件中含 3 条工具回执，其中首次沙盒执行失败、随后精确授权后的写入与读回成功，失败事实仍保留。该次缓存字段未提供，记录为 unknown。测试只归档自己的新原生会话，未停止用户 daemon；这份记录不涵盖生产上线、真实 QQ 投递、Claude 付费执行或其他 OS 的实机服务验收。
 
+
+## 0.10.9 专用隔离环境声明与只读标签页（#865 #893）
+
+协议仍为 5，只加字段。每个实例的目录项多一个 `environment`：`isolation`（`container`、`vm` 或 `none`，
+由连接器读操作系统事实：`/.dockerenv`、`/run/.containerenv`、systemd 容器标记、cgroup、
+CPU hypervisor 标志或 macOS `kern.hv_vmm_present`）、`evidence`、`dedicated` 与
+`fingerprint`（环境 ID 与实例来源的哈希）。`yuki-agent-connector dedicated-environment --enabled true`
+由机主声明这台容器或虚拟机不含本人账号与资料、可以运行别人发起的委派；`status --json` 同时显示
+`isolation` 与 `dedicated_environment`。只有声明专用且 `isolation` 不是 `none` 的实例才能在桌面端
+发布给群成员（见[个人客户端 API · 共享 Agent 实例](../architecture/client-api.md#共享-agent-实例)）。
+在本人电脑上直接运行时报告 `none`：cwd、scope、profile 或命令前缀不构成隔离。旧服务端忽略这个字段；
+旧连接器没有这个字段，其实例不可发布，其余行为不变。
+
+设备 `get_environment` 的结果增 `browser{browser, tabs}`：Yuki 专用 Chrome 已打开的标签页
+（`id`、`url`、`title`、打开它的 `work_id`）。读取时可以接上前一个连接器进程留下的 Chrome，但不会
+启动 Chrome。模型因此能在第一次 `browser` 前选定已有页面，不必先省略 `tab` 失败一次；省略 `tab` 仍只选
+当前 Work 打开的页面，显式选中别的 Work 的页面也不改变它的归属。Yuki 自己环境的 `get_environment`
+同样增 `browser_tabs`。验证见 [#893 实验](../architecture/experiments/agent-os-2026-12-17/c/README.md)。
 
 ## 0.10.8 省略 tab 与已关闭 tab 分开提示（#883）
 

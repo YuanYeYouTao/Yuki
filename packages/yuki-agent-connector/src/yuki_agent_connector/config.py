@@ -95,6 +95,9 @@ class Config:
     token: str
     instances: list[Instance] = field(default_factory=list)
     full_access: bool = False
+    # The owner states this environment (container / VM) holds none of their own
+    # accounts or data and may run delegations other people start (#865).
+    dedicated_environment: bool = False
 
     @classmethod
     def load(cls, path: Path) -> Config:

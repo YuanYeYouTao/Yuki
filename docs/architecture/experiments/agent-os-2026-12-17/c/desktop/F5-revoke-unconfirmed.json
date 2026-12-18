@@ -1,0 +1,28 @@
+{
+  "reads": [
+    "agent-shares",
+    "agent-share-requests",
+    "agent-shares",
+    "agent-share-requests",
+    "agent-shares",
+    "agent-share-requests"
+  ],
+  "commands": [
+    {
+      "action": "stop",
+      "grantId": "e0000000-0000-4000-8000-000000000001",
+      "operationId": "op-running",
+      "requestId": "4b78c57e-0558-45de-99eb-c8116635d996"
+    },
+    {
+      "action": "revoke",
+      "grantId": "e0000000-0000-4000-8000-000000000001",
+      "stop": false,
+      "requestId": "2b25acb5-5150-441d-8114-31f56842c204"
+    }
+  ],
+  "applied": [
+    "4b78c57e-0558-45de-99eb-c8116635d996",
+    "2b25acb5-5150-441d-8114-31f56842c204"
+  ]
+}

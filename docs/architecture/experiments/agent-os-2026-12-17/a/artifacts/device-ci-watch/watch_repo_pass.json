@@ -1,0 +1,39 @@
+{
+ "api_queries": 23,
+ "case": "watch_repo_pass",
+ "command": "gh pr checks 17 --repo example/repo --watch -i 0.2",
+ "connector_execs": 1,
+ "exit": {
+  "exit_code": 0,
+  "status": "succeeded"
+ },
+ "first_result": {
+  "cwd": "<tmp>/test_device_ci_watch_watch_rep0/home",
+  "exit_code": null,
+  "output": "ci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\nci\tpending\thead=a1b2c3\n",
+  "pending": true,
+  "seconds": 4.52,
+  "status": "running"
+ },
+ "git_errors": 0,
+ "signal": {
+  "matched": [
+   {
+    "kind": "owned_run",
+    "run_id": "976349e5-9354-594b-8ce2-a866ad052e4f",
+    "status": "succeeded"
+   }
+  ],
+  "reason": "signal"
+ },
+ "source_revision": "71a4faf30757b8365d7dd21c7e243d965b246145",
+ "status": "passed",
+ "ticks": [
+  {
+   "at": "next_tick",
+   "delivered": 1
+  }
+ ],
+ "uncommitted_src": true,
+ "waited": true
+}

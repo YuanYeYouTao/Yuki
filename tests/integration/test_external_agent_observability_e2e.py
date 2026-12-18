@@ -58,6 +58,8 @@ from yuki.domain.messages import FunctionCallOutput
 
 ARTIFACT = Path(__file__).resolve().parents[2] / "test-results" / "external-agent-observability"
 
+NO_NEXT = "；它不会自己交回下一份结果，wait(run) 按现有终态满足"
+
 
 def write(case: str, facts: dict[str, Any]) -> None:
     ARTIFACT.mkdir(parents=True, exist_ok=True)
@@ -143,14 +145,15 @@ async def test_unknown_and_empty_background_differ_and_late_facts_never_wake(bri
             }
             | {"parent_inputs": parent_inputs, "parent_state": parent_row["state"]},
         )
+        # The executor here declares no follow-up: no next result comes by itself.
         assert "after_result" not in running
         assert running["background"] == "unknown"
         assert codex_card["background"] == "unknown"
         assert empty_card["background"] == {"open": [], "ended": 0}
         assert codex_card["after_result"]["events"] == 0
-        assert codex_card["status_line"] == "Local Codex 已完成"
+        assert codex_card["status_line"] == "Local Codex 已完成" + NO_NEXT
         assert late_codex["after_result"]["events"] == 1
-        assert late_codex["status_line"] == "Local Codex 本轮已完成，之后收到 1 条进展"
+        assert late_codex["status_line"] == "Local Codex 本轮已完成，之后收到 1 条进展" + NO_NEXT
         assert late_codex["background"] == "unknown"
         # The re-sent event is one row; the repeated start is one task; a nested
         # native status is an end receipt, never the record failing.
@@ -158,7 +161,7 @@ async def test_unknown_and_empty_background_differ_and_late_facts_never_wake(bri
         assert late_claude["background"] == {"open": [], "ended": 1}
         assert late_claude["state"] == "completed"
         assert records[claude]["state"] == "completed"
-        assert late_claude["status_line"] == "Local Codex 本轮已完成，之后收到 3 条进展"
+        assert late_claude["status_line"] == "Local Codex 本轮已完成，之后收到 3 条进展" + NO_NEXT
         # O6/O18: one card per result; nothing after the results woke the parent.
         assert parent_inputs == ["worker-result", "worker-result"]
         assert parent_row["state"] == "waiting_external"

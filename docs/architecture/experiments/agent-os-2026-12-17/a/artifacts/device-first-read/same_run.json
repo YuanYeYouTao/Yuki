@@ -1,0 +1,18 @@
+{
+  "case": "same_run",
+  "completion": null,
+  "result": {
+    "admitted": true,
+    "cwd": "/home/owner",
+    "eof": true,
+    "exit_code": 128,
+    "next_cursor": 29,
+    "output": "fatal: not a git repository\n",
+    "pending": false,
+    "request_id": "first-read-case",
+    "run_id": "b0dda8a4-dfdd-5877-ba57-cd1d726f58d0",
+    "shell": "/bin/zsh",
+    "status": "failed"
+  },
+  "row_status": "waiting"
+}

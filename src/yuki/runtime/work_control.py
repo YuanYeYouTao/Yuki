@@ -736,16 +736,8 @@ class WorkControl:
         if self.current is None:
             self.known_effects = []
         else:
-            recent = await self.repository.effect_evidence(
-                self.lease,
-                self.current["id"],
-                limit=64,
-            )
-            unresolved = await self.repository.effect_evidence(
-                self.lease, self.current["id"], only_unresolved=True
-            )
-            self.known_effects = list(
-                {item["effect_key"]: item for item in [*recent, *unresolved]}.values()
+            self.known_effects, _ = await self.repository.effect_window(
+                self.lease, self.current["id"], limit=64
             )
 
     async def reconcile_completed_children(self) -> None:  # noqa: C901
@@ -1286,7 +1278,15 @@ class WorkControl:
             timeline = await delegations.timeline(
                 reader, identity, int(cursor) if cursor else None, limit
             )
-            native = {"card": await delegations.card(reader, identity), "timeline": timeline}
+            held = (
+                self.deployment.external_agents.held_owners
+                if self.deployment.external_agents is not None
+                else None
+            )
+            native = {
+                "card": await delegations.card(reader, identity, held),
+                "timeline": timeline,
+            }
             shown = cursor or any(event.get("result") for event in timeline["events"])
             result = None if shown else await current_record_result(reader, identity)
         return native | ({"result": result} if result is not None else {})

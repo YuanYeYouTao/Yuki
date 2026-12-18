@@ -1,0 +1,155 @@
+{
+ "a_state": "completed",
+ "case": "short_tools-correction-private-bare",
+ "deliveries": {
+  "A 改用 Documents-RED 目录": 1
+ },
+ "extra_requests": 0,
+ "inputs": [
+  {
+   "disposition": "adopted",
+   "event_id": 3,
+   "kind": "message",
+   "state": "consumed",
+   "work": "A"
+  }
+ ],
+ "model_requests": {
+  "A": 11
+ },
+ "seen_by": {
+  "A 改用 Documents-RED 目录": "A"
+ },
+ "segments": {
+  "A 改用 Documents-RED 目录": {
+   "delivery_after_model": 0.051,
+   "execution_right": null,
+   "handle_returned": 0.03,
+   "inbox": 0.016,
+   "model": 0.05,
+   "request_owner": "A",
+   "to_model_request": 0.172,
+   "total_to_first_delivery": 0.273
+  }
+ },
+ "status": "passed",
+ "timeline": [
+  {
+   "kind": "a_arrival",
+   "t": 0.0
+  },
+  {
+   "acquired": true,
+   "conversation": "33748037-c472-495a-9593-9e79393d98d7",
+   "kind": "lease",
+   "t": 0.075
+  },
+  {
+   "entered": 1797518748.2689972,
+   "kind": "request",
+   "model": 0.05,
+   "owner": null,
+   "t": 0.094
+  },
+  {
+   "entered": 1797518748.34966,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "c7e8ef5b-5c93-463d-954c-713ba037b3cd",
+   "t": 0.175
+  },
+  {
+   "entered": 1797518748.587939,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "c7e8ef5b-5c93-463d-954c-713ba037b3cd",
+   "t": 0.413
+  },
+  {
+   "entered": 1797518748.819804,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "c7e8ef5b-5c93-463d-954c-713ba037b3cd",
+   "t": 0.645
+  },
+  {
+   "kind": "arrival",
+   "marker": "A 改用 Documents-RED 目录",
+   "t": 0.72
+  },
+  {
+   "kind": "handled",
+   "marker": "A 改用 Documents-RED 目录",
+   "t": 0.75
+  },
+  {
+   "kind": "seen",
+   "marker": "A 改用 Documents-RED 目录",
+   "owner": "c7e8ef5b-5c93-463d-954c-713ba037b3cd",
+   "t": 0.892
+  },
+  {
+   "entered": 1797518749.0671518,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "c7e8ef5b-5c93-463d-954c-713ba037b3cd",
+   "t": 0.892
+  },
+  {
+   "action": "send_private_msg",
+   "kind": "send",
+   "t": 0.993,
+   "text": "{\"user_id\": 10001, \"message\": [{\"type\": \"text\", \"data\": {\"text\": \"回：A 改用 Documents-RED 目录\"}}]}"
+  },
+  {
+   "entered": 1797518749.195495,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "c7e8ef5b-5c93-463d-954c-713ba037b3cd",
+   "t": 1.021
+  },
+  {
+   "entered": 1797518749.426147,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "c7e8ef5b-5c93-463d-954c-713ba037b3cd",
+   "t": 1.251
+  },
+  {
+   "entered": 1797518749.6805649,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "c7e8ef5b-5c93-463d-954c-713ba037b3cd",
+   "t": 1.506
+  },
+  {
+   "entered": 1797518749.934604,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "c7e8ef5b-5c93-463d-954c-713ba037b3cd",
+   "t": 1.76
+  },
+  {
+   "entered": 1797518750.167739,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "c7e8ef5b-5c93-463d-954c-713ba037b3cd",
+   "t": 1.993
+  },
+  {
+   "entered": 1797518750.406021,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "c7e8ef5b-5c93-463d-954c-713ba037b3cd",
+   "t": 2.231
+  },
+  {
+   "kind": "a_handle_returned",
+   "t": 2.311
+  },
+  {
+   "kind": "observation_ended",
+   "t": 3.311
+  }
+ ]
+}

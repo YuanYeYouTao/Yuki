@@ -103,7 +103,13 @@ def environment_tools() -> tuple[ChatTool, ...]:
             {
                 "command": text,
                 **device,
-                "cwd": text,
+                "cwd": {
+                    "type": "string",
+                    "description": (
+                        "工作目录。省略时 Yuki 环境为 /workspace，本人电脑为那台电脑的主目录；"
+                        "不沿用之前命令的目录，结果中的 cwd 是实际目录。"
+                    ),
+                },
                 "tty": {"type": "boolean"},
                 "on_finish": {
                     "type": "string",
@@ -143,9 +149,10 @@ def environment_tools() -> tuple[ChatTool, ...]:
         ),
         tool(
             "get_environment",
-            "查看 Yuki 自己环境的容量、后台服务、浏览器模式、画面状态、闲置休眠设置、"
-            "整机快照列表与最近一次还原（tools 只列镜像与管理器安装的系统包）；"
-            "给 device 则查看该本人电脑的系统、Shell 与授权。"
+            "查看 Yuki 自己环境的容量、后台服务、浏览器模式与已打开的标签页（browser_tabs）、"
+            "画面状态、闲置休眠设置、整机快照列表与最近一次还原"
+            "（tools 只列镜像与管理器安装的系统包）；"
+            "给 device 则查看该本人电脑的系统、Shell、授权与专用浏览器标签页（browser.tabs）。"
             "本人有哪些电脑、是否在线不在这里，用 get_tasks(agents={})。",
             {**device},
             read=True,
@@ -259,9 +266,9 @@ def environment_tools() -> tuple[ChatTool, ...]:
             "node 或 text=down|up|像素；screenshot 截取页面；close 关闭标签页；"
             "accept_dialog、dismiss_dialog 处理弹窗（prompt 的输入写 text）。"
             "node 用快照中的 [e…] 编号，node_stale 时按附带的新快照重选。"
-            "省略 tab 时只选当前任务最近用过、由它打开的标签页；当前任务还没有时返回 "
-            "tab_not_found 并附全部标签页（id、url、title、所属 work_id），"
-            "要接着看已打开的页面就从中选 tab 再调用，或用 open 新开。"
+            "省略 tab 时只选当前任务最近用过、由它打开的标签页，当前任务还没有时返回 "
+            "tab_not_found 并附全部标签页；要接着看已打开的页面，可先用 get_environment "
+            "读标签页（id、url、title、所属 work_id）再给 tab，或用 open 新开。"
             "下载保存到 /workspace/downloads。",
             {
                 "action": {

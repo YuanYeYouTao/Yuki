@@ -1,0 +1,19 @@
+{
+  "reads": [
+    "agent-shares",
+    "agent-share-requests",
+    "agent-shares",
+    "agent-share-requests"
+  ],
+  "commands": [
+    {
+      "action": "stop",
+      "grantId": "e0000000-0000-4000-8000-000000000001",
+      "operationId": "op-running",
+      "requestId": "d9aa879f-358d-4d60-ae07-8599912c75bc"
+    }
+  ],
+  "applied": [
+    "d9aa879f-358d-4d60-ae07-8599912c75bc"
+  ]
+}

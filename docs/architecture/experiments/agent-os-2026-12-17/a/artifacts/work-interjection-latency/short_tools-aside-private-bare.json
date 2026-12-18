@@ -1,0 +1,175 @@
+{
+ "a_state": "completed",
+ "case": "short_tools-aside-private-bare",
+ "deliveries": {
+  "今天开会吗": 1
+ },
+ "extra_requests": 1,
+ "inputs": [
+  {
+   "disposition": "transferred",
+   "event_id": 3,
+   "kind": "message",
+   "state": "consumed",
+   "work": "A"
+  }
+ ],
+ "model_requests": {
+  "A": 11,
+  "处理尚未答复的直接请求 event:3": 1
+ },
+ "seen_by": {
+  "今天开会吗": "A"
+ },
+ "segments": {
+  "今天开会吗": {
+   "delivery_after_model": 0.038,
+   "execution_right": null,
+   "handle_returned": 0.039,
+   "inbox": 0.026,
+   "model": 0.05,
+   "request_owner": "A",
+   "to_model_request": 0.182,
+   "total_to_first_delivery": 0.271
+  }
+ },
+ "status": "passed",
+ "timeline": [
+  {
+   "kind": "a_arrival",
+   "t": 0.0
+  },
+  {
+   "acquired": true,
+   "conversation": "7d6c9928-8c48-47cd-b1f4-3d6530f1c4e8",
+   "kind": "lease",
+   "t": 0.074
+  },
+  {
+   "entered": 1797518734.3316212,
+   "kind": "request",
+   "model": 0.05,
+   "owner": null,
+   "t": 0.092
+  },
+  {
+   "entered": 1797518734.413033,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "0f92c4ad-3300-4fb8-9bc3-d9a40d114e1a",
+   "t": 0.173
+  },
+  {
+   "entered": 1797518734.650929,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "0f92c4ad-3300-4fb8-9bc3-d9a40d114e1a",
+   "t": 0.411
+  },
+  {
+   "entered": 1797518734.882127,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "0f92c4ad-3300-4fb8-9bc3-d9a40d114e1a",
+   "t": 0.642
+  },
+  {
+   "kind": "arrival",
+   "marker": "今天开会吗",
+   "t": 0.721
+  },
+  {
+   "kind": "handled",
+   "marker": "今天开会吗",
+   "t": 0.761
+  },
+  {
+   "kind": "seen",
+   "marker": "今天开会吗",
+   "owner": "0f92c4ad-3300-4fb8-9bc3-d9a40d114e1a",
+   "t": 0.904
+  },
+  {
+   "entered": 1797518735.1436641,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "0f92c4ad-3300-4fb8-9bc3-d9a40d114e1a",
+   "t": 0.904
+  },
+  {
+   "action": "send_private_msg",
+   "kind": "send",
+   "t": 0.992,
+   "text": "{\"user_id\": 10001, \"message\": [{\"type\": \"text\", \"data\": {\"text\": \"回：今天开会吗\"}}]}"
+  },
+  {
+   "entered": 1797518735.2593348,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "0f92c4ad-3300-4fb8-9bc3-d9a40d114e1a",
+   "t": 1.019
+  },
+  {
+   "entered": 1797518735.49211,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "0f92c4ad-3300-4fb8-9bc3-d9a40d114e1a",
+   "t": 1.252
+  },
+  {
+   "entered": 1797518735.723509,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "0f92c4ad-3300-4fb8-9bc3-d9a40d114e1a",
+   "t": 1.484
+  },
+  {
+   "entered": 1797518735.959115,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "0f92c4ad-3300-4fb8-9bc3-d9a40d114e1a",
+   "t": 1.719
+  },
+  {
+   "entered": 1797518736.195961,
+   "kind": "request",
+   "model": 0.2,
+   "owner": "0f92c4ad-3300-4fb8-9bc3-d9a40d114e1a",
+   "t": 1.956
+  },
+  {
+   "entered": 1797518736.428533,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "0f92c4ad-3300-4fb8-9bc3-d9a40d114e1a",
+   "t": 2.189
+  },
+  {
+   "kind": "a_handle_returned",
+   "t": 2.273
+  },
+  {
+   "acquired": true,
+   "conversation": "7d6c9928-8c48-47cd-b1f4-3d6530f1c4e8",
+   "kind": "lease",
+   "t": 2.321
+  },
+  {
+   "acquired": true,
+   "conversation": "7d6c9928-8c48-47cd-b1f4-3d6530f1c4e8",
+   "kind": "lease",
+   "t": 2.334
+  },
+  {
+   "entered": 1797518736.608208,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "5f927d36-4a46-40aa-a3ae-d27a91998d20",
+   "t": 2.368
+  },
+  {
+   "kind": "observation_ended",
+   "t": 3.273
+  }
+ ]
+}

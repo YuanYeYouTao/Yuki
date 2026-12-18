@@ -3,7 +3,7 @@
 import re
 from pathlib import Path
 
-CLIENT_API_REVISION = 17
+CLIENT_API_REVISION = 18
 
 
 def _build_revision() -> str | None:

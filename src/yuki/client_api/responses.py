@@ -447,3 +447,138 @@ class NativeAnswerReceipt(PublicProjection):
 
 class DelegationPage(PublicProjection):
     delegations: list[Work]
+
+
+# ---- shared agent instances (#865 #866, Client API 18) ----------------------------------
+
+
+class AgentShareScope(PublicProjection):
+    write_paths: list[str]
+    network: bool
+    commands: list[str]
+
+
+class AgentShareEnvironment(PublicProjection):
+    isolation: Literal["container", "vm"]
+    fingerprint: str
+
+
+class AgentShareGroup(PublicProjection):
+    space_binding_id: str
+    # None once the group's binding is gone.
+    platform: str | None
+    external_id: str | None
+
+
+class AgentSharePerson(PublicProjection):
+    person_id: str
+    name: str | None
+
+
+class AgentShareOperation(PublicProjection):
+    """A run on the owner's instance: its receipt only, never the brief."""
+
+    operation_id: str
+    action: str
+    created_at: str
+    pending: bool | None
+    status: str | None
+    executed: bool | None
+    detached: bool
+
+
+class AgentShareBase(PublicProjection):
+    id: str
+    label: str
+    state: Literal["active", "revoked", "device_revoked", "instance_removed", "environment_changed"]
+    scope: AgentShareScope
+    environment: AgentShareEnvironment
+    group: AgentShareGroup
+    created_at: str
+    revoked_at: str | None
+
+
+class PublishedAgentShare(AgentShareBase):
+    instance_id: str
+    grantee: AgentSharePerson
+    operations: list[AgentShareOperation]
+
+
+class ReceivedAgentShare(AgentShareBase):
+    provider: str | None
+
+
+class ShareableDevice(PublicProjection):
+    id: str
+    label: str
+
+
+class ShareableInstance(PublicProjection):
+    instance_id: str
+    label: str | None
+    driver: str | None
+    device: ShareableDevice
+    # What the connector declared (isolation, evidence, dedicated, fingerprint).
+    environment: dict[str, JsonValue] | None
+    shareable: bool
+
+
+class ShareGroupMembers(PublicProjection):
+    space_binding_id: str
+    platform: str
+    external_id: str
+    members: list[AgentSharePerson]
+
+
+class AgentShareOverview(PublicProjection):
+    published: list[PublishedAgentShare]
+    received: list[ReceivedAgentShare]
+    instances: list[ShareableInstance]
+    groups: list[ShareGroupMembers]
+
+
+class AgentShareStopReceipt(PublicProjection):
+    """A native cancel was requested; what happened is the original run's receipt."""
+
+    operation_id: str
+    cancel_operation_id: str | None
+    status: str | None
+    error: JsonValue = None
+
+
+class AgentShareAnswerReceipt(PublicProjection):
+    permission_id: str
+    operation_id: str
+    status: str
+    error: JsonValue = None
+
+
+class AgentShareRevocation(PublishedAgentShare):
+    told_records: int
+    denied: list[AgentShareAnswerReceipt]
+    stopped: list[AgentShareStopReceipt]
+
+
+class AgentShareStop(PublicProjection):
+    grant_id: str
+    stopped: list[AgentShareStopReceipt]
+
+
+class AgentShareRequest(PublicProjection):
+    """A resource approval on the owner's shared run: only what the decision needs."""
+
+    permission_id: str
+    grant_id: str
+    grant_label: str
+    grantee: str | None
+    # An approval is always raised by one of the grantee's operations.
+    operation_id: str
+    tool: str | None
+    # The native request and its own options as the connector sent them (may be null).
+    request: JsonValue
+    options: JsonValue
+    received_at: str
+
+
+class AgentShareRequests(PublicProjection):
+    requests: list[AgentShareRequest]

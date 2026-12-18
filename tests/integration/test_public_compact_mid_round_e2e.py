@@ -75,7 +75,7 @@ from yuki.runtime.work_session import WorkSession
 # Set from the measured fixed prefix (tests/support/compact_trigger.py) before each test.
 TRIGGER = 0
 # The seeded public history; the next turn starts just below the trigger.
-HISTORY = "HISTORY_FACT shared earlier discussion; " * 850
+HISTORY = "HISTORY_FACT shared earlier discussion; " * 830
 ROUND = "round detail; " * 300
 PUBLIC_CHECKPOINT = "PUBLIC_CHECKPOINT: the earlier shared discussion is summarised."
 EXECUTION_CHECKPOINT = "EXECUTION_CHECKPOINT: parts delivered so far."

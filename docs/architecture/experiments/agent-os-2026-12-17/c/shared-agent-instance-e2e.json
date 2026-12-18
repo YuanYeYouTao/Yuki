@@ -1,0 +1,221 @@
+{
+  "cases": {
+    "S1": {
+      "A_in_G": {
+        "own_instances": 2,
+        "shared": []
+      },
+      "B_in_G": {
+        "own_instances": 1,
+        "shared": [
+          {
+            "allowed": [
+              "delegate"
+            ],
+            "keys": [
+              "agent",
+              "allowed",
+              "driver",
+              "online",
+              "provider",
+              "scope",
+              "shared_name",
+              "state"
+            ],
+            "online": true,
+            "state": "active"
+          }
+        ]
+      },
+      "B_in_G2": {
+        "own_instances": 1,
+        "shared": []
+      },
+      "C_in_G": {
+        "own_instances": 0,
+        "shared": []
+      }
+    },
+    "S10": {
+      "cancel_written": 3,
+      "card_says_revoked": true,
+      "denied_permissions": 2,
+      "deny_written": 2,
+      "late_record_state": "completed",
+      "late_text_forwarded": false,
+      "late_text_in_timeline": false,
+      "new_input_after_revoke": "share_revoked",
+      "new_start_after_revoke": "share_revoked",
+      "old_record_input_after_regrant": "share_revoked",
+      "old_record_state_after_regrant": "completed",
+      "old_reference_after_regrant": "share_revoked",
+      "owner_requests_after_revoke": 0,
+      "parent_told_kinds": [
+        "None",
+        "external_agent_share_ended"
+      ],
+      "pending_denied": 2,
+      "regrant_state": "active",
+      "revocation_says_stopped": false,
+      "revoke_state": "revoked",
+      "revoke_status": 200,
+      "stop_requested": 3,
+      "timeline_marks_revocation": true,
+      "told_records": 3,
+      "unsent_prompt_written": false,
+      "unsent_receipt": {
+        "admitted": false,
+        "error": "source_or_connection_changed_before_dispatch",
+        "executed": false,
+        "pending": false
+      },
+      "unsent_record_state": "failed"
+    },
+    "S11": {
+      "after_environment_replaced": "environment_changed",
+      "after_rename": "active",
+      "prompts_written_after_replace": 0,
+      "start_after_replaced": "share_environment_changed",
+      "start_while_offline": {
+        "error": null,
+        "ok": true,
+        "operations": 0,
+        "record_state": "failed"
+      },
+      "while_offline": "active"
+    },
+    "S12": {
+      "actor_is_grantee": true,
+      "grant_recorded": true
+    },
+    "S13": {
+      "cancel_written": 3,
+      "denied_permissions": 2,
+      "deny_written": 2,
+      "owner_requests_after_revoke": 0,
+      "pending_denied": 2,
+      "revoke_status": 200,
+      "stop_requested": 3
+    },
+    "S14": {
+      "answerable_after": [],
+      "card_withheld": [
+        "share_revoked"
+      ],
+      "cards_told": 1,
+      "grantee_wait_ok": true,
+      "pending_question_answerable": [],
+      "pending_question_record_state": "waiting_external",
+      "pre_question_state": "waiting_user",
+      "record_state": "waiting_external",
+      "text_forwarded": false
+    },
+    "S15": {
+      "live_records": [
+        "SEARCH external_agent_operations USING COVERING INDEX ix_external_agent_operations_grant (<expr>=?)",
+        "SEARCH runtime_work USING INDEX sqlite_autoindex_runtime_work_1 (id=?)"
+      ],
+      "owner_approvals": [
+        "SEARCH external_agent_operations USING COVERING INDEX ix_external_agent_operations_grant (<expr>=?)",
+        "SEARCH runtime_work USING INDEX sqlite_autoindex_runtime_work_1 (id=?)"
+      ],
+      "owner_view_and_stop": [
+        "SEARCH external_agent_operations USING INDEX ix_external_agent_operations_grant (<expr>=?)"
+      ]
+    },
+    "S16": {
+      "after_revoke": "Codex 已完成；机主已撤销这项共享：不接受新输入，之后到达的结果正文和提问都不转交；它不会自己交回下一份结果，wait(run) 按现有终态满足",
+      "before_revoke": "Codex 已完成；已读这份结果后 wait(run) 等它自己交回的下一份结果"
+    },
+    "S2": {
+      "grantee_sees_owner_instances": [],
+      "grantee_sees_received": [
+        "active"
+      ],
+      "group_members_listed": [
+        "A",
+        "B",
+        "C"
+      ],
+      "host_publish": "share_environment_not_isolated",
+      "non_owner_publish": "not_found",
+      "replay_same_grant": true,
+      "shareable": {
+        "dedicated_container": true,
+        "host": false
+      }
+    },
+    "S3": {
+      "narrowed_scope": [
+        "/srv/project/docs"
+      ],
+      "own_instance_scope_full_access": true,
+      "refusals": {
+        "cwd": "share_new_delegation_only",
+        "fork": "share_new_delegation_only",
+        "model": "share_new_delegation_only",
+        "observe": "share_new_delegation_only",
+        "session": "share_new_delegation_only",
+        "wider_scope": "share_scope_exceeds"
+      },
+      "shared_scope_is_published": true
+    },
+    "S4": {
+      "other_group": "external_agent_not_found",
+      "other_member": "external_agent_not_found"
+    },
+    "S5": {
+      "prompt_is_brief_only": true,
+      "prompt_keys": [
+        "prompt",
+        "scope"
+      ]
+    },
+    "S6": {
+      "grantee_card_names_owner_approval": true,
+      "grantee_desktop_answer": "resource_approval_owner_only",
+      "grantee_tool_answer": "resource_approval_owner_only",
+      "grantee_wait_ok": true,
+      "other_member_answer": "not_found",
+      "other_member_list": [],
+      "owner_answer_status": 200,
+      "owner_list": [
+        {
+          "grantee": "test-10002",
+          "request": {
+            "command": "pytest -q"
+          },
+          "tool": "Bash"
+        }
+      ],
+      "owner_second_answer": "request_already_answered",
+      "parent_inputs_after_approval_request": 0,
+      "record_after_answer": "waiting_external",
+      "record_reason": "resource_owner_approval",
+      "record_state": "waiting_external",
+      "responds_written": 1
+    },
+    "S7": {
+      "card_pending_type": "question",
+      "grantee_answer_ok": true,
+      "owner_requests_after_question": 0,
+      "parent_woken_state": "queued",
+      "responds_written": 2
+    },
+    "S8": {
+      "list_by_instance": "external_agent_not_found",
+      "list_by_share_reference": "external_agent_not_found"
+    },
+    "S9": {
+      "children_of_one_work": 3,
+      "owner_own_pending_answer_at": [
+        "yuki_or_user"
+      ],
+      "owner_own_scope_full_access": true
+    },
+    "result": {
+      "parent_result_has_text": true,
+      "record_state": "completed"
+    }
+  }
+}

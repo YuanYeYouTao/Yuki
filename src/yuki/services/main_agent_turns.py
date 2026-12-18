@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.admin.models import RuntimeConfigSnapshot
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
-from yuki.conversation.frozen_fragments import FrozenFragments
+from yuki.conversation.frozen_fragments import EventFragment, FrozenFragments
 from yuki.conversation.initiative_sources import source_revision
 from yuki.conversation.ordinary_admission import (
     OrdinaryAdmissionConflict,
@@ -28,6 +28,7 @@ from yuki.domain.messages import ChatMessage, InboundMessage
 from yuki.event_prompt import ChatEventPromptRenderer
 from yuki.persistence.database import Database
 from yuki.persistence.event_repository import EventLedgerRepository
+from yuki.persistence.repository_records import EventRecord
 from yuki.runtime.activation_tasks import ActivationTasks
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_activation import current_work_control
@@ -184,6 +185,9 @@ class MainAgentTurnService:
                 observed.selected_summary_coverage,
                 max(observed.visible_event_ids, default=0),
             )
+            # Rows the watermark passed that this activation already knows (its own
+            # lines) and has not published: they wait for the next row it shows.
+            unpublished: tuple[EventRecord, ...] = ()
 
             async def commit_projection() -> None:  # noqa: C901, PLR0912
                 nonlocal projection_closed
@@ -196,19 +200,7 @@ class MainAgentTurnService:
                         raise HistorySourceChangedError(ordinary_source_guard.version)
                 if sequence.origin is not DispatchOrigin.COMPOSED_INITIAL or projection_closed:
                     return
-                approved_initial = composition.messages
-                if sequence.layout_public_initial is not None:
-                    valid_layout = sequence.layout_public_initial == composition.messages
-                    expected = (
-                        *composition.messages[:-1],
-                        *sequence.layout_host_initial,
-                        composition.messages[-1],
-                        *sequence.layout_current_inputs,
-                    )
-                    valid_layout = valid_layout and sequence.messages[: len(expected)] == expected
-                else:
-                    valid_layout = sequence.messages[: len(approved_initial)] == approved_initial
-                if not valid_layout:
+                if not sequence.matches_public(composition.messages, with_trigger=True):
                     projection_closed = True
                     return
                 # Shared history freezes only admitted canonical chat events.
@@ -292,7 +284,7 @@ class MainAgentTurnService:
             async def observation_boundary(known: frozenset[int]) -> ContextBoundary | None:  # noqa: C901
                 # This reader runs only when the original loop already has a next
                 # request to make. It neither wakes a Work nor refreshes its prefix.
-                nonlocal observation_watermark
+                nonlocal observation_watermark, unpublished
                 ledger = EventLedgerRepository(repository.database)
                 current_version, rows = await ledger.read_scope_delta(
                     version.scope, after_event_id=observation_watermark
@@ -354,12 +346,28 @@ class MainAgentTurnService:
                     self_name=context.history_self_name, timezone=context.history_timezone
                 )
                 # Individual event fragments preserve arrival order when directed
-                # inputs and ordinary group observations interleave.
-                delta = tuple(
-                    (ids, replace(message, role="user"))
-                    for row in fresh
-                    for _, ids, message in renderer.main_agent_history((row,))
-                )
+                # inputs and ordinary group observations interleave. Only fresh rows
+                # join the chain; the rows it already knows are still published in
+                # event order, grouped as a Main renders them, right before the next
+                # fresh row. Known rows after the last fresh one wait.
+                shown = {row.id for row in fresh}
+                delta: list[EventFragment] = []
+                grouped: list[EventFragment] = []
+                individual: list[EventFragment] = []
+                waiting = list(unpublished)
+                for row in rows:
+                    if row.id not in shown:
+                        waiting.append(row)
+                        continue
+                    batches, singles = renderer.main_agent_history_views(waiting)
+                    grouped.extend((ids, message) for _, ids, message in batches)
+                    individual.extend((ids, message) for _, ids, message in singles)
+                    waiting = []
+                    for _, ids, message in renderer.main_agent_history((row,)):
+                        fragment = (ids, replace(message, role="user"))
+                        delta.append(fragment)
+                        grouped.append(fragment)
+                        individual.append(fragment)
                 rendered_event_ids = {event_id for ids, _ in delta for event_id in ids}
                 ordinary_candidates = tuple(
                     candidate
@@ -381,7 +389,7 @@ class MainAgentTurnService:
                     # Without any published head this activation's own window
                     # (history plus the pure trigger) is the bootstrap base.
                     old = previous.fragments if previous is not None else fragments
-                    selected = old.extend_history(delta, delta)
+                    selected = old.extend_history(tuple(grouped), tuple(individual))
                     control = current_work_control.get()
                     if (
                         business_inputs
@@ -467,10 +475,11 @@ class MainAgentTurnService:
                             control.session.source_revision = original_revision
 
                     def finalize() -> None:
-                        nonlocal committed, observation_watermark
+                        nonlocal committed, observation_watermark, unpublished
                         assert snapshot is not None
                         prepared.committed = snapshot
                         observation_watermark = max(selected_event_ids)
+                        unpublished = tuple(waiting)
                         committed = True
 
                     return PreparedContextBoundary(publish, stage, rollback, finalize)
@@ -496,7 +505,7 @@ class MainAgentTurnService:
                     committed_inputs.clear()
 
                 return ContextBoundary(
-                    delta,
+                    tuple(delta),
                     commit_boundary,
                     prepare_boundary,
                     ordinary_candidates,

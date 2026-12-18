@@ -1,0 +1,106 @@
+{
+ "a_state": "completed",
+ "case": "long_request-aside-private-reply_to",
+ "deliveries": {
+  "今天开会吗": 1
+ },
+ "extra_requests": 0,
+ "inputs": [
+  {
+   "disposition": "answered",
+   "event_id": 3,
+   "kind": "message",
+   "state": "consumed",
+   "work": "A"
+  }
+ ],
+ "model_requests": {
+  "A": 4
+ },
+ "seen_by": {
+  "今天开会吗": "A"
+ },
+ "segments": {
+  "今天开会吗": {
+   "delivery_after_model": 0.045,
+   "execution_right": null,
+   "handle_returned": 0.026,
+   "inbox": 0.017,
+   "model": 0.05,
+   "request_owner": "A",
+   "to_model_request": 1.366,
+   "total_to_first_delivery": 1.461
+  }
+ },
+ "status": "passed",
+ "timeline": [
+  {
+   "kind": "a_arrival",
+   "t": 0.0
+  },
+  {
+   "acquired": true,
+   "conversation": "61531141-12cf-4cfb-8f31-486e574760bb",
+   "kind": "lease",
+   "t": 0.159
+  },
+  {
+   "entered": 1797518708.878737,
+   "kind": "request",
+   "model": 0.05,
+   "owner": null,
+   "t": 0.176
+  },
+  {
+   "entered": 1797518708.960819,
+   "kind": "request",
+   "model": 1.6,
+   "owner": "49a36c7b-c899-4c52-a970-ed38963eebdf",
+   "t": 0.258
+  },
+  {
+   "kind": "arrival",
+   "marker": "今天开会吗",
+   "t": 0.559
+  },
+  {
+   "kind": "handled",
+   "marker": "今天开会吗",
+   "t": 0.586
+  },
+  {
+   "kind": "seen",
+   "marker": "今天开会吗",
+   "owner": "49a36c7b-c899-4c52-a970-ed38963eebdf",
+   "t": 1.926
+  },
+  {
+   "entered": 1797518710.6283782,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "49a36c7b-c899-4c52-a970-ed38963eebdf",
+   "t": 1.926
+  },
+  {
+   "action": "send_private_msg",
+   "kind": "send",
+   "t": 2.02,
+   "text": "{\"user_id\": 10001, \"message\": [{\"type\": \"reply\", \"data\": {\"id\": \"aside-0\"}}, {\"type\": \"text\", \"data\": {\"text\": \"回：今天开会吗\"}}]}"
+  },
+  {
+   "entered": 1797518710.75182,
+   "kind": "request",
+   "model": 0.05,
+   "owner": "49a36c7b-c899-4c52-a970-ed38963eebdf",
+   "t": 2.049
+  },
+  {
+   "kind": "a_handle_returned",
+   "t": 2.125
+  },
+  {
+   "kind": "observation_ended",
+   "t": 3.127
+  }
+ ]
+}

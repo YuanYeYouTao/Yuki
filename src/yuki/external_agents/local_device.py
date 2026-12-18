@@ -31,6 +31,11 @@ if TYPE_CHECKING:
     from yuki.external_agents.transport import DeviceConnection
 
 
+FIRST_RESULT_SECONDS = 4.5
+# What the exec answer itself established; the first read reports later facts only.
+ADMISSION = ("run_id", "request_id", "admitted", "shell", "cwd")
+
+
 def terminal_target(row: SandboxTaskRunModel) -> dict[str, Any] | None:
     return cast(dict[str, Any] | None, json.loads(row.source_json).get("terminal_target"))
 
@@ -380,6 +385,39 @@ class LocalDeviceService:
             return self.unknown(row, "original_terminal_not_confirmed")
         if result.get("run_id") not in (None, row.run_id):
             raise ValueError("local_terminal_run_mismatch")
+        if (
+            connection is not None
+            and command["action"] == "exec"
+            and result.get("admitted") is True
+            and result.get("pending")
+        ):
+            # run_command's own contract on both computers: about 5 s of output, or the
+            # exit, with the first result (the Manager waits 4.5 s). An early error, such
+            # as a watcher started outside its repository, is seen before any wait.
+            first = {
+                "type": "command",
+                "resource": "terminal",
+                "action": "read",
+                "id": f"terminal-first-read:{request_id}",
+                "run_id": row.run_id,
+                "arguments": {"wait_seconds": FIRST_RESULT_SECONDS},
+            }
+            try:
+                observed = await connection.request(first)
+            except (DeviceOffline, OSError):
+                observed = {}
+            if observed.get("run_id") not in (None, row.run_id):
+                raise ValueError("local_terminal_run_mismatch")
+            if observed.get("run_id") == row.run_id:
+                # A report on this run: its later status and output. The admission's own
+                # facts stay the exec's.
+                result = {
+                    **result,
+                    **observed,
+                    **{key: result[key] for key in ADMISSION if key in result},
+                }
+            # Otherwise (offline, refused, unconfirmed) only this observation is lost; the
+            # admitted run stands as admitted.
         error = result.get("error")
         if error and (
             result.get("executed") is False

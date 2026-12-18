@@ -123,8 +123,17 @@ async def test_main_gemini_continues_after_send_without_repeating_its_ledger_ech
         assert sent_text not in _plain_text(wire[1])
         assert continuation[-1]["role"] == "user"
         saved = await _saved(database)
-        assert sent_text not in saved.payload_json
-        if interleaved_events != "none":
+        items = json.loads(saved.payload_json)
+        own = [item for item in items if sent_text in item["message"]["content"]]
+        # Public history keeps event order (#901): with nothing observed after it the
+        # own line waits for the next Main; otherwise the boundary publishes it once,
+        # as the assistant line a Main renders, ahead of what it observed after it.
+        if interleaved_events == "none":
+            assert own == []
+        else:
+            assert [item["message"]["role"] for item in own] == ["assistant"]
+            order = [event_id for item in items for event_id in item["event_ids"]]
+            assert order == sorted(order), order
             record = await EventLedgerRepository(database).get_event(interleaved[1])
             original = ChatEventPromptRenderer(self_name="Yuki").reference_message(record)
             assert original.role == "assistant"

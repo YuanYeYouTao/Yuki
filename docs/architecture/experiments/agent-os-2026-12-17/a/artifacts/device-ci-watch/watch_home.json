@@ -1,0 +1,24 @@
+{
+ "api_queries": 0,
+ "case": "watch_home",
+ "command": "gh pr checks 17 --watch -i 0.2",
+ "connector_execs": 1,
+ "exit": {
+  "exit_code": 1,
+  "status": "failed"
+ },
+ "first_result": {
+  "cwd": "<tmp>/test_device_ci_watch_watch_hom0/home",
+  "exit_code": 1,
+  "output": "failed to run git: fatal: not a git repository (or any of the parent directories): .git\n",
+  "pending": false,
+  "seconds": 0.68,
+  "status": "failed"
+ },
+ "git_errors": 1,
+ "source_revision": "71a4faf30757b8365d7dd21c7e243d965b246145",
+ "status": "passed",
+ "ticks": [],
+ "uncommitted_src": true,
+ "waited": false
+}

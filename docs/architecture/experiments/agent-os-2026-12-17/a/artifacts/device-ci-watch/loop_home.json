@@ -1,0 +1,34 @@
+{
+ "api_queries": 0,
+ "cancel": "cancelled",
+ "case": "loop_home",
+ "command": "while true; do out=$(gh pr checks 17 2>&1); echo \"$out\"; case \"$out\" in *\"\tpass\"*) exit 0;; *\"\tfail\"*) exit 1;; esac; sleep 1; done",
+ "connector_execs": 1,
+ "first_result": {
+  "cwd": "<tmp>/test_device_ci_watch_loop_home0/home",
+  "exit_code": null,
+  "output": "failed to run git: fatal: not a git repository (or any of the parent directories): .git\nfailed to run git: fatal: not a git repository (or any of the parent directories): .git\nfailed to run git: fatal: not a git repository (or any of the parent directories): .git\nfailed to run git: fatal: not a git repository (or any of the parent directories): .git\n",
+  "pending": true,
+  "seconds": 4.52,
+  "status": "running"
+ },
+ "git_errors": 6,
+ "signal": {
+  "matched": [],
+  "reason": "deadline"
+ },
+ "source_revision": "71a4faf30757b8365d7dd21c7e243d965b246145",
+ "status": "passed",
+ "ticks": [
+  {
+   "at": "next_tick",
+   "delivered": 0
+  },
+  {
+   "at": "deadline",
+   "delivered": 1
+  }
+ ],
+ "uncommitted_src": true,
+ "waited": true
+}

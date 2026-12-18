@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 from uuid import uuid4
@@ -45,6 +45,45 @@ class TranscriptRequest:
     layout_public_initial: tuple[ChatMessage, ...] | None = None
     layout_host_initial: tuple[ChatMessage, ...] = ()
     layout_current_inputs: tuple[ChatMessage, ...] = ()
+    layout_fork: tuple[int, ...] | None = None
+
+    def matches_public(self, public: tuple[ChatMessage, ...], *, with_trigger: bool) -> bool:
+        """Check the admitted logical composition and its exact Host splice."""
+        source = self.layout_public_initial
+        if source is None:
+            return self.messages[: len(public)] == public
+        if (source if with_trigger else source[:-1]) != public:
+            return False
+        expected = initial_order(
+            source, self.layout_host_initial, self.layout_current_inputs, self.layout_fork
+        )
+        return self.messages[: len(expected)] == expected
+
+
+def initial_order(
+    public: tuple[ChatMessage, ...],
+    host: tuple[ChatMessage, ...],
+    inputs: tuple[ChatMessage, ...],
+    fork: tuple[int, ...] | None,
+) -> tuple[ChatMessage, ...]:
+    if fork is None:
+        return (*public[:-1], *host, public[-1], *inputs)
+    # Each position is the number of logical public items before one stable
+    # Host block. Only the private rendering keeps the earlier public marker.
+    history = list(public[:-1])
+    for i in range(len(history) - 1, -1, -1):
+        if history[i].cache_breakpoint:
+            history[i] = replace(history[i], cache_breakpoint=False)
+        if i < fork[0] and history[i].role == "user":
+            history[i] = replace(history[i], cache_breakpoint=True)
+            break
+    ordered: list[ChatMessage] = []
+    cursor = 0
+    for i, position in enumerate(fork):
+        ordered.extend(history[cursor:position])
+        ordered.append(host[i])
+        cursor = position
+    return (*ordered, *history[cursor:], *host[len(fork) :], public[-1], *inputs)
 
 
 _DISPATCH_REQUEST: ContextVar[TranscriptRequest | None] = ContextVar(
@@ -126,6 +165,7 @@ def validating_request(request: TranscriptRequest) -> Iterator[None]:
 class TurnTranscript:
     def __init__(self, messages: tuple[ChatMessage, ...]) -> None:
         self.chain_id = uuid4().hex
+        self._layout_fork: tuple[int, ...] | None = None
         self._layout_public_initial: tuple[ChatMessage, ...] | None = None
         self._layout_host_initial: tuple[ChatMessage, ...] = ()
         self._layout_current_inputs: tuple[ChatMessage, ...] = ()
@@ -138,13 +178,16 @@ class TurnTranscript:
         public: tuple[ChatMessage, ...],
         host: tuple[ChatMessage, ...],
         current_inputs: tuple[ChatMessage, ...],
+        *,
+        fork: tuple[int, ...] | None = None,
     ) -> None:
         if self.continuation is not None or self._layout_public_initial is not None:
             raise ValueError("initial_layout_already_frozen")
         self._layout_public_initial = public
         self._layout_host_initial = host
         self._layout_current_inputs = current_inputs
-        self._entries[:] = [*public[:-1], *host, public[-1], *current_inputs]
+        self._layout_fork = fork
+        self._entries[:] = initial_order(public, host, current_inputs, fork)
 
     @property
     def continuation(self) -> ProviderContinuation | None:
@@ -165,6 +208,7 @@ class TurnTranscript:
         result = TurnTranscript(())
         result.chain_id = self.chain_id
         result._entries = deepcopy(self._entries[:boundary])
+        result._layout_fork = self._layout_fork
         result._layout_public_initial = self._layout_public_initial
         result._layout_host_initial = self._layout_host_initial
         result._layout_current_inputs = self._layout_current_inputs
@@ -226,6 +270,7 @@ class TurnTranscript:
                 continuation=None,
                 items=(),
                 layout_public_initial=self._layout_public_initial,
+                layout_fork=self._layout_fork,
                 layout_host_initial=self._layout_host_initial,
                 layout_current_inputs=self._layout_current_inputs,
             )
@@ -234,6 +279,7 @@ class TurnTranscript:
                 item for item in self._entries[: checkpoints[0]] if isinstance(item, ChatMessage)
             ),
             layout_public_initial=self._layout_public_initial,
+            layout_fork=self._layout_fork,
             layout_host_initial=self._layout_host_initial,
             layout_current_inputs=self._layout_current_inputs,
             continuation=self.continuation,

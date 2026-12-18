@@ -1,0 +1,19 @@
+{
+  "reads": [
+    "agent-shares",
+    "agent-share-requests",
+    "agent-shares",
+    "agent-share-requests"
+  ],
+  "commands": [
+    {
+      "action": "revoke",
+      "grantId": "e0000000-0000-4000-8000-000000000001",
+      "stop": true,
+      "requestId": "ada7b3eb-b565-45ca-8356-965df83a948e"
+    }
+  ],
+  "applied": [
+    "ada7b3eb-b565-45ca-8356-965df83a948e"
+  ]
+}

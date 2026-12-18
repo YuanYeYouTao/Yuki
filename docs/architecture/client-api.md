@@ -45,7 +45,8 @@ Client API revision 7 退出 `/client/v1/executors`、`/executor/v1` 和 `local_
 
 ## 角色资料与单 SOUL
 
-`GET /meta` 公开当前角色名称、API revision `17` 和实际能力声明，不推断未实现的客户端功能。
+`GET /meta` 公开当前角色名称、API revision `18` 和实际能力声明，不推断未实现的客户端功能。
+revision 18 增加[共享 Agent 实例](#共享-agent-实例)：`GET /agent-shares`、`POST /agent-shares`、`POST /agent-shares/{id}/revoke`、`POST /agent-shares/{id}/stop`、`GET /agent-shares/requests` 与 `POST /agent-shares/requests/{permission_id}/answer`；委派卡片 `pending[].answer_at` 增 `resource_owner`。旧 Desktop 不显示这些入口，其余合同不变。
 revision 17 增加 `connector_protocol`，即 Bot 能说的最高设备协议；可接受的下限见 `GET /agents/v1/devices` 的 `min_connector_protocol`。镜像构建时将 OCI 标签使用的完整提交写入安装包，
 `server_revision` 读取该记录。未标记的部署和源码运行返回 null。客户端不能只凭 `server_version` 相同就认定是同一构建，也不能据此推断部署权限。
 revision 16 新增个人 Work 移动、位置变化及原请求的多目标与待处理输入投影。
@@ -386,3 +387,14 @@ ACP 只把已确认属于该请求的出站作为 live 输出。取消按原事�
 个人 API 的 me、home、events、activity、Work、request、upload、pair 和 link-code 使用真实投影的响应模型；保留现有公开扩展字段，不因类型收敛静默删字段。新增可选输入与只读路由延续原请求与响应语义；revision 7 的破坏性变化仅为退出旧 LocalExecutor 活 API。
 
 `python -m tests.support.desktop_reference_server --root DIR --state-file FILE` 仅为临时隔离测试：装配原 ApplicationContainer、SQLite、App/Work/Social、个人与 connector HTTP 路由，模型出口采用脚本化 provider，不访问付费模型或生产。旧 soul_reference_server 保持原入口。测试 state 中 artifact_id/artifact_version 来自真不可变快照与已成功 Social 发送，授权只属于 fixture 原 Person。`POST /__test/work` 在该隔离 Person 原事件下沿 WorkRepository 接纳、Social 发送问题并转 waiting_user，供真实输入、取消与跨设备回执联调；这些测试控制不进入正式应用。
+
+## 共享 Agent 实例
+
+机主（设备所属 Person）可以把自己连接器上一个**运行在专用隔离环境**的实例发布给某个群里的某个 Person（#864、#865、#866）。被授权人只获得「在该群新建委派」这一项资格，不获得设备、其他实例、原生会话、历史、模型选择、工作目录或资源审批。
+
+- 可发布条件：连接器在目录里为该实例声明 `environment`，`isolation` 是 `container` 或 `vm`（由连接器从操作系统读取），且机主用 `yuki-agent-connector dedicated-environment --enabled true` 声明该环境专用。本机直接运行（`isolation: none`）的实例不能发布，cwd、scope、profile 或命令前缀都不算隔离。
+- `GET /agent-shares`：`published`（本人发布的授权，含 `state`、范围、目标群、被授权人、本人资源上的原操作回执）、`received`（他人授予本人的授权）、`instances`（本人实例及连接器声明的环境、是否可发布）、`groups`（本人被观察到的群及其中被观察到的成员）。
+- `POST /agent-shares`：`request_id`、`instance_id`、`space_binding_id`、`grantee_person_id`、`label`、`scope{write_paths, network, commands}`。机主与被授权人都须是该群的已观察成员；同一 `request_id` 重放返回原授权。授权记录发布时的环境指纹与范围，之后不会随实例配置扩大。
+- 授权状态在每次新效果处按事实重读：`active`，或 `revoked`、`device_revoked`、`instance_removed`、`environment_changed`。改名、短暂离线不改变状态；环境指纹变化（换容器/虚拟机、改实例来源）即失效，需要重新发布，旧委派不会复活。
+- `POST /agent-shares/{id}/revoke`（`stop` 可选）：立即停止新输入；已登记未写出的输入不再派发，回执记 `executed: false`；本授权下的待审批请求以 deny 回答；每个仍在进行的委派向其父 Work 发一次 `external_agent_share_ended` 通知。`stop: true` 或 `POST /agent-shares/{id}/stop` 只是对原操作发原生 cancel，是否停止以原操作回执为准。撤销后到达的结果按原操作结算，正文不转交父 Work，时间线也不再显示撤销后的原生事件（`share_revoked_at`）。撤销后到达的提问只告知父 Work 一次（`withheld: share_revoked`），不转原文、不进入 `waiting_user`；撤销前已在等回答的记录回到 `waiting_external`（`reason=share_revoked`），已撤销记录的 `pending[]` 只留 `resource_owner` 项。多条待审批各用自己的 deny 请求 ID。
+- `GET /agent-shares/requests` 只列机主资源上的待审批（`kind=permission`）：授权名、被授权人名称、`tool`、`request`、`options`、`received_at`，不含委派 brief 或被授权人 Work 的其他内容。`POST /agent-shares/requests/{permission_id}/answer` 与个人委派直答共用一次消费的 respond 回执，先答者生效。业务提问（`kind=question`）仍交给发起委派的 Work。服务器不向机主推送待审批：Desktop 只在共享页打开时随 SSE `refresh` 重读；被授权人一侧的卡片 `status_line` 写明在等机主审批。

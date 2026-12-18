@@ -913,6 +913,9 @@ class TurnExecution:
         # detection. Opaque/protocol entries can only belong to an old chain.
         if any(message.tool_calls or message.role in {"assistant", "tool"} for message in host):
             return False
+        layout = session.wake_layout if session is not None else None
+        if layout is not None:
+            host, stable_count = layout.split(host)
         host = tuple(
             replace(message, content="\n\n" + (message.content or "") + "\n\n") for message in host
         )
@@ -922,10 +925,18 @@ class TurnExecution:
         participation = await self._participation_context(0)
         if participation:
             state["participation"] = participation
-        hosts = (self._runtime_message(state), *host)
-        current_inputs = tuple(self._initial_inputs)
-        transcript.finalize_initial(initial, hosts, current_inputs)
-        self.initial_messages = (*initial[:-1], *hosts, initial[-1], *current_inputs)
+        runtime = self._runtime_message(state)
+        fork = None
+        if layout is not None:
+            assert session is not None
+            fork = layout.select(initial, host[:stable_count])
+            session.progress["wake_layout"] = layout.hint
+            session.wake_layout = None
+            hosts = (*host, runtime)
+        else:
+            hosts = (runtime, *host)
+        transcript.finalize_initial(initial, hosts, tuple(self._initial_inputs), fork=fork)
+        self.initial_messages = transcript.request().messages
         return True
 
     async def prepare_request(  # noqa: C901
@@ -1133,7 +1144,9 @@ class TurnExecution:
         public_eligible = (
             public_context is not None
             and bool(public_context.fragments)
-            and request.messages[: len(public_context.messages)] == public_context.messages
+            and self.state.transcript.request().matches_public(
+                public_context.messages, with_trigger=False
+            )
         )
         public_requested = self.runtime.compact_focus is not None
         try:

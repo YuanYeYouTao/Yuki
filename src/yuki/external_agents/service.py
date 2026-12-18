@@ -23,7 +23,7 @@ from yuki.external_agents.db_models import (
     AgentReleaseModel,
     AgentSessionModel,
 )
-from yuki.external_agents.delegation import release_in_effect
+from yuki.external_agents.delegation import executor_of, release_in_effect
 from yuki.external_agents.errors import ExternalAgentArgumentError
 from yuki.external_agents.identity import ConnectorIdentityService
 from yuki.external_agents.repository import (
@@ -34,6 +34,7 @@ from yuki.external_agents.repository import (
     encode,
     session_observation,
 )
+from yuki.external_agents.sharing import NEW_INPUT, GrantUse
 from yuki.external_agents.transport import DeviceConnection, DeviceConnections, DeviceOffline
 from yuki.persistence.database import Database
 from yuki.runtime.work_activation import current_work_control
@@ -517,9 +518,15 @@ class ExternalAgentService:
         return connection
 
     async def _instance(
-        self, identity: str, actor: str, device_id: str | None
+        self,
+        identity: str,
+        actor: str,
+        device_id: str | None,
+        use: GrantUse | None = None,
+        *,
+        new_input: bool = True,
     ) -> AgentInstanceModel:
-        instance = await self.repository.instance(identity, actor)
+        instance = await self.repository.instance(identity, actor, use, new_input=new_input)
         if device_id not in (None, instance.device_id):
             raise ValueError("external_agent_target_mismatch")
         return instance
@@ -762,13 +769,49 @@ class ExternalAgentService:
             ),
         }
 
+    async def _grant_use(self, record_id: str | None) -> GrantUse | None:
+        """The grant a shared delegation record was created through, from the record."""
+        if record_id is None:
+            return None
+        async with self.database.read_session() as reader:
+            executor = await executor_of(reader, record_id)
+            conversation = await reader.scalar(
+                select(work.c.conversation_id).where(work.c.id == record_id)
+            )
+        if executor is None or not isinstance(executor.get("grant_id"), str):
+            return None
+        return GrantUse(executor["grant_id"], record_id, str(conversation))
+
+    async def _business_question(self, args: dict[str, Any]) -> None:
+        """A grantee answers its delegation's questions; resource approvals are the owner's."""
+        try:
+            key = int(str(args.get("permission_id")))
+        except ValueError:
+            return
+        async with self.database.read_session() as reader:
+            event = await reader.get(AgentEventModel, key)
+        if event is not None and event.kind != "question":
+            raise ExternalAgentArgumentError(
+                "resource_approval_owner_only",
+                "这是共享实例上的资源审批，只由提供该实例的机主在桌面端决定；"
+                "本次未派发。可以照常 wait 等它的结果。",
+            )
+
     async def _operation_target(
-        self, args: dict[str, Any], actor: str, *, include_request: bool = False
+        self,
+        args: dict[str, Any],
+        actor: str,
+        *,
+        include_request: bool = False,
+        use: GrantUse | None = None,
+        new_input: bool = True,
     ) -> AgentOperationModel | None:
         operation = None
         for key in ("operation_id", "run_id", *(("request_id",) if include_request else ())):
             if isinstance(args.get(key), str):
-                candidate = await self.repository.operation(args[key], actor)
+                candidate = await self.repository.operation(
+                    args[key], actor, use, new_input=new_input
+                )
                 if operation is not None and operation.id != candidate.id:
                     raise ValueError("external_agent_target_mismatch")
                 operation = candidate
@@ -812,9 +855,10 @@ class ExternalAgentService:
             return await self._list(args, request_id, actor)
         if action == "get":
             return await self._get(args, request_id, actor)
+        use = await self._grant_use(owner_work_id)
         # Recover an already-dispatched call before consulting today's mutable native state.
         try:
-            original = await self.repository.operation(request_id, actor)
+            original = await self.repository.operation(request_id, actor, use, new_input=False)
         except ValueError as error:
             if str(error) != "external_agent_not_found":
                 raise
@@ -875,8 +919,12 @@ class ExternalAgentService:
                 "先用 manage_task(action=start) 登记工作，"
                 "再调用 prompt、queue 或 watch。本次未派发。",
             )
-        located = await self._locate(args, actor, action)
+        located = await self._locate(args, actor, action, use)
         owned, execution, native_session, instance, session_id = located
+        if use is not None:
+            recorded["grant_id"] = use.grant_id
+            if action == "respond" and not await self.repository.owns(instance, actor):
+                await self._business_question(args)
         original_control = owned is not None and action in CONTROLS
         try:
             connection = await self._connection(instance, original=original_control)
@@ -966,6 +1014,7 @@ class ExternalAgentService:
             session_id=None if args.get("fork") else session_id,
             native_execution_id=native_execution,
             lease=control.lease if control is not None and recorded.get("work_id") else None,
+            use=use,
         )
         if created:
             operation = await self._submit(
@@ -1105,13 +1154,16 @@ class ExternalAgentService:
         }
     )
 
-    async def _locate(self, args: dict[str, Any], actor: str, action: str) -> _Located:  # noqa: C901
+    async def _locate(  # noqa: C901
+        self, args: dict[str, Any], actor: str, action: str, use: GrantUse | None = None
+    ) -> _Located:
         """The native target one call names, refused when this action cannot address it.
 
         Returns its original operation, explicit turn, native session and instance, plus
         the session identity its receipt keeps.
         """
-        owned = await self._operation_target(args, actor)
+        new_input = action in NEW_INPUT
+        owned = await self._operation_target(args, actor, use=use, new_input=new_input)
         if owned is not None and owned.action == "watch" and action != "detach":
             # Observation only looks (D6): no input, no answer (not even deny), no control.
             raise ExternalAgentArgumentError(
@@ -1137,7 +1189,7 @@ class ExternalAgentService:
                 raise ValueError("external_agent_target_mismatch")
             session_id = execution.session_id
         native_session = (
-            await self.repository.native_session(session_id, actor)
+            await self.repository.native_session(session_id, actor, use=use, new_input=new_input)
             if isinstance(session_id, str)
             else None
         )
@@ -1154,7 +1206,9 @@ class ExternalAgentService:
                 "instance_id_required",
                 "target 给目录中的 instance_id，或能定位实例的会话、执行或原操作 ID。",
             )
-        instance = await self._instance(instance_id, actor, args.get("device_id"))
+        instance = await self._instance(
+            instance_id, actor, args.get("device_id"), use, new_input=new_input
+        )
         if action in {"steer", "cancel"} and owned is None and execution is None:
             raise ExternalAgentArgumentError(
                 "operation_id_or_execution_id_required",
@@ -1844,7 +1898,7 @@ class ExternalAgentService:
             else:
                 action = "cancel"
             try:
-                instance = await self.repository.instance(row.instance_id, row.actor_person_id)
+                instance = await self.repository.operation_instance(row)
                 connection = await self._connection(instance, original=True)
             except (DeviceOffline, ClientError):
                 results.append({"operation_id": row.id, "status": "unknown", "pending": True})

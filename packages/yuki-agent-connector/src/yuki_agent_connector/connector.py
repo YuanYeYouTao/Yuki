@@ -24,6 +24,7 @@ from .config import Config, Instance
 from .desk import Desk
 from .drivers import Driver, DriverError, make_driver
 from .drivers.codex import CodexDriver
+from .environment import instance_environment
 from .files import FileTransfers
 from .journal import Journal, followup_id, receipted
 from .screen import Backend
@@ -278,6 +279,9 @@ class Connector:
                 "full_access": self.config.full_access is True,
                 **computer_status(),
                 **({"computer": screen} if screen is not None else {}),
+                # Candidate pages before a first browser action, with the Work that
+                # opened each; reading them selects nothing (#893).
+                "browser": await self.desk.browser.tabs(),
             }
         if action == "get" and resource == "terminal":
             return self.journal.operation(args["operation_id"])
@@ -500,6 +504,9 @@ class Connector:
             "capabilities": driver.capabilities if driver is not None else [],
             "status": "available" if driver is not None else "unavailable",
             **({"error_type": self.errors[spec.id]} if spec.id in self.errors else {}),
+            "environment": instance_environment(
+                instance_source(spec), self.config.dedicated_environment is True
+            ),
         }
         if driver is not None and "followup" in driver.capabilities:
             # `followup` comes with the operations whose native owner this very process

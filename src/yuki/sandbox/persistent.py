@@ -1553,6 +1553,14 @@ class PersistentManager:
                 "check": json.loads(self.setting("network_check", "null")),
             },
             "browser": self.desktop.browser_status(),
+            # Candidate pages for ``browser(tab=…)`` before a first action (#893).
+            "browser_tabs": [
+                {
+                    "id": tab.get("target_id"),
+                    **{key: tab[key] for key in ("url", "title", "work_id") if key in tab},
+                }
+                for tab in self.desktop.tabs()
+            ],
             "checkpoint": self.setting("checkpoint_image", self.image),
             **self.snapshots.status(),
             **self.desktop.idle_status(),

@@ -1,0 +1,17 @@
+{
+ "case": "loop_home",
+ "command": "while true; do out=$(gh pr checks 17 2>&1); echo \"$out\"; case \"$out\" in *\"\tpass\"*) exit 0;; *\"\tfail\"*) exit 1;; esac; sleep 1; done",
+ "failure": "AssertionError: {'admitted': True, 'cwd': '<tmp>/test_device_ci_watch_loop_home0/home', 'device_id': '2cacca26-0f78-4f4d-b2d2-e487be2d0f33', 'pending': True, ...}\nassert 'failed to run git: fatal: not a git repository (or any of th",
+ "first_result": {
+  "cwd": "<tmp>/test_device_ci_watch_loop_home0/home",
+  "exit_code": null,
+  "output": null,
+  "pending": true,
+  "seconds": 0.01,
+  "status": "running"
+ },
+ "source_revision": "bbb24a5a5c9055c71d48b33fb99e4e9c42bc823b",
+ "status": "failed",
+ "ticks": [],
+ "uncommitted_src": false
+}
