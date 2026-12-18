@@ -48,6 +48,11 @@ class StubAgentBackend(AgentToolBackend):
         if finalize is not None:
             self.finalize = finalize
 
+    # The protocol's finalize body is only `...`; inheriting it would hand the
+    # runner None where the contract promises the final text.
+    def finalize(self, content, runtime):
+        return content
+
     # P10 retires legacy execute(name, arguments, runtime). Test fixtures now
     # implement execute_call and explicitly grant their fake lifecycle controls.
     def work_control_allowed(self, name: str) -> bool:
