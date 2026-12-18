@@ -11,9 +11,7 @@ from yuki.model_runtime.capacity import message_token_cost
 
 
 def _block(kind: str, **fields: Any) -> ChatMessage:
-    return ChatMessage(
-        "user", json.dumps({"kind": kind, **fields}, ensure_ascii=False, separators=(",", ":"))
-    )
+    return ChatMessage("user", _text({"kind": kind, **fields}))
 
 
 # The freshest settled receipts are the likeliest to change again (a later
@@ -23,6 +21,10 @@ HOLD = 2
 
 def _text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _tokens(message: ChatMessage) -> int:
+    return message_token_cost(message).items.tokens
 
 
 @dataclass
@@ -40,28 +42,17 @@ class WakeLayout:
         size = hint.get("public_count", 0) + len(hint.get("positions", ()))
         return cls(previous[:size], hint)
 
-    def _previous_blocks(self) -> list[dict[str, Any]]:
-        """The last request's stable private blocks in order; only for comparison."""
-        positions = self.hint.get("positions", [])
-        blocks: list[dict[str, Any]] = []
-        seen = 0
-        for message in self.previous:
-            if len(blocks) < len(positions) and positions[len(blocks)] == seen:
-                blocks.append(json.loads(message.content or ""))
-            else:
-                seen += 1
-        return blocks
+    def split(
+        self, host: tuple[ChatMessage, ...], public: tuple[ChatMessage, ...]
+    ) -> tuple[tuple[ChatMessage, ...], tuple[int, ...] | None]:
+        """Current facts, split by lifetime and placed after the old blocks
+        ``select`` keeps.
 
-    def split(self, host: tuple[ChatMessage, ...]) -> tuple[tuple[ChatMessage, ...], int]:
-        """Current facts, split by lifetime and placed after the last request's
-        longest still-identical prefix.
-
-        Public items are matched by position in ``select``; here material,
-        checkpoint and note match by kind, a receipt by its ``effect_key`` and
-        then its full row (the row carries its stored ``updated`` version).
         The rest follows: material, checkpoint, settled receipts newest first
         with the ``HOLD`` freshest last, then the note. Together the receipt
-        blocks are exactly the current settled window.
+        blocks are exactly the current settled window. Also returns the number
+        of public messages before each stable block when a kept block stays
+        ahead of newer public messages.
         """
         assert self.fields is not None and self.pending is not None
         fields = self.fields.copy()
@@ -86,27 +77,11 @@ class WakeLayout:
             "work_checkpoint": {"kind": "work_checkpoint", "task_material": checkpoint},
             "work_judgment": {"kind": "work_judgment", "context_note": note},
         }
-        rows = {row["effect_key"]: row for row in settled}
-        blocks: list[dict[str, Any]] = []
-        placed: set[str] = set()
-        for old in self._previous_blocks():
-            if old["kind"] != "work_receipts":
-                if _text(old) != _text(singles[old["kind"]]):
-                    break
-                blocks.append(singles[old["kind"]])
-                placed.add(old["kind"])
-                continue
-            kept = []
-            for item in old["execution_evidence"]:
-                row = rows.get(item["effect_key"])
-                if row is None or _text(row) != _text(item):
-                    break
-                kept.append(row)
-            if kept:
-                blocks.append({"kind": "work_receipts", "execution_evidence": kept})
-                placed.update(row["effect_key"] for row in kept)
-            if len(kept) < len(old["execution_evidence"]):
-                break
+        blocks = self.select(public, singles, {row["effect_key"]: row for row in settled})
+        kept = len(blocks)
+        placed = {block["kind"] for block in blocks} | {
+            row["effect_key"] for block in blocks for row in block.get("execution_evidence", ())
+        }
         blocks.extend(
             singles[kind]
             for kind in ("work_current_material", "work_checkpoint")
@@ -123,49 +98,63 @@ class WakeLayout:
         )
         if "work_judgment" not in placed:
             blocks.append(singles["work_judgment"])
-        # The hint holds only the old positions until select records the new ones.
-        self.hint = {"positions": self.hint.get("positions", [])}
+        end = len(public) - 1
+        positions = [*self.hint.get("positions", [])[:kept], *[end] * (len(blocks) - kept)]
+        self.hint = {"positions": positions, "public_count": end}
         stable = [ChatMessage("user", _text(block)) for block in blocks]
         stable[-1] = replace(stable[-1], cache_breakpoint=True)
         live = [m for m in host if m is not self.material]
         if pending or dynamic:
             live.append(_block("work_live", execution_evidence=pending, **dynamic))
-        return (*stable, *live), len(stable)
+        return (*stable, *live), (tuple(positions) if positions[0] < end else None)
 
     def select(
-        self, public: tuple[ChatMessage, ...], stable: tuple[ChatMessage, ...]
-    ) -> tuple[int, ...] | None:
-        """Preserve a matching interleaving; append new receipts after new chat.
+        self,
+        public: tuple[ChatMessage, ...],
+        singles: dict[str, dict[str, Any]],
+        rows: dict[str, dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """The last request's stable blocks that keep their old place, or none.
 
-        For the shared candidate, credit even unseen chat as reusable. On the
-        private path only credit exact matches in this root's last request.
-        Public messages already matched on both paths cancel out.
+        Walk the last request in its physical order: public messages by index,
+        material, checkpoint and note by kind and full text, a receipt by its
+        ``effect_key`` and then its full row (the row carries its stored
+        ``updated`` version). Stop at the first difference. A receipts block
+        cut short there still keeps its identical leading rows: the window
+        drops the oldest rows from its end, a revision ends it early.
+
+        Keep them only when they outweigh the public messages not matched yet.
+        The shared candidate credits even unseen chat as reusable; the private
+        path only exact matches in this root's last request. Public messages
+        matched on both paths cancel out. Otherwise everything is laid out anew
+        after the full public history.
         """
+        positions = self.hint.get("positions", [])
         end = len(public) - 1
-        old_positions = self.hint["positions"]
-        self.hint["public_count"] = end
-        positions = [end] * len(stable)
-        self.hint["positions"] = positions
-        if not old_positions or old_positions[0] >= end:
-            return None
-
-        # Compare two ordered streams with the old physical path. This also
-        # counts unchanged chat after the last previously stable receipt.
-        seen = kept = 0
+        blocks: list[dict[str, Any]] = []
+        seen = 0
         for message in self.previous:
-            if kept < len(old_positions) and old_positions[kept] == seen:
-                if kept == len(stable) or message != stable[kept]:
+            if len(blocks) < len(positions) and positions[len(blocks)] == seen:
+                old = json.loads(message.content or "")
+                if old["kind"] != "work_receipts":
+                    if _text(old) != _text(singles[old["kind"]]):
+                        break
+                    blocks.append(singles[old["kind"]])
+                    continue
+                kept = []
+                for item in old["execution_evidence"]:
+                    row = rows.get(item["effect_key"])
+                    if row is None or _text(row) != _text(item):
+                        break
+                    kept.append(row)
+                if kept:
+                    blocks.append({"kind": "work_receipts", "execution_evidence": kept})
+                if len(kept) < len(old["execution_evidence"]):
                     break
-                kept += 1
             elif seen == end or message != public[seen]:
                 break
             else:
                 seen += 1
-        if not kept:
-            return None
-        reusable = sum(message_token_cost(m).items.tokens for m in stable[:kept])
-        delta = sum(message_token_cost(m).items.tokens for m in public[seen:-1])
-        if reusable <= delta:
-            return None
-        positions[:kept] = old_positions[:kept]
-        return tuple(positions)
+        reusable = sum(_tokens(ChatMessage("user", _text(block))) for block in blocks)
+        delta = sum(_tokens(m) for m in public[seen:-1])
+        return blocks if reusable > delta else []

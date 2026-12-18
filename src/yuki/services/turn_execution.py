@@ -914,8 +914,9 @@ class TurnExecution:
         if any(message.tool_calls or message.role in {"assistant", "tool"} for message in host):
             return False
         layout = session.wake_layout if session is not None else None
+        fork = None
         if layout is not None:
-            host, stable_count = layout.split(host)
+            host, fork = layout.split(host, initial)
         host = tuple(
             replace(message, content="\n\n" + (message.content or "") + "\n\n") for message in host
         )
@@ -926,10 +927,8 @@ class TurnExecution:
         if self.runtime.activation_context is not None:
             state.update(self.runtime.activation_context())
         runtime = self._runtime_message(state)
-        fork = None
         if layout is not None:
             assert session is not None
-            fork = layout.select(initial, host[:stable_count])
             session.progress["wake_layout"] = layout.hint
             session.wake_layout = None
             hosts = (*host, runtime)
