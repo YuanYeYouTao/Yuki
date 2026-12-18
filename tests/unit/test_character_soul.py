@@ -134,9 +134,9 @@ async def test_character_hints_follow_commits_and_stop_after_device_revocation(
         await activate.wait()
         return await apply_soul(*args, **kwargs)
 
-    async def written_snapshot(actor, *, active=False):
+    async def written_snapshot(actor):
         await file_written.wait()
-        return await sync(actor, active=active)
+        return await sync(actor)
 
     monkeypatch.setattr(soul, "_activate", paused_activation)
     monkeypatch.setattr(views, "sync", written_snapshot)

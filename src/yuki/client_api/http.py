@@ -582,9 +582,9 @@ def attach_client_api(app: FastAPI, resolve: Callable[[], ClientApi]) -> None:  
         return {"data": await views().activity(actor, str(conversation_id))}
 
     @router.get("/stream")
-    async def stream(actor: Actor, works: Literal["active"] | None = None) -> StreamingResponse:
+    async def stream(actor: Actor) -> StreamingResponse:
         return StreamingResponse(
-            views().stream(actor, active=works == "active"),
+            views().stream(actor),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache"},
         )
