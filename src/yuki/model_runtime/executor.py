@@ -300,8 +300,6 @@ class TaskModelExecutor:
         self._foreground_waiting = 0
         self._background_slot = asyncio.Lock()
         self._background_provider_task: asyncio.Task[ChatResponse] | None = None
-        self._maintenance_slot = asyncio.Lock()
-        self._maintenance_provider_task: asyncio.Task[ChatResponse] | None = None
 
     @property
     def router(self) -> ModelRouter:
@@ -345,7 +343,6 @@ class TaskModelExecutor:
                 and self._foreground_turns_active == 0
                 and self._ordinary_active == 0
                 and self._foreground_waiting == 0
-                and self._maintenance_provider_task is None
             ):
                 return
             if remaining > 0:
@@ -934,8 +931,6 @@ class TaskModelExecutor:
     ) -> ChatResponse:
         if priority is ModelExecutionPriority.BEST_EFFORT_BACKGROUND:
             return await self._execute_background_provider(provider, request)
-        if priority is ModelExecutionPriority.MAINTENANCE:
-            return await self._execute_maintenance_provider(provider, request)
         if priority is ModelExecutionPriority.BACKGROUND:
             return await self._execute_foreground_provider(provider, request, background=True)
         return await self._execute_foreground_provider(provider, request)
@@ -1006,28 +1001,6 @@ class TaskModelExecutor:
                 async with self._priority_condition:
                     if self._background_provider_task is provider_task:
                         self._background_provider_task = None
-                    self._priority_condition.notify_all()
-
-    async def _execute_maintenance_provider(
-        self, provider: ModelCompleter, request: ChatRequest
-    ) -> ChatResponse:
-        # One protected maintenance call globally; remaining slots serve chat.
-        async with self._maintenance_slot:
-            async with self._priority_condition:
-                task = asyncio.create_task(
-                    self._complete_provider(provider, request, background=True)
-                )
-                self._maintenance_provider_task = task
-            try:
-                return await task
-            except asyncio.CancelledError as exc:
-                current = asyncio.current_task()
-                if current is not None and current.cancelling():
-                    raise
-                raise BackgroundModelPreempted("maintenance model request cancelled") from exc
-            finally:
-                async with self._priority_condition:
-                    self._maintenance_provider_task = None
                     self._priority_condition.notify_all()
 
     async def _complete_provider(
@@ -1151,13 +1124,8 @@ class TaskModelExecutor:
             background = self._background_provider_task
             if background is not None and not background.done():
                 background.cancel()
-            maintenance = self._maintenance_provider_task
-            if maintenance is not None and not maintenance.done():
-                maintenance.cancel()
         if background is not None:
             await asyncio.gather(background, return_exceptions=True)
-        if maintenance is not None:
-            await asyncio.gather(maintenance, return_exceptions=True)
         errors: list[BaseException] = []
         if self._pool_close_tasks:
             results = await asyncio.gather(*self._pool_close_tasks, return_exceptions=True)

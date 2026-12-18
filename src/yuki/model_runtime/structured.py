@@ -67,7 +67,7 @@ class StructuredTaskRunner:
         validation_retries: int = 0,
         validation_repair_hint: str = "",
         validate_output: Callable[[OutputT], None] | None = None,
-        priority: ModelExecutionPriority = ModelExecutionPriority.FOREGROUND,
+        priority: ModelExecutionPriority = ModelExecutionPriority.BACKGROUND,
         canonical_conversation_id: str | None = None,
         provider_session_id: str | None = None,
     ) -> OutputT:
@@ -101,7 +101,7 @@ class StructuredTaskRunner:
         validation_retries: int = 0,
         validation_repair_hint: str = "",
         validate_output: Callable[[OutputT], None] | None = None,
-        priority: ModelExecutionPriority = ModelExecutionPriority.FOREGROUND,
+        priority: ModelExecutionPriority = ModelExecutionPriority.BACKGROUND,
         canonical_conversation_id: str | None = None,
         provider_session_id: str | None = None,
     ) -> tuple[OutputT, ChatResponse]:

@@ -234,6 +234,12 @@ jobs:
           d = json.load(open('test-results/work-wake-cache-layout-e2e.json'));
           print(d['source_revision'], d['scenarios_passed'], d['scenarios_missing']);
           sys.exit(0 if d['all_scenarios_passed'] else 1)"
+      - name: Memory background priority E2E artifact (#794, P1-P6)
+        if: matrix.suite == 'integration'
+        run: >-
+          python3 -c "import json, sys;
+          d = json.load(open('test-results/memory-background-priority-e2e.json'));
+          print(sorted(d['cases'])); sys.exit(0 if len(d['cases']) == 4 else 1)"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
