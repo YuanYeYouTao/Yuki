@@ -41,6 +41,7 @@ from yuki.runtime.work_journal import (
     decode_transcript,
     encode_transcript,
 )
+from yuki.runtime.work_layout import WakeLayout
 from yuki.runtime.work_repository import WorkCapacityError, WorkConflict
 from yuki.runtime.work_schema_v1 import inputs
 from yuki.services.context_boundary import PreparedContextBoundary, Publication
@@ -86,6 +87,7 @@ class WorkSession:
         self.input_ids: list[int] = []
         self.sequence = 0
         self.progress: dict[str, Any] = {}
+        self.wake_layout: WakeLayout | None = None
         self.handoff_work_id: str | None = None
         self.uses_recovery_transcript = False
         self.public_event_ids: set[int] = set()
@@ -463,6 +465,11 @@ class WorkSession:
         assert self.transcript is not None
         unobserved_round = self._unobserved_tool_round()
         previous_chain = self.transcript.chain_id
+        hint = self.progress.pop("wake_layout", {})
+        if reason == "business_resume":
+            self.wake_layout = WakeLayout.resume(
+                self.transcript.request().messages if hint else (), hint
+            )
         # Preserve only Host-selected pixels still needed by the Work.
         # A legal business chain does not replay old calls, opaque state,
         # incoming images or the retired conversation text. Source/byte
@@ -590,6 +597,15 @@ class WorkSession:
             ),
         )
 
+    def _append_work_material(self, fields: dict[str, Any], pending: set[str]) -> None:
+        assert self.transcript is not None
+        message = ChatMessage("user", json.dumps(fields, ensure_ascii=False))
+        self.transcript.append(message)
+        if self.wake_layout is not None:
+            self.wake_layout.material = message
+            self.wake_layout.fields = fields
+            self.wake_layout.pending = pending
+
     async def _append_business_material(self) -> None:
         """Private requirements and receipts; runtime_context supplies the current goal."""
         assert self.control.current is not None and self.transcript is not None
@@ -628,7 +644,7 @@ class WorkSession:
             if open_inputs
             else {}
         )
-        note = await visible_context_note(self.control)
+        note = await visible_context_note(self.control, include_saved_at=True)
         original_request = await self._original_request()
         needs_original = bool(
             original_request and original_request["event_id"] not in self.public_event_ids
@@ -641,34 +657,28 @@ class WorkSession:
                 self.control.current["id"]
             )
         ]
-        self.transcript.append(
-            ChatMessage(
-                role="user",
-                content=json.dumps(
-                    {
-                        "kind": "work_current_material",
-                        "work_id": self.control.current["id"],
-                        "task_material": material,
-                        "original_inputs": task_inputs,
-                        **foreground,
-                        "original_request": original_request if needs_original else None,
-                        "context_note": note,
-                        "execution_evidence": await self.execution_evidence(),
-                        **({"unfinished_subtask_ids": unfinished} if unfinished else {}),
-                        "instruction": (
-                            "继续原目标，按回执接续；原文按需回读。业务续跑只保留当前聊天、"
-                            "这份工作材料和上一段尚未观察的回执，不恢复此前整段工具往返。"
-                            "按需用 manage_task(action=update, note=…) 保存必要发现和下一步，"
-                            "沿原来源 refs 留下资料。目标仍需跟进时用 wait 登记等待，"
-                            "等本人补充时先 send 提问，再用 wait 的 question_event_id 等回复。"
-                            "整个目标结束才 manage_task(action=finish)。"
-                            "没有新变化或无需发言，不等于持续目标已经结束。"
-                        ),
-                    },
-                    ensure_ascii=False,
-                ),
-            )
-        )
+        window, pending = await self.execution_evidence()
+        fields = {
+            "kind": "work_current_material",
+            "work_id": self.control.current["id"],
+            "task_material": material,
+            "original_inputs": task_inputs,
+            **foreground,
+            "original_request": original_request if needs_original else None,
+            "context_note": note,
+            "execution_evidence": window,
+            **({"unfinished_subtask_ids": unfinished} if unfinished else {}),
+            "instruction": (
+                "继续原目标，按回执接续；原文按需回读。业务续跑只保留当前聊天、"
+                "这份工作材料和上一段尚未观察的回执，不恢复此前整段工具往返。"
+                "按需用 manage_task(action=update, note=…) 保存必要发现和下一步，"
+                "沿原来源 refs 留下资料。目标仍需跟进时用 wait 登记等待，"
+                "等本人补充时先 send 提问，再用 wait 的 question_event_id 等回复。"
+                "整个目标结束才 manage_task(action=finish)。"
+                "没有新变化或无需发言，不等于持续目标已经结束。"
+            ),
+        }
+        self._append_work_material(fields, pending)
         media_ids = {item["input_id"] for item in task_inputs}
         open_media = {item["input_id"] for item in open_inputs if "text" in item}
         media_ids.update(open_media)
@@ -803,16 +813,12 @@ class WorkSession:
             result.append(item)
         return result
 
-    async def execution_evidence(self) -> list[dict[str, Any]]:
-        """All unresolved facts plus a bounded successful receipt projection."""
+    async def execution_evidence(self) -> tuple[list[dict[str, Any]], set[str]]:
+        """The Work tree's recent receipts and all unresolved facts, with their keys."""
         assert self.control.current is not None
-        repository = self.control.repository
-        identity = self.control.current["id"]
-        pending = await repository.effect_evidence(
-            self.control.lease, identity, only_unresolved=True
+        return await self.control.repository.effect_window(
+            self.control.lease, self.control.current["id"], limit=32
         )
-        recent = await repository.effect_evidence(self.control.lease, identity, limit=32)
-        return list({item["effect_key"]: item for item in [*recent, *pending]}.values())
 
     async def prepare_context_compaction(
         self,
@@ -821,6 +827,8 @@ class WorkSession:
         public: dict[str, Any] | None = None,
     ) -> None:
         """Keep the original input before dispatching its maintenance request."""
+        from datetime import datetime, timedelta, timezone
+
         assert self.transcript is not None
         guard = await self._context_versions()
         original = await self.journal.objects.manifest(
@@ -848,6 +856,10 @@ class WorkSession:
             "privacy_generation": guard["privacy_generation"],
             "public": public,
         }
+        if public is None:
+            self.progress["context_compaction"]["input_prepared_at"] = datetime.now(
+                timezone(timedelta(hours=8))
+            ).isoformat()
         sequence = self.transcript.request()
         if sequence.layout_public_initial is not None:
             self.progress["context_compaction"]["layout"] = {
@@ -875,13 +887,20 @@ class WorkSession:
             if state.get("public") is not None:
                 from yuki.conversation.projections import PromptProjectionRepository
 
+                self.progress.pop("wake_layout", None)
                 publication = await public_compact_publication(
                     PromptProjectionRepository(self.control.repository.database),
                     state["public"],
                     summary,
                 )
             else:
-                self.progress.setdefault("task_material", {})["execution_checkpoint"] = summary
+                material = self.progress.setdefault("task_material", {})
+                material["execution_checkpoint"] = summary
+                if "input_prepared_at" in state:
+                    material["execution_checkpoint_input_prepared_at"] = state["input_prepared_at"]
+                else:
+                    # An older paid summary has no known input time.
+                    material.pop("execution_checkpoint_input_prepared_at", None)
             self.progress.setdefault("chain_links", []).append(
                 {
                     "from": original.chain_id if original else None,

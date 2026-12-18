@@ -249,7 +249,8 @@ async def test_resumed_work_has_one_current_goal_and_keeps_original_occurrence(d
     materials = [
         json.loads(message.content)
         for message in request.messages
-        if (message.content or "").lstrip().startswith('{"kind": "work_current_material"')
+        if (message.content or "").strip().startswith('{"kind"')
+        and json.loads(message.content)["kind"] == "work_current_material"
     ]
     assert len(materials) == 1 and "goal" not in materials[0]
     host_texts = [

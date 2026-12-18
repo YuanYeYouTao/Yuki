@@ -20,6 +20,14 @@ def local_datetime(value: datetime, timezone: str) -> datetime:
     return stored_utc(value).astimezone(ZoneInfo(timezone))
 
 
+def view_moment(seconds: float) -> str:
+    """A stored epoch time as Work material shows it: UTC+8, to the second."""
+
+    return datetime.fromtimestamp(seconds, timezone(timedelta(hours=8))).isoformat(
+        timespec="seconds"
+    )
+
+
 @overload
 def utc_iso(value: datetime) -> str: ...
 

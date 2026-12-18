@@ -43,6 +43,11 @@ ARTIFACT = Path(__file__).resolve().parents[2] / "test-results" / "external-agen
 MARKERS = {"cache_control", "prompt_cache_breakpoint"}
 
 
+
+def _private_start(item: bytes) -> bool:
+    """The runtime block, or a rebased wake's first private Work block before it."""
+    return b'\\"current_time\\"' in item or b'\\"kind\\":\\"work_current_material\\"' in item
+
 def content(value: Any) -> Any:
     """The prompt content of a wire value: cache markers move by design."""
     if isinstance(value, dict):
@@ -286,10 +291,10 @@ async def test_dispatch_and_settlement_only_append_after_the_stable_prefix(
     ):
         before = items(wake - 1)
         common = common_prefix(before, items(wake))
-        history = next(index for index, item in enumerate(before) if b'\\"current_time\\"' in item)
+        history = next(index for index, item in enumerate(before) if _private_start(item))
         # F16 (D): the wake starts from the current public composition, not from the
-        # whole previous request: it shares the public history and diverges at the
-        # per-activation runtime block.
+        # whole previous request: it shares the public history and diverges no earlier
+        # than the first private Work block or the per-activation runtime block.
         assert history > 0 and history <= common < len(before), (common, history, len(before))
         after = items(wake)
         assert b"external_agent_card" in delivery.encode()
@@ -504,7 +509,7 @@ async def test_two_delegations_complete_in_reverse_order(wire, native_app, monke
             [encoded(item) for item in before], [encoded(item) for item in after]
         )
         history = next(
-            index for index, item in enumerate(before) if b'\\"current_time\\"' in encoded(item)
+            index for index, item in enumerate(before) if _private_start(encoded(item))
         )
         assert history > 0 and history <= common < len(before), (common, history, len(before))
         cards = [

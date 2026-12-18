@@ -30,7 +30,8 @@ Acknowledged handoff    A finished B forces A to yield a second time. A new
                         unacknowledged handoff is accidentally ignored.
 Paid compact or pause   An existing response is discarded or repurchased,
                         incompatible opaque state is replayed, or an invalidated
-                        source returns to the prompt.
+                        source returns to the prompt. A contract change resets
+                        the preparation time of an existing execution summary.
 Root and worker         New material leaks into the old public prefix, a child
                         loses its private observations or a receipt is assigned
                         to its parent, and the shared budget is reset.
@@ -142,7 +143,8 @@ async def test_changed_declaration_cannot_buy_a_lost_response(
         (request,) = [r for r in recovered if r["kind"] == "main"]
         assert not request["continuation"] and not request["lost_reply_mentions"]
         assert request["late_input_mentions"] == 1
-        assert request["task_material"] == {"execution_checkpoint": lost.CHECKPOINT}
+        assert facts["after_turn"]["dated_before_response"]
+        assert request["task_material"] == facts["after_turn"]["task_material"]
 
 
 @pytest.mark.parametrize(

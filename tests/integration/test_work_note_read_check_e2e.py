@@ -16,6 +16,10 @@ F4  With no change, the material or get_tasks(id) stops showing a valid note.
 F5  Another account merged into the writer's Person reads from a new group message:
     (a) merge alone keeps the note visible; (b) merge plus an unrelated forget hides it.
     Progress stays readable in both.
+F6  A wake dates the note at read time, changes its original save time on a later
+    activation, or adds that field to the model's editable payload or get_tasks.
+F7  An inaccessible note leaks its save time. A legacy note with no save time
+    gains an invented one or is no longer readable.
 
 Real ingress, real manage_task(update, note), real person forget and merge, the
 production executor over a scripted model; no paid calls. Each case writes a
@@ -29,7 +33,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from tests.conftest import MemorySender, build_harness, make_settings
 from tests.integration.test_execution_continuity_e2e import _group, _private
 from tests.integration.test_model_invocation_request_kind_e2e import Wire, tool
@@ -51,6 +55,7 @@ from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects, work
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.runtime.work_wait_schema import waits
+from yuki.time.formatting import view_moment
 
 MARK = "NOTE_READ_CHECK_MARK"
 NOTE = {"next_steps": [{"text": MARK, "refs": ["goal"]}]}
@@ -65,11 +70,12 @@ def batch(*responses):
 
 
 def blocks(item, kind):
-    return [
-        json.loads(m.content)
-        for m in item["request"].messages
-        if (m.content or "").lstrip().startswith('{"kind": "' + kind + '"')
-    ]
+    found = []
+    for m in item["request"].messages:
+        content = (m.content or "").strip()
+        if content.startswith('{"kind"') and json.loads(content)["kind"] == kind:
+            found.append(json.loads(content))
+    return found
 
 
 def save(name, result):
@@ -160,6 +166,7 @@ def read_view(result):
     view = view if isinstance(view, dict) else {}
     return {
         "has_mark": MARK in text,
+        "note_has_saved_at": "saved_at" in (view.get("note") or {}),
         "not_found": "work_not_found_or_not_authorized" in text,
         "progress_denied": view.get("progress_available") is False,
         "step_tools": sorted({s.get("tool") for s in view.get("steps", [])} - {None}),
@@ -185,11 +192,11 @@ SCRIPT_A = [
 ]
 
 
-@pytest.mark.parametrize("change", ["control", "forget_other"])
+@pytest.mark.parametrize("change", ["control", "forget_other", "legacy"])
 @pytest.mark.parametrize("scope", ["private", "group"])
 @pytest.mark.asyncio
 async def test_wake_get_tasks_note_matches_material(database, tmp_path, scope, change):
-    """F1-F4: the same Work, same actor and conversation generation, read on its wake."""
+    """F1-F4, F6-F7: the same Work and conversation generation, read on two wakes."""
     state = {"phase": "A"}
     script = {"A": list(SCRIPT_A), "A1": ["read+wait"], "A2": []}
     phases = []
@@ -216,6 +223,21 @@ async def test_wake_get_tasks_note_matches_material(database, tmp_path, scope, c
         chat.runtime.runner._models = wire.executor
         try:
             row = await write_note(harness, incoming, env, database)
+            written_by = time.time()
+            saved = json.loads(row["checkpoint_json"])["context_note"]
+            saved_at = saved.get("saved_at")
+            if change == "legacy":
+                async with database.immediate_session() as writer:
+                    await writer.execute(
+                        update(work)
+                        .where(work.c.id == row["id"])
+                        .values(
+                            checkpoint_json=func.json_remove(
+                                work.c.checkpoint_json, "$.context_note.saved_at"
+                            )
+                        )
+                    )
+                row = await repo.get(row["id"])
             state["work_id"] = row["id"]
             conversation = row["conversation_id"]
             before = await facts(database, conversation)
@@ -239,15 +261,20 @@ async def test_wake_get_tasks_note_matches_material(database, tmp_path, scope, c
             await wire.writer.close()
 
     by_phase = {p: item for p, item in zip(phases, wire.sent, strict=True)}
+    original_time = view_moment(saved_at) if saved_at is not None else None
     wakes = {}
     for phase in ("A1", "A2"):
         material = blocks(by_phase[phase], "work_current_material")
         rounds = blocks(by_phase[phase], "work_unobserved_tool_round")
         calls = [c for b in rounds for c in b["calls"]]
+        judgment = blocks(by_phase[phase], "work_judgment")
+        note = judgment[0]["context_note"] if judgment else None
         wakes[phase] = {
             "auto_material_present": bool(material),
-            "auto_note_has_mark": bool(material)
-            and MARK in json.dumps(material[0]["context_note"]),
+            "auto_note_has_mark": MARK in json.dumps(note),
+            "note_has_saved_at": "saved_at" in (note or {}),
+            "note_time_matches_write": original_time is not None
+            and (note or {}).get("saved_at") == original_time,
             "unobserved_tools": sorted(c["tool"] for c in calls),
             "unobserved_manage_task_arguments_have_mark": MARK
             in json.dumps([c["arguments"] for c in calls if c["tool"] == "manage_task"]),
@@ -259,6 +286,8 @@ async def test_wake_get_tasks_note_matches_material(database, tmp_path, scope, c
     (work_between,) = between["rows"]
     result = {
         "case": f"wake-{change}-{scope}",
+        "dated_during_write": saved_at is not None and start <= saved_at <= written_by,
+        "saved_at_in_payload": "saved_at" in saved["payload"],
         "script_consumed": not any(script.values()),
         "privacy_generation_advanced": after_change["privacy"] > before["privacy"],
         "conversation_generation_advanced": after_change["generation"] > before["generation"],
@@ -299,7 +328,7 @@ async def test_wake_get_tasks_note_matches_material(database, tmp_path, scope, c
     assert wakes["A2"]["unobserved_tools"] == ["get_tasks", "wait"]
     for phase in ("A1", "A2"):
         assert wakes[phase]["auto_material_present"]
-    visible = change == "control"
+    visible = change != "forget_other"
     # F4 (control) and the material's existing judgement (forget_other).
     assert wakes["A1"]["auto_note_has_mark"] is visible
     assert wakes["A2"]["auto_note_has_mark"] is visible
@@ -307,6 +336,11 @@ async def test_wake_get_tasks_note_matches_material(database, tmp_path, scope, c
     assert result["read"]["has_mark"] is visible
     # F1b: so the next wake does not carry the stale note back as an unobserved result.
     assert wakes["A2"]["unobserved_get_tasks_result_has_mark"] is visible
+    assert result["dated_during_write"] and not result["saved_at_in_payload"]
+    assert not result["read"]["note_has_saved_at"]
+    for wake in wakes.values():
+        assert wake["note_has_saved_at"] is (change == "control")
+        assert wake["note_time_matches_write"] is (change == "control")
 
 
 @pytest.mark.parametrize("change", ["merge", "merge_forget_other"])
