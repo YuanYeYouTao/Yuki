@@ -240,6 +240,13 @@ jobs:
           python3 -c "import json, sys;
           d = json.load(open('test-results/memory-background-priority-e2e.json'));
           print(sorted(d['cases'])); sys.exit(0 if len(d['cases']) == 4 else 1)"
+      - name: Work wake full window E2E artifact (N1-N6)
+        if: matrix.suite == 'integration'
+        run: >-
+          python3 -c "import json, sys;
+          d = json.load(open('test-results/work-fork-layout/full-window.json'));
+          print(d['full_window_wakes'], d['private_reused_after_full'], d['failures']);
+          sys.exit(0 if d['passed'] else 1)"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
