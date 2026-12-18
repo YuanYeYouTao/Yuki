@@ -63,6 +63,10 @@ WORK_CONTROL_NAMES = frozenset(
 )
 # Lifecycle controls that only read Work facts.
 READ_ONLY_CONTROLS = frozenset({"get_tasks"})
+# Controls that read, wait, or resolve an aside themselves. Other calls started
+# while an aside is shown and open are recorded on their own receipt for whoever
+# later handles that aside (#898).
+ATTRIBUTION_EXEMPT = frozenset({"get_tasks", "manage_task", "wait"})
 
 
 # Accepted lifecycle actions and the Work state each one proposes to the writer.
@@ -1068,6 +1072,11 @@ class WorkControl:
             response_key=self.response_key() if check else None,
             answer=answer,
             presented=tuple(self.presented_events),
+            arguments=(
+                call.function.arguments
+                if call is not None and call.function.name not in ATTRIBUTION_EXEMPT
+                else None
+            ),
         )
         if admitted and charge:
             self.current["tool_calls"] += 1

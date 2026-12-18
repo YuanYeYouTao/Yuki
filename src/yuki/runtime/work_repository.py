@@ -2232,11 +2232,14 @@ class WorkRepository:
         response_key: str | None = None,
         answer: dict[str, Any] | None = None,
         presented: tuple[int, ...] = (),
+        arguments: str | None = None,
     ) -> bool:
         """T2: one dispatch marker and all root/run usage commit together.
 
         ``charge=False`` is for lifecycle controls and local artifact readback.
         They still publish the same dispatch marker and original receipt.
+        ``arguments`` is given for business calls; one that an open aside would
+        interrupt also records which shown asides were open when it started.
         """
         async with self.database.read_session() as reader:
             original = (
@@ -2269,7 +2272,7 @@ class WorkRepository:
 
         async with self.database.immediate_session() as writer:
             await self._assert_lease(writer, lease)
-            from yuki.runtime.foreground import bind_answer, check_dispatch
+            from yuki.runtime.foreground import attribute_dispatch, bind_answer, check_dispatch
 
             if response_key is not None:
                 pending = select(inputs.c.id).where(
@@ -2294,6 +2297,15 @@ class WorkRepository:
             )
             if changed is None:
                 return False
+            if (
+                presented
+                and arguments is not None
+                and (
+                    invocation["tool_id"] == "send"
+                    or receipt.get("outcome", {}).get("side_effecting") is not False
+                )
+            ):
+                await attribute_dispatch(writer, identity, key, arguments, presented)
             if answer is not None:
                 await bind_answer(writer, identity, key, answer, presented)
             if not charge:

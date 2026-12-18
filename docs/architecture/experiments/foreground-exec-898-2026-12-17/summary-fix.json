@@ -1,0 +1,494 @@
+{
+  "bare_answer_then_finish": {
+    "attributed": [
+      {
+        "open_events": [
+          "E"
+        ],
+        "tool": "run_command",
+        "work": "A"
+      },
+      {
+        "open_events": [
+          "E"
+        ],
+        "tool": "send",
+        "work": "A"
+      }
+    ],
+    "code": "F8",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 1,
+    "handover_shown_to_b": [
+      {
+        "arguments": {
+          "command": "switch-plan 2"
+        },
+        "pending": false,
+        "status": "succeeded",
+        "tool": "run_command",
+        "uncertain": false
+      },
+      {
+        "arguments": {
+          "text": "已切换到方案二。"
+        },
+        "pending": false,
+        "status": "succeeded",
+        "tool": "send",
+        "uncertain": false
+      }
+    ],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      1,
+      5
+    ],
+    "writes": 1
+  },
+  "done_after_wait_repair_first": {
+    "attributed": [
+      {
+        "open_events": [
+          "E"
+        ],
+        "tool": "run_command",
+        "work": "A"
+      }
+    ],
+    "code": "F2",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 1,
+    "handover_shown_to_b": [
+      {
+        "arguments": {
+          "command": "switch-plan 2"
+        },
+        "pending": true,
+        "status": "running",
+        "tool": "run_command",
+        "uncertain": false
+      }
+    ],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      4
+    ],
+    "writes": 1
+  },
+  "done_after_wait_tick_first": {
+    "attributed": [
+      {
+        "open_events": [
+          "E"
+        ],
+        "tool": "run_command",
+        "work": "A"
+      },
+      {
+        "open_events": [
+          "E"
+        ],
+        "tool": "send",
+        "work": "A"
+      }
+    ],
+    "code": "F2/F7",
+    "dispositions": {
+      "E": "answered"
+    },
+    "execs": 1,
+    "handover_shown_to_b": [],
+    "new_roots": 0,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      5
+    ],
+    "writes": 1
+  },
+  "explicit_again": {
+    "attributed": [
+      {
+        "open_events": [
+          "E"
+        ],
+        "tool": "run_command",
+        "work": "A"
+      },
+      {
+        "open_events": [
+          "E"
+        ],
+        "tool": "send",
+        "work": "A"
+      }
+    ],
+    "code": "C5",
+    "dispositions": {
+      "E": "answered",
+      "E2": "transferred"
+    },
+    "execs": 2,
+    "handover_shown_to_b": [],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。",
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      5
+    ],
+    "writes": 2
+  },
+  "failed": {
+    "attributed": [
+      {
+        "open_events": [
+          "E"
+        ],
+        "tool": "run_command",
+        "work": "A"
+      }
+    ],
+    "code": "F5",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 2,
+    "handover_shown_to_b": [
+      {
+        "arguments": {
+          "command": "switch-plan 2"
+        },
+        "pending": true,
+        "status": "running",
+        "tool": "run_command",
+        "uncertain": false
+      }
+    ],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      4,
+      4
+    ],
+    "writes": 1
+  },
+  "group_direct": {
+    "attributed": [
+      {
+        "open_events": [
+          "E"
+        ],
+        "tool": "run_command",
+        "work": "A"
+      }
+    ],
+    "code": "C6",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 1,
+    "handover_shown_to_b": [
+      {
+        "arguments": {
+          "command": "switch-plan 2"
+        },
+        "pending": true,
+        "status": "running",
+        "tool": "run_command",
+        "uncertain": false
+      }
+    ],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      4
+    ],
+    "writes": 1
+  },
+  "incident_done_before_wait": {
+    "attributed": [
+      {
+        "open_events": [
+          "E"
+        ],
+        "tool": "run_command",
+        "work": "A"
+      }
+    ],
+    "code": "F1",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 1,
+    "handover_shown_to_b": [
+      {
+        "arguments": {
+          "command": "switch-plan 2"
+        },
+        "pending": true,
+        "status": "running",
+        "tool": "run_command",
+        "uncertain": false
+      }
+    ],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      4
+    ],
+    "writes": 1
+  },
+  "own_command": {
+    "attributed": [
+      {
+        "open_events": [
+          "E"
+        ],
+        "tool": "run_command",
+        "work": "A"
+      }
+    ],
+    "code": "C1",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 1,
+    "handover_shown_to_b": [
+      {
+        "arguments": {
+          "command": "weekly-report --part 2"
+        },
+        "pending": true,
+        "status": "running",
+        "tool": "run_command",
+        "uncertain": false
+      }
+    ],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      3
+    ],
+    "writes": 1
+  },
+  "query_only": {
+    "attributed": [],
+    "code": "C2",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 1,
+    "handover_shown_to_b": [],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      3
+    ],
+    "writes": 1
+  },
+  "restart": {
+    "attributed": [
+      {
+        "open_events": [
+          "E"
+        ],
+        "tool": "run_command",
+        "work": "A"
+      }
+    ],
+    "code": "F4",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 1,
+    "handover_shown_to_b": [
+      {
+        "arguments": {
+          "command": "switch-plan 2"
+        },
+        "pending": true,
+        "status": "running",
+        "tool": "run_command",
+        "uncertain": false
+      }
+    ],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      4
+    ],
+    "writes": 1
+  },
+  "running_at_handover": {
+    "attributed": [
+      {
+        "open_events": [
+          "E"
+        ],
+        "tool": "run_command",
+        "work": "A"
+      }
+    ],
+    "code": "F3",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 1,
+    "handover_shown_to_b": [
+      {
+        "arguments": {
+          "command": "switch-plan 2"
+        },
+        "pending": true,
+        "status": "running",
+        "tool": "run_command",
+        "uncertain": false
+      }
+    ],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      4
+    ],
+    "writes": 1
+  },
+  "same_text_twice": {
+    "attributed": [
+      {
+        "open_events": [
+          "E"
+        ],
+        "tool": "run_command",
+        "work": "A"
+      },
+      {
+        "open_events": [
+          "E"
+        ],
+        "tool": "send",
+        "work": "A"
+      }
+    ],
+    "code": "C4",
+    "dispositions": {
+      "E": "answered",
+      "E2": "transferred"
+    },
+    "execs": 2,
+    "handover_shown_to_b": [],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。",
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      3,
+      5
+    ],
+    "writes": 2
+  },
+  "unhandled": {
+    "attributed": [],
+    "code": "C3",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 1,
+    "handover_shown_to_b": [],
+    "new_roots": 1,
+    "replies": [
+      "已切换到方案二。"
+    ],
+    "requests_per_work": [
+      1,
+      2,
+      3
+    ],
+    "writes": 1
+  },
+  "unknown": {
+    "attributed": [
+      {
+        "open_events": [
+          "E"
+        ],
+        "tool": "run_command",
+        "work": "A"
+      }
+    ],
+    "code": "F6",
+    "dispositions": {
+      "E": "transferred"
+    },
+    "execs": 1,
+    "handover_shown_to_b": [
+      {
+        "arguments": {
+          "command": "switch-plan 2"
+        },
+        "pending": false,
+        "status": null,
+        "tool": "run_command",
+        "uncertain": true
+      }
+    ],
+    "new_roots": 1,
+    "replies": [
+      "方案二切换结果未知，正在核实原执行，未重复操作。"
+    ],
+    "requests_per_work": [
+      1,
+      2,
+      3
+    ],
+    "writes": 1
+  }
+}

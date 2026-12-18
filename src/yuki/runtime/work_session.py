@@ -658,12 +658,16 @@ class WorkSession:
             )
         ]
         window, pending = await self.execution_evidence()
+        from yuki.runtime.foreground import handover
+
+        prior = await handover(self.control)
         fields = {
             "kind": "work_current_material",
             "work_id": self.control.current["id"],
             "task_material": material,
             "original_inputs": task_inputs,
             **foreground,
+            **({"handover": prior} if prior is not None else {}),
             "original_request": original_request if needs_original else None,
             "context_note": note,
             "execution_evidence": window,
