@@ -39,6 +39,8 @@ if TYPE_CHECKING:
 
 # The same recent window as a Work's own receipts; get_tasks pages the rest.
 HANDOVER_WINDOW = 32
+# Enough to recognise a command; long writes are cut so a handover stays bounded.
+HANDOVER_ARGUMENT_CHARACTERS = 400
 
 
 class InputArrived(Exception):
@@ -188,7 +190,9 @@ async def attribute_dispatch(
                 "$.invocation.open_event_ids",
                 func.json(json.dumps(shown)),
                 "$.invocation.arguments",
-                arguments,
+                arguments[:HANDOVER_ARGUMENT_CHARACTERS],
+                "$.invocation.arguments_complete",
+                func.json(json.dumps(len(arguments) <= HANDOVER_ARGUMENT_CHARACTERS)),
             )
         )
     )
@@ -246,10 +250,12 @@ async def handover(control: WorkControl) -> dict[str, Any] | None:
     executions = []
     for row in reversed(rows[:HANDOVER_WINDOW]):
         receipt = json.loads(row["receipt_json"])
+        invocation = receipt["invocation"]
         executions.append(
             {
                 **historical_evidence(receipt, state=row["state"], kind=row["kind"]),
-                "arguments": receipt["invocation"]["arguments"],
+                "arguments": invocation["arguments"],
+                **({} if invocation["arguments_complete"] else {"arguments_complete": False}),
                 "effect_key": row["effect_key"],
                 "created": view_moment(row["created"]),
                 "updated": view_moment(row["updated"]),

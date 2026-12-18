@@ -26,6 +26,9 @@ Failure cases written before the fix (2026-12-17):
      or A's answer is attributed wrongly.
 * F8 A answered E without ``reply_to`` and finished. B repeats the write, or
      the runtime treats that send as the answer and suppresses the transfer.
+* F9 (review, 2026-12-18) A started an unrelated write with long arguments
+     while E was open. The receipt keeps the arguments in full and B's handover
+     repeats them unbounded in every request of B.
 Controls (no suppression, no text deduplication):
 * C1 A ran its own unrelated command after seeing E. E must still go to B,
      and B must do E's operation exactly once.
@@ -62,7 +65,7 @@ from tests.integration import test_execution_continuity_e2e as scene
 from tests.integration.test_work_foreground_e2e import _drain, _reopen
 
 from yuki.persistence.database import Database
-from yuki.runtime.foreground import repair_foreground
+from yuki.runtime.foreground import HANDOVER_ARGUMENT_CHARACTERS, repair_foreground
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects, inputs, work
 from yuki.runtime.work_wait import WorkWaitRepository
@@ -75,6 +78,7 @@ AGAIN = "再切换一次方案二"
 SWITCH = "switch-plan 2"
 OWN = "weekly-report"
 OWN_PART = "weekly-report --part 2"
+LONG = "weekly-report --part 3 --note " + "x" * 2000
 REPLY = "已切换到方案二。"
 
 
@@ -365,7 +369,11 @@ def _write(case: str, facts: dict[str, Any], a: str | None) -> None:
         "handover_shown_to_b": [
             {
                 "tool": item["tool"],
-                "arguments": json.loads(item["arguments"]),
+                "arguments": (
+                    json.loads(item["arguments"])
+                    if item.get("arguments_complete", True)
+                    else {"excerpt_characters": len(item["arguments"])}
+                ),
                 "status": item["status"],
                 "pending": item["pending"],
                 "uncertain": item["uncertain"],
@@ -387,6 +395,7 @@ CODES = {
     "failed": "F5",
     "unknown": "F6",
     "bare_answer_then_finish": "F8",
+    "long_arguments": "F9",
     "own_command": "C1",
     "query_only": "C2",
     "unhandled": "C3",
@@ -404,6 +413,7 @@ CASES = {
     "failed": ("running", "switch", "reply"),
     "unknown": ("lost", "switch", "reply"),
     "bare_answer_then_finish": ("running", "switch", "bare"),
+    "long_arguments": ("done", "own_long", "reply"),
     "own_command": ("done", "own", "reply"),
     "query_only": ("done", "query", "reply"),
     "unhandled": ("done", "none", "reply"),
@@ -437,6 +447,8 @@ async def test_foreground_exec_handover(database, tmp_path, monkeypatch, case):
                 return scene._call("run_command", {"command": SWITCH}, "a-switch")
             if acts == "own":
                 return scene._call("run_command", {"command": OWN_PART}, "a-own-part")
+            if acts == "own_long":
+                return scene._call("run_command", {"command": LONG}, "a-own-long")
             if acts == "query":
                 return scene._call("read_command", {"id": run_of(OWN)}, "a-query")
             return scene._call("wait", {"for": [{"run": run_of(OWN)}]}, "a-park")
@@ -450,6 +462,8 @@ async def test_foreground_exec_handover(database, tmp_path, monkeypatch, case):
                 return scene._call("send", {"reply_to": event, "text": REPLY}, "a-answer")
             if acts == "own":
                 return scene._call("wait", {"for": [{"run": run_of(OWN_PART)}]}, "a-park")
+            if acts == "own_long":
+                return scene._call("wait", {"for": [{"run": run_of(LONG)}]}, "a-park")
             return scene._call("wait", {"for": [{"run": run_of(OWN)}]}, "a-park")
         if acts == "switch_answered" and n == 5:
             return scene._call("get_tasks", {}, "a-look-2")
@@ -471,8 +485,11 @@ async def test_foreground_exec_handover(database, tmp_path, monkeypatch, case):
             prior = [
                 item
                 for item in _handover(request)
-                if SWITCH in json.loads(item["arguments"]).values()
-                or REPLY in json.loads(item["arguments"]).values()
+                if item.get("arguments_complete", True)
+                and (
+                    SWITCH in json.loads(item["arguments"]).values()
+                    or REPLY in json.loads(item["arguments"]).values()
+                )
             ]
             state.setdefault("b_handover", {})[owner] = _handover(request)
             said = [item for item in prior if item.get("tool") == "send"]
@@ -598,6 +615,7 @@ async def test_foreground_exec_handover(database, tmp_path, monkeypatch, case):
         "switch": {("run_command", ("E",))},
         "switch_answered": {("run_command", ("E",)), ("send", ("E",))},
         "own": {("run_command", ("E",))},
+        "own_long": {("run_command", ("E",))},
         "query": set(),
         "none": set(),
     }[acts]
@@ -639,6 +657,11 @@ async def test_foreground_exec_handover(database, tmp_path, monkeypatch, case):
         assert [item["arguments"]["command"] for item in shown] == [
             SWITCH if acts == "switch" else OWN_PART
         ], summary
+    if acts == "own_long":
+        # B sees a bounded excerpt of the unrelated long call, never its full text.
+        (item,) = (i for items in facts["b_handover"].values() for i in items)
+        assert len(item["arguments"]) == HANDOVER_ARGUMENT_CHARACTERS, item
+        assert item["arguments_complete"] is False, item
     if case == "unknown":
         (item,) = (i for items in facts["b_handover"].values() for i in items)
         assert item["uncertain"] is True and item["request_id"] and item["effect_key"]

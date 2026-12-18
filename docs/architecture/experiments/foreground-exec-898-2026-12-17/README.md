@@ -30,6 +30,7 @@
 | F6 | R1 提交结果未知 | B 无法查证原执行，重做或凭空报成功 |
 | F7 | 等待先唤醒 A，A 自己答复 E | 仍出现第二个根，或答复归属错误 |
 | F8 | A 不带 `reply_to` 答复后结束 | B 重做；或运行时把这次发送当成答复而吞掉转交 |
+| F9 | E 开放期间 A 发起参数很长的无关写操作（审查补充） | 回执存全文，B 的每个请求都重复这段原参数，长度没有上限 |
 | C1 | A 看到 E 后跑了自己的无关命令 | E 不再转交，或 B 不做 E 的操作 |
 | C2 | A 只做了查询 | 查询被当成答复 |
 | C3 | A 根本没处理 E | B 拿到无关的交接事实 |
@@ -70,6 +71,7 @@ C6 的另一成员情形在入口处就不会发生：`chat.stage_work_input` �
 | F5 | `failed` | 1/2 | 1/2 | 1 | E=transferred | run_command(running) | 1 |
 | F6 | `unknown` | 2/2 | 1/1 | 1 | E=transferred | run_command(None) | 1 |
 | F8 | `bare_answer_then_finish` | 2/2 | 1/1 | 1 | E=transferred | run_command(succeeded), send(succeeded) | 1 |
+| F9 | `long_arguments` | — | 1/1 | 1 | E=transferred | run_command(succeeded)，原参数只展示前 400 字符 | 1 |
 | C1 | `own_command` | 1/1 | 1/1 | 1 | E=transferred | run_command(running) | 1 |
 | C2 | `query_only` | 1/1 | 1/1 | 1 | E=transferred | 无 | 1 |
 | C3 | `unhandled` | 1/1 | 1/1 | 1 | E=transferred | 无 | 1 |
@@ -83,6 +85,7 @@ C6 的另一成员情形在入口处就不会发生：`chat.stage_work_input` �
 - F2/F7：等待先唤醒 A，A 自己答复 E，不产生新根。
 - C1：B 看到 A 的无关命令，仍转交并自己执行 E 的操作。
 - C2、C3：B 拿不到任何原执行。
+- F9 是审查后补的情形，`summary-baseline.json` 里没有它。修复前回执存下 2045 字符的全文并原样展示给 B；修复后只存前 400 字符，截断时标 `arguments_complete: false`，其余 14 个情形的输出不变。
 - 修复后的“B 看到的原执行”多为 `running`，因为 A 的回执只在 A 自己结清等待时才更新（见遗留）。这时 B 按 `run_id` 读取原执行，确认后才答复。
 - 基线在新断言下有 12 个情形失败：上面 7 个重做；另 5 个（F2/F7、F5、C1、C4、C5）的行为与修复版相同，只是回执里没有归属事实。
 
