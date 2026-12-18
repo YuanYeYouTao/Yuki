@@ -57,6 +57,7 @@ from yuki.persistence.models import ChatEventModel
 from yuki.runtime.subagent_schema import children as executor_records
 from yuki.runtime.work_budget_schema import budgets
 from yuki.runtime.work_management import WorkManagementError, manage_work
+from yuki.runtime.work_query_schema import work_statuses
 from yuki.runtime.work_recovery_schema import deliveries
 from yuki.runtime.work_reply_receipts import temporary_answers
 from yuki.runtime.work_repository import TERMINAL, WorkLease, WorkRepository, encode_json
@@ -93,8 +94,10 @@ def root_work_query(person_id: str, group: str = "active") -> Any:
         .join(CanonicalConversationModel, CanonicalConversationModel.id == work.c.conversation_id)
         .where(
             work_access(person_id),
-            work.c.parent_work_id.is_(None),
-            work.c.state.in_(TERMINAL) if group == "ended" else work.c.state.not_in(TERMINAL),
+            # Nearly every Work is a root: likely() keeps SQLite off the parent index, which
+            # would walk the whole history, and on the state index for this group's Works.
+            func.likely(work.c.parent_work_id.is_(None)),
+            work.c.state.in_(work_statuses("terminal" if group == "ended" else "active")),
         )
     )
 

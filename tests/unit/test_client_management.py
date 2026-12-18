@@ -835,7 +835,7 @@ async def test_commit_refresh_and_computer_hint_use_existing_sse_lifecycle(manag
     assert changes[-1] == (principal.device_id, -1)
 
 
-async def test_active_stream_aggregates_only_current_roots_and_refreshes_late_history(
+async def test_stream_aggregates_only_current_roots_and_refreshes_late_history(
     management, database
 ):
     case = management
@@ -843,8 +843,9 @@ async def test_active_stream_aggregates_only_current_roots_and_refreshes_late_hi
     principal = await case.env.identity.authenticate(device["token"])
     current = await seeded(case.env, database)
     ended = await seeded(case.env, database, state="completed")
-    all_rows = (await case.views.sync(principal))["works"]
-    assert {row["work_id"] for row in all_rows} == {current.row["id"], ended.row["id"]}
+    # Home is read on demand and still lists history; the stream syncs active roots only.
+    home = (await case.views.home(principal))["works"]
+    assert {row["work_id"] for row in home} == {current.row["id"], ended.row["id"]}
 
     aggregates = []
 
@@ -853,7 +854,7 @@ async def test_active_stream_aggregates_only_current_roots_and_refreshes_late_hi
             aggregates.append(parameters)
 
     event.listen(database.engine.sync_engine, "before_cursor_execute", capture)
-    stream = case.views.stream(principal, active=True)
+    stream = case.views.stream(principal)
     try:
         first = await anext(stream)
         snapshot = json.loads(first.split("data: ", 1)[1])
@@ -884,16 +885,9 @@ async def test_active_stream_aggregates_only_current_roots_and_refreshes_late_hi
     finally:
         await stream.aclose()
         event.remove(database.engine.sync_engine, "before_cursor_execute", capture)
-    invalid = await case.client.get(
-        "/client/v1/stream?works=ended", headers=bearer(device["token"])
-    )
-    assert invalid.status_code == 422
-    parameter = next(
-        item
-        for item in client_openapi()["paths"]["/client/v1/stream"]["get"]["parameters"]
-        if item["name"] == "works"
-    )
-    assert parameter["in"] == "query"
+    paths = client_openapi()["paths"]
+    assert "works" not in {item["name"] for item in paths["/client/v1/stream"]["get"]["parameters"]}
+    assert "works" in {item["name"] for item in paths["/client/v1/home"]["get"]["parameters"]}
 
 
 @pytest.mark.parametrize(

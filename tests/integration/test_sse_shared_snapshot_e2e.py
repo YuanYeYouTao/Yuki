@@ -5,27 +5,44 @@ Failure cases, written before the fix:
 2. Sharing drops a frame: some stream misses the change hint of a commit.
 3. A snapshot that started before a commit is reused for a reader woken by that commit.
 4. A new stream reuses an older shared snapshot, missing a commit or a write that never hinted.
-5. Another Person, another device or the other works mode reads a shared snapshot.
+5. Another Person or another device reads a shared snapshot.
 6. Revocation leaves one of several shared streams open and still pushing.
 7. Cancelling a stream that waits for the shared read stalls or cancels the others.
 8. Closing the last stream leaves its commit-hint subscription behind.
 9. A stream whose fresh first sync is newer than the shared snapshot steps back to it on wake.
 10. Separate HTTP requests bypass sharing, or a link-code commit fails to refresh every reader.
 
+The stream syncs only active root Works (#808, the full works mode is removed):
+11. A plain /stream still syncs ended or child Works.
+12. sync() still reads history: from 1 to 2001 ended Works (each with a tool effect) its SQL
+    statements, the Works it reports, or the SQLite VM steps of its statements grow.
+13. A client still sending works=active (Desktop) is refused, or its first frame differs from
+    a plain connection's.
+14. An active root Work that ends leaves a plain stream silent: no frame shows it left.
+15. One device's works=active and plain streams keep separate snapshots, so one commit costs
+    one sync() per former mode.
+16. The SDK watch (no parameters) stops refreshing when an active Work changes or ends.
+
 Real SQLite, identity, pairing and Work rows; only the chat model is faked.
 Artifact: test-results/sse-shared-snapshot/<test>.json (sync and SQL counts per phase).
+history_scale.json repeats exactly: per history size, the Works synced, the reads, the VM steps
+beyond the smallest history and the Work query plans. history_scale_timing.json keeps the
+absolute VM steps and median sync time, which vary by run and machine.
 """
 
 import asyncio
 import json
+import sqlite3
+import statistics
 import subprocess
+import time
 from contextlib import AsyncExitStack
 from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import pytest
-from sqlalchemy import event, update
+from sqlalchemy import event, insert, update
 from tests.integration.test_client_continuation import live
 from tests.unit.test_admin_api import admin as admin_fixture
 from tests.unit.test_app_messages import app_env as app_fixture
@@ -33,13 +50,15 @@ from tests.unit.test_client_api import bearer, pair
 from tests.unit.test_client_views import decode, setup_views
 from tests.unit.test_client_works import owner, seeded
 
+from yuki.client_sdk import Outbox, PersonalClient
 from yuki.persistence.database import Database
-from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_schema_v1 import effects, work
 
 admin = admin_fixture
 app_env = app_fixture
 ROOT = Path(__file__).resolve().parents[2]
 STREAMS = 100
+HISTORY = (1, 2001, 10001)
 
 
 def artifact(name, data):
@@ -53,9 +72,9 @@ def count_syncs(views, monkeypatch):
     calls = []
     sync = views.sync
 
-    async def counted(principal, *, active=False):
-        calls.append((principal.device_id, active))
-        return await sync(principal, active=active)
+    async def counted(principal):
+        calls.append(principal.device_id)
+        return await sync(principal)
 
     monkeypatch.setattr(views, "sync", counted)
     return calls
@@ -85,6 +104,88 @@ async def until_work(stream, work_id, revision):
             items = data["works"] if kind == "sync" else [data]
             if any(i["work_id"] == work_id and i["revision"] == revision for i in items):
                 return
+
+
+async def next_frame(lines):
+    return decode("\n".join([await anext(lines) for _ in range(4)]))
+
+
+async def add_child(database, parent):
+    identity = str(uuid4())
+    async with database.immediate_session() as session:
+        await session.execute(
+            insert(work).values(
+                {**parent, "id": identity, "source_key": identity, "parent_work_id": parent["id"]}
+            )
+        )
+    return identity
+
+
+async def add_history(database, template, start, stop):
+    """Ended root Works, each with one tool step, as a long-lived owner accumulates them."""
+    identities = [f"history-{index:05d}" for index in range(start, stop)]
+    if not identities:
+        return
+    async with database.immediate_session() as session:
+        await session.execute(
+            insert(work),
+            [
+                {**template, "id": identity, "source_key": identity, "state": "completed"}
+                for identity in identities
+            ],
+        )
+        await session.execute(
+            insert(effects),
+            [
+                {
+                    "effect_key": identity,
+                    "work_id": identity,
+                    "kind": "tool",
+                    "state": "accepted",
+                    "receipt_json": "{}",
+                    "created": 1.0,
+                    "updated": 1.0,
+                }
+                for identity in identities
+            ],
+        )
+
+
+def capture_reads(database):
+    captured = []
+
+    def record(_connection, _cursor, statement, parameters, _context, _many):
+        if statement.lstrip().upper().startswith(("SELECT", "WITH")):
+            captured.append((statement, parameters))
+
+    event.listen(database.engine.sync_engine, "before_cursor_execute", record)
+    return captured
+
+
+def replay(path, statements):
+    """Re-run captured reads on a plain connection; VM steps grow with every row visited."""
+    connection = sqlite3.connect(path)
+    steps = 0
+
+    def step():
+        nonlocal steps
+        steps += 1
+        return 0
+
+    plans = set()
+    try:
+        for statement, parameters in statements:
+            connection.set_progress_handler(step, 1)
+            connection.execute(statement, parameters).fetchall()
+            connection.set_progress_handler(None, 1)
+            plans.update(
+                row[3]
+                for row in connection.execute("EXPLAIN QUERY PLAN " + statement, parameters)
+                if "runtime_work" in row[3]
+            )
+    finally:
+        connection.close()
+    return steps, sorted(plans)
 
 
 async def test_streams_of_one_device_share_one_sync_per_commit(app_env, database, monkeypatch):
@@ -117,7 +218,7 @@ async def test_streams_of_one_device_share_one_sync_per_commit(app_env, database
     assert not database.commit_hints.subscribers
 
 
-async def test_snapshot_is_shared_only_by_same_device_and_mode(app_env, database, monkeypatch):
+async def test_snapshot_is_shared_only_by_same_device(app_env, database, monkeypatch):
     env = app_env
     first, _, principal, views = await setup_views(env, database)
     mine = await seeded(env, database, group=True)
@@ -131,37 +232,30 @@ async def test_snapshot_is_shared_only_by_same_device_and_mode(app_env, database
     )
     other = await env.identity.authenticate(other_device["token"])
     calls = count_syncs(views, monkeypatch)
-    readers = {
-        "full": (principal, False),
-        "active": (principal, True),
-        "sibling": (sibling, False),
-        "other": (other, False),
-    }
-    streams = {name: views.stream(p, active=a) for name, (p, a) in readers.items()}
+    readers = {"mine": principal, "sibling": sibling, "other": other}
+    streams = {name: views.stream(reader) for name, reader in readers.items()}
     initial = {}
     for name, stream in streams.items():
         kind, initial[name] = decode(await anext(stream))
         assert kind == "sync"
-        expected = await views.sync(readers[name][0], active=readers[name][1])
-        assert initial[name] == expected, name
+        assert initial[name] == await views.sync(readers[name]), name
     assert mine.row["id"] not in {w["work_id"] for w in initial["other"]["works"]}
-    assert initial["other"]["conversations"] != initial["full"]["conversations"]
+    assert initial["other"]["conversations"] != initial["mine"]["conversations"]
     calls.clear()
     await bump(database, mine.row["id"])
     revision = mine.row["revision"] + 1
     await asyncio.wait_for(
         asyncio.gather(
-            *(until_work(streams[n], mine.row["id"], revision) for n in ("full", "sibling"))
+            *(until_work(streams[n], mine.row["id"], revision) for n in ("mine", "sibling"))
         ),
         10,
     )
     other_frame = decode(await asyncio.wait_for(anext(streams["other"]), 10))
     assert mine.row["id"] not in json.dumps(other_frame)
-    await asyncio.wait_for(anext(streams["active"]), 10)
     for stream in streams.values():
         await stream.aclose()
     artifact("isolation", {"readers": len(readers), "syncs_for_one_commit": len(calls)})
-    assert sorted(calls) == sorted((p.device_id, a) for p, a in readers.values())
+    assert sorted(calls) == sorted(reader.device_id for reader in readers.values())
     assert not database.commit_hints.subscribers
 
 
@@ -172,8 +266,8 @@ async def test_commit_during_shared_sync_is_never_served_stale(app_env, database
     sync, gate, entered = views.sync, asyncio.Event(), asyncio.Event()
     gate.set()
 
-    async def gated(actor, *, active=False):
-        result = await sync(actor, active=active)
+    async def gated(actor):
+        result = await sync(actor)
         entered.set()
         await gate.wait()
         return result
@@ -240,7 +334,7 @@ async def test_fresh_first_sync_never_steps_back_to_older_shared_snapshot(
     await anext(online)
     sync, armed, woken = views.sync, [True], []
 
-    async def interleaved(actor, *, active=False):
+    async def interleaved(actor):
         if armed and armed.pop():
             # The joiner has subscribed: a hinted commit wakes the online stream first,
             # then another process writes before the joiner's own first read.
@@ -252,7 +346,7 @@ async def test_fresh_first_sync_never_steps_back_to_older_shared_snapshot(
                 await bump(other, item.row["id"])
             finally:
                 await other.close()
-        return await sync(actor, active=active)
+        return await sync(actor)
 
     monkeypatch.setattr(views, "sync", interleaved)
     joiner = views.stream(principal)
@@ -286,14 +380,10 @@ async def test_link_code_refresh_over_http_does_not_scale_reads_with_streams(
     app_env, database, monkeypatch
 ):
     device, _ = await owner(app_env, database)
-    ended = await seeded(app_env, database, state="completed")
+    current = await seeded(app_env, database)
     calls = count_syncs(app_env.files.views, monkeypatch)
     statements = count_sql(database)
     readers, phases = [], []
-
-    async def frame(lines):
-        return decode("\n".join([await anext(lines) for _ in range(4)]))
-
     async with (
         live(app_env.app) as url,
         httpx.AsyncClient(
@@ -306,13 +396,13 @@ async def test_link_code_refresh_over_http_does_not_scale_reads_with_streams(
                 response = await connections.enter_async_context(client.stream("GET", "stream"))
                 response.raise_for_status()
                 lines = response.aiter_lines()
-                kind, data = await frame(lines)
-                assert kind == "sync" and ended.row["id"] in {w["work_id"] for w in data["works"]}
+                kind, data = await next_frame(lines)
+                assert kind == "sync" and current.row["id"] in {w["work_id"] for w in data["works"]}
                 readers.append(lines)
             calls.clear()
             statements.clear()
             (await client.post("link-codes")).raise_for_status()
-            received = await asyncio.gather(*(frame(reader) for reader in readers))
+            received = await asyncio.gather(*(next_frame(reader) for reader in readers))
             assert received == [("refresh", {})] * size
             phases.append({"streams": size, "syncs": len(calls), "sql": len(statements)})
         (await client.delete("devices/" + device["device_id"])).raise_for_status()
@@ -320,4 +410,171 @@ async def test_link_code_refresh_over_http_does_not_scale_reads_with_streams(
 
     artifact("link_codes", {"commits": phases, "closed_on_revocation": len(readers)})
     assert phases[0]["syncs"] == phases[1]["syncs"]
+    assert not database.commit_hints.subscribers
+
+
+async def test_sync_reads_only_active_roots_however_long_the_history(app_env, database):
+    env = app_env
+    _, _, principal, views = await setup_views(env, database)
+    current = await seeded(env, database)
+    template = dict((await seeded(env, database, state="completed")).row)
+    reads = capture_reads(database)
+    rows, steps, timings, history = [], {}, {}, 1
+    for size in HISTORY:
+        await add_history(database, template, history, size)
+        history = size
+        reads.clear()
+        snapshot = await views.sync(principal)
+        measured = list(reads)
+        steps[str(size)], plans = replay(database.engine.url.database, measured)
+        rows.append(
+            {
+                "history_works": size,
+                "synced_works": len(snapshot["works"]),
+                "sql_statements": len(measured),
+                # Random IDs can tip a bloom filter by a step between runs, never within one.
+                "extra_vm_steps": steps[str(size)] - steps[str(HISTORY[0])],
+                "work_plans": plans,
+            }
+        )
+        elapsed = []
+        for _ in range(21):
+            started = time.perf_counter()
+            await views.sync(principal)
+            elapsed.append(time.perf_counter() - started)
+        timings[str(size)] = round(statistics.median(elapsed) * 1000, 2)
+    artifact("history_scale", {"history": rows})
+    # Absolute steps and wall time vary by run and machine; history_scale.json must repeat.
+    artifact("history_scale_timing", {"vm_steps": steps, "median_sync_ms": timings, "runs": 21})
+    assert [item["work_id"] for item in snapshot["works"]] == [current.row["id"]]
+    costs = [
+        {key: row[key] for key in ("synced_works", "sql_statements", "extra_vm_steps")}
+        for row in rows
+    ]
+    assert costs == [{**costs[0], "extra_vm_steps": 0}] * len(HISTORY), costs
+
+
+async def test_works_active_and_plain_streams_share_the_same_snapshot(
+    app_env, database, monkeypatch
+):
+    device, _ = await owner(app_env, database)
+    current = await seeded(app_env, database)
+    ended = await seeded(app_env, database, state="completed")
+    child = await add_child(database, current.row)
+    calls = count_syncs(app_env.files.views, monkeypatch)
+    statuses, first, woke = {}, {}, {}
+    async with (
+        live(app_env.app) as url,
+        httpx.AsyncClient(
+            base_url=url + "/client/v1/", headers=bearer(device["token"]), trust_env=False
+        ) as client,
+        AsyncExitStack() as connections,
+    ):
+        readers = {}
+        for name, path in (("plain", "stream"), ("works_active", "stream?works=active")):
+            response = await connections.enter_async_context(client.stream("GET", path))
+            statuses[name] = response.status_code
+            response.raise_for_status()
+            readers[name] = response.aiter_lines()
+            first[name] = await next_frame(readers[name])
+        calls.clear()
+        await bump(database, current.row["id"])
+        for name, lines in readers.items():
+            woke[name] = await asyncio.wait_for(next_frame(lines), 10)
+    synced = {
+        name: [item["work_id"] for item in data["works"]] for name, (_, data) in first.items()
+    }
+    artifact(
+        "former_modes",
+        {
+            "statuses": statuses,
+            "first_frames_equal": first["plain"] == first["works_active"],
+            "synced": {
+                name: {
+                    "current": current.row["id"] in works,
+                    "ended": ended.row["id"] in works,
+                    "child": child in works,
+                }
+                for name, works in synced.items()
+            },
+            "syncs_for_one_commit": len(calls),
+            "woke": {name: kind for name, (kind, _) in woke.items()},
+        },
+    )
+    assert statuses == {"plain": 200, "works_active": 200}
+    assert synced["plain"] == [current.row["id"]], synced
+    assert first["plain"] == first["works_active"]
+    assert len(calls) == 1, calls
+    assert woke["plain"] == woke["works_active"]
+    assert woke["plain"][0] == "work" and woke["plain"][1]["work_id"] == current.row["id"]
+    assert not database.commit_hints.subscribers
+
+
+async def test_plain_stream_and_sdk_watch_follow_active_work_change_and_end(
+    app_env, database, tmp_path
+):
+    device, _ = await owner(app_env, database)
+    changing = await seeded(app_env, database)
+    ending = await seeded(app_env, database)
+    observed = {}
+
+    async def watched(watch, identity, check):
+        refreshes = 0
+        while True:
+            home = await anext(watch)
+            refreshes += 1
+            found = [item for item in home["works"] if item["work_id"] == identity]
+            if found and check(found[0]):
+                return refreshes
+
+    async def until_left(lines, identity, revision):
+        while True:
+            kind, data = await next_frame(lines)
+            if kind == "sync" and identity not in {item["work_id"] for item in data["works"]}:
+                return kind
+            if kind == "work" and data["work_id"] == identity and data["revision"] > revision:
+                return kind
+
+    async with (
+        live(app_env.app) as url,
+        httpx.AsyncClient(
+            base_url=url + "/client/v1/", headers=bearer(device["token"]), trust_env=False
+        ) as client,
+    ):
+        sdk = PersonalClient(url, device["token"], Outbox(tmp_path / "watch.sqlite"))
+        watch = sdk.watch(reconnect_delay=0.01)
+        try:
+            await asyncio.wait_for(anext(watch), 10)
+            async with client.stream("GET", "stream") as response:
+                lines = response.aiter_lines()
+                assert (await next_frame(lines))[0] == "sync"
+                await bump(database, changing.row["id"])
+                kind, data = await asyncio.wait_for(next_frame(lines), 10)
+                observed["change_frame"] = [kind, data.get("revision")]
+                observed["change_refreshes"] = await asyncio.wait_for(
+                    watched(
+                        watch,
+                        changing.row["id"],
+                        lambda item: item["revision"] == changing.row["revision"] + 1,
+                    ),
+                    10,
+                )
+                cancelled = await client.post(
+                    f"works/{ending.row['id']}/cancel",
+                    json={"request_id": str(uuid4()), "expected_revision": ending.row["revision"]},
+                )
+                cancelled.raise_for_status()
+                observed["end_frame"] = await asyncio.wait_for(
+                    until_left(lines, ending.row["id"], ending.row["revision"]), 10
+                )
+                observed["end_refreshes"] = await asyncio.wait_for(
+                    watched(watch, ending.row["id"], lambda item: item["state"] == "cancelled"),
+                    10,
+                )
+        finally:
+            await watch.aclose()
+            await sdk.close()
+    artifact("active_work_change_and_end", observed)
+    assert observed["change_frame"] == ["work", changing.row["revision"] + 1]
+    assert observed["end_frame"] in {"sync", "work"}
     assert not database.commit_hints.subscribers
