@@ -36,6 +36,22 @@ L9 a private checkpoint is dated at response or recovery time, or its original
 L10 an old compact with no input time borrows another checkpoint's date or
     the recovery time, or a revoked source leaks the checkpoint's date.
 
+L11 the business input already sent on the lost dispatch is left staged at process
+    death. On its own or with an unrelated completion notice, it authorizes a new
+    request or keeps immediate requeueing the failed Work.
+L12 a genuine later business instruction is ignored, or the dispatched input appears
+    twice (as the Work's material and as newly pending mail) on its fresh chain.
+
+L13 an older journal without input IDs lets staged mail buy the lost response or
+    incorrectly marks it consumed without evidence. A second interruption after
+    staging a later instruction but before its dispatch must still preserve that one.
+
+L14 a hard stop leaves a running orphan. Resolving its interruption without reading
+    dispatch evidence cancels the original input rather than retaining it as material.
+
+L15 a missing protocol metadata file after dispatch leaves staged mail requeueing
+    the same unreadable journal indefinitely. Do not consume unverified input.
+
 Main, Work, Social, compaction, WorkScheduler, the Responses adapter, executor,
 diagnostic writer and SQLite are real; only model replies are scripted at the HTTP
 boundary. No paid call. Sequence: a user turn accepts a Work that delivers a long
@@ -90,12 +106,26 @@ LARGE = "long part; " * 9000
 SENDS = ["PART_1 " + LARGE, "PART_2 short", "PART_3 short", "PART_4 short"]
 GOAL = "WORK_GOAL: deliver every part, then wait for review."
 CHECKPOINT = "EXECUTION_CHECKPOINT: the parts delivered so far are recorded."
+STAGED_INPUT = "ALREADY_DISPATCHED: keep the old heading."
 LATE_INPUT = "LATE_BUSINESS_INPUT: also add a closing note."
 SOURCE = "https://example.org/part-source"
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "test-results" / "lost-response-work-material-e2e.json"
 RESULTS: dict[str, Any] = {}
-SCENARIOS = ["input", "input_unrelated_revision", "input_edited_source", "no_input", "legacy"]
+SCENARIOS = [
+    "input",
+    "input_unrelated_revision",
+    "input_edited_source",
+    "no_input",
+    "legacy",
+    "staged",
+    "staged_notice",
+    "staged_new",
+    "staged_orphan",
+    "staged_unknown",
+    "staged_missing",
+    "staged_late_before_dispatch",
+]
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -246,13 +276,44 @@ async def _run(database, tmp_path, scenario: str) -> dict[str, Any]:
 
             state["phase"] = "wake"
             assert await WorkWaitRepository(repository).deliver_due(now=time.time() + 3660) == 1
+            if scenario.startswith("staged"):
+                old_id = await repository.enqueue(
+                    original["conversation_id"],
+                    original["generation"],
+                    "business-before-dispatch",
+                    kind="message",
+                    work_id=original["id"],
+                    payload={"text": STAGED_INPUT},
+                )
             started = await original_scheduler(repository, env, harness, chat).dispatch_once()
             waiter = asyncio.create_task(lost.wait())
             done, _ = await asyncio.wait(
                 {waiter, *started}, timeout=60, return_when="FIRST_COMPLETED"
             )
             assert waiter in done, [task for task in started if task.done()]
-            if scenario != "no_input":
+            if scenario.startswith("staged"):
+                async with database.read_session() as reader:
+                    assert (
+                        await reader.scalar(select(inputs.c.state).where(inputs.c.id == old_id))
+                        == "staged"
+                    )
+            if scenario == "staged_notice":
+                await repository.enqueue(
+                    original["conversation_id"],
+                    original["generation"],
+                    "late-completion",
+                    kind="completion",
+                    work_id=original["id"],
+                    payload={"text": "notice only"},
+                )
+            if scenario not in {
+                "no_input",
+                "staged",
+                "staged_notice",
+                "staged_unknown",
+                "staged_missing",
+                "staged_orphan",
+            }:
                 # The user writes again while the paid request is in flight.
                 input_id = await repository.enqueue(
                     original["conversation_id"],
@@ -267,6 +328,15 @@ async def _run(database, tmp_path, scenario: str) -> dict[str, Any]:
             for task in started:
                 task.cancel()
             await asyncio.gather(*started, return_exceptions=True)
+            if scenario == "staged_orphan":
+                # Restore the interrupted owner state. A killed process cannot
+                # publish the graceful cancellation recorded by task.cancel().
+                async with database.immediate_session() as writer:
+                    await writer.execute(
+                        update(work)
+                        .where(work.c.id == original["id"])
+                        .values(state="running", reason=None)
+                    )
             lost_chain = wire.sent[-1]["request"].request_chain_id
             shutdown_phase, shutdown_progress = await _journal(database)
             facts["after_shutdown"] = {
@@ -279,6 +349,14 @@ async def _run(database, tmp_path, scenario: str) -> dict[str, Any]:
             assert shutdown_phase == "dispatched"
 
             await database.engine.dispose()  # restart: no pooled state survives
+            if scenario == "staged_late_before_dispatch":
+                # A second activation stages the new instruction, then stops before
+                # its own dispatch. The persisted request still names only old_id.
+                lease = await repository.acquire(
+                    original["conversation_id"], original["generation"]
+                )
+                await repository.stage(lease, [input_id], "stopped-before-dispatch")
+                await repository.release(lease)
             if scenario == "input_unrelated_revision":
                 # The conversation revision advances without touching the read set.
                 async with database.immediate_session() as writer:
@@ -312,8 +390,19 @@ async def _run(database, tmp_path, scenario: str) -> dict[str, Any]:
             state["phase"] = "recovered"
             sent_before = len(wire.sent)
             scheduler = original_scheduler(repository, env, harness, chat)
-            for _ in range(2):
-                await scheduler.drain_once()
+            if scenario == "staged_missing":
+                async with database.read_session() as reader:
+                    payload = json.loads(await reader.scalar(select(journal.c.payload_json)))
+                metadata = WorkJournal(repository).objects._path(payload["metadata_ref"])
+                missing = metadata.rename(tmp_path / "unavailable-metadata")
+                try:
+                    for _ in range(2):
+                        await scheduler.drain_once()
+                finally:
+                    missing.rename(metadata)
+            else:
+                for _ in range(2):
+                    await scheduler.drain_once()
         finally:
             await wire.writer.close()
     final = await repository.get(original["id"])
@@ -338,6 +427,7 @@ async def _run(database, tmp_path, scenario: str) -> dict[str, Any]:
                 "tool_call_messages": sum(bool(m.tool_calls) for m in _inputs(request)),
                 "task_material": material["task_material"] if material else None,
                 "late_input_mentions": texts.count("LATE_BUSINESS_INPUT"),
+                "old_input_mentions": texts.count("ALREADY_DISPATCHED"),
                 "lost_reply_mentions": texts.count("LOST_REPLY"),
                 "search_observations": sum(
                     "[跨模型搜索观察" in (message.content or "") and SOURCE in message.content
@@ -387,6 +477,15 @@ async def test_lost_response_recovery_keeps_the_work_checkpoint(
             self.progress["context_compaction"].pop("input_prepared_at", None)
 
         monkeypatch.setattr(WorkSession, "prepare_context_compaction", legacy_prepare)
+    if scenario == "staged_unknown":
+        save = WorkJournal.save
+
+        async def legacy_save(self, *args, **kwargs):
+            if kwargs.get("phase") == "dispatched":
+                kwargs["metadata"].pop("input_ids")
+            await save(self, *args, **kwargs)
+
+        monkeypatch.setattr(WorkJournal, "save", legacy_save)
     facts = await _run(database, tmp_path, scenario)
     RESULTS[scenario] = facts
     requests = facts["requests"]
@@ -404,12 +503,32 @@ async def test_lost_response_recovery_keeps_the_work_checkpoint(
     # L2: meters equal the requests actually sent (the lost one counts once).
     assert final["model_requests"] == len(requests), (final, len(requests))
 
-    if scenario == "no_input":
+    if scenario.startswith("staged"):
+        assert lost[0]["old_input_mentions"] == 1, lost
+    if scenario in {
+        "no_input",
+        "staged",
+        "staged_notice",
+        "staged_unknown",
+        "staged_orphan",
+        "staged_missing",
+    }:
         # L7: nothing is bought; the original record stays the evidence.
         assert recovered == [], recovered
         assert final["state"] == "failed", final
-        assert final["reason"] == final["failure_code"] == "work_response_not_persisted"
+        expected = (
+            "work_journal_corrupt"
+            if scenario == "staged_missing"
+            else "work_response_not_persisted"
+        )
+        assert final["reason"] == final["failure_code"] == expected
         assert final["journal_phase"] == "dispatched", final
+        if scenario in {"staged_unknown", "staged_missing"}:
+            # Normal failed-Work cleanup withdraws unproven mail. Do not
+            # manufacture a consumption receipt from the mere staged state.
+            assert set(facts["input_states"]) == {"cancelled"}
+        elif scenario.startswith("staged"):
+            assert facts["input_states"][:2] == ["consumed", "consumed"]
         return
 
     mains = [r for r in recovered if r["kind"] == "main"]
@@ -422,6 +541,9 @@ async def test_lost_response_recovery_keeps_the_work_checkpoint(
     assert final["state"] == "waiting_external", final
     # L3: the late input is presented exactly once and consumed.
     assert first["late_input_mentions"] == 1, first
+    if scenario in {"staged_new", "staged_late_before_dispatch"}:
+        assert first["old_input_mentions"] == 1, first
+        assert set(facts["input_states"]) == {"consumed"}
     assert all(r["late_input_mentions"] <= 1 for r in recovered), recovered
     assert facts["input_states"][-1] == "consumed", facts["input_states"]
 

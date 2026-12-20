@@ -620,3 +620,114 @@ async def test_s17_first_read_keeps_its_own_receipt_and_can_take_work(database, 
         [notice] = await scene._rows(database, inputs, inputs.c.kind == "subagent")
         assert notice["work_id"] == root["id"] and notice["state"] == "consumed"
         assert all(w["state"] == "completed" for w in await scene._rows(database, work))
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+async def test_mixed_quote_during_all_wait(database, room, monkeypatch, interrupt):
+    """Lose neither the answer to A nor the other decisions, even after a restart.
+
+    A must not wake early. B must stay paused. Looking up the release message
+    and sending its size must happen exactly once, including when the process
+    stops between the durable lookup receipt and the next model request.
+    """
+    from tests.unit.test_history_dispatch_ownership import retry_due_now
+
+    from yuki.llm.base import LLMUnavailableError
+    from yuki.runtime.work_repository import WorkRepository
+    from yuki.runtime.work_wait import WorkWaitRepository
+
+    script = [
+        _start("B"),
+        scene._call("wait", {"for": [{"seconds": 86400}]}, "hold"),
+        _start("A"),
+        scene._call("send", {"text": "A 要保留调试包吗"}, "ask"),
+    ]
+    facts = []
+
+    def respond(request):
+        if script:
+            return script.pop(0)
+        results = scene._tool_results(request)
+        if "ask" in results and not facts:
+            facts.append(results["ask"]["event_id"])
+            return scene._call(
+                "wait",
+                {"all": True, "for": [{"question_event_id": facts[0]}, {"seconds": 600}]},
+                "combine",
+            )
+        return "done"
+
+    provider = scene.ScriptedProvider(respond)
+    app = await room.start(provider)
+    await room.receive(_qq(1, 10001, " 构建 B", at=True))
+    await room.receive(_qq(2, 10001, " 构建 A", at=True))
+    a, b = sorted(await scene._rows(database, work), key=lambda row: row["goal"])
+    assert a["state"] == b["state"] == "waiting_external"
+    async with database.read_session() as reader:
+        native = await reader.scalar(
+            select(ChatEventModel.native_message_id).where(ChatEventModel.id == facts[0])
+        )
+    await room.receive(_qq(3, 10002, "构建清单：调试包 9173 字节"))
+    inbound = _qq(
+        4, 10001, " 要，B 先停，包多大", at=True, quote=(int(native), 80001, "A 要保留调试包吗")
+    )
+    script.extend(
+        [
+            scene._call("manage_task", {"action": "pause", "id": b["id"]}, "pause-b"),
+            scene._call("read_chat", {"around": room.events[3].id, "context": 0}, "size"),
+            scene._call("send", {"text": "B 已暂停调度，调试包 9173 字节"}, "answer"),
+            "done",
+        ]
+    )
+    stop = False
+    execute = AgentRunner._execute_tool_batch
+
+    async def cut(runner, batch, *args, **kwargs):
+        nonlocal stop
+        result = await execute(runner, batch, *args, **kwargs)
+        if interrupt and not stop and any(c.id == "size" for c in batch):
+            stop = True
+            raise LLMUnavailableError("interrupt after read receipt")
+        return result
+
+    monkeypatch.setattr(AgentRunner, "_execute_tool_batch", cut)
+    assert await room.receive(inbound) == "work_input_queued"
+    assert await room.receive(inbound) == "duplicate_delivery"
+    if interrupt:
+        await app.work_scheduler.drain_once()
+        assert app.work_scheduler.runtime_status()["last_error_category"] == "LLMUnavailableError"
+        assert stop and not any(call["id"] == "answer" for call in room.tools)
+        assert not await app.lifecycle._close_entries(app.lifecycle._entries)
+        provider = scene.ScriptedProvider(respond)
+        app = await room.start(provider)
+        await retry_due_now(database)
+    await _drain(app)
+    repo = WorkRepository(database)
+    assert (await repo.get(a["id"]))["state"] == "waiting_external"
+    assert (await repo.get(b["id"]))["state"] == "suspended"
+    assert len([t for t in room.tools if t["id"] == "pause-b"]) == 1
+    lookups = [t for t in room.tools if t["id"] == "size"]
+    assert len(lookups) == 1 and "9173" in lookups[0]["result"]
+    # On a fresh chain the original read can be in private recovery material,
+    # not a tool message. A copy in ordinary conversation history won't do.
+    request = next(
+        r
+        for r in provider.requests
+        if any(
+            "9173" in str(m.content)
+            and (
+                m.tool_call_id == "size"
+                or ('"result"' in str(m.content) and "events" in str(m.content))
+            )
+            for m in r.messages
+        )
+    )
+    assert "answer" not in scene._tool_results(request)
+    assert await WorkWaitRepository(repo).deliver_due(datetime.now(UTC).timestamp() + 900) == 1
+    await _drain(app)
+    assert (await repo.get(a["id"]))["state"] == "completed"
+    assert (await repo.get(b["id"]))["state"] == "suspended"
+    assert "另行处理" in scene._plain(provider.requests[-1])
+    assert "要，B 先停，包多大" in scene._plain(provider.requests[-1])
+    assert sorted(_replies(room)) == ["A 要保留调试包吗", "B 已暂停调度，调试包 9173 字节"]
+    assert [t["id"] for t in room.tools].count("answer") == 1

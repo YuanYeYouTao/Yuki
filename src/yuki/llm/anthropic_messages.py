@@ -85,6 +85,13 @@ class AnthropicMessagesProvider(JSONHTTPProvider):
             else None
         )
         return {
+            # Claude reports uncached input separately. Without the cache
+            # components that count cannot stand in for the full prompt.
+            **(
+                {"uncached_input_tokens": incoming}
+                if incoming is not None and total_input is None
+                else {}
+            ),
             "usage": {
                 "prompt_tokens": total_input,
                 "completion_tokens": output,
@@ -96,7 +103,7 @@ class AnthropicMessagesProvider(JSONHTTPProvider):
                 "cache_creation_input_tokens": creation,
                 "cache_creation_5m_input_tokens": creation_5m,
                 "cache_creation_1h_input_tokens": creation_1h,
-            }
+            },
         }
 
     def _message(self, message: ChatMessage) -> dict[str, Any]:

@@ -55,7 +55,8 @@ F29 a misspelled task with an empty list in ``[fallbacks]`` is accepted.
 Added after Codex review round 2 (each failed before its fix):
 
 F30 a Claude Messages head's 503 reporting only ``input_tokens`` (no cache counters,
-    which the usage decoder leaves unknown) still switches;
+    which the usage decoder leaves unknown) still switches, silently loses the
+    uncached count or pretends it knows the total;
 F31 after a hot reload removed the fallback that last succeeded, the watchdog leaves the
     task undetermined instead of reporting that the head is not answering;
 F32 a Chat Completions fallback is accepted for a head of another protocol: its plain
@@ -72,6 +73,10 @@ F34 a refused connection or HTTP 503 (certainly not accepted) is no longer resen
     ``max_retries``;
 F35 the surfaced error category of an unknown outcome changes (read timeout stays
     ``LLMTimeoutError``, a cut reply and 504 stay ``LLMUnavailableError``).
+
+F36 a rejection reporting only cache or reasoning usage (including nested details)
+    is resent on the same profile or switched, even with a native tool, or its actual
+    counter is lost and a missing total treated as zero.
 
 F7 (empty answer, truncation, content rejection) is the same non-switch rule as the
 HTTP 400 case of F5; F22 (public compact) has no continuation and follows F2, an
@@ -1350,14 +1355,15 @@ async def test_usage_reported_by_a_rejection_never_switches(database):
     fallback_upstream = _Upstream(CHAT_REPLY)
     async with head_upstream as head_url, fallback_upstream as fallback_url:
         executor = _executor(
-            database, _profile("head", head_url), _profile("fallback", fallback_url)
+            database, _profile("head", head_url, max_retries=2), _profile("fallback", fallback_url)
         )
         error, _ = await _outcome(executor)
         await executor.close()
     assert isinstance(error, LLMUnavailableError)
-    assert fallback_upstream.requests == 0
+    assert head_upstream.requests == 1 and fallback_upstream.requests == 0
     RESULTS["F25_usage_reported_no_switch"] = {
         "error": type(error).__name__,
+        "head_requests": head_upstream.requests,
         "fallback_requests": fallback_upstream.requests,
     }
 
@@ -1440,6 +1446,7 @@ async def test_partial_native_usage_on_rejection_never_switches(database):
                 head_url,
                 protocol="anthropic_messages",
                 provider="anthropic",
+                max_retries=2,
                 thinking_enabled=False,
             ),
             _profile(
@@ -1454,7 +1461,87 @@ async def test_partial_native_usage_on_rejection_never_switches(database):
         await executor.close()
     assert isinstance(error, LLMUnavailableError)
     assert head_upstream.requests == 1 and fallback_upstream.requests == 0
+    assert error.diagnostics["uncached_input_tokens"] == 12
+    assert error.diagnostics["usage"].get("prompt_tokens") is None
+    assert error.diagnostics["usage"].get("total_tokens") is None
+    assert error.diagnostics["unknown_usage_request_count"] == 1
     RESULTS["F30_partial_usage_no_switch"] = {
         "error": type(error).__name__,
+        "uncached_input_tokens": error.diagnostics["uncached_input_tokens"],
+        "usage": error.diagnostics["usage"],
         "fallback_requests": fallback_upstream.requests,
     }
+
+
+@pytest.mark.parametrize(
+    ("protocol", "detail", "field", "native"),
+    [
+        (
+            "chat_completions",
+            {"prompt_tokens_details": {"cached_tokens": 7}},
+            "cached_prompt_tokens",
+            False,
+        ),
+        (
+            "responses",
+            {"output_tokens_details": {"reasoning_tokens": 7}},
+            "reasoning_tokens",
+            False,
+        ),
+        ("responses", {"input_tokens_details": {"cached_tokens": 7}}, "cached_prompt_tokens", True),
+        (
+            "anthropic_messages",
+            {"cache_creation": {"ephemeral_1h_input_tokens": 7}},
+            "cache_creation_1h_input_tokens",
+            False,
+        ),
+        ("gemini", {"thoughtsTokenCount": 7}, "reasoning_tokens", False),
+    ],
+    ids=["chat-cache", "responses-reasoning", "native-cache", "claude-write", "gemini-thinking"],
+)
+async def test_partial_usage_blocks_resend_and_switch(database, protocol, detail, field, native):
+    key = "usageMetadata" if protocol == "gemini" else "usage"
+    upstream = _Upstream(_Status(503, {key: detail, "error": {"message": "private body"}}))
+    fallback = _Upstream(503)
+    async with upstream as url, fallback as fallback_url:
+        head = _protocol_profile(url, protocol)
+        request = REQUEST
+        if native:
+            head = head.model_copy(
+                update={
+                    "capabilities": head.capabilities
+                    | {ModelCapability.NATIVE_WEB_SEARCH, ModelCapability.REASONING},
+                    "search_mode": ModelSearchMode.NATIVE,
+                }
+            )
+            request = ChatRequest(
+                messages=REQUEST.messages,
+                model="",
+                native_tools=(NativeToolDefinition(NativeToolType.WEB_SEARCH),),
+            )
+        backup = head.model_copy(
+            update={"id": "fallback", "base_url": fallback_url, "max_retries": 0}
+        )
+        executor = _executor(database, head, backup)
+        error, _ = await _outcome(executor, request)
+        await executor.close()
+    assert isinstance(error, LLMUnavailableError)
+    info = error.diagnostics
+    RESULTS[f"F36_partial_usage[{protocol},{field}]"] = {
+        "requests": [upstream.requests, fallback.requests],
+        "usage": info.get("usage"),
+        "unknown": info["unknown_usage_request_count"],
+        "rows": await _rows(database),
+    }
+    assert (upstream.requests, fallback.requests) == (1, 0)
+    assert info["http_status"] == 503 and "private body" not in str(info)
+    assert info["physical_request_count"] == info["unknown_usage_request_count"] == 1
+    assert info["not_accepted_request_count"] == 0
+    assert info["usage"][field] == 7 and info["usage"].get("total_tokens") is None
+    async with database.read_session() as reader:
+        row = (await reader.scalars(select(ModelInvocationModel))).one()
+        assert row.profile_id == "head" and not row.success
+        assert row.physical_request_count == row.unknown_usage_request_count == 1
+        assert row.total_tokens is None
+        if field != "reasoning_tokens":
+            assert getattr(row, field) == 7

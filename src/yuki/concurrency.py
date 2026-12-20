@@ -19,19 +19,29 @@ class RequestCancelledError(RuntimeError):
         self.diagnostics = diagnostics or {}
 
 
+class _ConversationLock(asyncio.Lock):
+    """Only independent direct turns waiting to enter can request a yield."""
+
+    waiting_direct: int = 0
+
+
 class ConcurrencyManager:
     """Serialize conversations; the model executor owns provider admission."""
 
     def __init__(self) -> None:
         # Holders and waiters keep strong references; idle conversations need none.
-        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._locks: WeakValueDictionary[str, _ConversationLock] = WeakValueDictionary()
         self._locks_guard = asyncio.Lock()
         self._active: dict[asyncio.Task[Any], tuple[str, asyncio.Task[Any]]] = {}
         self._active_guard = asyncio.Lock()
 
-    async def _lock_for(self, conversation_key: str) -> asyncio.Lock:
+    async def _lock_for(self, conversation_key: str) -> _ConversationLock:
         async with self._locks_guard:
-            return self._locks.setdefault(conversation_key, asyncio.Lock())
+            return self._locks.setdefault(conversation_key, _ConversationLock())
+
+    def has_waiting_direct_turn(self, conversation_key: str) -> bool:
+        lock = self._locks.get(conversation_key)
+        return lock is not None and lock.waiting_direct > 0
 
     @asynccontextmanager
     async def conversation(self, conversation_key: str) -> AsyncIterator[None]:
@@ -40,6 +50,20 @@ class ConcurrencyManager:
         lock = await self._lock_for(conversation_key)
         async with lock:
             yield
+
+    @asynccontextmanager
+    async def direct_turn(self, conversation_key: str) -> AsyncIterator[None]:
+        """Count a waiting turn only until it acquires the lock or is cancelled."""
+        lock = await self._lock_for(conversation_key)
+        lock.waiting_direct += 1
+        try:
+            await lock.acquire()
+        finally:
+            lock.waiting_direct -= 1
+        try:
+            yield
+        finally:
+            lock.release()
 
     @asynccontextmanager
     async def idle_conversation(self, conversation_key: str) -> AsyncIterator[bool]:

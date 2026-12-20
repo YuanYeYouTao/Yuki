@@ -30,7 +30,7 @@ Yuki 判断意图、目标和下一步。Host 核实来源与权限，调度、�
 | 在哪说 | Space 是共享场所。私聊按 Binding、Presence 与可选线程定位 Conversation，群聊按 SpaceBinding 和话题定位，`generation` 划定该会话的上下文代次 | [会话](../../src/yuki/conversation/canonical_db_models.py) |
 | 发生了什么 | Event 沿 `chat_events.id` 引用原作者与场景。`canonical_event_id` 是关联 UUID，平台号仅用于接入去重、引用、撤回与投递关联 | [账本](../../src/yuki/persistence/models.py) |
 | 谁接手 | `event_id` 标识一次普通接纳的来源。每条真人事件至多一条普通接纳记录。WorkInput 单独记录取用进度和插话处置，同一事件可涉及多个目标 | [接纳](../../src/yuki/conversation/ordinary_admission.py) · [引用答复](../../src/yuki/runtime/work_replies.py) · [插话](../../src/yuki/runtime/foreground.py) |
-| 从哪继续 | Work 按 `id` 持久接续，`source_key` 去重接纳，`parent_work_id` 定父子。自动建根的来源见[归属](#5-work恢复与效果) | [工作](../../src/yuki/runtime/work_schema_v1.py) · [接纳与结算](../../src/yuki/runtime/work_control.py) |
+| 从哪继续 | Work 按 `id` 持久接续，`source_key` 去重接纳，`parent_work_id` 定父子。有目标时用原 ID 管理目标，无目标时仅保留执行与接续依据。来源见[归属](#5-work恢复与效果) | [工作](../../src/yuki/runtime/work_schema_v1.py) · [接纳与结算](../../src/yuki/runtime/work_control.py) |
 | 凭谁的权限 | Source 保留原 actor、入口与委托。每笔新动作核当前权限。看得到消息或工具不授予控制权 | [原来源](../../src/yuki/runtime/work_source.py) · [工具授权](tool-kernel.md) |
 | 何时推进 | 一个 Work 可多次激活。会话锁协调运行，租约限定提交资格。Wait 按绑定 ID 记录条件，匹配、获选与实际执行分别查证 | [会话](../../src/yuki/services/turn_coordinator.py) · [调度](../../src/yuki/runtime/work_scheduler.py) · [等待](../../src/yuki/runtime/work_wait.py) |
 | 谁在做 | 一个父项可有多个 Yuki 工作者与外部委派。委派认子 Work，外部会话、运行和操作各认自己的 ID | [工作者](persistent-subagents.md) · [委派](../../src/yuki/external_agents/delegation.py) |
@@ -107,7 +107,7 @@ Memory 提取、SELF、Dream 可分别配置；事实仍归原 Person/Space/SELF
 
 **归属。** 一个事件可交办多项目标。独立开始沿原事件和持久调用键接纳，补充沿原 Work，临时答复沿原输入。`WorkInput.state` 表示取用进度，`disposition` 表示插话处置。工具派发时碰巧开放的输入不能据此认领。
 
-宿主可为首段业务工具或未结清的直接插话创建根 Work。根行数不能推断用户目标数。[会话锁](main-agent-runtime.md#会话锁与抢占)可覆盖一次完整激活。工具边界可以检查新输入，不保证另一条消息立刻获得会话锁。具体条件见[插话归属](main-agent-runtime.md#直接请求与插话归属)和[等待与唤醒](main-agent-runtime.md#等待条件与唤醒)。
+宿主可为首段业务工具或未结清的直接插话创建无目标的根。明确命名沿同一 ID，独立交办按事件和调用键登记。目标、近期执行和实际交付分开查。另一普通轮还在等[会话锁](main-agent-runtime.md#会话锁与抢占)时，可恢复根在整批配对后让位。原等待只取得满足条件的证据，不能吞掉整句的处置机会。见[插话归属](main-agent-runtime.md#直接请求与插话归属)和[等待与唤醒](main-agent-runtime.md#等待条件与唤醒)。
 
 **续跑。** Work 承担持久恢复，不另设与它同步的 Execution 生命周期。启动外部操作前登记意图和稳定 ID。超时、断连、重复或迟到回执先查原操作，结果未知不重做。调用配对不证明模型已观察。子项沿原来源、调用键与冻结上下文派生，工作者表只描述执行者。父子沿真实祖先共用根预算，默认无限，无固定收尾预留。重启、分段、压缩、换链都不重置预算。
 
@@ -115,14 +115,11 @@ Memory 提取、SELF、Dream 可分别配置；事实仍归原 Person/Space/SELF
 
 **终态与交付。** 取消沿原子树撤权，子项继续不重开已结束祖先。新授权输入按原边界接续，辅助通知不撤销决定或复活终态。真实效果和进程终态由领域服务按回执判定，不扫描其他领域的表猜测。文件、附言分别核对，已交付不重传。撤回认原发送 Presence，路由不证明可达。同人私聊移动只改后续交互与未受理的默认投递，保留来源、权限、预算、已付请求和原计划。备份与回收同时核数据库和文件引用。
 
-### 待验证场景
+### 跨模块验收
 
-以下是设计目标，仍缺串起全部步骤的 E2E 验证。 群里甲引用 A 的问题说「要，B 先停，包多大」。一条接纳可对应多项决定。
+[群聊联合回放](../../tests/integration/test_group_work_attribution_e2e.py)的 `test_mixed_quote_during_all_wait` 用同一次 QQ 入口处理“要，B 先停，包多大”。A 的问题先命中，仍等计时器。B 的调度暂停，临时查询读取群内构建清单。取到回执后中断，在没有新来信的情况下恢复，原查询和确认发送各一次。A 到期只取回答。此例用脚本固定模型决定，暂停的是调度，不能由此声称任何外部进程已退出。
 
-- A 只满足命中的条件。整句话仍有处理机会。其余条件到齐后能取回原答复，不重做 B。
-- B 的调度暂停和在途进程停止分别查证。仅有暂停回执不能声称进程已退出。
-- 临时查包沿已有归属保存调用。无归属时保留宿主接纳的恢复与计量依据。
-- 在途切换或重启按原键续办。若已取得答案、只差交付，恢复后无需新来信，不再测量或重复发送已确认的部分。
+另验[工具边界让位](../../tests/integration/test_work_turn_yield_e2e.py)、[跨入口答复](../../tests/integration/test_work_reply_media_e2e.py)、[多目标中断](../../tests/integration/test_work_origins_e2e.py)与[三根装配](../../tests/integration/test_work_three_root_trace_e2e.py)。[让位后换代回放](../../tests/integration/test_work_yield_context_e2e.py)在让位后发布 Dream，冷启并压缩公共历史，核对新请求的公共文本前缀和各自私有笔记。文本相同不保证供应商命中。
 
 ## 6. SQLite 与诊断
 

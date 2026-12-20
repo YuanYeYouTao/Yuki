@@ -17,6 +17,9 @@ C02 admission
 - an explicit ``accept`` after the Host admission creates a second Work;
 - ``RUNTIME_WORK_ENABLED=false`` still creates a Work, or is truncated at 24;
 - a group direct turn loses its tool receipts.
+- a transient tool execution invents a goal or displaces the last named task;
+- an empty goal validates a note or survives as a fake task after a lookup;
+- naming the original request changes its ID or loses already charged calls.
 C03 segments
 - more than 24 model requests / 32 tool calls ends with
   ``agent_segment_budget_exhausted`` and no reply;
@@ -298,8 +301,7 @@ async def test_incident_private_execution_beyond_24_requests_completes_in_host_w
     source = parse_work_source(admitted["source_json"])
     assert admitted["state"] == "completed"
     assert source.trigger_event_id == trigger and source.origin == "user_message"
-    assert f"event:{trigger}" in admitted["goal"]
-    assert "报告" not in admitted["goal"]
+    assert admitted["goal"] == ""
     assert admitted["model_requests"] == len(provider.requests)
     # The first request is ordinary chat; admission precedes its tool batch.
     assert provider.ownership[0] is None
@@ -401,7 +403,10 @@ async def test_explicit_accept_after_host_admission_does_not_create_second_work(
     late = _tool_results(provider.requests[2])["late"]
     assert result.reason == "chat"
     assert len(works) == 1 and works[0]["state"] == "completed"
-    assert late["ok"] is False and late["error"] == "work_already_active_use_update"
+    assert late["id"] == works[0]["id"] == provider.ownership[1]
+    assert late["status"] == "running"
+    assert works[0]["model_requests"] == len(provider.requests)
+    assert json.loads(works[0]["checkpoint_json"])["admission"] == "host_execution"
     assert works[0]["goal"] == "传输报告到本人电脑"
     RESULTS["accept_after_host_admission"] = {
         "works": len(works),
@@ -823,7 +828,7 @@ async def test_automation_sees_previous_private_execution_and_user_message_queue
     user_result = await asyncio.wait_for(user, 10)
     async with database.read_session() as reader:
         runs = list(await reader.scalars(select(AutomationRunModel)))
-    automation_recent = _runtime_context(automation_first).get("recent_work", {})
+    automation_recent = _runtime_context(automation_first).get("recent_execution", {})
     assert runs and runs[0].status == "succeeded", runs[0].__dict__ if runs else None
     assert runs[0].llm_calls == 2
     assert user_result.reason == "chat", user_result
@@ -837,7 +842,7 @@ async def test_automation_sees_previous_private_execution_and_user_message_queue
     assert phase["user_first"] > pause_at + 1
     RESULTS["automation_sees_previous_execution_and_user_queues"] = {
         "previous_work_id": previous["id"],
-        "automation_first_request_recent_work": automation_recent,
+        "automation_first_request_recent_execution": automation_recent,
         "automation_run": {
             "status": runs[0].status,
             "llm_calls": runs[0].llm_calls,
@@ -897,7 +902,7 @@ async def test_next_private_turn_reads_previous_execution_facts(database, tmp_pa
             return "done"
         if number == phase["start"] + 1:
             phase["context"] = _runtime_context(request)
-            work_id = phase["context"]["recent_work"]["work_id"]
+            work_id = phase["context"]["recent_execution"]["work_id"]
             return _call("get_tasks", {"id": work_id}, "lookup")
         if number == phase["start"] + 2:
             return _call("send", {"text": "刚才写入了一次状态并回复了你"}, "answer")
@@ -914,14 +919,14 @@ async def test_next_private_turn_reads_previous_execution_facts(database, tmp_pa
     lookup = _tool_results(provider.requests[phase["start"] + 1])["lookup"]
     tools = [step.get("tool") for step in lookup["steps"]]
     assert result.reason == "chat"
-    recent = phase["context"]["recent_work"]
+    recent = phase["context"]["recent_execution"]
     assert recent["work_id"] == previous["id"]
     assert {step["tool"] for step in recent["recent_steps"]} >= {"set_short_note", "send"}
     assert lookup.get("ok") is not False and lookup["id"] == previous["id"]
     assert "set_short_note" in tools and "send" in tools
     RESULTS["next_private_turn_reads_previous_facts"] = {
         "previous_work_id": previous["id"],
-        "recent_work_in_first_request": recent,
+        "recent_execution_in_first_request": recent,
         "get_tasks_tools": tools,
     }
 
@@ -1012,3 +1017,38 @@ async def test_plugin_tool_limits_refuse_overflow_and_zero_declares_no_tools(dat
         }
     finally:
         await host.close_host_resources()
+
+
+async def test_temporary_steps_keep_the_previous_goal_and_original_owner(database, tmp_path):
+    """The user's 'continue' gets the last goal AND independent receipts."""
+    note = {"next_steps": [{"text": "verify", "refs": ["goal"]}]}
+    script = iter(
+        [
+            _call("manage_task", {"action": "start", "goal": "A"}, "start"),
+            "A done",
+            _call("set_short_note", {"slot": 1, "text": "temporary"}, "temp"),
+            _call("manage_task", {"action": "update", "note": note}, "bad-note"),
+            "checked",
+            _call("get_tasks", {"status": "all"}, "list"),
+            "answer",
+        ]
+    )
+    provider = ScriptedProvider(lambda _: next(script))
+    env, harness, _, _ = await _private_scene(database, tmp_path, provider)
+    for key in ("A", "临时查一下", "继续"):
+        answer = await harness.processor.handle(_private(env, key, key), MemorySender())
+        assert answer.reason == "chat"
+    rows = {item["goal"]: item for item in await _rows(database, work)}
+    assert set(rows) == {"A", ""}
+    ctx = _runtime_context(provider.requests[5])
+    assert ctx["recent_work"]["work_id"] == rows["A"]["id"]
+    assert ctx["recent_execution"]["work_id"] == rows[""]["id"]
+    assert "goal_excerpt" not in ctx["recent_execution"]
+    assert "set_short_note" in {s.get("tool") for s in ctx["recent_execution"]["recent_steps"]}
+    assert (
+        _tool_results(provider.requests[4])["bad-note"]["error"]
+        == "work_context_note_invalid_reference"
+    )
+    tasks = _tool_results(provider.requests[6])["list"]["tasks"]
+    assert [t["id"] for t in tasks] == [rows["A"]["id"]]
+    RESULTS["separate_goal_and_execution"] = {"context": ctx, "tasks": tasks}

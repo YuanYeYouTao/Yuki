@@ -367,7 +367,7 @@ class WorkRepository:
         source_key: str,
         source: WorkSource,
         prepared_source_json: str,
-        goal: str,
+        goal: str | None,
         parent_work_id: str | None = None,
         identity: str | None = None,
         handoff_from: str | None = None,
@@ -383,7 +383,9 @@ class WorkRepository:
         was admitted; later checkpoint writes only set their own paths. A record
         a native executor runs is admitted ``waiting_external`` on it.
         """
-        if not goal.strip() or not source_key:
+        # None admits an automatic execution without asserting a user goal.
+        # An explicit empty title is still invalid. Keep the stored string contract.
+        if not source_key or (goal is not None and not goal.strip()):
             raise ValueError("invalid_work_goal")
         if initial_state not in {"running", "queued", "waiting_external"}:
             raise ValueError("invalid_work_initial_state")
@@ -458,7 +460,7 @@ class WorkRepository:
                 generation=lease.generation,
                 source_key=source_key,
                 source_json=source_json,
-                goal=goal,
+                goal=goal or "",
                 parent_work_id=parent_work_id,
                 checkpoint_json=json.dumps(checkpoint or {}, ensure_ascii=False),
                 state="queued" if handoff_from else initial_state,
@@ -628,6 +630,7 @@ class WorkRepository:
         *,
         input_ids: tuple[int, ...] | None = None,
         include_foreground: bool = False,
+        dispatched_input_ids: tuple[int, ...] | None = (),
     ) -> bool:
         async with self.database.read_session() as session:
             await self._assert_lease_readonly(session, lease)
@@ -640,6 +643,13 @@ class WorkRepository:
                 if include_foreground
                 else self._business_input_clause(),
             )
+            if dispatched_input_ids is None:
+                # A legacy dispatch without input evidence needs a new arrival.
+                query = query.where(inputs.c.state == "pending")
+            elif dispatched_input_ids:
+                query = query.where(
+                    or_(inputs.c.state == "pending", inputs.c.id.not_in(dispatched_input_ids))
+                )
             if input_ids is not None:
                 query = query.where(inputs.c.id.in_(input_ids))
             return await session.scalar(query.limit(1)) is not None
@@ -718,6 +728,7 @@ class WorkRepository:
         goal: str | None = None,
         exit_reason: str | None = None,
         recovery_detail: dict[str, Any] | None = None,
+        include_staged: bool = True,
     ) -> dict[str, Any]:
         """The activation's state writer, shared by normal settlement and failure recovery.
 
@@ -752,7 +763,9 @@ class WorkRepository:
                     select(inputs.c.ready)
                     .where(
                         inputs.c.work_id == identity,
-                        inputs.c.state.in_(("pending", "staged")),
+                        inputs.c.state.in_(("pending", "staged"))
+                        if include_staged
+                        else inputs.c.state == "pending",
                         true()
                         if reason == "work_input_preparing"
                         else self._business_input_clause(),
@@ -1062,82 +1075,83 @@ class WorkRepository:
                 raise WorkConflict("work_checkpoint_obsolete")
 
     async def patch_context_note(
-        self, lease: WorkLease, identity: str, expected_revision: int, note: dict[str, Any]
+        self,
+        session: AsyncSession,
+        lease: WorkLease,
+        identity: str,
+        note: dict[str, Any],
+        encoded: str,
     ) -> dict[str, Any]:
         """CAS an optional note without altering task state, waiting or budget."""
         from yuki.execution_trace.db_models import ExecutionTraceStateModel
         from yuki.tool_results.artifacts import ToolArtifactRepository
 
-        encoded = encode_json(note)
+        expected_revision = note["revision"] - 1
         handles = tuple(note["artifact_handles"])
-        async with self.database.immediate_session() as session:
-            await self._assert_lease(session, lease)
-            privacy = int(
-                await session.scalar(
-                    select(ExecutionTraceStateModel.privacy_generation).where(
-                        ExecutionTraceStateModel.id == 1
-                    )
+        privacy = int(
+            await session.scalar(
+                select(ExecutionTraceStateModel.privacy_generation).where(
+                    ExecutionTraceStateModel.id == 1
                 )
-                or 0
             )
-            if privacy != note["privacy_generation"]:
-                raise WorkConflict("work_context_note_source_changed")
-            if not await session.scalar(
-                select(CanonicalConversationModel.id).where(
-                    CanonicalConversationModel.id == lease.conversation_id,
-                    CanonicalConversationModel.generation == lease.generation,
-                    CanonicalConversationModel.prompt_source_revision == note["source_revision"],
-                )
-            ):
-                raise WorkConflict("work_context_note_source_changed")
-            # Keep the write time outside the payload checked on same-call replay.
-            saved_at = time.time()
-            row = (
-                (
-                    await session.execute(
-                        update(work)
-                        .where(
-                            work.c.id == identity,
-                            work.c.conversation_id == lease.conversation_id,
-                            work.c.generation == lease.generation,
-                            work.c.state.not_in(TERMINAL),
-                            func.coalesce(
-                                func.json_extract(
-                                    work.c.checkpoint_json, "$.context_note.revision"
-                                ),
-                                0,
-                            )
-                            == expected_revision,
-                        )
-                        .values(
-                            checkpoint_json=func.json_set(
-                                work.c.checkpoint_json,
-                                "$.context_note",
-                                func.json(encoded),
-                                "$.context_note.saved_at",
-                                saved_at,
-                            ),
-                            updated=saved_at,
-                        )
-                        .returning(work)
-                    )
-                )
-                .mappings()
-                .first()
+            or 0
+        )
+        if privacy != note["privacy_generation"]:
+            raise WorkConflict("work_context_note_source_changed")
+        if not await session.scalar(
+            select(CanonicalConversationModel.id).where(
+                CanonicalConversationModel.id == lease.conversation_id,
+                CanonicalConversationModel.generation == lease.generation,
+                CanonicalConversationModel.prompt_source_revision == note["source_revision"],
             )
-            if row is None:
-                raise WorkConflict("work_context_note_obsolete")
-            await ToolArtifactRepository.add_refs(session, "work_note", identity, handles)
-            from yuki.tool_results.schema import artifact_refs
+        ):
+            raise WorkConflict("work_context_note_source_changed")
+        # Keep the write time outside the payload checked on same-call replay.
+        saved_at = time.time()
+        row = (
+            (
+                await session.execute(
+                    update(work)
+                    .where(
+                        work.c.id == identity,
+                        work.c.conversation_id == lease.conversation_id,
+                        work.c.generation == lease.generation,
+                        work.c.state.not_in(TERMINAL),
+                        func.coalesce(
+                            func.json_extract(work.c.checkpoint_json, "$.context_note.revision"),
+                            0,
+                        )
+                        == expected_revision,
+                    )
+                    .values(
+                        checkpoint_json=func.json_set(
+                            work.c.checkpoint_json,
+                            "$.context_note",
+                            func.json(encoded),
+                            "$.context_note.saved_at",
+                            saved_at,
+                        ),
+                        updated=saved_at,
+                    )
+                    .returning(work)
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if row is None:
+            raise WorkConflict("work_context_note_obsolete")
+        await ToolArtifactRepository.add_refs(session, "work_note", identity, handles)
+        from yuki.tool_results.schema import artifact_refs
 
-            await session.execute(
-                delete(artifact_refs).where(
-                    artifact_refs.c.owner_kind == "work_note",
-                    artifact_refs.c.owner_id == identity,
-                    artifact_refs.c.handle_id.not_in(handles),
-                )
+        await session.execute(
+            delete(artifact_refs).where(
+                artifact_refs.c.owner_kind == "work_note",
+                artifact_refs.c.owner_id == identity,
+                artifact_refs.c.handle_id.not_in(handles),
             )
-            return dict(row)
+        )
+        return dict(row)
 
     async def enqueue(  # noqa: C901
         self,

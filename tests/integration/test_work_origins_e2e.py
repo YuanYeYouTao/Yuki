@@ -8,6 +8,10 @@ Failure scenarios for the real Main / SQLite experiment:
   resolve to the same Work, or overwrite the first goal.
 * Handoff silently drops the following read-only call or binds it to the new Work.
 * Effects lack a durable owner, or admission and later activation disagree.
+* Updating a goal and its note may commit just the name, or lose a later
+  start in the same paid batch after the initial update.
+* Naming a host after an initial tool moves its receipt to B, creates a third
+  task, or replays the tool after an interruption in this or a later response.
 * Private Host admission changes the result seen for a group trigger.
 * Interrupt before the second start in a paid response: the first admission
   disappears on restart, so B gets rejected as a duplicate of A or A never
@@ -159,14 +163,30 @@ async def test_split(case, scope, database, tmp_path, monkeypatch, results):
 
 
 @pytest.mark.parametrize("stage", ["before_B", "after_B"])
+@pytest.mark.parametrize("prefix", ["direct", "same", "prior", "update"])
 async def test_interrupted_split_keeps_the_first_admission(
-    stage, database, tmp_path, monkeypatch, results
+    stage, prefix, database, tmp_path, monkeypatch, results
 ):
     starts = tuple(
         tool("manage_task", {"action": "start", "goal": name}, name).tool_calls[0]
         for name in ("A", "B")
     )
-    script = iter([ChatResponse("", 0, tool_calls=starts)])
+    first = tool("set_short_note", {"slot": 1, "text": "one"}, "prior")
+    if prefix == "update":
+        name = tool(
+            "manage_task",
+            {
+                "action": "update",
+                "goal": "A",
+                "note": {"next_steps": [{"text": "first step", "refs": ["goal"]}]},
+            },
+            "A",
+        )
+        starts = (*name.tool_calls, starts[1])
+    if prefix in {"same", "update"}:
+        starts = (*first.tool_calls, *starts)
+    before = [first] if prefix == "prior" else []
+    script = iter([*before, ChatResponse("", 0, tool_calls=starts)])
     provider = scene.ScriptedProvider(lambda _: next(script, "finished"))
     env, harness, chat, _ = await scene._private_scene(database, tmp_path, provider)
     runner = chat.runtime.runner
@@ -199,10 +219,22 @@ async def test_interrupted_split_keeps_the_first_admission(
     await scheduler.drain_once()
     rows = {row["goal"]: row for row in await scene._rows(database, work)}
     assert set(rows) == {"A", "B"}
+    if prefix == "update":
+        note = json.loads(rows["A"]["checkpoint_json"])["context_note"]
+        assert note["payload"]["next_steps"] == [{"text": "first step", "refs": ["goal"]}]
     assert rows["A"]["state"] == "queued"
-    assert rows["A"]["model_requests"] == 1
+    assert rows["A"]["model_requests"] == 1 + len(before)
     assert dispatched == ["A", "B"]
     receipts = await scene._rows(database, effects)
+    if prefix != "direct":
+        assert json.loads(rows["A"]["checkpoint_json"])["admission"] == "host_execution"
+        earlier = [
+            r
+            for r in receipts
+            if json.loads(r["receipt_json"])["invocation"]["provider_call_id"] == "prior"
+        ]
+        assert len(earlier) == 1 and earlier[0]["work_id"] == rows["A"]["id"]
+        receipts = [r for r in receipts if r not in earlier]
     assert len(receipts) == 2
     assert {item["work_id"] for item in receipts} == {rows["A"]["id"]}
     assert {json.loads(json.loads(item["receipt_json"])["result"])["id"] for item in receipts} == {
@@ -212,8 +244,10 @@ async def test_interrupted_split_keeps_the_first_admission(
     await scheduler.drain_once()
     final = await scene._rows(database, work)
     assert len(final) == 2 and all(item["state"] == "completed" for item in final)
-    assert sum(item["model_requests"] for item in final) == len(provider.requests) == 3
-    results[f"retry/{stage}"] = {
+    assert (
+        sum(item["model_requests"] for item in final) == len(provider.requests) == 3 + len(before)
+    )
+    results[f"retry/{prefix}/{stage}"] = {
         "admissions": dispatched,
         "models": {item["goal"]: item["model_requests"] for item in final},
         "receipt_owners": ["A"] * len(receipts),
@@ -313,3 +347,41 @@ async def test_named_interjection(case, database, tmp_path, monkeypatch, results
         "state_of_A": rows["A"]["state"],
         "decisions": list(dispositions.values()),
     }
+
+
+async def test_name_and_note_rollback_together(database, tmp_path, monkeypatch, results):
+    """A failed note CAS must not leave a name or a positive domain receipt."""
+    from yuki.runtime.work_repository import WorkConflict
+
+    script = iter(
+        [
+            tool("set_short_note", {"slot": 1, "text": "temp"}, "temp"),
+            tool(
+                "manage_task",
+                {
+                    "action": "update",
+                    "goal": "A",
+                    "note": {"next_steps": [{"text": "first step", "refs": ["goal"]}]},
+                },
+                "name",
+            ),
+        ]
+    )
+    provider = scene.ScriptedProvider(lambda _: next(script, "done"))
+    env, harness, _, _ = await scene._private_scene(database, tmp_path, provider)
+    reached = []
+
+    async def reject(*args, **kwargs):
+        reached.append(True)
+        raise WorkConflict("work_context_note_source_changed")
+
+    monkeypatch.setattr(WorkRepository, "patch_context_note", reject)
+    await harness.processor.handle(_private(env, "登记目标和依据", "metadata"), MemorySender())
+    (row,) = await scene._rows(database, work)
+    assert reached and row["goal"] == ""
+    checkpoint = json.loads(row["checkpoint_json"])
+    assert "context_note" not in checkpoint and "admission_call" not in checkpoint
+    (effect,) = await scene._rows(database, effects, effects.c.effect_key.like("%:name"))
+    invocation = json.loads(effect["receipt_json"])["invocation"]
+    assert not invocation.get("original_domain_ref")
+    results["failed_combined_update"] = {"goal": row["goal"], "effect": effect["state"]}

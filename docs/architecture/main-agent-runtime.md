@@ -39,14 +39,14 @@ Main 恢复同样登记活动。SELF 自省沿原 best-effort 后台名额退让
 
 运行状态用 `state_scope=current_activation` 区分本轮激活与持久 Work 生命周期。
 `no_active_work` 只表示本轮没有激活的 Work，不表示过去未接纳工作或工具失败。
-没有当前 Work 时，`recent_work` 保留本人（或同一 SELF 场景）在当前 Conversation 与
-generation 中最近一项 Work 的真实 ID、状态和目标短线索；它不按入口区分，用户消息和本人
-的定时发生互相可见，插件、委托与执行边界来源仍分开。`recent_steps` 附该 Work 最近至多
+没有当前 Work 时，`recent_work` 保留本人（或同一 SELF 场景）在当前 Conversation 与 generation 最近有目标的 Work 的真实 ID、状态和目标短线索。用户消息和本人定时发生互相可见，插件、委托与执行边界来源仍分开。
+若最新执行没有目标，另列 `recent_execution`，含其原 ID 和状态。前者可以缺席。只给最新执行附 `recent_steps`，最多
 8 条原回执事实（tool、ok/pending/uncertain、status、run_id、error_code、artifacts、
 delivered），不含调用参数原文。这用于识别已有工作与已发生的效果，避免重复创建或重做；
 三项执行计数、完整步骤和创建者等详情使用既有查询工具按需读取，授权不变。
 有当前 Work 时保留其完整目标，不混入另一项工作的状态。
-未设置的 work ID、goal 和空 `available_work` 不占常驻提示。
+当前执行的 `goal=""` 表示尚无目标。没有激活时不填当前 ID 和目标，空 `available_work` 省略。
+`get_tasks` 普通目录在分页前排除已完成或取消的无目标根。未命名的失败、等待和委派仍可查找。按 ID、个人接口和执行审计保留真实记录。
 `available_work` 至多 16 项，只提供内部 ID、状态、目标摘录、创建者显示名和 `has_wait`。
 两种目录投影的目标摘录最多 160 字符，available 目录显示名最多 64 字符；`goal_complete=false` 明确表示
 摘录不完整，不能代替原目标。读取使用有界 SQL 最小投影，不逐项预载完整等待 JSON。
@@ -652,7 +652,9 @@ Executor 不在同一物理 attempt 前重复调用它。原 Work source guard �
 | 模型明确决定 | `manage_task` 采纳、转交、恢复或独立开始，沿原事件和调用键查证 | [群聊与私聊归属用例](../../tests/integration/test_group_work_attribution_e2e.py) |
 
 `send` 和五个 Work 控制工具本身不触发 `host_execution`。其他调用包括只读业务查询，连免扣业务次数的 `read_result` 也在内。
-前置 start 或 resume 先处理，尚无归属才检查下一段。后置控制不改写前段归属。旁听不会因发言人已有工作而自动成为它的输入。
+前置 start 或 resume 先处理，尚无归属才检查下一段。旁听不会因发言人已有工作而自动成为它的输入。
+
+两条自动登记路径把触发事件留在来源中，`goal` 存空串。查询工具不因此产生业务目标。首次明确的原请求 start 或 update(goal) 在原根命名，保留既有等待、决定、来源、预算、子项和回执。命名、这次采纳的输入、调用引用和同一次 update 的笔记在同一事务写入。笔记校验冲突也不能留下半个成功回执。独立插话仍按它的事件交办。同一已付响应内多个 start 按原调用键分别接纳，恢复按链和请求序号核对，不凭“以前接纳过”推断同批。没有目标时不能引用空 goal 作笔记证据。旧记录保留原值，不按标题推断归属。
 
 真人前台对普通根的 `manage_task(action=resume)` 按参数区分管理与交办。子项控制、插件与个人接口各沿原合同。
 
@@ -681,7 +683,7 @@ Executor 不在同一物理 attempt 前重复调用它。原 Work source guard �
 
 [调度修复](../../src/yuki/runtime/foreground.py)只处理不在 running、queued 的开放输入，跳过 `work_input_preparing` 和 `hard_boundary`。
 能自行唤醒的时间等待留住已展示的插话（any 有计时器，all 剩下的全是计时器，单有 deadline 不算）。
-未读且准备好的插话可让原 Work 提前入队，不改变计时截止。其余仍有效、未被其他入口接手的请求，在登记新根的同一事务把原输入标为 `transferred`。
+未读且准备好的普通插话可让原 Work 提前入队，不改变计时截止。被 all 部分命中的问题答复不靠计时器提前唤醒。其余仍有效、未被其他入口接手的请求，在登记新根的同一事务把原输入标为 `transferred`。
 原事件无效、撤回或已答复的请求不据此再执行。重建时 `open_inputs` 保留事件 ID，公共历史可见的原文不重复附带。
 
 因此，看到“继续”多出一个根时，先区分本轮做了业务查询、上一轮遗留插话，还是模型显式 start。
@@ -701,7 +703,7 @@ A 交接独立目标 B 后结束本次激活，没有其他等待或终止决定
 ### 会话锁与抢占
 
 [普通聊天](../../src/yuki/services/chat.py)与[消息来源的根 Work 恢复](../../src/yuki/services/work_resume.py)按会话串行，锁覆盖整次激活。
-工具返回只让当前 Main 有机会取用插话，不释放会话锁。未由活动轮接手、需要另开普通轮的输入可能持续排队。
+同人插话优先由当前 Main 取用。独立直接轮等锁期间才计为等待者，取消或获锁立即移出。已派发的调用沿原键结清。整批 `paired` 落盘后若仍有等待者，可恢复根沿 `foreground_yield` 结算、退租、释放会话锁，再由原调度器续跑。既有控制、交接和协议暂停保持原决定，工作者与无根轮不在这里让位。有恢复根的自动化也可在这里让位，再沿原 run 继续。无恢复根的自动化先结清本轮。锁不会在一批调用中途交出，不保证固定延迟或持续来信下的公平性。
 排查时分开看 `conversation_lock` 记录的协调等待与会话互斥等待、Work 租约、模型槽位和外部调用耗时。
 工作者有自己的租约，不占这把聊天锁。
 
@@ -774,7 +776,8 @@ work_id 或 usage 不授予恢复、控制或预算权。查询不重计旧累�
 | `{"seconds": n}` 或 `{"at": 带时区时间}` | 有限秒数或带时区的绝对时刻 |
 | `{"plugin_event": {plugin_id, event_type, source?}}` | 获准插件在同一会话发布的匹配事件 |
 
-根 Work 单独等 message 或单独等 question 都会呈现 `waiting_user`，查绑定才能区分。App/ACP 未引用的来信可暂交唯一符合条件的普通消息等待，仍作为开放插话，不能替代指定问题的引用。见[问题归属用例](../../tests/integration/test_work_receipt_wait_e2e.py)。
+根 Work 单独等 message 或单独等 question 都会呈现 `waiting_user`，查绑定才能区分。App/ACP 未引用来信按提问限制、当前入口和登记水位先筛选，再判唯一，准备完成后提交时重查。可暂交唯一合格的普通消息等待，仍作为开放插话，不能替代指定问题的引用。见[问题归属用例](../../tests/integration/test_work_receipt_wait_e2e.py)。
+直接引用只满足 all 中一部分时，回答证据和整句处置共用原输入与普通接纳。即使只剩计时器，整句仍能在发言入口接手。若 A 先获执行，由 A 处理。若已交接，A 在条件齐备后只读当前仍获准的回答证据，按原来源核权。证据本身不能再作为 A 发起 start 的交办事件。群旁观不带来独立接管。见[竞态与撤回](../../tests/integration/test_work_reply_partial_e2e.py)。
 同时接收会话输入与子结果时，在 `for` 中同时列 `message` 与 `run`（默认任一命中即唤醒）。
 等待是一次性的。`any` 任一命中后，处理当前输入并继续可执行工作；仍依赖未完成子任务且当前没有可执行步骤时，按原 ID 等待剩余结果，不重新派生。
 `all=true` 等全部条件满足，局部命中留在原绑定中。集合可选 `deadline`，没有隐式 90 秒有效期。绑定持久化在
@@ -948,4 +951,6 @@ Provider 实际返回的可读思考、重试与单项工具结果。逻辑 turn
 
 LENGTH 截断保留已付费响应并以 incomplete 失败收尾，不自动购买下一轮纠正请求；截断的本地工具调用不执行，先配对 non-execution 回执并保存在 `paired` journal，明确 resume 沿原 journal 继续。受支持的 Provider pause 仍按原 checkpoint 续接。
 
-Provider 失败只在上游确定未受理时由 WorkScheduler 按 2/10/30 秒重排（连接失败、连接池等待、代理拒绝、429 限流（额度耗尽除外）、5xx 除 504，备用链各跳合计），没有经验次数上限。这里的未受理按执行器记录判定，实际费用须另核。可能已受理的结果未知（读超时、504、回复中途断开）与进程崩溃一样把 journal 停在 `dispatched`，Work 以原分类码进入 failed，不重买丢失的响应；随该请求发出的已 staged 输入在进程内记为 consumed（留在账本里作为任务资料，不再算新输入重开 Work）。崩溃后的 orphan 恢复不做这一步，staged 输入会让 Work 沿新链再发一次。已付费的确定失败（Gemini `MALFORMED_FUNCTION_CALL`、截断）同样失败收尾，journal 为 `paired`，可明确沿原 ID 继续；结果未知的 Work 与崩溃后相同，要有新的业务输入才沿新链继续。failed 根 Work 由看门狗报告（#789）。
+只有执行器确认各跳未受理的可重试失败才由 WorkScheduler 按 2/10/30 秒重排，没有经验次数上限。连接失败、连接池等待、代理拒绝、限流和 5xx 适用条件见[传输判据与冷恢复](model-providers.md#传输超时与断连)。实际费用须另核。
+
+读超时、504、回复中途断开和明确报告正用量的拒绝保留 `dispatched`。原输入在确认后留作材料，不能单独触发重购。崩溃后按原派发的输入 ID 区分旧材料与新交办，只有新增业务输入才沿新链继续。确定收到的失败响应（如 Gemini `MALFORMED_FUNCTION_CALL`、截断）配对后保留 `paired`，可明确沿原 ID 继续。failed 根 Work 由看门狗报告（#789）。

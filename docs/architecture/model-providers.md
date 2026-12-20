@@ -310,7 +310,7 @@ DeepSeek Responses 与其他协议保留各自的声明方式。
 - 5xx（504 除外）归入传输重试类。是否重发、切换备用或重新调度，分别按下文三层条件判断。
 - 504：网关超时时上游可能已受理并计费，结果未知，只发一次，见下文。
 - 401/403：`LLMAuthenticationError`，Work 不重试。
-- 429：限流 `LLMRateLimitError`，Work 按 2/10/30 秒重排，上游给出 `Retry-After`
+- 429：限流 `LLMRateLimitError`，仅未报告正用量且各跳确认未受理时 Work 按 2/10/30 秒重排，上游给出 `Retry-After`
   时不早于它；无正文、非 JSON 正文和 Gemini 的 `RESOURCE_EXHAUSTED`（按分钟/日的配额，
   会重置）都按限流。OpenAI 的 `error.type` 或 `error.code` 为 `insufficient_quota`
   （额度或余额耗尽；2026-11-26 实际回复为 `type=insufficient_quota`、
@@ -340,13 +340,31 @@ httpcore 读代理 CONNECT 回复时用的是读超时：代理接受 TCP 后一
 结果未知。httpcore 在请求体写失败时会继续读回复，断开同样表现为 `RemoteProtocolError`，
 所以异常类型不能证明请求体没写完，不另分发送阶段。适配器把它们统一包装为
 `LLMUnavailableError`（原异常留在 `__cause__`），只发一次；读超时同样只发一次（`LLMTimeoutError`）。
-[同一 Profile 的传输重试](../../src/yuki/llm/json_http.py)按异常类型决定。带 `native_tools` 的请求在本跳只尝试一次。其余请求至多 `max_retries + 1` 次，仅连接失败、连接超时、代理拒绝 CONNECT、连接池等待超时和 5xx（504 除外）可重试。非零 usage 影响跨 Profile 的切换资格，当前不会阻止同一 Profile 对可重试 5xx 再次发出请求。排查费用须逐次核对 HTTP 尝试和实际用量。
+[同一 Profile 的传输重试](../../src/yuki/llm/json_http.py)最多尝试 `max_retries + 1` 次。
+带 `native_tools` 的请求本跳只发一次。其他请求仅在连接失败、连接超时、代理拒绝 CONNECT、
+连接池等待超时，或 5xx（504 除外）且未报告正用量时可重试。
 
-Work 重新调度时核对失败诊断中的 `physical_request_count` 与
-`not_accepted_request_count`（备用链按各跳合计），只有两者相等（含 0 次物理请求）时 Work 才按
-2/10/30 秒重排，实际计费仍以用量和账单为准。结果未知（读超时、504、回复中途断开）时 journal 停在
-`dispatched`，与同一时刻进程崩溃相同：Work 以原分类码失败，冷恢复拒绝重买（`work_response_not_persisted`），
-有新的业务输入时沿新链继续。带原生服务端工具的请求另改为 `LLMNativeToolError`，同样不自动重放。
+Chat、Responses、Anthropic、Gemini 共用这一判据。拒绝响应的原始用量计数或协议解析出的
+任一计数大于零（包括缓存读写和推理分项），即停止本跳重发和跨 Profile 切换。
+保留协议能确认的分项，未知总量不补零。Anthropic 的 `input_tokens` 只计未缓存输入，
+缺少缓存读取或创建计数时，失败诊断用 `uncached_input_tokens` 保留这项，
+`prompt_tokens` 与 `total_tokens` 仍未知。显式零和未报告用量沿用对应状态码的重试规则。
+先收到无用量 503，再收到带用量 503，实际请求与预算各计两次，首个尝试仍记一次用量未知。是否计费以供应商账单为准。
+
+Work 对超时和不可用类错误核对失败诊断中的 `physical_request_count` 与
+`not_accepted_request_count`（备用链按各跳合计），仅两者相等时可按 2/10/30 秒重排。
+读超时、504、回复中途断开或带正用量的 5xx 使 journal 停在 `dispatched`，
+涉及原生服务端工具时按 `LLMNativeToolError` 处理。4xx 拒绝报告正用量时，传输层记录
+`rejection_reported_usage`，Work 确认原输入并保留派发记录，不因未结输入再次排队。
+普通请求错误、鉴权失败和额度耗尽保留原分类码。未报告正用量的 400 仍走原 `paired` 路径。
+
+[冷恢复](../../src/yuki/runtime/work_journal.py)按原派发的 `metadata.input_ids` 区分
+已送入请求的 `staged` 输入与后到交办。已送入的输入按原 ID 结算，仍是可读取的工作材料。
+单独的旧输入、唤醒或完成通知不能重买丢失的响应（`work_response_not_persisted`）。
+有新业务输入时沿新链继续，包含下一次接管已暂存、尚未派发的新交办。
+若派发日志缺少输入 ID 或协议对象损坏导致读不到派发证据，单凭暂存状态不能判定送达或授权重购。
+读取失败仍报 `work_journal_corrupt`。无新交办而失败时，
+未证实的暂存记录按原终态清理标为 `cancelled`，保留原记录，后续不作为已消费材料呈现。
 
 ## 显式备用链
 

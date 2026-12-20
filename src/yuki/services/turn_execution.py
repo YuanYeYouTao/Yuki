@@ -399,11 +399,15 @@ class TurnExecution:
                 await self.runtime.work_control.validate()
                 await session.save("paired")
                 return self._accepted_result(0)
+            if pending_response:
+                self._yield_after_pairing(self.runtime.work_control)
             if (
                 self.runtime.work_control.handoff_work_id is not None
                 or self.runtime.work_control.ending == "foreground_yield"
             ):
-                await session.save("paired")
+                # _resume_tool_response already paired and saved the whole batch.
+                if not pending_response:
+                    await session.save("paired")
                 return AgentRunResult(
                     text="",
                     tool_calls_used=0,
@@ -813,6 +817,12 @@ class TurnExecution:
             self.runner._record_failure_usage(
                 self.tools, tool_calls=self.state.calls_used, model_requests=request_index + 1
             )
+            if exc.diagnostics.get("rejection_reported_usage"):
+                # A refusal with usage still carried the staged inputs. Keep its
+                # dispatch and original error category just as for a billed 5xx.
+                if self.state.control is not None:
+                    await self.state.control.confirm_inputs()
+                raise
             if (
                 self.state.control is not None
                 and self.state.control.session is not None
@@ -1633,6 +1643,21 @@ class TurnExecution:
             reused_count=self.state.coordinated.reused_count,
         )
 
+    def _yield_after_pairing(self, control: WorkControl) -> None:
+        # Another Main can queue after the last dispatch check. Workers do
+        # not hold the conversation lock. An aside inside a timer must finish
+        # here: settling it early would put the owner back to sleep.
+        if (
+            control.current is not None
+            and not control.lease.work_id
+            and control.ending is None
+            and control.handoff_work_id is None
+            and not self.state.provider_pause_replay
+            and self.runner._concurrency.has_waiting_direct_turn(self.runtime.conversation_key)
+            and control.accepted is None
+        ):
+            control.ending = "foreground_yield"
+
     async def finish_tool_turn(  # noqa: C901
         self, request_index: int, response: ChatResponse, _outcome: ToolBatchOutcome
     ) -> TurnDecision:
@@ -1718,7 +1743,8 @@ class TurnExecution:
                         suppress_delivery=True,
                     )
                 )
-            if self.runtime.work_control.ending in {
+            self._yield_after_pairing(control)
+            if control.ending in {
                 "foreground_yield",
                 "waiting_user",
                 "waiting_external",

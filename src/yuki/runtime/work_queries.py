@@ -338,11 +338,11 @@ class WorkQueries:
         async with self.repository.database.read_session() as session:
             return [dict(row) for row in (await session.execute(query)).mappings().all()]
 
-    async def recent(self, lease: WorkLease, source: WorkSource) -> dict[str, Any] | None:
-        """This actor's latest Work in the current conversation generation, from any entry.
+    async def recent(self, lease: WorkLease, source: WorkSource) -> dict[str, Any]:
+        """Latest goal and latest steps share one snapshot and authorization.
 
-        A later message and the same person's scheduled occurrence both read what
-        the previous execution actually did: its latest original step receipts.
+        Keep a single bounded page of steps, always on its real owner. If the
+        newest execution has no goal, also show the last actual goal by ID.
         """
         query = self._prompt_query(
             lease, source, tuple(key for key in SOURCE_SCOPE_FIELDS if key != "origin")
@@ -353,17 +353,15 @@ class WorkQueries:
         )
 
         async with self.repository.database.read_session() as session:
-            row = (
-                (
-                    await session.execute(
-                        query.order_by(work.c.updated.desc(), work.c.id.desc()).limit(1)
-                    )
-                )
-                .mappings()
-                .first()
-            )
+            latest = query.order_by(work.c.updated.desc(), work.c.id.desc()).limit(1)
+            row = (await session.execute(latest)).mappings().first()
             if row is None:
-                return None
+                return {}
+            named = (
+                row
+                if row["goal_excerpt"]
+                else (await session.execute(latest.where(work.c.goal != ""))).mappings().first()
+            )
             steps = (
                 (
                     await session.execute(
@@ -376,7 +374,17 @@ class WorkQueries:
                 .mappings()
                 .all()
             )
-        recent = dict(row)
+        result = {}
+        if named is not None:
+            goal = dict(named)
+            if goal["goal_complete"]:
+                goal.pop("goal_complete")
+            result["recent_work"] = goal
+        if row is named:
+            recent = result["recent_work"]
+        else:
+            recent = {"work_id": row["work_id"], "state": row["state"]}
+            result["recent_execution"] = recent
         recent["recent_steps"] = [
             {
                 key: value
@@ -387,7 +395,7 @@ class WorkQueries:
             }
             for step in steps
         ]
-        return recent
+        return result
 
     @staticmethod
     def _cursor(cursor: str) -> tuple[float, str]:
@@ -419,6 +427,11 @@ class WorkQueries:
         query = self._query(lease, source, include_workers=parent_work_id is not None)
         if parent_work_id is not None:
             query = query.where(work.c.parent_work_id == parent_work_id)
+        else:
+            # Unnamed failures, waits and live work remain discoverable.
+            query = query.where(
+                or_(work.c.goal != "", work.c.state.not_in(("completed", "cancelled")))
+            )
         child = work.alias("task_child")
         query = query.add_columns(
             select(child.c.id)

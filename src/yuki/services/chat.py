@@ -725,13 +725,12 @@ class ChatService:
                 inbound=inbound,
             )
 
+            acquire = self._concurrency.direct_turn if direct else self._concurrency.conversation
             async with (
                 timed_lock(
                     self._turn_coordinator.hold(conversation_key), "turn_coordinator"
                 ) as coordinator_wait,
-                timed_lock(
-                    self._concurrency.conversation(conversation_key), "conversation"
-                ) as conversation_wait,
+                timed_lock(acquire(conversation_key), "conversation") as conversation_wait,
                 AsyncExitStack() as memory_cleanup,
             ):
                 # Capture the diagnostic privacy generation before assembling history

@@ -7,7 +7,7 @@ import time
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from yuki.runtime.activation_outcome import (
     ActivationOutcome,
@@ -15,6 +15,7 @@ from yuki.runtime.activation_outcome import (
     classify_failure,
 )
 from yuki.runtime.work_budget import WorkBudgetExceeded
+from yuki.runtime.work_journal import JournalUnavailable
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_repository import WorkCapacityError, WorkConflict, encode_json
 from yuki.runtime.work_schema_v1 import work
@@ -66,6 +67,18 @@ async def recover_failure(control: WorkControl, exc: BaseException) -> Activatio
         if current is not None and current["state"] == "cancelled":
             return _cancelled(control, dict(current))
         await control.repository._assert_lease(session, control.lease)
+        if isinstance(exc, JournalUnavailable) and exc.dispatched_input_ids:
+            # Same settlement as a live unknown outcome. Keep the original rows
+            # as material without treating their old delivery as a fresh request.
+            await session.execute(
+                update(inputs)
+                .where(
+                    inputs.c.work_id == identity,
+                    inputs.c.state == "staged",
+                    inputs.c.id.in_(exc.dispatched_input_ids),
+                )
+                .values(state="consumed")
+            )
         deferred = control.deferred_failure
         if deferred is not None:
             failed = deferred.work
@@ -154,6 +167,10 @@ async def recover_failure(control: WorkControl, exc: BaseException) -> Activatio
                 # The watchdog tells a runtime-failed Work by this reason equalling the
                 # recorded failure code (``work_repository.runtime_failed_works``).
                 reason=failure.code if proposed is None else None,
+                # Only a journal actually read without input evidence excludes
+                # staged mail. An orphan first needs normal journal recovery.
+                include_staged=not isinstance(exc, JournalUnavailable)
+                or exc.dispatched_input_ids is not None,
                 recovery_detail=values,
                 exit_reason=reason.value,
             )

@@ -100,6 +100,10 @@ def decode_transcript(value: dict[str, Any]) -> TurnTranscript:
 class JournalUnavailable(RuntimeError):
     """A missing/corrupt checkpoint is not an authorized context reset."""
 
+    def __init__(self, code: str, *, dispatched_input_ids: tuple[int, ...] | None = ()) -> None:
+        super().__init__(code)
+        self.dispatched_input_ids = dispatched_input_ids
+
 
 @dataclass(frozen=True)
 class JournalSnapshot:
@@ -113,6 +117,7 @@ class JournalSnapshot:
     task_material: dict[str, Any] | None = None
     handoff_work_id: str | None = None
     provider_paused: bool = False
+    dispatched_input_ids: tuple[int, ...] = ()
 
 
 def _requires_settlement(payload: dict[str, Any]) -> bool:
@@ -203,13 +208,7 @@ class WorkJournal:
                 if used:
                     raise JournalUnavailable("work_journal_missing")
                 return JournalSnapshot("fresh")
-            # A dispatched response that never persisted is never bought again. New
-            # business input continues the Work on a new chain with its own material.
             lost_response = row["phase"] == "dispatched"
-            if lost_response and not await self.repository.has_pending_business_inputs(
-                lease, work_id
-            ):
-                raise JournalUnavailable("work_response_not_persisted")
             source_changed = bool(
                 not lease.work_id and row["source_revision"] != source.prompt_source_revision
             )
@@ -219,12 +218,33 @@ class WorkJournal:
         payload: Any
         try:
             payload = await self.objects.hydrate(json.loads(result["payload_json"]))
+            if not isinstance(payload, dict) or not isinstance(payload.get("metadata", {}), dict):
+                raise ValueError("invalid_work_journal_metadata")
             file_media = set(payload.get("file_media", []))
             result["payload_json"] = json.dumps(payload, ensure_ascii=False)
         except (ValueError, OSError, KeyError, TypeError) as exc:
-            raise JournalUnavailable("work_journal_corrupt") from exc
-        if not isinstance(payload, dict) or not isinstance(payload.get("metadata", {}), dict):
-            raise JournalUnavailable("work_journal_corrupt")
+            # A failed read of a dispatched record has no evidence distinguishing
+            # staged mail from a fresh delivery. An unread orphan can still recover.
+            raise JournalUnavailable(
+                "work_journal_corrupt", dispatched_input_ids=None if lost_response else ()
+            ) from exc
+        dispatched_ids: tuple[int, ...] | None = ()
+        if lost_response:
+            # An earlier interruption may leave this dispatch's own mail staged.
+            # A later activation can also have staged *new* mail before stopping
+            # short of its own dispatch. The journal identifies which is which.
+            ids = payload.get("metadata", {}).get("input_ids")
+            dispatched_ids = (
+                tuple(ids)
+                if isinstance(ids, list) and all(type(item) is int for item in ids)
+                else None
+            )
+            if not await self.repository.has_pending_business_inputs(
+                lease, work_id, dispatched_input_ids=dispatched_ids
+            ):
+                raise JournalUnavailable(
+                    "work_response_not_persisted", dispatched_input_ids=dispatched_ids
+                )
         contract_changed = row["contract"] != contract
         pending_calls: tuple[dict[str, str], ...] = ()
         pending_sequence = 0
@@ -321,6 +341,7 @@ class WorkJournal:
                 record=result if retain_original else None,
                 handoff_work_id=handoff,
                 provider_paused=paused,
+                dispatched_input_ids=dispatched_ids or (),
                 previous_chain=row["chain_id"],
                 pending_calls=pending_calls,
                 pending_sequence=pending_sequence,
@@ -336,6 +357,7 @@ class WorkJournal:
                 record=result if settle else None,
                 handoff_work_id=handoff,
                 provider_paused=paused,
+                dispatched_input_ids=dispatched_ids or (),
                 previous_chain=row["chain_id"],
                 portable_search=portable_search,
                 portable_search_truncated=bool(progress.get("portable_search_truncated", False))
@@ -708,6 +730,14 @@ class WorkJournal:
                     )
                     if location:
                         return recorded_result(json.dumps(await move_tool_result(reader, location)))
+            elif reference == "goal:" + row["work_id"]:
+                # Naming and this reference committed together before the
+                # generic tool result could be lost. Never reapply as a new root.
+                return recorded_result(
+                    json.dumps(
+                        {"id": row["work_id"], "status": "running", "replay_forbidden": True}
+                    )
+                )
             elif isinstance(reference, str) and reference.startswith("assignment:"):
                 # The reference was committed with this exact original start.
                 # Later completion or cancellation cannot undo its admission.

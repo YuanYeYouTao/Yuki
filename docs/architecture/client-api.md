@@ -192,7 +192,7 @@ QQ 已派发消息也按派发时的绑定记录事实，发送途中转移不�
 位置、状态、revision、目标摘要、等待类型、该 Work 已确认发送的问题／结果、子 Work 数
 与原预算。群聊其他消息、工具参数、checkpoint 和 journal 不进入个人投影。接纳方式字段 `admission` 中，私聊及直接群请求在首段业务工具前由程序自己接纳的 Work 为 `host_execution`，
 `manage_task` start、SELF、自动化与子 Work 等其余来源为 `null`；该事实在接纳时写入，改写目标不改变它，
-此前已接纳的 Work 没有记录、照旧为 `null`。创建方式仅说明接纳经过，自动登记的 Work 也可能需要答复、暂停或继续。
+没有该记录的历史 Work 仍为 `null`。自动登记和插话接管可以只有执行，`goal` 返回空字符串。客户端可按入口和触发事件显示执行，不能据此推断新目标。明确命名保留同一 ID 和接纳方式。等待、失败、控制与审计入口仍然有效。
 
 `GET /delegations?group=active|ended` 按更新时间降序列出本人可见的委派和观察，当前查询最多返回 200 项。`parent_work_id` 关联父项，`delegation` 给出执行者、关系、状态、最近事件和待决请求。`/works/{id}/steps` 的子任务步骤通过 `detail.subtask_id` 指向子项。观察原生请求在原终端回答，委派请求可按 `answer_at` 由 Yuki 或用户回答，无主等待仅允许拒绝。共享资源的 `answer_at=resource_owner` 由机主处理。取消走原 Work 取消接口，结束观察不终止原生进程。
 

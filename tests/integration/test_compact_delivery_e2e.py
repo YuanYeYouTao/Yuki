@@ -476,7 +476,7 @@ async def test_ordinary_compact_keeps_its_goal_beside_real_waiting_work(
         question_event = next(row["id"] for row in evidence["events"] if row["content"] == question)
         assert all(question_event in identities for identities in evidence["normal_sources"])
         (ordinary,) = (r for r in evidence["works"] if r["id"] != background_id)
-        assert ordinary["goal"] == f"处理请求 event:{question_event}"
+        assert ordinary["goal"] == ""
         for request in execution_requests:
             focus_line = request.messages[-1].content.rsplit("\n", 1)[-1]
             focus = json.loads(focus_line[focus_line.index("{") :])
