@@ -32,7 +32,7 @@ Yuki 继续运行在服务器，Codex、Claude Code 或 ACP Agent 留在用户�
 
 桌面源码、五平台 CI 安装产物和正式 Release 是不同状态；实际可下载版本以桌面仓库对应产物为准。原生 Codex 仍需用户自行安装、登录并处理它自己的权限。服务已启动、服务器已连接和原生握手成功分别展示，不能代替实际模型任务的执行结果。现有独立安装及手动入口继续保留。
 
-服务器部署者需提供同一服务的 HTTPS／WSS 入口：`/client/v1/` 和 `/agents/v1/` 转发给同一 Yuki 服务，后者允许 WebSocket Upgrade。已有 HTTPS 代理可直接复用域名与 443，不另开 Agent 端口；也可按 [Tailscale 接入指南](tailscale-connection.zh-CN.md)由服务器 Serve 提供私有 HTTPS 地址。其他域名、证书和代理配置见[桌面部署与远程入口](desktop-local-deployment.zh-CN.md)。电脑主动连出，不开放入站端口。下文 SSH 隧道是已有 SSH 用户的高级方式，不是普通桌面接入的默认前置条件。
+服务器部署者需提供同一服务的 HTTPS／WSS 入口：`/client/v1/` 和 `/agents/v1/` 转发给同一 Yuki 服务。`/agents/v1/connect` 需要 WebSocket Upgrade，远程画面与 QQ 登录还需为 [`/client/v1/computer/display`](../../src/yuki/client_api/http.py) 启用 Upgrade。已有 HTTPS 代理可直接复用域名与 443，不另开 Agent 端口；也可按 [Tailscale 接入指南](tailscale-connection.zh-CN.md)由服务器 Serve 提供私有 HTTPS 地址。其他域名、证书和代理配置见[桌面部署与远程入口](desktop-local-deployment.zh-CN.md)。电脑主动连出，不开放入站端口。下文 SSH 隧道是已有 SSH 用户的高级方式，不是普通桌面接入的默认前置条件。
 
 设备身份是首次配对时由 Yuki 服务端随机生成的 UUID4 `device_id`，与独立 token 一同保存；不由 MAC、网卡、IP、主机名、服务器 URL 或 Tailscale 节点 ID 推导。原配置不变，同一 Yuki 更换 SSH、Tailscale 或普通 HTTPS 地址仍是原设备。
 
@@ -129,7 +129,7 @@ yuki-agent-connector instance add --label "ACP Agent" --driver acp --command /pa
 
 `discover --driver acp --json`（0.10.0 起）按内置清单 [`acp_agents.json`](../../packages/yuki-agent-connector/src/yuki_agent_connector/acp_agents.json) 只读查找常用 ACP Agent（Antigravity `agy acp`、Gemini CLI `gemini --acp`、OpenCode `opencode acp`、`claude-agent-acp`、`codex-acp` 等 16 项），候选带 `args`（进入 ACP 模式的参数）、`agent`、`name` 与 `channel`（`homebrew`、`npm`、`nvm`、`fnm`、`volta`、`mise`、`asdf`、`pnpm`、`bun`、`user`、`app`、`path`，只用于显示）。查找目录与 Codex、Claude 共用：PATH、`~/.local/bin` 等用户目录、Homebrew、npm 全局前缀（`NPM_CONFIG_PREFIX` 或 `~/.npmrc` 的 `prefix`，不运行 npm）、nvm／fnm／mise／asdf 的每个已装版本（新版本在前）、pnpm、Windows 的 `%APPDATA%\npm`、WinGet 链接与 scoop，以及清单项自己的安装目录（如 `%LOCALAPPDATA%\agy\bin`、`~/.opencode/bin`）和 macOS `.app`。扫描不启动任何程序。记录的是找到的路径本身（Homebrew 的 `/opt/homebrew/bin/agy`），不是解析后带版本号的 Caskroom 路径，`brew upgrade` 后实例仍可用。Windows 上 npm 安装的 Agent 只有 `.cmd`，候选改为 PATH 上的 `node.exe` 加包内 `bin` 脚本（来源 `npm-node:<bin>:<包目录>`，升级后按包重新解析脚本），`.cmd` 仍不能选；找不到 `node.exe` 就没有这个候选。`instance configure` 带 ACP 候选时取候选的参数，请求显式给 `args` 时以请求为准。
 
-ACP 驱动启动 Agent 时把命令所在目录放在 PATH 最前：npm、Homebrew 与 Node 版本管理器把 `#!/usr/bin/env node` 脚本和它的 `node` 装在同一目录，而 Desktop 启动的连接器 PATH 只有系统目录。ACP 的 `diagnose --instance ID`（0.10.0 起）只做 `initialize`（20 秒内），返回 Agent 名称、版本、协商的协议版本与 `auth_methods`，随后结束进程，不建会话；找不到程序为 `native_not_installed`，协商结果不是 v1 为 `native_protocol_unsupported`，进程退出、超时或不是 ACP 为 `native_diagnostic_failed`（带 `error_type`）。`available: true` 只表示握手成功，不表示已登录、有额度或委派可用；未登录在第一次建会话时报 `native_login_required`。连接器只讲 ACP v1（SDK `agent-client-protocol` 1.1.0）；v2 仍是 Preview，暂不接入（[任务书](../architecture/Yuki-ACP本机Agent扫描与Antigravity接入任务书-2026-12-01.md)）。
+ACP 驱动启动 Agent 时把命令所在目录放在 PATH 最前：npm、Homebrew 与 Node 版本管理器把 `#!/usr/bin/env node` 脚本和它的 `node` 装在同一目录，而 Desktop 启动的连接器 PATH 只有系统目录。ACP 的 `diagnose --instance ID`（0.10.0 起）只做 `initialize`（20 秒内），返回 Agent 名称、版本、协商的协议版本与 `auth_methods`，随后结束进程，不建会话；找不到程序为 `native_not_installed`，协商结果不是 v1 为 `native_protocol_unsupported`，进程退出、超时或不是 ACP 为 `native_diagnostic_failed`（带 `error_type`）。`available: true` 只表示握手成功，不表示已登录、有额度或委派可用；未登录在第一次建会话时报 `native_login_required`。连接器只讲 ACP v1（SDK `agent-client-protocol` 1.1.0）；v2 仍是 Preview，暂不接入（[任务书](../history/2026-12/Yuki-ACP本机Agent扫描与Antigravity接入任务书-2026-12-01.md)）。
 
 `doctor` 沿各驱动检查原生目标，不发模型任务；默认 Codex 会先准备其官方 daemon，ACP 可启动所选协议程序握手，Claude 用原CLI核认证状态。它不证明模型额度、实际执行或端到端委托已验收。Desktop 保存/删除后沿原设备状态通道刷新，0.4.3 按实例套用变化，不重启其他 Agent、Shell 或文件传输。独立 CLI 的文件变更在后续状态请求或重连时读取；旧运行版本由其原服务重新加载，桌面只报告尚未同步，不接管或自动重启它。
 
@@ -211,7 +211,7 @@ stdout 新增三种行，不改变状态行的形状：
 
 ## 屏幕与 Yuki 专用浏览器
 
-依据[统一 Computer Use 与 Browser Use 任务书](../architecture/Yuki-统一ComputerUse与BrowserUse任务书-2026-11-09.md) §5.5、§5.7、§5.8 的阶段 3a 与 3b，实施与验证见[3a 记录](computer-browser-device-3a-20261110.md)与[3b 记录](computer-3b-20261110.md)。两工具都需要本机完整访问（截图同样算），关闭时返回 `full_access_disabled`。命令 ID 即模型调用键：输入动作先写连接器 journal，同键重试返回原回执，执行中崩溃为 `unknown`，绝不重派；读动作不写 journal，重试即重读。
+依据[统一 Computer Use 与 Browser Use 任务书](../history/2026-11/Yuki-统一ComputerUse与BrowserUse任务书-2026-11-09.md) §5.5、§5.7、§5.8 的阶段 3a 与 3b，实施与验证见[3a 记录](computer-browser-device-3a-20261110.md)与[3b 记录](computer-3b-20261110.md)。两工具都需要本机完整访问（截图同样算），关闭时返回 `full_access_disabled`。命令 ID 即模型调用键：输入动作先写连接器 journal，同键重试返回原回执，执行中崩溃为 `unknown`，绝不重派；读动作不写 journal，重试即重读。
 
 **屏幕（`computer`）**：只在 macOS 14+ 与 Windows 声明 `device_capabilities.computer = {screen, input, displays:[{id, bounds, scale, primary}], windows}`（`windows: true` 自 0.6.0 起，表示支持按窗口后台操作），`get_environment(device)` 与 Client API 设备列表透出它。macOS 用 ScreenCaptureKit 截图（失败时退回 `CGWindowListCreateImage`），用私有事件源 `CGEventPost` 输入；Windows 用 GDI 截图、GDI+ 编 JPEG、`SendInput` 输入，进程为 per-monitor-v2 DPI。截图在来源处按服务端传来的 `max_dimension`／`max_pixels` 产出最终尺寸的 JPEG，经文件传输的读／释放循环回到服务端，释放即删除。`x,y` 是本次所附图像的像素，执行时按当下的显示几何换算（Retina、DPI、副屏负坐标），`display` 选显示器，省略为主显示器。截图（含 `resume`）都返回 `windows:[{id, app, title}]`：macOS 为 ScreenCaptureKit 中 layer 0、有标题的窗口（`id` 为 CGWindowID），Windows 为可见、有标题、非工具窗口且未被 DWM 隐藏的顶层窗口（`id` 为 HWND），都不含连接器自己。
 
@@ -231,7 +231,7 @@ stdout 新增三种行，不改变状态行的形状：
 | `coordinate_out_of_range` | 0.7.0 起：坐标超出本次截图的像素范围（或 `scale=1000` 时超出 0–1000），附 `coordinates`、`width`、`height`；在任何输入之前拒绝，回执为 `failed` |
 | `element_stale`／`element_not_visible` | 0.7.0 起：节点 id 已失效（同一窗口重新列出、节点销毁、连接器重启），附该窗口的新列表；节点当前不在画面内，附 `bounds`；都不执行，也不改按坐标点击 |
 
-**Computer Use（0.7.0，[任务书](../architecture/Computer-Use任务书-2026-11-15.md)）**：`device_capabilities.computer.features` 列出本机真实可用的新能力 `scale`、`zoom`、`elements`、`modifiers`、`triple_click`、`middle_click`、`key_repeat`、`route`、`cursor`。服务端把调用实际用到的新动作或参数与它对照，缺少就以 `device_not_supported`／`connector_outdated` 拒绝且不发出，0.6.x 不会静默忽略 `scale`、修饰键或 `element`；只用旧参数的调用照常发给旧连接器（截图尺寸改由服务端的 `COMPUTER_SCREENSHOT_*` 决定，旧连接器立即生效）。
+**Computer Use（0.7.0，[任务书](../history/2026-11/Computer-Use任务书-2026-11-15.md)）**：`device_capabilities.computer.features` 列出本机真实可用的新能力 `scale`、`zoom`、`elements`、`modifiers`、`triple_click`、`middle_click`、`key_repeat`、`route`、`cursor`。服务端把调用实际用到的新动作或参数与它对照，缺少就以 `device_not_supported`／`connector_outdated` 拒绝且不发出，0.6.x 不会静默忽略 `scale`、修饰键或 `element`；只用旧参数的调用照常发给旧连接器（截图尺寸改由服务端的 `COMPUTER_SCREENSHOT_*` 决定，旧连接器立即生效）。
 - 坐标与回显：`x,y,x2,y2,region` 是本次所附图像的像素，传 `scale=1000` 时两个轴按 0–1000；越界以 `coordinate_out_of_range` 失败。输入结果回显 `point`（`point2`）、`scale`、`route` 与 `hit`（投递前落点控件 `{role,name}`：前台用系统级命中测试，macOS `AXUIElementCopyElementAtPosition`、Windows UIA `ElementFromPoint`；后台用该窗口自己的子树；在独立线程里最多等 0.5 s，超时或取不到就省略，不影响投递，也不占用输入的时间；带 `element` 时同样是实际落点的命中测试）；全屏截图回显 `cursor`（macOS 截图本来带指针，Windows 用 `DrawIconEx` 把指针画到缩放后的图上；按窗口截图不画）。
 - 动作：点击类、`drag`、`scroll` 的 `text` 是这一次按住的修饰键（macOS 写进事件 flags；Windows 与点击、按键、滚动在同一批 `SendInput` 里按下和抬起，drag 时与鼠标按下同批、与抬起同批并在 `finally` 释放；`SendInput` 只插入一部分时补发已按下的键和鼠标键的抬起）；前台 `type`／`key` 给 `x,y` 时先在该处点击使其成为焦点；`triple_click`（macOS clickState 1→3，Windows 一批三次点击）、`middle_click`（macOS other-mouse，Windows 中键）、`key` 的 `repeat`（1–100，每次都检查 Desktop「停止」，中途叫停按已发送报 `unknown`）。按键与修饰键语法在共享模块 `actions.py`，未知键、未知修饰键在输入前 `invalid_arguments`。
 - `zoom`、`elements` 是读动作：不写 journal，同键重试重新读取。
@@ -261,7 +261,7 @@ stdout 新增三种行，不改变状态行的形状：
 
 工具目录返回内部 device／instance／session／execution ID；本地名称、路径和 native thread ID 不用于重建人物或执行归属。一个 Person 可从 QQ、TG、App 或 ACP A 查询本人获准的原操作，各入口的公共聊天历史仍分开。
 
-`list/get` 只查询；`watch` 仅指定 session 时持续监督该会话，指定 execution 时只监督该轮；`prompt/queue` 委托新输入；`steer` 纠偏指定活跃执行；`respond` 回答原问题；`cancel` 定向取消；`detach` 结束监督。detach、Work 完成、聊天重置和断网都不能顺手关闭用户整个 daemon 或其他会话。
+`list/get` 只查询；`watch` 仅指定 session 时持续监督该会话，指定 execution 时只监督该轮；`prompt/queue` 委托新输入；仅支持 `steer` 的驱动可纠偏指定活跃执行。[原生 Claude](../../packages/yuki-agent-connector/src/yuki_agent_connector/drivers/claude.py) 用 `queue` 追加输入，具体在哪个回合取用由 CLI 决定。`respond` 回答原问题；`cancel` 定向取消；`detach` 结束监督。detach、Work 完成、聊天重置和断网都不能顺手关闭用户整个 daemon 或其他会话。
 
 确认丢失后按原 operation／run 查询。unknown 不代表未执行，不换 ID 重发。所有改动类动作登记后立即返回，写出由服务器承接，设备的回执作为可重传事件到达并在结算后 ACK（协议 5，见下文 0.9.0 一节），设备不读不答也不会占住 Yuki 的工作。设备离线或确认没有原记录时，显式释放只解除 Yuki 的所属关系（回执 `released_without_device`），原生状态保持未知。
 
@@ -317,7 +317,7 @@ python -m pytest tests/integration/test_local_codex_bridge_live.py -q -s
 
 协议仍为 5。机主可以把任一已配置的实例授权给另一个 Person（见[个人客户端 API · 授权他人使用我的 Agent](../architecture/client-api.md#授权他人使用我的-agent)），是否可授权不看连接器声明，因此实例目录项不再带 `environment`，`dedicated-environment` 命令删除，`status --json` 不再有 `dedicated_environment` 与 `isolation`。0.10.9 写进配置文件的 `dedicated_environment` 在读取时忽略，下次保存配置时消失。服务器不读这些字段，0.10.9 连接器照常连接，其实例同样可授权。
 
-被授权人发起的委派在连接器上与机主本人发起的相同：省略 scope 即完全权限，Claude 以 auto 模式运行。接续会话时服务器带上原会话最近一次的 scope，所以接续 Claude 的 auto 会话不会报 `scope_conflict`；显式要求更窄的 scope 时，auto 会话仍按原规则报 `scope_conflict`。
+[委派范围](../../src/yuki/external_agents/subtasks.py)取决于新建还是接续。新会话省略 `scope` 时按完全访问处理。接续时，无论机主或被授权人，省略 `scope` 都沿用该会话最近的范围。显式指定时，机主可另定，被授权人只能维持或收窄。原生驱动还要检查会话是否支持变更，例如收窄 Claude 的 auto 会话仍可能返回 `scope_conflict`。
 
 ## 0.10.9 只读标签页（#893）
 
@@ -326,7 +326,7 @@ python -m pytest tests/integration/test_local_codex_bridge_live.py -q -s
 （`id`、`url`、`title`、打开它的 `work_id`）。读取时可以接上前一个连接器进程留下的 Chrome，但不会
 启动 Chrome。模型因此能在第一次 `browser` 前选定已有页面，不必先省略 `tab` 失败一次；省略 `tab` 仍只选
 当前 Work 打开的页面，显式选中别的 Work 的页面也不改变它的归属。Yuki 自己环境的 `get_environment`
-同样增 `browser_tabs`。验证见 [#893 实验](../architecture/experiments/agent-os-2026-12-17/c/README.md)。
+同样增 `browser_tabs`。验证见 [#893 实验](../history/experiments/agent-os-2026-12-17/c/README.md)。
 
 ## 0.10.8 省略 tab 与已关闭 tab 分开提示（#883）
 
@@ -429,7 +429,7 @@ owner 已 detach 或释放时不发。
 
 ## 0.9.9：委派范围放宽组合命令（#647 D1）
 
-所有者 2026-11-23 批准（[任务书](../architecture/Yuki-委派范围组合命令与工具说明任务书-2026-11-22.md) §12）。此前 `commands` 不含 `*` 时，命令里只要出现 ``; & | < > ` $ ( )`` 或换行就整条判外，Claude 常写的 `cd <目录> && pytest`、`pytest; git status` 几乎都作为卡片回到父任务。
+所有者 2026-11-23 批准（[任务书](../history/2026-11/Yuki-委派范围组合命令与工具说明任务书-2026-11-22.md) §12）。此前 `commands` 不含 `*` 时，命令里只要出现 ``; & | < > ` $ ( )`` 或换行就整条判外，Claude 常写的 `cd <目录> && pytest`、`pytest; git status` 几乎都作为卡片回到父任务。
 
 - **分段**：在原文每一处 `&&`、`||`、`;` 切开，每段按原有前缀规则判断，所有段都在范围内才算范围内。切分位置不看引号：引号里的分隔符只会多切一刀，让命令更容易判外，不会少切；所以不论 shell 的引号规则如何，shell 真正的命令边界都落在切分点上（转义另见下文“以反斜杠结尾的段”）。整条命令还须能被 `shlex.split` 解析，失败判外。
 - **`||` 也放行**：每段都要命中所有者给的前缀，`||` 只决定某个已授予的命令跑不跑，不会让未授予的程序运行；`cmd || true` 这类写法在授予 `true` 时也能用。单个 `|`（管道）仍判外。
@@ -493,7 +493,7 @@ owner 已 detach 或释放时不发。
 
 ## 0.9.0：委派、观察、范围与设备协议 5
 
-依据[第二阶段任务书](../architecture/Yuki-外部Agent委派与协作第二阶段任务书-2026-11-18.md)（§4、§15 的实验事实）。
+依据[第二阶段任务书](../history/2026-11/Yuki-外部Agent委派与协作第二阶段任务书-2026-11-18.md)（§4、§15 的实验事实）。
 
 **回执走事件流（协议 5）**：改动类 Agent 命令（prompt、queue、watch、steer、respond、cancel、detach）不再以 RPC 应答；journal 完成命令时在同一事务写一条回执事件 `{"kind":"receipt","operation_id":<命令 id>,"payload":{"result":…},"sequence","operation_state"}`，随事件流重传到服务器在结算提交后 ACK 为止。重复的命令 ID 不重新执行，只重发已记录的回执。读命令（list、get）与设备资源命令（文件、终端、屏幕、浏览器）仍是 RPC。服务器不再在重连时读回未应答的操作，只在显式查询时按原 ID 查证。
 
@@ -510,7 +510,7 @@ owner 已 detach 或释放时不发。
 - 已知缺陷（0.9.6 及更早）：ACP：Yuki 的 prompt 还在运行时释放（detach）委派，连接器立刻删掉该委派的范围，而会话要等回合结束才关闭；这段时间里 `terminal/create` 与 `fs/write_text_file` 回调因为没有范围而不做检查，会直接执行。已在 0.9.7 修复，见上文“0.9.7”一节。0.9.5 列出的另外两项（Codex 移动目的地、`item/permissions/requestApproval` 的 `scope: "session"`）已在 0.9.6 修复，见上文“0.9.6”一节。
 - `commands` 中的 `*`（0.9.1 起，三个驱动共用）：表示用户授予所有命令，带 shell 控制符的命令也算范围内；它不放宽 `write_paths` 与 `network`。
 - 工作目录（0.9.3 起）：委派的 `cwd` 可以写成相对本人主目录的 `~/…`，连接器在本机展开后再交给原生 Agent（Claude、Codex、ACP 均同）；此前 Claude SDK 把 `~` 当字面目录，报“工作目录不存在”，委派没有启动。范围里的路径原本就会展开。
-- 完全范围（0.9.2 起，[任务书](../architecture/Yuki-委派原生完全访问任务书-2026-11-20.md)）：`write_paths` 含根目录 `/`、`network` 为 true、`commands` 含 `*` 时不收窄，原生按自己的完全访问模式运行，没有新协议字段。Claude 以 `permission_mode="auto"` 打开，不再带副作用工具的 `ask` 覆盖，只保留 SendMessage 询问（上报）；auto 模式仍上交的请求除提问与 SendMessage 外都由连接器批准；以 auto 打开的进程只接受完全范围的输入，非完全或无范围的输入返回 `scope_conflict`，释放后再委派；以 `ask` 覆盖打开的进程可以接受完全范围的输入。Codex 线程设置改为 `approvalPolicy: never`＋`sandboxPolicy: dangerFullAccess`（这是放宽，不是收窄），原设置先写入 journal，Yuki 的回合结束或释放时与收窄一样恢复，回执带 `thread_settings_before`。ACP 没有标准的完全访问模式，不调 `session/set_mode`，保留 Agent／用户自己的模式，Agent 仍发来的任何 `request_permission` 都选它给出的一次性 allow，文件与终端回调照常执行；没有会询问模式的 Agent 也接受完全范围。
+- 完全范围（0.9.2 起，[任务书](../history/2026-11/Yuki-委派原生完全访问任务书-2026-11-20.md)）：`write_paths` 含根目录 `/`、`network` 为 true、`commands` 含 `*` 时不收窄，原生按自己的完全访问模式运行，没有新协议字段。Claude 以 `permission_mode="auto"` 打开，不再带副作用工具的 `ask` 覆盖，只保留 SendMessage 询问（上报）；auto 模式仍上交的请求除提问与 SendMessage 外都由连接器批准；以 auto 打开的进程只接受完全范围的输入，非完全或无范围的输入返回 `scope_conflict`，释放后再委派；以 `ask` 覆盖打开的进程可以接受完全范围的输入。Codex 线程设置改为 `approvalPolicy: never`＋`sandboxPolicy: dangerFullAccess`（这是放宽，不是收窄），原设置先写入 journal，Yuki 的回合结束或释放时与收窄一样恢复，回执带 `thread_settings_before`。ACP 没有标准的完全访问模式，不调 `session/set_mode`，保留 Agent／用户自己的模式，Agent 仍发来的任何 `request_permission` 都选它给出的一次性 allow，文件与终端回调照常执行；没有会询问模式的 Agent 也接受完全范围。
 
 **归属**：Codex 上 Yuki 的输入一律 `thread/queue/add`，按 `clientUserMessageId` 归属回合，不用 `turn/start`；只回答 Yuki 自己开启的回合的请求，用户 TUI 回合的请求只上传元信息（`answer_at:"native_terminal"`），回答返回 `not_owner`。ACP 没有接收者的权限请求只传元信息、只能 deny。Claude 在委派持有期间自行开启的回合（后台任务通知、ScheduleWakeup）以 `owner_operation_id`＋`followup_execution` 上报，由原生 `ResultMessage` 收尾；ACP v1 不报告自发回合结束，因此回合外进展（`tool_call`、`plan`、`usage_update` 等）和范围内自动批准的权限只记入原持有操作的时间线，不开启无法自动结束的运行中 `followup`（避免后台续跑结束后空闲会话永久标为运行中）；只有真正需要回答的回合外权限请求才开启 `followup`，回答或撤回后即以 `native_turn_end_not_reported` 收尾。owner 被 detach 后转为无主。
 

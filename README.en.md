@@ -44,7 +44,7 @@ People, memories and tasks are stored in your own deployment. Switch models, acc
 
 | Capability | In practice |
 | --- | --- |
-| Long-term conversation and memory | Keep talking in groups and private chats and look up past events; ask her to remember, correct or forget something. One person's accounts on different platforms belong to one person |
+| Long-term conversation and memory | Keep talking in groups and private chats and look up past events; ask her to save, correct or invalidate a memory. One person's accounts on different platforms belong to one person |
 | Files and media | Read images, video, voice messages and documents and answer follow-up questions; send text, images, files and stickers |
 | Search and webpages | Use the model's built-in search or a separately configured search connection, and read webpages |
 | Her own computer | A persistent Linux environment: terminal, Python, Node.js, Git, package installs and background services. Depending on the install profile it also has a browser, or a desktop you can watch and take over |

@@ -1,6 +1,6 @@
 """E2E: the P2.1 episode index — recent window, long-term impressions, month counts.
 
-Authoritative spec: docs/architecture/Yuki-记忆分层P2.1经历目录精简任务书-2026-11-23.md
+Design history: docs/history/2026-11/Yuki-记忆分层P2.1经历目录精简任务书-2026-11-23.md
 §13 (cases 1-33 = K1-K33) with every §12 item at its recommendation or decision: one
 ``memory_episode_indexes`` row per conversation audience (Q1) holding the recent list,
 at most ten long-term impressions and the month counts; an episode is compared once,

@@ -38,9 +38,9 @@ Yuki 通过企业自建应用机器人接入飞书或 Lark。入站使用长连�
 - 管理 API：`POST /admin/v1/platforms/apply`，平台为 `feishu` 或 `lark`，见[管理 API](../architecture/admin-api.md#聊天平台凭据)。
 
 平台键决定域名：`feishu` 使用 `https://open.feishu.cn`，`lark` 使用 `https://open.larksuite.com`；
-应用 ID 与 Secret 必须属于所选平台。两项须成对保存，只填一项会在保存时被拒。保存时先用新凭据
-取 tenant token 并读取机器人身份，通过后才替换正在运行的连接，无需重启 Bot；被拒时原连接不变，
-返回的 `problem.details.error_category` 说明原因。长连接被平台拒绝（如未开长连接权限）后连接停止，
+应用 ID 与 Secret 必须属于所选平台。保存时[合并已有字段](../../src/yuki/admin/platform_files.py)再检查凭据，启用时必须完整。已有 App ID 时可单独轮换 Secret，停用且两项都为空时可保留空配置。
+平台已启用且已注册对应工厂时，[预检](../../src/yuki/gateway/platforms.py)先取 tenant token 并读取机器人身份，通过后才替换运行中的连接，无需重启 Bot。预检失败保留原连接，查看 `problem.details.error_category`。
+长连接被平台拒绝（如未开长连接权限）后连接停止，
 在平台侧修正后再保存一次即可重新连接。
 
 旧版写在 `.env` 的 `FEISHU_APP_ID`、`FEISHU_APP_SECRET`、`FEISHU_DOMAIN` 已不再读取。升级时
@@ -67,7 +67,7 @@ uv run yuki-bot
 | 文字、图片和文件 | `send`，由适配器编码为原生消息 |
 | 提及与引用 | 保留真实账号提及与原消息关系；业务工具使用内部事件 ID |
 | 话题 | 原平台 root/thread 关系映射到独立 Conversation |
-| 撤回 | `recall_own_message`，使用原发送 Presence 和原回执 |
+| 撤回 | [`recall_message`](../../src/yuki/social/tools.py)，使用原发送 Presence 和原回执 |
 | 历史与成员 | 授权内部账本和已观察成员，`coverage=observed` |
 | 附件 | 由原接收账号获取字节，进入共同缓存和工作区 |
 

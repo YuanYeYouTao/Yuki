@@ -59,5 +59,5 @@ Work/预算或盲重发，也不应把本次调查混入 Genie 功能删除。�
 
 Genie 删除已在独立分支 `codex/remove-genie-speech-output` 实施，保留 ASR/历史音频。
 迁移 0097 的生产旧执行核验、专属事实及 WAV 一致冷备、实际 operator/plugin 清退、
-部署与服务器文件删除仍未执行，见 [语音输出任务书](../architecture/genie-speech-output-removal-taskbook-2026-10-07.md)。
+部署与服务器文件删除仍未执行，见 [语音输出任务书](../history/2026-10/genie-speech-output-removal-taskbook-2026-10-07.md)。
 本次源码的真实提交身份以该分支 Git 记录为准。

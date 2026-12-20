@@ -1,7 +1,7 @@
 """Background child executions and staggered parent wakes keep their own trace turns (#894).
 
 Extends #887 (test_turn_invocation_correlation_e2e) to a built-in child Work. Failure
-cases, written before the test (plan: docs/architecture/experiments/agent-os-2026-12-17/b/plan.md
+cases, written before the test (plan: docs/history/experiments/agent-os-2026-12-17/b/plan.md
 T1–T3, T6):
 
 * T1 a child's ``model_invocations.runtime_turn_id`` lands on a parent turn, or a parent

@@ -1,10 +1,10 @@
 # 聊天记录读取
 
-Main 使用 `read_chat`（2026-11-07 起取代 query_chat_history 的 recent/search/around 三个视图）。Social、个人入口、Client、Plugin
-共用 `EventLedgerRepository.query_history/history_around` 和原事件事实提取，各接口只组自己的信封。
+Main 用 [`read_chat`](../../src/yuki/social/tools.py) 检索和定位原事件。Social、个人入口、Client、Plugin
+共用 [`EventLedgerRepository.query_history/history_around`](../../src/yuki/persistence/event_repository.py) 和原事件事实提取，各接口只组自己的信封。
 查询使用同一只读快照，没有 DML；原作者、Conversation、授权与已发生回执沿共同开发约束。
 公共上下文里事件只按内部 ID 互相指向（`回复:#T`、`转达:#C`），模型要看被引用或原因事件的原文时用
-`read_chat(around=#T)` 按事件 ID 查；账本外引用的平台文本是该事件自身的快照，以 `quote` 字段返回。
+`read_chat(around=123)` 按内部整数 ID 查（显示为 `#123`）；账本外引用的平台文本是该事件自身的快照，以 `quote` 字段返回。
 
 ## 范围与页
 
@@ -26,12 +26,8 @@ platform 为真实平台标识，scope 可选 private/group；所有来源条件
 跨入口命中作为有来源的工具证据返回，不拼接各 Conversation 的自动上下文。
 人物筛选使用原作者 Person 的当前同人族；账号转移、改名、解绑或无账号不改写旧作者。
 
-**读取范围不按提问者收窄（明确取舍，所有者 2026-11-23 拍板）**。普通用户轮、群 SELF 与定时轮的 `read_chat`
-可检索 Yuki 参与过的全部获准 Conversation，包括提问者以外的人与 Yuki 的私聊；群里任何人都可能让 Yuki 读到别人的私聊。
-所有者选择保留这份自由，按提问者收窄（只读群与提问者本人的私聊）被认为收得过紧。只有委托读取（`read_target_id`）
-与插件后台轮按各自范围收窄。`set_short_note`、`get_tasks` 的全局可见同样维持现状。
-依据见[长期在意与跨会话感知调研](Yuki-长期在意与跨会话感知调研-2026-11-23.md) §8；与 Memory 的
-[共同群可读取舍](memory-v2.md)并列，常驻段与经历目录的自动出现规则不受这条影响。
+普通用户轮、群 SELF 与定时轮的显式检索范围由 Yuki 的已入账会话和当前来源决定。群里的请求也可能读到其他人与 Yuki 的私聊。委托读取（`read_target_id`）和插件后台轮另按授权范围收窄。能检索到消息不改变原作者、当前委托或发送权限。
+依据见[长期在意与跨会话感知调研](../history/2026-11/Yuki-长期在意与跨会话感知调研-2026-11-23.md) §8；自动出现的常驻段和经历目录另见 [Memory](memory-v2.md)。
 
 `find_contacts(name?, account?, target?, type?, platform?, limit?, cursor?)` 查询人物（type=person）或群（type=group）
 主体，每项返回当前可联系入口（binding_id、platform）与真实历史 Conversation（原 find_conversations 已并入）。
@@ -93,8 +89,8 @@ event_kind）；共用内核的 all/any/phrase 与 exclude 均为字面语义，
 ID 页可 seek 后早停；全文成本取决于真实倒排与精核文字，日期窗口可能需要局部排序。
 仅 exclude、全部 gram 假阳性，或很宽的日期/媒体范围叠加稀有词，最坏仍核完整合法候选集合。
 应用层分块不能消除SQLite首fetch前的引擎排序，单SQL不独立证明更快。
-原测量见[查询及维护测量](experiments/chat-history-448-2026-10-22/README.md)，
-新定位索引/候选流对照见[来源与查询执行测量](experiments/history-source-query-2026-10-22/README.md)，合成读数不冒充线上延迟。
+原测量见[查询及维护测量](../history/experiments/chat-history-448-2026-10-22/README.md)，
+新定位索引/候选流对照见[来源与查询执行测量](../history/experiments/history-source-query-2026-10-22/README.md)，合成读数不冒充线上延迟。
 CPU转换退出事件循环；SQL启动和每次fetch取消会中断同一SQLite driver并等待操作退出、关闭游标。
 重复取消继续等待这次原操作和游标关闭，保留首个异常，不另开查询或结束供给者的事务。
 调用者提供session时不代提交/回滚，原快照由事务拥有者结束；独立OpenCC本机调用不能硬抢占。

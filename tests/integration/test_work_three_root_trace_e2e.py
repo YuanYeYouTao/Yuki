@@ -1,7 +1,7 @@
 """Three paired roots replayed from the anonymized live trace (many/actual.json).
 
 Failure cases are listed first in
-docs/architecture/experiments/work-fork-2026-12-17/many/failure-cases.md (O ownership,
+docs/history/experiments/work-fork-2026-12-17/many/failure-cases.md (O ownership,
 H public head and compaction, C chat visibility, T clock/notes/receipts, W window,
 R cold restart and contract, M measurement). This E2E drives the real
 SQLite, scheduler, journal, context assembly and the DeepSeek Responses serializer;
@@ -57,7 +57,7 @@ from yuki.runtime.work_schema_v1 import effects
 from yuki.services.turn_execution import TurnExecution
 
 ROOT = Path(__file__).resolve().parents[2]
-TRACE = ROOT / "docs/architecture/experiments/work-fork-2026-12-17/many/actual.json"
+TRACE = ROOT / "docs/history/experiments/work-fork-2026-12-17/many/actual.json"
 OUT = ROOT / "test-results" / "work-three-root-trace"
 OFFSET = 7200  # keep every absolute wait in the future of the real clock
 GOALS = {

@@ -2,7 +2,7 @@
 
 日期：2026-11-09
 
-依据：[统一 Computer Use 与 Browser Use 任务书](../architecture/Yuki-统一ComputerUse与BrowserUse任务书-2026-11-09.md) §4.2、§4.3、§5.5 第 5 项、§5.9、§7.5、§8“阶段 0”。服务端两项（连接/断开日志、握手后服务端失败关 1011）已由 #590 合并，本记录只覆盖连接器包；Desktop 监督在 Yuki-Desktop 仓库单独交付。
+依据：[统一 Computer Use 与 Browser Use 任务书](../history/2026-11/Yuki-统一ComputerUse与BrowserUse任务书-2026-11-09.md) §4.2、§4.3、§5.5 第 5 项、§5.9、§7.5、§8“阶段 0”。服务端两项（连接/断开日志、握手后服务端失败关 1011）已由 #590 合并，本记录只覆盖连接器包；Desktop 监督在 Yuki-Desktop 仓库单独交付。
 
 ## 1. 失败清单（写代码前列出）
 

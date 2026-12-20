@@ -1,6 +1,6 @@
 # 2026-10-18 前台工作删减实施与验证
 
-基线：`main a12f9dd1`、schema `0135`。本次沿[原任务书](../architecture/Yuki-前台链路删减与并发边界任务书-2026-10-18.md)实施参与准备、自报、Social 和媒体重复工作删减。新增并行仍由 [#475](https://github.com/YuanYeYouTao/Yuki/issues/475) 独立研究，不是本次交付依赖。
+基线：`main a12f9dd1`、schema `0135`。本次沿[原任务书](../history/2026-10/Yuki-前台链路删减与并发边界任务书-2026-10-18.md)实施参与准备、自报、Social 和媒体重复工作删减。新增并行仍由 [#475](https://github.com/YuanYeYouTao/Yuki/issues/475) 独立研究，不是本次交付依赖。
 
 ## 实际修改
 

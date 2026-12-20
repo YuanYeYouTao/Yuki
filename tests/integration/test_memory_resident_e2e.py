@@ -1,8 +1,8 @@
 """E2E: the resident memory segment of every Main turn (memory layering P1, #681).
 
-Authoritative spec: docs/architecture/Yuki-记忆分层P1实施任务书-2026-11-21.md §10
+Design history: docs/history/2026-11/Yuki-记忆分层P1实施任务书-2026-11-21.md §10
 (cases 1-29 = F1-F29), §15 #18/#19/#20, with the owner decisions of
-docs/architecture/Yuki-记忆分层架构书-2026-11-21.md §8.0. Q16 = b: the group
+docs/history/2026-11/Yuki-记忆分层架构书-2026-11-21.md §8.0. Q16 = b: the group
 "speaker" and "@-mentioned" sections do not exist in P1, so cases 5, 11 and 29 and
 the @-part of case 28 are deleted (task book §13, Q16 row); cases 1, 2 and 4 assert
 against the group core section "[本群]". Q13 a/a: subagent and plugin turns carry no

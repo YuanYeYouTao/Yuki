@@ -1,6 +1,6 @@
 """E2E: the owner CLI ``yuki memory profile`` (memory layering P4, #227).
 
-Authoritative spec: docs/architecture/Yuki-记忆分层P4人物画像任务书-2026-11-22.md §9 (version
+Design history: docs/history/2026-11/Yuki-记忆分层P4人物画像任务书-2026-11-22.md §9 (version
 history and CLI), §4 (tables), §5.1/§5.2 (maintenance set and window), §5.3 (pinned
 member lists), §7.4 (entry check), §8.3/§8.4 (one call, validation and version compare),
 §13 H12, H16, H23, H24, H28, H33, H35 and §15.1 (first version generated offline).

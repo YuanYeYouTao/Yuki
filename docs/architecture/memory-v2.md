@@ -1,7 +1,6 @@
 # Memory 当前架构
 
-本文是 canonical 架构下的现行 Memory 合同；版本基线见 [README](../../README.md)。
-日期任务书与交付回执记录各自当时的实施和验收，不覆盖本页现行合同。
+事实和证据由 Memory 持有。改写入查[变更合同](memory-change.md)，改读取查[检索合同](memory-v2-retrieval.md)，改随请求提供的资料查[常驻记忆段](#常驻记忆段)、[人物画像](#人物画像)和[经历目录](#经历目录)。版本基线见[架构索引](README.md)。
 
 ## 所有权与记忆层次
 
@@ -45,7 +44,7 @@ Worker、Main Agent、自省和 Dream 的新事实复用 [变更合同](memory-c
 两份指令正文与输入结构不同，只共用版本号和下面的价值、当次任务规则。指令写明：只为当前这件事给出、
 指向某个 PR、issue、分支、文件、任务书、当次交付物或当次会话的要求、决定或安排是当次任务指令，不提取，
 它们留在会话历史与任务记录里；以后都适用或一般做事方式才作为长期偏好；同一批同一个意思只输出一条。
-这是模型按内容判断，不是后端门槛，没有按字段丢弃 claim 的逻辑。跨批的同义条目交给 Dream 现有 merge。
+模型判断长期价值。后端另检验真实来源、目标、必填字段和时间范围。跨批的同义条目交给 Dream 整理。
 提取输出不带 `category`（模型多给的忽略），写入取 kind 的值；存量事实的 `category` 不改。
 
 事实正文使用真实身份或名片。历史引用继续匹配原实际来源，不用当前展示名改写旧 quote。
@@ -109,7 +108,7 @@ G(X) 为数据库记录的 X 整个 Person 归并集合的历史 canonical membe
 退群但历史记录仍在时关系仍有效；不做朋友的朋友等传递授权。forget 删除关系后下一次查询
 依据剩余数据库记录重新判断，不缓存永久许可。当前在群 G，也可查历史共同群 H。
 模型使用后端提供的内部主体引用；名称只是查找线索，不承担授权证明。
-这条取舍只适用于按需读取。常驻记忆段与经历目录不带私聊来源的他人事实，群聊里只带证据全部来自本群的事实。
+以上规则只决定按需可读的事实。群里的核心集、SELF 原则与经历目录要求全部证据直接来自本群。群成员的[公共画像](#人物画像)另用跨群的证据规则，逐条展示的证据摘录再按[当前会话](memory-v2-retrieval.md#按编号读取的证据)判断。
 
 `search_memory` 和按 `fact_id` 读取单条事实复用相同政策（原 `read_memory` 已并入；evidence 视图已删除）；旧的“只凭当前群 evidence
 投影 Person”授权路径已经删除。按 `fact_id` 读取时结果另附本会话可见的证据原文与隐藏条数，
@@ -121,13 +120,13 @@ Control Plane 仍要求 capability。
 ## 检索与使用
 
 [检索合同](memory-v2-retrieval.md)定义 Query Plane、主动查询参数、检索与排序。
-主 Agent 每轮只带[常驻记忆段](#常驻记忆段)里的少量稳定条目与[经历目录](#经历目录)里的经历标题；其余过去事实由模型调用统一
+主 Agent 自动获得的资料见[常驻记忆段](#常驻记忆段)与[经历目录](#经历目录)。其余过去事实由模型调用统一
 `search_memory`。无显式目标时，后端以本次真实主体的 canonical 身份和历史成员关系，
 在数据库层筛选全部获准 Person、PersonGroup、Group 与当前可见 SELF；历史 owner 即使没有
 活跃平台 Binding 仍可检索。词法和向量候选在授权范围内全局排序，不按 owner 截断。
 全局候选或向量扫描触及工作预算时回执标记 `truncated=true`、`exhaustive=false` 和原因；
 实际返回条数上限也另行标记。真实中文检索集校准和上线验收仍在
-[search_memory 任务书](Yuki-search-memory-taskbook-2026-09-29.md)中跟踪。
+[search_memory 任务书](../history/2026-09/Yuki-search-memory-taskbook-2026-09-29.md)中跟踪。
 
 新工具调用重新查询当前事实与 SQL 授权，不跨调用复用完整检索结果或 fact detail。
 相同原调用的持久回执保留恢复语义；新的 call ID 即使参数相同也要重新执行读取。
@@ -158,7 +157,7 @@ Dream 正式收尾的事务同时清除这些旧值，并发布已提交的更�
 迁移 `0181` 保留已有核心集、画像、名单与目录，按最近一次正式收尾时间和当时已写入的审计记录回填事实的初始发布边界。
 
 每次新激活仍按当前身份、证据与有效性过滤。失效条目立即退出，纠正、合并后的新编号等发布再进入。
-`ContextAssembler` 用同一个 SQLite 只读快照渲染常驻记忆和经历目录，避免同一请求混用发布前后的材料。
+[ContextAssembler](../../src/yuki/services/context_assembler.py) 用同一个 SQLite 只读快照渲染常驻记忆和经历目录，避免同一请求混用发布前后的材料。
 共享快照不可用时，本轮省略两段，记录 `memory_snapshot_read_failed`。单段渲染失败只省略该段。
 变更不改写已付请求。渲染过程无模型调用、写入、运行时开关或额外缓存断点。
 子 Agent 与插件轮不带常驻段。恢复合同哈希不含这两段。
@@ -181,7 +180,7 @@ Dream 正式收尾的事务同时清除这些旧值，并发布已提交的更�
 - 共同条件：active、`conflict_state=clear`、未隔离、未过期；kind 为 fact 或 preference；
   人物事实的 authority 为 explicit 或 self_report，主人人物（原人物与根人物）enabled。
 - 核心集条目必须属于该行的主人：群行只收该群的 group 事实，SELF 行只收 SELF 事实。
-- 私聊：任一证据（聊天事件，或工具回执的触发事件）来自别人的私聊即排除；没有证据行的事实允许。
+- 私聊中，任一证据（聊天事件或工具回执的触发事件）来自别人的私聊或无法追溯会话即排除。没有证据行的事实允许。
 - 群聊：至少有一条证据，且每条证据都直接指向一条聊天事件、该事件所在会话的 `space_id` 是本群。
 - SELF 原则：visibility 为 global，私聊里另含可见人物是对方的 private，群聊里另含可见群是本群的 group。
 - 列表里的 ID 不再 active 时，沿 `supersedes_id` 指向它的最新事实、否则沿已提交 Dream 操作的输出，
@@ -193,7 +192,7 @@ Dream 正式收尾的事务同时清除这些旧值，并发布已提交的更�
 条数、主人一致与共同条件，再用一个短写事务提交；SELF 行只由所有者写。
 Dream 每日批次在全部簇处理完后对到期主人运行一次挑选步骤（候选为共同条件下、属于该主人且非明确事实的事实），
 `source='owner'` 的行跳过；所有者通过 `yuki memory resident` 子命令查看、渲染、改写、锁定与解锁。
-设计依据与验收见[记忆分层 P1 实施任务书](Yuki-记忆分层P1实施任务书-2026-11-21.md)。
+设计依据与验收见[记忆分层 P1 实施任务书](../history/2026-11/Yuki-记忆分层P1实施任务书-2026-11-21.md)。
 人物核心集（原 `[关于对方]`）已由人物画像替代：迁移 `0164` 删除 `owner_kind='person'` 的行并收窄 CHECK，
 挑选步骤、CLI `--person` 与人物合并时的水位清零一并删除。
 
@@ -249,15 +248,15 @@ person_group 事实与经历不进画像。
    放弃写入（`memory_profile_abandoned`），保持到期。条目与当前相同只更新签名与尝试时间。
 `DreamHealth.resident_pending_owners` 与 `resident_oldest_pending_at` 同时计入到期画像。
 
-**读写代价**。每轮渲染的画像部分是常数条语句（私聊与群各约 6–9 条，与历史、画像、条目、名单人数无关）：
+**读写代价**。画像按批读取。
 名单按 `(space_id, position)` 一次取并解析到根，当前条目与话题按 `(person_id, audience)` 与 `(profile_id, version)`
 同一条语句一次取，话题与条目在同一批复核里核验，被引事实按主键批量取、证据按 `fact_id` 一次取，名字与并入 ID 一次取；读的行数是
 本轮条目与编号数。名单计数按 `ix_chat_events_scope_time (scope_type, occurred_at)` 只读窗口范围；
 到期判定一次取全部被维护人的 person 事实（`ix_memory_facts_scope_status_updated`）与证据；程序清理对全部
 画像一次批量校验。写事务只按主键 / 唯一索引写画像行与版本行；整人遗忘按 `person_id` 删除画像，不读版本 JSON。
 规模实测与语句计划见 `tests/integration/test_memory_profiles_scale_e2e.py`（`YUKI_PROFILE_SCALE_E2E=1`）。
-设计依据见[记忆分层 P4 人物画像任务书](Yuki-记忆分层P4人物画像任务书-2026-11-22.md)；可查话题见
-[记忆意图召回评估](Yuki-记忆意图召回评估-2026-11-22.md)。
+设计依据见[记忆分层 P4 人物画像任务书](../history/2026-11/Yuki-记忆分层P4人物画像任务书-2026-11-22.md)；可查话题见
+[记忆意图召回评估](../history/2026-11/Yuki-记忆意图召回评估-2026-11-22.md)。
 
 ## 经历目录
 
@@ -270,7 +269,7 @@ system 消息末尾的“经历目录”（`memory.episode_index`，静态贡献
 自省 `episodes[].title` 必填；提取 claim 的 `title` 在 kind=episode 时保存，其他 kind 丢弃；Dream recompose
 的 episode 输出取该输出的 `focus`，synthesize 沿用锚点标题；Main `save_memory` 不带标题。空标题按无标题存 NULL，
 不会让整次输出校验失败（缺标题不是准入条件）。
-标题不进 FTS、embedding 文档或 Dream 的事实签名。
+标题不进入 FTS5 trigram 索引、Embedding 文档或 Dream 事实签名，但参与[短词扫描与词法打分](memory-v2-retrieval.md#词法打分)。
 
 **可见范围**与常驻段同一套证据规则（`memory/resident.py` 的 `evidence_origins`、`private_evidence_visible`、
 `space_evidence_visible`）；长期印象的候选、比较输入与渲染三处都先过这套判定：
@@ -301,7 +300,7 @@ system 消息末尾的“经历目录”（`memory.episode_index`，静态贡献
 `memory_resident_max_selections_per_run`）：
 - 只读准备：全部行、最大 fact ID、`id > min(through) AND kind='episode'` 的主键范围（判断新经历：沿 `supersedes_id`
   回到根，根大于这一行 `through` 才是新经历，改写出来的新版本不是）、全部 active 经历及其证据（两条语句，
-  按受众分组判定可见并重算月份）。语句数与受众数、离开者数无关。
+  按受众分组判定可见并重算月份）。候选准备按受众分组，写入逐个受众核对。
 - 每个受众：`S` = “最近”列表（后继按根处理：自身改写接替原位；并入或与别条合成的直接删除；证据不再合本受众、
   过期或没有 active 后继的删除）∪ 新经历，两者都去掉已在长期印象里的 ID，按排序键排；最后 15 条留下，其余是离开者。
   争议、隔离与主人停用是可恢复的隐藏：这样的条目（长期印象与“最近”里的，以及此时写入的新经历）留在行里原位，
@@ -322,8 +321,8 @@ system 消息末尾的“经历目录”（`memory.episode_index`，静态贡献
 
 所有者通过 `yuki memory episodes` 子命令渲染、检查、查看／改写／锁定长期印象、生成与写入首版、回填与改写标题、
 查看状态（见[Memory 质量运维](../operations/memory-quality.md)）。设计依据与验收见
-[记忆分层 P2 经历目录任务书](Yuki-记忆分层P2经历目录任务书-2026-11-22.md)与
-[P2.1 经历目录精简任务书](Yuki-记忆分层P2.1经历目录精简任务书-2026-11-23.md)。
+[记忆分层 P2 经历目录任务书](../history/2026-11/Yuki-记忆分层P2经历目录任务书-2026-11-22.md)与
+[P2.1 经历目录精简任务书](../history/2026-11/Yuki-记忆分层P2.1经历目录精简任务书-2026-11-23.md)。
 
 ## 维护与变更边界
 

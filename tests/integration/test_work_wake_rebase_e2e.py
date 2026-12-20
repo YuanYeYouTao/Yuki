@@ -1,6 +1,6 @@
 """A paired root Work wake starts from the current public composition (option D).
 
-Task book: docs/architecture/Yuki-Work唤醒公共前缀重组任务书-2026-12-02.md §5.1, §7.
+Task book: docs/history/2026-12/Yuki-Work唤醒公共前缀重组任务书-2026-12-02.md §5.1, §7.
 Failure cases written before the change (F-numbers from §7):
 
 * F1  the wake's first request still carries a provider continuation or the original
@@ -79,7 +79,7 @@ def _write_artifact():
         json.dumps(
             {
                 "test": "tests/integration/test_work_wake_rebase_e2e.py",
-                "task_book": "docs/architecture/Yuki-Work唤醒公共前缀重组任务书-2026-12-02.md",
+                "task_book": "docs/history/2026-12/Yuki-Work唤醒公共前缀重组任务书-2026-12-02.md",
                 "source_revision": subprocess.check_output(
                     ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
                 ).strip(),

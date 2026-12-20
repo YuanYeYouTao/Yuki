@@ -224,7 +224,7 @@ class Keymap:
 
 class Screen:
     """The sandbox X display: screenshots with ImageMagick, input with xdotool, nodes from
-    AT-SPI (task book docs/architecture/Computer-Use任务书-2026-11-15.md)."""
+    AT-SPI (task book docs/history/2026-11/Computer-Use任务书-2026-11-15.md)."""
 
     def __init__(self, display: str) -> None:
         self.display = display

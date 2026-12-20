@@ -1,15 +1,6 @@
 # 执行过程查看合同
 
-本页遵守 development-contract；源码实现、合并和线上部署分别验收。
-
-## 问题与最小充分方案
-
-聊天事件、Work 和真实效果回执已经是事实源；恢复 journal 会覆盖、压缩和回收，
-不能充当逐轮调试历史。新增有保留期限的执行过程记录，用于查看真实调用，
-不建立第二套 Work、恢复器、发送器或权限模型。
-
-过程记录属于有期限的诊断证据，不是业务 Durable State：删除它不改变权限、预算、
-承诺、任务或真实效果。禁止从记录重放工具或投递。历史没有记录的请求不能事后补写。
+执行记录用于限期诊断。聊天事件、Work、恢复 journal 与领域回执各管自己的事实，见[架构原语](development-contract.md#架构原语)。诊断缺样或过期不影响任务、授权、预算与已发生的效果，不能据此重放工具、重发消息或事后补写记录。
 
 ## 记录与身份
 
@@ -19,12 +10,13 @@
   只记录真正发生的观察或接纳尝试，不按采样 tick 制造空记录；不创建第二个 observer。
   来源沿原 `event:<chat_events.id>` 或 memory ref；无来源提议不伪造聊天事件。
   不记录鉴权头、原 Provider 错误正文或凭据；旧快照不回填为完整判定历史。
-- 成功的物理 HTTP attempt 只记录元数据：协议、模型、请求字节数、HTTP 状态、返回字节数与真实 usage；逻辑模型记录路由、状态、usage 和阶段耗时。失败（传输失败、上游拒绝、非 JSON 或无法解析的返回）和重试的 attempt 另保存完整实际请求 `provider_request` 与完整返回。每次都相同的 tools 不随 attempt 复制，只记录其 `tools_sha256` 与数量，并由 turn 起点记录的 `manifest_revision` 关联冻结清单。turn 不再复制初始上下文，逻辑模型不再复制请求或返回正文。
+- [物理 HTTP 请求](../../src/yuki/llm/json_http.py)的 `provider_start` 记录协议、模型、请求字节数、工具数量及 `tools_sha256`，关联 `turn_start.manifest_revision`。它只能证明请求已准备。首次尝试成功时 `provider_response` 只记状态码、字节数和用量。正常成功轨迹无法还原完整提示、思考或回答。
+- 传输异常、上游拒绝、解析失败和重试会另记 `provider_request`（省略 `tools` 数组）。有 HTTP 响应时记录返回的 JSON，可读思考随该正文保存。非 JSON 响应只保留 `non_json_response` 标记与字节数。重试即使成功也按此处理。正文均受脱敏、大小和诊断队列约束。
+- 逻辑请求的 `model_phases` 记录路由、状态、用量、工具调用 ID 与名称、阶段耗时，不复制请求或响应正文。turn 起点不复制初始上下文。
 - `turn_end.result.has_final_text` 只记录回合结算后是否有非空内部正文，不保存正文内容。这个标记不代表发言意图。实际发送数见 `messages_sent`，投递以真实回执为准。旧记录缺少该字段时，正文情况未知。
 - 工具参数和结果只在单项调用记录，不再复制工具批次的整份参数与结果；空的 Provider 成功结束事件不保存。Jev Snapshot 保存一次，观察结果不再携带同一 Snapshot。
 - 旧工具统计 `tool_invocations`、回合统计 `runtime_turn_observations` 没有现行读者，整链与两张表退役。真实 MemoryToolReceipt、原效果/发送回执、模型用量和关联 ID 保留。
-- HTTP 重试分别记录；请求准备、响应收到、上游拒绝和取消分别标明，不把准备当作送达。
-- 保存 Provider 实际返回的可读思考；没有返回时不伪造。加密思考、签名与不透明续跑块
+- 加密思考、签名与不透明续跑块
   只留类型/摘要提示，原恢复 journal 保持原样。
 - 按内部 turn、Work、activation、execution、chain 与 call ID 关联；源消息使用
   chat_events.id，不用平台 message_id 猜测归属。没有聊天事件的后台工作不伪造事件。
@@ -38,18 +30,17 @@
   Agent 结束不等于消息送达，工具返回文本不等于外部效果已确认。
 - Social 成功投递及事件入账提交之后，可添加 `social_delivery` 诊断；
   `delivered_event_id` 由原成功回执与出站账本校验，保留原 source_event_id。
-  查询已发送事件可进入真正执行轮次；跨会话投递按目标事件所属会话核验后显示原轮次，
-  该轮的原会话仍单独显示。关联写入失败不降级成功，不补发；旧记录不回填。
+  跨会话投递分别保留原轮次和目标事件。关联写入失败不降级成功，不补发，旧记录不回填。
 
 ## 内容、生命周期与失败
 
-正文 gzip 保存；序列与 JSON 字段顺序不改写实际请求。记录器复制 payload，
+正文按[诊断编码](../../src/yuki/execution_trace/payload.py)处理后 gzip 保存。记录器复制 payload，
 不修改原请求、工具合同、模型参数或续跑状态。
-不保存 HTTP 鉴权头、API key 或完整网关原始对象。图片/视频的内联字节和临时传输地址
+不采集 HTTP 鉴权头或整个网关对象。诊断正文可含敏感业务内容，不能假定任意文本中的密钥都会被自动消除。图片/视频的内联字节和临时传输地址
 只留有来源的媒体描述，不增加永久媒体副本；临时媒体仍按原 24 小时合同过期。
 显式保存到长期工作区的文件继续使用工作区合同。
 
-默认保留 14 天，单条正文上限 16 MiB；部署配置可调整。期限在写入时写进 `expires_at`，调整只影响之后的新记录。
+默认保留 14 天，单条正文上限 16 MiB（脱敏后、gzip 前的 UTF-8 JSON）；部署配置可调整。期限在写入时写进 `expires_at`，调整只影响之后的新记录。
 配置键 execution_trace.retention_days / execution_trace.max_payload_bytes 注册到现有配置目录，
 按重启生效模式应用；环境变量使用 EXECUTION_TRACE_RETENTION_DAYS /
 EXECUTION_TRACE_MAX_PAYLOAD_BYTES。超过上限保留明确 omitted 元数据，
@@ -99,21 +90,18 @@ failures 报告，不能将早期的零缺口解释为全部记录已提交。
 ## 管理查询
 
 管理 API 与 `admin trace <turn|work|event> <id>` 提供原执行轨迹的只读查询。
-`event` 使用内部 `chat_events.id`；按真实 turn、Work 或来源事件筛选，并按诊断保留期过滤。
+[查询实现](../../src/yuki/admin/queries.py)分别按 `turn_id`、`work_id` 或 `source_event_id` 精确筛选，排除已过期记录。`event` 使用入站来源的内部 `chat_events.id`，不反查 `delivered_event_id`。核对已发消息时，从原 turn、Work 或来源事件查 `social_delivery` 行的 `delivered_event_id`，再核原出站账本与 Social 回执。
 元数据使用 `control.execution.metadata.read`；显式请求正文另需
 `control.execution.content.read`。元数据查询不加载 gzip 正文；显式读取正文时按原压缩格式核验大小与摘要。
 
-`after` 是原 trace 行 ID，返回最多 `limit` 项及下一游标。不从平台消息号重建内部事件身份。
+`after` 是不含自身的原 trace 行 ID，默认 0。`limit` 默认 100，范围 1 至 250。按行 ID 升序返回 `items`，有下一页时 `next_cursor` 指向本页最后一行。不从平台消息号重建内部事件身份。
 不公开私有 journal、媒体宿主路径、HTTP 凭据或 Provider 不透明恢复状态。
 查询不触发模型、重跑或真实效果，诊断缺失不改变 Work 的持久执行事实。
 当前路由、授权与错误语义见[管理 API](admin-api.md)。
 
-现行查询使用 Conversation、turn、Work、source event、已投递事件和 expiry 索引。
-0134 删除没有现行消费者的 roots、operation_id 两条索引，保留历史行和正文。
-失败与重试 attempt 的完整 HTTP 请求与响应用于明确的故障查证；不再常态运行另一套全量输入哈希、
-链路 LRU 或逐次前缀比较日志。上游缓存仍以真实 usage 和缺样覆盖率为准。
+缓存以实际 usage 及其覆盖率核验。请求体字节数或工具摘要相同不能证明前缀命中。
 
-## 验收
+## 计时与覆盖范围
 
 普通聊天首次主模型运行前可记录一条 `chat_preparation` 元数据：使用单调时钟统计
 固定准备阶段及总耗时，细分阶段归属于其父阶段，不能重复相加。记录继承原内部轮次、
@@ -131,7 +119,7 @@ cleanup 包含回滚和关闭。这些阶段不能冒称纯 SQLite 锁等待，�
 内部耗时。诊断写入器自身的 `queue_wait`、`commit_call` 仍只描述诊断队列。旧的 holder、
 首次 deferred 写入和持有下界推算已删除。计量只在内存中聚合，不带正文、参数或凭据。
 
-新增 `model_phases` 使用 phase_version=1：logical_call 从共享 execute 入口到结果/异常
+`model_phases` 使用 phase_version=1：logical_call 从共享 execute 入口到结果/异常
 准备完成，success/error/cancel 使用同一单调边界；preparation、slot_wait、slot_hold、
 response_preparation 是互斥区间。slot_hold 在实际 Provider 名额取得/释放处切换，保留整次
 complete 与重试生命周期。nested_seconds 中的 attempt_dispatch_preparation、payload_preparation、
@@ -158,6 +146,8 @@ participation_binding/feedback、wait_matching、attachment_preparation 分别�
 tool_admission 计原 T2 接纳，tool_result_persistence 计正常结果原件保存；外层 tool span
 仍包含完整调用，不能重复相加，也不能把缺样的异常路径补成零。计时不改变 writer、预算、
 来源核验或回执顺序，不含正文和参数。
+
+## 离线验收
 
 真实 Runner + 隔离 SQLite + 假 Provider/网关验证完整轮次，四种 HTTP 协议验证实际请求。
 覆盖工具拒绝/复用/并行、重试、截断、取消、重启、journal 删除后仍可查、媒体过期语义、

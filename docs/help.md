@@ -57,18 +57,18 @@ doctor 是只读检查，不发送消息、不调用私有 action，也不输出
 ## 模型配置
 
 使用 `yuki setup` 完成初始引导；后续在模型 TOML 中明确选择供应商、协议、
-API Base URL、模型与任务路由，通过 `admin model apply` 保存并热应用。
-新增密钥使用 `admin model secret set`，密钥进入服务器私有文件，不回显。
+API Base URL、模型与任务路由，通过 `yuki admin model apply` 保存。`apply_mode=restart` 时需重启，再核对 `matches_loaded`。
+新增密钥使用 `yuki admin model secret set`，密钥进入服务器私有文件，不回显。
 连接配置与命令见[管理 API](architecture/admin-api.md)。
 
 语义观察不是聊天模型。`yuki admin model show` 会列出 `jev`、`tencent_jev`、`aliyun_decision` 和 `custom`。用 `yuki admin model semantic use` 选定一条连接；需要新钥匙时加 `--from-env`，连接和钥匙同一次保存。没有语义段时仍使用 `SEMANTIC_PARTICIPATION_API_KEY` 和 `SEMANTIC_PARTICIPATION_MODEL`。省略该段的模型保存会留下原段，提交空段才回到这两个环境变量。模型名和地址按所填的保存，程序不另设版本。保存不请求供应商。
 
 验证一项新连接时：
 
-1. 用 `admin model show` 读取当前配置与 revision；先只修改主对话的路由。
-2. 通过 `admin model apply <file> --revision <revision>` 应用并确认返回的实际状态。
-3. 在明确授权的测试会话发送消息，按需测试图片与工具；用 `admin trace` 查询原轮次，
-   用 `model stats` 查看原调用记录。配置保存本身不调用模型。
+1. 用 `yuki admin model show` 读取当前配置与 revision；先只修改主对话的路由。
+2. 通过 `yuki admin model apply <file> --revision <revision>` 应用并确认返回的实际状态。
+3. 在明确授权的测试会话发送消息，按需测试图片与工具；用 `yuki admin trace turn <id>` 查询原轮次，
+   用 `yuki model stats` 查看原调用记录。配置保存本身不调用模型。
 4. 需要恢复时，用同一入口将路由改回并确认应用。
 
 支持 Chat Completions、Responses、Claude Messages 和原生 Gemini GenerateContent；
@@ -120,7 +120,7 @@ compact 检查点、raw history、本轮资料、Prompt compiler、工具合同�
 
 ## 数据与升级
 
-当前 Alembic head 为 `0174`。从 4.0.2 的 `0156` 升级共 18 步，涉及 QQ 官方 Bot、外部委派、模型计量、记忆、会话呈现与索引。使用本机连接器时请同时升级到设备协议 5，详见 [4.1 升级指南](upgrade-4.1.0.md)。
+4.1.0 发布时的 Alembic head 为 `0174`。检出源码的版本见[架构索引](architecture/README.md#版本与升级)。从 4.0.2 的 `0156` 升级共 18 步，涉及 QQ 官方 Bot、外部委派、模型计量、记忆、会话呈现与索引。使用本机连接器时请同时升级到设备协议 5，详见 [4.1 升级指南](upgrade-4.1.0.md)。
 
 历史 `0048` bridge 仍按数据库真实来源处理，不能通过手工 stamp 跳过。`0097` 退役 Genie 表前需保全原 Work、发送回执及被引用音频；这些材料不是可随意删除的缓存。
 
@@ -147,7 +147,7 @@ compact 检查点、raw history、本轮资料、Prompt compiler、工具合同�
 2. Yuki 账号的 AccountAssignment 是否为 `active`、允许 ingest，Provider 是否真实在线。
 3. 群 ingest 路由是否暂停，所指 Presence 是否与当前入站账号一致。
 4. 冷路由或恢复所需的群成员探针是否成功；已认证且同一路由的普通入站无需逐条重查。
-5. 当前群策略是否要求 @，原生提及是否指向当前 Yuki 账号。
+5. 检查原生提及是否指向当前 Yuki、是否回复她或用当前名字或别名直接呼叫她。这些情况在群启用后可直接触发。其余消息再查群策略的 `require_mention` 和自主参与配置。
 
 群内超级管理员发送 `/ai off`（即 `/ai admin group current disable`）关闭当前群，发送 `/ai on`（即
 `/ai admin group current enable`）恢复。两者改的是同一个 Space `enabled`，不另存状态。关闭后该群

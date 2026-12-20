@@ -1,7 +1,7 @@
 # 前台回复与 SQLite 写锁修复交付记录
 
 日期：2026-10-03。基线：PR #228 / `3d9e273`。设计见
-[任务书](../architecture/foreground-rollup-and-sqlite-contention-taskbook-2026-10-03.md)。
+[任务书](../history/2026-10/foreground-rollup-and-sqlite-contention-taskbook-2026-10-03.md)。
 
 交付快照：2026-10-03，[PR #229](https://github.com/YuanYeYouTao/Yuki/pull/229)
 已合并为 `b8adc492` 并完成 Bot-only 部署，实际数据库 `0090`。

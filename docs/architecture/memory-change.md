@@ -17,12 +17,12 @@ CREATE 不搜索同 key 的旧事实，不调用关系分类模型，不争议�
 模型输出不再携带旧 fact 操作或候选裁决。以下完整领域操作供命令、管理入口、Client API 与 Dream
 显式使用；收窄自省不删除共享操作、SELF 主体解析或原执行授权。
 
-Main 的模型工具（2026-11-07 工具面切换）只暴露其中三项：`save_memory` 对应 create，
+Main 的[记忆工具](../../src/yuki/services/agent_tools.py)只暴露三项操作。`save_memory` 对应 create，
 `edit_memory(action=correct|invalidate)` 对应 correct 与 invalidate。target 直接接受任意 Person／
 Space 内部 ID 或 `{"self": true}`，`group` 与人物 target 同给即 PersonGroup；原
 current_speaker、named_member、member_{id}、replied_message_author、candidate_ref 等选择器随之删除，
 它们只能解析到本轮出现者的附带限制也一并删除，不改写成新的授权门槛（存在性核对不是授权）。
-真实来源照旧：人类写入的 evidence 须为真实入站事件，SELF 写入须给 `quote` 并按本轮
+真人来源的 `evidence` 可省略，默认使用触发事件。显式指定时仍须是本会话当前 actor 的真实入站消息，核验原 Person、群、Bot、可用的 Conversation 和 Presence，排除被抑制的消息。第三方目标见[写入边界](memory-v2-third-party-facts.md)。SELF 自主轮写入须给 `quote` 并按本轮
 `memory_tool_receipts.result_excerpt` 子串核验。`memory_key` 与 `category` 由 kind 生成（SELF 为
 `self_<kind>`），只作检索标签。`save_memory(kind=episode)` 不带标题（`title` 为空，经历目录显示
 “（未命名经历）”，可由所有者 `yuki memory episodes set-title` 补写）；correct 与元数据新版本沿用原标题。
@@ -32,7 +32,7 @@ current_speaker、named_member、member_{id}、replied_message_author、candidat
 写入后可立即查询，[常驻记忆](memory-v2.md#常驻记忆段)等到 Dream 发布。
 自动提取同样不让模型给 `category`，写入取 kind 的值。存量事实的 `category` 不改。
 restore、contest、merge、reassign、update_metadata、selector、
-expected_fact_state、valid_from／until、confidence、request_basis 不再提供给模型。
+expected_fact_state、valid_from／until、confidence、request_basis 不提供给模型。
 
 Dream 可按实际内容重组 fact、preference 或 episode，不要求 focus、正文和 key 唯一（episode 输出以该输出的
 focus 作标题，synthesize 沿用锚点标题，merge／keep 保留锚点），

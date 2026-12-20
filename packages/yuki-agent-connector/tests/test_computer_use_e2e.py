@@ -1,7 +1,7 @@
 """Computer Use on the owner's computer: a real Connector process behind the scripted screen.
 
 Failure cases were written before the code, from the task book
-docs/architecture/Computer-Use任务书-2026-11-15.md §11:
+docs/history/2026-11/Computer-Use任务书-2026-11-15.md §11:
 
 - coordinates and echo: C7–C9, C16, X1 (journal row first, still ``failed``), R1, R7–R9;
 - actions: A1, A3–A6, A8, A9, A13, A14;

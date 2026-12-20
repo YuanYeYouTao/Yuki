@@ -27,7 +27,7 @@ Dream 模型以本簇的局部事实别名、正文、scope/visibility/kind、�
 模型请求移除 `subject_user_id`、`group_id`、`visibility_user_id`、`visibility_group_id` 四个外部定位字段；
 原 DreamInput、来源指纹与持久 preview 的历史 codec 保留，不因这次模型输入调整重算旧 preview 指纹或重写原来源证明。
 
-维护只按事实的 valid_until 处理到期；不按来源、置信度、年龄或 scope 容量隐式遗忘。归因、强化、Activation、自动注入、synthetic quality/baseline/release-check 均已退休。统计或健康检查不证明模型实际使用或自然聊天质量。
+维护只按事实的 valid_until 处理到期；不按来源、置信度、年龄或 scope 容量隐式遗忘。旧的归因、强化、Activation 和按相似度自动注入已退出。主 Agent 仍按[常驻记忆与经历目录](../architecture/memory-v2.md#常驻记忆段)装配资料。统计或健康检查不证明模型实际使用或自然聊天质量。
 
 普通提取任务按失败类别处理，不设次数阈值。传输、限流、鉴权等失败沿原 job 整批退避重排，保留累计 attempts 和错误。上游已回答但结果不可用（输出截断、结构不合法、安全或复述拦截）时，再买同一批只会得到同样结果：多条的批次在同次运行里对半拆开各自重提，单条以 `failed` 结束并记录类别（如 `StructuredTaskError:output_budget_exhausted`、`LLMInvalidResponseError`），不再自动重买；健康检查的 `failure_categories` 按类别计数，Rebuild 的选择项 `include_failed_live_jobs` 可显式纳入它们（#764）。
 无事实结果正常完成；历史失败记录不因本次策略调整改写。
@@ -48,6 +48,8 @@ Rebuild 已提交事实与 proposal 回执共同核对，确认已提交不再�
 
 ## 常驻记忆核心集
 
+**模型调用与写入。** `resident select`、`episodes generate`、`episodes backfill-titles`、`profile generate` 和 `hygiene task-scoped scan` 均可能调用部署配置的真实模型。[CLI](../../src/yuki/cli.py) 使用共享数据库记录模型调用。生成计划与 `--dry-run` 不提交对应的记忆修改，仍可能产生费用。
+
 每轮 system 消息只自动携带已发布的常驻条目。新事实提交后可直接检索，Dream 收尾时再更新常驻段。
 迁移 `0181` 沿最后一次已完成或部分失败的 Dream 回填发布位置。未运行过 Dream 的库须等首次收尾，主请求才自动带入常驻记忆与经历目录。
 管理命令的 `show` 查看当前编辑结果，按会话 `render` 查看主请求实际使用的版本。手工设置核心集、改写经历标题、
@@ -67,18 +69,17 @@ yuki memory resident check > check.json
 python scripts/verify_resident_check.py --database <sqlite-file> --check check.json
 ```
 
-- 挑选沿用 `memory_dream` 模型路由。Dream 内每个到期主人（群核心集、经历目录比较与人物画像）一次结构化调用；
+- 挑选沿用 `memory_dream` 模型路由。[挑选流程](../../src/yuki/memory/resident_selection.py)为需要模型判断的每个主人发起一次结构化调用。
   与 Dream 簇处理相同，输出未通过结构校验（如画像条目超过 40 字）时带校验错误重试一次，两次请求都计入调用次数，
-  每次运行至多 `MEMORY_RESIDENT_MAX_SELECTIONS_PER_RUN` 个主人（默认 24），群核心集按已看水位、再按主人 ID
-  排在前面，人物画像随后按上次尝试时间排队（规则见 [Memory 人物画像](../architecture/memory-v2.md#人物画像)）；
+  每次运行共享 `MEMORY_RESIDENT_MAX_SELECTIONS_PER_RUN` 个名额（默认 24）。先按已看水位与群 ID 处理群核心集，再让需要[经历比较](../architecture/memory-v2.md#经历目录)的受众占用名额，剩余名额按上次尝试时间等顺序用于[人物画像](../architecture/memory-v2.md#人物画像)。
   没轮到的留到下次。调用次数单独计数写进 `memory_resident_selection_finished` 日志（同时记名单窗口、
   更新名单的群数、程序清理版本数、到期与作废画像数及按 code 的作废计数、推迟的画像），不占 Dream 簇的
   `model_calls` 预算。每个群的换入、换出 fact ID 写进 `memory_resident_selected` 日志；画像写入、作废、
   放弃与清理分别记 `memory_profile_maintained`、`memory_profile_rejected`、`memory_profile_abandoned`、
   `memory_profile_cleaned`。
 - `select` 在 CLI 进程内按 bot 启动时的同一方式装配模型运行时（环境变量、模型档案与已激活的重启覆盖），
-  调用记录写进同一数据库，不需要 bot 在跑；锁定的主人先 `unlock`。`--dry-run` 也会真实调用一次模型。
-- 挑选只写 `memory_resident_sets`，不改事实，不产生 Dream 操作行，也不参与 Dream 回滚；失败记日志，
+  不需要 bot 在跑。锁定的群先 `unlock`，没有候选时不调用模型。SELF 原则由所有者手动设置。
+- 群核心集的挑选结果只写 `memory_resident_sets`，不改事实，不产生 Dream 操作行，也不参与 Dream 回滚；失败记日志，
   该主人不变、留到下次，Dream 运行照常收尾。`DreamHealth.resident_pending_owners` 与
   `resident_oldest_pending_at`（`status` 同样输出）持续增长说明挑选长期没跑或一直轮不到。
 - `check` 只对全部会话各渲染两次，输出渲染出的 fact ID 和两次不一致的会话；可见范围的独立复核在
@@ -97,7 +98,7 @@ yuki memory episodes show <会话> [--content]    # 长期印象：编号、经�
 yuki memory episodes set <会话> --facts 1203,4012   # 改写长期印象并锁定（source=owner），至多 10 条
 yuki memory episodes lock <会话>                # 不调模型，离开者直接归档，窗口照常前进
 yuki memory episodes unlock <会话>              # 交还 Dream 比较
-yuki memory episodes generate --all --out plan.json   # 从全部历史折叠首版（调 memory_dream 模型），不写库
+yuki memory episodes generate --all --out plan.json   # 从历史生成目录计划，暂不修改目录
 yuki memory episodes generate <会话> --out plan.json
 yuki memory episodes apply plan.json            # 修订号仍一致的受众写入；改过长期印象的自动锁定
 yuki memory episodes status                     # 每个受众：落后、待比较、近 7 天换入、最早印象月份
@@ -124,7 +125,7 @@ python scripts/verify_episode_check.py --database <sqlite-file> --check episodes
   查明后 `unlock`。不加自动降级。
 - `render`、`show --content`、`--dry-run` 与计划文件含记忆派生内容，只在部署环境内查看，不贴进仓库或 issue。
 - `backfill-titles`：Dream recompose 产生的经历直接取 focus，不调模型；其余按 fact ID 升序、按
-  `MEMORY_DREAM_MAX_INPUT_CHARACTERS` 分批走 `memory_dream` 模型路由，模型只能引用本批别名。只更新 `title`，
+  `MEMORY_DREAM_MAX_INPUT_CHARACTERS` 分批走 `memory_dream` 模型路由，模型只能引用本批别名。修改 `title` 时以 `prompt_before_title` 保留发布前的标题，
   不改 `updated_at` 与正文，所以不会把这些事实重新排进 Dream。`--dry-run` 也会真实调用模型。
 - `check` 只对全部会话各渲染两次，输出列出的 fact ID 和不稳定的会话；可见范围的独立复核在
   `scripts/verify_episode_check.py`，违反条数应为 0。
@@ -133,9 +134,8 @@ python scripts/verify_episode_check.py --database <sqlite-file> --check episodes
 
 ## 人物画像
 
-每人一份公共画像、一份私人画像（迁移 `0164`，合同见
-[P4 任务书](../architecture/Yuki-记忆分层P4人物画像任务书-2026-11-22.md) §4–§9）。版本表只追加：
-回滚与写入都生成新版本，不改写历史。`<画像>` 指 `--person <person-id> --audience public|private`，
+每个人物根至多一份公共画像和一份私人画像。当前规则见[人物画像](../architecture/memory-v2.md#人物画像)，设计背景见[P4 任务书](../history/2026-11/Yuki-记忆分层P4人物画像任务书-2026-11-22.md)。版本表只追加。
+回滚生成新版本，常规维护内容不变时可只更新尝试时间与签名。`<画像>` 指 `--person <person-id> --audience public|private`，
 人物 ID 按根解析（并入的旧 ID 落到根人物的画像）。命令默认使用当前配置的数据库，也可加 `--database-url`；
 输出都是 JSON。
 
@@ -153,10 +153,10 @@ yuki memory profile check                            # 有违规时退出码 1
 yuki memory profile status
 ```
 
-- `rollback`：vN 的条目先按渲染时校验（§7.4）过一遍：任一编号沿后继解析后不再可引用的条目整条删除，
+- `rollback`：先按[维护流程](../../src/yuki/memory/profile_admin.py)分别复核 vN 的条目与话题。任一编号沿后继解析后不再可引用的条目整条删除，
   输出的 `dropped` 列出位置与失效编号；后继可引用的换成后继（`replaced`）。新版本原因写
   `owner rollback to vN`，画像自动锁定，要交还 Dream 维护就 `unlock`。版本不存在时退出码 1，不写库。
-- `generate` 只写计划文件，不写库：对每份画像在 CLI 进程内用 `memory_dream` 模型路由跑一次结构化调用
+- `generate` 生成计划文件，暂不改画像。对每份有候选的画像，在 CLI 进程内沿 `memory_dream` 模型路由调用结构化任务
   （装配方式同 `resident select`）。`--displayed` 取最近一次已收尾 Dream 运行的窗口（上一次已收尾运行的
   `started_at` 至该次 `started_at`；只有一次时取其前 24 小时）里的维护集合：各群名单（所有者固定的群用固定名单，
   窗口内没人发言的群沿用已存名单）与窗口内私聊过的人都生成公共画像，私聊过的人另生成私人画像，同一人公共在前。
@@ -180,7 +180,7 @@ yuki memory profile status
 
 ## 提取收紧与当次任务指令清理
 
-自动提取与 Rebuild 只有一份合同 v8（`memory-v2-extraction-v8` / schema 8，直接生效、无开关）：当次任务指令
+[实时提取与 Rebuild](../../src/yuki/memory/event_extractor.py) 共享 `memory-v2-extraction-v8` / schema 8。实时提取按批使用 `BATCH_EXTRACTION_INSTRUCTION`，重建逐事件使用 `EXTRACTION_INSTRUCTION`。两种指令均要求当次任务指令
 不提取、同一批同义只出一条，提取输出不带 `category`，写入时 `category` 取 kind（fact / preference / episode），
 经历的 `title` 照常给出。Rebuild 运行在规划时把合同版本记进 `extraction_fingerprint`。合同不影响主 Agent
 提示词、恢复哈希与工具清单，存量事实的 `category` 不改。
@@ -199,14 +199,14 @@ yuki memory hygiene task-scoped apply --plan plan.json
 yuki memory hygiene task-scoped revert --plan plan.json
 ```
 
-- `scan` 只读：候选是 active、`source_type=automatic`、非经历、Person / PersonGroup / Group、
+- `scan` 不改事实。候选是 active、`source_type=automatic`、非经历、Person / PersonGroup / Group、
   `authority` 不是 explicit 的事实，按 fact ID 升序每批 40 条交给 `memory_dream` 模型路由（CLI 进程内
   装配，与 `resident select` 相同；结构化输出只引用 `item_N` 别名）。明确事实、SELF 事实与经历不进候选。
   计划文件只有被判为当次任务指令的 fact ID、Dream `fact_signature` 与扫描时间，没有正文；日志只有 ID 与计数。
   每批在读会话里读完再调模型，不持有写事务。
 - 所有者可直接删掉计划里不想失效的条目；`apply` 只认文件里的 ID。任一条已不 active 或签名变了，
   整批拒绝（退出码 1，列出变化的 fact ID），需要重新 `scan`；全部一致时逐条以
-  `administrator_invalidated` 失效，每条一个短写事务，写时再核一次签名。
+  `administrator_invalidated` 失效，每条一个短写事务，写时再核一次签名。预检后发生变化的条目列入 `skipped`，不回滚已处理项。执行后核对 `rejected`、`invalidated` 与 `skipped`，不能单凭退出码断定全部生效。
 - `revert` 只恢复计划里仍以 `administrator_invalidated` 失效的事实；用户撤回等其他原因失效的不动。
   单条也可用管理入口的 `restore_fact`。
 - 被清理的事实若在常驻核心集里，下一轮渲染自然不再出现。

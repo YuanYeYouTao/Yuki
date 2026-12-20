@@ -1,6 +1,6 @@
 # 删除残留与文档整理核查（2026-10-09）
 
-审计基线为 main `0ddd7eee`，按[Memory 删除任务书](../architecture/Yuki-Memory-Provider分工与后台收尾审查任务书-2026-10-09.md) D01–D33 复核实际源码、调用者、配置、测试和 CI；三名新的 6.1-sol / high 子智能体分域逐份阅读，再交叉核对重点入口。本文是该日期的交付记录，不替代[现行架构合同](../architecture/README.md)。
+审计基线为 main `0ddd7eee`，按[Memory 删除任务书](../history/2026-10/Yuki-Memory-Provider分工与后台收尾审查任务书-2026-10-09.md) D01–D33 复核实际源码、调用者、配置、测试和 CI；三名新的 6.1-sol / high 子智能体分域逐份阅读，再交叉核对重点入口。本文是该日期的交付记录，不替代[现行架构合同](../architecture/README.md)。
 
 ## 文档结果
 

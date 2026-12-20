@@ -12,7 +12,7 @@ SemanticParticipationService 每次约两秒的采样轮读取内容散列，校
 `model_config_error`，已生效的上一版参数继续使用；控制快照中的 `model_profile`
 是生效内容散列前缀。
 
-参数直接编辑上述热更新 JSON，使用独立库的 `AutonomyParameters` schema 校验。
+参数直接编辑上述热更新 JSON，使用[宿主的 `AutonomyParameters`](../../src/yuki/services/participation_parameters.py) 校验。它继承独立库的 schema 并覆盖部分默认值。
 管理健康只投影当前状态，不 tick、不刷新参数、不建立新控制器。
 
 热更新只改变之后的机会率，不重放旧消息、不重新计算已接纳 Work 或回执，也不累积
@@ -25,7 +25,7 @@ SemanticParticipationService 每次约两秒的采样轮读取内容散列，校
 当前示例使用 600 秒基率分母、0.2 基础倾向、600 秒冷场上升时标和 80 活动半饱和值。
 
 开放群聊来源机会使用独立的 `source_interval_seconds`，不是上述无来源机会的
-`intrinsic_interval_seconds`，也不是语义置信度阈值。源码与示例默认 30 秒，
+`intrinsic_interval_seconds`，也不是语义置信度阈值。宿主与示例默认 30 秒，
 已有挂载若显式设为 45 仍覆盖默认值；这不是固定等待或 JEV 周期。明确邀请/续答仍走及时路径。
 示例、磁盘保存、控制器实际加载与群聊效果分别核验，不能由默认值宣称线上已应用或效果已改善。
 
@@ -38,7 +38,7 @@ Yuki Host 固定独立库修订并持有接纳、权限、Work、主 Agent 和�
 Jev 确认的明确邀请或直接续答走普通真人消息入口，不计新 SELF Work 密度。已有有效参与
 单元且归属明确的续聊进入普通 Main 的原去抖 worker，不等待 Jev，原 Work 输入及时接回。
 快路保留后台稀疏语义复核，不按续聊次数要求 Main 等待评分；Main 自身 stay 或发送回执不推翻真实纠正。
-直呼 Yuki 只提高语义观察优先级，不等同 `@`；无法归属旧话题也不能挡住真实邀请。
+[直呼角色名](semantic-participation.md#分工与唯一接纳)既可直接触发普通真人入口，也会提高后台语义观察优先级。它不产生原生提及记录，也不转移已有 Work 的权限。
 非请求式群聊和无来源机会使用连续机会率，形成新 SELF proposal；
 一次 proposal 仅表示可启动 SELF 工作，不是发送命令。
 
@@ -96,6 +96,8 @@ Work 有确认的公开发送时，才产生一份“尚未被接住”的暴露
 无回复时 `E` 平滑上升并最终自行衰退；没有真人输入不被伪造成明确拒绝。
 同一 Work 的多条消息只增加可核对的锚点，不按消息数加重下一轮频率成本。
 
+下式按示例系数计算。Host 在 `advance` 使用 `include_addressed=False`，先排除已指向 Yuki 的真人邀请。`λ_total` 为获准的来源组机会率与可用时的 `λ_intrinsic` 之和。`Δt` 是本次与上次抽样的时间差，空闲群可以跨过多次后台轮询。
+
 ```text
 z = 0.2 + 0.8d - 0.5q - 0.3f - 0.8n - 1.8W_f - 0.25W_s - 0.55E + 0.5R
 H(t) = Σ_human exp(-(t-t_i)/172800)
@@ -132,13 +134,5 @@ Jev 的真实语义观测继续形成接收反馈 `R`、修正暴露 `E` 和来�
 
 ## 验证边界
 
-独立库单元测试覆盖按 Work 计数、多消息等价、真实锚点回应、活跃群冷场与沉寂衰减和恢复。
-Host 回归覆盖 Social 回执从真实内部事件 ID 绑定到语义 run，并阻止 legacy
-运行误绑定，以及 Jev 故障期间的真实无来源 proposal 接纳。两条 30 天合成轨迹分别模拟
-`NO_REPLY` 和已公开发送却无人回应，先前参数的无来源机会为 25 次和 7 次；当前参数
-为 304 次和 84 次，总机会为 1857 次和 1627 次（先前 1576 次和 1551 次）。
-无人回应仍抑制后续无来源机会；没有按消息条数加重成本。独立库
-`docs/evidence/autonomous-observer-recovery-*.json` 保存完整参数和配对证据。
-回放仅能检验模型机会分布，不能证明真实发言或 Jev／QQ 的社交效果。迟到回应、
-交错聊天和长空白由定向测试覆盖；实际 Host 固定修订仍须联测。
+[直接呼叫](../../tests/integration/test_name_call_e2e.py)、[观察优先级](../../tests/integration/test_participation_name_call_priority.py)、[SELF 生命周期](../../tests/integration/test_self_initiative_lifecycle.py)分别验证真人接纳、后台观察和自主工作。改变参数时还应独立比较机会数、实际启动的 Work、确认发送及回应，区分有来源与无来源。合成轨迹只能支持对应修订、参数和输入下的机会分布判断。
 线上社交效果与合成回放分开报告。

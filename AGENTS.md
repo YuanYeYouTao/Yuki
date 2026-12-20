@@ -6,9 +6,7 @@
 
 遵守[开篇设计原则](docs/architecture/development-contract.md#0-设计原则)，保持代码易维护、可扩展，不把当前方案写死。去掉限制后仍能完成真实工作的，优先删除，连同下游执行、存储、提示和冻结该限制的测试一起核对。
 
-开始涉及架构、运行时、工具或持久化的修改前，阅读
-[共同架构约束](docs/architecture/development-contract.md) 和对应模块的现行文档。
-文档入口是 [docs/architecture/README.md](docs/architecture/README.md)。
+改架构、运行时、工具或持久化前，读[共同约束](docs/architecture/development-contract.md)。用其中的[架构原语](docs/architecture/development-contract.md#架构原语)定位事实归属，再从[索引](docs/architecture/README.md)选相关模块的现行合同。历史任务书和评审稿按需查证。
 
 - **绝不要在写完代码之后再去补单元测试。**
 - **强烈倾向于把端到端（E2E）测试作为唯一的测试机制。** 用它来验证复杂功能是否正常工作；在 E2E 测试结束时，必须产出一个可验证且可重复复现的产物（artifact）。

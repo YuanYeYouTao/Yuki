@@ -34,28 +34,19 @@ plan 只规范化 selection、固定 `snapshot_max_event_id` 并用 SQL 统计�
 item、proposal、事实、证据或向量。扫描使用 `(occurred_at, event_id)` keyset，不使用大表
 OFFSET，也不会读入全部账本。
 
-实时 Worker 与 Rebuild Worker 共用：
+实时与重建共享提取器、主体解析和 Claim 校验，执行路径分开。
 
-```text
-MemoryEventExtractor
-  → SubjectResolver
-  → MemoryClaimValidator / MemoryTemporalResolver
-  → MemoryClaimProcessor
-  → MemoryFactService
-```
+- [实时 Worker](../../src/yuki/memory/worker.py) 按批提取，校验后交给 `MemoryMutationService.mutate_validated_claim`。
+- [历史重建](../../src/yuki/memory/rebuild/service.py) 按事件调用 `ModelTask.MEMORY_EXTRACTION`，只暂存 proposal。批准后由 `MemoryClaimProcessor` 解析，再在提交事务里应用到 `MemoryFactService`。
 
-extract 每个事件独立调用 `ModelTask.MEMORY_EXTRACTION`，只暂存 proposal。当前事件是唯一证据；
-`evidence_quote` 必须逐字存在于当前事件且与 claim 语义锚定。同会话较早事件只按
-`current_speaker / other_member / bot` 提供消歧，不得独立产生事实。回复方式、称呼、格式、
-语音和表情等交互要求由提取结果表达，不按固定风格分类硬拒绝。
+当前事件是唯一证据。[校验器](../../src/yuki/memory/validation.py) 检查非空 `evidence_quote` 逐字来自当前事件原文或同一事件的角色名渲染，并核对目标、字段和时间范围。引文匹配不证明结论在语义上成立，审阅时须对照原意。同会话较早事件只提供消歧，不得独立产生事实。
 
 实时与重建提取共用 Person、PersonGroup、Group 三种声明，不提供 SELF subject/scope，
 不生产 SELF 待裁决候选。旧候选历史、旧提取结果和原执行回执保留；不会改写成普通提取直接创建的 SELF 事实。
 
 `third_party_mode=trusted_metadata` 优先接受原持久 canonical 作者和提及；明确保存的空提及不会回退到平台段。
 旧 `yuki_context` 平台账号及 OneBot 数字 at 段只按原平台和事件 `observed_at` 对应的历史 Binding 时段归属，
-不查今日同号账号的持有人。回复使用同一原 Conversation 的内部 reply 事件作者；不按正文姓名、昵称、
-FTS 或向量猜人。disabled 模式只提供 speaker 和 group。
+不查今日同号账号的持有人。回复使用同一原 Conversation 的内部 reply 事件作者；不从正文猜测引用关系。`disabled` 在 [`_adapt_event`](../../src/yuki/memory/rebuild/service.py) 中清空提及列表与回复发送者字段。另一路 [`named_member` 解析](../../src/yuki/memory/subjects.py)可在群内核对唯一姓名匹配。模式本身不能证明每个第三方目标都有原生提及，审阅时核对实际 canonical 目标和来源。
 
 ## 审阅与提交
 
@@ -103,25 +94,25 @@ item 回执都已收尾，run 才能进入 completed。
 ## 管理命令
 
 ```text
-/ai memory rebuild list
-/ai memory rebuild plan <selection-json>
-/ai memory rebuild start <run_id>
-/ai memory rebuild status <run_id>
-/ai memory rebuild pause <run_id>
-/ai memory rebuild resume <run_id>
-/ai memory rebuild cancel <run_id>
-/ai memory rebuild review <run_id> [page]
-/ai memory rebuild approve <run_id> <all|proposal-ids|filter-json>
-/ai memory rebuild reject <run_id> <all|proposal-ids|filter-json>
-/ai memory rebuild commit <run_id>
-/ai memory rebuild retry <run_id>
-/ai memory rebuild purge <run_id>
+/ai admin memory rebuild list
+/ai admin memory rebuild plan <selection-json>
+/ai admin memory rebuild start <run_id>
+/ai admin memory rebuild status <run_id>
+/ai admin memory rebuild pause <run_id>
+/ai admin memory rebuild resume <run_id>
+/ai admin memory rebuild cancel <run_id>
+/ai admin memory rebuild review <run_id> [page]
+/ai admin memory rebuild approve <run_id> <all|proposal-ids|filter-json>
+/ai admin memory rebuild reject <run_id> <all|proposal-ids|filter-json>
+/ai admin memory rebuild commit <run_id>
+/ai admin memory rebuild retry <run_id>
+/ai admin memory rebuild purge <run_id>
 ```
 
 示例：只规划某个人物的历史入站消息，不会调用模型：
 
 ```text
-/ai memory rebuild plan {"person_ids":["72f050da-6580-42ec-a067-bf8b742418eb"],"third_party_mode":"disabled"}
+/ai admin memory rebuild plan {"person_ids":["72f050da-6580-42ec-a067-bf8b742418eb"],"third_party_mode":"disabled"}
 ```
 
 身份筛选只接受内部 `person_ids`、`presence_ids`、`space_ids`、`conversation_ids`。
@@ -133,11 +124,11 @@ item 回执都已收尾，run 才能进入 completed。
 只有 completed/cancelled/failed run 可 purge。purge 只删除 staging；已提交事实、证据和事件
 receipt 保留。cancel 只停止后续处理，不回滚已提交事实。
 
-重建通过 `/ai memory rebuild` 调用原领域服务，按真实授权操作并保留 review。
+重建通过 `/ai admin memory rebuild` 调用原领域服务，按真实授权操作并保留 review。
 
 ## 配置
 
-所有配置见 `.env.example` 的 Memory rebuild 区。默认关闭，提取并发默认 2，提交始终串行。
+[配置默认值](../../src/yuki/config.py)使用 `MEMORY_REBUILD_*`。默认关闭，提取并发默认 2，提交始终串行。
 selection 可用 `maximum_events` 指定本次范围的数量边界；留空时沿冻结的历史快照分批处理。
 
 ## 隐私、运维与排障

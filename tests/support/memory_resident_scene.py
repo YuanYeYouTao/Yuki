@@ -1,6 +1,6 @@
 """Shared real scene for the memory layering P1 (resident memory) E2E suites.
 
-Task book: docs/architecture/Yuki-记忆分层P1实施任务书-2026-11-21.md §10. The common
+Task book: docs/history/2026-11/Yuki-记忆分层P1实施任务书-2026-11-21.md §10. The common
 fixture is Person A (the owner, superuser), B and C; groups G and H. A and B are
 members of G, C is only in H. Facts are written through ``MemoryFactService`` with
 evidence pointing at real chat events of the fixture conversations; turns run the

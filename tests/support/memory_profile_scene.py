@@ -1,6 +1,6 @@
 """Shared real scene for the memory layering P4 (person profiles) E2E suite.
 
-Task book: docs/architecture/Yuki-记忆分层P4人物画像任务书-2026-11-22.md §13. It
+Task book: docs/history/2026-11/Yuki-记忆分层P4人物画像任务书-2026-11-22.md §13. It
 extends the P1 resident scene to the P4 fixture: Person A (the owner), B, C, D and
 B2 (merged into B by the cases that need it); groups G and H; A, B and C are members
 of G, B and D of H. Facts and evidence go through the real write paths with evidence

@@ -1,6 +1,6 @@
 # 桌面电脑与有头环境
 
-Yuki 的持久 Linux 环境、远程画面和本人电脑的文件执行器是三项真实能力。原生 Agent Connector 继续管理 Codex／Claude／ACP 会话，不替代 VNC 或本机文件、URL、通知操作。
+Yuki 的持久 Linux 环境由 Manager 管理，远程画面走 VNC。本人电脑上的 Codex、Claude 和 ACP 会话走[本机连接器](local-agent-connector.zh-CN.md)。在本人电脑上直接执行 Shell 或读写文件，还须开启本机完整访问。
 
 画面和浏览器由沙箱档位决定：`desktop` 档有 Xvnc 桌面与有头 Chromium，`headless` 档只有无头 Chromium，`lite` 档没有浏览器。档位、换档、资源与安装见[持久工作环境](persistent-environment.zh-CN.md#档位)；Manager 按"配置的模式 + 实际安装的软件"报告 `desktop` 与 `browser_mode`，并把生效的模式写入运行记录卷的 `computer/browser-mode` 供桌面服务读取。
 
@@ -14,6 +14,8 @@ Manager 创建环境时以原环境名称设置稳定 hostname，使持久 HOME 
 
 ## 使用与核验
 
+`computer` 的 `paste`、`wake`、`sleep`、`snapshot` 和 `restore` 只作用于 Yuki 自己的电脑。传 `device` 返回 `device_not_supported`。整机快照与还原还要求当前超级管理员资格，缺少资格返回 `permission_denied`。见[执行处](../../src/yuki/services/agent_tools.py)。
+
 桌面端使用电脑页的唤醒、休眠、接管、交还、快照与还原和文件入口；窗口隐藏或最小化时断开画面流。Yuki 用模型工具 `computer`（截屏、`zoom` 局部高清图、`elements` 无障碍节点、点击／双击／三击／右键／中键、移动、拖拽、输入、`paste`、按键与连按、滚动；点击类、拖拽、滚动可按住修饰键；坐标是本次结果所附截图的像素，传 `scale=1000` 时为 0–1000，越界在任何输入前返回 `coordinate_out_of_range`；给 `window` 时只截该窗口、坐标相对该窗口；规则见下文“Computer Use”）和 `browser`（按快照节点操作 Yuki 专用 Chromium，含对话框、下载、文件输入与跨站 iframe）操作这台电脑；桌面服务未运行时，第一次动作沿原 `display_wake` 路径唤醒。`computer` 另有只作用于她自己电脑的 `wake`、`sleep`、`snapshot`（`text` 为备注）与 `restore`（`snapshot` 为快照 ID），不进驱动：`wake`／`sleep` 以工具调用键写 `environment_mutations`，同键返回原回执，`sleep` 回执附休眠时的标签页及其 Work，本人持有控制权时 `control_held`；`snapshot`／`restore` 按调用键登记到 Manager 的快照与还原记录（见[持久工作环境 · 整机快照与还原](persistent-environment.zh-CN.md#整机快照与还原)）。给出 `device` 时这四个动作返回 `device_not_supported`。
 
 画面层即使没有打开浏览器，也在闲置 `YUKI_SANDBOX_DISPLAY_IDLE_MINUTES` 分钟（默认 30）后自动休眠：停止 Xvnc、会话、Chromium 与驱动，X 客户端随显示器退出，环境、终端与后台进程照常运行；下次使用自动唤醒桌面和驱动；新的 `browser.open` 才启动 Chromium 并恢复上次的标签页。工具调用、任何一路画面流（含紧凑预览）、本人持有控制权和唤醒都算在用，计时只在 Manager 内存。闲置休眠必定在没有动作进行时发生，不因存在未完成 Work 的标签页而跳过；本人从桌面端休眠时原 `confirm_sleep()` 确认流程不变。
@@ -22,7 +24,7 @@ Manager 创建环境时以原环境名称设置稳定 hostname，使持久 HOME 
 
 截图由环境按当前显示几何与部署的 `COMPUTER_SCREENSHOT_MAX_DIMENSION`／`COMPUTER_SCREENSHOT_MAX_PIXELS`（默认 1568／115 万像素，可热改 `computer.screenshot_max_*`，与聊天图片的 `VISION_MAX_*` 分开）直接产出最终尺寸（Host 不再缩放，1440×900 的画面出图 1356×848），下载保存到 `/workspace/downloads`，文件输入框写入环境内路径，不弹出原生选择框。需要本人协助时仍在终端运行 `yuki-computer help-request --note '请协助当前画面'` 或 `yuki-computer wait-control`；本人接管后 Yuki 的下一次输入返回 `control_held`，原工作等待原终端回执，断开桌面连接不创建第二个工作。`yuki-computer status` 显示控制状态与标签页。
 
-### Computer Use（[任务书](../architecture/Computer-Use任务书-2026-11-15.md)）
+### Computer Use（[任务书](../history/2026-11/Computer-Use任务书-2026-11-15.md)）
 
 - 回显：每个带图结果有 `width`、`height`、`coordinates`（坐标系说明），全屏截图有 `cursor`（指针在本图上的位置；指针由 XFixes 读取并画进图里，读不到时照常出图、省略该字段）；输入另有 `point`（以及 drag 的 `point2`，均为本图像素）、`scale`、`route`（`global_input`、`accessibility`、`clipboard`）和 `hit`（投递前落点上的 AT-SPI 节点，取不到时省略，不阻止输入）。
 - `zoom`：`region=[x0,y0,x1,y1]` 按整张截图坐标（受 `scale` 约束），驱动按原生像素截取该区域再按同一上限只缩不放；读动作，本人接管期间可用。

@@ -4,7 +4,7 @@
 public history became one user Content, and Gemini's implicit cache only carries a
 prefix across turns up to a model Content: every turn's first request paid for the full
 history again (production 2026-12-03, closed experiment in
-docs/architecture/Yuki-出站消息统一投影任务书-2026-12-02.md §9).
+docs/history/2026-12/Yuki-出站消息统一投影任务书-2026-12-02.md §9).
 
 Failure cases written before the revert:
 

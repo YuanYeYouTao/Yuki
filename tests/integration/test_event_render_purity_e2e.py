@@ -1,7 +1,7 @@
 """E2E: one chat event always renders to the same public text.
 
 Production shape (2026-12-05, private conversation ``3a45e0``; task book
-``docs/architecture/Yuki-事件呈现纯函数化任务书-2026-12-05.md``): twelve turns in a
+``docs/history/2026-12/Yuki-事件呈现纯函数化任务书-2026-12-05.md``): twelve turns in a
 row failed before any model request with ``ProjectionConflict("selected
 representation is immutable")``. Main froze the trigger in its prepared form
 (quoted body, ``[本轮附件索引]`` with live cache state, attachment material). A

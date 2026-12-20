@@ -1,6 +1,6 @@
 """E2E: ``search_memory(fact_id)`` returns the evidence visible in this conversation (P4 §10).
 
-Authoritative spec: docs/architecture/Yuki-记忆分层P4人物画像任务书-2026-11-22.md §10.2
+Design history: docs/history/2026-11/Yuki-记忆分层P4人物画像任务书-2026-11-22.md §10.2
 (P4-Q5), §10.3 (P4-Q7) and case H25 of §13. The read authorization of
 ``search_memory`` is unchanged (no exception for profile facts); only the result of a
 ``fact_id`` read gains ``evidence`` (``{event_id, excerpt}`` ascending by event ID) and

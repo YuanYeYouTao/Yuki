@@ -14,11 +14,15 @@ Commands run as root **inside the environment**, with `HOME=/home/yuki`. Bash, P
 
 All profiles include `poppler-utils`. Run `pdftotext -enc UTF-8 input.pdf -` in the terminal to extract a PDF's text layer. Image-only scans need separate OCR. On upgrade, Manager installs and records the missing profile packages before installing the PDF tools separately. If the PDF installation fails, the new desktop or browser mode remains available. See `environment_status.programs` for the failure details.
 
-| Tool | Behavior |
+The [model tools](../../src/yuki/sandbox/environment_tools.py) expose the command ID as `id`. The Host maps it to `run_id` for Manager. `terminal_exec`, `terminal_read` and `terminal_control` are internal names.
+
+| Model call | Behavior |
 | --- | --- |
-| `terminal_exec` | Starts one original execution and returns its `run_id` after about five seconds; `tty=true` supplies an interactive Bash retaining directory, variables and functions |
-| `terminal_read` | Reads current progress, exit status, byte-cursor output and original terminal `completion/artifact`; optional `wait_seconds` defaults to zero and only waits for observation |
-| `terminal_control` | `input` sends raw text, `interrupt` sends SIGINT, and `cancel/close` stops the original task; files already written remain |
+| `run_command(command, tty?)` | Starts one command. If it is still running after about five seconds, keep the returned `id`. Set `tty=true` for an interactive terminal. |
+| `read_command(id, cursor?, wait_seconds?)` | Reads progress, status and exit code. Pass back the returned `next_cursor` unchanged. `wait_seconds` only affects how long the reader waits. |
+| `control_command(id, action, text?)` | `input` writes `text` verbatim, including any newline. `interrupt` sends an interrupt, `cancel` stops the command and `close` closes the terminal. Files already written remain. |
+
+For commands in Yuki's environment, the Host uses `on_finish` to decide how to settle the owning Work. Ordinary commands default to `wait` for process exit. Interactive commands default to `keep` and can still be controlled by ID. `close` requires an owning Work and requests closure after that Work completes. An explicit `wait(for=[{"run": id}])` still waits for the execution. Work completion alone does not prove a successful exit.
 
 There is no default execution deadline. Explicit `timeout_seconds=0` also disables the timer; a positive value sets the requested deadline without a software maximum. Canceling a read cancels observation only, not the command. Empty output is not completion, and a nonzero exit does not undo earlier file writes. Cursor reads identify lost output after log rotation.
 
@@ -29,11 +33,11 @@ keeps its own SQLite owner for jobs.sqlite3 and does not join the Bot's main wri
 observation or restarting Bot does not cancel the original Manager execution or resubmit an existing
 request.
 
-New Python, Node and system-package work uses the terminal. `run_python`, `environment_packages`, `get_code_run`, `cancel_code_run` and `terminal_write` no longer accept new calls. Original Python/APT runs remain readable by `terminal_read` with their original completion acknowledgements. An upgrade never dispatches an old unstarted APT intent or replays an installation with an unknown outcome. New package budgets and dpkg collection are retired; restore points of the whole computer are described under [Whole-computer snapshots](#whole-computer-snapshots-and-restore).
+New Python, Node and system-package work uses the terminal. `run_python`, `environment_packages`, `get_code_run`, `cancel_code_run` and `terminal_write` no longer accept new calls. Original Python/APT runs remain readable by their original IDs with their original completion acknowledgements. An upgrade never dispatches an old unstarted APT intent or replays an installation with an unknown outcome. New package budgets and dpkg collection are retired; restore points of the whole computer are described under [Whole-computer snapshots](#whole-computer-snapshots-and-restore).
 
 The Manager RPC `environment_service` (for operator-registered system services such as `sandbox-dns` under runsc; the model tool is retired) retains register/start/stop/delete/status/logs and real recovery across environment starts, using the original `restart` policy. Stop disables recovery first. Service and consecutive-failure counts are not capped. Updating a registration preserves its current original run; the next real start uses the new content.
 
-Ordinary file read/write/search/list/edit/delete operations use the terminal. The eight ordinary `workspace_*` CRUD tools, public artifact listing/text paging/delete entries and ordinary overwrite CAS are removed without new-call aliases. `workspace_inspect` still passes selected media to the model; `send(path=..., attachment_kind=...)` internally freezes an immutable artifact and delivers it. There is no separate model publication tool. Sticker collection and attachment saving stream directly from the read-only cache into their final files, without permanent intermediary snapshots. Conversation attachment promotion, private tool artifacts and actual media bridges remain; the terminal can read temporary media originals through the shared read-only mount, while private Bot artifact indexes are not mounted. Later file edits do not change a published version.
+Use the terminal to read, edit, search, move or delete files. Use `view_file` for images and video, `copy_file` for byte copies and `send(file={"path":"/workspace/report.pdf"})` to freeze and deliver a file. See [media sources and devices](../architecture/chat-media-workspace.md). Sticker collection and attachment saving stream directly from the read-only cache into their final files, without permanent intermediary snapshots. Conversation attachment promotion, private tool artifacts and actual media bridges remain; the terminal can read temporary media originals through the shared read-only mount, while private Bot artifact indexes are not mounted. Later file edits do not change a published version.
 
 The artifact manifest uses separate SQLite. File preparation, SHA256 and fsync happen outside the writer; short transactions verify actual revision/immutability and commit metadata. Reads safely open the original FD before releasing SQLite and verifying content. Publication errors discard only private pending files. Renamed blobs survive uncertain commits until the original GC checks actual references. Ordinary publication has no heuristic 200 MiB, 512 MiB or object-count gate. Actual model-media and platform-transfer limits still apply.
 
@@ -47,7 +51,7 @@ Original server ACP request/run/peer/permission/cursor/completion receipts remai
 
 ## Her computer: snapshots, autostart and rhythm
 
-The environment is Yuki's own computer: she arranges, installs and changes it, and when it breaks it returns to one point in time as a whole. Design and acceptance: [task book](../architecture/Yuki自己的电脑任务书-2026-11-14.md) (Chinese).
+The environment is Yuki's own computer: she arranges, installs and changes it, and when it breaks it returns to one point in time as a whole. Design and acceptance: [task book](../history/2026-11/Yuki自己的电脑任务书-2026-11-14.md) (Chinese).
 
 ### Whole-computer snapshots and restore
 

@@ -2,7 +2,7 @@
 
 Standard library only: the environment mounts this file next to ``cdp.py`` and its driver
 imports it, so both paths read keys, modifiers, coordinates and arguments the same way
-(task book docs/architecture/Computer-Use任务书-2026-11-15.md §6.2, §6.4).
+(task book docs/history/2026-11/Computer-Use任务书-2026-11-15.md §6.2, §6.4).
 
 Coordinates are pixels of the image the result comes with (a whole display or one window,
 at the geometry read when the action runs) unless the call declares ``scale=1000``. A value

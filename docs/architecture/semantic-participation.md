@@ -1,9 +1,6 @@
-# 语义参与 V6：宿主接入与验证边界
+# 语义参与与 SELF 接纳
 
-2026-10-26。独立仓库：
-[Yuki-Semantic-Participation](https://github.com/Institute-of-Agent-Life/Yuki-Semantic-Participation)。
-本文描述 SELF 接入与普通持续接话的合同。实现、验证和生产启用状态分别由交付记录证明；
-历史 T20 真实 QQ 集成验收不是本轮持续接话的验收结果。
+本页说明[宿主](../../src/yuki/services/semantic_participation.py)怎样处理真人接话、群内自主提议和定时唤醒。机会率查[连续概率模型](autonomous-participation-model.md)，控制器实现见 [Yuki-Semantic-Participation](https://github.com/Institute-of-Agent-Life/Yuki-Semantic-Participation)。
 
 ## 分工与唯一接纳
 
@@ -36,7 +33,7 @@ tick 时，Social 回执只能证明表达，不能制造尚未读取的事件 S
 `SemanticParticipationService` 读取已提交的 canonical 群事件，按
 Conversation/generation 保存控制器快照。新观察只以真实人类事件为焦点，context 可包含真实人类和 SELF 发言；
 来源沿带版本的内部 event ID 传递。后台 Memory 扫描、seed 事件及 recall/contact 新候选已退出，
-Memory 除常驻记忆段外仍由主 Agent 按需查询；
+主 Agent 按会话接收[常驻记忆和经历目录](memory-v2.md#常驻记忆段)，其他事实按需查询。
 目标人物只是交流对象，不是执行主体。观测正文保留原事件中按原位置还原的 `@名字`，
 与 Main 共用入账时的目标及名称快照；不在 JEV 侧再补查资料或把其他成员改称 Yuki。
 Host 从同一原 segments 复制窄 `EventMention` 到 `ScopedEvent.mentions`，保原顺序、重复、展示名、
@@ -65,11 +62,10 @@ revision。有效 owner 只有 off、legacy、semantic：总开关关闭始终 o
 群里叫角色名字是明确呼叫，与原生 `@`、回复 Yuki、前缀和命令同属直接入口（#653），
 不受 `require_mention`、`auto_reply_enabled` 与 `semantic_participation_enabled` 影响，沿同一条
 `USER_MESSAGE` 链即时处理（admission reason `group_name_call`）。名字取当前角色资料的 `display_name`
-与 `BOT_ALIASES` 显式别名，`casefold` 后比较；拉丁字母或数字结尾的名字边缘不能紧贴另一个
+与 `BOT_ALIASES` 显式别名，`casefold` 后比较。名字首字或末字为 ASCII 字母或数字时，对应一侧不能紧贴另一个
 ASCII 字母或数字（`Yukiko`、`ayuki` 不算），中日文与标点相邻不阻断（`问问yuki吧` 算）。只看当前正文，
 原生提及位置上的文字是被提及者的名称，不算呼叫；引用原文不算。Bot 与 Yuki 自己的消息仍按原规则不触发。
-Host 排队等 Jev 观察时用同一条规则（`policies.calls_by_name`）定先后：叫名字的真人消息先于较新的消息
-被观察，只出现在语音转写里的名字不算。这只改变观察顺序。
+Host 排队等 Jev 观察时也用[同一匹配规则](../../src/yuki/services/policies.py)定先后。叫名字的真人消息优先观察，只出现在语音转写里的名字不算。普通直接入口无需等待观察结果。
 Jev 判断为邀请/续聊且回应楼层留给 Yuki 时，即使无法归入已有讨论，
 Controller 可采用 Host 提供并核验的该作者新讨论单元。真人邀请和已有互动的续聊进入
 原 `USER_MESSAGE` 主入口；非直接输入的语义邀请、普通续接与开放群聊的新机会共用
@@ -158,10 +154,8 @@ WorkScheduler 调用 `generate_self_initiative`，随后仍经过 `MainAgentTurn
 
 - `TurnOrigin.SELF_INITIATIVE` 的值为 `self_initiative`；`ToolActor` 和 `TurnAuthority`
   明确携带 SELF principal、initiative run 和 canonical 场景，不携带真人 user/person。
-- `ConversationTurnSnapshot` 的内部事件 ID 与 initiative run 严格二选一。SELF 不制造
-  `InboundMessage`，不使用假 QQ 消息、不借最近发言者或目标人物的权限。
-- 每次请求、工具执行和发送准备前校验原 run、Conversation generation、Space、Presence
-  及其原群入口。发送使用接纳时原 Presence；主动发送路由切换不替换执行主体。
+- [`ConversationTurnSnapshot`](../../src/yuki/conversation/scope.py) 只有一个来源锚点，取自 `trigger_event_id`、`initiative_run_id`、`automation_run_id` 或 `proactive_turn_id`。本节的自主提议和定时唤醒使用 `initiative_run_id`。SELF 不制造 `InboundMessage`，不借最近发言者或目标人物的权限。
+- 每次请求、工具执行和发送准备前校验原 run、Conversation generation、Presence 与原场景。群场景另核 Space 和群入口。发送使用接纳时原 Presence；主动发送路由切换不替换执行主体。
 - 控制器切换本身不取消已接纳工作；reset/generation 失效、原场景权限或 Presence 失效仍
   拒绝继续执行。终态迟到的真实效果可以入账，不能把终态改回运行或触发重新发送。
 
@@ -191,8 +185,7 @@ SubagentScheduler 和 Runner 运行，身份保持 SELF，内部结果交给父 
 
 SELF 使用共同 Social 目标解析、通讯录、历史、发送、结构化 @、戳人和原发送撤回。
 默认当前群仍使用原场景与 Presence；显式目标沿共同路由和真实授权核验。
-Memory 除常驻记忆段外按需查询当前场景可见的 SELF 范围：群里是当前群与该群可见范围，私聊里（定时唤醒）是 global 与
-可见人物为对方的 private。自主轮的常驻记忆段按所在会话渲染（群里只带本群核心与本群可见的 SELF 原则），不从最后发言者生成个人上下文。
+自动装配按[会话受众](memory-v2.md#常驻记忆段)处理，群内可含本群核心、名单成员的公共画像、可见的 SELF 原则及经历目录。按需查询另核原 SELF 来源与场景范围。群内可见 global 和本群的 SELF 事实，定时私聊可见 global 和对方的 private SELF 事实。最后发言者不提供个人授权。
 完整工具声明仍固定提供；工具是否可执行由上述可信来源和现有权限检查决定。
 
 SELF 当前指令只保简短意图与真实来源编号，不重复附来源正文包；详情沿已有历史和记忆
@@ -245,7 +238,7 @@ Host 提交后按原 scope/generation 应用新增反馈并保存控制器。无
 尚未识别且没有保留依赖的来源暂为 unknown，不授权、不提前失效；已知来源缺证明仍失效。
 
 工具证据沿实际内部事件、initiative 或已保存执行来源，并按 run、execution、Provider、
-工具名和实际调用身份去重；无真人事件的定时 SELF 不制造事件或主动轮。SELF 的调用身份以原 journal chain/请求序号限定 Provider
+工具名和实际调用身份去重；按日程执行的 SELF 自动化沿原 occurrence、版本和执行 ID，独立于本页使用 initiative 的定时唤醒。SELF 的调用身份以原 journal chain/请求序号限定 Provider
 call ID，避免不同响应重复使用 `call_0` 被误合并；Provider 请求历史仍保留原始 ID。
 无聊天消息但有工具执行的自主回合仍可进入 Self Reflection；
 每个 run 使用独立回执水位，迟到回执进入后续窗口，不借聊天事件水位、不伪造聊天事件。
@@ -253,7 +246,7 @@ call ID，避免不同响应重复使用 `call_0` 被误合并；Provider 请求
 
 主入口使用同一固定提示词、工具顺序和参数 schema。run ID、资料、时间与状态在固定部分
 之后；不根据 legacy/semantic 或场景动态裁剪工具声明。唯一随开关装配的是【参与状态】段，见下文自报合同。Work journal 保存实际请求和 Provider
-continuation；已配对的根 Work 续跑从当前公共组合开新链，等待期间的新聊天已在组合中，观察边界只用于同一激活的后续请求；尚未结清调用的恢复与 Provider 暂停重放沿原链追加，并经观察边界补入新聊天（2026-12-02 [Work 唤醒公共前缀重组](Yuki-Work唤醒公共前缀重组任务书-2026-12-02.md)）。
+continuation；已配对的根 Work 续跑从当前公共组合开新链，等待期间的新聊天已在组合中，观察边界只用于同一激活的后续请求；尚未结清调用的恢复与 Provider 暂停重放沿原链追加，并经观察边界补入新聊天（2026-12-02 [Work 唤醒公共前缀重组](../history/2026-12/Yuki-Work唤醒公共前缀重组任务书-2026-12-02.md)）。
 `initiative:<run_id>` 防止将变化后的 brief、short_state 或记忆当作新的发起事实；私有尾部退出或
 整理采用明确新链，公共聊天无需清空，预算与效果不清零。具体边界见[主 Agent 合同](main-agent-runtime.md)。
 
@@ -302,7 +295,7 @@ Jev 密钥不得写入公开配置、提示词或验收记录。
 | 配置 | 默认值 / 含义 |
 | --- | --- |
 | `conversation.auto_reply_enabled` / `CONVERSATION_AUTO_REPLY_ENABLED` | 默认 true；只控制新 group_open、语义邀请/续聊及 conversation SELF/legacy 机会 |
-| `conversation.proactive_wakeup_enabled` / `CONVERSATION_PROACTIVE_WAKEUP_ENABLED` | 默认 true；只控制新 intrinsic SELF 机会 |
+| `conversation.proactive_wakeup_enabled` / `CONVERSATION_PROACTIVE_WAKEUP_ENABLED` | 默认 true。控制群内新 intrinsic 机会，全局值还参与定时唤醒判定 |
 | `conversation.autonomous_enabled` / `CONVERSATION_AUTONOMOUS_ENABLED` | 保留 SELF 总开关及群 Space 的 enabled/autonomous_enabled；普通真人接话独立 |
 | `conversation.semantic_participation_enabled` / `CONVERSATION_SEMANTIC_PARTICIPATION_ENABLED` | 默认 false；开启使用 semantic，显式关闭使用 legacy；观测故障不自动回退 |
 | `conversation.self_wakeup_interval_seconds` / `CONVERSATION_SELF_WAKEUP_INTERVAL_SECONDS` | 默认 0（关闭）；只有全局作用域，热生效。SELF 定时唤醒的节奏，见上文“定时唤醒与无群场景” |
@@ -310,14 +303,14 @@ Jev 密钥不得写入公开配置、提示词或验收记录。
 | `SEMANTIC_PARTICIPATION_MODEL` | 默认 `jev-1.13.0`，只在文件没有语义段时作为请求模型和响应修订。语义段里的模型名以文件为准 |
 | `SEMANTIC_PARTICIPATION_STATE_PATH` | 默认 `data/participation.sqlite3`，控制器快照；不代替 Host 的 run/Work/回执数据库 |
 
-四个 conversation 配置支持现有全局/群作用域管理接口。两个产品开关都是 HOT，
+除全局独有的 `self_wakeup_interval_seconds` 外，表中四个 conversation 配置支持全局和群作用域。两个产品开关都是 HOT，
 unset 沿 group→global→Settings 继承。设置页区分本地 row 与继承值：新建群覆盖用版本 0，
 修改/删除已有覆盖用该 row.version；没有本地 row 时不可 unset，false 保留其实际值。
 canonical inspect_configs 沿传入 session 定键读取 global 与指定 owner，空 keys 不扫描全部配置，
 停用 owner 的控制元数据仍可读取，存在性与真实执行授权分别核验。
 
 两个产品开关不改 binding epoch，不取消已接纳 Work，不限制原 wait/input/repair、明确 @/引用/
-名字/前缀/命令、定时工作或既有工具。新 ordinary 与 SELF 的接纳 writer 读取当前产品键；
+名字/前缀/命令、已登记的日程自动化或既有工具。新 ordinary 与 SELF 的接纳 writer 读取当前产品键；
 prior/payload 对账先于新接纳 predicate。SELF 仍受原 master/semantic/Space/Presence 约束。
 Host 在原推进边界刷新 scene/runtime，按 auto_reply 允许 conversation，按 proactive_wakeup
 允许 intrinsic，先排除候选种类再计算机会率。

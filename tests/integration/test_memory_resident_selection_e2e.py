@@ -1,8 +1,8 @@
 """E2E: the resident core-set selection step after the Dream batch (memory layering P1).
 
-Spec: docs/architecture/Yuki-记忆分层P1实施任务书-2026-11-21.md §7.2 and §10, the
+Design history: docs/history/2026-11/Yuki-记忆分层P1实施任务书-2026-11-21.md §7.2 and §10, the
 selection-step parts of cases 6, 12, 14, 15, 19, 20, 21 and 28 (F-numbering kept in
-artifact names); owner decisions in docs/architecture/Yuki-记忆分层架构书-2026-11-21.md
+artifact names); owner decisions in docs/history/2026-11/Yuki-记忆分层架构书-2026-11-21.md
 §8.0 (Q3 a: explicit facts + selection; Q15 a: no health/sex/finance picks).
 
 Real SQLite, real ``MemoryFactService`` writes with evidence on real chat events, the

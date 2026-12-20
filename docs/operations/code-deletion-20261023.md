@@ -1,6 +1,6 @@
 # B1–B6 代码删除与清理执行记录（2026-10-23）
 
-执行[代码删除与清理任务书](../architecture/Yuki-代码删除与清理任务书-2026-10-23.md)，
+执行[代码删除与清理任务书](../history/2026-10/Yuki-代码删除与清理任务书-2026-10-23.md)，
 基线为 `main 0aa3e08bd3b5a78677b7831c7a22301966526adf`。
 分支沿用 `codex/code-deletion-b1-20261023`，独立 worktree 为 `.worktrees/code-deletion-b1`，
 PR 为 [#500](https://github.com/YuanYeYouTao/Yuki/pull/500)。B1 独立提交为 `5490d90c`；

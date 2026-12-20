@@ -1,6 +1,6 @@
 # 本人电脑 computer / browser（阶段 3a·前台，2026-11-10）
 
-依据[统一 Computer Use 与 Browser Use 任务书](../architecture/Yuki-统一ComputerUse与BrowserUse任务书-2026-11-09.md)
+依据[统一 Computer Use 与 Browser Use 任务书](../history/2026-11/Yuki-统一ComputerUse与BrowserUse任务书-2026-11-09.md)
 §3 决定 4–8、§4.2、§5.1（合同已于阶段 1 冻结，不改参数）、§5.2、§5.5 第 3–5 层、§5.7、§5.8、§7 与 §8“阶段 3a”。
 本记录先列出写代码前的失败情况，再记录实现与验证。本人输入由“叫停”改为“让出并重试”（D8、D9 改写，D11–D15
 新增，均在改代码前写出）。阶段 3b（§5.5 第 2 层按窗口后台投递）与 Yuki-Desktop 界面不在

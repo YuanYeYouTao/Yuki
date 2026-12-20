@@ -1,6 +1,6 @@
 # 旧关系评分系统删除与生产清退回执
 
-核验时间：2026-10-10T00:43:54+08:00（Asia/Taipei）。[任务书](../architecture/Yuki-旧关系好感度系统彻底删除任务书-2026-10-09.md) R00–R23全部完成。
+核验时间：2026-10-10T00:43:54+08:00（Asia/Taipei）。[任务书](../history/2026-10/Yuki-旧关系好感度系统彻底删除任务书-2026-10-09.md) R00–R23全部完成。
 
 实现 [PR #278](https://github.com/YuanYeYouTao/Yuki/pull/278) 已合并；部署源码 `0046d3949ce0b8fe009086fbbbf0082cb10ee317`，镜像 `ghcr.io/yuanyeyoutao/yuki-qqbot:ops-0046d394`。镜像压缩传输SHA-256为 `6166527c80a9191717b53d049d55784f822e91d8994302ca1387461f296c6c54`，本地与服务器一致。未创建正式Release。
 

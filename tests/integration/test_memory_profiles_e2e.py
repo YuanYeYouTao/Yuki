@@ -1,6 +1,6 @@
 """E2E: person profiles (memory layering P4, #227).
 
-Authoritative spec: docs/architecture/Yuki-记忆分层P4人物画像任务书-2026-11-22.md (§4 data
+Design history: docs/history/2026-11/Yuki-记忆分层P4人物画像任务书-2026-11-22.md (§4 data
 model and migration 0164, §5.3 pinned member lists, §6 eligibility, §7.4 entry check,
 §4.5 forgetting a person, §13 cases H1-H35). This first part covers the data layer;
 rendering and the Dream selection step extend the same cases.

@@ -2,7 +2,7 @@
 
 Mounted next to ``yuki_computer.py`` and imported only by its long-lived driver. GTK (and
 Qt with its bridge) register every window on the session D-Bus that ``desktop_service.py``
-starts; ``libatspi`` reads them (task book docs/architecture/Computer-Use任务书-2026-11-15.md
+starts; ``libatspi`` reads them (task book docs/history/2026-11/Computer-Use任务书-2026-11-15.md
 §6.7, P0 item 3). An X window is matched to its application through ``_NET_WM_PID`` and to
 its frame by geometry. Chromium's web content is not exposed (its a11y stays off); web pages
 use ``browser``.

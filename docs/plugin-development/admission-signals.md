@@ -1,8 +1,8 @@
 # AdmissionSignal
 
-AdmissionSignal 允许插件向**群自主插话**评分提供一个很小、可观察的建议。它不能让 Yuki 发言、调用工具、获得权限，也不能改变工具排序。
+`AdmissionSignal` 只为[本地群聊评分](../../src/yuki/services/autonomous_groups.py)提供建议。只有 `legacy` 控制器采用这条评分路径，`off` 和 `semantic` 都不消费该分数。它不能让 Yuki 发言、调用工具、获得权限，也不能改变工具排序。
 
-私聊、@ 机器人、回复机器人由 Host 直接准入，不走该评分，插件不能 veto。
+获准的私聊、@ 或回复 Yuki、按名字或别名直接呼叫都绕过这项评分，插件不能否决。
 
 ```python
 from yuki_plugin_sdk.models import AdmissionSignal, AdmissionSignalContext

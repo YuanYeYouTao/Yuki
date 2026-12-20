@@ -1,7 +1,7 @@
 """Her computer end to end: snapshots, restore, rebuild, autostart and idle sleep.
 
 Stages of ``scripts/sandbox_compose_e2e.py`` against the real installer, Docker engine,
-Manager and environment (task book docs/architecture/Yuki自己的电脑任务书-2026-11-14.md
+Manager and environment (task book docs/history/2026-11/Yuki自己的电脑任务书-2026-11-14.md
 §12). Every call goes through the Manager socket as the Bot's user. Each stage writes
 ``snapshots-<profile>.json``: every request, receipt, ``docker image ls`` of snapshot
 images, the snapshot volume, sizes and pause seconds.

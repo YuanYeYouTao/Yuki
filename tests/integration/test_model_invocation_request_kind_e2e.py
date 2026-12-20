@@ -1,7 +1,7 @@
 """Every model_invocations row names its Main/compact request and request chain (#649).
 
 Failure cases are written before the change (taskbook
-docs/architecture/Yuki-模型调用请求类别与请求链观测任务书-2026-11-20.md §3):
+docs/history/2026-11/Yuki-模型调用请求类别与请求链观测任务书-2026-11-20.md §3):
 
 * K1 a Main row lacks ``main`` or the chain the request was sent with;
 * K2/K3 an execution compact (Responses, Work) is recorded as Main, or its row

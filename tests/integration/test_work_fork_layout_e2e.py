@@ -3,7 +3,7 @@ lost windows, drifting chat, stale marks, duplicate triggers, leaks and disabled
 Exercise actual scheduler, journal and HTTP serializers. No provider hit claims.
 
 Full window (2026-12-18, root 52755127, "满窗修复" in
-docs/architecture/Yuki-多Work唤醒上下文装配任务书-2026-12-17.md). One paired root settles
+docs/history/2026-12/Yuki-多Work唤醒上下文装配任务书-2026-12-17.md). One paired root settles
 more than 32 receipts, then wakes again and again with 2-8 new receipts each time, its
 own sends and another member's chat in between. Failure cases, written before the fix:
 

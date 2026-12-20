@@ -33,7 +33,7 @@
 
 ## 首批d75/0111上线的历史记录
 
-Yuki 产品提交为 `d75a89463c491ad7d3eba4b074c2cbd3b8992050`，数据库 `0111`，direct 构建、74项固定Main工具，语义参与依赖固定 `63522288e9829fc71dce955e041d5ae49f919c5a`。普通运行资料只用于当前激活，公共历史只保实际原消息和有来源的笔记；定时、SELF和聊天复用共同Main。对应[任务书](../architecture/Yuki-本轮资料仅当前注入与主入口一致性任务书-2026-10-13.md)逐项记录实现与证据。
+Yuki 产品提交为 `d75a89463c491ad7d3eba4b074c2cbd3b8992050`，数据库 `0111`，direct 构建、74项固定Main工具，语义参与依赖固定 `63522288e9829fc71dce955e041d5ae49f919c5a`。普通运行资料只用于当前激活，公共历史只保实际原消息和有来源的笔记；定时、SELF和聊天复用共同Main。对应[任务书](../history/2026-10/Yuki-本轮资料仅当前注入与主入口一致性任务书-2026-10-13.md)逐项记录实现与证据。
 
 [PR308](https://github.com/YuanYeYouTao/Yuki/pull/308)、原生品牌续接修补[PR309](https://github.com/YuanYeYouTao/Yuki/pull/309)及实际安装迁移入口修补[PR310](https://github.com/YuanYeYouTao/Yuki/pull/310)已合并。精确d75的[Quality](https://github.com/YuanYeYouTao/Yuki/actions/runs/38328535997)全绿：1595 passed、63 skipped，1424 warnings，pytest 608.62秒；Ruff、633份源码mypy、前端18项和构建通过。
 
