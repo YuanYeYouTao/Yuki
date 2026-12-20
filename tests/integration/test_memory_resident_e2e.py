@@ -11,7 +11,8 @@ private chat. Q19 b does not change any case here. The segment renders on every 
 turn with no runtime switch (owner decision 2026-11-22), so §15 #19 (F18b, switch off
 and back on) is gone. Person core sets ("[关于对方]") were replaced by person profiles
 (P4 task book §4.4, ``test_memory_profiles_e2e.py``); the cases that used them now
-assert the same filters on explicit facts or on the group core set.
+assert the same filters on explicit facts or on the group core set. Explicit facts
+join the private system prefix only when Dream publishes them.
 
 Every case runs a real SQLite database, writes facts and evidence through the real
 ``MemoryFactService`` with evidence on real fixture chat events, and drives real
@@ -36,7 +37,7 @@ Failure cases, written before the implementation. A resident segment that:
   F13 shows a fact:ID that ``search_memory(fact_id=ID)`` cannot read in that chat;
   F15 is written for SELF by anyone but the owner CLI, or with a non-SELF fact;
   F16 makes the turn fail when the renderer fails;
-  F17 changes inside one Work (requests or continuation) or re-pays its first request;
+  F17 admits an unpublished fact during Work recovery or re-pays the first request;
   F18 moves the recovery contract hash (SELF set, explicit fact);
   F19 shows a third-party fact;
   F20 shows a superseded core fact instead of its active successor (or an ineligible one);
@@ -46,7 +47,7 @@ Failure cases, written before the implementation. A resident segment that:
   F25 shows a disabled person's facts, renders a merged person off-root, or a forgotten one;
   F26 differs between QQ, App and ACP private chats of the same person;
   F27 depends on row insertion order or the rendering process;
-  F28 exceeds the caps (30 explicit with one overflow line, 10 group core) or accepts 11.
+  F28 changes the overflow count before Dream or exceeds the explicit or group caps.
 
 Failure baselines for the leakage cases (§15 #20). These pass on the old
 implementation that has no resident segment at all, so their red baseline is the
@@ -146,6 +147,7 @@ async def test_f01_private_origin_never_reaches_group_core(scene):
         "x_g", "G", "群里有人怕狗，组织活动避开宠物", foreign_evidence=(b_private,)
     )
     g_ok = await scene.fact("g_ok", "G", "每周五一起看电影", evidence=(g_event,))
+    await scene.dream_run()
     await scene.raw_set("G", [x_g, g_ok])
 
     group = await scene.turn("B", "大家好", group="G")
@@ -177,6 +179,7 @@ async def test_f02_group_core_needs_every_evidence_in_this_group(scene):
     )
     y_b = await scene.fact("y_b", "B", "张罗周末爬山", evidence=(g_event, b_private), **EXPLICIT)
     g_ok = await scene.fact("g_ok", "G", "周末常组织爬山", evidence=(g_event,))
+    await scene.dream_run()
     await scene.raw_set("G", [y_g, g_ok])
 
     group = await scene.turn("B", "这周爬山吗", group="G")
@@ -200,6 +203,7 @@ async def test_f03_another_persons_fact_never_enters_owner_chat(scene):
     # Evidence in a group A and B share: only the owner filter excludes it.
     z_shared = await scene.fact("z_shared", "B", "会弹琴", evidence=(g_event,), **EXPLICIT)
     a_ok = await scene.fact("a_ok", "A", "喜欢喝乌龙茶", evidence=(a_private,), **EXPLICIT)
+    await scene.dream_run()
 
     turn = await scene.turn("A", "早")
 
@@ -222,6 +226,7 @@ async def test_f03b_counterparts_fact_from_someone_elses_private_chat(scene):
     a_ok_explicit = await scene.fact(
         "a_ok_explicit", "A", "周末不处理工作", evidence=(a_private,), **EXPLICIT
     )
+    await scene.dream_run()
 
     turn = await scene.turn("A", "周六安排一下")
 
@@ -245,6 +250,7 @@ async def test_f04_other_group_facts_never_reach_this_group(scene):
     h_g = await scene.fact("h_g", "G", "据说下周线下聚餐", foreign_evidence=(h_event,))
     w = await scene.fact("w", "B", "负责聚餐订位", evidence=(h_event,))
     g_ok = await scene.fact("g_ok", "G", "发活动前先发预告", evidence=(g_event,))
+    await scene.dream_run()
     await scene.raw_set("G", [h, h_in_g, h_g, g_ok])
 
     group = await scene.turn("B", "最近有活动吗", group="G")
@@ -277,6 +283,7 @@ async def _owner_private_scene(scene: ResidentScene) -> dict[str, int]:
         "principle_b": await scene.fact("principle_b", "self", "替 B 保密", visibility="private:B"),
     }
     await scene.write_set("self", [ids["principle"], ids["principle_g"], ids["principle_b"]])
+    await scene.dream_run()
     return ids
 
 
@@ -309,6 +316,7 @@ async def test_f08_lifecycle_changes_drop_items_and_keep_order(scene):
     names = ("s1", "p", "s2", "q", "r", "s3")
     ids = [await scene.fact(name, "G", f"关于 G 的事实 {name}", evidence=(g1,)) for name in names]
     await scene.write_set("G", ids)
+    await scene.dream_run()
     before = await scene.turn("B", "早", group="G")
     memories = scene.chat._memories
     assert await memories.invalidate_fact(
@@ -345,6 +353,7 @@ async def test_f13_every_rendered_fact_is_readable_in_the_same_chat(scene):
     g1 = await scene.event("space:G", "B", "本群周五观影", key="g2")
     g_core = await scene.fact("g_core", "G", "每周五群内观影", evidence=(g1,))
     await scene.write_set("G", [g_core])
+    await scene.dream_run()
 
     results = {}
     for key, group in (("A", None), ("G", "G")):
@@ -399,6 +408,8 @@ async def test_f15_self_principles_only_from_owner_cli(scene):
         ("self", "owner", [principle])
     ]
 
+    assert not (await _render(scene, "A")).fact_ids
+    await scene.dream_run()
     turn = await scene.turn("A", "你是谁")
     system = "\n".join(
         str(message.content or "")
@@ -472,7 +483,10 @@ async def test_f18_recovery_contract_ignores_resident_changes(scene):
     hashes = [await scene.contract()]
     await scene.write_set("self", [ids["principle"]])
     hashes.append(await scene.contract())
-    await scene.fact("weekly", "A", "周报周五交", evidence=(a3,), **EXPLICIT)
+    weekly = await scene.fact("weekly", "A", "周报周五交", evidence=(a3,), **EXPLICIT)
+    hashes.append(await scene.contract())
+    await scene.dream_run()
+    assert weekly in (await _render(scene, "A")).fact_ids
     hashes.append(await scene.contract())
 
     assert len(set(hashes)) == 1
@@ -493,6 +507,7 @@ async def test_f19_third_party_facts_never_render(scene):
         "t_pg", "B@G", "在 G 群被说成吉他手", evidence=(g_event,), **third_party
     )
     b_ok = await scene.fact("b_ok", "B", "在学钢琴", evidence=(b_private,), **EXPLICIT)
+    await scene.dream_run()
 
     turn = await scene.turn("B", "我在学什么")
 
@@ -515,6 +530,9 @@ async def test_f22_contradicting_explicit_facts_both_render_by_id(scene):
     disputed = await scene.fact("disputed", "A", "不吃早饭", evidence=(a2,), **EXPLICIT)
     assert await scene.chat._memories.contest_fact(disputed, reason_code="resident_e2e")
 
+    before = await scene.turn("A", "第一次整理前")
+    assert not before.segment
+    await scene.dream_run()
     turn = await scene.turn("A", "早上喝什么")
     header = turn.segment.split("\n")[0]
 
@@ -525,7 +543,11 @@ async def test_f22_contradicting_explicit_facts_both_render_by_id(scene):
     await _assert_matches_render(scene, "A", turn)
     scene.write(
         "F22",
-        {"facts": scene.facts, "private_A": turn_record(turn, await scene.contract())},
+        {
+            "facts": scene.facts,
+            "before_first_dream": before.segment,
+            "private_A": turn_record(turn, await scene.contract()),
+        },
     )
 
 
@@ -563,7 +585,7 @@ async def test_f27_insertion_order_and_process_do_not_matter(scene, tmp_path):
 
 
 # --------------------------------------------------------------------------- F28
-async def test_f28_caps_and_overflow_line(scene):
+async def test_f28_caps_and_overflow_line(scene, monkeypatch):
     """Case 28 (no @-part, Q16 b): 30 explicit + overflow line; 11 refused; 15 -> 10."""
     a1 = await scene.event("private:A", "A", "记住这些规则", key="a1")
     g1 = await scene.event("space:G", "B", "关于本群的一些事", key="g1")
@@ -589,6 +611,9 @@ async def test_f28_caps_and_overflow_line(scene):
     )
     assert cli.returncode != 0, cli
     assert await scene.table() == []
+    expiry = datetime.now(UTC) + timedelta(hours=1)
+    await scene.set_fact(explicit[2], valid_until=expiry)
+    await scene.dream_run()
     await scene.raw_set("G", core)
 
     owner = await scene.turn("A", "列一下规则")
@@ -599,11 +624,54 @@ async def test_f28_caps_and_overflow_line(scene):
     assert "（另有 10 条明确记忆未常驻，可用 search_memory 查）" in owner.segment.split("\n")
     assert rendered.omitted_explicit == 10
     assert sections(member.segment)[GROUP_CORE] == core[:10]
+
+    a2 = await scene.event("private:A", "A", "记住一条新规则", key="a2")
+    await scene.fact("e40", "A", "规则 40", evidence=(a2,), **EXPLICIT)
+    pending = await scene.turn("A", "再列一下规则")
+    assert pending.segment == owner.segment
+    assert (await _render(scene, "A")).omitted_explicit == 10
+    await scene.dream_run()
+    published = await scene.turn("A", "整理后列一下规则")
+    assert sections(published.segment)[PRIVATE_EXPLICIT] == explicit[:30]
+    assert "另有 11 条明确记忆未常驻" in published.segment
+    # Daytime withdrawals cannot promote the 31st item into the system message.
+    memories = scene.chat._memories
+    assert await memories.invalidate_fact(
+        explicit[0], reason=MemoryInvalidationReason.USER_RETRACTED, actor_user_id="10001"
+    )
+    assert await memories.contest_fact(explicit[1], reason_code="e2e")
+    await memories.resolve_conflicts(explicit[1], (), actor_user_id="10001")
+    withdrawn = await scene.turn("A", "更新后")
+    assert sections(withdrawn.segment)[PRIVATE_EXPLICIT] == explicit[2:30]
+    assert "另有 11 条明确记忆未常驻" in withdrawn.segment
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (expiry + timedelta(hours=1)).astimezone(tz)
+
+    # Expiration may happen without an audit event. Advance the two clocks
+    # involved in snapshot publication and rendering without sleeping.
+    with monkeypatch.context() as patch:
+        patch.setattr("yuki.memory.resident.datetime", Later)
+        patch.setattr("yuki.memory.dream.repository.datetime", Later)
+        expired = await scene.turn("A", "到期后")
+        assert sections(expired.segment)[PRIVATE_EXPLICIT] == explicit[3:30]
+        assert "另有 11 条明确记忆未常驻" in expired.segment
+        await scene.dream_run()
+        refilled = await scene.turn("A", "再次整理后")
+        assert sections(refilled.segment)[PRIVATE_EXPLICIT] == [explicit[1], *explicit[3:32]]
+        assert "另有 9 条明确记忆未常驻" in refilled.segment
     contract = await scene.contract()
     scene.write(
         "F28",
         {
             "owner_private": turn_record(owner, contract),
+            "pending": turn_record(pending, contract),
+            "published": turn_record(published, contract),
+            "withdrawn": turn_record(withdrawn, contract),
+            "expired": turn_record(expired, contract),
+            "refilled": turn_record(refilled, contract),
             "omitted_explicit": rendered.omitted_explicit,
             "member_group": turn_record(member, contract),
         },
@@ -620,6 +688,7 @@ async def test_f09_forgetting_a_fact_and_a_person(scene):
     go = await scene.fact("go", "B", "也会下围棋", evidence=(b1,), **EXPLICIT)
     g_core = await scene.fact("g_core", "G", "周末组织下棋", evidence=(g1,))
     await scene.write_set("G", [g_core])
+    await scene.dream_run()
     before = await scene.turn("B", "第一轮")
 
     deleted = await scene.command("B", f"/ai memory delete {chess}")
@@ -655,6 +724,7 @@ async def test_f10_merge_renders_once_by_root(scene):
     b2 = await scene.event("private:B2", "B2", "记住我住在杭州", key="b2")
     b_explicit = await scene.fact("b_explicit", "B", "叫小北", evidence=(b1,), **EXPLICIT)
     b2_explicit = await scene.fact("b2_explicit", "B2", "住在杭州", evidence=(b2,), **EXPLICIT)
+    await scene.dream_run()
 
     async with scene.database.immediate_session() as writer:
         root = await merge_persons(writer, scene.persons["B2"], scene.persons["B"])
@@ -685,10 +755,8 @@ async def test_f17_work_keeps_its_first_current_message(database, tmp_path):
     The first activation is interrupted by a retryable provider outage before its
     third dispatch (no request bought); WorkScheduler continues the same Work.
 
-    Observed and asserted (task book §6.3 left this as an assumption for case 17):
-    a continuation is a new activation composed like every other wakeup (§6.5 "Work 续接
-    唤醒: 按该轮所在会话"), so its system prefix carries the resident segment rendered at
-    that moment, and keeps it verbatim for the rest of that activation. The original
+    A fact saved during the outage must stay out of the system prefix on recovery
+    and in the next chat turn. Only the following Dream publishes it. The original
     first request is never re-sent or re-paid.
     """
     import asyncio
@@ -762,22 +830,20 @@ async def test_f17_work_keeps_its_first_current_message(database, tmp_path):
         return resident_segment(system_text(request))
 
     observed = [segment_of(request) for request in phase["work"]]
-    # The first activation keeps its original system prefix for every request.
-    for segment in observed[:2]:
-        assert segment == first.segment
-    # The continuation is a new activation: its prefix is rendered at resume time
-    # (it now carries the newly added rule) and then stays fixed for that activation.
+    # Independent activations still see the same last published explicit facts.
     resumed_segment = observed[2]
-    assert resumed_segment == (await _render(scene, "A")).text
-    assert f"fact:{table_rule}" in resumed_segment
-    assert set(observed[2:]) == {resumed_segment}
+    assert set(observed) == {first.segment}
+    assert resumed_segment == (await _render(scene, "A")).text == later.segment
+    assert table_rule not in later.fact_ids
     # No request was composed fresh around the original message after the first one.
     assert (
         sum(1 for request in scene.provider.requests if request.messages[-1].content == original)
         == 1
     )
-    assert table_rule in sections(later.segment)[PRIVATE_EXPLICIT]
     assert sections(later.segment)[SELF_SECTION] == [ids["principle"]]
+    await scene.dream_run()
+    published = await scene.turn("A", "整理后的一轮")
+    assert table_rule in sections(published.segment)[PRIVATE_EXPLICIT]
     contract = await scene.contract()
     scene.write(
         "F17",
@@ -788,6 +854,7 @@ async def test_f17_work_keeps_its_first_current_message(database, tmp_path):
             "work_requests": len(phase["work"]),
             "work_state": final["state"],
             "later": turn_record(later, contract),
+            "published": turn_record(published, contract),
         },
     )
 
@@ -965,6 +1032,7 @@ async def _entry_scene(database, tmp_path) -> tuple[ResidentScene, dict[str, int
     g1 = await scene.event("space:G", "B", "本群周五观影", key="g-core")
     ids["g_core"] = await scene.fact("g_core", "G", "每周五群内观影", evidence=(g1,))
     await scene.write_set("G", [ids["g_core"]])
+    await scene.dream_run()
     return scene, ids
 
 
@@ -1185,9 +1253,11 @@ async def test_f24_subagent_requests_carry_no_segment(database, tmp_path):
 async def test_f24_plugin_turn_carries_no_segment(database, tmp_path):
     """Case 24 (plugin part, Q13 a): assemble_plugin never renders resident memory."""
     from tests.integration.test_plugin_agent_domain_grants import source_host
+    from tests.support.memory_episode_scene import EpisodeScene
     from tests.support.memory_resident_scene import install_resident
 
     from yuki.llm.fake import FakeLLMProvider
+    from yuki.memory.dream.repository import DreamRepository
     from yuki.memory.resident import ResidentAudience, ResidentMemory, ResidentOwner
 
     provider = FakeLLMProvider()
@@ -1199,6 +1269,8 @@ async def test_f24_plugin_turn_carries_no_segment(database, tmp_path):
     await ResidentMemory(database).write_set(
         ResidentOwner(kind="self"), [principle], source="owner"
     )
+    run = await EpisodeScene(database, tmp_path).stuck_run()
+    await DreamRepository(database).finalize_run(run.public_id)
     control = await ResidentMemory(database).render(
         ResidentAudience(kind="space", person_id=None, space_id=env.space)
     )
@@ -1262,6 +1334,7 @@ async def test_f25_disable_merge_forget_lifecycle(scene):
     c_explicit = await scene.fact("c_explicit", "C", "喜欢爬山", evidence=(c1,), **EXPLICIT)
     g_core = await scene.fact("g_core", "G", "周日组织游泳", evidence=(g1,))
     await scene.write_set("G", [g_core])
+    await scene.dream_run()
     enabled = await scene.resident.render_conversation(scene.conversations["private:B"])
 
     await scene.harness.private_users.set_enabled(scene.persons["B"], False)
@@ -1306,12 +1379,14 @@ async def test_f26_qq_app_and_acp_private_chats_render_the_same(database, tmp_pa
     import httpx
     from fastapi import FastAPI
     from tests.integration.test_current_material_main_contract import _deployment
+    from tests.integration.test_dream_slot_replan_e2e import _empty_statistics
     from tests.unit.test_client_api import bearer
 
     from yuki.client_api.http import attach_client_api
     from yuki.domain.conversations import ScopeType
     from yuki.domain.messages import InboundMessage, SenderIdentity
     from yuki.llm.fake import FakeLLMProvider
+    from yuki.memory.dream.models import DreamRunMode
     from yuki.memory.enums import MemoryScopeType, SelfMemoryVisibility
     from yuki.memory.models import MemoryFactCreate
     from yuki.memory.repository import MemoryFactRepository
@@ -1353,6 +1428,18 @@ async def test_f26_qq_app_and_acp_private_chats_render_the_same(database, tmp_pa
     resident = ResidentMemory(database)
     await resident.write_set(ResidentOwner(kind="self"), [principle], source="owner")
 
+    worker = app.memory_dream_worker
+    batch = await worker._repository.create_run(
+        mode=DreamRunMode.FULL,
+        statistics=_empty_statistics(),
+        clusters=(),
+        snapshot_max_fact_id=explicit,
+        actor_user_id="10001",
+        scheduled_slot=None,
+    )
+    await worker.start_run(batch.public_id)
+    await worker._drain_active()
+    assert (await worker.status(batch.public_id)).status.value == "completed"
     issued = await app.client_api.identity.issue_for_operator(qq.person, str(uuid4()), str(uuid4()))
     device = await app.client_api.identity.pair(issued["code"], "resident entries device")
     http_app = FastAPI()

@@ -1119,6 +1119,7 @@ async def test_x16_cleaned_fact_leaves_the_resident_segment_and_basis_stays(scen
     task = await scene.fact("task", "G", "PR #40 今晚合并", evidence=(g1,))
     basis = await scene.fact("basis", "G", "周五聚餐", evidence=(g1,))
     await scene.write_set("G", [task, basis], source="dream")
+    await scene.dream_run()
     before = await scene.turn("B", "清理之前", group="G")
     path = await _write_plan(scene, await _scan(scene, _scan_reply(lambda t: "PR #40" in t)))
     applied = await _cli(scene, "apply", path)

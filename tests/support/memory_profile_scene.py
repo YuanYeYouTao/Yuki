@@ -158,6 +158,32 @@ class ProfileScene(ResidentScene):
         )
         return self
 
+    async def publish_profiles(self) -> None:
+        """Close an empty Dream without regenerating the test's seeded selection."""
+        from yuki.memory.dream.models import DreamPlanStatistics, DreamRunMode, DreamRunStatus
+
+        repository = self.dream().repository
+        run = await repository.create_run(
+            mode=DreamRunMode.FULL,
+            statistics=DreamPlanStatistics(
+                eligible_facts=0,
+                ready_facts=0,
+                missing_embeddings=0,
+                ambiguous_bot_facts=0,
+                partitions=0,
+                candidate_clusters=0,
+                isolated_facts=0,
+                estimated_model_calls=0,
+            ),
+            clusters=(),
+            snapshot_max_fact_id=max(self.facts.values(), default=0),
+            actor_user_id=QQ["A"],
+            scheduled_slot=None,
+        )
+        assert await repository.start_run(run.public_id)
+        completed = await repository.finalize_run(run.public_id)
+        assert completed is not None and completed.status == DreamRunStatus.COMPLETED
+
     @property
     def profiles(self):
         from yuki.memory.profiles import ProfileStore

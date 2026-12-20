@@ -84,6 +84,8 @@ from yuki.persistence.models import (
     MemoryFactModel,
     MemoryJobModel,
     MemoryProfileModel,
+    MemoryPromptMembersModel,
+    MemoryResidentSetModel,
     MemorySelfReflectionRunModel,
     MemorySelfReflectionStateModel,
     MemoryToolReceiptModel,
@@ -1530,6 +1532,32 @@ class PeopleRepository:
         )
 
     @staticmethod
+    async def _prune_self_resident_set(session: AsyncSession) -> None:
+        """Remove deleted SELF IDs before SQLite can reuse them for unrelated facts."""
+        row = await session.scalar(
+            select(MemoryResidentSetModel).where(MemoryResidentSetModel.owner_kind == "self")
+        )
+        if row is None:
+            return
+        current = json.loads(row.fact_ids_json)
+        previous = json.loads(row.prompt_before_json) if row.prompt_before_json is not None else []
+        # Use only the primary key. A scope predicate can scan the entire SELF index.
+        remaining = set(
+            await session.scalars(
+                select(MemoryFactModel.id).where(MemoryFactModel.id.in_({*current, *previous}))
+            )
+        )
+        retained = [item for item in current if item in remaining]
+        if retained != current:
+            row.fact_ids_json = json.dumps(retained)
+            row.revision += 1
+            row.updated_at = datetime.now(UTC)
+        published = [item for item in previous if item in remaining]
+        if published != previous:
+            # An empty published list must still hide the pending selection.
+            row.prompt_before_json = json.dumps(published)
+
+    @staticmethod
     async def _forget_person_memory(
         session: AsyncSession,
         person_ids: tuple[str, ...],
@@ -1562,6 +1590,13 @@ class PeopleRepository:
         erased_evidence = [MemoryEvidenceModel.tool_receipt_id.in_(erased_receipts)]
         if erased_events is not None:
             erased_evidence.append(MemoryEvidenceModel.event_id.in_(erased_events))
+        # Only groups edited since the last Dream have a saved roster. Keep
+        # an empty roster so a pending replacement cannot become visible early.
+        for roster in await session.scalars(select(MemoryPromptMembersModel)):
+            previous = json.loads(roster.person_ids_json)
+            retained = [person for person in previous if person not in person_ids]
+            if retained != previous:
+                roster.person_ids_json = json.dumps(retained)
         subject = aliased(CanonicalPersonModel)
         await session.execute(
             delete(MemoryProfileModel).where(
@@ -1594,6 +1629,7 @@ class PeopleRepository:
                 )
             )
         )
+        await PeopleRepository._prune_self_resident_set(session)
         await session.execute(
             delete(MemoryJobModel).where(MemoryJobModel.canonical_person_id.in_(person_ids))
         )

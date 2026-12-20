@@ -42,6 +42,7 @@ from yuki.memory.mutation.models import (
     MemoryMutationContext,
     MemoryMutationOperation,
     MemoryMutationRequest,
+    MemoryMutationRequestBasis,
     MemoryMutationResult,
     MemoryMutationTarget,
 )
@@ -117,6 +118,13 @@ _MEMORY_TARGET: dict[str, object] = {
 _MEMORY_EVIDENCE: dict[str, object] = {
     "type": ["integer", "string"],
     "description": "证据：真实事件 ID，或本轮工具结果 tool_N；省略为当前消息",
+}
+_MEMORY_USER_REQUESTED: dict[str, object] = {
+    "type": "boolean",
+    "description": (
+        "仅用于保存或纠正。用户明确要求记住或修改这一条时才填 true。"
+        "从聊天、文件或工具结果中自行提炼的记忆默认 false。"
+    ),
 }
 _RUNTIME_SNAPSHOT: ContextVar[RuntimeConfigSnapshot | None] = ContextVar(
     "agent_tool_runtime_snapshot",
@@ -506,6 +514,7 @@ class AgentToolService:
                             {
                                 "content": {"type": "string", "minLength": 1},
                                 "target": _MEMORY_TARGET,
+                                "user_requested": _MEMORY_USER_REQUESTED,
                                 "group": {
                                     "type": "string",
                                     "description": "与人物 target 同给时，记为此人在该群的记忆",
@@ -550,6 +559,7 @@ class AgentToolService:
                                 "fact_id": {"type": "integer", "minimum": 1},
                                 "action": {"type": "string", "enum": ["correct", "invalidate"]},
                                 "content": {"type": "string", "minLength": 1},
+                                "user_requested": _MEMORY_USER_REQUESTED,
                                 "reason": {"type": "string"},
                                 "evidence": _MEMORY_EVIDENCE,
                                 "quote": {"type": "string"},
@@ -1250,9 +1260,15 @@ class AgentToolService:
         return self._result(data={"memories": [payload]})
 
     @staticmethod
-    def _memory_evidence(arguments: dict[str, Any]) -> dict[str, Any] | _ToolFailure:
-        """Map the model's evidence/quote onto the mutation request's source fields."""
+    def _memory_source_fields(arguments: dict[str, Any]) -> dict[str, Any] | _ToolFailure:
+        """Map evidence and the basis of a new fact or correction, leaving retractions alone."""
         fields: dict[str, Any] = {}
+        if arguments.get("action") != "invalidate":
+            fields["request_basis"] = (
+                MemoryMutationRequestBasis.USER_REQUESTED
+                if arguments.get("user_requested") is True
+                else MemoryMutationRequestBasis.AGENT_INITIATED
+            )
         evidence = arguments.get("evidence")
         if isinstance(evidence, int) and not isinstance(evidence, bool) and evidence > 0:
             fields["evidence_event_id"] = evidence
@@ -1280,6 +1296,7 @@ class AgentToolService:
         unknown = set(arguments) - {
             "content",
             "target",
+            "user_requested",
             "group",
             "kind",
             "importance",
@@ -1324,9 +1341,9 @@ class AgentToolService:
             return self._result(
                 error="invalid_arguments", detail="group 只能与人物 target 同给，值为群的 space_id"
             )
-        evidence = self._memory_evidence(arguments)
-        if isinstance(evidence, _ToolFailure):
-            return self._result(error=evidence.code, detail=evidence.detail)
+        source = self._memory_source_fields(arguments)
+        if isinstance(source, _ToolFailure):
+            return self._result(error=source.code, detail=source.detail)
         kind, identity = selected
         scope_type = (
             MemoryScopeType.SELF
@@ -1365,7 +1382,7 @@ class AgentToolService:
             category=label,
             kind=MemoryKind(kind_value),
             importance=importance,
-            **evidence,
+            **source,
         )
         return await self._mutate_memory(request, runtime, target=override)
 
@@ -1385,7 +1402,15 @@ class AgentToolService:
     async def _edit_memory(
         self, arguments: dict[str, Any], runtime: ToolRuntime
     ) -> ToolExecutionResult:
-        unknown = set(arguments) - {"fact_id", "action", "content", "reason", "evidence", "quote"}
+        unknown = set(arguments) - {
+            "fact_id",
+            "action",
+            "content",
+            "user_requested",
+            "reason",
+            "evidence",
+            "quote",
+        }
         if unknown:
             return self._result(
                 error="invalid_arguments",
@@ -1411,15 +1436,15 @@ class AgentToolService:
         reason = arguments.get("reason")
         if reason is not None and not isinstance(reason, str):
             return self._result(error="invalid_arguments", detail="reason 必须是字符串")
-        evidence = self._memory_evidence(arguments)
-        if isinstance(evidence, _ToolFailure):
-            return self._result(error=evidence.code, detail=evidence.detail)
+        source = self._memory_source_fields(arguments)
+        if isinstance(source, _ToolFailure):
+            return self._result(error=source.code, detail=source.detail)
         request = MemoryMutationRequest(
             operation=MemoryMutationOperation(action),
             fact_id=fact_id,
             new_content=content.strip() if isinstance(content, str) else None,
             **({"reason": reason} if reason else {}),
-            **evidence,
+            **source,
         )
         return await self._mutate_memory(request, runtime, target=None)
 

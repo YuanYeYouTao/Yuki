@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import Select, delete, func, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -33,6 +33,7 @@ from yuki.memory.resident import (
     load_facts,
     private_profile_evidence,
     public_profile_evidence,
+    published_fact,
     resolve_listed,
 )
 from yuki.persistence.database import Database
@@ -40,6 +41,7 @@ from yuki.persistence.models import (
     MemoryFactModel,
     MemoryProfileModel,
     MemoryProfileVersionModel,
+    MemoryPromptMembersModel,
     MemorySpaceMemberModel,
 )
 from yuki.time.formatting import stored_utc
@@ -293,6 +295,8 @@ async def profile_fact_ids(
 async def check_many(
     session: AsyncSession,
     items: Sequence[tuple[str, ProfileAudience, Sequence[ProfileEntry]]],
+    *,
+    published_only: bool = False,
 ) -> list[EntryCheck]:
     """§7.4 for several profiles in one batch: every cited ID maps to its active
     successor, which must be a fact the profile may cite now.
@@ -307,7 +311,13 @@ async def check_many(
     )
     if not listed:
         return [EntryCheck(tuple(entries), (), ()) for _, _, entries in items]
-    facts, current = await resolve_listed(session, listed)
+    if published_only:
+        # The authored profile cites specific facts. Hide invalid citations
+        # now; only Dream cleanup can publish a replacement in a new version.
+        facts = await load_facts(session, MemoryFactModel.id.in_(listed), published_fact())
+        current = {i: i for i, fact in facts.items() if fact.active}
+    else:
+        facts, current = await resolve_listed(session, listed)
     origins = await evidence_origins(session, set(current.values()))
 
     def usable(fact_id: int, root: str, audience: ProfileAudience) -> bool:
@@ -361,7 +371,7 @@ def entry_line(entry: ProfileEntry) -> str:
 async def current_entries(
     session: AsyncSession, keys: Collection[tuple[str, ProfileAudience]]
 ) -> dict[tuple[str, ProfileAudience], tuple[tuple[ProfileEntry, ...], tuple[ProfileEntry, ...]]]:
-    """The current entries and topics of the given (root, audience) profiles in one query."""
+    """Published entries and topics. Management reads the working version separately."""
     if not keys:
         return {}
     profile, version = MemoryProfileModel, MemoryProfileVersionModel
@@ -369,7 +379,11 @@ async def current_entries(
         select(profile.person_id, profile.audience, version.entries_json, version.topics_json)
         .join(
             version,
-            (version.profile_id == profile.id) & (version.version == profile.current_version),
+            (version.profile_id == profile.id)
+            & (
+                version.version
+                == func.coalesce(profile.prompt_before_version, profile.current_version)
+            ),
         )
         .where(
             profile.person_id.in_({root for root, _ in keys}),
@@ -397,6 +411,7 @@ async def render_private_profiles(
     checks = await check_many(
         session,
         [(root, audience, items) for audience in present for items in stored[(root, audience)]],
+        published_only=True,
     )
     lines: list[str] = []
     rendered: list[RenderedProfile] = []
@@ -411,6 +426,30 @@ async def render_private_profiles(
     return lines, tuple(rendered)
 
 
+def published_member_roots(space_id: str | None = None) -> Select[tuple[str, str]]:
+    """Read the last published order, resolving IDs against live identities."""
+    member, saved = MemorySpaceMemberModel, MemoryPromptMembersModel
+    ids = func.json_each(saved.person_ids_json).table_valued("key", "value")
+    unchanged = (
+        select(member.space_id, member.position, member.person_id)
+        .outerjoin(saved, saved.space_id == member.space_id)
+        .where(saved.space_id.is_(None))
+    )
+    previous = select(saved.space_id, ids.c.key, ids.c.value).select_from(saved).join(ids, true())
+    if space_id is not None:
+        unchanged = unchanged.where(member.space_id == space_id)
+        previous = previous.where(saved.space_id == space_id)
+    members = unchanged.union_all(previous).subquery()
+    person = CanonicalPersonModel
+    return (
+        select(members.c.space_id, func.coalesce(person.merged_into_person_id, person.id))
+        .select_from(members)
+        .join(person, person.id == members.c.person_id)
+        .where(person.enabled.is_(True))
+        .order_by(members.c.space_id, members.c.position)
+    )
+
+
 async def render_space_profiles(
     session: AsyncSession, space_id: str
 ) -> tuple[list[str], tuple[RenderedProfile, ...]]:
@@ -421,15 +460,8 @@ async def render_space_profiles(
     into it, so history envelopes with an old ID match. Members without a passing
     entry are left out. A constant number of queries for any list.
     """
-    member, person = MemorySpaceMemberModel, aliased(CanonicalPersonModel)
     roots: list[str] = []
-    for root in await session.scalars(
-        select(func.coalesce(person.merged_into_person_id, person.id))
-        .select_from(member)
-        .join(person, person.id == member.person_id)
-        .where(member.space_id == space_id)
-        .order_by(member.position)
-    ):
+    for _, root in await session.execute(published_member_roots(space_id)):
         if root not in roots:
             roots.append(str(root))
     if not roots:
@@ -437,7 +469,9 @@ async def render_space_profiles(
     stored = await current_entries(session, [(root, "public") for root in roots])
     present = [root for root in roots if any(stored.get((root, "public"), ()))]
     checks = await check_many(
-        session, [(root, "public", items) for root in present for items in stored[(root, "public")]]
+        session,
+        [(root, "public", items) for root in present for items in stored[(root, "public")]],
+        published_only=True,
     )
     shown = {
         root: (
@@ -626,10 +660,11 @@ class ProfileStore:
             if row is None:
                 row = await _new_row(session, root, audience, now)
             current, current_topics = await _content(session, row.id, row.current_version)
-            if checked_topics is None:
-                checked_topics = current_topics
+            checked_topics = current_topics if checked_topics is None else checked_topics
             written = (checked, checked_topics) != (current, current_topics)
             if written:
+                if row.prompt_before_version is None:
+                    row.prompt_before_version = row.current_version
                 row.current_version += 1
                 session.add(
                     MemoryProfileVersionModel(
@@ -877,6 +912,18 @@ async def _replace_members(
     dream_run_public_id: str | None,
     now: datetime,
 ) -> None:
+    if await session.get(MemoryPromptMembersModel, space_id) is None:
+        previous = tuple(
+            await session.scalars(
+                select(MemorySpaceMemberModel.person_id)
+                .where(MemorySpaceMemberModel.space_id == space_id)
+                .order_by(MemorySpaceMemberModel.position)
+            )
+        )
+        if previous != roots:
+            session.add(
+                MemoryPromptMembersModel(space_id=space_id, person_ids_json=json.dumps(previous))
+            )
     await session.execute(
         delete(MemorySpaceMemberModel).where(MemorySpaceMemberModel.space_id == space_id)
     )

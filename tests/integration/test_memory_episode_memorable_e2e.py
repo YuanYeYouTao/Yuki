@@ -13,7 +13,7 @@ self-reflection over claimed chat batches, Dream operations, Main ``save_memory`
 Dream runs drained through the worker loop body (its selection step writes the rows)
 and real ``MessageProcessor`` -> ``ContextAssembler`` -> ``MainAgentTurns.compose`` ->
 request assembly; only model replies are scripted. Each case writes normalized JSON
-(system-end index text, current-message tail, the fact IDs of the three parts, the
+(system-end index text, the fact IDs of the impressions and window, the
 normalized row, the comparison inputs the scripted model received, the
 ``recovery_contract`` hash; IDs replaced by labels, times stripped, today as
 ``<today>``) to ``test-results/memory-episode-memorable/<K-case>.json``; identical input
@@ -37,7 +37,8 @@ Failure cases, written before the implementation:
   K33 an impression's successor is also treated as a new episode;
   K15 an episode merged the same night is lost or duplicated;
   K16 one episode in two audiences makes them influence each other;
-  K17 a locked row is still rewritten by the model, or its window stops;
+  K17 a locked row is still rewritten by the model, its window stops, or owner
+      edits overwrite the live prefix before Dream commits;
   K18 Dream overwrites an owner change made during its call;
   K19 a first-version plan is applied wrongly;
   K20 without a row the render fails or reads the whole history;
@@ -53,7 +54,8 @@ Failure cases, written before the implementation:
   K29 a render failure breaks the turn;
   K30 last year's dates or empty titles break the layout;
   K31 the dropped column is still read;
-  K32 ``status`` metrics are wrong.
+  K32 ``status`` metrics are wrong;
+  K34 Dream selection updates the prompt before its run commits.
 
 Failure baselines of the leakage cases (they pass on an implementation that renders
 nothing, so the red baseline is the implementation with one filter removed):
@@ -250,24 +252,15 @@ async def _receipt_evidence(scene: EpisodeScene, fact_id: int, trigger_event_id:
         )
 
 
-def _parts(rendered) -> dict[str, list[int]]:
-    return {
-        "memorable": list(rendered.memorable_fact_ids),
-        "window": list(rendered.window_fact_ids),
-        "tail": list(rendered.recent_fact_ids),
-    }
-
-
 def _turn_parts(turn) -> dict[str, list[int]]:
     return {
         "memorable": section_ids(turn.index, MEMORABLE_SECTION),
         "window": section_ids(turn.index, RECENT_SECTION),
-        "tail": turn.recent_ids,
     }
 
 
 def _shown(rendered) -> set[int]:
-    return {*rendered.memorable_fact_ids, *rendered.window_fact_ids, *rendered.recent_fact_ids}
+    return set(rendered.index_fact_ids)
 
 
 def _pools(scene: EpisodeScene, start: int = 0) -> list[list[dict]]:
@@ -310,8 +303,8 @@ async def _seeded(scene: EpisodeScene, key: str, count: int, keep: tuple[int, ..
 
 
 # --------------------------------------------------------------------------- K1
-async def test_k01_new_episodes_stay_in_the_tail(scene):
-    """K1: new episodes after the nightly run change only the tail; two turns, one system."""
+async def test_k01_new_episodes_wait_for_dream(scene):
+    """K1: group reflections do not enter the prompt until the next Dream."""
     from yuki.memory.self_reflection.service import _INSTRUCTION as REFLECTION_INSTRUCTION
 
     ids = await _fill(scene, "space:G", 3, start="2026-11-01", prefix="g")
@@ -324,7 +317,7 @@ async def test_k01_new_episodes_stay_in_the_tail(scene):
         {
             "space:G": [
                 {"title": "群里猜歌", "content": "我和群友玩了猜歌。", "cites": ["猜歌"]},
-                {"title": "讨论周末", "content": "群里讨论周末去哪。", "cites": ["周末去哪"]},
+                {"title": "周末出游讨论", "content": "群里讨论周末去哪。", "cites": ["周末去哪"]},
             ]
         }
     )
@@ -339,8 +332,10 @@ async def test_k01_new_episodes_stay_in_the_tail(scene):
 
     assert calls == 0 and row is not None and row["recent"] == ids
     assert first.system == second.system
-    assert _turn_parts(first) == {"memorable": [], "window": ids, "tail": new}
-    assert first.recent == second.recent
+    assert _turn_parts(first) == _turn_parts(second) == {"memorable": [], "window": ids}
+    for turn in (first, second):
+        prompt = request_text(turn.requests[0])
+        assert "群里猜歌" not in prompt and "周末出游讨论" not in prompt
     assert await scene.index_row("space:G") == row
     # The self-reflection instruction constant reaches the request; one batch still
     # writes several episodes (the instruction wording itself is replayed offline).
@@ -349,6 +344,9 @@ async def test_k01_new_episodes_stay_in_the_tail(scene):
     ).strip()
     assert reflection and all(expected in request_text(item) for item in reflection)
     assert len(new) == 2
+    await _run(scene)
+    published = await scene.episode_turn("A", "第三轮", group="G")
+    assert set(published.index_ids) == {*ids, *new}
     contract = await scene.contract()
     scene.write_memorable(
         "K01",
@@ -356,6 +354,7 @@ async def test_k01_new_episodes_stay_in_the_tail(scene):
             "row": row,
             "first": turn_record(first, contract),
             "second": turn_record(second, contract),
+            "after_dream": turn_record(published, contract),
             "system_sha256": _sha(first.system),
         },
     )
@@ -526,9 +525,9 @@ async def test_k06_invalid_outputs_void_the_whole_result(scene, caplog):
         ]
         assert calls == 1 and pools == [[ids[0], ids[1]]], code
         assert await scene.index_row("space:G") == stable, code
-        assert turn.recent_ids == new, code
+        assert turn.index_ids == ids, code
         assert len(logged) == 1 and f"code={code}" in logged[0], (code, logged)
-        outcomes.append({"code": code, "tail": turn.recent_ids})
+        outcomes.append({"code": code, "index_ids": turn.index_ids})
     scene.memorable_responder = scene.choose(_keep(ids[0], ids[1]))
     calls, pools = await _run(scene)
     accepted = await scene.index_row("space:G")
@@ -536,7 +535,7 @@ async def test_k06_invalid_outputs_void_the_whole_result(scene, caplog):
     assert calls == 1 and pools == [[ids[0], ids[1]]]
     assert [item["fact_id"] for item in accepted["memorable"]] == [ids[0], ids[1]]
     assert accepted["recent"] == [*ids[2:], *new]
-    assert (await scene.render("space:G")).recent_fact_ids == ()
+    assert set((await scene.render("space:G")).index_fact_ids) == {*ids, *new}
     scene.write_memorable("K06", {"stable": stable, "outcomes": outcomes, "accepted": accepted})
 
 
@@ -605,10 +604,10 @@ async def test_k08_cap_leaves_unreached_rows_untouched(database, tmp_path):
     for key in before:
         if key == first:
             assert after[key]["revision"] == before[key]["revision"] + 1
-            assert renders[key].recent_fact_ids == ()
+            assert set(new[key]) <= set(renders[key].index_fact_ids)
         else:
             assert after[key] == before[key], key
-            assert list(renders[key].recent_fact_ids) == new[key], key
+            assert not set(new[key]).intersection(renders[key].index_fact_ids), key
     # Ties on ``through`` fall to the owner ID (a random UUID): record what holds for
     # whichever audience was served, so reruns stay byte-identical.
     scene.write_memorable(
@@ -619,14 +618,14 @@ async def test_k08_cap_leaves_unreached_rows_untouched(database, tmp_path):
             "served": [
                 {
                     "revision_delta": after[first]["revision"] - before[first]["revision"],
-                    "tail": len(renders[first].recent_fact_ids),
+                    "published": len(set(new[first]).intersection(renders[first].index_fact_ids)),
                 }
             ],
             "untouched": sorted(
                 [
                     {
                         "row_unchanged": after[key] == before[key],
-                        "tail": len(renders[key].recent_fact_ids),
+                        "published": len(set(new[key]).intersection(renders[key].index_fact_ids)),
                     }
                     for key in before
                     if key != first
@@ -679,7 +678,7 @@ async def test_k09_private_origin_never_reaches_group_input_or_index(scene, tmp_
     assert calls == 1 and pools == [[ids[0]]]
     leaked = {x_g, y, b_self}
     assert not leaked & {*row["recent"], *(item["fact_id"] for item in row["memorable"])}
-    assert not leaked & set(group.index_ids + group.recent_ids)
+    assert not leaked & set(group.index_ids)
     assert month_counts(group.index) == {} and row["months"] == {}
     assert b_self in private.window_fact_ids
     verified = await _verify_check(scene, tmp_path)
@@ -748,7 +747,7 @@ async def test_k10_other_group_and_tool_receipt_episodes_stay_out(scene, tmp_pat
     leaked = {h_ep, h_self, t, h_in_g}
     assert calls == 1 and pools == [[ids[0]]]
     assert not leaked & {*row["recent"], *(item["fact_id"] for item in row["memorable"])}
-    assert not leaked & set(group.index_ids + group.recent_ids) and row["months"] == {}
+    assert not leaked & set(group.index_ids) and row["months"] == {}
     assert list(other.window_fact_ids) == [h_ep, h_self]
     verified = await _verify_check(scene, tmp_path)
     scene.write_memorable(
@@ -777,7 +776,7 @@ async def test_k11_changed_evidence_hides_now_and_drops_at_the_run(scene):
     dropped = await scene.index_row("space:G")
 
     assert _turn_parts(before)["memorable"] == [m]
-    assert m not in after.index_ids + after.recent_ids
+    assert m not in after.index_ids
     assert [item["fact_id"] for item in still["memorable"]] == [m]
     assert calls == 0 and dropped["memorable"] == []
     assert m not in dropped["recent"] and dropped["months"] == {}
@@ -825,7 +824,7 @@ def _dream_action(
 
 @pytest.mark.parametrize("operation", ["merge", "synthesize", "recompose"])
 async def test_k12_impression_successor_takes_its_place(scene, monkeypatch, operation):
-    """K12: render shows the successor; the run swaps the ID, keeps ``since``, no call."""
+    """K12: hide the stale ID now. Dream publishes its successor and keeps ``since``."""
     ids = await _seeded(scene, "space:G", 17, keep=(1,))
     x, archived = ids[1], ids[0]
     before = await scene.index_row("space:G")
@@ -846,14 +845,22 @@ async def test_k12_impression_successor_takes_its_place(scene, monkeypatch, oper
     calls, _ = await _run(scene)
     after = await scene.index_row("space:G")
 
-    assert list(shown.memorable_fact_ids) == [successor]
+    assert shown.memorable_fact_ids == ()
+    assert not {successor, x}.intersection(shown.index_fact_ids)
+    published = await scene.render("space:G")
+    assert published.memorable_fact_ids == (successor,)
     assert stale == before
     assert calls == 0
     assert after["memorable"] == [{**before["memorable"][0], "fact_id": successor}]
     assert after["recent"] == before["recent"]
     scene.write_memorable(
         f"K12-{operation}",
-        {"before": before, "render": render_record(shown), "after": after},
+        {
+            "before": before,
+            "unpublished": render_record(shown),
+            "after": after,
+            "published": render_record(published),
+        },
     )
 
 
@@ -990,7 +997,7 @@ async def test_k33_successor_of_an_impression_is_not_a_new_episode(scene):
     z = max(await scene.fact_ids_after(x))
     synthesized = await scene.index_row("space:G")
     synth_calls = len(scene.memorable_requests) - start
-    tail = await scene.render("space:G")
+    published = await scene.render("space:G")
 
     assert owner_set.returncode == 0 and unlocked.returncode == 0, (owner_set, unlocked)
     assert synth_calls == 0
@@ -1000,7 +1007,7 @@ async def test_k33_successor_of_an_impression_is_not_a_new_episode(scene):
         z: since[x],
     }
     assert z not in synthesized["recent"] and synthesized["recent"] == before["recent"]
-    assert z not in tail.recent_fact_ids and list(tail.memorable_fact_ids).count(z) == 1
+    assert z in published.memorable_fact_ids and published.index_fact_ids.count(z) == 1
     # (2) xb is merged into window entry w (smaller ID): w replaces xb, leaves the window.
     w = before["recent"][3]
     scene.facts["w"] = w
@@ -1033,7 +1040,7 @@ async def test_k33_successor_of_an_impression_is_not_a_new_episode(scene):
 
 # ----------------------------------------------------------------------- K15
 async def test_k15_same_night_merge_lists_the_product_once(scene):
-    """K15: a1, a2 written today, synthesized the same night into z: z once, not in the tail."""
+    """K15: a1, a2 written today, synthesized the same night into z: z once in the window."""
     ids = await _fill(scene, "space:G", 3, start="2026-11-01", prefix="g")
     await _run(scene)
     g = await _source(scene, "space:G")
@@ -1049,7 +1056,7 @@ async def test_k15_same_night_merge_lists_the_product_once(scene):
     turn = await scene.episode_turn("A", "今天群里", group="G")
 
     assert row["recent"] == [*ids, z]
-    assert turn.recent_ids == [] and section_ids(turn.index, RECENT_SECTION).count(z) == 1
+    assert section_ids(turn.index, RECENT_SECTION).count(z) == 1
     scene.write_memorable("K15", {"row": row, "turn": turn_record(turn, await scene.contract())})
 
 
@@ -1091,14 +1098,31 @@ async def test_k17_k32_lock_archives_without_calls_unlock_restores(scene):
     ids = await _seeded(scene, "space:G", 16, keep=(0,))
     conversation = scene.conversations["space:G"]
     url = scene.database.url
+    from yuki.memory.episode_selection import set_memorable
+    from yuki.memory.episode_titles import set_episode_title
+
+    original = await scene.render("space:G")
+    await set_memorable(scene.database, conversation, [], TIMEZONE)
+    first_edit = await scene.render("space:G")
+    await set_episode_title(scene.database, ids[3], "群里定下出行日期")
     set_result = await run_cli(
         url, "memory", "episodes", "set", "--conversation", conversation, "--facts", str(ids[3])
     )
-    shown = await run_cli(url, "memory", "episodes", "show", "--conversation", conversation)
+    shown = await run_cli(
+        url, "memory", "episodes", "show", "--conversation", conversation, "--content"
+    )
     locked = await scene.index_row("space:G")
+    preview = await run_cli(url, "memory", "episodes", "render", "--conversation", conversation)
+    assert preview.returncode == 0, preview
+    pending = await scene.render("space:G")
+    assert pending == first_edit == original
+    assert original.index_text in preview.stdout and "群里定下出行日期" not in preview.stdout
     new = await _fill(scene, "space:G", 2, start="2026-10-01", prefix="n")
     calls, _ = await _run(scene)
     moved = await scene.index_row("space:G")
+    published = await scene.render("space:G")
+    assert published.memorable_fact_ids == (ids[3],)
+    assert "群里定下出行日期" in published.index_text
     status_locked = _status_row(await _status(scene), scene.spaces["G"])
     unlock = await run_cli(url, "memory", "episodes", "unlock", "--conversation", conversation)
     await _fill(scene, "space:G", 1, start="2026-10-10", prefix="u")
@@ -1108,6 +1132,7 @@ async def test_k17_k32_lock_archives_without_calls_unlock_restores(scene):
     assert set_result.returncode == 0, set_result
     payload = json.loads(shown.stdout)
     assert payload["locked"] is True
+    assert payload["memorable"][0]["title"] == "群里定下出行日期"
     assert [(item["fact_id"], item["source"]) for item in payload["memorable"]] == [
         (ids[3], "owner")
     ]
@@ -1124,6 +1149,8 @@ async def test_k17_k32_lock_archives_without_calls_unlock_restores(scene):
         "K17",
         {
             "show": payload,
+            "pending": render_record(pending),
+            "published": render_record(published),
             "locked": locked,
             "moved": moved,
             "status": status_locked,
@@ -1143,6 +1170,7 @@ async def test_k18_owner_change_during_the_call_wins(scene, caplog):
     scene.provider.release[pause] = asyncio.Event()
     scene.memorable_responder = scene.choose(lambda pool: pool)
     caplog.set_level(logging.INFO)
+    original = await scene.render("space:G")
     running = asyncio.create_task(scene.advance())
     await scene.provider.wait(pause)
     owner = await run_cli(
@@ -1156,9 +1184,12 @@ async def test_k18_owner_change_during_the_call_wins(scene, caplog):
         str(ids[5]),
     )
     written = await scene.index_row("space:G")
+    pending = await scene.render("space:G")
     scene.provider.release[pause].set()
     await asyncio.wait_for(running, 30)
     kept = await scene.index_row("space:G")
+    published = await scene.render("space:G")
+    assert pending == original and published.memorable_fact_ids == (ids[5],)
     calls, _ = await _run(scene)
 
     assert owner.returncode == 0, owner
@@ -1170,7 +1201,15 @@ async def test_k18_owner_change_during_the_call_wins(scene, caplog):
         for record in caplog.records
     )
     assert calls == 0
-    scene.write_memorable("K18", {"owner_row": written, "after_run": kept})
+    scene.write_memorable(
+        "K18",
+        {
+            "owner_row": written,
+            "after_run": kept,
+            "pending": render_record(pending),
+            "published": render_record(published),
+        },
+    )
 
 
 # ----------------------------------------------------------------------- K19
@@ -1213,7 +1252,9 @@ async def test_k19_first_version_generate_and_apply(scene, tmp_path):
         if item["owner_id"] == scene.persons["A"]:
             item["memorable"] = [a_ids[0]]
     fresh_path.write_text(json.dumps(payload, ensure_ascii=False), "utf-8")
+    original = await scene.render("private:A")
     applied = await run_cli(scene.database.url, "memory", "episodes", "apply", str(fresh_path))
+    pending = await scene.render("private:A")
     group = await scene.index_row("space:G")
     private = await scene.index_row("private:A")
 
@@ -1228,9 +1269,15 @@ async def test_k19_first_version_generate_and_apply(scene, tmp_path):
         (a_ids[0], "owner")
     ]
     assert private["locked"]
+    assert pending == original and pending.memorable_fact_ids == (a_ids[1],)
+    await _run(scene)
+    published = await scene.render("private:A")
+    assert published.memorable_fact_ids == (a_ids[0],)
     scene.write_memorable(
         "K19",
         {
+            "pending": render_record(pending),
+            "published": render_record(published),
             "refused": json.loads(refused.stdout),
             "applied": json.loads(applied.stdout),
             "group": group,
@@ -1241,14 +1288,30 @@ async def test_k19_first_version_generate_and_apply(scene, tmp_path):
 
 # ----------------------------------------------------------------------- K20
 async def test_k20_without_a_row_the_index_is_empty(scene):
-    """K20: unseeded: empty index, tail by the global watermark; the first run builds rows."""
+    """K20: an unseeded audience reads no facts or Dream history until an index exists."""
     from tests.integration.test_memory_episode_index_scale_e2e import business, recorded
+
+    # A completed Dream may have published no episodes in any conversation.
+    await scene.fact(
+        "rule",
+        "A",
+        "聊天时用中文",
+        authority=MemoryAuthority.EXPLICIT,
+        source_type=MemorySourceType.EXPLICIT,
+    )
+    watermark = await scene.advance()
+    check = await run_cli(scene.database.url, "memory", "episodes", "check")
+    assert check.returncode == 0, check
+    report = json.loads(check.stdout)
+    assert report["through_fact_id"] == watermark > 0 and report["rendered"] == []
 
     g = await _source(scene, "space:G")
     g1 = await scene.episode("g1", "G", "群里第一次聚会", title="第一次聚会", evidence=(g,))
     with recorded(scene.database) as statements:
         empty = await scene.render("space:G")
     no_row_count = len(business(statements))
+    for sql, _ in business(statements):
+        assert "memory_dream_runs" not in sql and "memory_facts" not in sql
     calls, _ = await _run(scene)
     built = await scene.render("space:G")
     with recorded(scene.database) as statements:
@@ -1260,14 +1323,15 @@ async def test_k20_without_a_row_the_index_is_empty(scene):
     await _run(scene)
     h_built = await scene.render("space:H")
 
-    assert empty.index_text == "" and list(empty.recent_fact_ids) == [g1]
-    assert calls == 0 and list(built.window_fact_ids) == [g1] and built.recent_fact_ids == ()
-    assert fresh_audience.index_text == "" and list(fresh_audience.recent_fact_ids) == [h1]
+    assert empty.index_text == "" and empty.index_fact_ids == ()
+    assert calls == 0 and list(built.window_fact_ids) == [g1]
+    assert fresh_audience.index_text == "" and fresh_audience.index_fact_ids == ()
     assert list(h_built.window_fact_ids) == [h1]
     assert no_row_count <= row_count + 1
     scene.write_memorable(
         "K20",
         {
+            "empty_check_watermark": report["through_fact_id"],
             "empty": render_record(empty),
             "built": render_record(built),
             "fresh_audience": render_record(fresh_audience),
@@ -1345,7 +1409,7 @@ async def test_k23_forgetting_removes_the_row_and_the_ids(scene):
     assert forgot and "删除" in forgot[0]
     assert pg in before["recent"]
     assert await scene.index_row("private:B") is None
-    assert pg not in turn.index_ids + turn.recent_ids and pg in stale["recent"]
+    assert pg not in turn.index_ids and pg in stale["recent"]
     assert pg not in cleaned["recent"]
     scene.write_memorable(
         "K23",
@@ -1441,14 +1505,14 @@ async def test_k25_disabled_person_hidden_and_not_offered(scene):
     assert pg in enabled_group.window_fact_ids and set(b_ids) <= set(
         enabled_private.window_fact_ids
     )
-    assert pg not in disabled_group.index_ids + disabled_group.recent_ids
+    assert pg not in disabled_group.index_ids
     assert disabled_private.index_text == ""
     assert restored_group == enabled_group and restored_private == enabled_private
     # pg_new (the oldest) leaves the window hidden: not offered, it waits in front.
     assert calls == 1 and pools == [[g_ids[0], g_ids[1]]]
     assert held_group["recent"] == [pg_new, *g_ids[2:], pg, *more]
     assert held_private["recent"] == [pg_new, *b_ids, pg]
-    assert hidden_private.index_text == "" and hidden_private.recent_text == ""
+    assert hidden_private.index_text == "" and hidden_private.index_fact_ids == ()
     assert list(back_group.window_fact_ids) == [*g_ids[2:], pg, *more]
     assert list(back_private.window_fact_ids) == [pg_new, *b_ids, pg]
     # Visible again, the waiting leaver gets its one comparison.
@@ -1469,7 +1533,7 @@ async def test_k25_disabled_person_hidden_and_not_offered(scene):
 
 
 async def test_k25_contested_impression_returns_after_resolution(scene):
-    """K25: a contested impression is hidden and not offered; resolved, it is back."""
+    """K25: contests hide immediately. A resolution returns only at the next publication."""
     ids = await _seeded(scene, "space:G", 16, keep=(0,))
     m = ids[0]
     memories = scene.chat._memories
@@ -1481,7 +1545,10 @@ async def test_k25_contested_impression_returns_after_resolution(scene):
     scene.memorable_responder = scene.choose(lambda pool: pool)
     calls, pools = await _run(scene)
     contested = await scene.index_row("space:G")
+    before_resolution = await scene.render("space:G")
     await memories.resolve_conflicts(m, (), actor_user_id="10001")
+    pending = await scene.render("space:G")
+    await _run(scene)
     resolved = await scene.render("space:G")
 
     assert m not in _shown(hidden)
@@ -1489,11 +1556,19 @@ async def test_k25_contested_impression_returns_after_resolution(scene):
     assert calls == 1 and pools == [[ids[1]]]
     assert [item["fact_id"] for item in contested["memorable"]] == [m, ids[1]]
     assert contested["memorable"][0] == kept["memorable"][0]
+    assert m not in _shown(pending)
+    assert pending == before_resolution
     assert list(resolved.memorable_fact_ids) == [m, ids[1]]
     assert list(resolved.window_fact_ids) == [*ids[2:], n]
     scene.write_memorable(
         "K25-contested",
-        {"kept": kept, "contested": contested, "resolved": render_record(resolved)},
+        {
+            "kept": kept,
+            "contested": contested,
+            "before_resolution": render_record(before_resolution),
+            "pending": render_record(pending),
+            "resolved": render_record(resolved),
+        },
     )
 
 
@@ -1586,7 +1661,7 @@ async def test_k29_row_read_failure_keeps_the_turn(scene, monkeypatch, caplog):
     async def broken(*args, **kwargs):
         raise RuntimeError("episode index row read failed")
 
-    monkeypatch.setattr(episode_index, "load_index_row", broken)
+    monkeypatch.setattr(episode_index.EpisodeIndex, "render_conversation", broken)
     caplog.set_level(logging.DEBUG)
     from yuki.domain.messages import ChatResponse
 
@@ -1594,7 +1669,7 @@ async def test_k29_row_read_failure_keeps_the_turn(scene, monkeypatch, caplog):
     turn = await scene.episode_turn("A", "目录读取出错也要回复")
 
     assert healthy.index and healthy.resident
-    assert turn.index == "" and turn.recent == "" and turn.resident == healthy.resident
+    assert turn.index == "" and turn.resident == healthy.resident
     assert turn.result.reason == "chat"
     assert any("memory_episode_index_render_failed" in r.getMessage() for r in caplog.records)
     scene.write_memorable(
@@ -1632,7 +1707,7 @@ async def test_k30_last_year_dates_and_untitled_lines(scene):
         ],
     )
     saved = replies[0]["fact_id"]
-    tail = await scene.render("private:A")
+    unpublished = await scene.render("private:A")
     await _run(scene)
     group = await scene.episode_turn("A", "群里的长期印象", group="G")
     private = await scene.render("private:A")
@@ -1640,15 +1715,15 @@ async def test_k30_last_year_dates_and_untitled_lines(scene):
     expected_day = "2025-12-31" if as_of_year != 2025 else "12-31"
 
     assert f"- {expected_day} 一起跨年（fact:{last_year}）" in group.index.split("\n")
-    assert f"- {local_day()} {UNTITLED}（fact:{saved}）" in item_lines(tail.recent_text)
+    assert saved not in unpublished.index_fact_ids
     assert f"- {local_day()} {UNTITLED}（fact:{saved}）" in item_lines(private.index_text)
     scene.write_memorable(
         "K30",
         {
             "group": turn_record(group, await scene.contract()),
-            "tail": render_record(tail),
+            "before_dream": render_record(unpublished),
             "private": render_record(private),
-            "save_turn_tail": saved_turn.recent_ids,
+            "save_turn": turn_record(saved_turn, await scene.contract()),
         },
     )
 
@@ -1763,3 +1838,33 @@ async def test_k31_upgrade_drops_last_injected_at_and_downgrade_restores_it(
 def _rows(path: Path, sql: str) -> list[tuple]:
     with sqlite3.connect(path) as connection:
         return connection.execute(sql).fetchall()
+
+
+async def test_k34_new_selection_stays_out_of_the_prompt_until_finalization(scene, monkeypatch):
+    """The worker has committed a new row, but Main still sees the previous publication."""
+    original = await _seeded(scene, "private:A", 2)
+    published = await scene.render("private:A")
+    new = await _fill(scene, "private:A", 1, start="2026-10-01", prefix="fresh")
+    repository = scene.dream().repository
+    finalize = repository.finalize_run
+    during = []
+
+    async def observe(public_id):
+        row = await scene.index_row("private:A")
+        assert row["recent"] == [*original, *new]
+        during.append(await scene.render("private:A"))
+        return await finalize(public_id)
+
+    monkeypatch.setattr(repository, "finalize_run", observe)
+    await scene.advance()
+    after = await scene.render("private:A")
+    assert during == [published]
+    assert list(after.window_fact_ids) == [*original, *new]
+    scene.write_memorable(
+        "K34",
+        {
+            "before": render_record(published),
+            "during": render_record(during[0]),
+            "after": render_record(after),
+        },
+    )

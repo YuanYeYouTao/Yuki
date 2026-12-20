@@ -736,6 +736,7 @@ async def test_cli_check_reports_failed_ids_and_successors(scene):
         reason="首版",
         expected_version=0,
     )
+    await scene.publish_profiles()
     clean = await _cli(scene, "check")
     assert await memories.invalidate_fact(
         y, reason=MemoryInvalidationReason.USER_RETRACTED, actor_user_id="10002"

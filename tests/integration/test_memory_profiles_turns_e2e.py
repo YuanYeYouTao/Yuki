@@ -29,7 +29,7 @@ Failure cases are the §13 list, written before the implementation:
   H7     an entry with one failing ID still renders, or the other entries change;
   H8/H24 cleanup leaves failing entries, calls a model, skips locked profiles, or a locked
          profile gets a model call;
-  H9     a superseded ID breaks the entry instead of mapping to the successor;
+  H9     a superseded ID keeps rendering before Dream or cleanup misses the successor;
   H10/H11 eleven entries, 41 characters, an unknown alias, empty facts, a duplicate alias,
          a ``ref_N`` citation, an unknown section, a newline or an empty reason is stored
          (or not recorded as an attempt with its code); a schema-invalid output is voided
@@ -44,7 +44,7 @@ Failure cases are the §13 list, written before the implementation:
          not maintained; the private call runs before the public one or misses the new
          public entries as reference;
   H19    a merged person renders twice, misses the old ID, or the root is not due;
-  H20    a forgotten person still renders in a group;
+  H20    a forgotten person still renders or remains on a saved group list;
   H27    the per-run cap is ignored, or a voiding profile keeps the queue head;
   H29    a profile change moves the recovery contract hash or reaches a compact checkpoint
          or the current message;
@@ -90,7 +90,7 @@ from yuki.memory.enums import (
     MemorySourceType,
 )
 from yuki.memory.models import MemoryEvidenceCreate
-from yuki.persistence.models import MemoryEvidenceModel, MemoryFactModel
+from yuki.persistence.models import MemoryEvidenceModel, MemoryFactModel, MemoryPromptMembersModel
 from yuki.time.formatting import stored_utc
 
 EXPLICIT = {"source_type": MemorySourceType.EXPLICIT, "authority": MemoryAuthority.EXPLICIT}
@@ -338,6 +338,8 @@ async def test_h07_h08_h09_h24_failing_ids_render_cleanup_and_lock(scene):
         expected_version=0,
     )
     await store.replace_dream_members({scene.spaces["G"]: (person,)}, dream_run_public_id="seed")
+    await scene.publish_profiles()
+    await scene.event("space:G", "B", "早上好")
     before = await scene.turn("A", "第一轮", group="G")
     assert await scene.chat._memories.invalidate_fact(
         x, reason=MemoryInvalidationReason.USER_RETRACTED, actor_user_id="10002"
@@ -361,16 +363,19 @@ async def test_h07_h08_h09_h24_failing_ids_render_cleanup_and_lock(scene):
         f"- 作息规律（fact:{w}）",
     ]
     assert profile_blocks(after.segment)[MEMBERS_TITLE] == [lines[0], lines[2], lines[3]]
-    assert (
-        profile_blocks(mapped.segment)[MEMBERS_TITLE][1] == f"- 周末打羽毛球（fact:{successor.id}）"
-    )
+    # Recheck the referenced facts immediately, but a new ID only enters at Dream.
+    assert profile_blocks(mapped.segment)[MEMBERS_TITLE] == [lines[0], lines[3]]
     assert run.status.value == "completed"
     assert scene.profile_requests == []
     assert [item.source for item in history] == ["owner", "program"]
     assert [entry.fact_ids for entry in history[1].entries] == [(successor.id,), (w,)]
     assert f"fact {x}" in history[1].reason and f"{z}->{successor.id}" in history[1].reason
     assert (await store.load(person, "public")).locked
-    assert profile_blocks(final.segment) == profile_blocks(mapped.segment)
+    assert profile_blocks(final.segment)[MEMBERS_TITLE] == [
+        lines[0],
+        f"- 周末打羽毛球（fact:{successor.id}）",
+        lines[3],
+    ]
     contract = await scene.contract()
     scene.write(
         "H07-H08-H09-H24-cleanup",
@@ -697,14 +702,23 @@ async def test_h19_h20_merge_renders_by_root_and_forget_removes(scene):
     await store.replace_dream_members(
         {scene.spaces["G"]: (persons["B"], persons["B2"])}, dream_run_public_id="seed"
     )
+    await scene.publish_profiles()
+    await scene.event("private:B2", "B2", "在吗")
     async with scene.database.immediate_session() as writer:
         await merge_persons(writer, persons["B2"], persons["B"])
     due_before = await scene.dream().selection.pending()
+    await store.pin_members(scene.spaces["G"], (persons["C"],))
     group_turn = await scene.turn("A", "合并后", group="G")
     old_account = await scene.turn("B2", "合并后 B′ 的账号", person="B")
     tables = await scene.profile_tables(tie_free=True)
     forgot = await scene.command("B", "/ai forgetme")
     forgotten = await scene.turn("A", "遗忘后", group="G")
+    async with scene.database.read_session() as reader:
+        pending = await reader.get(MemoryPromptMembersModel, scene.spaces["G"])
+        assert pending is not None
+        saved_ids = json.loads(pending.person_ids_json)
+    assert saved_ids == []
+    assert (await store.members(scene.spaces["G"])).person_ids == (persons["C"],)
 
     lines = profile_blocks(group_turn.segment)[MEMBERS_TITLE]
     assert len(lines) == 2
@@ -727,6 +741,7 @@ async def test_h19_h20_merge_renders_by_root_and_forget_removes(scene):
             "group_after_merge": _record(group_turn, contract),
             "old_account_private": _record(old_account, contract),
             "group_after_forget": _record(forgotten, contract),
+            "published_members_after_forget": saved_ids,
             "tables_after_merge": tables,
         },
     )
@@ -902,6 +917,7 @@ async def test_h29_profiles_stay_out_of_contract_compact_and_current_message(sce
         reason="首版",
         expected_version=0,
     )
+    await scene.publish_profiles()
     after = await scene.contract()
     for index in range(6):
         await scene.event("private:B", "B", f"较早的聊天 {index}：" + "讨论练琴计划。" * 40)
@@ -1054,4 +1070,119 @@ async def test_h33_h35_owner_change_during_call_and_lock(scene, caplog):
             "locked_calls": locked_calls,
             "tables": await scene.profile_tables(tie_free=True),
         },
+    )
+
+
+async def test_profile_and_roster_publication_wait_for_dream(scene):
+    """Working versions are immediately editable. The prompt keeps the last publication."""
+    from yuki.memory.profile_admin import render_check
+
+    store = scene.profiles
+    b, c, space = scene.persons["B"], scene.persons["C"], scene.spaces["G"]
+    g1 = await scene.event("space:G", "B", "周末去爬山", key="g1")
+    g2 = await scene.event("space:G", "C", "下班去游泳", key="g2")
+    hike = await scene.fact("hike", "B", "周末去爬山", evidence=(g1,))
+    swim = await scene.fact("swim", "C", "下班去游泳", evidence=(g2,))
+    # Even facts published before the first edit must not expose fresh profile text.
+    await scene.publish_profiles()
+
+    async def edit(person, text, fact, expected):
+        await store.commit(
+            person,
+            "public",
+            (scene.entry(text, fact),),
+            source="owner",
+            reason="修订",
+            expected_version=expected,
+            lock=True,
+        )
+
+    async def prompts():
+        private = await scene.turn("B", "最近怎么样")
+        group = await scene.turn("A", "群里最近怎么样", group="G")
+        return {"private": private.segment, "group": group.segment}
+
+    await edit(b, "周末去爬山", hike, 0)
+    await edit(c, "下班去游泳", swim, 0)
+    await store.pin_members(space, (b,))
+    first = await prompts()
+    assert PUBLIC_TITLE not in first["private"]
+    assert MEMBERS_TITLE not in first["group"]
+    await scene.publish_profiles()
+    published = await prompts()
+    assert all("周末去爬山" in text for text in published.values())
+    await edit(b, "平时喜欢爬山", hike, 1)
+    await edit(b, "周末常去登山", hike, 2)
+    await store.pin_members(space, (c, b))
+    await store.pin_members(space, (c,))
+    assert (await store.load(b, "public")).current_version == 3
+    assert (await store.members(space)).person_ids == (c,)
+    pending = await prompts()
+    assert pending == published
+    checks = await render_check(scene.database)
+    assert any(check.owner_id == space for check in checks)
+    assert all(not check.violations for check in checks)
+    await scene.harness.private_users.set_enabled(b, False)
+    disabled = await scene.turn("A", "还有谁", group="G")
+    assert MEMBERS_TITLE not in disabled.segment
+    await scene.harness.private_users.set_enabled(b, True)
+    await scene.dream_run()
+    final = await prompts()
+    assert "周末常去登山" in final["private"]
+    assert "下班去游泳" in final["group"]
+    assert "周末常去登山" not in final["group"]
+    scene.write(
+        "profile-roster-publication",
+        {
+            "first": first,
+            "published": published,
+            "pending": pending,
+            "disabled": disabled.segment,
+            "next_dream": final,
+        },
+    )
+
+
+async def test_resolved_profile_fact_returns_only_after_dream(scene):
+    """Contesting a citation hides it now. Clearing it cannot republish it mid-day."""
+    memories, store, b = scene.chat._memories, scene.profiles, scene.persons["B"]
+    event = await scene.event("space:G", "B", "平时画画，周末去爬山")
+    draw = await scene.fact("draw", "B", "平时画画", evidence=(event,))
+    hike = await scene.fact("hike", "B", "周末去爬山", evidence=(event,))
+    await store.commit(
+        b,
+        "public",
+        (scene.entry("平时画画", draw), scene.entry("周末去爬山", hike)),
+        topics=(scene.entry("登山路线", hike),),
+        source="owner",
+        reason="首版",
+        expected_version=0,
+        lock=True,
+    )
+    await store.pin_members(scene.spaces["G"], (b,))
+    await scene.publish_profiles()
+
+    async def prompts():
+        private = await scene.turn("B", "在吗")
+        group = await scene.turn("A", "大家好", group="G")
+        return {"private": private.segment, "group": group.segment}
+
+    published = await prompts()
+    assert all("周末去爬山" in text and "登山路线" in text for text in published.values())
+    assert await memories.contest_fact(hike, reason_code="profile_e2e", actor_user_id="10001")
+    hidden = await prompts()
+    assert all(
+        "平时画画" in text and "周末去爬山" not in text and "登山路线" not in text
+        for text in hidden.values()
+    )
+    await memories.resolve_conflicts(hike, (), actor_user_id="10001")
+    assert hike in (await store.available(b, "public")).fact_ids
+    resolved = await prompts()
+    assert resolved == hidden
+    await scene.dream_run()
+    restored = await prompts()
+    assert restored == published
+    scene.write(
+        "profile-resolved-after-dream",
+        {"published": published, "contested": hidden, "resolved": resolved, "next_dream": restored},
     )

@@ -42,6 +42,7 @@ from yuki.http_environment import load_http_environment
 from yuki.identity.routing import PresenceRouter
 from yuki.memory.episode_index import (
     EpisodeIndex,
+    _watermark,
     conversation_owner,
     load_episodes,
     load_index_row,
@@ -366,10 +367,10 @@ def _add_episodes_parser(
 ) -> None:
     episodes = commands.add_parser(
         "episodes",
-        help="经历目录：渲染、检查、长期印象查看/改写/锁定、首版生成与写入、标题、状态",
+        help="经历目录和标题的管理修改立即保存，Dream 收尾时发布到主对话",
     )
     episode_commands = episodes.add_subparsers(dest="episodes_command", required=True)
-    render = episode_commands.add_parser("render", help="打印该会话此刻的经历目录与今日新经历")
+    render = episode_commands.add_parser("render", help="打印该会话已发布的经历目录")
     render.add_argument("--conversation", required=True)
     check = episode_commands.add_parser(
         "check", help="对全部会话做两次只读渲染，输出列出的 fact ID 与不稳定的会话"
@@ -917,13 +918,10 @@ async def _episodes_command(settings: Settings, args: argparse.Namespace) -> int
         if action == "render":
             rendered = await episodes.render_conversation(str(args.conversation))
             print(rendered.index_text)
-            print()
-            print(rendered.recent_text)
             payload = {
                 "memorable_fact_ids": list(rendered.memorable_fact_ids),
                 "window_fact_ids": list(rendered.window_fact_ids),
                 "index_fact_ids": list(rendered.index_fact_ids),
-                "recent_fact_ids": list(rendered.recent_fact_ids),
                 "through_fact_id": rendered.through_fact_id,
             }
         elif action == "check":
@@ -1389,14 +1387,14 @@ async def _episodes_check(database: Database, episodes: EpisodeIndex) -> dict[st
     conversations = await _conversation_rows(database)
     rendered: list[dict[str, object]] = []
     unstable: list[str] = []
-    through = 0
+    async with database.read_session() as session:
+        watermark = await _watermark(session)
     for conversation_id, kind, person_id, space_id in conversations:
         first = await episodes.render_conversation(conversation_id)
         second = await episodes.render_conversation(conversation_id)
-        through = first.through_fact_id
         if first != second:
             unstable.append(conversation_id)
-        if first.index_fact_ids or first.recent_fact_ids:
+        if first.index_fact_ids:
             rendered.append(
                 {
                     "conversation_id": conversation_id,
@@ -1404,12 +1402,11 @@ async def _episodes_check(database: Database, episodes: EpisodeIndex) -> dict[st
                     "person_id": person_id,
                     "space_id": space_id,
                     "index_fact_ids": list(first.index_fact_ids),
-                    "recent_fact_ids": list(first.recent_fact_ids),
                 }
             )
     return {
         "conversations": len(conversations),
-        "through_fact_id": through,
+        "through_fact_id": watermark.through_fact_id,
         "with_episodes": len(rendered),
         "unstable": unstable,
         "rendered": rendered,

@@ -6,9 +6,8 @@ core set and SELF principles. Person core sets were replaced by person profiles
 (layered memory P4, ``memory.profiles``). Private-origin facts never render outside
 the private chat they came from.
 
-Rendering reads in one session, never calls a model and never writes. Every
-filter is re-applied at render time, so stored core sets never need syncing
-when facts change.
+Rendering reads the latest Dream publication in one session, without a model
+call or writes. Check visibility and validity again even for published facts.
 
 The evidence classification below (``evidence_origins`` and the per-row predicates) is
 shared with the episode index and with the evidence of ``search_memory(fact_id)``
@@ -23,7 +22,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, null, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -33,15 +32,18 @@ from yuki.identity.person_identity import person_family_condition, person_root_i
 from yuki.memory.dream.db_models import (
     MemoryDreamOperationModel,
     MemoryDreamOperationSourceModel,
+    MemoryDreamRunModel,
 )
 from yuki.persistence.database import Database
 from yuki.persistence.models import (
     ChatEventModel,
     MemoryEvidenceModel,
     MemoryFactModel,
+    MemoryFactStateEventModel,
     MemoryResidentSetModel,
     MemoryToolReceiptModel,
 )
+from yuki.persistence.unit_of_work import optional_session
 
 if TYPE_CHECKING:
     from yuki.memory.profiles import RenderedProfile
@@ -110,6 +112,7 @@ class _Fact:
     visibility_type: str | None
     visibility_root: str | None
     visibility_space_id: str | None
+    held_slot: bool
 
     def owned_by(self, owner: ResidentOwner) -> bool:
         if owner.kind == "space":
@@ -206,20 +209,22 @@ class ResidentMemory:
     """Render resident segments and read/write the per-owner core sets."""
 
     def __init__(self, database: Database) -> None:
-        self._database = database
+        self.database = database
 
     async def render(self, audience: ResidentAudience) -> ResidentRender:
-        async with self._database.read_session() as session:
+        async with self.database.read_session() as session:
             return await self._render(session, audience)
 
-    async def render_conversation(self, conversation_id: str) -> ResidentRender:
-        async with self._database.read_session() as session:
+    async def render_conversation(
+        self, conversation_id: str, *, session: AsyncSession | None = None
+    ) -> ResidentRender:
+        async with optional_session(self.database, session, write=False) as session:
             return await self._render(
                 session, await conversation_audience(session, conversation_id)
             )
 
     async def load_set(self, owner: ResidentOwner) -> ResidentSet | None:
-        async with self._database.read_session() as session:
+        async with self.database.read_session() as session:
             owner = await _resolve_owner(session, owner)
             row = await session.scalar(_set_statement(owner))
         return None if row is None else _resident_set(owner, row)
@@ -228,7 +233,7 @@ class ResidentMemory:
         self, owner: ResidentOwner, *, after_fact_id: int = 0
     ) -> tuple[int, ...]:
         """Facts the selection step may choose for ``owner``, ascending by ID."""
-        async with self._database.read_session() as session:
+        async with self.database.read_session() as session:
             owner = await _resolve_owner(session, owner)
             facts = await load_facts(
                 session, _owner_filter(owner), MemoryFactModel.id > after_fact_id
@@ -254,7 +259,7 @@ class ResidentMemory:
             raise ResidentValidationError(f"at most {MAX_RESIDENT_SET} facts per owner")
         if len(set(wanted)) != len(wanted):
             raise ResidentValidationError("duplicate fact IDs")
-        async with self._database.read_session() as session:
+        async with self.database.read_session() as session:
             owner = await _resolve_owner(session, owner)
             facts = await load_facts(session, MemoryFactModel.id.in_(wanted))
         invalid = [
@@ -269,7 +274,7 @@ class ResidentMemory:
                 "facts not eligible for this owner: " + ",".join(map(str, invalid))
             )
         now = datetime.now(UTC)
-        async with self._database.immediate_session() as session:
+        async with self.database.immediate_session() as session:
             row = await session.scalar(_set_statement(owner))
             if row is None:
                 row = MemoryResidentSetModel(
@@ -286,6 +291,8 @@ class ResidentMemory:
                 # The owner locked this set while the selection's model call ran.
                 raise ResidentValidationError("resident_set_locked_by_owner")
             if tuple(json.loads(row.fact_ids_json)) != wanted:
+                if row.prompt_before_json is None:
+                    row.prompt_before_json = row.fact_ids_json
                 row.fact_ids_json = json.dumps(list(wanted))
                 row.revision += 1
             if considered_through_fact_id is not None:
@@ -308,21 +315,28 @@ class ResidentMemory:
         lists: dict[str, tuple[int, ...]] = {"person": ()}
         for item in (owner, self_owner) if owner.kind == "space" else (self_owner,):
             row = await session.scalar(_set_statement(item))
-            lists[item.kind] = () if row is None else tuple(json.loads(row.fact_ids_json))
+            if row is None:
+                lists[item.kind] = ()
+            else:
+                lists[item.kind] = tuple(json.loads(row.prompt_before_json or row.fact_ids_json))
         explicit: dict[int, _Fact] = {}
         if owner.kind == "person":
             explicit = await load_facts(
                 session,
                 _owner_filter(owner),
+                _publication_boundary().is_not(None),
                 or_(
                     MemoryFactModel.source_type == "explicit",
                     MemoryFactModel.authority == "explicit",
                 ),
+                explicit_slots=True,
             )
-        listed, current = await resolve_listed(session, (*lists[owner.kind], *lists["self"]))
+        listed, current = await resolve_listed(
+            session, (*lists[owner.kind], *lists["self"]), published_only=True
+        )
         facts = {**listed, **explicit}
         origins = await evidence_origins(
-            session, (fact.id for fact in facts.values() if fact.eligible and fact.active)
+            session, (fact.id for fact in facts.values() if fact.eligible or fact.held_slot)
         )
 
         def visible(fact: _Fact) -> bool:
@@ -358,12 +372,14 @@ class ResidentMemory:
         sections: list[tuple[str, list[_Fact], int, str]] = []
         omitted = 0
         if owner.kind == "person":
-            eligible_explicit = [
+            slots = [
                 fact
                 for fact in sorted(explicit.values(), key=lambda item: item.id)
-                if fact.eligible and visible(fact)
+                if (fact.eligible or fact.held_slot) and visible(fact)
             ]
-            omitted = max(0, len(eligible_explicit) - MAX_RESIDENT_EXPLICIT)
+            # Remove retractions without moving overflow into their places.
+            eligible_explicit = [fact for fact in slots[:MAX_RESIDENT_EXPLICIT] if fact.eligible]
+            omitted = sum(fact.eligible for fact in slots[MAX_RESIDENT_EXPLICIT:])
             note = f"（另有 {omitted} 条明确记忆未常驻，可用 search_memory 查）" if omitted else ""
             sections.append(
                 ("[对方明确要求记住的]", eligible_explicit, MAX_RESIDENT_EXPLICIT, note)
@@ -457,18 +473,51 @@ def _owner_filter(owner: ResidentOwner) -> Any:
     return fact.scope_type == "self"
 
 
-async def load_facts(session: AsyncSession, *conditions: Any) -> dict[int, _Fact]:
+def _publication_boundary() -> Any:
+    return select(func.max(MemoryDreamRunModel.published_state_event_id)).scalar_subquery()
+
+
+def _explicit_slot_before_change() -> Any:
+    """The first change after Dream records whether this fact occupied a slot.
+
+    No change yields NULL. Creation has no previous active state, so a new
+    fact cannot reserve a place or contribute to the omitted count.
+    """
+    event = MemoryFactStateEventModel
+    was_active = and_(event.from_status == "active", event.from_conflict_state == "clear")
+    return (
+        select(case((was_active, True), else_=False))
+        .where(
+            event.fact_id == MemoryFactModel.id,
+            event.id > _publication_boundary(),
+            event.action != "confirmed",
+        )
+        .order_by(event.id)
+        .limit(1)
+        .scalar_subquery()
+    )
+
+
+async def load_facts(
+    session: AsyncSession, *conditions: Any, explicit_slots: bool = False
+) -> dict[int, _Fact]:
     """Fetch facts with person roots and the common resident conditions evaluated in SQL."""
     fact = MemoryFactModel
     subject = aliased(CanonicalPersonModel)
     subject_root = aliased(CanonicalPersonModel)
     visible = aliased(CanonicalPersonModel)
     subject_root_id = func.coalesce(subject.merged_into_person_id, subject.id)
+    previous = _explicit_slot_before_change() if explicit_slots else null()
+    now = datetime.now(UTC)
+    # Expiration hides the text immediately but does not advance overflow.
+    as_of = (
+        select(func.max(MemoryDreamRunModel.published_at)).scalar_subquery()
+        if explicit_slots
+        else now
+    )
     eligible = and_(
-        fact.status == "active",
-        fact.conflict_state == "clear",
         fact.review_state != "quarantined",
-        or_(fact.valid_until.is_(None), fact.valid_until > datetime.now(UTC)),
+        or_(fact.valid_until.is_(None), fact.valid_until > as_of),
         fact.kind.in_(("fact", "preference")),
         or_(
             fact.scope_type.in_(("group", "self")),
@@ -486,6 +535,9 @@ async def load_facts(session: AsyncSession, *conditions: Any) -> dict[int, _Fact
             fact.content,
             or_(fact.source_type == "explicit", fact.authority == "explicit").label("explicit"),
             (fact.status == "active").label("active"),
+            and_(fact.status == "active", fact.conflict_state == "clear").label("available"),
+            or_(fact.valid_until.is_(None), fact.valid_until > now).label("unexpired"),
+            previous.label("previous"),
             case((eligible, True), else_=False).label("eligible"),
             subject_root_id.label("subject_root"),
             fact.canonical_subject_space_id,
@@ -506,7 +558,17 @@ async def load_facts(session: AsyncSession, *conditions: Any) -> dict[int, _Fact
             content=row.content,
             explicit=bool(row.explicit),
             active=bool(row.active),
-            eligible=bool(row.eligible),
+            eligible=bool(
+                row.eligible and row.available and row.unexpired and row.previous is None
+            ),
+            held_slot=bool(
+                row.eligible
+                and (
+                    row.previous
+                    if row.previous is not None
+                    else row.available and not row.unexpired
+                )
+            ),
             subject_root=row.subject_root,
             subject_space_id=row.canonical_subject_space_id,
             visibility_type=row.visibility_type,
@@ -517,8 +579,29 @@ async def load_facts(session: AsyncSession, *conditions: Any) -> dict[int, _Fact
     }
 
 
+def published_fact() -> Any:
+    """Publish the status of a fact and its successor link together.
+
+    A merge can point to an old, already published fact. Check the source
+    as well as the destination. Confirmations only add evidence, which the
+    visibility checks always read live.
+    """
+    event = MemoryFactStateEventModel
+    changed = (
+        select(func.max(event.id))
+        .where(
+            event.fact_id == MemoryFactModel.id,
+            event.action != "confirmed",
+        )
+        .scalar_subquery()
+    )
+    # Imported facts may predate the audit ledger. Nothing is published
+    # until a Dream has closed (through is NULL until then).
+    return func.coalesce(changed, 0) <= _publication_boundary()
+
+
 async def resolve_listed(
-    session: AsyncSession, listed: tuple[int, ...]
+    session: AsyncSession, listed: tuple[int, ...], *, published_only: bool = False
 ) -> tuple[dict[int, _Fact], dict[int, int]]:
     """Map each listed ID to its current active fact, walking successors set by set.
 
@@ -526,7 +609,8 @@ async def resolve_listed(
     the newest committed Dream operation output that consumed it. IDs without an
     active end of chain are absent from the returned mapping.
     """
-    facts = await load_facts(session, MemoryFactModel.id.in_(set(listed)))
+    conditions = (published_fact(),) if published_only else ()
+    facts = await load_facts(session, MemoryFactModel.id.in_(set(listed)), *conditions)
     resolved: dict[int, int] = {}
     frontier: dict[int, int] = {}
     walked: dict[int, set[int]] = {}
@@ -543,11 +627,11 @@ async def resolve_listed(
         }
         unseen = set(following.values()) - facts.keys()
         if unseen:
-            facts.update(await load_facts(session, MemoryFactModel.id.in_(unseen)))
+            facts.update(await load_facts(session, MemoryFactModel.id.in_(unseen), *conditions))
         advanced: dict[int, int] = {}
         for origin, at in frontier.items():
             nxt = following.get(at)
-            if nxt is None or nxt in walked[origin]:
+            if nxt not in facts or nxt in walked[origin]:
                 continue
             walked[origin].add(nxt)
             if facts[nxt].active:

@@ -4,8 +4,9 @@ New episodes get their title from the model call that writes them. Episodes writ
 before titles existed are backfilled once by the owner: a Dream recompose output
 takes its stored ``focus``; the rest go to the ``memory_dream`` model route in
 batches bounded by ``memory_dream_max_input_characters``. Model output may only
-name refs of its own batch. Writes touch ``title`` alone, in one short transaction
-per batch, never ``updated_at`` (part of Dream's fact signature) or the body.
+name refs of its own batch. The first edit preserves the published title until
+Dream finishes. Neither ``updated_at`` (part of Dream's fact signature) nor the
+body changes.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select, update
+from sqlalchemy import Update, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.concurrency import ConcurrencyManager
@@ -173,14 +174,24 @@ class EpisodeTitles:
         async with self._database.immediate_session() as session:
             for item in items:
                 await session.execute(
-                    update(MemoryFactModel)
-                    .where(MemoryFactModel.id == item.fact_id, MemoryFactModel.title.is_(None))
-                    .values(title=item.title)
+                    _title_update(item.fact_id, item.title).where(MemoryFactModel.title.is_(None))
                 )
 
 
+def _title_update(fact_id: int, title: str) -> Update:
+    """SQL NULL means published, the empty string preserves a missing title."""
+    fact = MemoryFactModel
+    return (
+        update(fact)
+        .where(fact.id == fact_id)
+        .values(
+            title=title, prompt_before_title=func.coalesce(fact.prompt_before_title, fact.title, "")
+        )
+    )
+
+
 async def set_episode_title(database: Database, fact_id: int, text: str) -> None:
-    """The owner rewrites one episode's title (no other column changes)."""
+    """The owner rewrites one episode's title for the next Dream publication."""
     if not text.strip():
         raise EpisodeTitleRejected("empty_title")
     async with database.read_session() as session:
@@ -191,7 +202,7 @@ async def set_episode_title(database: Database, fact_id: int, text: str) -> None
         raise EpisodeTitleRejected(f"fact {fact_id} is not an episode")
     async with database.immediate_session() as session:
         await session.execute(
-            update(MemoryFactModel).where(MemoryFactModel.id == fact_id).values(title=text)
+            _title_update(fact_id, text).where(MemoryFactModel.title.is_distinct_from(text))
         )
 
 

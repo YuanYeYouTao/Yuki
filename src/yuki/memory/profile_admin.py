@@ -48,6 +48,7 @@ from yuki.memory.profiles import (
     ProfileStore,
     ProfileValidationError,
     RenderedProfile,
+    published_member_roots,
     validate_entries,
     validate_topics,
 )
@@ -55,7 +56,6 @@ from yuki.memory.resident import ResidentMemory
 from yuki.model_runtime.executor import ModelExecutor
 from yuki.model_runtime.structured import StructuredTaskRunner
 from yuki.persistence.database import Database
-from yuki.persistence.models import MemorySpaceMemberModel
 
 # ---------------------------------------------------------------- window (§5)
 
@@ -491,7 +491,6 @@ async def render_check(database: Database) -> tuple[RenderedConversation, ...]:
     profile are left out."""
     resident = ResidentMemory(database)
     conversation, person = CanonicalConversationModel, aliased(CanonicalPersonModel)
-    member, listed_person = MemorySpaceMemberModel, aliased(CanonicalPersonModel)
     async with database.read_session() as session:
         rows = (
             await session.execute(
@@ -507,12 +506,7 @@ async def render_check(database: Database) -> tuple[RenderedConversation, ...]:
             )
         ).all()
         listed: dict[str, set[str]] = {}
-        for space_id, root in await session.execute(
-            select(
-                member.space_id,
-                func.coalesce(listed_person.merged_into_person_id, listed_person.id),
-            ).join(listed_person, listed_person.id == member.person_id)
-        ):
+        for space_id, root in await session.execute(published_member_roots()):
             listed.setdefault(str(space_id), set()).add(str(root))
     rendered: list[RenderedConversation] = []
     for row in rows:

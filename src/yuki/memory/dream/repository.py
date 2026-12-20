@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from sqlalchemy import Table, func, or_, select, update
+from sqlalchemy import Table, delete, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -59,8 +59,13 @@ from yuki.persistence.database import Database
 from yuki.persistence.models import (
     ChatEventModel,
     MemoryEmbeddingModel,
+    MemoryEpisodeIndexModel,
     MemoryEvidenceModel,
     MemoryFactModel,
+    MemoryFactStateEventModel,
+    MemoryProfileModel,
+    MemoryPromptMembersModel,
+    MemoryResidentSetModel,
     MemoryToolReceiptModel,
 )
 from yuki.persistence.unit_of_work import optional_session
@@ -868,7 +873,6 @@ class DreamRepository:
                 run.updated_at = now
 
     async def finalize_run(self, public_id: str) -> DreamRun | None:
-        now = datetime.now(UTC)
         async with self.database.immediate_session() as session:
             row = await session.scalar(
                 select(MemoryDreamRunModel).where(MemoryDreamRunModel.public_id == public_id)
@@ -895,7 +899,29 @@ class DreamRepository:
                     ).where(cluster.run_id == row.id)
                 )
             ).one()
-            if not pending:
+            if not pending and row.status == DreamRunStatus.RUNNING.value:
+                # Only a real finalization publishes newly recorded facts. The
+                # immutable audit sequence covers late evidence and Dream's own
+                # outputs, even on an empty plan. A duplicate finalizer does nothing.
+                # Expiry can happen without a state transition. Keep the
+                # publication time even if a retry resets completed_at.
+                now = datetime.now(UTC)
+                row.published_at = now
+                row.published_state_event_id = (
+                    await session.scalar(select(func.max(MemoryFactStateEventModel.id))) or 0
+                )
+                # Reveal the prepared selections together. These predicates
+                # cover only edited rows (partial indexes), not fact history.
+                for column in (
+                    MemoryResidentSetModel.prompt_before_json,
+                    MemoryProfileModel.prompt_before_version,
+                    MemoryEpisodeIndexModel.prompt_before_json,
+                    MemoryFactModel.prompt_before_title,
+                ):
+                    await session.execute(
+                        update(column.class_).where(column.is_not(None)).values({column: None})
+                    )
+                await session.execute(delete(MemoryPromptMembersModel))
                 row.status = (
                     DreamRunStatus.PARTIAL_FAILED.value
                     if failed

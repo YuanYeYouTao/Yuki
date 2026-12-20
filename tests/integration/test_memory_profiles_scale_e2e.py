@@ -135,6 +135,7 @@ async def test_render_query_count_is_constant_for_profiles(scene):
 
     await write("B", "public", facts["B"], 1)
     await store.replace_dream_members({spaces["G"]: (persons["B"],)}, dream_run_public_id="small")
+    await scene.publish_profiles()
     small_group, small_group_text = await _render_count(scene, "G")
     small_private, _ = await _render_count(scene, "B")
     for key in keys:
@@ -143,6 +144,7 @@ async def test_render_query_count_is_constant_for_profiles(scene):
     await store.replace_dream_members(
         {spaces["G"]: tuple(persons[key] for key in keys)}, dream_run_public_id="large"
     )
+    await scene.publish_profiles()
     large_group, large_group_text = await _render_count(scene, "G")
     large_private, large_private_text = await _render_count(scene, "B")
 
@@ -406,6 +408,7 @@ async def test_scale_render_and_selection(scene):
     window, window_ms, window_sql = await _timed(database, dream_window(database))
     activity, activity_ms, activity_sql = await _timed(database, window_activity(database, window))
     await store.replace_dream_members(activity.ranking, dream_run_public_id="scale")
+    await scene.publish_profiles()
     maintained, maintained_ms, maintained_sql = await _timed(
         database, maintained_profiles(database, activity)
     )
@@ -496,7 +499,7 @@ async def test_scale_render_and_selection(scene):
         },
         "episode_index_main_group": {
             "candidates": EPISODES,
-            "listed": len(episode_render.index_fact_ids) + len(episode_render.recent_fact_ids),
+            "listed": len(episode_render.index_fact_ids),
             "ms": round(episode_ms, 2),
             "queries": len(_business(episode_sql)),
         },

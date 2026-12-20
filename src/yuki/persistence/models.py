@@ -520,6 +520,11 @@ class MemoryFactModel(Base):
             "supersedes_id",
             sqlite_where=text("supersedes_id IS NOT NULL"),
         ),
+        Index(
+            "ix_memory_facts_prompt_before_title",
+            "id",
+            sqlite_where=text("prompt_before_title IS NOT NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -583,6 +588,7 @@ class MemoryFactModel(Base):
         ForeignKey("spaces.id", onupdate="RESTRICT", ondelete="RESTRICT"),
         nullable=True,
     )
+    prompt_before_title: Mapped[str | None] = mapped_column(Text)
 
 
 class MemoryResidentSetModel(Base):
@@ -612,6 +618,11 @@ class MemoryResidentSetModel(Base):
             text("COALESCE(owner_space_id, '')"),
             unique=True,
         ),
+        Index(
+            "ix_memory_resident_sets_prompt_before_json",
+            "id",
+            sqlite_where=text("prompt_before_json IS NOT NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -631,6 +642,7 @@ class MemoryResidentSetModel(Base):
     selected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    prompt_before_json: Mapped[str | None] = mapped_column(Text)
 
 
 class MemoryEpisodeIndexModel(Base):
@@ -662,6 +674,11 @@ class MemoryEpisodeIndexModel(Base):
             unique=True,
             sqlite_where=text("owner_kind = 'space'"),
         ),
+        Index(
+            "ix_memory_episode_indexes_prompt_before_json",
+            "id",
+            sqlite_where=text("prompt_before_json IS NOT NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -681,6 +698,7 @@ class MemoryEpisodeIndexModel(Base):
     as_of: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    prompt_before_json: Mapped[str | None] = mapped_column(Text)
 
 
 class MemoryProfileModel(Base):
@@ -695,6 +713,11 @@ class MemoryProfileModel(Base):
         UniqueConstraint("person_id", "audience", name="uq_memory_profiles_person_audience"),
         CheckConstraint("audience IN ('public', 'private')", name="ck_memory_profiles_audience"),
         CheckConstraint("current_version >= 0", name="ck_memory_profiles_version"),
+        Index(
+            "ix_memory_profiles_prompt_before_version",
+            "id",
+            sqlite_where=text("prompt_before_version IS NOT NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -708,6 +731,7 @@ class MemoryProfileModel(Base):
     locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    prompt_before_version: Mapped[int | None] = mapped_column(Integer)
 
 
 class MemoryProfileVersionModel(Base):
@@ -734,6 +758,17 @@ class MemoryProfileVersionModel(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     # Up to four topics with their fact IDs; NULL on versions written before 0166.
     topics_json: Mapped[str | None] = mapped_column(Text)
+
+
+class MemoryPromptMembersModel(Base):
+    """A group's published person IDs while its displayed member list has pending edits."""
+
+    __tablename__ = "memory_prompt_members"
+
+    space_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("spaces.id", ondelete="CASCADE"), primary_key=True
+    )
+    person_ids_json: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class MemorySpaceMemberModel(Base):
