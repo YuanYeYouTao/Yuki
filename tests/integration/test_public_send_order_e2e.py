@@ -21,10 +21,8 @@ records, for each later request, the event IDs of the visible public messages in
 
 from __future__ import annotations
 
-import asyncio
 import json
 import re
-from dataclasses import replace
 from pathlib import Path
 
 from sqlalchemy import select
@@ -32,8 +30,8 @@ from tests.conftest import MemorySender, build_harness, make_settings
 from tests.integration.test_model_invocation_request_kind_e2e import chained
 from tests.integration.test_work_wake_rule_e2e import _calls
 from tests.support.canonical_identity import ensure_person
-from tests.support.commands_and_chat_helpers import inbound
 from tests.support.fixed_contract_fixture import bind_main_contract
+from tests.support.mid_work_trigger import wake_with_mid_trigger
 from tests.support.social_identity_cases import social_env
 
 from yuki.conversation.prompt_history import PromptHistorySource
@@ -248,25 +246,6 @@ async def test_trigger_queued_behind_work_sends_keeps_event_order(database, tmp_
 
     monkeypatch.setattr(PromptHistorySource, "render", probe)
     s = Story(database, tmp_path, "deepseek", monkeypatch)
-    queued = []
-
-    def arrive(request):
-        # Another member addresses Yuki while B holds the conversation. It is not input
-        # from B's requester, so B does not take it: its own Main queues for the lock.
-        message = replace(
-            inbound(
-                "USER_mid", message_id="mid", user_id="10002", group_id="20001", mentions_bot=True
-            ),
-            bot_user_id="80001",
-            conversation_id=s.env.context.conversation_id,
-            person_id=other,
-            space_id=s.env.space,
-            presence_id=s.env.presence,
-        )
-        handle = s.harness.processor.handle(message, MemorySender())
-        queued.append(asyncio.get_running_loop().create_task(handle))
-        return _calls(("read_chat", {}, "peek"))
-
     await s.open()
     async with s.database.immediate_session() as writer:
         other = await ensure_person(writer, "10002")
@@ -277,13 +256,12 @@ async def test_trigger_queued_behind_work_sends_keeps_event_order(database, tmp_
         await s.turn("startB", 0.1, "PROJECT_B please", start_b, s.wait(1, "b-wait"))
         script = [
             _send("SEND_b0", "b-send0"),
-            arrive,
+            _calls(("read_chat", {}, "peek")),
             _send("SEND_b1", "b-send1"),
             _send("SEND_b2", "b-send2"),
             s.wait(2, "b1-wait"),
         ]
-        assert await s.wake("B1", 1, *script) == 1
-        await asyncio.gather(*queued)
+        await wake_with_mid_trigger(s, other, script, monkeypatch)
         await s.turn("chat", 1.5, "USER_chat")
     finally:
         await s.close()
@@ -298,7 +276,7 @@ async def test_trigger_queued_behind_work_sends_keeps_event_order(database, tmp_
     seen = {}
     for i, (label, item) in enumerate(zip(s.labels, s.sent, strict=True)):
         request = item["request"]
-        # The queued Main runs under the story label of the Work it waited for.
+        # The delayed Main runs under the story label of the Work that just waited.
         if "USER_mid" in (request.messages[-1].content or ""):
             seen[f"mid#{i}"] = request
         elif label == "chat":
