@@ -165,6 +165,28 @@ NON_TRIGGERS = (
 )
 PROTOCOLS = ("chat_completions", "responses", "anthropic_messages", "gemini")
 RETRY_CASES = ("read_timeout", "cut_reply", "http504", "http503", "refused")
+PARTIAL_USAGE_CASES = [
+    (
+        "chat_completions",
+        {"prompt_tokens_details": {"cached_tokens": 7}},
+        "cached_prompt_tokens",
+        False,
+    ),
+    (
+        "responses",
+        {"output_tokens_details": {"reasoning_tokens": 7}},
+        "reasoning_tokens",
+        False,
+    ),
+    ("responses", {"input_tokens_details": {"cached_tokens": 7}}, "cached_prompt_tokens", True),
+    (
+        "anthropic_messages",
+        {"cache_creation": {"ephemeral_1h_input_tokens": 7}},
+        "cache_creation_1h_input_tokens",
+        False,
+    ),
+    ("gemini", {"thoughtsTokenCount": 7}, "reasoning_tokens", False),
+]
 EXPECTED = (
     "F1_empty_chain_unchanged",
     *(f"F2_F4_switch[{name}]" for name in TRIGGERS),
@@ -187,6 +209,7 @@ EXPECTED = (
     "F26_continuation_items_pinned",
     "F27_last_dispatched_error",
     "F30_partial_usage_no_switch",
+    *(f"F36_partial_usage[{protocol},{field}]" for protocol, _, field, _ in PARTIAL_USAGE_CASES),
 )
 KEY_ENV = "MODEL_FALLBACK_E2E_KEY"
 MISSING_KEY_ENV = "MODEL_FALLBACK_E2E_ABSENT_KEY"
@@ -1475,28 +1498,7 @@ async def test_partial_native_usage_on_rejection_never_switches(database):
 
 @pytest.mark.parametrize(
     ("protocol", "detail", "field", "native"),
-    [
-        (
-            "chat_completions",
-            {"prompt_tokens_details": {"cached_tokens": 7}},
-            "cached_prompt_tokens",
-            False,
-        ),
-        (
-            "responses",
-            {"output_tokens_details": {"reasoning_tokens": 7}},
-            "reasoning_tokens",
-            False,
-        ),
-        ("responses", {"input_tokens_details": {"cached_tokens": 7}}, "cached_prompt_tokens", True),
-        (
-            "anthropic_messages",
-            {"cache_creation": {"ephemeral_1h_input_tokens": 7}},
-            "cache_creation_1h_input_tokens",
-            False,
-        ),
-        ("gemini", {"thoughtsTokenCount": 7}, "reasoning_tokens", False),
-    ],
+    PARTIAL_USAGE_CASES,
     ids=["chat-cache", "responses-reasoning", "native-cache", "claude-write", "gemini-thinking"],
 )
 async def test_partial_usage_blocks_resend_and_switch(database, protocol, detail, field, native):
