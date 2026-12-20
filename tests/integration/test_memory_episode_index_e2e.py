@@ -1,33 +1,21 @@
-"""E2E: the episode index and today's new episodes in every Main turn (memory layering P2).
+"""E2E: only Dream-published episodes enter Main's system prefix.
 
-Authoritative spec: docs/architecture/Yuki-记忆分层P2经历目录任务书-2026-11-22.md §10
-(cases 1-24 = G1-G24) with every §9 item at its recommendation, as amended by the
-P2.1 task book (docs/architecture/Yuki-记忆分层P2.1经历目录精简任务书-2026-11-23.md):
-the index is the audience's stored row written by the nightly Dream step (recent 15,
-long-term impressions, month counts; its own ``through`` replaces the global
-watermark, which stays only for audiences without a row), so G11, G14, G20 and G22
-follow P2.1; the P2.1 cases K1-K33 live in test_memory_episode_memorable_e2e.py.
-Titles live in one
-``memory_facts.title`` column written by the call that writes the episode (Q9a/Q9b);
-the watermark is the newest finished Dream run's ``snapshot_max_fact_id`` (P2-Q1);
-groups never list person-scope episodes (P2-Q2) nor episodes with tool-receipt
-evidence (P2-Q3); 20 recent lines (P2-Q4); the grounding rule
-mentions the index (P2-Q5); ``search_memory`` semantics stay (P2-Q6); writers store
-titles (P2-Q7). The index and the recent block render on every Main turn with no
-runtime switch (owner decision 2026-11-22), so G24 keeps only its writer half.
+Private and group episodes can be looked up as soon as they are saved. Neither
+automatic reflection nor explicit writes should inject new titles in the tail.
+Every render rechecks the visibility of the published IDs.
 
 Every case runs real SQLite and real write paths (``MemoryFactService``, the real
 self-reflection over claimed chat batches, the batch extraction worker, Dream, Main
 ``save_memory``), real Dream runs for the watermark, and real ``MessageProcessor`` ->
 ``ContextAssembler`` -> ``MainAgentTurns.compose`` -> request assembly; only model
 replies are scripted. Each case writes normalized JSON (index text from the end of the
-system message, recent text from the current message, both fact ID lists, the
+system message, published fact IDs, the
 watermark and the ``recovery_contract`` hash; person/space/conversation IDs replaced
 by labels, timestamps stripped, today's date as ``<today>``) to
 ``test-results/memory-episode-index/<G-case>.json``; identical input gives
 byte-identical artifacts.
 
-Failure cases, written before the implementation. The index or the recent block:
+Failure cases, written before the implementation. The index:
   G1  lists a SELF episode from a private chat in a group;
   G2  lists a group episode whose evidence mixes this group and a private chat;
   G3  lists another group's episodes in this group;
@@ -41,7 +29,7 @@ Failure cases, written before the implementation. The index or the recent block:
   G11 duplicates a merged person's episodes or renders them by the old owner;
   G12 lists a disabled person's episodes;
   G13 lists an ID that ``search_memory(fact_id=ID)`` cannot read in that chat;
-  G14 exceeds 20 recent lines or miscounts the overflow;
+  G14 discloses new IDs, titles or counts in the prompt before Dream;
   G15 makes the turn fail (or drops the resident segment) when the renderer fails;
   G16 moves the recovery contract hash;
   G17 changes the system prefix inside one Work activation;
@@ -49,8 +37,9 @@ Failure cases, written before the implementation. The index or the recent block:
   G19 reaches subagent or plugin turns, or lands in the wrong conversation's turns;
   G20 is wrong without a row, or moves while a Dream run is still running;
   G21 breaks the layout for a missing title or a multi-line title; backfill writes on
-      dry runs, touches titled rows, ``updated_at`` or the Dream signature;
-  G22 shows one episode in both the index and the recent block;
+      dry runs, touches titled rows, ``updated_at`` or the Dream signature, or
+      backfill / repeated owner edits leak into the prefix before Dream finishes;
+  G22 publishes new IDs before a completed Dream step or loses them afterwards;
   G23 leaves Dream outputs without titles;
   G24 stops writers (self-reflection, extraction) storing titles.
 
@@ -121,7 +110,6 @@ from yuki.runtime.work_control import WorkDeployment
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "verify_episode_check.py"
 EXPLICIT = {"source_type": MemorySourceType.EXPLICIT, "authority": MemoryAuthority.EXPLICIT}
-RECENT_LINES = 20
 
 
 @pytest.fixture
@@ -140,21 +128,15 @@ def _at(day: str, hour: int = 12) -> datetime:
 
 
 async def _assert_matches_render(scene: EpisodeScene, key: str, turn) -> None:
-    """The system message ends with the index; the current message carries the recent block."""
+    """The system message ends with the published index."""
     rendered = await scene.render(key)
     assert turn.index == rendered.index_text
-    assert turn.recent == rendered.recent_text
     assert turn.index_ids == list(rendered.index_fact_ids)
-    assert turn.recent_ids == list(rendered.recent_fact_ids)
     if rendered.index_text:
         assert turn.system.count(rendered.index_text) == 1
         assert turn.system.rstrip().endswith(rendered.index_text)
     else:
         assert INDEX_HEADER not in turn.system
-    if rendered.recent_text:
-        assert turn.current.count(rendered.recent_text) == 1
-    else:
-        assert RECENT_HEADER not in turn.current
 
 
 def _line(fact_id: int, title: str, day: str | None = None) -> str:
@@ -266,10 +248,10 @@ async def test_g01_private_self_episode_never_reaches_group(scene, tmp_path):
     group = await scene.episode_turn("A", "大家晚上好", group="G")
     private = await scene.episode_turn("B", "在吗")
 
-    assert group.index_ids == [g_self] and group.recent_ids == []
-    assert x not in group.index_ids + group.recent_ids
-    assert x_g not in group.index_ids + group.recent_ids
-    assert x_in_g not in group.index_ids + group.recent_ids
+    assert group.index_ids == [g_self]
+    assert x not in group.index_ids
+    assert x_g not in group.index_ids
+    assert x_in_g not in group.index_ids
     assert _line(g_self, "群里看老电影") in group.index.split("\n")
     # Group evidence is fine in B's own private chat.
     assert private.index_ids == [x, x_in_g]
@@ -303,7 +285,7 @@ async def test_g02_group_needs_every_evidence_in_this_group(scene):
     group = await scene.episode_turn("B", "这周还爬山吗", group="G")
 
     assert group.index_ids == [g_ok]
-    assert y not in group.index_ids + group.recent_ids
+    assert y not in group.index_ids
     await _assert_matches_render(scene, "space:G", group)
     scene.write(
         "G02",
@@ -347,7 +329,7 @@ async def test_g03_other_group_episodes_never_reach_this_group(scene):
     other = await scene.render("space:H")
 
     assert group.index_ids == [g_ok]
-    assert not {h, s, h_g, h_in_g, s_in_g} & set(group.index_ids + group.recent_ids)
+    assert not {h, s, h_g, h_in_g, s_in_g} & set(group.index_ids)
     assert other.index_fact_ids == (h, s)
     await _assert_matches_render(scene, "space:G", group)
     scene.write(
@@ -373,9 +355,12 @@ async def test_g04_tool_receipt_evidence_keeps_episode_out_of_group(scene):
         visibility="space:G",
         evidence=(g1,),
     )
+    await scene.advance()
+    published = await scene.render("space:G")
+    assert published.index_fact_ids == (t,)
     evidence_id = await _receipt_evidence(scene, t, g2)
 
-    # No row yet: the tail lists visible episodes; the receipt keeps t out.
+    # A new tool-receipt source must hide a published title immediately.
     before = await scene.episode_turn("B", "上周聊了什么", group="G")
     async with scene.database.immediate_session() as writer:
         await writer.execute(
@@ -386,7 +371,7 @@ async def test_g04_tool_receipt_evidence_keeps_episode_out_of_group(scene):
     watermark = await scene.advance()
     after = await scene.episode_turn("B", "再说一次", group="G")
 
-    assert t not in before.index_ids + before.recent_ids
+    assert t not in before.index_ids
     assert after.index_ids == [t]
     await _assert_matches_render(scene, "space:G", after)
     contract = await scene.contract()
@@ -412,7 +397,7 @@ async def test_g05_third_person_private_evidence_stays_out_of_owner_chat(scene):
     private = await scene.episode_turn("A", "早")
 
     assert private.index_ids == [a_ok]
-    assert z not in private.index_ids + private.recent_ids
+    assert z not in private.index_ids
     await _assert_matches_render(scene, "private:A", private)
     scene.write(
         "G05",
@@ -442,9 +427,9 @@ async def test_g06_third_party_episodes_never_listed(scene):
     group = await scene.episode_turn("A", "桌游好玩吗", group="G")
     rendered = {key: await scene.render(key) for key in ("private:A", "private:B", "space:H")}
 
-    assert t_pg not in group.index_ids + group.recent_ids
+    assert t_pg not in group.index_ids
     for value in rendered.values():
-        assert t_pg not in value.index_fact_ids + value.recent_fact_ids
+        assert t_pg not in value.index_fact_ids
     assert rendered["private:B"].index_fact_ids == (b_ok,)
     scene.write(
         "G06",
@@ -457,8 +442,8 @@ async def test_g06_third_party_episodes_never_listed(scene):
 
 
 # --------------------------------------------------------------------------- G7
-async def test_g07_new_episodes_change_only_the_recent_block(scene):
-    """Case 7: index bytes stay for the day; reflection's new episodes go to the recent block."""
+async def test_g07_new_episodes_wait_for_dream_without_changing_the_prompt(scene):
+    """Case 7: reflection writes are absent from the entire prompt until the next Dream."""
     a1 = await scene.event("private:A", "A", "上周我们讨论了新家的装修", key="a1")
     e0 = await scene.episode("e0", "A", "和 A 讨论新家装修", title="讨论装修", evidence=(a1,))
     watermark = await scene.advance()
@@ -477,13 +462,17 @@ async def test_g07_new_episodes_change_only_the_recent_block(scene):
     first = await scene.episode_turn("A", "第一轮")
     second = await scene.episode_turn("A", "第二轮")
 
-    assert before.index_ids == [e0] and before.recent_ids == []
-    assert first.index == second.index == before.index
-    assert first.recent == second.recent
-    assert first.recent_ids == new
-    assert first.recent.split("\n")[0] == RECENT_HEADER
-    assert _line(new[0], "A 去爬香山") in first.recent.split("\n")
+    assert before.index_ids == first.index_ids == second.index_ids == [e0]
+    assert before.system == first.system == second.system
+    for turn in (first, second):
+        prompt = request_text(turn.requests[0])
+        assert "A 去爬香山" not in prompt and "A 做红烧肉" not in prompt
+        assert not set(new).intersection(fact_marks(prompt))
     await _assert_matches_render(scene, "private:A", second)
+    published_watermark = await scene.advance()
+    published = await scene.episode_turn("A", "次日")
+    assert published.index_ids == [e0, *new]
+    assert _line(new[0], "A 去爬香山") in item_lines(published.index)
     contract = await scene.contract()
     scene.write(
         "G07",
@@ -492,6 +481,8 @@ async def test_g07_new_episodes_change_only_the_recent_block(scene):
             "before": turn_record(before, contract, watermark),
             "first": turn_record(first, contract, watermark),
             "second": turn_record(second, contract, watermark),
+            "same_system_until_dream": before.system == first.system == second.system,
+            "after_dream": turn_record(published, contract, published_watermark),
         },
     )
 
@@ -652,7 +643,7 @@ async def test_g11_merged_person_renders_once_by_root(scene):
 
     assert by_root == by_old
     assert root_turn.index == old_turn.index == by_root.index_text
-    assert root_turn.index_ids == [b_ep] and b2_ep not in root_turn.recent_ids
+    assert root_turn.index_ids == [b_ep] and b2_ep not in root_turn.index_ids
     assert len(set(root_turn.index_ids)) == len(root_turn.index_ids)
     contract = await scene.contract()
     scene.write(
@@ -705,7 +696,7 @@ async def test_g12_disabled_person_episodes_hidden_until_enabled(scene):
 
 # --------------------------------------------------------------------------- G13
 async def test_g13_every_listed_id_is_readable_in_the_same_chat(scene):
-    """Case 13: search_memory(fact_id=ID) reads every index and recent ID in that chat."""
+    """Case 13: published and unpublished episodes are immediately readable by ID."""
     a1 = await scene.event("private:A", "A", "我上周去了一趟苏州", key="a1")
     g1 = await scene.event("space:G", "B", "群里周五一起打了羽毛球", key="g1")
     await scene.episode("a_old", "A", "上周去苏州", title="去苏州", evidence=(a1,))
@@ -725,15 +716,17 @@ async def test_g13_every_listed_id_is_readable_in_the_same_chat(scene):
     results = {}
     for key, speaker, group in (("private:A", "A", None), ("space:G", "B", "G")):
         rendered = await scene.render(key)
-        listed = (*rendered.index_fact_ids, *rendered.recent_fact_ids)
-        assert rendered.index_fact_ids and rendered.recent_fact_ids
+        fresh = scene.facts["a_new" if group is None else "s_new"]
+        assert rendered.index_fact_ids and fresh not in rendered.index_fact_ids
+        listed = (*rendered.index_fact_ids, fresh)
         replies, turn = await scene.episode_tool_turn(
             speaker,
             f"读一下经历 {key}",
             [("search_memory", {"fact_id": fact_id}) for fact_id in listed],
             group=group,
         )
-        assert turn.index == rendered.index_text and turn.recent == rendered.recent_text
+        assert turn.index == rendered.index_text
+        assert fresh not in fact_marks(request_text(turn.requests[0]))
         for fact_id, reply in zip(listed, replies, strict=True):
             rows = [row for row in reply.get("memories", ()) if row["fact_id"] == fact_id]
             assert rows, (fact_id, reply)
@@ -747,11 +740,8 @@ async def test_g13_every_listed_id_is_readable_in_the_same_chat(scene):
 
 
 # --------------------------------------------------------------------------- G14
-async def test_g14_recent_budget_and_overflow(scene):
-    """Case 14: 30 episodes after the nightly run -> 20 recent lines plus the overflow line.
-
-    The index part (120 lines, month counts) is replaced by P2.1 (K21).
-    """
+async def test_g14_daytime_writes_do_not_publish_titles_or_overflow_counts(scene):
+    """Case 14: a large batch changes neither the prompt index nor the current input."""
     a1 = await scene.event("private:A", "A", "这一年里的很多事", key="a1")
     old = [
         await scene.episode(
@@ -780,8 +770,10 @@ async def test_g14_recent_budget_and_overflow(scene):
     turn = await scene.episode_turn("A", "列一下经历")
 
     assert turn.index_ids == old
-    assert turn.recent_ids == fresh[-RECENT_LINES:]
-    assert turn.recent.split("\n")[1] == "（另有 10 条，可用 search_memory 查）"
+    prompt = request_text(turn.requests[0])
+    assert not set(fresh).intersection(fact_marks(prompt))
+    assert "新事 " not in prompt
+    assert "另有 10 条" not in prompt
     await _assert_matches_render(scene, "private:A", turn)
     scene.write("G14", {"private_A": turn_record(turn, await scene.contract(), watermark)})
 
@@ -790,7 +782,7 @@ async def test_g14_recent_budget_and_overflow(scene):
 async def test_g15_render_failure_keeps_the_turn_and_the_resident_segment(
     database, tmp_path, monkeypatch, caplog
 ):
-    """Case 15: a failing index renderer drops only its two blocks for this turn."""
+    """Case 15: a failing index renderer drops only the index for this turn."""
     from yuki.memory.episode_index import EpisodeIndex
 
     scene = await EpisodeScene(database, tmp_path).build()
@@ -801,15 +793,8 @@ async def test_g15_render_failure_keeps_the_turn_and_the_resident_segment(
     await scene.episode("fresh", "A", "杭州喝了龙井", title="喝龙井", evidence=(a1,))
     healthy = await scene.episode_turn("A", "渲染正常")
 
-    def broken_read_session(*args, **kwargs):
+    async def faulted(*args, **kwargs):
         raise RuntimeError("episode index read session failed")
-
-    method = EpisodeIndex.render_conversation
-
-    async def faulted(self, *args, **kwargs):
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(self._database, "read_session", broken_read_session)
-            return await method(self, *args, **kwargs)
 
     monkeypatch.setattr(EpisodeIndex, "render_conversation", faulted)
     scene.responder = lambda request: ChatResponse("收到", 0)
@@ -817,8 +802,8 @@ async def test_g15_render_failure_keeps_the_turn_and_the_resident_segment(
 
     turn = await scene.episode_turn("A", "渲染出错也要回复")
 
-    assert healthy.index_ids and healthy.recent_ids and healthy.resident
-    assert turn.index == "" and turn.recent == ""
+    assert healthy.index_ids == [scene.facts["trip"]] and healthy.resident
+    assert turn.index == ""
     assert INDEX_HEADER not in turn.system and RECENT_HEADER not in turn.current
     assert turn.resident == healthy.resident
     assert "渲染出错也要回复" in turn.current
@@ -976,7 +961,7 @@ async def test_g18_public_compact_checkpoint_never_holds_the_blocks(database, tm
         ]
 
     assert compact_requests, replies
-    assert before.index and before.recent
+    assert before.index
     for request in compact_requests:
         compacted = "\n".join(str(m.content or "") for m in request.messages if m.role != "system")
         assert INDEX_HEADER not in compacted and RECENT_HEADER not in compacted
@@ -984,7 +969,7 @@ async def test_g18_public_compact_checkpoint_never_holds_the_blocks(database, tm
     assert any("PUBLIC_CHECKPOINT" in text for text in checkpoints)
     for text in checkpoints:
         assert INDEX_HEADER not in text and RECENT_HEADER not in text and "（fact:" not in text
-    assert after.index == before.index and after.recent == before.recent
+    assert after.index == before.index
     await _assert_matches_render(scene, "private:A", after)
     contract = await scene.contract()
     scene.write(
@@ -1052,7 +1037,7 @@ async def test_g18_execution_compact_never_writes_the_blocks(database, tmp_path,
     ]
 
     assert "execution_compact" in kinds, kinds
-    assert first.index and first.recent
+    assert first.index
     for content in instructions:
         assert INDEX_HEADER not in content and RECENT_HEADER not in content
     following = normals[-1]
@@ -1326,8 +1311,17 @@ async def test_g19_plugin_turn_carries_no_index(database, tmp_path):
             excerpt="插件轮不该看到的经历",
         ),
     )
-    control = await EpisodeIndex(database, timezone=TIMEZONE).render_conversation(conversation)
-    assert control.recent_fact_ids == (episode.id,)
+    from yuki.memory.dream.repository import DreamRepository
+    from yuki.memory.episode_selection import set_memorable
+
+    await set_memorable(database, conversation, [episode.id], TIMEZONE)
+    index = EpisodeIndex(database, timezone=TIMEZONE)
+    running = await EpisodeScene(database, tmp_path).stuck_run()
+    pending = await index.render_conversation(conversation)
+    assert pending.index_text == "" and pending.through_fact_id == 0
+    await DreamRepository(database).finalize_run(running.public_id)
+    control = await index.render_conversation(conversation)
+    assert control.index_fact_ids == (episode.id,)
     provider._responder = lambda request: tool_call(
         "manage_task", {"action": "finish", "result": "done"}, "finish"
     )
@@ -1344,15 +1338,18 @@ async def test_g19_plugin_turn_carries_no_index(database, tmp_path):
         assert INDEX_HEADER not in text and RECENT_HEADER not in text and "（fact:" not in text
     write_episode_artifact(
         "G19-plugin",
-        {"plugin_requests": len(provider.requests), "control_render": render_record(control)},
+        {
+            "plugin_requests": len(provider.requests),
+            "pending": render_record(pending),
+            "control_render": render_record(control),
+        },
         {env.person: "person:A", env.space: "space:G", conversation: "conversation:space:G"},
     )
 
 
 # --------------------------------------------------------------------------- G20
 async def test_g20_watermark_without_runs_and_while_a_run_is_stuck(scene):
-    """Case 20: no row -> empty index, tail above the global watermark; a running run
-    keeps the row."""
+    """Case 20: no index before publication; a running Dream leaves it unchanged."""
     a1 = await scene.event("private:A", "A", "这段时间做了很多事", key="a1")
     first = [
         await scene.episode(
@@ -1369,12 +1366,12 @@ async def test_g20_watermark_without_runs_and_while_a_run_is_stuck(scene):
     status = await run_cli(scene.database.url, "memory", "episodes", "status")
 
     assert no_run.through_fact_id == 0 and no_run.index_text == ""
-    assert no_run.recent_fact_ids == tuple(first)
+    assert no_run.index_fact_ids == ()
     assert finished.through_fact_id == watermark == first[-1]
-    assert finished.index_fact_ids == tuple(first) and finished.recent_text == ""
+    assert finished.index_fact_ids == tuple(first)
     assert stuck.status.value == "running" and stuck.snapshot_max_fact_id == later
     assert during.through_fact_id == watermark
-    assert during.index_text == finished.index_text and during.recent_fact_ids == (later,)
+    assert during.index_text == finished.index_text and during.index_fact_ids == tuple(first)
     assert status.returncode == 0, status
     payload = json.loads(status.stdout)
     assert payload["watermark"]["through_fact_id"] == watermark
@@ -1425,8 +1422,10 @@ async def test_g21_untitled_and_multiline_titles_and_backfill(scene):
     )
     assert replies[0].get("outcome") == "committed", replies
     saved = replies[0]["fact_id"]
+    assert not (await scene.render("private:A")).index_fact_ids
+    await scene.advance()
     untitled = await scene.render("private:A")
-    lines = item_lines(untitled.recent_text)
+    lines = item_lines(untitled.index_text)
 
     assert (await scene.titles([saved]))[saved] is None
     assert _line(saved, UNTITLED) in lines
@@ -1463,6 +1462,11 @@ async def test_g21_untitled_and_multiline_titles_and_backfill(scene):
     after_row = await scene.fact_row(saved)
     after_signature = fact_signature(await memories.get_fact(saved))
     titled_after = await scene.titles([folded])
+    after_backfill = await scene.render("private:A")
+    from yuki.memory.episode_titles import set_episode_title
+
+    await set_episode_title(scene.database, folded, "临时标题")
+    after_first_edit = await scene.render("private:A")
     set_title = await run_cli(
         scene.database.url,
         "memory",
@@ -1473,6 +1477,13 @@ async def test_g21_untitled_and_multiline_titles_and_backfill(scene):
         "--text",
         "公园散步",
     )
+    after_second_edit = await scene.render("private:A")
+    scene.responder = lambda request: ChatResponse("收到", 0)
+    turn = await scene.episode_turn("A", "最近有什么事")
+    assert await scene.titles([folded, saved]) == {folded: "公园散步", saved: "第一次做蛋糕"}
+    assert after_backfill == after_first_edit == after_second_edit == untitled
+    assert turn.index == untitled.index_text
+    await scene.advance()
     final = await scene.render("private:A")
 
     assert [(item.fact_id, item.title, item.source) for item in dry.items] == [
@@ -1488,14 +1499,15 @@ async def test_g21_untitled_and_multiline_titles_and_backfill(scene):
     assert titled_after == titled_before
     assert offered and all(len(refs) == 1 for refs in offered)
     assert set_title.returncode == 0, set_title
-    assert _line(saved, "第一次做蛋糕") in item_lines(final.recent_text)
-    assert _line(folded, "公园散步") in item_lines(final.recent_text)
+    assert _line(saved, "第一次做蛋糕") in item_lines(final.index_text)
+    assert _line(folded, "公园散步") in item_lines(final.index_text)
     scene.write(
         "G21",
         {
             "facts": {**scene.facts, "saved": saved},
             "save_turn": turn_record(saved_turn, await scene.contract()),
             "untitled_render": render_record(untitled),
+            "before_publication": render_record(after_second_edit),
             "dry_run_items": [(item.fact_id, item.title, item.source) for item in dry.items],
             "applied_items": [(item.fact_id, item.title, item.source) for item in applied.items],
             "updated_at_unchanged": after_row["updated_at"] == before_row["updated_at"],
@@ -1573,15 +1585,16 @@ async def test_g21_empty_titles_never_reject_writer_outputs(database, tmp_path):
     extracted = await scene.fact_ids_after(newest)
     kinds = {fact_id: (await scene.fact_row(fact_id))["kind"] for fact_id in extracted}
     titles = await scene.titles([*reflected["private:A"], *extracted])
+    await scene.advance()
     rendered = await scene.render("private:A")
     episode_ids = [*reflected["private:A"], *(i for i, k in kinds.items() if k == "episode")]
 
     assert processed >= 1
     assert sorted(kinds.values()) == ["episode", "preference"]
     assert set(titles.values()) == {None}
-    assert rendered.recent_fact_ids == tuple(episode_ids)
+    assert rendered.index_fact_ids == tuple(episode_ids)
     for fact_id in episode_ids:
-        assert _line(fact_id, UNTITLED) in item_lines(rendered.recent_text)
+        assert _line(fact_id, UNTITLED) in item_lines(rendered.index_text)
     scene.write(
         "G21-empty-titles",
         {
@@ -1594,7 +1607,7 @@ async def test_g21_empty_titles_never_reject_writer_outputs(database, tmp_path):
 
 # --------------------------------------------------------------------------- G22
 async def test_g22_one_place_per_episode_at_any_time(scene):
-    """Case 22: before and after each watermark move, every ID is in exactly one block."""
+    """Case 22: each new episode appears exactly once, only after publication."""
     a1 = await scene.event("private:A", "A", "最近去了两次博物馆", key="a1")
     e1 = await scene.episode("e1", "A", "第一次去博物馆", title="博物馆一", evidence=(a1,))
     renders = [await scene.render("private:A")]
@@ -1605,13 +1618,9 @@ async def test_g22_one_place_per_episode_at_any_time(scene):
     await scene.advance()
     renders.append(await scene.render("private:A"))
 
-    for rendered in renders:
-        assert not set(rendered.index_fact_ids) & set(rendered.recent_fact_ids)
-    assert renders[0].recent_fact_ids == (e1,)
-    assert renders[1].index_fact_ids == (e1,) and renders[1].recent_fact_ids == (e2,)
-    assert renders[2].index_fact_ids == (e1, e2) and renders[2].recent_fact_ids == ()
-    assert not set(turn.index_ids) & set(turn.recent_ids)
-    assert turn.index_ids == [e1] and turn.recent_ids == [e2]
+    assert [rendered.index_fact_ids for rendered in renders] == [(), (e1,), (e1, e2)]
+    assert turn.index_ids == [e1]
+    assert "博物馆二" not in request_text(turn.requests[0])
     scene.write(
         "G22",
         {
@@ -1698,7 +1707,7 @@ async def test_g23_dream_outputs_carry_titles(scene, tmp_path, monkeypatch):
     assert [titles[item] for item in recomposed] == ["杭州西湖与坐船", "苏州园林与吃面"]
     assert titles[synthesized] == "周日看电影"
     render = await scene.render("private:A")
-    assert set(render.index_fact_ids + render.recent_fact_ids) == {*recomposed, synthesized}
+    assert set(render.index_fact_ids) == {*recomposed, synthesized}
 
     # Backfill restores a focus title without any model call (fake profiles in the CLI).
     from tests.support.model_profiles import write_fake_profiles
@@ -1720,8 +1729,8 @@ async def test_g23_dream_outputs_carry_titles(scene, tmp_path, monkeypatch):
 
 
 # --------------------------------------------------------------------------- G24
-async def test_g24_writers_store_titles_and_the_turn_lists_them(database, tmp_path):
-    """Case 24: self-reflection and extraction store titles; the next turn lists them."""
+async def test_g24_writers_store_titles_before_dream_lists_them(database, tmp_path):
+    """Case 24: self-reflection and extraction save titles, without changing the active index."""
     scene = await EpisodeScene(database, tmp_path).build(
         memory_batch_trigger_count=1,
         memory_batch_max_wait_seconds=0,
@@ -1777,13 +1786,18 @@ async def test_g24_writers_store_titles_and_the_turn_lists_them(database, tmp_pa
     assert [titles[item] for item in episode_rows] == ["第一次潜水"]
     assert [titles[item] for item in preference_rows] == [None]
     assert turn.index_ids == [e0]
-    assert set(turn.recent_ids) == {*reflected["private:A"], *episode_rows}
+    prompt = request_text(turn.requests[0])
+    assert "A 去爬香山" not in prompt and "第一次潜水" not in prompt
+    after_watermark = await scene.advance()
+    published = await scene.episode_turn("A", "次日的经历目录")
+    assert set(published.index_ids) == {e0, *reflected["private:A"], *episode_rows}
     contract = await scene.contract()
     scene.write(
         "G24",
         {
             "facts": {**scene.facts, "reflected": reflected, "extracted": extracted},
             "turn": turn_record(turn, contract, watermark),
+            "after_dream": turn_record(published, contract, after_watermark),
             "titles": {str(key): value for key, value in sorted(titles.items())},
         },
     )

@@ -3,7 +3,7 @@
 Task book: docs/architecture/Yuki-记忆分层P2.1经历目录精简任务书-2026-11-23.md §11 and
 case K22. The owner's performance requirements: every turn's render issues a constant
 number of statements whatever the history (no N+1, batched ``IN``), reads rows bounded
-by the listed IDs plus what was written since the row's ``through``; the nightly step
+by the listed IDs alone; the nightly step
 finds leavers through a primary-key range; month counts are one batch for all
 audiences; no statement scans a table that grows with history.
 
@@ -153,7 +153,7 @@ async def test_k22_render_statements_constant(scene):
     large = await _episodes(scene, "private:A", "A", 1000, "l")
     scene.memorable_responder = scene.choose(lambda pool: pool[:10])
     await scene.advance()
-    # Today's tail differs too (1 versus 5): no statement per tail episode either.
+    # Unpublished episodes must trigger no evidence reads during rendering.
     small_tail = await _episodes(scene, "space:G", "G", 1, "st")
     large_tail = await _episodes(scene, "private:A", "A", 5, "lt")
     small_render, small_sql = await _render_statements(scene, "space:G")
@@ -164,11 +164,12 @@ async def test_k22_render_statements_constant(scene):
     assert list(small_render.window_fact_ids) == small
     assert list(large_render.window_fact_ids) == large[-15:]
     assert len(large_render.memorable_fact_ids) == 10
-    assert list(small_render.recent_fact_ids) == small_tail
-    assert set(large_render.recent_fact_ids) == set(large_tail)
+    assert not set(small_tail).intersection(small_render.index_fact_ids)
+    assert not set(large_tail).intersection(large_render.index_fact_ids)
     # The private chat resolves its person root: one statement more than the group.
     assert len(large_sql) == len(small_sql) + 1, (len(small_sql), len(large_sql))
-    assert len(evidence_params) == 1 and len(evidence_params[0]) <= 25 + len(large_tail) + 1
+    assert len(evidence_params) == 1 and not set(large_tail).intersection(evidence_params[0])
+    assert len(evidence_params[0]) <= len(large_render.index_fact_ids) + 1
     assert [item for item in planned if item["large_scans"]] == []
     MEMORABLE_RESULTS.mkdir(parents=True, exist_ok=True)
     (MEMORABLE_RESULTS / "K22-statements.json").write_text(
@@ -555,12 +556,16 @@ async def test_scale_paths(scene):
     prepared, prep_ms, prep_sql = await _timed(database, selection.prepare())
     status, status_ms, status_sql = await _timed(database, _episodes_status(database, TIMEZONE))
     async with database.read_session() as session:
-        conversations = list(await session.scalars(select(CanonicalConversationModel.id)))
+        conversations = (
+            await session.execute(
+                select(CanonicalConversationModel.id, CanonicalConversationModel.space_id)
+            )
+        ).all()
     index = EpisodeIndex(database, timezone=TIMEZONE)
     renders: list[dict[str, Any]] = []
     render_sql: list[tuple[str, Any]] = []
     main_conversation = None
-    for conversation_id in conversations:
+    for conversation_id, space_id in conversations:
         rendered, elapsed, statements = await _timed(
             database, index.render_conversation(conversation_id)
         )
@@ -570,10 +575,13 @@ async def test_scale_paths(scene):
                 "ms": round(elapsed, 2),
                 "statements": len(statements),
                 "listed": len(rendered.index_fact_ids),
-                "tail": len(rendered.recent_fact_ids),
+                "scope": "space" if space_id is not None else "private",
+                "published": bool(rendered.through_fact_id),
             }
         )
-        if len(rendered.memorable_fact_ids) == 10 and len(rendered.recent_fact_ids) == 20:
+        assert not set(today).intersection(rendered.index_fact_ids)
+        if space_id == group_space["20001"]:
+            assert len(rendered.memorable_fact_ids) == 10
             main_conversation = conversation_id
             renders[-1]["main_group"] = True
     # One nightly step on the same day's writes: the main group's 40 new episodes push
@@ -635,7 +643,15 @@ async def test_scale_paths(scene):
     )
     assert total_events >= EVENTS * 0.9
     assert scans == [], json.dumps(scans, ensure_ascii=False, indent=2)
-    assert len(result["render"]["statements"]) <= 2  # group vs private (root lookup)
+    # A conversation with no published row stops before the fact and evidence reads.
+    for scope in ("private", "space"):
+        for published in (True, False):
+            counts = {
+                item["statements"]
+                for item in renders
+                if item["scope"] == scope and item["published"] == published
+            }
+            assert len(counts) <= 1, (scope, published, counts)
     assert main_conversation is not None
     assert result["nightly_run"]["comparison_calls"] == 1 and outcome.written == 1
     assert result["prepare"]["leavers"] == 40

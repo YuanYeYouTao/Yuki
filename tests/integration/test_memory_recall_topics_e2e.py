@@ -25,6 +25,7 @@ Failure cases, written before the implementation:
   T6 the render issues more statements with topics than without, or more for five
      members with four topics each than for one member without topics.
   T7 the topic lines' length is not measured (group with five members, private chat).
+  T8 rollback changes the prompt before Dream or preserves obsolete topics after Dream.
 """
 
 from __future__ import annotations
@@ -381,6 +382,7 @@ async def test_t6_t7_statement_count_constant_and_topic_length(scene):
 
     await write("B", "public", facts["B"], False)
     await store.replace_dream_members({spaces["G"]: (persons["B"],)}, dream_run_public_id="one")
+    await scene.publish_profiles()
     plain_group, _ = await _count(scene, "G")
     plain_private, plain_private_text = await _count(scene, "B")
     for key in keys:
@@ -389,6 +391,7 @@ async def test_t6_t7_statement_count_constant_and_topic_length(scene):
     await store.replace_dream_members(
         {spaces["G"]: tuple(persons[key] for key in keys)}, dream_run_public_id="five"
     )
+    await scene.publish_profiles()
     topic_group, topic_group_text = await _count(scene, "G")
     topic_private, topic_private_text = await _count(scene, "B")
 
@@ -440,7 +443,9 @@ async def test_t8_rollback_to_a_version_without_topics_drops_the_current_topics(
     await scene.dream_run()
     before = await scene.turn("A", "群里谁玩游戏", group="G")
     result = await rollback(store, scene.persons["B"], "public", 1)
-    after = await scene.turn("A", "群里还玩吗", group="G")
+    pending = await scene.turn("A", "群里还玩吗", group="G")
+    await scene.publish_profiles()
+    after = await scene.turn("A", "现在呢", group="G")
     stored = await versions(scene)
     public = [row for row in stored if row["person"] == "person:B" and row["audience"] == "public"]
 
@@ -448,10 +453,16 @@ async def test_t8_rollback_to_a_version_without_topics_drops_the_current_topics(
     assert result.commit.written
     assert public[-1]["source"] == "owner"
     assert public[-1]["topics"] == [], public[-1]
+    assert pending.segment == before.segment
     assert topic_lines(after.segment) == {MEMBERS_TITLE: []}
     write_artifact(
         "T8-rollback-without-topics",
-        {"before": before.segment, "after": after.segment, "versions": stored},
+        {
+            "before": before.segment,
+            "pending": pending.segment,
+            "after": after.segment,
+            "versions": stored,
+        },
         scene.labels(),
     )
 

@@ -48,7 +48,11 @@ Rebuild 已提交事实与 proposal 回执共同核对，确认已提交不再�
 
 ## 常驻记忆核心集
 
-常驻记忆直接生效、无开关：每轮 system 消息末尾渲染常驻记忆段，Dream 运行处理完全部簇后对到期的群做核心集挑选。
+每轮 system 消息只自动携带已发布的常驻条目。新事实提交后可直接检索，Dream 收尾时再更新常驻段。
+迁移 `0181` 沿最后一次已完成或部分失败的 Dream 回填发布位置。未运行过 Dream 的库须等首次收尾，主请求才自动带入常驻记忆与经历目录。
+管理命令的 `show` 查看当前编辑结果，按会话 `render` 查看主请求实际使用的版本。手工设置核心集、改写经历标题、
+应用计划、回滚画像或固定群成员都要等下一次 Dream 收尾才一起进入主请求。停用 Dream 后，这些更新保持待发布。
+撤回、失效、遗忘或失去权限的内容从下一次激活起隐藏。
 人物不再有核心集（由人物画像替代，迁移 `0164`）。
 下面的命令默认使用当前配置的数据库，也可加 `--database-url`。
 
@@ -82,13 +86,13 @@ python scripts/verify_resident_check.py --database <sqlite-file> --check check.j
 
 ## 经历目录
 
-经历目录直接生效、无开关：每轮按会话受众的 `memory_episode_indexes` 行渲染长期印象、最近 15 条与按月计数，
-上次整理之后写入的经历放在当前消息里；行只在 Dream 收尾与下面的所有者命令时写入（合同见
+每轮按会话受众的 `memory_episode_indexes` 行渲染长期印象、最近 15 条与按月计数，
+尚未发布的经历按需检索，当前消息不附增量；行只在 Dream 收尾与下面的所有者命令时写入（合同见
 [经历目录](../architecture/memory-v2.md#经历目录)）。`<会话>` 指 `--conversation <conversation-id>`，由它解析出受众
 （私聊按对方人物根，群按 space）。命令默认使用当前配置的数据库，也可加 `--database-url`。
 
 ```bash
-yuki memory episodes render <会话>              # 此刻的目录、今日新经历、各部分 fact ID 与 through
+yuki memory episodes render <会话>              # 已发布的目录、各部分 fact ID 与 through
 yuki memory episodes show <会话> [--content]    # 长期印象：编号、经历日期、进入时间、来源；锁定与修订号
 yuki memory episodes set <会话> --facts 1203,4012   # 改写长期印象并锁定（source=owner），至多 10 条
 yuki memory episodes lock <会话>                # 不调模型，离开者直接归档，窗口照常前进
@@ -110,7 +114,7 @@ python scripts/verify_episode_check.py --database <sqlite-file> --check episodes
   `generated`、`memorable`、`reasons`。在部署环境内过目，不合适的直接改 `memorable`（fact ID 列表），再
   `apply plan.json`：行的修订号变了的受众拒绝（`revision_changed`，重新 generate），列出的 ID 此刻不可见的拒绝
   （`unavailable_fact`）；改过 `memorable` 的受众写入后自动锁定（想交还 Dream 就 `unlock`），未改的保持原锁定状态。
-  部署到 `apply` 之间目录为空、只有今日新经历；不播种时首次 Dream 收尾会自动建行，按每天一次调用逐日折叠。
+  新目录在 `apply` 后首次 Dream 收尾时发布。不播种时由 Dream 自动建行，按每天一次调用逐日折叠。
 - `status` 每个受众一行：`through_fact_id` 与 `behind_watermark`（落后最近一次已收尾 Dream 快照多少，作废或没轮到的
   行会落后）、`recent`／`pending`（待比较：超出输入预算留到下次的离开者）、`memorable` 与 `locked`、`swapped_in_7d`
   （此刻仍在列表里、7 天内进入的条数；一周内换入又换出的不计，后继接替不计，是下界，精确值看日志

@@ -13,12 +13,8 @@ in G, C only in H) with:
   worker loop body; its selection step writes ``memory_episode_indexes`` (P2.1);
 - the P2.1 comparison call (``c_N`` candidates) routed to ``memorable_responder``,
   every such request kept in ``memorable_requests``;
-- a capture of the episode index (the last part of the system message) and of the
-  "today's new episodes" block (inside the current message), parsed independently
-  of the renderer.
-
-Episode index imports stay inside functions so the scene builds before the
-implementation lands.
+- an independent capture of the published system index. Unpublished episodes must
+  not generate an extra block in any request.
 """
 
 from __future__ import annotations
@@ -60,9 +56,6 @@ _INDEX_LINE = re.compile(
 MEMORABLE_SECTION = "[长期印象]"
 RECENT_SECTION = "[最近的经历]"
 REST_SECTION = "[其余]"
-_RECENT_LINE = re.compile(
-    r"^(- \d{2}-\d{2} .*（fact:\d+）|（另有 \d+ 条，可用 search_memory 查）)$"
-)
 
 
 def _block(content: str, header: str, pattern: re.Pattern[str]) -> str:
@@ -82,11 +75,6 @@ def _block(content: str, header: str, pattern: re.Pattern[str]) -> str:
 def index_segment(content: str) -> str:
     """The episode index block: header plus month-count and item lines."""
     return _block(content, INDEX_HEADER, _INDEX_LINE)
-
-
-def recent_segment(content: str) -> str:
-    """The "today's new episodes" block: header, optional overflow line, item lines."""
-    return _block(content, RECENT_HEADER, _RECENT_LINE)
 
 
 def fact_marks(segment: str) -> list[int]:
@@ -138,9 +126,7 @@ class EpisodeTurn:
     current: str
     system: str
     index: str
-    recent: str
     index_ids: list[int]
-    recent_ids: list[int]
     resident: str
     result: Any = None
 
@@ -149,23 +135,19 @@ def capture_episodes(requests: list[Any], result: Any = None) -> EpisodeTurn:
     first = requests[0]
     current = str(first.messages[-1].content or "")
     system = system_text(first)
-    # The index lives at the end of the system message; the recent block only in
-    # the current message.
-    assert INDEX_HEADER not in current, "the episode index must not be in the current message"
-    assert RECENT_HEADER not in system, "today's episodes must not be in the system message"
-    for message in first.messages[1:-1]:
-        text = str(message.content or "")
-        assert INDEX_HEADER not in text and RECENT_HEADER not in text, "history holds no segment"
+    for request in requests:
+        for message in request.messages:
+            text = str(message.content or "")
+            assert RECENT_HEADER not in text, "unpublished episodes must not be injected"
+            if message.role != "system":
+                assert INDEX_HEADER not in text, "the index belongs only in the system prefix"
     index = index_segment(system)
-    recent = recent_segment(current)
     return EpisodeTurn(
         requests=requests,
         current=current,
         system=system,
         index=index,
-        recent=recent,
         index_ids=fact_marks(index),
-        recent_ids=fact_marks(recent),
         resident=resident_segment(system),
         result=result,
     )
@@ -474,9 +456,10 @@ class EpisodeScene(ResidentScene):
     async def stuck_run(self) -> Any:
         """A Dream run planned and started but never drained (stays ``running``)."""
         from yuki.memory.dream.models import DreamPlanStatistics, DreamRunMode
+        from yuki.memory.dream.repository import DreamRepository
 
-        dream = self.dream()
-        run = await dream.repository.create_run(
+        repository = DreamRepository(self.database)
+        run = await repository.create_run(
             mode=DreamRunMode.FULL,
             statistics=DreamPlanStatistics(
                 eligible_facts=0,
@@ -493,8 +476,8 @@ class EpisodeScene(ResidentScene):
             actor_user_id="10001",
             scheduled_slot=None,
         )
-        assert await dream.repository.start_run(run.public_id)
-        return await dream.repository.get_run(run.public_id)
+        assert await repository.start_run(run.public_id)
+        return await repository.get_run(run.public_id)
 
     # ------------------------------------------------------------------ index
     @property
@@ -591,9 +574,7 @@ def install_memory_segments(chat, database) -> None:
 def turn_record(turn: EpisodeTurn, contract: str, watermark: int | None = None) -> dict[str, Any]:
     return {
         "index": turn.index,
-        "recent": turn.recent,
         "index_fact_ids": turn.index_ids,
-        "recent_fact_ids": turn.recent_ids,
         "through_fact_id": watermark,
         "recovery_contract": contract,
     }
@@ -602,11 +583,9 @@ def turn_record(turn: EpisodeTurn, contract: str, watermark: int | None = None) 
 def render_record(rendered: Any) -> dict[str, Any]:
     return {
         "index": rendered.index_text,
-        "recent": rendered.recent_text,
         "index_fact_ids": list(rendered.index_fact_ids),
         "memorable_fact_ids": list(rendered.memorable_fact_ids),
         "window_fact_ids": list(rendered.window_fact_ids),
-        "recent_fact_ids": list(rendered.recent_fact_ids),
         "through_fact_id": rendered.through_fact_id,
     }
 
@@ -672,7 +651,6 @@ __all__ = [
     "memorable_reply",
     "month_counts",
     "pool_of",
-    "recent_segment",
     "render_record",
     "request_text",
     "section_ids",

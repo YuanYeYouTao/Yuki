@@ -100,6 +100,7 @@ async def test_f06_extraction_alone_changes_nothing_resident(scene):
     rule = await scene.fact("rule", "A", "汇报要区分本地修改和提交", evidence=(a1,), **EXPLICIT)
     core = await scene.fact("core", "G", "本群用 Python 写工具", evidence=(g1,))
     await scene.write_set("G", [core], source="dream")
+    await scene.dream_run()
     before_turn = await scene.turn("A", "提取之前")
     before_group = await scene.turn("B", "群里提取之前", group="G")
     before_table = await scene.table()

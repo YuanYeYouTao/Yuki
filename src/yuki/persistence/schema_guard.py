@@ -30,6 +30,11 @@ def canonical_schema_revision(root: Path | None = None) -> str:
 
 
 _REQUIRED_COLUMNS: Mapping[str, frozenset[str]] = {
+    "memory_dream_runs": frozenset({"published_state_event_id", "published_at"}),
+    "memory_episode_indexes": frozenset({"prompt_before_json"}),
+    "memory_profiles": frozenset({"prompt_before_version"}),
+    "memory_prompt_members": frozenset({"space_id", "person_ids_json"}),
+    "memory_resident_sets": frozenset({"prompt_before_json"}),
     "memory_embeddings": frozenset(
         {"id", "fact_id", "profile_id", "content_hash", "created_at", "updated_at"}
     ),
@@ -292,6 +297,7 @@ _REQUIRED_COLUMNS: Mapping[str, frozenset[str]] = {
     ),
     "memory_facts": frozenset(
         {
+            "prompt_before_title",
             "canonical_subject_person_id",
             "canonical_subject_space_id",
             "canonical_visibility_person_id",

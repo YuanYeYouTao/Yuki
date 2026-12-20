@@ -34,6 +34,8 @@ from yuki.services.turn_coordinator import HistorySourceChangedError
 from yuki.time.formatting import stored_utc
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from yuki.conversation.projections import ProjectionSnapshot
     from yuki.conversation.prompt_history import PromptHistorySource
     from yuki.event_prompt import EventPromptReferences
@@ -81,7 +83,6 @@ class AssembledContext:
     prepared_fragments: FrozenFragments | None = None
     resident_text: str = ""
     episode_index_text: str = ""
-    episode_recent_text: str = ""
     # Turn-only material after the trigger (``#{id}>…``), sent, never frozen.
     current_inputs: tuple[ChatMessage, ...] = ()
 
@@ -332,32 +333,53 @@ class ContextAssembler:
         failure drops only the failing one for this turn and the turn proceeds. The
         renderers themselves have no fallback anywhere else.
         """
+        if self._resident is None or self._episodes is None:
+            return await self._render_memory_segments(context, turn.conversation_id, None)
+        # Dream can publish between two SELECTs. Read both sections from
+        # one SQLite snapshot so a request never mixes the two revisions.
+        try:
+            async with self._resident.database.read_session() as session:
+                return await self._render_memory_segments(context, turn.conversation_id, session)
+        except Exception as exc:
+            logger.exception(
+                "memory_snapshot_read_failed conversation_id=%s exception_category=%s",
+                turn.conversation_id,
+                type(exc).__name__,
+            )
+            return context
+
+    async def _render_memory_segments(
+        self,
+        context: AssembledContext,
+        conversation_id: str,
+        session: AsyncSession | None,
+    ) -> AssembledContext:
         if self._resident is not None:
             try:
-                resident = await self._resident.render_conversation(turn.conversation_id)
+                resident = await self._resident.render_conversation(
+                    conversation_id, session=session
+                )
             except Exception as exc:
                 logger.exception(
                     "memory_resident_render_failed conversation_id=%s exception_category=%s",
-                    turn.conversation_id,
+                    conversation_id,
                     type(exc).__name__,
                 )
             else:
                 context = replace(context, resident_text=resident.text)
         if self._episodes is not None:
             try:
-                episodes = await self._episodes.render_conversation(turn.conversation_id)
+                episodes = await self._episodes.render_conversation(
+                    conversation_id, session=session
+                )
             except Exception as exc:
                 logger.exception(
                     "memory_episode_index_render_failed conversation_id=%s exception_category=%s",
-                    turn.conversation_id,
+                    conversation_id,
                     type(exc).__name__,
                 )
             else:
-                context = replace(
-                    context,
-                    episode_index_text=episodes.index_text,
-                    episode_recent_text=episodes.recent_text,
-                )
+                context = replace(context, episode_index_text=episodes.index_text)
         return context
 
     async def _assemble_actorless_turn(

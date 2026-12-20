@@ -1,33 +1,17 @@
-"""Episode index: what a conversation may recall of its episodes (layered memory P2/P2.1).
+"""Episode index for the system prefix. See docs/architecture/memory-v2.md.
 
-Current contract: docs/architecture/memory-v2.md "经历目录". Every Main turn may carry
-two deterministic blocks for its conversation:
-
-- the index, the last part of the system message, rendered from the audience's
-  ``memory_episode_indexes`` row: long-term impressions (at most ten, any age), the
-  recent episodes (the last fifteen of the row's recent list) and per-month counts of
-  the rest;
-- today's new episodes, inside the current message: visible episodes with an ID above
-  the row's ``through_fact_id`` that the index does not list.
-
-The row is written by the nightly Dream step (``memory.episode_selection``) and by the
-owner CLI, so the index bytes change at most once a day (plus immediate removals: a
-listed episode that is no longer visible disappears, a rewritten one shows its
-successor). Without a row the index is empty and the tail starts above the newest
-finished Dream run's snapshot. Visibility is P1's evidence rule (``memory.resident``):
-private-origin episodes never leave their private chat; groups need every evidence row
-to be a direct chat event in that group.
-
-Rendering reads in one session with a constant number of statements (the row, then one
-primary-key query ``id IN (listed) OR id > through`` with the eligibility conditions
-as columns, then one evidence query), never calls a model and never writes.
+Dream and the owner CLI maintain one row per audience. Only Dream finalization
+publishes it. Rendering reads just the published IDs and rechecks their visibility.
+A withdrawn or rewritten ID disappears immediately.
+Only the next publication can add a successor. Daytime writes remain searchable
+without adding any material to the current message.
 """
 
 from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, Literal
@@ -45,6 +29,7 @@ from yuki.memory.resident import (
     evidence_origins,
     evidence_origins_where,
     private_evidence_visible,
+    published_fact,
     space_evidence_visible,
     successor_steps,
 )
@@ -54,13 +39,12 @@ from yuki.persistence.models import (
     MemoryEvidenceModel,
     MemoryFactModel,
 )
+from yuki.persistence.unit_of_work import optional_session
 from yuki.time.formatting import local_datetime, stored_utc
 
 MAX_EPISODE_RECENT = 15  # the recent window, by count; no time threshold
 MAX_EPISODE_MEMORABLE = 10  # long-term impressions per audience
-MAX_EPISODE_RECENT_LINES = 20  # today's new episodes listed; the rest as one count
 UNTITLED = "（未命名经历）"
-RECENT_HEADER = "今天新记下的经历（还没进入目录）"
 MEMORABLE_SECTION = "[长期印象]"
 RECENT_SECTION = "[最近的经历]"
 REST_SECTION = "[其余]"
@@ -204,10 +188,8 @@ class Current:
 @dataclass(frozen=True, slots=True)
 class EpisodeIndexRender:
     index_text: str  # end of the system message; empty: no index
-    recent_text: str  # inside the current message; empty: none
     index_fact_ids: tuple[int, ...]  # impressions then recent, as listed
-    recent_fact_ids: tuple[int, ...]  # today's new episodes listed
-    through_fact_id: int  # the row's through, or the global watermark without a row
+    through_fact_id: int  # zero if this audience has no published row
     memorable_fact_ids: tuple[int, ...] = ()
     window_fact_ids: tuple[int, ...] = ()
 
@@ -236,88 +218,41 @@ class VisibleEpisodes:
 
 
 class EpisodeIndex:
-    """Render the episode index and today's new episodes of one conversation."""
+    """Render the published index of one conversation."""
 
     def __init__(self, database: Database, *, timezone: str) -> None:
         self._database = database
         self._timezone = timezone
 
-    async def render_conversation(self, conversation_id: str) -> EpisodeIndexRender:
-        async with self._database.read_session() as session:
+    async def render_conversation(
+        self, conversation_id: str, *, session: AsyncSession | None = None
+    ) -> EpisodeIndexRender:
+        async with optional_session(self._database, session, write=False) as session:
             owner = await conversation_owner(session, conversation_id)
-            row = await load_index_row(session, owner)
-            through = (
-                row.through_fact_id
-                if row is not None
-                else (await _watermark(session)).through_fact_id
+            row = await load_index_row(session, owner, published=True)
+            if row is None:
+                return EpisodeIndexRender(index_text="", index_fact_ids=(), through_fact_id=0)
+            memorable = row.memorable_ids
+            window = row.window
+            listed = (*memorable, *window)
+            facts = await load_episodes(
+                session, self._timezone, MemoryFactModel.id.in_(listed), published=True
             )
-            memorable = row.memorable_ids if row is not None else ()
-            window = row.window if row is not None else ()
-            listed = tuple(dict.fromkeys((*memorable, *window)))
-            fact = MemoryFactModel
-            condition = fact.id > through
-            if listed:
-                # Only primary-key conditions: with the eligibility conditions in the
-                # WHERE clause the planner switches to the status index (P2.1 §11.1).
-                condition = or_(fact.id.in_(listed), condition)
-            facts = await load_episodes(session, self._timezone, condition)
-            current = await resolve_current(
-                session, listed, facts, _loader(session, self._timezone, facts)
-            )
-            wanted = {item.fact_id for item in current.values()}
-            wanted.update(
-                episode.id
-                for episode in facts.values()
-                if episode.id > through
-                and episode.active
-                and episode.eligible
-                and owner in episode.owners()
-            )
-            origins = await evidence_origins(session, wanted)
+            origins = await evidence_origins(session, listed)
 
-        def shown(fact_id: int) -> bool:
-            return displayable(facts.get(fact_id), owner, origins)
+        def shown(ids: tuple[int, ...]) -> list[Episode]:
+            return sorted(
+                (facts[i] for i in ids if displayable(facts.get(i), owner, origins)),
+                key=lambda episode: episode.sort_key,
+            )
 
-        memorable_ids: list[int] = []
-        for listed_id in memorable:
-            item = current.get(listed_id)
-            if item is not None and shown(item.fact_id) and item.fact_id not in memorable_ids:
-                memorable_ids.append(item.fact_id)
-        window_ids: list[int] = []
-        for listed_id in window:
-            item = current.get(listed_id)
-            if (
-                item is not None
-                and item.same_root
-                and shown(item.fact_id)
-                and item.fact_id not in memorable_ids
-                and item.fact_id not in window_ids
-            ):
-                window_ids.append(item.fact_id)
-        memorable_items = sorted((facts[i] for i in memorable_ids), key=lambda e: e.sort_key)
-        window_items = sorted((facts[i] for i in window_ids), key=lambda e: e.sort_key)
-        indexed = {*memorable_ids, *window_ids}
-        tail = sorted(
-            (
-                episode
-                for episode in facts.values()
-                if episode.id > through and episode.id not in indexed and shown(episode.id)
-            ),
-            key=lambda e: e.sort_key,
-        )
-        as_of = (
-            None if row is None or row.as_of is None else local_datetime(row.as_of, self._timezone)
-        )
-        index_text = _index_text(
-            memorable_items, window_items, row.months if row is not None else {}, as_of
-        )
-        recent_text, recent_ids = _recent_text(tail)
+        memorable_items = shown(memorable)
+        window_items = shown(window)
+        as_of = local_datetime(row.as_of, self._timezone) if row.as_of is not None else None
         return EpisodeIndexRender(
-            index_text=index_text,
-            recent_text=recent_text,
+            index_text=_index_text(memorable_items, window_items, row.months, as_of),
             index_fact_ids=tuple(e.id for e in (*memorable_items, *window_items)),
-            recent_fact_ids=recent_ids,
-            through_fact_id=through,
+            through_fact_id=row.through_fact_id,
             memorable_fact_ids=tuple(e.id for e in memorable_items),
             window_fact_ids=tuple(e.id for e in window_items),
         )
@@ -348,18 +283,6 @@ def _index_text(
         lines.append(REST_SECTION)
         lines.extend(f"- {month}：共 {count} 条" for month, count in counted)
     return "\n".join(lines)
-
-
-def _recent_text(episodes: Sequence[Episode]) -> tuple[str, tuple[int, ...]]:
-    if not episodes:
-        return "", ()
-    shown = episodes[-MAX_EPISODE_RECENT_LINES:]
-    hidden = len(episodes) - len(shown)
-    lines = [RECENT_HEADER]
-    if hidden:
-        lines.append(f"（另有 {hidden} 条，可用 search_memory 查）")
-    lines.extend(_line(item, None) for item in shown)
-    return "\n".join(lines), tuple(item.id for item in shown)
 
 
 def _line(episode: Episode, year: int | None) -> str:
@@ -417,9 +340,29 @@ def _row(model: MemoryEpisodeIndexModel, *, current: bool = True) -> IndexRow:
     )
 
 
-async def load_index_row(session: AsyncSession, owner: IndexOwner) -> IndexRow | None:
+async def load_index_row(
+    session: AsyncSession, owner: IndexOwner, *, published: bool = False
+) -> IndexRow | None:
+    """Management uses the live row. Main sees the window from the last Dream."""
     model = await session.scalar(_row_statement(owner))
-    return None if model is None else _row(model)
+    if model is None:
+        return None
+    if not published or model.prompt_before_json is None:
+        return _row(model)
+    saved = json.loads(model.prompt_before_json)
+    if saved is None:  # First row created since the last publication.
+        return None
+    return IndexRow(
+        id=model.id,
+        owner=owner,
+        recent=tuple(saved["window"]),
+        memorable=tuple(MemorableEntry.from_json(item) for item in saved["memorable"]),
+        months=saved["months"],
+        through_fact_id=saved["through_fact_id"],
+        locked=bool(model.locked),
+        revision=model.revision,
+        as_of=datetime.fromisoformat(saved["as_of"]) if saved["as_of"] else None,
+    )
 
 
 async def load_index_rows(session: AsyncSession) -> list[IndexRow]:
@@ -438,10 +381,13 @@ async def load_index_rows(session: AsyncSession) -> list[IndexRow]:
 
 
 async def load_episodes(
-    session: AsyncSession, timezone: str, *conditions: Any
+    session: AsyncSession, timezone: str, *conditions: Any, published: bool = False
 ) -> dict[int, Episode]:
-    """Fact rows with person roots; every index condition comes back as a column."""
+    """Read published titles and activations for prompts, live data for maintenance."""
+    if published:
+        conditions = (*conditions, published_fact())
     fact = MemoryFactModel
+    title = func.coalesce(fact.prompt_before_title, fact.title) if published else fact.title
     subject = aliased(CanonicalPersonModel)
     subject_root = aliased(CanonicalPersonModel)
     visible = aliased(CanonicalPersonModel)
@@ -464,7 +410,7 @@ async def load_episodes(
     rows = await session.execute(
         select(
             fact.id,
-            fact.title,
+            title.label("title"),
             fact.content,
             fact.valid_from,
             fact.created_at,
@@ -506,31 +452,17 @@ async def load_episodes(
     }
 
 
-def _loader(
-    session: AsyncSession, timezone: str, facts: dict[int, Episode]
-) -> Callable[[set[int]], Awaitable[None]]:
-    async def load(fact_ids: set[int]) -> None:
-        missing = fact_ids - facts.keys()
-        if missing:
-            facts.update(await load_episodes(session, timezone, MemoryFactModel.id.in_(missing)))
-
-    return load
-
-
 async def resolve_current(
     session: AsyncSession,
     listed: Iterable[int],
     facts: Mapping[int, Episode],
-    load: Callable[[set[int]], Awaitable[None]] | None = None,
 ) -> dict[int, Current]:
     """Map listed IDs to their current active fact (P2.1 §5.2, Q6).
 
     An active ID maps to itself. Otherwise the chain is walked set by set
     (``successor_steps``: rewrites by ``supersedes_id``, else committed Dream outputs);
     ``same_root`` stays true only while every step is a rewrite of the same episode.
-    ``load`` fetches facts the walk reaches; without it ``facts`` must already hold
-    every active fact (the nightly step reads all active episodes). IDs without an
-    active end of chain are absent. Usually no listed ID needs a walk.
+    Dream provides all active episodes. IDs without an active end of chain are absent.
     """
     resolved: dict[int, Current] = {}
     frontier: dict[int, tuple[int, bool]] = {}
@@ -544,8 +476,6 @@ async def resolve_current(
             walked[fact_id] = {fact_id}
     while frontier:
         steps = await successor_steps(session, {at for at, _ in frontier.values()})
-        if load is not None:
-            await load({step[0] for step in steps.values()})
         advanced: dict[int, tuple[int, bool]] = {}
         for origin, (at, same_root) in frontier.items():
             step = steps.get(at)
@@ -606,7 +536,7 @@ async def max_fact_id(session: AsyncSession) -> int:
 
 
 async def _watermark(session: AsyncSession) -> EpisodeWatermark:
-    """The newest finished Dream run: the tail's start for audiences without a row."""
+    """The newest finished Dream run, for index status reporting."""
     run = MemoryDreamRunModel
     statement = select(run).where(
         run.completed_at.is_not(None), run.status.in_(FINISHED_RUN_STATUSES)
@@ -663,6 +593,7 @@ async def write_index_row(
                 owner_kind=owner.kind,
                 owner_person_id=owner.owner_id if owner.kind == "private" else None,
                 owner_space_id=owner.owner_id if owner.kind == "space" else None,
+                prompt_before_json="null",
                 revision=0,
                 created_at=now,
             )
@@ -671,6 +602,17 @@ async def write_index_row(
             raise IndexConflict("revision_changed")
         elif bool(model.locked) != expected.locked:
             raise IndexConflict("lock_changed")
+        elif model.prompt_before_json is None:
+            # Preserve the first pre-edit view across CLI edits and the Dream step.
+            model.prompt_before_json = json.dumps(
+                {
+                    "window": expected.window,
+                    "memorable": [entry.to_json() for entry in expected.memorable],
+                    "months": dict(expected.months),
+                    "through_fact_id": model.through_fact_id,
+                    "as_of": expected.as_of.isoformat() if expected.as_of else None,
+                }
+            )
         model.recent_fact_ids_json = json.dumps(list(content.recent))
         model.memorable_json = json.dumps([item.to_json() for item in content.memorable])
         model.month_counts_json = json.dumps(dict(content.months), sort_keys=True)

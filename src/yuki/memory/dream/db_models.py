@@ -31,6 +31,8 @@ class MemoryDreamRunModel(Base):
             name="ck_memory_dream_runs_status",
         ),
         Index("ix_memory_dream_runs_status_created", "status", "created_at"),
+        Index("ix_memory_dream_runs_published_state_event_id", "published_state_event_id"),
+        Index("ix_memory_dream_runs_published_at", "published_at"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -52,6 +54,8 @@ class MemoryDreamRunModel(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     rolled_back_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    published_state_event_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class MemoryDreamClusterModel(Base):

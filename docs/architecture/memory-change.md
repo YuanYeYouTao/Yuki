@@ -26,6 +26,10 @@ current_speaker、named_member、member_{id}、replied_message_author、candidat
 `memory_tool_receipts.result_excerpt` 子串核验。`memory_key` 与 `category` 由 kind 生成（SELF 为
 `self_<kind>`），只作检索标签。`save_memory(kind=episode)` 不带标题（`title` 为空，经历目录显示
 “（未命名经历）”，可由所有者 `yuki memory episodes set-title` 补写）；correct 与元数据新版本沿用原标题。
+`save_memory` 与 `edit_memory(action=correct)` 用可选的 `user_requested` 区分写入依据。
+仅当用户明确要求记住或纠正这一条时设为 true。省略或 false 表示 Yuki 自主整理，例如从用户发来的文件中提取资料。
+写入依据不授予身份或权限，第三方、SELF、群和后台写入仍按真实来源判定。旧事实与旧回执不改写。
+写入后可立即查询，[常驻记忆](memory-v2.md#常驻记忆段)等到 Dream 发布。
 自动提取同样不让模型给 `category`，写入取 kind 的值。存量事实的 `category` 不改。
 restore、contest、merge、reassign、update_metadata、selector、
 expected_fact_state、valid_from／until、confidence、request_basis 不再提供给模型。
