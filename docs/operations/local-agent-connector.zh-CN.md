@@ -523,6 +523,8 @@ session、execution、operation ID 和 journal 保留。旧 watch 在升级时�
 只给 session 时观察后续各轮，单轮结束只是一条进度。detach 或原 Work 结束时退出监督，不关闭
 用户的原生会话。指定 execution 的 watch 不追踪其他轮次。
 
+Bot 主动停机时，[YukiServer](../../src/yuki/main.py) 在 Uvicorn 排空连接前标明服务正在关闭。WebSocket 仍正常移除并释放待决 RPC。关机引起的断开不记作设备掉线，不向父任务投递 `device_offline`；正常运行时设备自行断开仍按原操作记录。重连沿用原操作和回执。见[双向断线验收](../../tests/integration/test_bot_connector_shutdown_e2e.py)。
+
 本机 journal 保存原命令、原响应与最新回执。事件和响应沿同一个 SQLite sequence 排序，
 事件附带完整 `operation_state`，查询返回同一份投影。服务器按 `state_sequence` 接纳新事实，
 不再靠事件有没有再次携带 admitted 来猜状态。断流变成 unknown，已确认接纳和原 ID 保留；
