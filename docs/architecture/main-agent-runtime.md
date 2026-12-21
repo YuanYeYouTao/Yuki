@@ -187,7 +187,7 @@ Conversation、Presence 和群绑定或私聊入口（在私聊里创建的安�
 Main、JEV 和插件读取同一事件原位提及快照（显示名、Account、原 Assignment 和位置），不从后来的账号归属或历史末条猜测对象。目录按目标入口的实际账号返回；精确 Account 引用直接批查该平台账号，普通文字不查提及目录。
 固定前缀和工具描述变更只影响新请求，已付协议保留原件。
 模型的无工具 final 在普通聊天、SELF 和自动化入口都是内部终止信号，不触发未发送纠正轮。
-存在原 Work 时经共同 complete 入口接纳结束决定，由原 writer 收拢所属执行和晚到业务输入；没有
+结束范围覆盖原 Work 时经共同 complete 入口接纳决定，由原 writer 收拢所属执行和晚到业务输入；没有
 Work 时返回内部结果。自动化沿原 Work 终态收尾，完成不强制发送；发送是否发生由原回执证明，内部 final 不证明 QQ 已回复。参数、权限或预算拒绝不伪造发送尝试，未知发送不盲目重试。
 共享执行提示明确要求：当前真人委托的写操作按真实回执简短反馈，相关结果可随任务进展或交付合并说明。
 实际发给当前会话仍调用 `send`；未确认不宣称成功，已送达的
@@ -275,7 +275,7 @@ need_input，其他组合记为 wait。状态含义见[等待条件与唤醒](#�
 wait 与交接只登记决定，同一份原响应中仍获准的调用按原顺序收拢；不要求模型把控制放在最后，也不因普通结束提案裁剪工具。原批次和配对保存后，本次 activation 沿共同出口结束，不再请求后续模型。结算 writer 仅复核真实新授权输入及必须等待的所属执行，等待期间保留结束决定（`waiting_external/work_owned_execution_pending`）；任一所属运行在 `sandbox_task_runs` 结束、或所属工作者离开 running（结束、等待或暂停）的同一 writer 把这样的祖先重新排队结算，不依赖结束是否另有通知；真正提交 completed 时才把 result 原子转存为 `sync_result`。caller 与子任务通知只读已提交行。fail/cancel 的 `text` 和 note 是可选资料，不作为结束审批。
 Yuki 环境命令在首次登记时确定 Work 完成是否依赖进程退出。普通命令默认等退出，`tty=true` 默认保留交互终端。`run_command(on_finish=wait|keep|close)` 可显式选择。keep 和 close 在原运行的 `progress_json.terminal_on_finish` 留下选择，所属 Work 与祖先收尾时不再等这项退出。close 由原命令对账在所属 Work 已提交 completed 后执行，keep 仍能按原 ID 读写。终端仍归原 Work，显式 `wait`、未决定完成时的交接、本人电脑、原生委派与无标记旧执行沿原规则。晚到的真实终态只更新原调用步骤，不改已交付结果或重开 Work。
 
-合法无工具 final（包括空正文）走同一结束路径；正文供内部结果，QQ 仍须显式发送。旧 unknown、暂停子目标、产物标签与辅助通知不否决业务完成，查询仍保存实际失败和未知事实。
+合法无工具 final（包括空正文）按[插话归属](#直接请求与插话归属)确定结束范围。属于原请求时沿用 finish 的结算路径。正文供内部结果，QQ 仍须显式发送。旧 unknown、暂停子目标、产物标签与辅助通知不否决业务完成，查询仍保存实际失败和未知事实。
 原 wait 绑定仍 active 时，普通结算保留其 accepted_control；无新业务或匹配信号的辅助
 激活沿原等待收拢，不重购模型或改原截止时间。原 wait 在结算前兑现时，writer 认同一
 wait ID 的 delivered/expired 及尚待处理的原 signal，将 Work 续回 queued，避免用旧等待
@@ -675,6 +675,14 @@ Executor 不在同一物理 attempt 前重复调用它。原 Work source guard �
 临时答复用 `send(reply_to=内部事件 ID)`，未引用的 `send` 仍交付原 Work，即便只有一项未决插话。
 [答复回执](../../src/yuki/runtime/foreground.py)先把命中的开放输入绑定为 `sending`。
 任一消息或附件确认送达即可记为 `answered`，整批是否送完另查分段。确认未交付退回 `open`，未决或未知仍等原回执。
+
+临时答复只处置对应的插话。原请求也办完时，Main 可显式 `finish`，包括和最后一次发送同批。没有显式决定时，[普通 final](../../src/yuki/runtime/work_control.py) 按本次实际展示的输入决定范围。
+
+- 已采纳的补充属于原请求。同轮另行交办的请求由接手方处理。若只剩这两类，且有补充被采纳，final 结算原请求。采纳一条不能替其他临时插话作决定。
+- 无独立目标的执行中，若余下插话均已答、也没有调用因新输入被拦下，Main 随后的 final 结算原请求。发送本身不会触发结束，Main 可以先继续原工作。无需向用户汇报原请求才可结算。
+- 其他情况下，临时 final 仅结束插话，原工作保留接续。因新输入被拦下的调用有 `new_input_before_execution` 回执。拒派事实随日志跨工具配对、重启和换链保留，普通 final 处理后或明确控制结算后即撤下。它不要求重试旧操作。等待、交接、已接纳决定和晚到的新业务输入仍按各自规则处理。
+
+回放见[群内多次发送与命令完成](../../tests/integration/test_group_interjection_cost_e2e.py)、[同人插话](../../tests/integration/test_work_foreground_e2e.py)和[原回执冷恢复](../../tests/integration/test_foreground_finish_recovery_e2e.py)。比较调度前后的实际请求、发送和原调用键。
 
 已交回当前 Work 的要求和已采纳的补充，无需再次采纳。仅在采纳尚未归属的前台插话时，用 `manage_task(action=update,event_id=…)` 或多条 `event_ids`。同一次选择合并去重。若更新目标或笔记时也点名了本次已呈现、已归属的业务输入，保留原分工内容和采纳回执，只对仍开放的插话做新采纳。未呈现、已撤回或已转交的输入不能采纳，任一项失效则整组不变。
 

@@ -158,6 +158,10 @@ class WorkSession:
         row = loaded.record if loaded else None
         if loaded:
             self.handoff_work_id = loaded.handoff_work_id
+            # A change of evidence can discard the old prompt, never undo
+            # the refusal to dispatch a call on the original Work.
+            if loaded.interrupted_dispatch:
+                self.progress["interrupted_dispatch"] = True
             if loaded.reason == "contract_changed" and loaded.provider_paused:
                 # The only safe continuation is the actual paused provider's
                 # private checkpoint. Preserve it until that contract returns.
@@ -644,6 +648,7 @@ class WorkSession:
                 "open_inputs_instruction": (
                     "这些前台插话尚未归属，按 event_id 分别处理。"
                     "同组补充可用 manage_task(update, event_ids) 一并采纳。"
+                    + self.control.interjection_guidance
                 ),
             }
             if open_inputs
@@ -1140,6 +1145,12 @@ class WorkSession:
         ``work_id`` names a Work that ``publication`` admits in the same writer.
         """
         candidate = self.dispatch_boundary if phase == "dispatched" else None
+        if (
+            phase == "paired"
+            and "interrupted_dispatch" in self.progress
+            and self.control.accepted is not None
+        ):
+            self.progress.pop("interrupted_dispatch")
         if candidate is not None:
             candidate.stage()
 

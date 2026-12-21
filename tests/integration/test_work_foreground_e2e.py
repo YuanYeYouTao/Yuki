@@ -23,6 +23,12 @@ Failure cases specified before implementation, I01/I02/I05/I23/I28:
 * Withdrawing only B during the paid response that answers it still dispatches
   an implicit answer or explicitly anchored reply. Refusing B's dispatch must
   not prevent the original A from continuing with a subsequent response.
+* A tool-only exchange receives and answers B, then pays for another Main
+  just to finish. Conversely B causes an actual A write to be refused, or A
+  is an independent goal, and the same answer mistakenly ends A. An explicit
+  finish, an unanswered aside, and an adopted correction have distinct scopes.
+  A completed local edit does not need a public report to count, and the
+  decision to continue after B must still be able to write the original note.
 
 Local scripted provider, isolated paired client and temporary data only.
 Restart cases recreate the database owner and scheduler without simulating
@@ -354,6 +360,101 @@ async def test_foreground_final(database, tmp_path, kind):
         row["disposition"]
         == {"correction": "adopted", "aside": "answered", "silent": "closed"}[kind]
     )
+
+
+@pytest.mark.parametrize("scope", ["private", "group"])
+@pytest.mark.parametrize(
+    "case", ["answered", "local", "continue", "blocked", "silent", "goal", "finish"]
+)
+async def test_final_after_interjection(database, tmp_path, scope, case):
+    """A real dispatch refusal must survive even when A has no named goal."""
+    inbound = scene._private if scope == "private" else scene._group
+    call = scene._call
+    named = case in {"goal", "finish"}
+    interrupted = case == "blocked"
+    write = {"slot": 1, "text": "blue"}
+    resume = False
+
+    def respond(request):
+        if resume:
+            if interrupted and "retry" not in scene._tool_results(request):
+                return call("set_short_note", write, "retry")
+            return "A done"
+        match len(provider.entered):
+            case 1:
+                if named:
+                    return call("manage_task", {"action": "start", "goal": A}, "start")
+                return call("read_chat", {"limit": 2}, "lookup")
+            case 2:
+                if interrupted:
+                    return call("set_short_note", write, "stale")
+                if case == "local":
+                    return call("set_short_note", write, "local")
+                if case == "continue":
+                    return call("read_chat", {"limit": 3}, "more")
+                return call("send", {"text": "A result"}, "original")
+            case 3 if not interrupted:
+                return call("read_chat", {"limit": 1}, "check")
+            case _:
+                if case == "silent":
+                    return "no reply"
+                if "answer" not in scene._tool_results(request):
+                    answer = call("send", {"reply_to": event, "text": ANSWER}, "answer")
+                    if case == "finish":
+                        finish = call("manage_task", {"action": "finish"}, "finish")
+                        return replace(answer, tool_calls=answer.tool_calls + finish.tool_calls)
+                    return answer
+                if case == "continue" and "write" not in scene._tool_results(request):
+                    return call("set_short_note", write, "write")
+                return "done"
+
+    pause = 2 if interrupted else 3
+    provider = scene.ScriptedProvider(respond, pauses={pause})
+    env, harness, chat, _ = await scene._private_scene(
+        database, tmp_path, provider, conversation_auto_reply_enabled=False
+    )
+    handle = harness.processor.handle
+    edit = case in {"local", "continue", "blocked"}
+    original = "Write blue to the first note" if edit else A
+    first = asyncio.create_task(handle(inbound(env, original, "A"), MemorySender()))
+    try:
+        await provider.wait(pause)
+        second = await handle(inbound(env, B, "B"), MemorySender())
+        event = await scene._event_id(database, "B")
+        assert second.reason == "work_input_queued"
+    finally:
+        provider.release[pause].set()
+        await asyncio.wait_for(first, 10)
+    (before,) = await scene._rows(database, work)
+    (mail,) = await scene._rows(database, inputs, inputs.c.event_id == event)
+    if interrupted:
+        refusal = scene._tool_results(provider.entered[pause])["stale"]
+        assert refusal["error"] == "new_input_before_execution" and not refusal["executed"]
+    resume = True
+    calls = len(provider.entered)
+    await _drain(database, harness, env.router)
+    (after,) = await scene._rows(database, work)
+    FACTS[f"final/{scope}/{case}"] = {
+        "named": bool(before["goal"]),
+        "disposition": mail["disposition"],
+        "before": before["state"],
+        "after": after["state"],
+        "extra_requests": len(provider.entered) - calls,
+        "sent": _outbound(env),
+    }
+    assert before["id"] == after["id"] == mail["work_id"]
+    assert bool(before["goal"]) == named
+    assert mail["disposition"] == ("closed" if case == "silent" else "answered")
+    assert _outbound(env) == (1 if edit or case == "silent" else 2)
+    assert after["state"] == "completed"
+    if case in {"answered", "local", "continue", "finish"}:
+        assert before["state"] == "completed"
+        assert len(provider.entered) == calls == after["model_requests"]
+    else:
+        assert before["state"] == "queued"
+        assert len(provider.entered) > calls
+    if edit:
+        assert chat._tools.short_state.snapshot()[0]["text"] == "blue"
 
 
 @pytest.mark.parametrize("anchored", [True, False])

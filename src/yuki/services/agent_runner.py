@@ -488,26 +488,25 @@ class AgentRunner:
         results = []
         facts: dict[str, dict[str, Any]] = {}
 
-        async def recorded(call: ToolCall, key: str) -> str:
+        async def recorded(call: ToolCall, key: str) -> tuple[str, dict[str, Any] | None]:
             # The original receipt's typed evidence travels with its stored text.
             capture = ResultCapture("", key)
             token = current_result_capture.set(capture)
             try:
-                return await session.journal.effect_result(
+                result = await session.journal.effect_result(
                     key,
                     original_tool=call.function.name,
                     direct_source=control if call.id in session.before_admission else None,
                 )
             finally:
                 current_result_capture.reset(token)
-                if capture.evidence is not None:
-                    facts[call.id] = capture.evidence
+            return result, capture.evidence
 
         for item in pending:
             call = ToolCall(item["id"], ToolFunction(item["name"], item["arguments"]))
             key = await session._pending_result_key(item, session.call_key(call.id))
             if call.id in paired or not await session.pending_dispatch(item, key):
-                result = await recorded(call, key)
+                result, fact = await recorded(call, key)
             else:
                 binding = session.declaration_key(call)
                 if prior and current.get(binding) != prior["declarations"].get(binding):
@@ -535,8 +534,9 @@ class AgentRunner:
                 )
                 result = coordinated.calls[0][1]
                 fact = coordinated.evidence.get(call.id)
-                if fact is not None:
-                    facts[call.id] = fact
+            if fact is not None:
+                facts[call.id] = fact
+                if call.id not in paired:
                     control.observe_evidence(fact)
             results.append((call, result, True))
 

@@ -706,9 +706,24 @@ class WorkControl:
                 self.lease, self.current["id"], None
             )
 
+    @property
+    def interjection_guidance(self) -> str:
+        guidance = (
+            "只答插话用 send(reply_to=该事件 ID)，不指定引用的发送归原任务。"
+            "答完继续原请求。两件事都办完时可用 manage_task(action=finish)，可与最后一次发送同批。"
+        )
+        if self.session and self.session.progress.get("interrupted_dispatch"):
+            return guidance + "有调用被新输入拦下，按最新要求判断还需做什么。"
+        if self.current and self.current["goal"]:
+            return guidance + "只答插话不会结束原目标。"
+        return guidance + "全部插话答完后，选择普通结束就表示原请求也办完了。"
+
     async def complete_final(self, text: str, call_key: str) -> None:
-        """A final for a temporary question ends that exchange, not the original goal."""
+        """A final after answering every aside can end an ordinary tool turn."""
         await self.validate()
+        interrupted = self.session is not None and self.session.progress.pop(
+            "interrupted_dispatch", False
+        )
         if self.presented_events and self.current is not None:
             selection = (
                 inputs.c.work_id == self.current["id"],
@@ -726,7 +741,13 @@ class WorkControl:
                         .where(*selection, inputs.c.disposition == "open")
                         .values(disposition="closed")
                     )
-                if dispositions and "adopted" not in dispositions:
+                # A correction can finish here alongside an independent handoff.
+                # It cannot decide the scope of another temporary question.
+                if "adopted" in dispositions:
+                    dispositions.difference_update({"adopted", "transferred"})
+                if dispositions and (
+                    self.current["goal"] or interrupted or dispositions != {"answered"}
+                ):
                     self.ending = "foreground_yield"
                     return
         await self._accept("complete", call_key, result=text)
@@ -938,14 +959,7 @@ class WorkControl:
                 )
             )
             if item["disposition"] == "open":
-                guidance = (
-                    ""
-                    if explained_interjection
-                    else (
-                        "只答插话用 send(reply_to=该事件 ID)，不指定引用的发送归原任务。"
-                        "只答插话不会结束原目标。"
-                    )
-                )
+                guidance = "" if explained_interjection else self.interjection_guidance
                 content = (
                     f"[前台插话 event_id={item['event_id']}，尚未归入原目标。{guidance}]\n"
                     + ("" if already_visible else text)
@@ -1106,6 +1120,14 @@ class WorkControl:
         """Bounded view of already accepted typed facts, never a result-text decoder."""
         from yuki.runtime.effect_outcomes import recorded_tool
 
+        if (
+            self.session is not None
+            and evidence.get("executed") is False
+            and evidence.get("error_code") == "new_input_before_execution"
+        ):
+            # Keep the refusal through pairing and a cold wake. It has no
+            # bearing on an explicit decision or later independent exchanges.
+            self.session.progress["interrupted_dispatch"] = True
         if recorded_tool(str(evidence.get("tool", ""))) in WORK_CONTROL_NAMES or not evidence.get(
             "executed"
         ):
