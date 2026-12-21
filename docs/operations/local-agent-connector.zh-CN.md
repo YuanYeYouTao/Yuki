@@ -277,7 +277,7 @@ operation 回执，包括没有 run 的 steer／respond／cancel／detach。它�
 完成；未知保留原操作 ID，已知失败仍是失败。公开查询和新效果继续核当前权限，隐私清退
 已删除的回执不从当前设备或其他操作重建。
 
-结果之后的活动与后台任务（#843）。父 Work 用 `get_tasks` 读委派记录：卡片的 `after_result` 统计父项拿到的那份结果之后到达的事件，`background` 汇总执行者公开的后台任务事实，时间线从新到旧。三种驱动能证明的不同：
+结果之后的活动与后台任务（#843）。父 Work 用 `get_tasks(id=委派ID)` 读[公开发言与最新活动](../architecture/main-agent-runtime.md#外部-agent-委派)，用 `view="timeline"` 看原事件。卡片的 `after_result` 统计父项拿到的那份结果之后到达的事件，`background` 汇总执行者公开的后台任务事实，时间线从新到旧。三种驱动能证明的不同：
 
 - Claude（连接器 0.10.6 起）：SDK 的 `task_started`／`task_progress`／`task_notification`／`task_updated` 帧作为进度上报，只带 `native_task` 下的 task ID、类型、tool_use ID、描述（SDK 给的任务描述，后台命令可能就是命令本身）、最近工具名、用量、Claude 报的状态和 `ended`（SDK 认定这条回执结束了任务），不上传输出文件、摘要或进程列表。帧按 task ID 归首帧到达时持有会话的操作：当前回合、委派的后续执行，或空闲时的 owner 操作；该操作已 detach 时丢弃。CLI 在我们的输入尚未被取用时自行开始的回合（或只报了 running、尚未取用输入）没有确定的持有者，其间首次出现的任务不归任何操作。任务帧可以晚于所在后续回合的结果，它只送达已登记的后续操作：连接器不因此重新登记已结束的后续操作，Bot 也不为它新开后续操作。回合结果附 `background_tasks`，列出归本回合、到回合结束仍未见结束回执的任务，空列表表示没有。驱动只报告见过的帧：能证明的是 CLI 报过这个 task ID、收到过结束回执及 Claude 报的结束状态；只见过 `pending` 等非结束帧的任务不说明它执行过，未见回执的任务只是 open，不声称仍在运行，CLI 退出或 SDK 连接丢失后它会一直 open。连接器只在 SDK owner 存活期间按 task ID 记住任务的归属与描述，进程结束后即释放。
 - ACP：协议没有后台任务概念。已结束回合之后的文字记入原时间线（0.10.4），计入 `after_result`；`background` 为 `unknown`。

@@ -398,8 +398,8 @@ class Delegations:
                 "child_id": record_id,
                 "detail": (
                     "这是编码 Agent 本轮回执。按原目标核对成果。"
-                    "明细用 get_tasks(id=子项ID) 查时间线，不反复催它继续。"
-                    "还要它的下一份结果就 wait(run=子项ID)：能接续时等已读之后的下一份，"
+                    '明细用 get_tasks(id=子项ID, view="timeline") 查时间线，不反复催它继续。'
+                    '还要它的下一份结果就 wait(for=[{"run": id}])：能接续时等已读之后的下一份，'
                     "不能接续时随即以现有终态唤醒（信号条件带 native_terminal）；"
                     "all 按登记时状态：已结束即满足，运行中等这次运行结束。"
                     "只列还需要结果的项。"
@@ -744,7 +744,7 @@ class Delegations:
 
         With ``held_owners`` (the live connections' own statement) an ended record's
         status line says whether its native owner can still bring a next result, the
-        fact a parent needs to choose ``wait(run)`` over a timer or its own watcher.
+        fact a parent needs to choose ``wait(for=[{"run": id}])`` over a timer or its own watcher.
         """
         row = (
             (
@@ -770,17 +770,20 @@ class Delegations:
             )
         )
         pending = await pending_requests(reader, work_id, executor["relationship"])
-        last_event = await reader.scalar(
-            select(func.max(AgentEventModel.created_at))
-            .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
-            .where(AgentOperationModel.work_id == work_id)
-        )
-        events = await reader.scalar(
-            select(func.count())
-            .select_from(AgentEventModel)
-            .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
-            .where(AgentOperationModel.work_id == work_id)
-        )
+        # Task descriptions, usage and counts must respect the same event
+        # boundary as the timeline and public reports, even for late callbacks.
+        revoked_at = await _share_revoked_at(reader, work_id)
+        visible = AgentOperationModel.work_id == work_id
+        if revoked_at is not None:
+            visible = visible & (AgentEventModel.created_at <= revoked_at)
+        events, last_event = (
+            await reader.execute(
+                select(func.count(), func.max(AgentEventModel.created_at))
+                .select_from(AgentEventModel)
+                .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
+                .where(visible)
+            )
+        ).one()
         session_id = executor.get("session_id") or next(
             (item.session_id for item in reversed(operations) if item.session_id), None
         )
@@ -793,7 +796,7 @@ class Delegations:
                 )
                 .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
                 .where(
-                    AgentOperationModel.work_id == work_id,
+                    visible,
                     or_(
                         ASSISTANT,
                         AgentEventModel.kind == "completed",
@@ -823,7 +826,7 @@ class Delegations:
                     .join(
                         AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id
                     )
-                    .where(AgentOperationModel.work_id == work_id, AgentEventModel.id > boundary)
+                    .where(visible, AgentEventModel.id > boundary)
                 )
             }
         state = delegation_state(row["state"], row["reason"])
@@ -843,9 +846,7 @@ class Delegations:
         if isinstance(background, dict) and background["open"]:
             status_line += f"；{len(background['open'])} 个后台任务未见结束回执"
         # A revoked share takes no new input and forwards no later result text.
-        revoked = bool(executor.get("grant_id")) and await _share_ended(
-            reader, executor["grant_id"]
-        )
+        revoked = revoked_at is not None
         if revoked:
             status_line += "；机主已撤销这项授权：不接受新输入，之后到达的结果正文和提问都不转交"
         if row["reason"] == "resource_owner_approval" and row["state"] not in TERMINAL:
@@ -867,9 +868,9 @@ class Delegations:
                 and await relationship_ended(reader, owner) is None
             )
             status_line += (
-                "；已读这份结果后 wait(run) 等它自己交回的下一份结果"
+                '；已读这份结果后 wait(for=[{"run": id}]) 等它自己交回的下一份结果'
                 if follows
-                else "；它不会自己交回下一份结果，wait(run) 按现有终态满足"
+                else '；它不会自己交回下一份结果，wait(for=[{"run": id}]) 按现有终态满足'
             )
         return {
             "id": work_id,

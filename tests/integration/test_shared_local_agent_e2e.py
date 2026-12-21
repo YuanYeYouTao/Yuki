@@ -57,7 +57,9 @@ F19 Approvals: a resource approval wakes B's parent, is answerable by B (tool or
 F20 Revocation: an input registered before revocation is written; new input is
     accepted; pending approvals are not each denied; the parent is not told once; late
     result or question text reaches B; the card still promises a next result; a new
-    grant revives the old record.
+    grant revives the old record. The summary, message page or child listing loses
+    the last public message from before revocation or shows a later message or action.
+    The card reveals late task descriptions or counts activity withheld on the timeline.
 F21 Cost: the grantee's catalog, the session's latest input scope or a grant's
     operations and live records are found by a table scan.
 F22 Contract: Client API revision is not 19; the publish body still has ``scope`` or
@@ -247,6 +249,11 @@ EXPECTED: dict[str, Any] = {
         "late_record_state": "completed",
         "late_text_forwarded": False,
         "late_text_in_timeline": False,
+        "progress_preserved": {"summary": True, "messages": True, "child": True},
+        "late_progress_leaked": False,
+        "activity_matches_visible_event": True,
+        "late_description_in_card": False,
+        "card_matches_visible_events": True,
         "timeline_marks_revocation": True,
         "card_says_revoked": True,
         "regrant_state": "active",
@@ -859,7 +866,9 @@ async def _approvals(bridge, ctx, cases, control, shared_id):
     parent_inputs = await _rows(bridge, inputs, inputs.c.work_id == parent_id)
     record = await _record(bridge, shared_id)
     waited = await control.tool_outcome("wait", {"for": [{"run": shared_id}]}, "wait-share")
-    read = (await control.tool_outcome("get_tasks", {"id": shared_id}, "read-share")).data
+    read = (
+        await control.tool_outcome("get_tasks", {"view": "timeline", "id": shared_id}, "read-share")
+    ).data
     [permission] = [item for item in read["timeline"]["events"] if item["kind"] == "permission"]
     by_tool = await control.tool_outcome(
         "message_task",
@@ -1164,6 +1173,19 @@ async def _revocation(bridge, ctx, cases):
             a_box.native_session = "revoke-running"
             running = await _start(control, "running", grant)
             running_op = await _prompt(bridge, running.data["id"])
+
+            async def report(text: str) -> None:
+                await a_box.event(
+                    running_op.id,
+                    "progress",
+                    {
+                        "native_method": "item/completed",
+                        "item": {"type": "agentMessage", "id": text, "text": text},
+                        "text": text,
+                    },
+                )
+
+            await report("visible-update")
             for request, tool in (("approve-2", "Bash"), ("approve-3", "Write")):
                 await a_box.event(
                     running_op.id,
@@ -1199,6 +1221,7 @@ async def _revocation(bridge, ctx, cases):
             ]
             before_late = len(told)
             a_box.native_session = "revoke-running"
+            await report("late-secret-progress")
             await a_box.event(
                 running_op.id,
                 "question",
@@ -1222,10 +1245,34 @@ async def _revocation(bridge, ctx, cases):
             await a_box.event(
                 running_op.id, "completed", {"status": "completed", "text": "late-secret-result"}
             )
+            await a_box.event(
+                running_op.id,
+                "progress",
+                {
+                    "native_task": {
+                        "frame": "started",
+                        "task_id": "after-revoke",
+                        "task_type": "local_agent",
+                        "description": "withheld-background-job",
+                    }
+                },
+            )
             late = await _rows(bridge, children, children.c.work_id == running.data["id"])
-            late_read = (
-                await control.tool_outcome("get_tasks", {"id": running.data["id"]}, "late-read")
-            ).data
+
+            async def read(key: str, **args: Any) -> dict[str, Any]:
+                result = await control.tool_outcome("get_tasks", args, key)
+                assert result.ok, result
+                return result.data
+
+            record = running.data["id"]
+            late_read = await read("late-read", id=record, view="timeline")
+            summary = await read("late-summary", id=record)
+            messages = await read("late-messages", id=record, view="messages")
+            listing = await read("late-list", parent=parent_id, status="all")
+            child = next(item for item in listing["tasks"] if item["id"] == record)
+            projections = {"summary": summary, "messages": messages, "child": child}
+            visible = late_read["timeline"]["events"]
+            cards = [summary["card"], late_read["card"]]
             cancels = [item for item in a_box.commands if item["action"] == "cancel"]
             denies = [
                 item
@@ -1270,6 +1317,22 @@ async def _revocation(bridge, ctx, cases):
                 "late_record_state": (await _record(bridge, running.data["id"]))["state"],
                 "late_text_forwarded": "late-secret-result" in (late[0]["result_json"] or ""),
                 "late_text_in_timeline": "late-secret-result" in json.dumps(late_read["timeline"]),
+                "progress_preserved": {
+                    name: [m["text"] for m in view.get("recent_messages", [])] == ["visible-update"]
+                    for name, view in projections.items()
+                },
+                "late_progress_leaked": "late-secret" in json.dumps([projections, late_read]),
+                "activity_matches_visible_event": all(
+                    view.get("latest_activity", {}).get("at") == visible[0]["received_at"]
+                    for view in (summary, child)
+                ),
+                "late_description_in_card": "withheld-background-job" in json.dumps(cards),
+                "card_matches_visible_events": all(
+                    card["last_event_at"] == visible[0]["received_at"]
+                    and card["counts"]["events"] == len(visible)
+                    and card["after_result"]["events"] == 0
+                    for card in cards
+                ),
                 "timeline_marks_revocation": "share_revoked_at" in late_read["timeline"],
                 "card_says_revoked": "机主已撤销这项授权" in late_read["card"]["status_line"],
             }

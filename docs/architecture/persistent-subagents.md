@@ -8,7 +8,9 @@
 | `executor={agent,device?,model?,model_scope?}`，delegate 或 takeover | 当前 Work 的子项。接手须指定 session | 原生 Agent 执行，Host 按原运行和回执结算 |
 | `relationship=observe`，指定 executor 和 session | 独立的根记录，不要求当前任务 | 只观察已有原生会话，不运行工作者 Main，不取得控制权 |
 
-同一目标可有多个子项。`get_tasks(parent=…)` 列直属子项，`get_tasks(id=…)` 查获准的结果。
+同一目标可有多个子项。`get_tasks(parent=…)` 列活跃直属子项，`status=all` 包括终态。每个获准子项带最近一次公开汇报及最新活动。查详情用 `get_tasks(id=…)`，默认三条发言，更早的按 `more_messages` 续读。独立翻发言用 `view="messages"` 和顶层 `next_cursor`，普通步骤仍用原游标。
+
+[Yuki 工作者](../../src/yuki/runtime/worker_progress.py)只有已交给直接父项的 `message_task` 消息和提问才是公开发言。按本地同源工作树核权，核原收件人、发送者与子项 ID，已消费的汇报仍可读。最新活动来自最近的该类发言或步骤，概览不展开步骤正文。父项指令、私有笔记和结果通知不作发言。结果仍按原合同读取。外部执行者按[委派进展查询](main-agent-runtime.md#外部-agent-委派)读取各自的事件。
 父项依赖结果时用 `wait(for=[{"run": id}])`，组合条件见[等待合同](main-agent-runtime.md#等待条件与唤醒)。
 委派和观察将执行者资料保存在 `runtime_subagents.executor_json`。原生控制和唤醒见[主 Agent](main-agent-runtime.md#外部-agent-委派)。
 
@@ -55,7 +57,7 @@ JSON 叶文本保布尔、数值、null 与缺失的区别，继续沿原 `str(r
 原回合。连接器视实际 SDK 进程决定能否接受。对同一调用重放时读原回执，避免向今天的实例
 重新派发。具体能力见[连接器](../operations/local-agent-connector.zh-CN.md)。
 
-`get_tasks(id=委派)` 只读委派来源 Person 获准查看的原始操作和事件。被授权人创建的记录归被授权人，机主的资源审批与 Work 读取权分开，见[共享实例](client-api.md#授权他人使用我的-agent)。
+`get_tasks(id=委派)` 读进展，`view="timeline"` 展开委派来源 Person 获准查看的原始操作和事件。被授权人创建的记录归被授权人，机主的资源审批与 Work 读取权分开，见[共享实例](client-api.md#授权他人使用我的-agent)。
 
 - `card.models` 的 `requested` 和 `scope` 来自委派，`accepted` 来自驱动回执。
   `main` 和 `children` 分别列出整条记录的主会话和内部子代理实报过的模型。缺失为

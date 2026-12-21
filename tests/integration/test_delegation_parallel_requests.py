@@ -384,7 +384,9 @@ async def test_w9_get_tasks_pages_a_delegation_timeline_with_its_cursor(bridge):
             identity, operation = await _delegate(bridge, control, instance, session_id)
             for text in ("one", "two", "three"):
                 await computer.event(operation.id, "progress", {"text": text})
-            first = await control.tool_outcome("get_tasks", {"id": identity, "limit": 2}, "page-1")
+            first = await control.tool_outcome(
+                "get_tasks", {"view": "timeline", "id": identity, "limit": 2}, "page-1"
+            )
             assert first.ok, first
             assert first.data["timeline"]["order"] == "newest_first"
             texts = [event["payload"].get("text") for event in first.data["timeline"]["events"]]
@@ -392,7 +394,9 @@ async def test_w9_get_tasks_pages_a_delegation_timeline_with_its_cursor(bridge):
             cursor = first.data["timeline"]["next_cursor"]
             assert cursor is not None
             second = await control.tool_outcome(
-                "get_tasks", {"id": identity, "limit": 2, "cursor": cursor}, "page-2"
+                "get_tasks",
+                {"view": "timeline", "id": identity, "limit": 2, "cursor": cursor},
+                "page-2",
             )
             assert second.ok, second
             texts = [event["payload"].get("text") for event in second.data["timeline"]["events"]]

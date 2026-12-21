@@ -20,8 +20,8 @@ SDK 0.2.172 parser into the real driver, journal, device socket, Bot settlement 
 - O10: a repeated task frame counts the task twice or wakes the parent;
 - O12: the SDK exits with a task still open: the task is closed or judged, or the
   record is failed or dispatched again, instead of "executor lost" with the task open;
-- O15/O16: the first ``get_tasks(id)`` page does not hold the newest event, or paging
-  with ``next_cursor`` skips or repeats an event;
+- O15/O16: the first ``get_tasks(id, view="timeline")`` page omits the newest event or
+  paging with ``next_cursor`` skips or repeats an event;
 - O17: ``get_tasks(id)`` of the delegation has no ``result`` (this turn's card);
 - O18: a task frame becomes a parent input or wake; a result is delivered more than
   once. The artifact records wire writes (RPC to the CLI), parent inputs and their
@@ -143,12 +143,12 @@ def has(count: int, bridge, record: str):
 
 
 async def reads(control, record: str, newest: int, key: str) -> dict[str, Any]:
-    """Page ``get_tasks(id)`` with ``next_cursor``: reads to the newest event and to the end."""
+    """Count timeline reads to the newest event and to the end with ``next_cursor``."""
     pages, seen, cursor, to_newest = 0, [], None, None
     while True:
         view = await control.tool_outcome(
             "get_tasks",
-            {"id": record, **({"cursor": str(cursor)} if cursor else {})},
+            {"view": "timeline", "id": record, **({"cursor": str(cursor)} if cursor else {})},
             key + str(pages),
         )
         assert view.ok, view
@@ -265,7 +265,9 @@ async def test_claude_background_tasks_stay_on_the_record_that_started_them(
             await until(has(9, bridge, record))
             after = await events_of(bridge, record)
             [prompt] = {item["operation_id"] for item in after}
-            view = await control.tool_outcome("get_tasks", {"id": record}, "read-after")
+            view = await control.tool_outcome(
+                "get_tasks", {"view": "timeline", "id": record}, "read-after"
+            )
             assert view.ok, view
             paging = await reads(control, record, after[-1]["id"], "page-after")
             first_card = view.data["card"]
@@ -314,7 +316,7 @@ async def test_claude_background_tasks_stay_on_the_record_that_started_them(
             }
             assert first_card["status_line"] == (
                 "Claude 本轮已完成，之后收到 2 条进展；1 个后台任务未见结束回执"
-                "；已读这份结果后 wait(run) 等它自己交回的下一份结果"
+                '；已读这份结果后 wait(for=[{"run": id}]) 等它自己交回的下一份结果'
             )
             # O15: the newest fact is on the first page; O16: every event exactly once.
             assert first_page["order"] == "newest_first"
@@ -607,7 +609,9 @@ async def test_claude_late_task_frame_after_a_followup_result_keeps_no_registrat
                 if task_frame(item) == ("follow-1", "updated")
             ]
             facts["journal_followup_status"] = connector.journal.operation(followup)["status"]
-            view = await control.tool_outcome("get_tasks", {"id": record}, "read-late")
+            view = await control.tool_outcome(
+                "get_tasks", {"view": "timeline", "id": record}, "read-late"
+            )
             assert view.ok, view
             facts["card_state"] = view.data["card"]["state"]
             facts["newest_timeline_frame"] = view.data["timeline"]["events"][0]["payload"].get(

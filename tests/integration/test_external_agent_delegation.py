@@ -172,7 +172,9 @@ async def test_question_wakes_the_parent_with_a_card_and_completion_settles_the_
             await settled(bridge)
             [respond] = [item for item in computer.commands if item["action"] == "respond"]
             assert respond["arguments"]["permission_id"] == "write-outside"
-            view = await control.tool_outcome("get_tasks", {"id": identity}, "read-1")
+            view = await control.tool_outcome(
+                "get_tasks", {"view": "timeline", "id": identity}, "read-1"
+            )
             entries = [
                 entry
                 for entry in view.data["timeline"]["operations"]
@@ -375,7 +377,9 @@ async def test_f19_desktop_answer_settles_directly_once_and_yuki_cannot_answer_a
             assert not again.ok and again.error_code == "request_already_answered"
             await settled(bridge)
             assert [item["action"] for item in computer.commands].count("respond") == 1
-            view = await control.tool_outcome("get_tasks", {"id": identity}, "read-answer")
+            view = await control.tool_outcome(
+                "get_tasks", {"view": "timeline", "id": identity}, "read-answer"
+            )
             [entry] = [
                 item for item in view.data["timeline"]["operations"] if item["action"] == "respond"
             ]
@@ -393,8 +397,12 @@ async def test_f20_events_of_two_delegations_on_one_device_never_cross(bridge):
             second, second_op = await _delegate(bridge, control, instance, key="call-b", cwd="/b")
             await computer.event(first_op.id, "progress", {"text": "A"})
             await computer.event(second_op.id, "progress", {"text": "B"})
-            first_view = await control.tool_outcome("get_tasks", {"id": first}, "read-a")
-            second_view = await control.tool_outcome("get_tasks", {"id": second}, "read-b")
+            first_view = await control.tool_outcome(
+                "get_tasks", {"view": "timeline", "id": first}, "read-a"
+            )
+            second_view = await control.tool_outcome(
+                "get_tasks", {"view": "timeline", "id": second}, "read-b"
+            )
             assert [
                 event["payload"]["text"] for event in first_view.data["timeline"]["events"]
             ] == ["A"]
