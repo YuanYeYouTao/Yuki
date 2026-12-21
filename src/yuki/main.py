@@ -173,7 +173,10 @@ class YukiServer(uvicorn.Server):
     async def shutdown(self, sockets: list[socket] | None = None) -> None:
         # Uvicorn drains HTTP before lifespan shutdown. A Desktop SSE stream
         # needs its end marker now, while ordinary requests can still use SQLite.
-        get_container().database.commit_hints.close()
+        container = get_container()
+        container.database.commit_hints.close()
+        # Uvicorn also disconnects WebSockets before the service close hook.
+        container.external_agents.begin_shutdown()
         await super().shutdown(sockets=sockets)
 
 

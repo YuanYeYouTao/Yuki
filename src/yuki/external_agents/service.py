@@ -172,6 +172,7 @@ class ExternalAgentService:
         self.repository = AgentRepository(database)
         self.identity = ConnectorIdentityService(database)
         self.connections = DeviceConnections()
+        self._stopping = False
         from yuki.external_agents.local_device import LocalDeviceService
 
         self.local_devices = LocalDeviceService(self)
@@ -186,7 +187,12 @@ class ExternalAgentService:
         self._settle_requested: dict[str, tuple[bool, set[tuple[str, str]] | None]] = {}
         self._session_locks: dict[tuple[str, str, str], asyncio.Lock] = {}
 
+    def begin_shutdown(self) -> None:
+        """WebSocket teardown during server shutdown says nothing about the device."""
+        self._stopping = True
+
     async def close(self) -> None:
+        self.begin_shutdown()
         # Closing Yuki's transport never sends native cancel or closes a user daemon. The
         # Bot stopping is not the device going offline: no offline fact is recorded and
         # no Work is woken (each reconnect after the restart is ordinary progress).
@@ -253,7 +259,7 @@ class ExternalAgentService:
         self._kick_settlement(device_id, None, resend=True)
 
     async def disconnect(self, connection: DeviceConnection) -> None:
-        if self.connections.detach(connection):
+        if self.connections.detach(connection) and not self._stopping:
             self.database.commit_hints.publish()
             await self.repository.connection_event(connection.device_id, connection.id, False)
 

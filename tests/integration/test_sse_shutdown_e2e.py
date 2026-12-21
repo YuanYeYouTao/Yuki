@@ -33,7 +33,9 @@ from yuki.application.lifecycle import LifecycleRegistry
 from yuki.client_api.identity import ClientPrincipal
 from yuki.client_api.views import ClientViews
 from yuki.container import ApplicationContainer
+from yuki.external_agents.service import ExternalAgentService
 from yuki.persistence.database import Database
+from yuki.sandbox.task_repository import SandboxTaskRepository
 
 
 def _serve():
@@ -60,6 +62,7 @@ def _serve():
         views.sync = AsyncMock(return_value={"conversations": [], "works": [], "activity": []})
         app = ApplicationContainer.__new__(ApplicationContainer)
         app.database = db
+        app.external_agents = ExternalAgentService(db, SandboxTaskRepository(db))
         app.client_api = SimpleNamespace(identity=identity, views=views)
         app.plugin_events = None
         app.lifecycle = LifecycleRegistry()
@@ -76,6 +79,7 @@ def _serve():
             )
 
         app.lifecycle.register("database", close=close)
+        app.lifecycle.register("external_agents", close=app.external_agents.close)
 
         @main.nonebot.get_driver().server_app.get("/ordinary")
         async def ordinary():
