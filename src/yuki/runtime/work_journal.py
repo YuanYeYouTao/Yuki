@@ -118,6 +118,7 @@ class JournalSnapshot:
     handoff_work_id: str | None = None
     provider_paused: bool = False
     dispatched_input_ids: tuple[int, ...] = ()
+    interrupted_dispatch: bool = False
 
 
 def _requires_settlement(payload: dict[str, Any]) -> bool:
@@ -286,9 +287,10 @@ class WorkJournal:
                 for call in raw_pending
             )
         progress = payload["metadata"].get("progress", {})
+        progress = progress if isinstance(progress, dict) else {}
         handoff = payload["metadata"].get("handoff_work_id")
-        paused = bool(isinstance(progress, dict) and progress.get("provider_pause_replay"))
-        portable_search = progress.get("portable_search", []) if isinstance(progress, dict) else []
+        paused = bool(progress.get("provider_pause_replay"))
+        portable_search = progress.get("portable_search", [])
         if not isinstance(portable_search, list):
             portable_search = []
         portable_search = tuple(
@@ -335,37 +337,22 @@ class WorkJournal:
                 result["payload_json"] = json.dumps(payload, ensure_ascii=False)
             except (ValueError, KeyError) as exc:
                 raise JournalUnavailable("work_journal_media_missing") from exc
-        if source_changed:
+        if source_changed or contract_changed or lost_response:
+            reason = "lost_response" if lost_response else "contract_changed"
+            keep = retain_original if source_changed else settle
             return JournalSnapshot(
-                "source_changed",
-                record=result if retain_original else None,
+                "source_changed" if source_changed else reason,
+                record=result if keep else None,
                 handoff_work_id=handoff,
                 provider_paused=paused,
-                dispatched_input_ids=dispatched_ids or (),
-                previous_chain=row["chain_id"],
-                pending_calls=pending_calls,
-                pending_sequence=pending_sequence,
-                portable_search=portable_search,
-                portable_search_truncated=bool(progress.get("portable_search_truncated", False))
-                if isinstance(progress, dict)
-                else False,
-                task_material=progress.get("task_material") if isinstance(progress, dict) else None,
-            )
-        if contract_changed or lost_response:
-            return JournalSnapshot(
-                "lost_response" if lost_response else "contract_changed",
-                record=result if settle else None,
-                handoff_work_id=handoff,
-                provider_paused=paused,
+                interrupted_dispatch=progress.get("interrupted_dispatch") is True,
                 dispatched_input_ids=dispatched_ids or (),
                 previous_chain=row["chain_id"],
                 portable_search=portable_search,
-                portable_search_truncated=bool(progress.get("portable_search_truncated", False))
-                if isinstance(progress, dict)
-                else False,
+                portable_search_truncated=bool(progress.get("portable_search_truncated", False)),
                 pending_calls=pending_calls,
                 pending_sequence=pending_sequence,
-                task_material=progress.get("task_material") if isinstance(progress, dict) else None,
+                task_material=progress.get("task_material"),
             )
         return JournalSnapshot("resume", result, row["chain_id"])
 

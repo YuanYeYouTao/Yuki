@@ -184,22 +184,21 @@ class InvocationService:
             if arrival.withdrawn and control.accepted is None:
                 control.ending = "foreground_yield"
             result = refuse("new_input_before_execution")
+            refusal = {
+                "tool": call.function.name,
+                "side_effecting": side_effecting,
+                "ok": False,
+                "executed": False,
+                "uncertain": False,
+                "pending": False,
+                "error_code": "new_input_before_execution",
+            }
             await journal.record_effect(
                 key,
                 "accepted",
-                {
-                    "result": result,
-                    "outcome": {
-                        "tool": call.function.name,
-                        "side_effecting": side_effecting,
-                        "ok": False,
-                        "executed": False,
-                        "uncertain": False,
-                        "pending": False,
-                        "error_code": "new_input_before_execution",
-                    },
-                },
+                {"result": result, "outcome": refusal},
             )
+            control.observe_evidence(refusal)
             return result
         except WorkBudgetExceeded:
             await journal.record_effect(
