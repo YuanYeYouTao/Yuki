@@ -58,7 +58,7 @@ from yuki.domain.messages import FunctionCallOutput
 
 ARTIFACT = Path(__file__).resolve().parents[2] / "test-results" / "external-agent-observability"
 
-NO_NEXT = "；它不会自己交回下一份结果，wait(run) 按现有终态满足"
+NO_NEXT = '；它不会自己交回下一份结果，wait(for=[{"run": id}]) 按现有终态满足'
 
 
 def write(case: str, facts: dict[str, Any]) -> None:
@@ -73,7 +73,7 @@ def task(frame: str, task_id: str, **fields: Any) -> dict[str, Any]:
 
 
 async def read(control, record: str, key: str, **extra: Any) -> dict[str, Any]:
-    view = await control.tool_outcome("get_tasks", {"id": record, **extra}, key)
+    view = await control.tool_outcome("get_tasks", {"view": "timeline", "id": record, **extra}, key)
     assert view.ok, view
     return view.data
 

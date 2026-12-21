@@ -24,6 +24,8 @@ from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.runtime.work_wait_schema import waits
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from yuki.tool_results.access import ArtifactAccess
 
 PROMPT_GOAL_CHARACTERS = 160
@@ -50,7 +52,7 @@ class WorkQueries:
 
     @staticmethod
     def native_access(source: WorkSource) -> Select[Any]:
-        """Native records follow the device owner's Person across conversations."""
+        """Native records follow the delegating Person across conversations."""
         return (
             select(work.c.id)
             .join(children, children.c.work_id == work.c.id)
@@ -61,6 +63,31 @@ class WorkQueries:
                 ),
             )
         )
+
+    async def worker_progress(
+        self,
+        reader: AsyncSession,
+        lease: WorkLease,
+        source: WorkSource,
+        ids: list[str],
+        *,
+        limit: int,
+        cursor: str | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Read only Yuki workers whose original steps this caller can read."""
+        from yuki.runtime.worker_progress import read_progress
+
+        local = (
+            self._query(lease, source, local=True, include_workers=True)
+            .with_only_columns(work.c.id, work.c.parent_work_id)
+            .join(children, children.c.work_id == work.c.id)
+            .where(
+                work.c.id.in_(ids),
+                work.c.parent_work_id.is_not(None),
+                children.c.executor_json.is_(None),
+            )
+        )
+        return await read_progress(reader, local, limit, cursor)
 
     def _result_revisions(
         self, lease: WorkLease, source: WorkSource, page: list[str]
@@ -163,6 +190,19 @@ class WorkQueries:
             )
         return query
 
+    async def directory_entry(
+        self,
+        reader: AsyncSession,
+        lease: WorkLease,
+        source: WorkSource,
+        work_id: str,
+        *,
+        local: bool = False,
+    ) -> dict[str, Any] | None:
+        query = self._query(lease, source, local=local, include_workers=True)
+        row = (await reader.execute(query.where(work.c.id == work_id))).mappings().first()
+        return dict(row) if row else None
+
     async def get(  # noqa: C901
         self,
         lease: WorkLease,
@@ -176,18 +216,7 @@ class WorkQueries:
         cursor: str | None = None,
     ) -> dict[str, Any] | None:
         async with self.repository.database.read_session() as session:
-            row = (
-                (
-                    await session.execute(
-                        self._query(lease, source, local=local, include_workers=True).where(
-                            work.c.id == work_id
-                        )
-                    )
-                )
-                .mappings()
-                .first()
-            )
-            result = dict(row) if row else None
+            result = await self.directory_entry(session, lease, source, work_id, local=local)
             if result is not None:
                 result["ancestor_work_ids"] = await ancestor_work_ids(session, work_id)
                 result["budget_root_id"] = await budget_root_id(session, work_id)
@@ -457,14 +486,28 @@ class WorkQueries:
             rows.sort(key=lambda row: (row["updated_at"], row["work_id"]), reverse=True)
             items = rows[:limit]
             if parent_work_id is not None and items:
+                from yuki.external_agents.progress import progress
+
+                ids = [row["work_id"] for row in items]
+                # State, result references and reports belong to one read snapshot.
+                # Directory visibility alone grants no access to either executor.
+                reports = await progress(
+                    session,
+                    self.native_access(source).where(work.c.id.in_(ids)),
+                    limit=1,
+                    directory=True,
+                )
+                reports.update(await self.worker_progress(session, lease, source, ids, limit=1))
                 revisions = {
                     identity: revision
                     for identity, revision in await session.execute(
-                        self._result_revisions(lease, source, [row["work_id"] for row in items])
+                        self._result_revisions(lease, source, ids)
                     )
                 }
                 for item in items:
                     child = item["work_id"]
+                    item["progress"] = reports.get(child, {})
+                    item["progress"].pop("next_cursor", None)
                     if child in revisions:
                         item["result_ref"] = {
                             "revision": revisions[child],

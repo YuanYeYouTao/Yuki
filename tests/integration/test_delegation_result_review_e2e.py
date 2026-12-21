@@ -12,7 +12,8 @@ Result visibility (review 1)
   directory gives ``result_ref`` and get_tasks gives card and timeline, but no
   ``result`` (it is looked up only through the local tree);
 - R2 another Person (or an untrusted source) reads card, timeline, result or
-  ``result_ref`` of the record;
+  ``result_ref`` of the record, or learns the private progress from the summary,
+  message page or parent listing;
 - R3 any reader sees private fields with the result: ``checkpoint``,
   ``checkpoint_revision``, ``checkpoint_status``, ``published_revision``,
   ``result_event``, ``notified_revision``, ``cache_samples``;
@@ -204,10 +205,21 @@ async def test_same_person_reads_the_published_result_from_another_conversation(
         instance, _ = await directory(bridge)
 
         async def read(reader, name: str) -> dict[str, Any]:
-            first = await tasks(reader, {"id": record}, f"{name}-first")
+            first = await tasks(reader, {"view": "timeline", "id": record}, f"{name}-first")
             # One event per page: the progress after R1 holds it alone.
-            pushed = await tasks(reader, {"id": record, "limit": 1}, f"{name}-pushed")
+            pushed = await tasks(
+                reader, {"view": "timeline", "id": record, "limit": 1}, f"{name}-pushed"
+            )
+            detail = await tasks(reader, {"id": record}, f"{name}-summary")
+            messages = await tasks(reader, {"id": record, "view": "messages"}, f"{name}-messages")
+            listing = await tasks(reader, {"parent": root, "status": "all"}, f"{name}-children")
+            child = next(item for item in listing["tasks"] if item["id"] == record)
             return {
+                "progress": [
+                    [item["text"] for item in view.get("recent_messages", [])]
+                    for view in (detail, messages, child)
+                ],
+                "activity": ["latest_activity" in view for view in (detail, child)],
                 "card": "card" in first,
                 "timeline": "timeline" in first,
                 "first_page": round_result(first),
@@ -218,6 +230,14 @@ async def test_same_person_reads_the_published_result_from_another_conversation(
         async with accepted_work(bridge) as control:
             root = control.current["id"]
             record, operation = await _delegate(bridge, control, instance, key="r1", cwd="/r")
+            await peer.fact(
+                operation.id,
+                "progress",
+                {
+                    "text": "R1-private-progress",
+                    "assistant": {"model": "opus", "request_id": "r1-update"},
+                },
+            )
             await peer.fact(operation.id, "completed", {"status": "completed", "text": "R1"})
             await peer.fact(operation.id, "progress", {"text": "after R1"})
             reads: dict[str, Any] = {"owner_tree": await read(control, "owner")}
@@ -238,6 +258,8 @@ async def test_same_person_reads_the_published_result_from_another_conversation(
         assert published["fields"] == ["child_id", "state", "text"]
         assert published["private"] == []
         allowed = {
+            "progress": [["R1-private-progress"]] * 3,
+            "activity": [True, True],
             "card": True,
             "timeline": True,
             # R5: the settling event on the page, and the card not repeated beside it.
@@ -250,6 +272,8 @@ async def test_same_person_reads_the_published_result_from_another_conversation(
             "owner_tree": allowed,
             "same_person": allowed,
             "other_person": {
+                "progress": [[], [], []],
+                "activity": [False, False],
                 "card": False,
                 "timeline": False,
                 "first_page": {"marked": [], "result": None},
@@ -272,7 +296,7 @@ async def test_a_running_round_never_shows_the_earlier_result(bridge):
             facts: dict[str, Any] = {}
 
             async def look(step: str) -> None:
-                view = await tasks(control, {"id": record}, f"look-{step}")
+                view = await tasks(control, {"view": "timeline", "id": record}, f"look-{step}")
                 row = await _row(bridge, record)
                 facts[step] = {
                     "record": [row["state"], row["reason"]],
@@ -363,7 +387,9 @@ async def test_after_result_counts_from_the_event_that_published_the_result(brid
             facts: dict[str, Any] = {}
 
             async def look(step: str) -> dict[str, Any]:
-                view = await tasks(control, {"id": record, "limit": 50}, f"look-{step}")
+                view = await tasks(
+                    control, {"view": "timeline", "id": record, "limit": 50}, f"look-{step}"
+                )
                 events = view["timeline"]["events"]
                 facts[step] = {
                     **card_anchor(view["card"]),
@@ -479,10 +505,12 @@ async def test_next_cursor_round_trips_and_an_exactly_full_last_page_ends(bridge
                 await peer.fact(operation.id, "progress", {"text": "even"})
                 total += 1
             limit = total // 2
-            everything = await tasks(control, {"id": record, "limit": 50}, "all")
+            everything = await tasks(
+                control, {"view": "timeline", "id": record, "limit": 50}, "all"
+            )
             newest_first = [e["cursor"] for e in everything["timeline"]["events"]]
             pages: list[dict[str, Any]] = []
-            args: dict[str, Any] = {"id": record, "limit": limit}
+            args: dict[str, Any] = {"view": "timeline", "id": record, "limit": limit}
             while len(pages) < 4:
                 schema = validator.validate("get_tasks", json.dumps(args))
                 page = (await tasks(control, args, f"page-{len(pages)}"))["timeline"]
@@ -496,7 +524,7 @@ async def test_next_cursor_round_trips_and_an_exactly_full_last_page_ends(bridge
                 )
                 if page["next_cursor"] is None:
                     break
-                # Fed back exactly as returned.
+                # Old callers feed back the numeric string without an explicit view.
                 args = {"id": record, "limit": limit, "cursor": page["next_cursor"]}
         write(
             "pages",
@@ -528,10 +556,14 @@ async def test_releasing_a_running_round_does_not_bring_back_the_earlier_result(
             root = control.current["id"]
 
             async def look(record: str, step: str) -> dict[str, Any]:
-                first = await tasks(control, {"id": record}, f"{step}-first")
+                first = await tasks(control, {"view": "timeline", "id": record}, f"{step}-first")
                 # B's progress (or the control's) is the newest event: A is off this page.
-                pushed = await tasks(control, {"id": record, "limit": 1}, f"{step}-pushed")
-                everything = await tasks(control, {"id": record, "limit": 50}, f"{step}-all")
+                pushed = await tasks(
+                    control, {"view": "timeline", "id": record, "limit": 1}, f"{step}-pushed"
+                )
+                everything = await tasks(
+                    control, {"view": "timeline", "id": record, "limit": 50}, f"{step}-all"
+                )
                 row = await _row(bridge, record)
                 return {
                     "record": [row["state"], row["reason"]],

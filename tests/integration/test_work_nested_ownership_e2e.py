@@ -401,7 +401,7 @@ async def test_local_nested_and_external_results_keep_their_owners(
         repository = WorkRepository(scenario.db)
         observer = await _control(repository, event, "reader", start=False)
         try:
-            by_id = await observer._get_tasks({"id": scenario.identities["D"]})
+            by_id = await observer._get_tasks({"view": "timeline", "id": scenario.identities["D"]})
             visible = await observer._get_tasks({"parent": root["id"], "status": "done"})
             reads[platform] = {
                 "has_native_timeline": "timeline" in by_id,

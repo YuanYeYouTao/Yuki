@@ -1238,9 +1238,13 @@ async def test_card_says_whether_a_next_result_can_come(database, bridge, follow
         s.check("w2_w3_status_line", line)
         assert "1 个后台任务未见结束回执" in line, line
         if followup:
-            assert line.endswith("已读这份结果后 wait(run) 等它自己交回的下一份结果"), line
+            assert line.endswith(
+                '已读这份结果后 wait(for=[{"run": id}]) 等它自己交回的下一份结果'
+            ), line
         else:
-            assert line.endswith("它不会自己交回下一份结果，wait(run) 按现有终态满足"), line
+            assert line.endswith(
+                '它不会自己交回下一份结果，wait(for=[{"run": id}]) 按现有终态满足'
+            ), line
         # W5: the request P decided on after reading that card.
         _decision_point(name, s.provider.entered[-1])
         if followup:

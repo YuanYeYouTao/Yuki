@@ -15,7 +15,7 @@ written first:
 Observability (#843), written before the implementation:
 
 - O4: updates after ``end_turn`` (tool call, text) stay on the original operation but
-  the card only says "completed", and the first ``get_tasks(id)`` page shows the
+  the card only says "completed", and the first ``get_tasks(id, view="timeline")`` page shows the
   oldest events, so reading the newest fact takes several paid parent round trips;
 - O5: ACP publishes no background-task facts, yet the card shows an empty list (which
   would claim none are open) instead of ``unknown``;
@@ -690,13 +690,15 @@ async def test_acp_activity_after_end_turn_is_on_the_card_and_the_first_page(
             rows = await events(record)
             anchor = max(identity for identity, kind in rows if kind == "completed")
             later = [identity for identity, _ in rows if identity > anchor]
-            view = await control.tool_outcome("get_tasks", {"id": record}, "after-read")
+            view = await control.tool_outcome(
+                "get_tasks", {"view": "timeline", "id": record}, "after-read"
+            )
             assert view.ok, view
             pages, seen, cursor, to_newest = 0, [], None, None
             while True:
                 page = await control.tool_outcome(
                     "get_tasks",
-                    {"id": record, **({"cursor": cursor} if cursor else {})},
+                    {"view": "timeline", "id": record, **({"cursor": cursor} if cursor else {})},
                     f"after-page-{pages}",
                 )
                 assert page.ok, page
@@ -749,7 +751,7 @@ async def test_acp_activity_after_end_turn_is_on_the_card_and_the_first_page(
         assert card["after_result"] == {"events": len(later)}
         assert card["status_line"].endswith(
             f"本轮已完成，之后收到 {len(later)} 条进展；它不会自己交回下一份结果，"
-            "wait(run) 按现有终态满足"
+            'wait(for=[{"run": id}]) 按现有终态满足'
         )
         # O5: ACP publishes no background-task facts: unknown, never an empty list.
         assert card["background"] == "unknown"

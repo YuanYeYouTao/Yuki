@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from yuki.capabilities.results import ToolExecutionResult
     from yuki.external_agents.service import ExternalAgentService
     from yuki.runtime.context_preparation import ProtocolRecoveryPreparation
+    from yuki.runtime.work_queries import WorkQueries
     from yuki.runtime.work_session import WorkSession
 
 
@@ -162,6 +163,14 @@ def _condition_view(condition: dict[str, Any]) -> dict[str, Any]:
         # A finite ``seconds`` may land beyond datetime; ``due`` alone still shows it.
         return condition
     return {**condition, "at": at}
+
+
+def _messages_view(detail: dict[str, Any], identity: str, messages: bool) -> dict[str, Any]:
+    # The ordinary steps cursor and the timeline cursor already have meanings.
+    # Give a directly callable continuation, so the first reports need no replay.
+    if not messages and (older := detail.pop("next_cursor", None)):
+        detail["more_messages"] = {"id": identity, "view": "messages", "cursor": older}
+    return detail
 
 
 def task_view(row: dict[str, Any]) -> dict[str, Any]:
@@ -290,11 +299,15 @@ def work_control_tools() -> tuple[ChatTool, ...]:
             name="get_tasks",
             result_cacheable=False,
             description=(
-                "查看任务和子任务。给 id 读取该任务的完整目标、状态、等待条件、最近步骤与结果"
-                "（编码 Agent 子任务卡片区分指定、接受与实报模型，时间线含用量，cursor 翻页）。"
+                "查看任务和子任务。给 id 读取该任务的完整目标、状态、等待条件、最近步骤与结果。"
+                "子项另列 latest_activity 和 recent_messages（最近三条公开发言，可跨轮，"
+                "看时间与来源，发言不证明完成）。view=messages 只翻发言；编码 Agent 的 "
+                "view=timeline 查原始事件、操作和用量，用 timeline.next_cursor 翻页。"
+                "more_messages 可直接续读更早发言。翻页保留 view，传 next_cursor 到 cursor。"
+                "编码 Agent 卡片区分指定、接受与实报模型。"
                 "给根任务 id 和 native_usage=true 可查本人委派中能归属到请求的分项小计，"
                 "与原生汇总、子项快照不可相加。"
-                "不给 id 列出任务，status 默认 active，parent 列出某任务的子任务。"
+                "不给 id 列任务，默认 active。parent 列直属子项与最近发言，status=all 含结束项。"
                 "agents 浏览本人的电脑和其上的编码 Agent：{} 列出本人已配对的电脑"
                 "（devices[].id 即其他工具的 device；online 只表示连接器在线）、可委派的 Agent 实例"
                 "（含声明的能力；实例不是会话，不代表有打开的会话）和各电脑正在运行的委派，"
@@ -308,6 +321,7 @@ def work_control_tools() -> tuple[ChatTool, ...]:
                     "id": {"type": "string", "maxLength": 36},
                     "status": {"type": "string", "enum": ["active", "done", "all"]},
                     "parent": {"type": "string", "maxLength": 36},
+                    "view": {"type": "string", "enum": ["summary", "messages", "timeline"]},
                     "limit": {"type": "integer", "minimum": 1, "maximum": 50},
                     "cursor": string,
                     "agents": {
@@ -1297,38 +1311,104 @@ class WorkControl:
         return {"move": move, "destinations": choices}
 
     async def _native_record(
-        self, queries: Any, identity: str, cursor: str | None, limit: int
-    ) -> dict[str, Any]:
-        """A delegation record's card, timeline page and current result, in one read.
-
-        Empty unless the record's device owner is this source's Person. Only the first
-        page carries the result, and only when the native event it was settled from
-        (``result: true``) is not on that page: the same result is never shown twice.
+        self, queries: WorkQueries, identity: str, args: dict[str, Any]
+    ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+        """Read a delegation under one access check and snapshot. A bare cursor
+        from a previously issued timeline retains its original meaning.
         """
         from yuki.external_agents.delegation import Delegations
+        from yuki.external_agents.progress import progress
         from yuki.runtime.subagent_tools import current_record_result
 
         delegations = Delegations(self.repository.database)
+        accessible = queries.native_access(self.source).where(work.c.id == identity)
+        cursor = args.get("cursor")
+        mode = args.get("view", "timeline" if cursor else "summary")
+        limit = args.get("limit", 3 if mode == "summary" else 8)
         async with self.repository.database.read_session() as reader:
-            if not await reader.scalar(
-                queries.native_access(self.source).where(work.c.id == identity)
-            ):
-                return {}
-            timeline = await delegations.timeline(
-                reader, identity, int(cursor) if cursor else None, limit
-            )
+            if not await reader.scalar(accessible):
+                return None, {}
+            row = await queries.directory_entry(reader, self.lease, self.source, identity)
+            if cursor and (not cursor.isdecimal() or not 0 < int(cursor) < 2**63):
+                raise ValueError("invalid_work_progress_cursor")
+            if mode == "timeline":
+                timeline = await delegations.timeline(
+                    reader, identity, int(cursor) if cursor else None, limit
+                )
+                native: dict[str, Any] = {"timeline": timeline}
+                shown = cursor or any(event.get("result") for event in timeline["events"])
+            else:
+                pages = await progress(reader, accessible, limit=limit, cursor=cursor)
+                native = pages[identity]
+                if mode == "messages":
+                    return row, native
+                shown = False
             held = (
                 self.deployment.external_agents.held_owners
                 if self.deployment.external_agents is not None
                 else None
             )
-            native = {
-                "card": await delegations.card(reader, identity, held),
-                "timeline": timeline,
-            }
-            shown = cursor or any(event.get("result") for event in timeline["events"])
-            result = None if shown else await current_record_result(reader, identity)
-        return native | ({"result": result} if result is not None else {})
+            native["card"] = await delegations.card(reader, identity, held)
+            if not shown:
+                result = await current_record_result(reader, identity)
+                if result is not None:
+                    native["result"] = result
+            return row, native
+
+    async def _task_detail(
+        self, queries: WorkQueries, identity: str, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        from yuki.runtime.work_context_note import reader_access
+
+        row, native = await self._native_record(queries, identity, args)
+        cursor = args.get("cursor")
+        messages = args.get("view") == "messages"
+        if row is None:
+            row = await queries.get(
+                self.lease,
+                self.source,
+                identity,
+                include_progress=not messages,
+                note_access=reader_access(self),
+                limit=args.get("limit", 8),
+                cursor=None if messages else cursor,
+            )
+        if row is None:
+            raise ValueError("work_not_found_or_not_authorized")
+        if row["state"] == "failed":
+            self.observed_revisions[identity] = row["revision"]
+        else:
+            self.observed_revisions.pop(identity, None)
+        view = task_view(row)
+        if not native and row["parent_work_id"] is not None:
+            async with self.repository.database.read_session() as reader:
+                reports = await queries.worker_progress(
+                    reader,
+                    self.lease,
+                    self.source,
+                    [identity],
+                    limit=args.get("limit", 8 if messages else 3),
+                    cursor=cursor if messages else None,
+                )
+            view.update(_messages_view(reports.get(identity, {}), identity, messages))
+        if messages or native:
+            return view | _messages_view(native, identity, messages)
+        if not row["parent_work_id"]:
+            view.update(await self._destinations(identity))
+            if args.get("native_usage"):
+                from yuki.external_agents.model_usage import root_usage
+
+                async with self.repository.database.read_session() as reader:
+                    view["native_usage"] = await root_usage(
+                        reader, identity, queries.native_access(self.source)
+                    )
+        else:
+            from yuki.runtime.subagent_tools import subtask_result
+
+            result = await subtask_result(self, identity)
+            if result is not None:
+                view["result"] = result
+        return view
 
     async def _get_tasks(self, args: dict[str, Any]) -> dict[str, Any]:
         from yuki.runtime.work_queries import WorkQueries
@@ -1342,44 +1422,7 @@ class WorkControl:
 
             return await browse(self, args["agents"], args)
         if identity is not None:
-            native = await self._native_record(queries, identity, cursor, limit)
-            from yuki.runtime.work_context_note import reader_access
-
-            # A delegation record has no Yuki loop: its cursor pages its timeline only.
-            row = await queries.get(
-                self.lease,
-                self.source,
-                identity,
-                include_progress=True,
-                note_access=reader_access(self),
-                limit=limit,
-                cursor=None if native else cursor,
-            )
-            if row is None:
-                raise ValueError("work_not_found_or_not_authorized")
-            if row["state"] == "failed":
-                self.observed_revisions[identity] = row["revision"]
-            else:
-                self.observed_revisions.pop(identity, None)
-            view = task_view(row)
-            if not row["parent_work_id"]:
-                view.update(await self._destinations(identity))
-                if args.get("native_usage"):
-                    from yuki.external_agents.model_usage import root_usage
-
-                    async with self.repository.database.read_session() as reader:
-                        view["native_usage"] = await root_usage(
-                            reader, identity, queries.native_access(self.source)
-                        )
-            if native:
-                view.update(native)
-            elif row["parent_work_id"] is not None:
-                from yuki.runtime.subagent_tools import subtask_result
-
-                result = await subtask_result(self, identity)
-                if result is not None:
-                    view["result"] = result
-            return view
+            return await self._task_detail(queries, identity, args)
         status = {"active": "active", "done": "terminal", "all": "all"}[
             args.get("status", "active")
         ]
@@ -1393,7 +1436,9 @@ class WorkControl:
         )
         return {
             "tasks": [
-                task_view(row) | ({"result_ref": row["result_ref"]} if "result_ref" in row else {})
+                task_view(row)
+                | row.get("progress", {})
+                | ({"result_ref": row["result_ref"]} if "result_ref" in row else {})
                 for row in page["works"]
             ],
             "next_cursor": page["next_cursor"],

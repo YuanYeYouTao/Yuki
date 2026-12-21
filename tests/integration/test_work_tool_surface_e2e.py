@@ -192,7 +192,13 @@ def test_declarations_are_the_new_work_and_schedule_tools():
         "native_usage",
         "parent",
         "status",
+        "view",
     ]
+    assert set(tools["get_tasks"].parameters["properties"]["view"]["enum"]) == {
+        "summary",
+        "messages",
+        "timeline",
+    }
     assert manifest["message_task"]["parameters"] == [
         "answer",
         "ask",

@@ -205,6 +205,7 @@ async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[s
         "id": identity,
         "status": "observing" if relationship == "observe" else "running",
         "relationship": relationship,
+        **({"wait_for_result": {"for": [{"run": identity}]}} if relationship != "observe" else {}),
         "dispatch": {
             key: result.get(key)
             for key in ("status", "pending", "operation_id")
