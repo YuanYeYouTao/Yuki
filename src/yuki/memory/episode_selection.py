@@ -1,6 +1,6 @@
 """Nightly episode index upkeep: leaving the recent window, one comparison (P2.1, #681).
 
-Task book: docs/architecture/Yuki-记忆分层P2.1经历目录精简任务书-2026-11-23.md §6. It
+Task book: docs/history/2026-11/Yuki-记忆分层P2.1经历目录精简任务书-2026-11-23.md §6. It
 runs inside the Dream selection step (``ResidentSelection.run``), after the group core
 sets and before the profiles, and only writes ``memory_episode_indexes``.
 

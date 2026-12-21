@@ -44,10 +44,10 @@ HANDOVER_ARGUMENT_CHARACTERS = 400
 
 
 class InputArrived(Exception):
-    """A new admission won the writer before this dispatch."""
+    """An admission or withdrawal won the writer before this dispatch."""
 
-    def __init__(self, *, separate_turn: bool) -> None:
-        self.separate_turn = separate_turn
+    def __init__(self, *, withdrawn: bool = False) -> None:
+        self.withdrawn = withdrawn
 
 
 async def pending_events(session: AsyncSession, work_id: str) -> list[int]:
@@ -132,7 +132,7 @@ async def bind_answer(
             inputs.c.event_id.in_(addressed),
         )
     ):
-        raise InputArrived(separate_turn=True)
+        raise InputArrived(withdrawn=True)
     # A bare send remains the Work's delivery, even with only one open aside.
     candidates = await pending_events(writer, work_id)
     if reply_to in candidates:
@@ -315,9 +315,10 @@ async def settle_answer(writer: AsyncSession, work_id: str, key: str, dispositio
 async def check_dispatch(writer: AsyncSession, request: str, pending: Any) -> None:
     admission = OrdinaryTurnAdmissionModel
     separate = select(admission.event_id).where(admission.interrupted_request == request)
-    ordinary, mailbox = (await writer.execute(select(separate.exists(), pending.exists()))).one()
-    if ordinary or mailbox:
-        raise InputArrived(separate_turn=ordinary)
+    # A committed interruption still invalidates this dispatch after its
+    # caller has left. Only a live lock waiter should request a new turn.
+    if await writer.scalar(select(or_(separate.exists(), pending.exists()))):
+        raise InputArrived
 
 
 def _timed_wait() -> ColumnElement[bool]:
@@ -326,17 +327,28 @@ def _timed_wait() -> ColumnElement[bool]:
     # timer. A fallback deadline alone is not a request to revisit the inputs.
     conditions = func.json_each(waits.c.conditions_json).table_valued("value")
     timer = func.json_extract(conditions.c.value, "$.kind") == "time_due"
+    unmet = func.json_extract(conditions.c.value, "$.matched").is_(None)
+    answer = and_(
+        func.json_extract(conditions.c.value, "$.matched.kind") == "question",
+        func.json_extract(conditions.c.value, "$.matched.event_id") == inputs.c.event_id,
+    )
     timed_return = (
         select(waits.c.id)
         .select_from(waits.join(conditions, true()))
         .where(
             waits.c.work_id == work.c.id,
             waits.c.status == "active",
-            func.json_extract(conditions.c.value, "$.matched").is_(None),
         )
         .group_by(waits.c.id)
-        .having(case((waits.c.mode == "all", func.min(timer)), else_=func.max(timer)))
-        .correlate(work)
+        .having(
+            # This request supplied evidence for A. It did not ask A to wake early.
+            func.count().filter(answer) == 0,
+            case(
+                (waits.c.mode == "all", func.min(timer).filter(unmet)),
+                else_=func.max(timer).filter(unmet),
+            ),
+        )
+        .correlate(work, inputs)
         .exists()
     )
     return and_(work.c.state == "waiting_external", timed_return)
@@ -380,11 +392,20 @@ async def repair_foreground(repository: WorkRepository) -> None:
             # Only a fresh read can distinguish that from a withdrawal.
 
 
+def _speaking_entry(row: Any) -> tuple[str, int]:
+    """A moved Work's mailbox can differ from the actual speaking entry."""
+    payload = json.loads(row["payload_json"])
+    if payload.get("origin") == "work_reply":
+        return payload["source_conversation_id"], payload["source_generation"]
+    return row["conversation_id"], row["generation"]
+
+
 async def _continue(repository: WorkRepository, row: Any) -> None:
     from yuki.runtime.work_repository import move_work
 
     admissions = OrdinaryAdmissionRepository(repository.database)
-    scope, generation, event_id = row["conversation_id"], row["generation"], row["event_id"]
+    scope, generation = _speaking_entry(row)
+    event_id = row["event_id"]
     event, conversation = ChatEventModel, CanonicalConversationModel
     async with repository.database.read_session() as reader:
         original = await reader.scalar(
@@ -470,7 +491,7 @@ async def _continue(repository: WorkRepository, row: Any) -> None:
                 source_key=f"foreground:{row['id']}",
                 source=source,
                 prepared_source_json=encoded,
-                goal=f"处理尚未答复的直接请求 event:{event_id}",
+                goal=None,
                 initial_state="queued",
                 checkpoint={"foreground_input_id": row["id"]},
             )

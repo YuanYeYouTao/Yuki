@@ -2,7 +2,7 @@
 
 ## 非聊天模型连接
 
-可编辑文档的 Profile 可选字段以 JSON `null` 表示“未設定”：保存时省略对应 TOML 字段，
+可编辑文档的 Profile 可选字段以 JSON `null` 表示“未设置”：保存时省略对应 TOML 字段，
 解析继续使用 `ModelProfile` 的现有默认；明确的 `false`、推理 `none` 档位等值原样保留。
 关闭尚未配置的 Embedding 可只提交 `enabled=false`；其未填写的 provider/维度由后端现有
 DashScope 默认提供，不要求前端虚构连接。启用时仍需要真实的端点和模型。
@@ -22,13 +22,12 @@ ASR 可明确选择 `chat_completions` 或 `audio_transcriptions`，Embedding �
 [模型配置升级](../upgrade-model-config-20261031.md)。普通 Main 请求直接使用所选 Profile 的
 默认温度、输出额度与思考配置，调用者的显式单次参数仍保留；不再叠加旧 `llm.*` 运行覆盖。
 
-这些连接及其密钥变更需要重启，接口准确返回 `apply_mode=restart`、磁盘/已加载配置状态；
-重启前保留原运行资源与已开始的请求。未改变非聊天连接时，聊天模型原热应用路径继续使用。
+保存配置时分清[连接段](../../src/yuki/model_runtime/connections.py)和任务路由。`[embedding]`、`[vision]`、`[asr]`、`[search]` 或其有效密钥变化时，[配置服务](../../src/yuki/admin/config_files.py)返回 `apply_mode=restart`，包括同次保存的聊天路由也要等重启。仅改 Profile 或路由且运行中有执行器时可 `hot_reload`。核对 `matches_loaded`，已开始的请求沿原连接执行。
 更换 Embedding 保留原不可变 profile 与旧向量，建立新 profile，不覆盖旧索引。
 
 模型由 `ModelTask → ModelProfile → Provider` 显式绑定。Provider 是连接名称，协议由 Profile 显式选择；
 主 Agent、插件、自动化、记忆、媒体与 Work 共用原执行层，不按消息内容自动选择模型。
-每个用途还可显式配置一条有序备用链，只在请求确定未被受理时使用，见[显式备用链](#显式备用链)。
+每个用途还可显式配置一条有序备用链，仅在执行器判定原请求未受理、且无私有续接状态时使用，见[显式备用链](#显式备用链)。
 部署向导可选择主模型供应商和协议；多个 Profile 可分别配置 endpoint、密钥环境变量和任务路由。
 任务路由只有 `chat_agent`、`memory_extraction`、`memory_self_reflection`、`memory_dream`、
 `plugin_agent_session`。已删除的 `conversation_compaction` 与无调用方的 `utility_structured`
@@ -38,7 +37,7 @@ ASR 可明确选择 `chat_completions` 或 `audio_transcriptions`，Embedding �
 `config/model_profiles.toml` 的迁移步骤见[运维说明](../operations/model-profile-path-migration.md)。
 指定的模型文件缺失会阻止启动；配置必须是完整 v3 TOML。环境变量仍可由
 `base_url_env/model_env/api_key_env` 显式引用，不再提供无 TOML 路由回退。
-管理 API 成功保存模型连接与任务路由后，新任务立即使用新配置；已经开始的模型请求固定原连接，
+管理 API 热应用成功后，新任务使用新配置；已经开始的模型请求固定原连接，
 持久 Work 的下次激活因 Profile revision 变化显式开启新链，保留原 Work ID、预算和执行证据，
 不重跑已完成的工具效果。
 Gemini、Claude 原生协议的连接品牌名只作展示；修订按实际原生参数预设计算，改名不改变
@@ -60,10 +59,9 @@ Gemini、Claude 原生协议的连接品牌名只作展示；修订按实际原�
 这里的支持指适配器与 Yuki 执行合同通过离线协议回放，不代表任意同名模型都支持这些功能，
 也不代表各家服务已完成真实 API 或 QQ 验收。Profile 的能力声明必须符合实际模型。
 
-主 Agent 当前/引用图片、`view_file`（历史附件、工作区或本人电脑文件）
-和获准工具图片共用原主模型图片输入。历史/工作区工具只准备像素，不再调用独立
+初次输入只列附件资料。用 `view_file` 选择当前、引用、历史附件或文件后，像素与获准工具图片共用原主模型图片输入。历史/工作区工具只准备像素，不再调用独立
 Qwen；DeepSeek 使用这些工具也走自身已声明的 `image_input`，并非固定先读取视觉摘要。
-本次采用各协议已有的用户图片编码：整批文字工具回执配对后追加 Host 媒体观察，保留原
+使用各协议的用户图片编码：整批文字工具回执配对后追加 Host 媒体观察，保留原
 call_id、工具顺序、签名和 opaque continuation。不自动尝试多模态 functionResponse 或
 function_call_output.output[]，也不在上游拒绝图片后切换 Qwen。没有图片能力明确未读。
 各方言的续写载荷都由 Host 重放（Responses `store: false`），已发出的观察图像随载荷重发；
@@ -72,9 +70,7 @@ function_call_output.output[]，也不在上游拒绝图片后切换 Qwen。没�
 
 `user` 图片观察属于 Agent 已选取资料的协议承载，不产生新用户事件或额外授权。主请求
 继续使用原 pinned Profile 和原预算；图片准备没有第二次视觉模型请求。配置图片能力仅
-说明声明，不能证明实际端点可读取。五类适配器的 HTTP payload 可离线回放；本次真实
-Gemini/DeepSeek API 图片验收与生产速度验收尚未完成。插件自有 handle 与 插件显式选图
-桥接已按其 owner/委托合同做本地验证，不从通用编码推定真实上游已验收。
+说明声明，不能证明实际端点可读取。适配器的 HTTP 载荷可离线回放。插件自有 handle 与显式选图沿各自的 owner、批准和委托检查。
 
 独立视觉连接服务首次收藏表情的可选后台描述和 SDK 显式 `VISION_ANALYZE`，两者共用 VisionService 的排队、并发、限流与读取上限；选图读取本地文件索引，不调用视觉模型。Qwen 的一次分析只发一次 HTTP 请求，超时、连接失败、429 和 5xx 均不隐式重发。它不再
 作为普通主 Agent 当前/引用图片缺少原生能力时的隐式回退。ASR 仍可能借用 Qwen URL/key，
@@ -309,12 +305,12 @@ DeepSeek Responses 与其他协议保留各自的声明方式。
 ## 上游拒绝分类
 
 四种协议共用 `check_provider_response` 把 HTTP 拒绝分类，只读状态码与回复里的结构化
-`error.code`/`error.type`，不解析错误正文文字：
+`error.code`/`error.type`，不解析错误正文文字。下列 Work 结果指未切换到可用备用 Profile 时的处理：
 
-- 5xx（504 除外）：本跳按传输重试规则有界重发，耗尽后为可重试的 provider 失败。
+- 5xx（504 除外）归入传输重试类。是否重发、切换备用或重新调度，分别按下文三层条件判断。
 - 504：网关超时时上游可能已受理并计费，结果未知，只发一次，见下文。
 - 401/403：`LLMAuthenticationError`，Work 不重试。
-- 429：限流 `LLMRateLimitError`，Work 按 2/10/30 秒重排，上游给出 `Retry-After`
+- 429：限流 `LLMRateLimitError`，仅未报告正用量且各跳确认未受理时 Work 按 2/10/30 秒重排，上游给出 `Retry-After`
   时不早于它；无正文、非 JSON 正文和 Gemini 的 `RESOURCE_EXHAUSTED`（按分钟/日的配额，
   会重置）都按限流。OpenAI 的 `error.type` 或 `error.code` 为 `insufficient_quota`
   （额度或余额耗尽；2026-11-26 实际回复为 `type=insufficient_quota`、
@@ -324,10 +320,11 @@ DeepSeek Responses 与其他协议保留各自的声明方式。
   `billing_error`）与 400 等其余 4xx：不可重试；Anthropic 余额过低以 400
   `invalid_request_error` 返回，按请求错误处理。
 
-显式拒绝都只发一次，不花本跳的传输重试。备用链切换口径见下文，不因此改变：429（含额度
-耗尽）属于上游明确拒绝、确定未受理，可切到备用；402 与其余 4xx 不切换。
+同一 Profile 不重试 4xx。跨 Profile 时，401、403 和 429（含额度耗尽）可按[备用链条件](#显式备用链)继续。402 及其余 4xx 不切换。
 
 ## 传输超时与断连
+
+排查重复请求时分开查同一 Profile 的 HTTP 尝试、同一逻辑请求的备用跳，以及 Work 失败后的再次调度。三者的判据与预算不同。
 
 Profile 的 `timeout_seconds` 限制单次物理请求等待回复、写请求体和等连接池名额；可选的
 `connect_timeout_seconds` 只限制建立连接：TCP 连接、TLS 握手，以及经 HTTP 代理时 CONNECT
@@ -343,13 +340,31 @@ httpcore 读代理 CONNECT 回复时用的是读超时：代理接受 TCP 后一
 结果未知。httpcore 在请求体写失败时会继续读回复，断开同样表现为 `RemoteProtocolError`，
 所以异常类型不能证明请求体没写完，不另分发送阶段。适配器把它们统一包装为
 `LLMUnavailableError`（原异常留在 `__cause__`），只发一次；读超时同样只发一次（`LLMTimeoutError`）。
-四种协议的本跳传输重试只重发确定未受理的失败：连接失败、连接超时、代理拒绝 CONNECT、
-本地连接池等待超时与 5xx（504 除外），重发一次可能已受理的请求就要多付一份（#763）。Work 层沿用
-同一事实（#789）：执行器在失败诊断里同时给出 `physical_request_count` 与
-`not_accepted_request_count`（备用链按各跳合计），只有两者相等（含 0 次物理请求）时 Work 才按
-2/10/30 秒重排，等上游恢复不花钱。结果未知（读超时、504、回复中途断开）时 journal 停在
-`dispatched`，与同一时刻进程崩溃相同：Work 以原分类码失败，冷恢复拒绝重买（`work_response_not_persisted`），
-有新的业务输入时沿新链继续。带原生服务端工具的请求另改为 `LLMNativeToolError`，同样不自动重放。
+[同一 Profile 的传输重试](../../src/yuki/llm/json_http.py)最多尝试 `max_retries + 1` 次。
+带 `native_tools` 的请求本跳只发一次。其他请求仅在连接失败、连接超时、代理拒绝 CONNECT、
+连接池等待超时，或 5xx（504 除外）且未报告正用量时可重试。
+
+Chat、Responses、Anthropic、Gemini 共用这一判据。拒绝响应的原始用量计数或协议解析出的
+任一计数大于零（包括缓存读写和推理分项），即停止本跳重发和跨 Profile 切换。
+保留协议能确认的分项，未知总量不补零。Anthropic 的 `input_tokens` 只计未缓存输入，
+缺少缓存读取或创建计数时，失败诊断用 `uncached_input_tokens` 保留这项，
+`prompt_tokens` 与 `total_tokens` 仍未知。显式零和未报告用量沿用对应状态码的重试规则。
+先收到无用量 503，再收到带用量 503，实际请求与预算各计两次，首个尝试仍记一次用量未知。是否计费以供应商账单为准。
+
+Work 对超时和不可用类错误核对失败诊断中的 `physical_request_count` 与
+`not_accepted_request_count`（备用链按各跳合计），仅两者相等时可按 2/10/30 秒重排。
+读超时、504、回复中途断开或带正用量的 5xx 使 journal 停在 `dispatched`，
+涉及原生服务端工具时按 `LLMNativeToolError` 处理。4xx 拒绝报告正用量时，传输层记录
+`rejection_reported_usage`，Work 确认原输入并保留派发记录，不因未结输入再次排队。
+普通请求错误、鉴权失败和额度耗尽保留原分类码。未报告正用量的 400 仍走原 `paired` 路径。
+
+[冷恢复](../../src/yuki/runtime/work_journal.py)按原派发的 `metadata.input_ids` 区分
+已送入请求的 `staged` 输入与后到交办。已送入的输入按原 ID 结算，仍是可读取的工作材料。
+单独的旧输入、唤醒或完成通知不能重买丢失的响应（`work_response_not_persisted`）。
+有新业务输入时沿新链继续，包含下一次接管已暂存、尚未派发的新交办。
+若派发日志缺少输入 ID 或协议对象损坏导致读不到派发证据，单凭暂存状态不能判定送达或授权重购。
+读取失败仍报 `work_journal_corrupt`。无新交办而失败时，
+未证实的暂存记录按原终态清理标为 `cancelled`，保留原记录，后续不作为已消费材料呈现。
 
 ## 显式备用链
 
@@ -359,13 +374,13 @@ httpcore 读代理 CONNECT 回复时用的是读超时：代理接受 TCP 后一
 
 切换只在执行器（`TaskModelExecutor`）里发生，适配器只多记一个“未受理”计数：
 
-- 只在请求**确定未被上游受理**时切到下一跳：本跳每一次物理尝试都是连接失败、连接超时、
+- 仅当[执行器](../../src/yuki/model_runtime/executor.py)判定本跳未受理时切到下一跳：本跳每一次物理尝试都是连接失败、连接超时、
   代理拒绝 CONNECT、本地连接池等待超时，或上游明确返回 429、5xx（504 除外）、401/403
-  且回复未报告非零用量；以及 0 次物理请求的密钥缺失。每跳先按自身 `max_retries` 做有界传输重试，耗尽后才切换。
+  且回复未报告非零用量；以及 0 次物理请求的密钥缺失。先执行上文的本跳规则，再按整跳的尝试记录决定是否切换。
 - 504 网关超时、读超时、读写中断、回复中途断开等结果未知的失败不切换，也不在本跳内重发，
   沿上文的传输失败与回执路径；
   400/404 等请求形状问题、空回答、截断、畸形工具调用、内容拒绝与容量超限也不切换。
-  取消、被新 Turn 取代和后台让路不是 Provider 故障。于是一次逻辑请求最多只有一跳可能计费。
+  取消、被新 Turn 取代和后台让路不是 Provider 故障。缺少 usage 的拒绝不能证明上游未计费。
 - 只有不带 ProviderContinuation（`continuation`、消息或 `continuation_items` 里的私有项）的请求走链（新链首请求、结构化任务的每次调用、公共 compact）。
   带续接状态的请求只发给产生它的那个 Profile（必须仍在链内），失败照常失败，不把私有状态发往
   别处；链内跟随由续接状态决定，没有计时、冷却或健康探测。每条新链都先试链首。
@@ -483,12 +498,7 @@ Claude 的 5 分钟／1 小时字段。短固定前缀可能达不到上游缓�
 
 ## 验证边界与协议来源
 
-定向测试覆盖参数、图片/schema、截断、私有签名、工具结果顺序、SQLite 重启后的 HTTP 字节一致性，
-以及真实 Runner/隔离数据库/假网关中的可见输出边界。Gemini 独立桥已用现有连接凭据
-在无 QQ/Work 的合成请求中得到上游可信 grounding 与用量；Bot 容器用现有连接地址的
-搜索专用请求也返回可信来源。当前生产 Gemini 连接已配置 `search_mode="bridge"`；
-这项配置与合成请求成功不能替代真实 QQ 工具回合验收。
-模型效果、长上下文缓存和实际账单计费需独立验收。
+协议回放验证参数、工具配对、截断和私有状态恢复。[备用链 E2E](../../tests/integration/test_model_fallback_chain_e2e.py)覆盖传输与路由。生产连接、真实搜索来源、可见交付、前缀缓存和实际费用分别按部署配置与相应回执核验。
 
 - [OpenAI Chat 参考](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
 - [DeepSeek 思考模式](https://api-docs.deepseek.com/guides/thinking_mode/)

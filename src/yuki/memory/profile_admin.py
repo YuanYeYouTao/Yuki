@@ -1,6 +1,6 @@
 """Owner tooling for person profiles (layered memory P4 §9, #227).
 
-Contract: docs/architecture/Yuki-记忆分层P4人物画像任务书-2026-11-22.md §5, §8.3, §8.4, §9.
+Design history: docs/history/2026-11/Yuki-记忆分层P4人物画像任务书-2026-11-22.md §5, §8.3, §8.4, §9.
 Everything here backs ``yuki memory profile``: the latest member window and
 maintenance set (§5.1, §5.2), the offline first-version generation (§8.3) written to a
 plan file instead of the database, applying a reviewed plan (§8.4 checks plus the

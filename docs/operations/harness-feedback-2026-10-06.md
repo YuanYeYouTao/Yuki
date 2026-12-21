@@ -1,6 +1,6 @@
 # 当前模式 Harness 反馈与恢复修复
 
-源码基线为主线 `f508f649…`；范围见[任务书](../architecture/harness-feedback-and-codemode-compatibility-taskbook-2026-10-06.md)。
+源码基线为主线 `f508f649…`；范围见[任务书](../history/2026-10/harness-feedback-and-codemode-compatibility-taskbook-2026-10-06.md)。
 本轮不迁移 Code Mode、不重构 MCP、不新增数据库表、配置或反馈状态账本。
 本文先记录本地实现与验证；PR、CI、合并、生产 revision 和真实 API 验收以实际交付记录为准。
 

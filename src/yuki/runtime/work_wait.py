@@ -304,6 +304,10 @@ class WorkWaitRepository:
             already_met = (all if mode == "all" else any)(
                 item["matched"] is not None for item in normalized
             )
+            if mode == "all" and not already_met and questions:
+                from yuki.runtime.work_replies import open_partial_questions
+
+                await open_partial_questions(session, work_id, normalized)
             identity = str(uuid4())
             await session.execute(
                 insert(waits).values(
@@ -826,7 +830,11 @@ class WorkWaitRepository:
             if prepare_source is not None and not await prepare_source():
                 return None
             text = await prepare_reply_media() if prepare_reply_media else None
-            payload = encode_json(plan.payload(text))
+            answer = plan.payload(text)
+            # A direct reply can arrive before its question wait is registered.
+            if direct and plan.question:
+                answer["direct"] = True
+            payload = encode_json(answer)
             async with self.repository.database.immediate_session() as writer:
                 identity = await publish_reply(
                     self.repository,

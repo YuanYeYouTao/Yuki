@@ -16,6 +16,7 @@ Telegram transport, scripted ASR, real admission, Work wait and mailbox run.
 
 import json
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -25,6 +26,7 @@ from sqlalchemy import select, update
 from tests.integration import test_telegram_runtime as tg
 from tests.integration import test_work_reply_ownership_e2e as scene
 from tests.integration.test_telegram_runtime import telegram_env as telegram_env
+from tests.integration.test_work_foreground_e2e import _drain
 
 from yuki.asr.service import AudioInput
 from yuki.domain.audio import AudioTranscript, serialize_transcripts, transcript_context
@@ -50,7 +52,7 @@ def evidence(tmp_path, request):
     )
 
 
-async def _open(database, env):
+async def _open(database, env, *, mixed=False):
     env.model._responder = lambda _: "done"
     await env.gateway.receive(tg.update(1, text="unrelated history"))
     await tg.drain(env)
@@ -70,15 +72,30 @@ async def _open(database, env):
         await writer.execute(
             update(Event).where(Event.id == question).values(native_message_id="42:201")
         )
-    owner = await scene._park(control, question)
+    if mixed:
+        owner = control.current["id"]
+        outcome = json.loads(
+            await control.execute(
+                "wait",
+                {"all": True, "for": [{"question_event_id": question}, {"seconds": 600}]},
+                "combine",
+            )
+        )
+        assert outcome["status"] == "waiting"
+        await control.settle(pending_inputs=False)
+        await repo.release(control.lease)
+    else:
+        owner = await scene._park(control, question)
     return repo, owner, question, original
 
 
-@pytest.mark.parametrize("kind", ["voice", "caption", "partial", "image", "text", "failed"])
+@pytest.mark.parametrize(
+    "kind", ["voice", "caption", "partial", "image", "text", "failed", "mixed"]
+)
 async def test_moved_answer(database, telegram_env, evidence, kind):
     env = telegram_env
-    repo, owner, question, source = await _open(database, env)
-    voice = kind in {"voice", "caption", "partial", "failed"}
+    repo, owner, question, source = await _open(database, env, mixed=kind == "mixed")
+    voice = kind in {"voice", "caption", "partial", "failed", "mixed"}
     audio = serialize_transcripts((AudioTranscript("current", 0, SPOKEN),))
     asr = AsyncMock(
         return_value=AudioInput(error="no_speech")
@@ -133,7 +150,18 @@ async def test_moved_answer(database, telegram_env, evidence, kind):
     assert admission.work_id == owner and admission.input_id == row["id"] and allowed == event.id
     payload = json.loads(row["payload_json"])
     assert payload["source_text"] == event.content
-    assert payload["question_event_id"] == question and wait["status"] == "delivered"
+    assert payload["question_event_id"] == question
+    if kind == "mixed":
+        assert wait["status"] == "active"
+        await _drain(database, env.harness, env.social.router)
+        assert len(env.model.requests) == calls + 1
+        assert any(SPOKEN in msg.content for msg in env.model.requests[-1].messages)
+        assert (await repo.get(owner))["state"] == "waiting_external"
+        assert await WorkWaitRepository(repo).deliver_due(time.time() + 900) == 1
+        assert asr.await_count == 1
+        evidence["independent_turns"] = len(env.model.requests) - calls
+    else:
+        assert wait["status"] == "delivered"
     control = await scene._control(repo, source, "resume", start=False)
     try:
         current = await repo.get(owner)
@@ -141,6 +169,11 @@ async def test_moved_answer(database, telegram_env, evidence, kind):
         control.adopt(await repo.transition(control.lease, owner, current["revision"], "running"))
         (message,) = await control.take_inputs("attempt")
         rendered = message.content
+        if kind == "mixed":
+            signal = json.loads(rendered.split("\n", 1)[1])
+            assert "另行处理" in signal["observation"]
+            assert list(signal["answers"]) == [str(event.id)]
+            rendered = signal["answers"][str(event.id)]
     finally:
         await repo.release(control.lease)
     evidence.update(

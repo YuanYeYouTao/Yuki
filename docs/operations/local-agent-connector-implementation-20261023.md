@@ -1,6 +1,6 @@
 # 本机 Agent 接入实施与验证
 
-日期：2026-10-23。基线：main `c2ce7da6`。范围来自[任务书](../architecture/Yuki-本机Agent接入与ACP统一重构任务书-2026-10-23.md)，操作见[连接器说明](local-agent-connector.zh-CN.md)。
+日期：2026-10-23。基线：main `c2ce7da6`。范围来自[任务书](../history/2026-10/Yuki-本机Agent接入与ACP统一重构任务书-2026-10-23.md)，操作见[连接器说明](local-agent-connector.zh-CN.md)。
 
 ## 本地实现
 

@@ -432,18 +432,23 @@ class WorkSession:
                     # evidence. Never copy the creation-time chat or opaque provider
                     # continuation. A child Work appends to its private chain.
                     await self.rebase_business(initial)
-        if control.current is not None and not self.uses_recovery_transcript:
-            await self._append_business_material()
+        if control.current is not None:
+            # Restore ownership before assembling material. Unsent staged mail
+            # will arrive via pending inputs, never a second time as history.
+            included = (
+                list(loaded.dispatched_input_ids)
+                if loaded and loaded.dispatched_input_ids
+                else self.input_ids
+            )
+            await self.journal.recovered_inputs(control.lease, included, control.current["id"])
+            if not self.uses_recovery_transcript:
+                await self._append_business_material()
         trigger = control.source.trigger_event_id
         if trigger is not None and trigger not in self.event_ids:
             self.event_ids.append(trigger)
         anchor = self._source_anchor()
         if anchor is not None and anchor not in self.source_keys:
             self.source_keys.append(anchor)
-        if control.current is not None:
-            await self.journal.recovered_inputs(
-                control.lease, self.input_ids, control.current["id"]
-            )
         await control.reconcile_completed_children()
         await control.restore_handoff(self.handoff_work_id)
         if control.handoff_work_id is not None:

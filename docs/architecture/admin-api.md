@@ -14,7 +14,7 @@ Compose 将 `webui-config/` 可写挂到 `/app/webui-config`，`scripts/start.sh
 [`config/control-operators.example.toml`](../../config/control-operators.example.toml)。
 实际 token 放在声明所指的服务器环境变量中。CLI 从 `YUKI_CONTROL_CREDENTIAL`
 取得同一凭据，以 `Authorization: Bearer …` 逐次认证。未配置 operator 时不产生 operator 身份；
-operator 角色只作描述，能力逐项声明；Person 超管映射到明确的有限管理能力，凭据轮换立即影响后续请求。operator 不能凭管理权限以某个 Person 发言。
+operator 角色只作描述，能力逐项声明。operator 不能凭管理权限以某个 Person 发言。
 
 超管人物的个人聊天设备可用现有 `purpose=chat` token 调用同一管理 API，能力等于
 `SUPERUSER_CAPABILITIES`；普通人物仍按逐项能力返回 403，connector token 不接受。
@@ -29,7 +29,7 @@ operator 角色只作描述，能力逐项声明；Person 超管映射到明确�
 
 ## 方法与 CLI
 
-状态命令使用 UUID4 `request_id` 与非负整数 `expected_revision`；下述身份关联类操作只使用原请求 UUID，不接受请求方自报主体。
+[HTTP 路由与请求模型](../../src/yuki/admin_api/http.py)使用 UUID4 `request_id` 标识命令。版本化操作另带非负整数 `expected_revision`，身份类例外见下文。主体由凭据解析。
 返回 `data`；命令含 `success`、资源 ID、revision、审计 ID 与公开结果，外部命令可含原 operation。
 `GET /operations/{id}` 对原 control 回执另投影其 `expected_revision`（旧非 CAS 请求可为 null），
 供可信调用方携原 UUID 和原 CAS 重放原命令；操作类型、目标及内容仍由原命令指纹校验，不根据当前 revision 猜测。
@@ -41,6 +41,10 @@ operator 角色只作描述，能力逐项声明；Person 超管映射到明确�
 | `GET /traces/{turn\|work\|event}/{id}` | `admin trace <kind> <id>` | `control.execution.metadata.read`；`content=true` 另需 `control.execution.content.read` |
 | `GET /persons`、`GET /bindings`、`GET /presences`、`GET /works` | 各领域 `list --after <cursor> --limit <n>` | 对应人物/绑定/Presence/Work 读取能力 |
 | `GET /presences/{id}`、`POST /presences/{id}` | `admin presence show\|enable\|disable\|ingest` | `identity.presence.read\|set_ingest` |
+| `POST /presences` | `admin presence register` | `identity.presence.register` |
+| `POST /presences/{id}/unregister` | `admin presence unregister` | `identity.presence.unregister` |
+| `POST /presences/{id}/transfer` | `admin presence transfer <id> --to-person <id>` | `identity.presence.transfer` |
+| `POST /bindings/{id}/unbind` | `admin binding unbind <id>` | `identity.binding.unbind` |
 | `GET /works/{id}` | `admin work show <id>`，含当前 revision | `control.work.read` |
 | `POST /persons/{id}/enable`、`POST /bindings/{id}/enable` | `admin person\|binding enable` | `identity.person.enable\|identity.binding.enable` |
 | `POST /persons/{id}/superuser/{grant\|revoke}` | `admin person superuser grant\|revoke <id>` | `identity.person.superuser` |
@@ -63,6 +67,8 @@ operator 角色只作描述，能力逐项声明；Person 超管映射到明确�
 | `GET /character/soul`；`PUT` 同路径；`POST /character/soul/reload` | `admin character soul show\|set\|reload` | `control.character.read\|mutate` |
 | `POST /works/{id}/{cancel\|resume}` | `admin work cancel\|resume` | `control.work.mutate` |
 
+解绑、登记 Presence、注销 Presence 及将 Presence 转给 Person 的四项能力不在 [SUPERUSER_CAPABILITIES](../../src/yuki/admin/control_resolution.py) 或示例 operator 的授权集内。实际调用需要显式具有相应能力的 operator。启停与接入资格走 `POST /presences/{id}`，不能替代上述操作。
+
 健康投影分别报告 enabled、running、healthy 和检查时间；没有健康证据时为 null。平台行另带
 网关 owner 记录的 `last_error_category`（没有 owner 时为 null）。
 角色名称与单 SOUL 沿同一领域服务发布，保原 UUID、profile revision、文件 CAS 和实际生效结果；
@@ -78,11 +84,15 @@ sidecar 密钥及注入客户端；健康检查不创建模型调用，也不返
 轨迹查询使用内部事件 ID 与原 turn/Work ID，按有效期过滤，使用 `after` 与 `limit`
 续读；正文单独授权。它不读取私有恢复 journal，也不制造恢复或重新发送资格。
 
-新建 Person 的 revision 为 1；挂接绑定使用该 Person 当前 revision，仅接受没有当前 Binding 记录的
-平台账号，且不能把 Yuki 当前启用的 Presence 挂成 Person。`app` 绑定由设备配对生成，不能手动挂接。
-转移为原绑定保留旧 Person 与会话，另建目标 Person 的绑定和会话；旧主动路由暂停。
-服务器生成的 `app/acp` 绑定不可手工挂接或转移。disabled 外部账号可合法转移；已转移的历史 Binding 不恢复旧时段。停用保持历史、Memory、Work 和回执归属。平台标识沿原通用字符串合同。
-配对码、撤销、转移与遗忘使用 `{request_id}`，转移另需 `to_person`，不需要 revision。
+[身份操作](../../src/yuki/admin/operations/identity.py)按下列对象核验版本。归属阶段的状态见[主体与身份](canonical-runtime.md#永久主体与身份)。
+
+- 创建 Person 时 HTTP 传 `expected_revision=0`，CLI 自动填入。新 Person 的 revision 为 1。
+- 挂接外部账号用当前 Person 的 revision。无归属时新建 Binding，同人重复关联返回原阶段，保留停用状态。已有其他人或 Yuki 的未结束归属时返回 `binding_ambiguous`。
+- `POST /presences` 用 `platform`、`external_account_id` 登记 Yuki 账号。无当前归属时省略 `expected_assignment_id` 并传 revision 0。已有归属时同时提供阶段 ID 和该阶段 revision。
+- 解绑、注销与 Presence 转移用原阶段的 revision。转移另传 `to_person`。解绑和注销结束阶段，停用仅暂停。
+- `POST /bindings/{id}/transfer` 只传 `request_id` 与 `to_person`。换人保留旧阶段与原会话，旧主动路由暂停，未来消息沿新归属。停用的外部 Binding 仍可转移。服务器生成的 App/ACP 账号不能手动挂接或转给他人。
+- 配对码、撤销、删除设备、遗忘、人物归并和改名均使用 `request_id`，不传 revision。签发码可选 `purpose=chat|connector`，缺省为 `chat`。
+
 配对码明文只返回一次；相同请求重放返回原码 ID 与到期时间，不能取回明文。operator 经
 `client-pair` 签发的码 24 小时内有效，一次兑换；安装器与 `deploy/pair.sh` 都走这里。
 
@@ -112,7 +122,7 @@ row_id 且已随人物归并移动时，merge 配置谱系在 reader 解码，wr
 
 同一原主体、同一请求号、同一操作与内容返回原结果；换内容返回
 `idempotency_conflict`。HTTP 中断或超时保留原请求号，查原回执；CLI 不自动重发。
-`admin operation` 同时接受完整 operation ID，或当前 operator 的 request UUID。
+`admin operation` 同时接受完整 operation ID，或当前管理主体的 request UUID。
 `running`／`unknown` 沿原 ID 查证，未知不重发；CLI 遇到未确认结果会停止当前流程，
 部署向导不会把它当成插件配置已完成。已确认未写入或整体回滚的失败按原失败回执返回；
 效果或回滚仍未确认才保留 unknown。旧 unknown 不自动重试，也不永久阻挡新 UUID 的显式操作；
@@ -124,6 +134,9 @@ observe 只调用运行中插件的观察合同。通知只允许原领域规则
 
 Work 取消与续跑调用 `manage_work`，沿原 revision、执行身份、来源与效果回执处理。failed 的 Work 可以取消（放弃恢复），
 详情的 `actions.cancel` 为 true；completed/cancelled 仍返回 `precondition_failed`。
+
+## 模型与重启配置
+
 模型保存调用共享 `ConfigFileService` 原子保存并热应用，返回 `applied` 或实际的待重启状态。
 安装向导与模型保存共用搜索默认配置生成：官方 DeepSeek Chat / Responses 使用同密钥的独立
 Messages 搜索连接，Gemini 使用自身独立桥，Anthropic Messages 使用原生搜索。已有的显式
@@ -148,6 +161,18 @@ bundle revision 做比较交换，向导不编辑的 `semantic_observation` 段�
 `matches_loaded` 只比较聊天目录。`semantic_matches_loaded` 只比较语义段；`semantic_providers` 是四个可选 provider 的目录，不写入 TOML。
 
 语义观察写在同一份 `model_profiles.toml` 的 `semantic_observation` 段，不进入聊天 Profile，保存时也不创建聊天客户端。`route` 选定一条已保存的连接。`jev` 和 `tencent_jev` 省略地址时分别补上各自的公开 System One 地址，写了地址就按所写的保存。`aliyun_decision` 和 `custom` 必须自己写地址。请求模型和响应修订都按提交原样保存；省略响应修订时与请求模型相同。程序不设默认模型版本。第五个 provider 名、缺少请求模型，或后两家缺少地址时，保存失败。
+
+没有 `semantic_observation` 段时，新观察继续使用进程里的 `SEMANTIC_PARTICIPATION_API_KEY` 和 `SEMANTIC_PARTICIPATION_MODEL`，地址是 Jev 的预设地址，记录的 provider 是 `typesafe`。段一旦存在，环境变量里的模型不再补洞。空路由、未知连接或空密钥不产生新观察，也不改试另一条。普通 `model apply` 省略该段时保留磁盘上的原段；提交空段才删除并回到环境变量。已开始的请求保持进入时的连接。
+
+```sh
+yuki admin model show
+yuki admin model semantic use --provider jev --request-model <id> --revision <revision>
+yuki admin model semantic use --provider tencent_jev --request-model <id> --response-model <id> --from-env NEW_KEY --revision <revision>
+yuki admin model semantic use --provider aliyun_decision --endpoint <完整地址> --request-model <id> --revision <revision>
+yuki admin model semantic use --provider custom --name custom_example --endpoint <完整地址> --request-model <id> --key-env YUKI_SEMANTIC_CUSTOM_API_KEY --from-env NEW_KEY --revision <revision>
+```
+
+`--name` 省略时用 provider 值作为连接名。`--from-env` 在同一次 apply 里把钥匙写入该连接的 `api_key_env`。自定义连接用 `--key-env` 指定这个名字。腾讯公开接口返回的模型修订和请求模型不是同一个字符串，响应修订要按该端点的实际返回值填写。保存不请求供应商。
 
 模型快照包含只读 `provider_presets`、`task_requirements`、`profile_schema` 与
 `connection_schemas`；这些目录和 schema 不写回 TOML。`valid=true` 时 `document` 是可编辑的
@@ -193,11 +218,8 @@ external_account_id, display_name}]}`，账号取当前已连接的 Presence。�
 `POST /platforms/apply {request_id, expected_revision, platform, enabled, settings, secrets}`
 只改一个平台：`settings` 与 `secrets` 中给出的字段覆盖原值，未给出的保留，空 secret 删除已保存值。
 ID 与 Secret 须成对、启用须凭据完整，否则 `validation_error`；revision 过期为
-`version_conflict`。有运行时的平台先用新凭据预检（Telegram `getMe`，飞书/Lark 取 tenant token 并读
-机器人身份）；预检失败返回 409 `precondition_failed`，`problem.details` 带
-`error_category`（及平台给出的 `error_code`），文件与原连接都不变。通过后写文件，关闭旧实例再
-启动新实例，结果 `effective_state.status` 为 `applied`；停用即关闭。Telegram、飞书、Lark 与
-QQ 官方 Bot 均可热启停。
+`version_conflict`。启用且有运行时工厂时，用新凭据预检。预检失败返回 409 `precondition_failed`，`problem.details` 带 `error_category` 及平台提供的 `error_code`，文件与原连接都不变。停用跳过预检。
+保存成功后再交接网关，交接完成返回 `applied`，未注册工厂返回 `saved_pending_restart`。保存和交接分开查证，见[平台热启停](platform-adapters.md#平台凭据与热启停)。
 
 旧部署写在 `.env` 的 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_POLL_INTERVAL_SECONDS`、`FEISHU_APP_ID`、
 `FEISHU_APP_SECRET`、`FEISHU_DOMAIN` 已删除。`yuki setup platforms-migrate --deployment-root <目录>`
@@ -235,22 +257,9 @@ stats 保留调用数、成功/失败、已报告 Token 小计和平均调用延
 Person 超管设备及 operator 沿原 `control.config.file.content.read` 授权，普通设备返回 403，
 撤销设备返回 401；响应不含提示词、用户、工具正文、端点或密钥。
 
-本次替换旧 `by_task/by_profile` 响应，公共 API revision 为 9，Desktop 最低修订同步升到 9。
-旧客户端无参数请求沿正常输入校验返回 422；不保留旧响应或平行端点，不新增版本门禁。
-Backend 与 Desktop 协调发布，旧版用量页需更新后使用。`yuki model stats` 和聊天模型统计仍有
-原输出消费者，保留其格式；CLI 已改用原单快照汇总，不再逐个用途查询。
+用量响应从个人 API revision 9 起采用以上结构。旧客户端无参数请求返回 422。当前 revision 见[个人客户端 API](client-api.md)。`yuki model stats` 与聊天统计保留各自的展示格式。
 
-没有这段时，新观察继续使用进程里的 `SEMANTIC_PARTICIPATION_API_KEY` 和 `SEMANTIC_PARTICIPATION_MODEL`，地址是 Jev 的预设地址，记录的 provider 是 `typesafe`。段一旦存在，环境变量里的模型不再补洞。空路由、未知连接或空密钥不产生新观察，也不改试另一条。普通 `model apply` 省略该段时保留磁盘上的原段；提交空段才删除并回到环境变量。已开始的请求保持进入时的连接。
-
-```sh
-yuki admin model show
-yuki admin model semantic use --provider jev --request-model <id> --revision <revision>
-yuki admin model semantic use --provider tencent_jev --request-model <id> --response-model <id> --from-env NEW_KEY --revision <revision>
-yuki admin model semantic use --provider aliyun_decision --endpoint <完整地址> --request-model <id> --revision <revision>
-yuki admin model semantic use --provider custom --name custom_example --endpoint <完整地址> --request-model <id> --key-env YUKI_SEMANTIC_CUSTOM_API_KEY --from-env NEW_KEY --revision <revision>
-```
-
-`--name` 省略时用 provider 值作为连接名。`--from-env` 在同一次 apply 里把钥匙写入该连接的 `api_key_env`。自定义连接用 `--key-env` 指定这个名字。腾讯公开接口返回的模型修订和请求模型不是同一个字符串，响应修订要按该端点的实际返回值填写。保存不请求供应商。
+## CLI 示例
 
 例如，先读取 `admin model show` 的 revision，再执行：
 
@@ -269,8 +278,7 @@ yuki admin presence transfer <presence-id> --to-person <person-id> --revision <r
 ```
 
 `--request-id` 可显式保留原请求；不要在未知结果后换 ID 重做。密钥从命令进程环境读取，
-不作为命令行参数传入。配置覆盖、Space 启停、人物启停、表情与 Memory rebuild 使用 `/ai admin <领域>`
-命令，自主参与参数沿原 JSON 文件热更新；本阶段不新增这些能力的第二套管理接口。
+不作为命令行参数传入。配置覆盖、Space 启停、表情与 Memory rebuild 使用 `/ai admin <领域>` 命令。人物启停也可使用上表的 HTTP 和 CLI 入口。自主参与参数沿原 JSON 文件热更新。
 
 
 ## 人物资格、恢复与查询

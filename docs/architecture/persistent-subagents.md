@@ -1,19 +1,20 @@
 # 持久工作者与共享预算
 
-异常、分段、交付与检查点容量遵循 [主 Agent 执行与恢复合同](main-agent-runtime.md)。
-不再维护子 Agent 独有的 SQLite BUSY 重试或旧沙箱进度预算。
+[start_subtask](../../src/yuki/runtime/subagent_tools.py) 返回 Work ID。先区分执行者和关系，再看该 Work 的状态。
 
-主 Yuki 用 `start_subtask(goal, context?, acceptance?, files?)` 登记并派出子任务，继续处理聊天；
-通过 `message_task(id, text)` 补充要求，通过 `get_tasks(id=…)` 查询状态与结果（`result`），用
-`manage_task(action=pause|resume|cancel, id)` 分别暂停、恢复或取消同一目标（resume 可在 `text` 附新要求）。子任务就是子 Work，
-返回的 `id` 即 Work ID。给 `executor` 时执行者是本人电脑上的编码 Agent：这类委派记录（与观察记录）在 `runtime_subagents.executor_json` 保存执行者资料，`SubagentScheduler` 不为它们启动 Main，状态由原生事实结算，见[主 Agent · 外部 Agent 委派](main-agent-runtime.md#预算等待与异常)。派生本身已经登记工作，工作者无需再次 `manage_task(action=start)`。
-原目标需要子结果时用 `wait(for=[{"run": id}])`；
-同时等会话输入的组合和一次命中后的剩余依赖接续见[主 Agent 等待合同](main-agent-runtime.md#预算等待与异常)。
+| 请求 | 归属 | 谁推进 |
+| --- | --- | --- |
+| 省略 executor | 当前 Work 的子项，需要当前任务 | SubagentScheduler 使用独立租约运行 Main |
+| `executor={agent,device?,model?,model_scope?}`，delegate 或 takeover | 当前 Work 的子项。接手须指定 session | 原生 Agent 执行，Host 按原运行和回执结算 |
+| `relationship=observe`，指定 executor 和 session | 独立的根记录，不要求当前任务 | 只观察已有原生会话，不运行工作者 Main，不取得控制权 |
 
-工作者复用 `MainAgentContract` 的完整声明、核心 system 和 `MainAgentBackend`。
-App 子任务保留 App 的工具合同，平台子任务保留平台入口的合同；不会把 App 请求换成 QQ 声明，不维护独立工具
-上限。子目标、父子关系和 cwd 作为 brief 资料；实际来源与权限由 Host 绑定，模型不能
-通过资料包取得额外身份或授权。pending 沿原 run_id 等待，不重做已提交调用。
+同一目标可有多个子项。`get_tasks(parent=…)` 列直属子项，`get_tasks(id=…)` 查获准的结果。
+父项依赖结果时用 `wait(for=[{"run": id}])`，组合条件见[等待合同](main-agent-runtime.md#等待条件与唤醒)。
+委派和观察将执行者资料保存在 `runtime_subagents.executor_json`。原生控制和唤醒见[主 Agent](main-agent-runtime.md#外部-agent-委派)。
+
+Yuki 工作者复用 Main 的固定声明、核心 system 和执行后端。不同入口沿原来源核权。
+`goal`、`context`、`acceptance`、`files` 组成工作简报，不授予身份或权限。`cwd` 是外部会话资料。
+pending 沿原 run_id 等待，不重做已提交调用。
 
 用户要求继续聊天不表示取消后台工作。主 Yuki 发言使用 `send`；
 模型侧没有单独的回答动作。Agent 提交结束决定后，原 writer 只收拢真正活动的所属执行（仍在 running 的工作者、需等到退出的 sandbox 运行）；没有活动执行的暂停/等待子目标保留自身状态，不否决父目标完成。工作者离开 running 的同一 writer 重新排队延后完成的祖先，不依赖该状态是否另有通知。fail/cancel 直接复用指定子树撤权，无需先逐一取消后代或等待远端全部确认。
@@ -54,7 +55,7 @@ JSON 叶文本保布尔、数值、null 与缺失的区别，继续沿原 `str(r
 原回合。连接器视实际 SDK 进程决定能否接受。对同一调用重放时读原回执，避免向今天的实例
 重新派发。具体能力见[连接器](../operations/local-agent-connector.zh-CN.md)。
 
-`get_tasks(id=委派)` 只读设备所属 Person 获准查看的原始操作与事件。
+`get_tasks(id=委派)` 只读委派来源 Person 获准查看的原始操作和事件。被授权人创建的记录归被授权人，机主的资源审批与 Work 读取权分开，见[共享实例](client-api.md#授权他人使用我的-agent)。
 
 - `card.models` 的 `requested` 和 `scope` 来自委派，`accepted` 来自驱动回执。
   `main` 和 `children` 分别列出整条记录的主会话和内部子代理实报过的模型。缺失为
@@ -80,6 +81,12 @@ JSON 叶文本保布尔、数值、null 与缺失的区别，继续沿原 `str(r
 
 ## 外部委派的运行、控制和交还
 
+`message_task(id, text)` 默认 queue。`mode=steer` 要求能明确追加到指定在途回合。
+[Claude 驱动](../../packages/yuki-agent-connector/src/yuki_agent_connector/drivers/claude.py)的 queue 由 CLI 决定落到当前或新回合，不支持精确 steer。
+[Codex](../../packages/yuki-agent-connector/src/yuki_agent_connector/drivers/codex.py) 按原 turn 发送。
+[ACP](../../packages/yuki-agent-connector/src/yuki_agent_connector/drivers/acp.py) 需协商 steering 扩展，不能把 queue 当默认后备。
+实际可用动作查当前实例声明。登记操作不证明原生已接收、模型已观察或后台工作已结束。
+
 同一会话有实际持有者时，新建和恢复旧委派核对同一持有事实。新的观察不会取得控制权。
 原生进程自行发起的后续回合沿原操作取得自己的运行和回执。已交还或被其他委派接管的旧进程
 迟报事件时只保留事实。提问按原操作、原生连接及请求号区分，回复按实际 `permission_id` 选择。
@@ -101,7 +108,7 @@ JSON 叶文本保布尔、数值、null 与缺失的区别，继续沿原 `str(r
 后加入的运行不在其中。迟到的旧 `detach` 不取得会话控制，也不为后来持有者的请求触发自动拒绝。
 原生交还不取消用户的原生任务，观察的 `release` 或 `cancel` 仅停止观察。
 
-查询 `get_tasks(parent=…)` 时，已发布且当前仍获准读取的直属子结果随列表返回 `result_ref`，其中给出该结果实际发布时的修订和按 ID 读取的参数；子项又开始新一轮且未出新结果时不列，这一轮被父项交还（release）后也不列。这个修订只标识结果，不是管理操作的版本。列表不搬运全文。Yuki 工作者读本地获准的工作树，外部会话的时间线与问题按设备所属 Person 核验。目录可见性本身不开放原生详情。
+查询 `get_tasks(parent=…)` 时，已发布且当前仍获准读取的直属子结果随列表返回 `result_ref`，其中给出该结果实际发布时的修订和按 ID 读取的参数；子项又开始新一轮且未出新结果时不列，这一轮被父项交还（release）后也不列。这个修订只标识结果，不是管理操作的版本。列表不搬运全文。Yuki 工作者读本地获准的工作树，外部会话的时间线与问题按原委派来源与权限核验。目录可见性本身不开放原生详情。
 
 以上边界由 [暂停与恢复回环](../../tests/integration/test_work_pause_e2e.py)
 和[委派归属回环](../../tests/integration/test_delegation_ownership_e2e.py)覆盖。
@@ -165,9 +172,9 @@ child 使用自己的 lease，在取得执行权后复用 root 的激活监督�
 工作者向仍可接续的父任务提问，原批次收拢后进入 `waiting_parent`（存储状态为 `waiting_user`）；等待命令时进入 `waiting_external`，均释放执行名额。真实子问题属于父任务业务输入，可经原输入与 writer 接续尚未结算的结束决定或等待，既有 active wait 不遮住问题。
 普通进度和完成通知仍按辅助输入保存；唤醒规则只有一处（`wake_unwaited`，`deliver_notices` 与外部执行回调共用）：新存入的通知把没有 active wait 的 `waiting_external` 父任务入队，同一 source key 已存的重复通知不唤醒任何 Work，已有等待则沿原条件和 `any` / `all` 语义处理。通知不撤销已接纳结束决定、不复活终态，也不解除独立的 `suspended` 原因。结果保存、入队、模型观察和用户送达分别核对，入队不承诺再次请求模型。父任务回答或命令回执到达后续接原历史。
 已接纳的提问等待复用原 `accepted_control` 和调用键持久保存，后来的真实提问按原控制顺序接续子任务，不因分段或崩溃丢掉等待决定、重发问题。终态父返回 `waiting_parent=false` 不撤销子任务原完成决定；父的独立 `suspended` 原因也不自动解除，问题保留供显式 resume 消费。
-暂停或等待父任务的子任务可直接 `resume` 原目标，无需新增 instruction 或伪造补充消息。
-完成后同一 ID 可追加真实新要求，此时 `resume` 携带 instruction。
-尚未归档的子节点沿原 ID、来源和累计预算继续，不重开已完成祖先；其他暂停树不阻挡，执行沿原租约。
+暂停或等待父项的 Yuki 工作者可直接恢复。未归档的 completed 工作者接续新要求时用
+`manage_task(action=resume,id=…,text=…)`。沿原 ID、来源和累计预算继续，不重开已结束祖先。
+已暂停的原生委派恢复决策与结束后向原生会话发起新回合是不同操作，详见[终态与恢复资格](main-agent-runtime.md#终态与恢复资格)。
 普通前台没有当前 Work 或正在处理另一项 Work 时，查询、读取结果、取消、补充或恢复原有子节点均按原内部 ID 与本地来源授权解析目标，无需先接纳新 Work。列表按原来源列出实际可管理的子节点，工作者仍限于自己的后代；共享目录中的安全元数据不授予恢复或追加指令权限。新派生仍登记真实当前父节点，不借旧目标管理创建空父任务。
 
 工作者租约不占聊天会话锁；取消和会话 generation 变化使旧租约失效，迟到结果不得交付。
@@ -206,8 +213,8 @@ writer 后只重读当前仍合法的候选；其他页继续扫描，没有总�
 工作者的固定提示词包含与主 Agent 相同的 Memory 使用规则，新的记忆查询回执不重复附带该规则。
 普通聊天表达、任务进展反馈与公开资料查证沿同一固定合同；已有 child Work 无需再次 start。子任务用 `message_task(ask=true, text=问题)` 沿父子通信向父任务提问，并按原回执决定是否等待。
 工作者按 Main 的方式准备当前运行资料；既有私有协议不被新 short_state 或目录改写。
-每条链保存实际协议 continuation；普通唤醒不论有无原生 continuation 都沿私有检查点追加（#646）。
-合同（含 Provider Profile）变化或压缩时建立新链。
+Yuki 子 Work 的普通唤醒沿私有检查点追加。已配对根 Work 的普通唤醒使用当前公共历史开新链。
+两条路径都按原合同处理未结清调用、合同变化与压缩，见[恢复条件](main-agent-runtime.md#根工作唤醒与精确恢复)。
 图片按内容哈希单独保存，恢复时还原原始协议内容，不能因内联图片丢掉整条链。
 
 恢复检查点保存协议 manifest；原协议项、图片、模型观察和压缩前链分别
@@ -238,9 +245,9 @@ SDK child 使用原 plugin_invocation 来源，并核当前 live Host 的批准�
 
 ## 配置、验证与回退
 
-`SUBAGENTS_ENABLED` 默认关闭，由 `SubagentRepository.start` 统一控制新工作者登记；
-`start_subtask` 是唯一的派生入口（原 `task_control(derive)` 已删除）。关闭后原调用重放仍返回
-原 child ID，已接纳任务继续执行、恢复并提交回执；普通业务子 Work 不受工作者开关影响。
+`SUBAGENTS_ENABLED` 默认关闭，仅控制 [SubagentRepository.start](../../src/yuki/runtime/subagent_repository.py) 对新 Yuki 工作者的接纳。
+关闭后原调用重放仍返回原 child ID，已接纳任务继续执行。外部委派、接手与观察走 [start_external](../../src/yuki/external_agents/subtasks.py)，
+独立核对真实人物、设备与原生实例，不经该开关。
 `AGENT_MAX_MODEL_REQUESTS`、`AGENT_MAX_TOOL_CALLS` 及热配置 `agent.max_model_requests`、
 `agent.max_tool_calls` 已删除；部署时从环境中移除，残留值被忽略。
 主、子任务窗口由所选模型 Profile 的容量合同统一提供，不保留子任务独有的默认窗口。
@@ -259,6 +266,6 @@ SDK child 使用原 plugin_invocation 来源，并核当前 live Host 的批准�
 升级至随包 Alembic head 后更新 Bot；0057 是工作者表的历史引入版本，不是当前升级终点。
 回退先关闭新派生并收拢任务，保留当前数据库、工作文件、执行回执和预算。
 恢复镜像必须兼容当前存储合同，不能用旧数据库覆盖上线后的写入；迁移 downgrade
-也不等于旧代码兼容承诺。部署流程见 [当前升级指南](../upgrade-3.9.0.md)。
+也不等于旧代码兼容承诺。按目标版本查[升级入口](README.md#版本与升级)。
 
 命令清理按索引查询 waiting 且 run_id 已知的执行。对明确声明随任务关闭却丢失启动回执的命令，另按原 request_id 查回运行，已结束的只存回执，未确认的不重发启动。失败或取消时沿原 run ID 取消。正常完成时，仅对本 Work 明确指定 `on_finish=close` 的 Yuki 环境命令按原 ID 关闭。保留的终端可以继续运行，不阻止子任务提交原结果或父任务收尾。显式等待仍由原回执兑现。Client 保存真实终态后，下一轮不再选中该命令。工作者可看子树事实，自己的租约只核销自己的调用。

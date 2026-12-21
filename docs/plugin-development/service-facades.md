@@ -136,9 +136,13 @@ await ctx.messages.send_text(turn.text)
 
 `agent.run` 不再接受可选工具名名单，也不写入 `source.allowed_tools`。历史 source、boundary、hash 和回执保原件；恢复按原 Conversation、插件与执行 ID 找回原 Work，不因工具改名重建、重发或重置预算。不会维护旧名到 action/view 的授权表。普通用户仍只能读获准人物和会话；目录、查询和媒体输入不改变固定声明。
 
-联网继续分别核 `web.search` 和 `web.read`；聊天记录与联系人沿 `message.history.read`，并保持原 Conversation 的读取范围；App 插件不能借 `read_personal_entry` 扩读其他私聊，普通 App Main 的本人跨入口显式读取不受影响。群成员沿 `group.members.read`。自动化使用现有 `automation.read/manage_self`；可信当前时间属于通用只读能力，不要求自动化批准。普通发送沿现有 `message.private.send/group.send`，附件沿 `message.media.send`；撤回自己消息复用当前会话的原发送批准并由原平台回执执行，再由原 Social 主体、目标、来源与回执执行；真实撤权后不派发新消息。每次记忆搜索与事实/证据读取按当前 Host 的 `memory.person.read/group.read` 批准投影调用范围；证据仍仅本人且需人物读取范围，入场旧快照不保留已撤销批准。并行读取各用本次执行副本，不改原来源或上下文证明。记忆持久修改沿现有 `memory.write`，`invalidate` 沿现有 SDK delete 的 `memory.delete`；后续仍核原 SELF/人物主体、事件和证据。宿主管理与其他真实业务授权仍在原领域执行处处理，工作环境批准不替代这些事实。独立 PluginSession 保持无工具的连续模型会话。
+- `read_chat` 和 `find_contacts` 核 `message.history.read`。读取历史受插件原 Conversation 约束，App 插件不能借此扩读其他私聊。带 `read_target_id` 的[联系人查询](../../src/yuki/social/agent_adapter.py)只允许原目标人物或群。普通 Main 的[显式历史查询](../architecture/chat-history.md#范围与页)另按真实来源核验。
+- 群成员核 `group.members.read`。自动化沿 `automation.read` 与 `automation.manage_self`。读取可信当前时间不要求自动化批准。
+- 插件 Main 的 `send` 带 `file` 或 `sticker` 时核 `message.media.send`，否则按目标核 `message.private.send` 或 `message.group.send`。撤回自己的消息需当前会话的发送批准、原平台回执和 Social 主体、目标与来源。撤权后不派发新消息。
+- [记忆读取范围](../../src/yuki/services/main_agent_backend.py)按当前批准投影。`memory.person.read` 对应 Person、PersonGroup，`memory.group.read` 对应 Group。读取详情先验证事实可读，再按当前会话过滤[证据摘录](../../src/yuki/services/agent_tools.py)。可读事实仍可能有隐藏证据。
+- 记忆修改核 `memory.write`，`invalidate` 核 `memory.delete`。仍须核原 SELF 或人物、事件与证据。并行读取的临时权限不写回原来源。
 
-主 Agent 的 function 工具清单固定；原生工具按真实批准权限、显式配置和协议能力决定
+主 Agent 默认使用[固定函数清单](../architecture/tool-kernel.md#声明与目录)；原生工具按真实批准权限、显式配置和协议能力决定
 是否提交。原生工具由 Provider 执行，不能声称本地执行围栏逐次拦截，也不能为统一声明
 外观补授搜索权限。不同授权或协议不承诺相同 native 字节合同；DeepSeek 主连接不声明
 原生搜索，权限控制不依赖 `tool_choice`。
@@ -169,8 +173,8 @@ Runtime 升级后，`agent.run` 返回 `state`、`work_id`、`pending`。
 （含其子任务）的累计上限；耗尽后 Work 暂停为 `suspended`，不再按段重新排队。不传时没有
 次数上限。非法值收敛为请求至少 1、工具至少 0；`max_tool_calls=0` 不声明任何工具，只作回答。
 同一批次超出剩余工具额度的调用在派发前拒绝（`executed=false`）。
-没有新 Work 时显式上限不生效：`RUNTIME_WORK_ENABLED=false` 且无原 Work，或在已有激活内调用
-`agent.run` 复用当前控制时，不会写入根预算，也不另设替代限额。
+`RUNTIME_WORK_ENABLED=false` 且无原 Work，或在已有激活内复用当前控制时，不为本次调用另写累计预算。
+[零工具调用](../../src/yuki/plugin_host/main_turn.py)单独处理。本次或原控制来源的工具上限为零时，提交空工具列表，即使没有写入新预算也生效。
 每次调用均返回 `PluginResult`；调用方检查状态与结果，不把等待句柄当作生成正文。
 Host 等待约 5 秒后可返回持久任务句柄，生成由 Host 继续持有。
 `await ctx.agent.result(work_id)` 可在原回调退出后查询本插件的任务；检查批准版本、权限和 generation。

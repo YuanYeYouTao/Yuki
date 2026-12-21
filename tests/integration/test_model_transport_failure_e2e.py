@@ -182,6 +182,8 @@ def _direct_network(monkeypatch):
     """Loopback endpoints are reached directly unless a scenario installs its proxy."""
     for name in _PROXY_ENV:
         monkeypatch.delenv(name, raising=False)
+    # An empty proxy environment lets urllib fall back to system proxies on macOS.
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
 
 
 class _Silent:

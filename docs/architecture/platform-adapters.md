@@ -1,8 +1,6 @@
 # 平台适配与升级
 
-本页描述当前源码合同；正式 Release 与实际生产部署版本分别记录。
-
-实现后13项复审缺口已本地补修，见[复审记录](Yuki-299与多平台解耦复审记录-2026-10-16.md)及其正式验证；真实平台、原生Code VM及合并上线状态另列。
+本页定义平台边界。主体、会话划分和路由归[Canonical runtime](canonical-runtime.md)，消息与工具语义归[工具内核](tool-kernel.md)。
 
 ## 同一个领域运行时
 
@@ -26,9 +24,9 @@ Provider 的 `media(handle)` 从该原生连接提供媒体适配器。附件工
 
 业务参数使用内部 Person、Space、Presence、Binding、Conversation、事件与执行 ID。平台账号和消息定位保留在原生传输及历史 provenance。平台数字相同不证明同一人物或授权；只有真正关联的 Person 共享人物事实。
 
-发送正文直接在原位置写 `@名字`，共同准备按目标入口的 Account 昵称与 Account＋SpaceBinding 名片解析，取最长命中后按 Account 去重，不含发送账号自己（Yuki 不按名字原生 @ 自己，私聊因此只剩对方一个候选）。真同名默认选择目标群最近真实发言的账号；目录提供可复制的 `@{account:UUID}` 用于明确指定。未知账号或外部 Bot 无需 Person 也能原生提及，无法解析的原文保留 `@`。QQ 只把 `@全体成员` 和整词 `@all` 发成原生 @全体；`@allen`、`@all_hands` 这类只是以 all 开头的文字保持原样。不按人物主名选同人的另一个账号，不在入站时把普通 `@文字` 伪造成原生提及。原事件、重复位置与冻结历史不随此次发送改写。
+发送正文直接在原位置写 `@名字`，共同准备按目标入口的 Account 昵称与 Account＋SpaceBinding 名片解析，取最长命中后按 Account 去重，不含发送账号自己（Yuki 不按名字原生 @ 自己，私聊因此只剩对方一个候选）。真同名默认选择目标群最近真实发言的账号；目录提供可复制的 `@{account:UUID}` 用于明确指定。未知账号或外部 Bot 无需 Person 也能原生提及，无法解析的原文保留 `@`。QQ（OneBot）只把 `@全体成员` 和整词 `@all` 发成原生 @全体；`@allen`、`@all_hands` 这类只是以 all 开头的文字保持原样。不按人物主名选同人的另一个账号，不在入站时把普通 `@文字` 伪造成原生提及。原事件、重复位置与冻结历史不随此次发送改写。
 
-私聊以 Binding＋Presence 区分 Conversation；群以 SpaceBinding＋topic 区分 Conversation。同群切换接纳 Presence 不拆群身份。个人客户端同入口的多个设备共享会话。人物关联不合并不同入口的聊天历史。
+私聊以 Binding＋Presence＋可选 thread 区分 Conversation，群以 SpaceBinding＋topic 区分 Conversation。同群切换接纳 Presence 不拆群身份。个人客户端同入口的多个设备共享会话。人物关联不合并不同入口的聊天历史。
 
 旧 Conversation、primary alias、generation、Work、已付请求和真实效果回执继续沿原 ID。旧多 Bot 私聊只通过原内部事件和真实旧 alias 证明入口，不能按今天的主动路由重建归属。当前新消息按新入口规则接纳。
 
@@ -83,7 +81,7 @@ Bot 必须具备实际群权限及所需可见性。未收到的消息不属于�
 
 ### 固定工具的 Telegram 适配范围
 
-TG 与 QQ 使用同一份平台 Main 工具合同，内置 direct 工具完整装配时为 27 项，不含批准插件；联网等功能的装配条件会影响实际数量，以部署冻结清单为准。不按当前平台动态增删声明。
+TG 与 QQ 共用部署冻结的 [Main 工具合同](tool-kernel.md)，不按当前平台动态增删声明。
 
 | 工具 | Telegram 路径与范围 |
 | --- | --- |
@@ -126,7 +124,7 @@ QQ 官方 Bot 的 `app_id`、`sandbox`）；`bot_token`、`app_secret` 只在 se
 tenant token 并读机器人身份），失败则关闭新实例、不写文件、不动旧实例；通过后写文件，关闭旧实例
 （断开 Registry）再启动新实例，原地替换 `gateway_health_sources` 的健康源。停用只关闭。同账号换
 凭据先断开旧连接，不产生 Registry 冲突，也不同时轮询。Telegram、飞书、Lark 与 QQ 官方 Bot 均已注册工厂
-（QQ 官方 Bot 的 `preflight` 以新凭据换 token 并读取 `/gateway`）；新 Provider 只需在容器中为其平台键注册工厂。
+（QQ 官方 Bot 的 `preflight` 以新凭据换 token 并读取 `/gateway`）。[热切换](../../src/yuki/gateway/platforms.py)先写文件再交接实例，交接失败时须分开查证配置版本与实际网关健康。新增平台除[注册 Provider](../../src/yuki/gateway/providers/__init__.py)外，需要热切换时还要接入[容器工厂](../../src/yuki/container.py)、平台配置和[管理接口](admin-api.md#聊天平台凭据)。
 
 ## QQ 官方 Bot 接入
 
@@ -144,11 +142,11 @@ tenant token 并读机器人身份），失败则关闭新实例、不写文件�
 
 持久对照：迁移 `0157` 新增 `qq_official_messages`，按 Presence 与平台消息 ID 保存入站 `msg_idx`、出站 `ext_info.ref_idx`、出站所用的 `msg_id`/`msg_seq` 与入站时间。它只服务于平台引用、被动回复序号、自发回推识别和无窗口投递的入站锚点，不承载身份或业务归属。
 
-不在本次：私聊 `stream_messages` 流式（Yuki 现有投递在模型完成后整条发送，没有流式交付）、Markdown 模板、按钮、`INTERACTION_CREATE`（若启用按钮须先 `PUT /interactions/{id}` 应答）、语音与视频的原生发送类型、正在输入、合并转发读取与频道。这些能力不声明，按真实不可用处理。
+当前不支持私聊 `stream_messages` 流式交付、Markdown 模板、按钮、`INTERACTION_CREATE`（若启用按钮须先 `PUT /interactions/{id}` 应答）、语音与视频的原生发送类型、正在输入、合并转发读取与频道。这些能力不声明，按真实不可用处理。
 
 ## 从已有数据升级
 
-迁移顺序为 `0122` 会话入口、`0123` Memory 操作身份、`0124` 通知 Conversation、`0126` 监控目标、`0127` Rebuild 原 canonical 目标与 `0128` 通知原媒体 handle。保留既有库、挂载和配置，运行真实随包迁移；不能 `stamp` 跳过，也不能覆盖旧库来回退代码。
+多平台接入相关历史迁移包括 `0122` 会话入口、`0123` Memory 操作身份、`0124` 通知 Conversation、`0126` 监控目标、`0127` Rebuild 原 canonical 目标与 `0128` 通知原媒体 handle。保留既有库、挂载和配置，运行真实随包迁移；不能 `stamp` 跳过，也不能覆盖旧库来回退代码。
 
 当前 Plugin API 为 **9.0**，Main 合同随固定声明生成新 revision。插件的 Person/Space 参数使用内部 ID，通知可明确原 Conversation；同名参数旧的裸平台号语义不能静默沿用，身份升级见 [API 4.0 迁移](../plugin-development/api-4.0-migration.md)，旧表情 facade 退役见 [API 5.0 迁移](../plugin-development/api-5.0-migration.md)。原位置提及快照见 [API 6.0 迁移](../plugin-development/api-6.0-migration.md)，独立 Session 无效参数退役见 [API 7.0 迁移](../plugin-development/api-7.0-migration.md)，历史查询可选扩展见 [API 7.1 迁移](../plugin-development/api-7.1-migration.md)。旧 frozen 请求、checkpoint、通知 source、outbox 和回执不改写成新调用。迁移 0141 一次替换双归属表，保原 UUID 和原 Work；使用退役工具合同的私有链只读封存，在现有新链边界以当前合同继续，不保旧执行器。
 
@@ -156,9 +154,6 @@ tenant token 并读机器人身份），失败则关闭新实例、不写文件�
 
 养鲲与 GitHub Monitor 分别在独立 [Yuki-Kun-Game](https://github.com/Institute-of-Agent-Life/Yuki-Kun-Game) 和 [Yuki-GitHub-Monitor](https://github.com/Institute-of-Agent-Life/Yuki-GitHub-Monitor) 仓库维护；主仓库不再附带这两个插件的代码、测试与专用工具。插件 ID 不随仓库转移更名，原配置、KV、授权与回执保留；插件数据升级由各自仓库维护。
 
-本地验证与实际平台、付费模型、合并、Release、上线分别记录。离线 payload 和缓存字段回归不证明真实缓存命中率；usage 缺字段时保持未知。实施与当前验证见[实施记录](Yuki-299与多平台解耦实施记录-2026-10-16.md)。
+本地验证与实际平台、付费模型、合并、Release、上线分别记录。离线 payload 和缓存字段回归不证明真实缓存命中率；usage 缺字段时保持未知。实施与当前验证见[实施记录](../history/2026-10/Yuki-299与多平台解耦实施记录-2026-10-16.md)。
 
-本轮发送链优化保留原 Conversation 执行顺序、模型逻辑请求名额及分条间隔；未改变退避期间
-的 slot 调度。OneBot 在 matcher 前解析引用的查询仍保留，模型响应沿原非流式协议完成后
-执行工具；现有读取并行段和发送屏障也保留。锁收窄、独立附件并行和流式均只是先计量的
-候选，没有等价与收益证据时不以新增调度机制代替删除重复工作。
+多平台解耦历史验收另见[复审记录](../history/2026-10/Yuki-299与多平台解耦复审记录-2026-10-16.md)。

@@ -33,6 +33,15 @@ R9  (review) the unknown request carried a staged mailbox input: leaving it ``st
     ``not_before`` 0) and the lost-response chain sends the same input again, so a
     stably timing-out provider is re-bought without end and without backoff. The input
     rode the lost request; it must stay in the ledger as material, not reopen the Work.
+R10 the first 503 with positive usage, including one following a clean refusal, buys
+    another request on the same hop, a fallback or a Work restart. The refusal before
+    it still counts as a separate dispatch with unknown usage. A provider reporting
+    explicit zeros must keep the existing transport retry.
+R11 a non-retryable 4xx rejection reports positive usage, but the
+    staged business message silently reopens the Work on a paired checkpoint.
+    Preserve the original category, one physical request, and the input as material.
+R12 a plain 400 without positive usage is incorrectly promoted to a billed dispatch
+    solely because a physical request was made. Its existing paired path must stay.
 """
 
 from __future__ import annotations
@@ -65,6 +74,8 @@ from yuki.model_runtime.pool import ModelClientPool
 from yuki.model_runtime.profiles import ModelProfileCatalog
 from yuki.model_runtime.routes import ModelRouter
 from yuki.runtime.origin import TurnOrigin
+from yuki.runtime.work_activation import current_work_control
+from yuki.runtime.work_budget_schema import budgets
 from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_journal import JournalUnavailable
 from yuki.runtime.work_recovery_schema import recovery
@@ -183,7 +194,7 @@ class _Upstream:
                 self.requests += 1
                 body = json.dumps(reply).encode()
                 if mode == "hang":
-                    await asyncio.sleep(30)
+                    await reader.read()  # Stay silent until the timed-out client closes.
                     return
                 writer.write(
                     f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n"
@@ -288,11 +299,16 @@ async def _run_work(
             fixed_tools=(ChatTool("write_fixture", "write", {"type": "object"}),),
             work_control=control,
         )
-        result = await chat.runtime.runner.run(
-            (ChatMessage("system", "fixed"), ChatMessage("user", "write the fixture")),
-            runtime,
-            backend,
-        )
+        # The transport reserves each auxiliary attempt on the bound Work root.
+        token = current_work_control.set(control)
+        try:
+            result = await chat.runtime.runner.run(
+                (ChatMessage("system", "fixed"), ChatMessage("user", "write the fixture")),
+                runtime,
+                backend,
+            )
+        finally:
+            current_work_control.reset(token)
         return lease, control, result
 
     try:
@@ -309,6 +325,9 @@ async def _run_work(
                 await reader.scalars(
                     select(inputs.c.state).where(inputs.c.work_id == identity).order_by(inputs.c.id)
                 )
+            )
+            budget = await reader.scalar(
+                select(budgets.c.models).where(budgets.c.root_id == identity)
             )
             not_before = await reader.scalar(
                 select(recovery.c.not_before).where(recovery.c.work_id == identity)
@@ -334,9 +353,16 @@ async def _run_work(
         "journal_phase": row["phase"],
         "journal_receipt_kept": "provider_response_incomplete" in hydrated,
         "model_requests": persisted["model_requests"],
+        "budget": budget,
         "physical_request_count": (
             failure.diagnostics.get("physical_request_count") if failure else None
         ),
+        "diagnostics": {
+            key: failure.diagnostics.get(key)
+            for key in ("not_accepted_request_count", "unknown_usage_request_count", "usage")
+        }
+        if failure
+        else {},
         "cold_load": cold,
         "mailbox_states": mailbox_states,
         "immediate_retry": persisted["state"] == "queued" and not not_before,
@@ -486,3 +512,111 @@ async def test_unknown_outcome_with_mailbox_input_does_not_reopen(database, tmp_
     assert facts["journal_phase"] == "dispatched"
     assert facts["mailbox_states"] == ["consumed"]
     assert facts["cold_load"] == "work_response_not_persisted"
+
+
+@pytest.mark.parametrize("case", ["positive", "refused_first", "zeros_first"])
+async def test_billed_rejection_stops_work_at_first_positive_attempt(database, tmp_path, case):
+    billed = (503, {"usage": {"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8}}, "ok")
+    zeros = (503, {"usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}, "ok")
+    prior = {"positive": [], "refused_first": [REFUSED_503], "zeros_first": [zeros]}[case]
+    head, server, port = await _serve([*prior, billed, (200, CHAT_OK, "ok")])
+    backup, other, backup_port = await _serve([(200, CHAT_OK, "ok")])
+    try:
+        facts = await _run_work(
+            database,
+            tmp_path,
+            [
+                _profile("e2e-head", "chat_completions", port, max_retries=2),
+                _profile("e2e-backup", "chat_completions", backup_port),
+            ],
+            case,
+            mailbox="keep this request once",
+        )
+    finally:
+        server.close()
+        other.close()
+    facts["upstream_requests"] = [head.requests, backup.requests]
+    RESULTS[f"R10_billed_rejection[{case}]"] = facts
+    assert facts["upstream_requests"] == [len(prior) + 1, 0]
+    assert (
+        facts["budget"]
+        == facts["model_requests"]
+        == facts["physical_request_count"]
+        == head.requests
+    )
+    assert facts["work_state"] == facts["result_state"] == "failed"
+    assert facts["journal_phase"] == "dispatched" and not facts["retryable"]
+    assert facts["cold_load"] == "work_response_not_persisted"
+    assert facts["mailbox_states"] == ["consumed"] and not facts["immediate_retry"]
+    diagnostics = facts["diagnostics"]
+    assert diagnostics["not_accepted_request_count"] == len(prior)
+    assert diagnostics["unknown_usage_request_count"] == int(case == "refused_first")
+    assert diagnostics["usage"]["total_tokens"] == 8
+    assert diagnostics["usage"]["completion_tokens"] == 5
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "failure"),
+    [
+        (400, "bad_request", "LLMInvalidRequestError"),
+        (401, "invalid_key", "LLMAuthenticationError"),
+        (402, "payment_required", "LLMError"),
+        (404, "not_found", "LLMError"),
+        (403, "forbidden", "LLMAuthenticationError"),
+        (429, "insufficient_quota", "LLMQuotaExhaustedError"),
+    ],
+)
+async def test_reported_usage_with_mailbox_keeps_rejection_terminal(
+    database, tmp_path, status, code, failure
+):
+    reply = {"error": {"code": code}, "usage": {"prompt_tokens": 3, "completion_tokens": 5}}
+    head, server, port = await _serve([(status, reply, "ok")])
+    backup, other, backup_port = await _serve([(200, CHAT_OK, "ok")])
+    try:
+        facts = await _run_work(
+            database,
+            tmp_path,
+            [
+                _profile("e2e-head", "chat_completions", port, max_retries=2),
+                _profile("e2e-backup", "chat_completions", backup_port),
+            ],
+            code,
+            mailbox="keep this request once",
+        )
+    finally:
+        server.close()
+        other.close()
+    facts["upstream_requests"] = [head.requests, backup.requests]
+    RESULTS[f"R11_billed_rejection_mailbox[{status}]"] = facts
+    assert facts["upstream_requests"] == [1, 0]
+    assert b"keep this request once" in head.bodies[0]
+    assert facts["failure_code"] == failure and not facts["retryable"]
+    assert facts["budget"] == facts["model_requests"] == facts["physical_request_count"] == 1
+    assert facts["diagnostics"]["usage"]["total_tokens"] == 8
+    assert facts["diagnostics"]["not_accepted_request_count"] == 0
+    assert facts["work_state"] == facts["result_state"] == "failed"
+    assert facts["mailbox_states"] == ["consumed"] and not facts["immediate_retry"]
+    assert facts["journal_phase"] == "dispatched"
+    assert facts["cold_load"] == "work_response_not_persisted"
+
+
+@pytest.mark.parametrize("case", ["missing", "zero"])
+async def test_bad_request_without_usage_keeps_its_paired_path(database, tmp_path, case):
+    reply = {"error": {"code": "bad_request"}}
+    if case == "zero":
+        reply["usage"] = {"total_tokens": 0}
+    head, server, port = await _serve([(400, reply, "ok")])
+    try:
+        facts = await _run_work(
+            database,
+            tmp_path,
+            [_profile("e2e-head", "chat_completions", port)],
+            case,
+            mailbox="no reported work",
+        )
+    finally:
+        server.close()
+    RESULTS[f"R12_bad_request_without_positive_usage[{case}]"] = facts
+    assert head.requests == 1 and facts["failure_code"] == "LLMInvalidRequestError"
+    assert facts["journal_phase"] == "paired" and facts["cold_load"] == "loadable"
+    assert facts["mailbox_states"] == ["staged"]

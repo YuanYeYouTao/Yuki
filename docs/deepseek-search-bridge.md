@@ -7,7 +7,7 @@
 
 ## 选择连接
 
-安装向导、Admin API 与 `admin model apply` 使用同一套模型搜索配置生成和校验逻辑。
+安装向导、Admin API 与 `yuki admin model apply` 使用同一套模型搜索配置生成和校验逻辑。
 未配置的搜索项按主连接补齐；显式关闭、搜索模式、外部后端和手选连接保留原选择。
 默认生成沿用用户模型、密钥引用与超时，在配置加载或保存时完成，不在搜索失败后重猜路由。
 全局 `WEB_MODE=native` 表示启用模型搜索，连接的 `search_mode="native"` 则专指内联原生工具。
@@ -22,8 +22,8 @@
 无法确定的搜索地址应明确配置独立搜索连接；主地址带用户信息（`user:pass@`）或查询串时同样不自动生成，地址里的凭据不会被复制进模型文件或读取结果。普通 Chat 连接没有可用的模型搜索时，搜索如实不可用，
 不因缺少无关的 Tavily 密钥阻止 Bot 启动。声明能力及本地配置验证不证明端点真实可用。
 
-可用 `admin model show` 读取现行配置与 revision，修改完整 TOML 后执行
-`admin model apply ./models.toml --revision <revision>`。例如，独立 Gemini 搜索连接：
+可用 `yuki admin model show` 读取现行配置与 revision，修改完整 TOML 后执行
+`yuki admin model apply ./models.toml --revision <revision>`。例如，独立 Gemini 搜索连接：
 
 ```toml
 schema_version = 3
@@ -103,8 +103,7 @@ Tavily 密钥是否存在推断外部搜索。全局 `WEB_MODE=disabled` 仍禁�
 超时与未知结果不授予重新付费请求的资格，也不重做已确认效果。
 
 检索结果缓存位于 `WEB_SEARCH_BRIDGE_STATE_PATH`，与模型前缀缓存分开，按实际搜索连接、
-模型、参数及凭据隔离。缓存不代替执行处的来源、权限或预算核验。配置热保存只影响新
-Runner，运行中的模型和搜索连接保持原固定版本，不在同一轮中切换。
+模型、参数及凭据隔离。缓存不代替执行处的来源、权限或预算核验。仅修改任务路由或搜索 Profile 时，热应用只影响新 Runner。更改 `[search]` 连接段或其有效密钥时按[配置加载规则](architecture/model-providers.md#非聊天模型连接)重启。
 
 新版独立搜索缓存使用 `independent-native-search-v3`，明确读页使用 `direct-page-v3`
 URL/问题键（来源字段语义变化后不复用旧条目）；旧缓存自然到期，保留时间不变。这与模型前缀缓存无关。
@@ -121,7 +120,7 @@ URL/问题键（来源字段语义变化后不复用旧条目）；旧缓存自�
 退役的 `native_with_tavily_fallback` 不再接受；配置应明确选择 `native`、`tavily`、`both`
 或 `disabled`。`both` 只声明两种可用工具，不表示失败后切换后端或重新付费请求。
 
-保存成功只证明配置已加载，不证明上游模型的原生搜索、全文读取或缓存计费已验收。
+保存后查 `apply_mode`、`matches_loaded` 确认是否生效。配置生效，不证明上游模型的原生搜索、全文读取或缓存计费已验收。
 真实端点能力、QQ 工具回合和费用分别核实。完整约束见[模型供应商说明](architecture/model-providers.md)。
 
 协议参考：[DeepSeek Anthropic 兼容接口](https://api-docs.deepseek.com/guides/anthropic_api/)、

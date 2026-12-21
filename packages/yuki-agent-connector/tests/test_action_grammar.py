@@ -1,7 +1,7 @@
 """The computer action grammar both paths share: keys, modifiers, coordinates, arguments.
 
 Failure cases, written before ``yuki_agent_connector/actions.py`` (task book
-docs/architecture/Computer-Use任务书-2026-11-15.md §11): C7–C9, C16 (coordinates and
+docs/history/2026-11/Computer-Use任务书-2026-11-15.md §11): C7–C9, C16 (coordinates and
 ``scale``), Z2–Z3 (zoom regions), A3, A8, A10, A11, A14 (modifiers, repeat, keys,
 ``element`` against ``x,y``), V4 (``paste``). Pure functions, so every case runs on all
 three CI platforms and inside the environment image, which mounts the same module.

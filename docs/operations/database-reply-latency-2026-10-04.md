@@ -1,7 +1,7 @@
 # 数据库回复延迟修复交付记录
 
 日期：2026-10-04。实现基线 `678adab8e72fffd3f39ca50fa3fde5fadbdd0ca1`。
-规格及只读生产证据见[任务书](../architecture/database-reply-latency-taskbook-2026-10-04.md)。
+规格及只读生产证据见[任务书](../history/2026-10/database-reply-latency-taskbook-2026-10-04.md)。
 
 交付分支：独立 worktree `codex/database-reply-latency`，本地实现及独立复审完成。
 首轮代码提交 `66812b8e3926f2b960fdf16abc2c9ba82e7aeffa` 已推送到

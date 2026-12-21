@@ -1,6 +1,6 @@
 # #478 单 SOUL 与角色名称实施记录
 
-日期：2026-10-22。任务与原证据见[任务书](../architecture/Yuki-478-SOUL人格边界与角色名称统一重构任务书-2026-10-22.md)。本页保留实现提交前审查和验证记录；最终CI、联合合并、生产切换及清理结果见[交付记录](https://github.com/YuanYeYouTao/Yuki/pull/490#issuecomment-6326508861)，各认实际结果。
+日期：2026-10-22。任务与原证据见[任务书](../history/2026-10/Yuki-478-SOUL人格边界与角色名称统一重构任务书-2026-10-22.md)。本页保留实现提交前审查和验证记录；最终CI、联合合并、生产切换及清理结果见[交付记录](https://github.com/YuanYeYouTao/Yuki/pull/490#issuecomment-6326508861)，各认实际结果。
 
 ## 当前范围
 

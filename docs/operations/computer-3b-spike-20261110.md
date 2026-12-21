@@ -1,6 +1,6 @@
 # 本人电脑按窗口后台操作（阶段 3b spike，2026-11-10）
 
-依据[统一 Computer Use 与 Browser Use 任务书](../architecture/Yuki-统一ComputerUse与BrowserUse任务书-2026-11-09.md)
+依据[统一 Computer Use 与 Browser Use 任务书](../history/2026-11/Yuki-统一ComputerUse与BrowserUse任务书-2026-11-09.md)
 §5.5 第 2 层（标 [spike]）、§5.7，以及[阶段 3a 记录](computer-browser-device-3a-20261110.md)（3a 中 `window` 加
 `device` 返回 `device_not_supported`；本人输入检测按类型读取 `CGEventSourceSecondsSinceLastEventType(CombinedSessionState)`）。
 

@@ -5,19 +5,24 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from dataclasses import dataclass
+from collections.abc import Collection
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Select, func, literal_column, select, update
+from sqlalchemy import Select, func, literal_column, or_, select, update
+from sqlalchemy.orm import aliased
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel as Conversation
-from yuki.conversation.ordinary_admission import identity_allowed_condition
+from yuki.conversation.ordinary_admission import (
+    OrdinaryAdmissionRepository,
+    identity_allowed_condition,
+)
 from yuki.domain.audio import transcript_context
 from yuki.identity.person_identity import same_person_condition, same_person_id
 from yuki.persistence.models import ChatEventModel as Event
 from yuki.runtime.foreground import is_withdrawn, resolve_event
 from yuki.runtime.work_moves import current_move
-from yuki.runtime.work_query_schema import user_request_root
+from yuki.runtime.work_query_schema import OPEN_WORK, user_request_root
 from yuki.runtime.work_recovery_schema import deliveries
 from yuki.runtime.work_reply_receipts import part_of
 from yuki.runtime.work_repository import WorkConflict, encode_json, move_work
@@ -119,25 +124,19 @@ class ReplyPlan:
         }
 
 
-def _answers_wait(row: Any, event: Event, question: Question | None) -> bool:
-    if question and (
-        question.conversation != event.canonical_conversation_id
-        or question.event_id != event.reply_to_event_id
-    ):
-        return False
-    if row.wait_id is None:
+def _accepts_quote(
+    conditions_json: str | None, state: str, event_id: int, question_id: int
+) -> bool:
+    if conditions_json is None:
         # A reply can arrive between the successful send and registration.
-        return row.state in {"running", "waiting_user"}
-    conditions = json.loads(row.conditions_json)
+        return state in {"running", "waiting_user"}
+    conditions = json.loads(conditions_json)
     asks = [c for c in conditions if c["kind"] == "question"]
     if asks:
-        return question is not None and any(
-            c["question_event_id"] == question.event_id and c["matched"] is None for c in asks
-        )
-    # An older outbound message is not a subscription to this Work. A
-    # conversation wait observes only events after its registration watermark.
+        return any(c["question_event_id"] == question_id and c["matched"] is None for c in asks)
+    # An older outbound message is not a subscription to this Work.
     return any(
-        c["kind"] == "conversation" and c["matched"] is None and event.id > c["after_event_id"]
+        c["kind"] == "conversation" and c["matched"] is None and event_id > c["after_event_id"]
         for c in conditions
     )
 
@@ -148,6 +147,7 @@ def _reply_target(
     target: str | None,
     question: Question | None,
     local: WorkControl | None,
+    event_id: int,
 ) -> Select[Any]:
     if local is not None:
         # A whole instruction stays in this exact execution scope. In particular,
@@ -170,11 +170,16 @@ def _reply_target(
             work.c.state.not_in(("completed", "cancelled", "failed")),
         )
     elif question:
+        # Follow the indexed quote link and input event before checking the
+        # payload. A Work can have arbitrarily many unrelated mailbox entries.
+        replies = select(Event.id).where(Event.reply_to_event_id == question.event_id)
+        related = select(inputs.c.id).where(inputs.c.event_id.in_(replies))
         query = query.where(
             work.c.id == question.owner,
             work.c.state.in_(("running", "waiting_user", "waiting_external", "suspended")),
             ~select(inputs.c.id)
             .where(
+                inputs.c.id.in_(related),
                 inputs.c.work_id == question.owner,
                 func.json_extract(inputs.c.payload_json, "$.question_event_id")
                 == question.event_id,
@@ -182,10 +187,27 @@ def _reply_target(
             .exists(),
         )
     else:
+        # Limit the eligible local waiters, not the first two waiting_user rows.
+        # An explicit question never accepts an unquoted message.
+        conditions = func.json_each(waits.c.conditions_json).table_valued("value")
+        kind = func.json_extract(conditions.c.value, "$.kind")
+        question_wait = select(1).select_from(conditions).where(kind == "question")
+        accepts = (
+            select(1)
+            .select_from(conditions)
+            .where(
+                kind == "conversation",
+                func.json_extract(conditions.c.value, "$.matched").is_(None),
+                func.json_extract(conditions.c.value, "$.after_event_id") < event_id,
+            )
+        )
         query = query.where(
+            OPEN_WORK,
             work.c.state == "waiting_user",
             work.c.conversation_id == inbound.id,
+            work.c.generation == inbound.generation,
             func.json_extract(work.c.checkpoint_json, "$.move_id").is_(None),
+            or_(waits.c.id.is_(None), ~question_wait.exists() & accepts.exists()),
         )
     return query
 
@@ -201,6 +223,8 @@ async def prepare_reply(
     """Read the actual source. An unquoted personal client reply needs a unique waiter."""
     event = await session.get(Event, event_id)
     if event is None or not event.canonical_conversation_id or not event.author_person_id:
+        return None
+    if target is None and question is None and event.reply_to_event_id is not None:
         return None
     inbound = await session.get(Conversation, event.canonical_conversation_id)
     if inbound is None or (local is None and target is not None and inbound.kind != "private"):
@@ -228,7 +252,7 @@ async def prepare_reply(
             ),
         )
     )
-    query = _reply_target(query, inbound, target, question, local)
+    query = _reply_target(query, inbound, target, question, local, event_id)
     rows = (await session.execute(query.limit(2))).all()
     if len(rows) != 1:
         return None
@@ -246,7 +270,11 @@ async def prepare_reply(
             return None
     elif row.conversation_id != inbound.id:
         return None
-    if target is None and not _answers_wait(row, event, question):
+    if question and (
+        question.conversation != event.canonical_conversation_id
+        or question.event_id != event.reply_to_event_id
+        or not _accepts_quote(row.conditions_json, row.state, event.id, question.event_id)
+    ):
         return None
     return ReplyPlan(
         row.id,
@@ -294,10 +322,16 @@ async def _current(writer: AsyncSession, plan: ReplyPlan) -> bool:
     if plan.transcript is not None:
         event = event.where(Event.audio_transcript == plan.transcript)
     if plan.question:
+        outbound = aliased(Event)
         event = event.where(
             Event.reply_to_event_id == plan.question.event_id,
             select(Social.id)
+            .join(outbound, outbound.id == Social.event_id)
             .where(
+                outbound.canonical_conversation_id == plan.source_conversation,
+                outbound.direction == "outbound",
+                outbound.author_kind == "yuki",
+                outbound.suppression_status == "keeper",
                 Social.id == plan.question.receipt,
                 Social.event_id == plan.question.event_id,
                 Social.status == "succeeded",
@@ -306,6 +340,7 @@ async def _current(writer: AsyncSession, plan: ReplyPlan) -> bool:
         )
     owner = (
         select(work.c.id)
+        .select_from(work)
         .join(Conversation, Conversation.id == work.c.conversation_id)
         .outerjoin(waits, (waits.c.work_id == work.c.id) & (waits.c.status == "active"))
         .where(
@@ -330,7 +365,95 @@ async def _current(writer: AsyncSession, plan: ReplyPlan) -> bool:
             Event.suppression_status == "keeper",
             identity_allowed_condition(),
         )
-    return bool(await writer.scalar(select(event.exists() & owner.exists())))
+    return await writer.scalar(owner.where(event.correlate(None).exists())) is not None
+
+
+async def _refresh_reply(writer: AsyncSession, plan: ReplyPlan) -> ReplyPlan | None:
+    # A local waiter may cease being unique. A quote can meet its newly
+    # registered wait or a timer can advance the same binding during ASR.
+    current = await prepare_reply(writer, plan.event_id, question=plan.question)
+    if current is None:
+        return None
+    if plan.question and (plan.wait_id is None or plan.wait_id == current.wait_id):
+        plan = replace(
+            plan,
+            wait_id=current.wait_id,
+            wait_conditions=current.wait_conditions,
+            mode=current.mode,
+            state=current.state,
+        )
+    return current if current == plan else None
+
+
+async def open_partial_questions(
+    writer: AsyncSession, owner: str, conditions: list[dict[str, Any]]
+) -> None:
+    """The answer is matched, but the direct request has not been handled."""
+    answered = [
+        c["matched"]["event_id"]
+        for c in conditions
+        if c["matched"] is not None and c["matched"]["kind"] == "question"
+    ]
+    if answered:
+        await writer.execute(
+            update(inputs)
+            .where(
+                inputs.c.work_id == owner,
+                inputs.c.event_id.in_(answered),
+                inputs.c.state == "pending",
+                inputs.c.disposition.is_(None),
+                func.json_extract(inputs.c.payload_json, "$.direct") == 1,
+            )
+            .values(disposition="open")
+        )
+
+
+def _transferred_questions(owner: str, event_ids: Collection[int]) -> Select[Any]:
+    # Probe the selected events, then the unique foreground claim. A model
+    # can intentionally split an input more than once; those transfers carry
+    # a tool receipt and do not have this foreground owner.
+    selected = select(inputs.c.id).where(inputs.c.event_id.in_(event_ids))
+    return select(inputs.c.event_id).where(
+        inputs.c.id.in_(selected),
+        inputs.c.work_id == owner,
+        inputs.c.disposition == "transferred",
+        func.json_extract(inputs.c.payload_json, "$.question_event_id").is_not(None),
+        select(work.c.id)
+        .where(work.c.source_key == func.printf("foreground:%d", inputs.c.id))
+        .exists(),
+    )
+
+
+async def transferred_question_ids(
+    repository: WorkRepository, owner: str, event_ids: set[int]
+) -> set[int]:
+    if not event_ids:
+        return set()
+    async with repository.database.read_session() as reader:
+        return set(await reader.scalars(_transferred_questions(owner, event_ids)))
+
+
+async def transferred_answers(
+    reader: AsyncSession, repository: WorkRepository, owner: str, event_ids: list[int]
+) -> dict[int, str]:
+    """An all-of signal can reference an answer whose direct turn was transferred."""
+    rows = (
+        await reader.execute(
+            _transferred_questions(owner, event_ids)
+            .add_columns(inputs.c.id, inputs.c.payload_json)
+            .where(
+                ~select(prompt_cancellations.c.event_id)
+                .where(prompt_cancellations.c.event_id == inputs.c.event_id)
+                .exists(),
+            )
+        )
+    ).all()
+    current = await OrdinaryAdmissionRepository(repository.database).current_admissions(
+        None, None, tuple(row.event_id for row in rows), session=reader
+    )
+    # Reuse the prepared text (including voice), never an obsolete wait snapshot.
+    allowed = {a.input_id for a in current if a.work_id == owner}
+    return {r.event_id: json.loads(r.payload_json)["text"] for r in rows if r.id in allowed}
 
 
 async def _wake(writer: AsyncSession, plan: ReplyPlan, *, explicit: bool) -> None:
@@ -372,6 +495,7 @@ async def _wake(writer: AsyncSession, plan: ReplyPlan, *, explicit: bool) -> Non
             )
         )
         if partial:
+            await open_partial_questions(writer, plan.target, conditions)
             return
     if plan.state in {"waiting_user", "waiting_external"} or (
         explicit and plan.state == "suspended"
@@ -395,8 +519,13 @@ async def publish_reply(
     payload: str,
     explicit: bool = False,
 ) -> int | None:
-    if not await _current(writer, plan):
+    current = plan if explicit else await _refresh_reply(writer, plan)
+    if current is None or not await _current(writer, current):
         return None
+    if current.wait_id != plan.wait_id:
+        # Reuse the prepared voice/text, only attach the newly registered wait.
+        attach = select(func.json_set(payload, "$.wait_id", current.wait_id))
+        payload = (await writer.execute(attach)).scalar_one()
     identity = await repository.enqueue(
         plan.conversation,
         plan.generation,
@@ -410,7 +539,7 @@ async def publish_reply(
         prepared_payload=payload,
         session=writer,
     )
-    await _wake(writer, plan, explicit=explicit)
+    await _wake(writer, current, explicit=explicit)
     return identity
 
 

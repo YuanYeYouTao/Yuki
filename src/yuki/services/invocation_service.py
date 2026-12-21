@@ -179,7 +179,9 @@ class InvocationService:
             if not admitted:
                 return await journal.effect_result(key)
         except InputArrived as arrival:
-            if arrival.separate_turn:
+            # Drop a withdrawn reply without overriding an accepted control.
+            # Competing turns are checked after pairing the whole batch.
+            if arrival.withdrawn and control.accepted is None:
                 control.ending = "foreground_yield"
             result = refuse("new_input_before_execution")
             await journal.record_effect(

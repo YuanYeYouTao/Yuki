@@ -1,7 +1,7 @@
 """E2E: a round that crosses the soft trigger compacts the public history once.
 
 Production shape (2026-12-02, private conversation ``3a45e0``; task book
-``docs/architecture/Yuki-执行压缩反复触发修复任务书-2026-12-02.md``): the public
+``docs/history/2026-12/Yuki-执行压缩反复触发修复任务书-2026-12-02.md``): the public
 history alone stays just under ``compact_trigger_tokens``, so a turn starts
 without compaction. A few tool rounds push the request over the trigger; every
 Responses/DeepSeek/Gemini/Claude response carries a provider continuation, and

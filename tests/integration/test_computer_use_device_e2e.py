@@ -1,7 +1,7 @@
 """Computer Use at the Bot: the model tool → LocalDeviceService → TLS WSS → an actual
 Connector process, and the frozen manifest.
 
-Failure cases were written before the code, from docs/architecture/Computer-Use任务书-2026-11-15.md
+Failure cases specified before coding in docs/history/2026-11/Computer-Use任务书-2026-11-15.md
 §11: C1, C14, C15, C17 (the computer screenshot limit, hot and apart from vision_*), C7,
 X1 (out of range at the Bot: failed, not uncertain), R1, R9, X2 (echo and the original
 receipt), V3, D10 (own-computer actions never reach a Connector), D1–D4, D11 (capability

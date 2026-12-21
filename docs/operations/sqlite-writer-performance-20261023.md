@@ -2,8 +2,8 @@
 
 旧版为 `c2ce7da66ab54efe192993b9615df48266a62137`，R2 为 `1fb34b85`，删除重复工作后的 R3
 快照为 `c0af6e8240548acbbd816edc07a3b964d1a16657`。R3 的 48 轮已完成，共 576 条输入，
-每版本 288 条。逐轮命令、每输入关联与统计保存在[原始摘要](../architecture/sqlite-writer-audit-2026-10-22/performance/c0af6e82.json)，
-[R2 对照摘要](../architecture/sqlite-writer-audit-2026-10-22/performance/r2-summary.json)单独保留。
+每版本 288 条。逐轮命令、每输入关联与统计保存在[原始摘要](../history/sqlite-writer-audit-2026-10-22/performance/c0af6e82.json)，
+[R2 对照摘要](../history/sqlite-writer-audit-2026-10-22/performance/r2-summary.json)单独保留。
 
 普通聊天三组交叉对照，共 144 条输入：成功回执平均 **397.2 → 366.1ms**（减少 31.0ms，7.8%），
 P95 **517.3 → 438.4ms**。处理函数 entry→return 平均 **476.7 → 428.8ms**（减少 47.9ms，10.1%）。
@@ -57,7 +57,7 @@ R1 的约 193ms 已降下来，但不称作比旧版快。只有两个样本，�
 空 reader、空 Protocol 准备与局部 eager 调度完成后，固定最终产品快照 `d23a487d94b7be682a3cfdf651c0edde15806b7b`，
 追加 44 轮交叉对照。chat、chat-cpu2、mixed-cpu2 各三个旧→新→新→旧周期，mixed 和 tail 各一个。
 每版本 240 条输入，全部关联成功回执，所有源码/导入检查通过，没有 workload error；
-逐轮参数、样本和关联见[完整摘要](../architecture/sqlite-writer-audit-2026-10-22/performance/d23a487d.json)。
+逐轮参数、样本和关联见[完整摘要](../history/sqlite-writer-audit-2026-10-22/performance/d23a487d.json)。
 
 | 场景 | 每版本输入 | 旧平均 / P95（ms） | 新平均 / P95（ms） |
 | --- | ---: | ---: | ---: |
@@ -80,8 +80,8 @@ tail 每版本两次，实际原 paid/cursor/checkpoint 核对均通过，恢复
 另在本机 WSL Debian 的原生文件系统上，使用同提交的干净 Linux checkout、同 SHA `2775b845…e201ffd`
 脚本和同一 Python 环境，执行 mixed 的旧→新→新→旧。每轮通过独立 cgroup v2 叶子实际设置
 `memory.max=536870912`、`memory.swap.max=0`，进程 affinity 为 `[0,1]`；不更改父组或宿主限制。
-具体参数、每轮完整 benchmark 与资源 counter 见[四轮材料](../architecture/sqlite-writer-audit-2026-10-22/performance/memory-cap-d23a487d.json)，
-复现入口见[资源限制说明](../architecture/sqlite-writer-audit-2026-10-22/performance/cgroup-memory-cap.md)。
+具体参数、每轮完整 benchmark 与资源 counter 见[四轮材料](../history/sqlite-writer-audit-2026-10-22/performance/memory-cap-d23a487d.json)，
+复现入口见[资源限制说明](../history/sqlite-writer-audit-2026-10-22/performance/cgroup-memory-cap.md)。
 
 每版本 24 个输入，均有成功回执关联，无 workload error；原 SELF/renew 负载相同。
 成功回执平均 **289.6→279.6ms（减少 3.4%）**，P95 **457.0→495.3ms**；handler 平均 352.4→332.0ms。
@@ -117,7 +117,7 @@ P95 **717.8→837.2ms**，handler 平均 643.0→567.1ms。旧版 10 次 BUSY/BU
 同一冻结提交还执行 chat、chat-cpu2 各一个完整 ABBA，共计 12 轮、144 个输入，全部来源检查与完成关联通过。
 chat 每版本 24 个输入：平均/P95 为 389.5/477.2→393.7/489.7ms；CPU2 为 281.5/340.7→310.4/382.6ms。
 这次短样本分别多 4.2ms 和 28.9ms，和前一组 d23 的改善同时保留，不跨时段挑出较快样本。
-完整材料见 [合流十二轮](../architecture/sqlite-writer-audit-2026-10-22/performance/combined-2f5f7b0d.json)。
+完整材料见 [合流十二轮](../history/sqlite-writer-audit-2026-10-22/performance/combined-2f5f7b0d.json)。
 它采用增加 untimed 历史准备后的测量脚本 SHA `4e887c821a1e9ece195c291333d43aa9e27169c66758c40a83256b60a589987b`，
 新旧每轮相同，原业务计时和成功回执关联不变。
 
@@ -125,7 +125,7 @@ chat 每版本 24 个输入：平均/P95 为 389.5/477.2→393.7/489.7ms；CPU2 
 
 三处查询精简后的 `48f621f1` 执行 chat、chat-cpu2 各三组 ABBA，24 轮、288 个输入，全部完成。
 普通聊天平均/P95 为 372.2/471.4→384.9/440.3ms，双核为 281.7/345.9→297.4/363.6ms。
-原材料见 [48f 的二十四轮](../architecture/sqlite-writer-audit-2026-10-22/performance/hot-48f621f1.json)。
+原材料见 [48f 的二十四轮](../history/sqlite-writer-audit-2026-10-22/performance/hot-48f621f1.json)。
 
 随后调整 reader 的原连接关闭顺序，冻结 `8bc4d437` 再执行相同的完整 24 轮、288 个输入。
 每场景、每版本 72 个输入，source/import/成功回执关联全部通过，workload 与 SQLite 错误均为零。
@@ -139,7 +139,7 @@ chat 每版本 24 个输入：平均/P95 为 389.5/477.2→393.7/489.7ms；CPU2 
 普通聊天成功回执平均多 **2.3ms（0.6%）**，handler 减少 **20.3ms（4.4%）**。
 双核平均仍多 **17.5ms（6.3%）**，P95 减少 **7.4ms**。前一组 d23 的平均改善、48f 的退步以及
 本组结果全部保留；最终不能概括为每个条件下都更快。
-[最后完整二十四轮](../architecture/sqlite-writer-audit-2026-10-22/performance/reader-8bc4d437.json)沿用同一
+[最后完整二十四轮](../history/sqlite-writer-audit-2026-10-22/performance/reader-8bc4d437.json)沿用同一
 `4e887c82…89987b` 测量脚本。后续 `d80b9d8c` 只修独立连接器的 Windows 类型分支，Main 测量的
 `src/yuki` 与 `tests` 没有变化；大历史和内存组仍按各自提交报告，不改写成最后提交的测量。
 
@@ -175,7 +175,7 @@ chat 每版本 24 个输入：平均/P95 为 389.5/477.2→393.7/489.7ms；CPU2 
    尚挂接时识别已完成的 rollback。真实 worker 探针中，七种 reader 场景每次 native rollback 排队从
    2 次降为 1 次；有事务时两版都只有一条真实 ROLLBACK，脏 ORM、嵌套、异常、重复取消和连接复用均通过。
    默认 pool reset 继续保留：真实 deferred-FK COMMIT 失败证明 writer 仍需要它完成清理。
-   [原始探针材料](../architecture/sqlite-writer-audit-2026-10-22/performance/reader-close-native.json)区分 worker
+   [原始探针材料](../history/sqlite-writer-audit-2026-10-22/performance/reader-close-native.json)区分 worker
    排队和实际 SQL；[SQLAlchemy 官方说明](https://docs.sqlalchemy.org/en/20/core/pooling.html#reset-on-return)
    说明 Connection 与 Pool 的 rollback 分工。该修改后公共生命周期、真实取消/ACK、离线 owner 和
    Automation 共 47 项通过，原 physical_exit 等待、首取消及 Session 清理全部保留。

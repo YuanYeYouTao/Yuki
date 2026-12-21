@@ -47,7 +47,7 @@ from yuki.model_runtime.request_accounting import (
 from yuki.runtime.work_activation import current_work_control
 
 # The request never reached the provider (connect, proxy tunnel, local pool wait) or the
-# provider failed it with a 5xx other than 504. Only these are resent within a hop. A
+# provider rejected it with a 5xx other than 504 and reported no positive usage. A
 # read/write failure, a cut reply or a gateway timeout (HTTP 504) may have been accepted
 # and billed, so they are not here and are never resent.
 RETRY_ERRORS: tuple[type[Exception], ...] = (
@@ -261,7 +261,8 @@ class JSONHTTPProvider(LLMProvider):
             if phases is not None:
                 phases.attempts += 1
             response: httpx.Response | None = None
-            billed = False
+            positive_usage = False
+            completion_tokens: int | None = None
             try:
                 with model_detail("transport"):
                     response = await self._client.send(prepared.request)
@@ -272,32 +273,44 @@ class JSONHTTPProvider(LLMProvider):
                         payload = response.json()
                     except ValueError:
                         payload = {}
-                    # Any nonzero count in the rejection's own usage object (whatever the
-                    # dialect, before decoding) means the provider worked on the request.
-                    raw_usage = (
-                        payload.get("usage", payload.get("usageMetadata"))
-                        if isinstance(payload, dict)
-                        else None
-                    )
-                    billed = isinstance(raw_usage, dict) and any(
-                        type(value) is int and value > 0 for value in raw_usage.values()
-                    )
-                    diagnostics = (
-                        self._usage_diagnostics(payload) if isinstance(payload, dict) else {}
-                    )
+                    # The native mapping exposes nested cache and reasoning counts.
+                    # Raw counts also matter: Claude input without cache counters
+                    # establishes acceptance even though the total is unknown.
+                    data = payload if isinstance(payload, dict) else {}
+                    diagnostics = self._usage_diagnostics(data)
                     usage = diagnostics.get("usage")
-                    if isinstance(usage, dict) and any(
-                        type(value) is int and value >= 0 for value in usage.values()
+                    positive_usage = any(
+                        type(value) is int and value > 0
+                        for counts in (data.get("usage"), data.get("usageMetadata"), usage)
+                        if isinstance(counts, dict)
+                        for value in counts.values()
+                    )
+                    if isinstance(usage, dict) and (
+                        positive_usage
+                        or any(type(value) is int and value == 0 for value in usage.values())
                     ):
                         if attempts is not None:
                             attempts.reported_usage(usage.get("total_tokens"), usage=usage)
-                        exc.diagnostics = {**exc.diagnostics, "usage": usage}
+                        completion_tokens = usage.get("completion_tokens")
+                        exc.diagnostics.update(diagnostics)
+                    if positive_usage:
+                        # Preserve this physical rejection's evidence even when
+                        # aggregate counters lack coverage for an earlier attempt.
+                        exc.diagnostics["rejection_reported_usage"] = True
+                        if isinstance(exc, RetryableProviderError):
+                            raise LLMUnavailableError(
+                                "LLM is temporarily unavailable", diagnostics=exc.diagnostics
+                            ) from exc
                     raise
             except BaseException as exc:
-                if attempts is not None and isinstance(exc, NOT_ACCEPTED_ERRORS) and not billed:
+                if (
+                    attempts is not None
+                    and isinstance(exc, NOT_ACCEPTED_ERRORS)
+                    and not positive_usage
+                ):
                     attempts.not_accepted += 1
                 if finish is not None:
-                    await finish("failed", None)
+                    await finish("failed", completion_tokens)
                 if isinstance(exc, Exception):
                     await self._record_full_attempt(prepared, response)
                 raise

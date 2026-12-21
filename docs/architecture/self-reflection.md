@@ -17,7 +17,7 @@ source 与 visibility 分别核验；原事件、工具回执及执行身份始�
 
 自省只根据本批新事件、实际工具回执、共享核心人格及必要衔接上下文创建新的 SELF 资料与经历。
 不加载已有 SELF facts、旧 Episode 或 pending candidate，也不承担旧事实维护。
-去重、合并、重组和冲突整理沿既有 Dream；Main、命令与管理入口仍可明确纠正、失效或恢复指定事实。
+去重、合并、重组和冲突整理由 Dream 处理。Main 可按 fact ID 纠正或失效。恢复等操作查[变更合同](memory-change.md#创建与指定事实变更)及对应管理入口。
 
 ## 结构化生成
 
@@ -33,17 +33,14 @@ Provider 明确报告输出截断时返回
 类别名称、importance、confidence 与解释文案
 不再构成后台价值准入门槛，不要求 subject_basis、retention 或 source_style 分类。
 
-稳定且不含具体人物隐私的 SELF fact、preference、reflection 和 principle 可使用 global；
-私聊产生的 SELF fact 保持 current scope，Episode 永不进入 global。正文可记录真实姓名、
-名片和 ID；名字和分类本身不赋予系统权限。
+自省指令允许稳定且不含具体人物隐私的 SELF 内容使用 global。以私聊事件为来源时，[变更服务](../../src/yuki/memory/mutation/service.py)只允许 `self_preference`、`self_reflection`、`self_principle` 三种 category 进入 global。私聊的 `self_fact` 保留在原范围。[自省写入](../../src/yuki/memory/self_reflection/service.py)的 Episode 使用当前场景范围。
 
 新输出只有待创建的 `proposals` 与按 `passages` 组织的 `episodes`，后端直接复用 CREATE。
-每条 episode 另有必填的 `title`（一句不超过 20 字、不写日期），存入 `memory_facts.title`，
-供[经历目录](memory-v2.md#经历目录)使用。
+每条 episode 在[输出结构](../../src/yuki/memory/self_reflection/models.py)中须有 `title` 字段，供[经历目录](memory-v2.md#经历目录)使用。标题一句、不超过 20 字、不写日期是生成指引，字段类型为字符串，没有长度校验。
 同一段活动只写一条 episode：一局游戏、一次讨论、一次排查、一次闲聊各算一条，中间的回合、插话和阶段不拆开；
 本批里互不相干的几段活动才分成几条，只是 `context_events` 里已开始活动的继续且没有新结果或转折时不另写。
 不设每批条数上限，也不给自省喂已有经历；跨批次的同一段活动留给 Dream 合并
-（[P2.1 任务书](Yuki-记忆分层P2.1经历目录精简任务书-2026-11-23.md) §8）。
+（[P2.1 任务书](../history/2026-11/Yuki-记忆分层P2.1经历目录精简任务书-2026-11-23.md) §8）。
 `yuki memory stats` 的 `self_reflection_by_week` 按周给出已完成聊天批次的每 100 条已处理消息经历数、
 一批写 3 条以上与一条未写的批次数，只记录、不设门槛；指令改动的漏记核查用
 `scripts/replay_self_reflection_one_episode.py` 在部署环境内离线重放（不写库）。
@@ -61,7 +58,6 @@ Provider 明确报告输出截断时返回
 等待不持 reader/writer，worker 关闭会取消等待。Provider 被前台抢占后结束本 cycle，
 原 run、请求账本、付费检查点与逐项结果保留，后续合法 cycle 继续原批次。
 已保存输出的数据库收尾及每项提交前也让前台先行，不把模型静默等待塞进数据库事务。
-
 
 调度小时沿配置，默认 04/12/20；不要求恰好三个小时。默认每轮 32 批，每批配置
 200 事件/16000 字符的输入预算。撤去每 owner 次数封口、低/高水位排空和自然间隔重复
@@ -104,7 +100,7 @@ mutation 的正常拒绝、重复与 no_change 是已处理终态；实际数据
 ## SELF 自主执行证据
 
 schema 0067 允许工具回执由内部 `trigger_event_id` 或可信 `initiative_run_id` 单独归属，
-0111取消仅限这两种来源的 CHECK；定时 SELF 主入口及其 Work 使用原 occurrence、版本和 execution，不制造聊天事件或 initiative。主动轮自省窗口仍沿原 initiative 水位，不把定时回执强塞成主动轮。
+0111 取消仅限这两种来源的 CHECK。SELF 的日程自动化使用原 occurrence、版本和 execution，不制造聊天事件或 initiative。[定时唤醒](semantic-participation.md#定时唤醒与无群场景541)则创建 timer initiative，与其他主动轮一样按原 run 的回执水位处理。
 自主执行从实际发起来源的 canonical Conversation、Space、Presence 解析来源，
 `target_person_id` 不授予任何私人 Memory 权限。执行回执按 run、execution、Provider、
 tool 和真实 tool call ID 去重；没有聊天发言也保留实际成功或失败结果，不制造聊天事件。
@@ -142,7 +138,7 @@ tool_receipt_id 非空索引；原 receipt、run 和证据仍是唯一事实来�
 
 ## 管理与健康
 
-超级管理员 `/ai memory self-reflection run` 以当前内部事件登记后台 manual cycle，
+超级管理员 `/ai admin memory self-reflection run` 以当前内部事件登记后台 manual cycle，
 立即返回 ID、积压和边界；重复事件复用原 cycle。`status [run_id] [页码]` 只读查询。
 开始和结束报告只有数量、时间、失败类别、事件范围与预算，不包含源正文、reasoning。
 最终报告复用 Social 的 prepared/succeeded/uncertain 回执。同一 cycle 的固定调用键不重发；
@@ -163,12 +159,7 @@ tool_receipt_id 非空索引；原 receipt、run 和证据仍是唯一事实来�
 旧镜像的检查点 reader 必填旧 payload/fact_map/candidate_map，不能直接读取新格式的未完成输出；
 代码回退前需核对这段原已付尾部并保留可读当前原件的恢复能力，不能靠重调模型或覆盖数据库回退。
 
-2026-10-09 的生产临时排空处理 236 批、2905 events，33 项写入，没有新增失败，
-有效积压为 0。227 个旧 generation 的 failed/waiting 批次曾阻挡 current generation 20
-（boundary 91576），旧窗口均无 live source；本次仅临时隔离这 227 条，保留原结果、
-检查点、attempt 和请求账本，包括原 run 484 已提交的 1 项变更。当时领取逻辑的代码根因
-尚未修改，临时排空结果不代表永久源码修复。
-本轮源码修复在领取与推进游标时仅让仍有 live 消息来源的旧 run 占用范围；
+[领取与游标推进](../../src/yuki/memory/self_reflection/repository.py)仅让仍有 live 消息来源的旧 run 占用范围。
 完整旧 generation 范围不再阻塞当前消息，原 run、检查点与回执保留。
 仍有 live 来源的失败或隔离范围继续约束游标；跨 generation 的源范围变化仍拒绝重放。
-详细操作与部署状态见 [当日任务记录](Yuki-Memory-Provider分工与后台收尾审查任务书-2026-10-09.md)。
+2026-10-09 的临时排空、隔离与部署状态见[当日任务记录](../history/2026-10/Yuki-Memory-Provider分工与后台收尾审查任务书-2026-10-09.md)。

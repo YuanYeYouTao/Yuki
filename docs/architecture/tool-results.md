@@ -2,7 +2,7 @@
 
 ## 模型看到的结果形状
 
-`ToolExecutionResult.model_payload()` 是模型读到的唯一投影（2026-11-07 工具面一次切换）：
+成功和失败的模型投影由 [ToolExecutionResult.model_payload()](../../src/yuki/capabilities/results.py) 生成，再由结果预算器决定完整展示或分页。
 
 - **成功**：直接是业务数据对象（`data`，或领域另给的 `view`），不包固定信封；顶层 null 省略。
   `ok`、`retryable`、`mutation_committed`、`provider_id`、`tool_name`、`evidence_state` 等执行
@@ -64,8 +64,8 @@ JMESPath 或任意表达式。`cursor` 是结果给出的不透明位置，没�
 以其中的 `data` 为逻辑根读取，路径相对该节点。
 
 Artifact 存储沿配置计量；结构读取不再叠加固定文件大小、路径深度或搜索词长度拒绝。搜索遍历已保存JSON；分页沿请求和当前结果预算，没有另设扫描深度、节点数或固定100项帽。单个对象超过预算时
-返回 `artifact_value_too_large` 和对象结构，不会从 JSON 中间截断。Artifact 本地读取不占业务工具
-调用额度，但仍占模型请求，因此继续受 Agent 总循环和最终回复预算限制。
+返回 `artifact_value_too_large` 和对象结构，不会从 JSON 中间截断。`read_result` 本地读取不扣业务工具次数，
+也不单独请求模型。继续推理时按实际请求计入根预算，无独立的最终回复预留。免扣次数不影响[宿主接纳](main-agent-runtime.md#直接请求与插话归属)。
 公开读取 limit 默认随当前有效预算，没有额外 32000 上限。inspect／get 集合按键／子项计数，
 search 按匹配对象计数，get 字符串／text 按字符计数；实际整页仍受包含信封的有效字符预算约束。
 持久回执不叠加展示字节拒绝。非空字符串必须前进，预算不足明确报错，不能把空页当结束。
@@ -137,10 +137,8 @@ Completions（带 reasoning_details 等时）、Claude Messages、Gemini 的续�
 工具媒体观察一经发出就并入载荷，之后每次请求都重发，因此替换同时改写本次请求所带载荷中的
 图像部分（Chat Completions `image_url`、Claude `image`、Gemini `inlineData`、Responses
 `input_image`，各换成本方言的文字部分），计数也包括载荷中的图像。只改发出的请求：转写中原
-`ChatMessage` 保留像素；下一份续写由实际发出的请求生成，所以一经替换的观察在之后的请求中保持
-同一文字，前缀缓存只在新被替换的最旧观察处失效。容量估算把各方言载荷中的图像部分按媒体计，
-不按 base64 字符计。
-
+`ChatMessage` 保留像素。后续沿实际发送的载荷续写时，已替换的观察保持文字。
+若仅发生媒体替换，共同前缀最多复用到首处变化，真实缓存命中看上游 usage。容量估算按媒体计，不按 base64 字符计。
 
 普通文件内容由终端读取、搜索与过滤，八项通用工作区工具已退出新声明与执行。媒体用 `view_file` 交给原模型；文件用统一 `send(file={path|artifact_id})` 内部固化并交付（图片默认按聊天图片，`as_file=true` 按文件）。实际快照 ID 与逐步发送状态沿原回执进入效果证据，不以原参数缺少 ID 漏记交付。普通终端文件不附加 CAS、分页文本协议或经验文件配额。
 
@@ -161,9 +159,9 @@ text／8000 默认不机械修改，原 accepted 调用仍按原合同恢复。H
 
 ## 存储与来源
 
-共享实现位于 `tool_results/`，供 Core、Plugin 与 Work 使用。保留原工具句柄、数据库同目录的
-`tool_artifacts` 路径、媒体授权和隐私删除规则。工具调用的强制来源证据与可丢诊断分别结算，
-可丢诊断继续共用有界异步 writer。
+[工具原件存储](../../src/yuki/tool_results/artifacts.py)供 Core、Plugin 与 Work 使用，位于数据库同目录的 `tool_artifacts/`。
+默认单件 64 MiB，总登记容量 512 MiB。`tooling.result_artifact_retention_seconds` 默认 86400 秒。
+该容量、保留期与 [Work 协议对象](persistent-subagents.md#提示词与缓存)、交付文件各自独立。可丢诊断不替代工具回执。
 
 文件超过自身保留期后，清理和读取按同一规则检查保护。Work 直接拥有的原件和
 `work_note` 引用的原件都查对应 Work 及其祖先。仍在执行的祖先、七天内更新的记录，

@@ -38,7 +38,7 @@ from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_budget_schema import budgets
 from yuki.runtime.work_management import WorkManagementError, manage_work
 from yuki.runtime.work_query_schema import user_request_root
-from yuki.runtime.work_repository import WorkConflict, WorkLease, WorkRepository
+from yuki.runtime.work_repository import WorkConflict, WorkLease, WorkRepository, move_work
 from yuki.runtime.work_schema_v1 import effects, inputs, work
 from yuki.runtime.work_source import WorkSource, parse_work_source
 from yuki.runtime.work_tree import budget_root_id, descendants
@@ -848,6 +848,7 @@ class WorkControl:
                     signal = None
                 if isinstance(signal, dict) and signal.get("kind") == "work_signal":
                     ids = []
+                    questions = []
                     for condition in signal.get("conditions", []):
                         matched = condition.get("matched") if isinstance(condition, dict) else None
                         if isinstance(matched, dict):
@@ -859,14 +860,27 @@ class WorkControl:
                                     "不要因观察重复答复。"
                                 )
                                 continue
-                            if (
-                                matched.get("kind") != "question"
-                                and isinstance(event_id, int)
-                                and event_id not in ids
-                            ):
-                                ids.append(event_id)
+                            if isinstance(event_id, int):
+                                if matched.get("kind") == "question":
+                                    questions.append(event_id)
+                                elif event_id not in ids:
+                                    ids.append(event_id)
 
                     async with self.repository.database.read_session() as reader:
+                        if questions:
+                            from yuki.runtime.work_replies import transferred_answers
+
+                            answers = await transferred_answers(
+                                reader, self.repository, item["work_id"], questions
+                            )
+                            if answers:
+                                signal["answers"] = answers
+                                signal["observation"] = (
+                                    "直接请求另行处理。answers 仅供核对原问题的回答，"
+                                    "不要重复执行或答复整条请求。"
+                                )
+                                if self.session is not None:
+                                    self.session.event_ids.extend(answers)
                         scope = await reader.get(
                             CanonicalConversationModel, self.lease.conversation_id
                         )
@@ -1195,45 +1209,39 @@ class WorkControl:
                 )
             raise
 
-    async def update_context_note(
-        self,
-        value: Any,
-        call_key: str,
-        prepared: tuple[dict[str, Any], tuple[str, ...], int, int, ArtifactAccess | None]
-        | None = None,
-    ) -> None:
-        from yuki.runtime.work_context_note import validate_note
+    async def update_context_note(self, value: Any, call_key: str) -> None:
+        await self._adopt_request(None, set(), call_key, note=value)
 
-        if self.current is None:
-            raise ValueError("no_active_work")
+    async def _prepare_note(
+        self, value: Any, call_key: str, goal: str | None
+    ) -> tuple[dict[str, Any], str] | None:
+        """Resolve evidence and read identity before opening the adoption writer."""
+        from yuki.runtime.work_context_note import validate_note
+        from yuki.runtime.work_repository import encode_json
+
+        assert self.current is not None
         refreshed = await self.repository.get(self.current["id"])
         if refreshed is None:
             raise WorkConflict("work_context_note_obsolete")
-        self.current = refreshed
         previous = json.loads(refreshed["checkpoint_json"]).get("context_note", {})
-        payload, handles, source_revision, privacy, access = prepared or await validate_note(
-            self, value
+        payload, handles, source_revision, privacy, access = await validate_note(
+            self, value, goal=goal
         )
         if previous.get("call_key") == call_key:
             if previous["payload"] != payload:
                 raise ValueError("work_context_note_intent_changed")
-        else:
-            expected = previous.get("revision", 0)
-            note = {
-                "revision": expected + 1,
-                "call_key": call_key,
-                "payload": payload,
-                "artifact_handles": list(handles),
-                "source_revision": source_revision,
-                "privacy_generation": privacy,
-                # The same read identity get_tasks and the Work material check. A
-                # writer without one (a person source with no actor) matches no reader.
-                "access": json.loads(access.encode(privacy)) if access is not None else {},
-            }
-            await self.validate()
-            self.current = await self.repository.patch_context_note(
-                self.lease, refreshed["id"], expected, note
-            )
+            return None
+        await self.validate()
+        note = {
+            "revision": previous.get("revision", 0) + 1,
+            "call_key": call_key,
+            "payload": payload,
+            "artifact_handles": list(handles),
+            "source_revision": source_revision,
+            "privacy_generation": privacy,
+            "access": json.loads(access.encode(privacy)) if access is not None else {},
+        }
+        return note, encode_json(note)
 
     async def _destinations(self, identity: str) -> dict[str, Any]:
         from yuki.runtime.work_moves import current_move, move_tool_result, personal_destinations
@@ -1519,18 +1527,12 @@ class WorkControl:
             raise ValueError("no_active_work")
         elif action == "update":
             goal = args.get("goal")
-            note_plan = None
-            if "note" in args:
-                from yuki.runtime.work_context_note import validate_note
-
-                note_plan = await validate_note(self, args["note"])
             selected = set(args.get("event_ids", ()))
             if args.get("event_id") is not None:
                 selected.add(args["event_id"])
-            if goal is not None or selected:
-                await self._adopt_request(goal, selected, call_key)
-            if "note" in args:
-                await self.update_context_note(args["note"], call_key, note_plan)
+            await self._adopt_request(
+                goal, selected, call_key, invocation=invocation, note=args.get("note")
+            )
         elif action in {"fail", "cancel", "pause"}:
             await self._accept(action, call_key, reason=text)
         else:
@@ -1584,54 +1586,110 @@ class WorkControl:
         async with self.repository.database.read_session() as reader:
             return await move_tool_result(reader, result)
 
-    async def _adopt_request(self, goal: str | None, selected: set[int], key: str) -> None:
+    async def _adopt_events(self, writer: AsyncSession, selected: set[int], key: str) -> bool:
         assert self.current is not None
+        if selected:
+            # Look up only the selected events, even for a multi-event IN
+            # where SQLite would otherwise walk this Work's full mailbox.
+            candidates = select(inputs.c.id).where(inputs.c.event_id.in_(selected))
+            owned = await writer.scalars(
+                select(inputs.c.event_id).where(
+                    inputs.c.id.in_(candidates),
+                    inputs.c.work_id == self.current["id"],
+                    inputs.c.kind == "message",
+                    inputs.c.state.in_(("staged", "consumed")),
+                    self.repository._business_input_clause(),
+                )
+            )
+            # Keep existing assignments (including fragments) and receipts.
+            selected = selected.difference(owned)
+        if selected:
+            adopted = await writer.scalars(
+                update(inputs)
+                .where(
+                    inputs.c.work_id == self.current["id"],
+                    inputs.c.event_id.in_(selected),
+                    inputs.c.disposition == "open",
+                )
+                .values(disposition="adopted", effect_key=key)
+                .returning(inputs.c.event_id)
+            )
+            if set(adopted) != selected:
+                raise ValueError("work_input_not_open")
+        return bool(selected)
+
+    async def _adopt_request(
+        self,
+        goal: str | None,
+        selected: set[int],
+        key: str,
+        *,
+        invocation: Invocation | None = None,
+        note: Any = None,
+    ) -> None:
+        if self.current is None:
+            raise ValueError("no_active_work")
         if goal is not None and not goal.strip():
             raise ValueError("work_goal_required")
         if not selected.issubset(self.presented_events):
             raise ValueError("independent_work_source_invalid")
+        prepared = await self._prepare_note(note, key, goal) if note is not None else None
+        if prepared is None and not selected and goal is None:
+            return
         async with self.repository.database.immediate_session() as writer:
             await self.repository._assert_lease(writer, self.lease)
-            if selected:
-                # Look up only the selected events, even for a multi-event IN
-                # where SQLite would otherwise walk this Work's full mailbox.
-                candidates = select(inputs.c.id).where(inputs.c.event_id.in_(selected))
-                owned = await writer.scalars(
-                    select(inputs.c.event_id).where(
-                        inputs.c.id.in_(candidates),
-                        inputs.c.work_id == self.current["id"],
-                        inputs.c.kind == "message",
-                        inputs.c.state.in_(("staged", "consumed")),
-                        self.repository._business_input_clause(),
-                    )
+            adopted = await self._adopt_events(writer, selected, key)
+            row = self.current
+            naming = goal is not None and not row["goal"]
+            if naming:
+                assert goal is not None
+                row = await self._name_execution(writer, goal, key, invocation)
+            elif goal is not None or adopted:
+                row = await self.repository.commit_state(
+                    writer,
+                    self.lease,
+                    row["id"],
+                    "running",
+                    revision=row["revision"],
+                    goal=goal,
                 )
-                # Keep existing assignments (including fragments) and receipts.
-                selected = selected.difference(owned)
-                if not selected and goal is None:
-                    return
-            if selected:
-                adopted = await writer.scalars(
-                    update(inputs)
-                    .where(
-                        inputs.c.work_id == self.current["id"],
-                        inputs.c.event_id.in_(selected),
-                        inputs.c.disposition == "open",
-                    )
-                    .values(disposition="adopted", effect_key=key)
-                    .returning(inputs.c.event_id)
+            # One control call has one outcome. A failed note CAS also rolls
+            # back the name, domain receipt and every selected event.
+            if prepared is not None:
+                row = await self.repository.patch_context_note(
+                    writer, self.lease, row["id"], *prepared
                 )
-                if set(adopted) != selected:
-                    raise ValueError("work_input_not_open")
-            row = await self.repository.commit_state(
-                writer,
-                self.lease,
-                self.current["id"],
-                "running",
-                revision=self.current["revision"],
-                goal=goal,
-            )
         self.current = row
-        await self.retire_accepted()
+        if not naming and (goal is not None or adopted):
+            await self.retire_accepted()
+
+    async def _name_execution(
+        self,
+        writer: AsyncSession,
+        goal: str,
+        key: str,
+        invocation: Invocation | None,
+    ) -> dict[str, Any]:
+        """Supply the first goal without cancelling an existing wait or decision."""
+        assert self.current is not None
+        checkpoint = func.json_set(work.c.checkpoint_json, "$.admission_call", key)
+        updated = await writer.execute(
+            move_work(
+                work.c.id == self.current["id"],
+                work.c.revision == self.current["revision"],
+                state=self.current["state"],
+                goal=goal,
+                checkpoint_json=checkpoint,
+            ).returning(work)
+        )
+        named = updated.mappings().one_or_none()
+        if named is None:
+            raise WorkConflict("work_revision_conflict")
+        if invocation is not None:
+            await self.repository.bind_domain_receipt(
+                writer, named["id"], key, "goal:" + named["id"]
+            )
+        return dict(named)
 
     async def _superuser_abandon(self, target: str, denied: ValueError) -> dict[str, Any]:
         """A current superuser gives up recovery of a failed Work outside this scope.
@@ -1914,7 +1972,7 @@ class WorkControl:
     async def _admit_in_session(
         self,
         writer: AsyncSession,
-        goal: str,
+        goal: str | None,
         source_json: str,
         *,
         identity: str | None = None,
@@ -1964,21 +2022,19 @@ class WorkControl:
         """Host admission before a direct execution's first tool batch.
 
         The Work, the requests already paid by this activation and the first
-        ``phase=response`` journal commit in one writer. The goal references the
-        original trigger event instead of copying the user's text. The admission
-        records that the Host, not a ``manage_task`` start, opened this Work.
+        ``phase=response`` journal commit in one writer. The trigger belongs
+        to the source. Only an explicit decision supplies a goal.
         """
         assert self.current is None and self.session is not None
         await self.validate()
         identity = str(uuid4())
-        goal = f"处理请求 event:{self.source.trigger_event_id}"
         source_json = self.source.encode()
         admitted: dict[str, Any] = {}
 
         async def admit(writer: AsyncSession) -> None:
             row = await self._admit_in_session(
                 writer,
-                goal,
+                None,
                 source_json,
                 identity=identity,
                 checkpoint={"admission": "host_execution"},
@@ -1990,33 +2046,52 @@ class WorkControl:
         await self.session.save("response", calls, work_id=identity, publication=admit)
         self.current = admitted
 
-    def _selected_event(self, requested: int | None) -> int:
+    async def _selected_event(self, requested: int | None, invocation: Invocation | None) -> int:
+        from yuki.runtime.work_replies import transferred_question_ids
+
+        assert self.current is not None
+        original = parse_work_source(self.current["source_json"]).trigger_event_id
         origin = self.source.trigger_event_id
         seen = set(self.session.event_ids if self.session else ())
         if origin is not None:
             seen.add(origin)
+        # A transferred answer is a read dependency, not another assignment.
+        answered = await transferred_question_ids(
+            self.repository, self.current["id"], (seen | self.presented_events) - {original}
+        )
+        seen.difference_update(answered)
         if requested is not None:
             if requested not in seen:
                 raise ValueError("independent_work_source_invalid")
             return requested
-        assert self.current is not None
-        original = parse_work_source(self.current["source_json"]).trigger_event_id
-        candidates = self.presented_events or (seen - {original})
-        if origin is not None and origin != original:
+        candidates = (self.presented_events - answered) or (seen - {original})
+        if origin is not None and origin != original and origin in seen:
             candidates = candidates | {origin}
         if len(candidates) > 1:
             raise ValueError("work_input_event_required")
         if candidates:
             return next(iter(candidates))
-        # Two explicit starts in one paid response are distinct operations.
-        # A later start that only names the host's original goal uses update.
-        if (
-            origin is not None
-            and self.admission_calls
-            and self.current is not None
-            and json.loads(self.current["checkpoint_json"]).get("admission") != "host_execution"
-        ):
+        # An unnamed host still has the original request. Two explicit starts
+        # in the same paid response have distinct operation keys. Compare the
+        # durable invocation, even when the provider call IDs are hashed.
+        if origin is not None and not self.current["goal"]:
             return origin
+        first = json.loads(self.current["checkpoint_json"]).get("admission_call")
+        if first and origin is not None and invocation is not None:
+            request = invocation.identity
+            async with self.repository.database.read_session() as reader:
+                same_response = await reader.scalar(
+                    select(effects.c.effect_key).where(
+                        effects.c.effect_key == first,
+                        effects.c.work_id == self.current["id"],
+                        func.json_extract(effects.c.receipt_json, "$.invocation.chain_id")
+                        == request.chain_id,
+                        func.json_extract(effects.c.receipt_json, "$.invocation.request_sequence")
+                        == request.request_sequence,
+                    )
+                )
+            if same_response:
+                return origin
         raise ValueError("work_already_active_use_update")
 
     async def _queue_work(
@@ -2031,7 +2106,17 @@ class WorkControl:
         goal = args.get("goal")
         if not isinstance(goal, str) or not goal.strip():
             raise ValueError("work_goal_required")
-        event_id = self._selected_event(args.get("event_id"))
+        event_id = await self._selected_event(args.get("event_id"), invocation)
+        if (
+            not self.current["goal"]
+            and event_id == parse_work_source(self.current["source_json"]).trigger_event_id
+        ):
+            await self._adopt_request(goal, set(), call_key, invocation=invocation)
+            return {
+                "id": self.current["id"],
+                "status": self.current["state"],
+                "ending": self.ending,
+            }
         parent = self.current["id"]
         async with self.repository.database.read_session() as reader:
             event = await reader.scalar(
@@ -2115,12 +2200,7 @@ class WorkControl:
         available = await queries.available(self.lease, self.source)
         if available:
             state["available_work"] = available
-        recent = await queries.recent(self.lease, self.source)
-        if recent is not None:
-            # Absence of the marker never turns an incomplete excerpt into a full goal.
-            if recent["goal_complete"]:
-                recent.pop("goal_complete")
-            state["recent_work"] = recent
+        state.update(await queries.recent(self.lease, self.source))
         return state
 
     async def settle(self, *, pending_inputs: bool) -> None:

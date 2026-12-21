@@ -1,6 +1,6 @@
 # 2026-11-07 普通执行连续性与插话接续实施记录
 
-任务书：[Yuki 普通执行连续性与插话接续任务书](../architecture/Yuki-普通执行连续性与插话接续任务书-2026-11-07.md)（作者决定 D1=路线 A、D2=插件显式上限迁入根 Work 预算并整套删除分段机制）。关联 #560。
+任务书：[Yuki 普通执行连续性与插话接续任务书](../history/2026-11/Yuki-普通执行连续性与插话接续任务书-2026-11-07.md)（作者决定 D1=路线 A、D2=插件显式上限迁入根 Work 预算并整套删除分段机制）。关联 #560。
 
 基线 main `69420ce8`；分支 `feat/execution-continuity-20261107`。本记录区分本地修改、验证、提交与推送；**未合并、未部署、未在生产验证**。本次只改 bot 进程内代码：宿主 Manager（`src/yuki/sandbox/persistent.py` 等）、`packages/yuki-agent-connector` 与 Yuki-Desktop 未改，上线为 bot-only。
 

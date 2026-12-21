@@ -15,7 +15,7 @@
 - [API、文件、终端、Control、Automation、SDK、CLI](deletion-api-tools-20261008.md)
 - [Runtime、恢复、身份和首次上下文布局](deletion-runtime-20261008.md)
 - [数据库、Memory、上下文和 Artifact](deletion-data-context-20261008.md)
-- [Code 原生隔离合同与真实服务器 canary](../../deploy/security/README.md)
+- [Code 原生隔离合同与真实服务器 canary](https://github.com/YuanYeYouTao/Yuki/blob/e62fd1258e929730657b240821727abc7197447f/deploy/security/README.md)
 - [真实 enforce 探针原始结果](deletion-codemode-isolation-20261008.json)
 
 最终联合定向检查：语音表退役、历史 receipt 恢复、合同升级、Social 长键及 Code 合同合计 126 passed；真实 Linux Code runner 11 passed；Chat / Automation / Plugin SDK 三类入口 20 passed。纯终端/文件真实 Linux 矩阵和 200MiB 附件、停机 bootstrap 锁见 API 证据。历史 0081、0091、0096 的真实旧 producer 写入原事实后升级路径分别通过。

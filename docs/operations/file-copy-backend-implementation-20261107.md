@@ -2,7 +2,7 @@
 
 基线：main `69420ce8`。分支 `feat/file-copy-backend-20261107`。本记录只写本地修改与本地验证；提交、PR、合并与上线分别以 Git 与部署回执为准。
 
-对应任务书：[Yuki 服务器文件传到本人电脑任务书](../architecture/Yuki-服务器文件传到本人电脑任务书-2026-11-07.md) 的 F01–F03 与 F06 中 Bot 侧部分；[#566](https://github.com/YuanYeYouTao/Yuki/issues/566) 运行资料当前绝对时间。
+对应任务书：[Yuki 服务器文件传到本人电脑任务书](../history/2026-11/Yuki-服务器文件传到本人电脑任务书-2026-11-07.md) 的 F01–F03 与 F06 中 Bot 侧部分；[#566](https://github.com/YuanYeYouTao/Yuki/issues/566) 运行资料当前绝对时间。
 
 ## 1. 范围
 

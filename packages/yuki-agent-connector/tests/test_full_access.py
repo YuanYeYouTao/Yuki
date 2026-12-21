@@ -1,6 +1,6 @@
 """Connector 0.9.2: a full scope runs the native agent in its own full-access mode.
 
-Task book: docs/architecture/Yuki-委派原生完全访问任务书-2026-11-20.md. A full scope
+Task book: docs/history/2026-11/Yuki-委派原生完全访问任务书-2026-11-20.md. A full scope
 is write_paths containing the filesystem root, network true and commands "*".
 
 Failure cases written before the implementation:

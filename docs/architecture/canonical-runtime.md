@@ -30,7 +30,7 @@
 但不能证明历史归属阶段的首次迟到消息使用 `account` 作者，保存内部 Account，不猜 Person。
 另有 `person`、`yuki`、`system` 作者；命令、插件和自动化属于 event origin，不是作者类型。
 
-Assignment 统一使用 active／disabled／ended。暂停保留归属，结束才释放账号；恢复原阶段与
+[归属变更](../../src/yuki/identity/canonical_repository.py)使用 active／disabled／ended。暂停保留归属，结束才释放账号；恢复原阶段与
 结束后重新登记不同。人↔Yuki、换人和真解绑后再绑创建新阶段，同人重复关联只读返回。
 首次从无归属的账号可自动登记；有过阶段的账号不靠重连复活旧 Presence。角色变化不关闭
 物理连接，也不改原作者、Conversation、设备 namespace、接入与投递回执。
@@ -111,7 +111,7 @@ Presence 与 canonical Conversation。新输入用完整 `ingress_key` 在原接
 旧冻结历史，不清空公共检查点或更换 epoch。
 
 入账后沿运行时快照和工作来源传递内部 `trigger_event_id` / `source_event_id`，按
-`chat_events.id` 定位并核验会话。不得用平台 message ID 反查已有内部事件或猜测来源。
+`chat_events.id` 定位并核验会话。原生去重、引用、撤回和投递关联可核对平台号，不能用它重建已有内部事件或业务归属。
 `canonical_event_id` 是另一种关联标识，不能与整数账本主键混用。
 
 历史 alias 只用于稳定兼容键。多个 alias 可以指向一个 canonical Conversation，当前插件 SDK
@@ -141,7 +141,7 @@ ACP 使用共享 Presence 与每个原 Person 的稳定 Binding；每次 `sessio
 
 ## 平台入口与原生适配
 
-私聊以内部 Binding＋Presence＋可选 thread 确定入口，群以 SpaceBinding＋topic 确定入口。每个入口各有 Conversation；同一 Person/Space 的长期身份和已定义记忆语义共享，聊天上下文不串入口。旧记录、冻结 primary alias 和 generation 不重写。
+会话划分见[永久主体与身份](#永久主体与身份)。各平台接入、适配器能力与升级见[平台适配](platform-adapters.md)。
 
 GatewayProvider 提供连接事实、接入投影和实际原生社交操作。公共 Social 准备内部目标、核授权、claim 原操作并记录回执；各适配器编码文本、提及、引用、文件及协议实际限制。原生引用namespace由既有operations的纯codec
 描述，QQ/飞书包含原接收Account，TG引用认真实chat；可信内部reply不再按native号重新解析。无真实
@@ -149,12 +149,10 @@ native号保内部reply关系，协议不发送伪引用，撤回返回实际不
 
 注册Provider声明 `local_ledger` 的入口直接在原短writer中claim、append、结算成功与Work效果；不调用
 App send noop，也不写伪平台号。本地通知先冻结媒体为精确artifact/version，在最终SQL时核原attempt
-与有效lease，再原子append和标sent。远端仍是原claim、一次API、原回执结算；真实晚到确认不因
+与有效lease，再原子append和标sent。远端沿原 claim 派发并按原回执结算，平台上传、发送等步骤按实际协议处理。真实晚到确认不因
 本地新发表的lease规则被抹掉。恢复认原operation/outbox与event FK，不扫描平台列猜成功。
 
-Telegram token 配置后使用 long polling，原生 getMe 确认 Bot，实际 getChatMember 用于新群接纳与发送探针。消息引用在适配器中用 chat＋message 定位，进入业务后传内部事件 ID；topic、编辑和群迁移沿原绑定。媒体 file/token URL 留在 Telegram 适配器，公共媒体接收真实字节或适配器提供的流，不获得凭据 URL。原件缓存不设经验容量门槛，显式模型读取仍受实际输入预算限制。
-
-polling 偏移确认表示原事件已入账或已明确不接纳，不表示 Main 已完成。普通无 Work 对话在进程中止后不自动重买模型或补发；已接纳的 Work、原工具和未知效果按各自持久执行/回执恢复。不能把 native ACK、事件入账、Work 接纳和平台送达混称完成。
+平台接收确认只说明该更新已入账或已明确处理，具体机制见[各平台合同](platform-adapters.md)。普通无 Work 对话在进程中止后不自动重买模型或补发；已接纳的 Work、原工具和未知效果按各自持久执行/回执恢复。不能把 native ACK、事件入账、Work 接纳和平台送达混称完成。
 
 公共会话历史和成员目录只返回已观察账本与内部人物 ID，明确标注 observed。合并转发只在 `read_chat` 以 around 显式读取外层事件时，经原接收连接的 Provider 原生能力读取第一层；原确认事实与独立批准的 QQ SDK 传输扩展保留。跨平台同数字不会继承 QQ 忽略机器人、超管或隐私归属。
 
@@ -178,8 +176,7 @@ revision 校验显式选择入口恢复；选择原 Binding 保持原默认平�
 处理期间原 WebSocket 断开不撤销已收到的消息，路由暂停或改绑仍拒绝写入。
 真实已认证入站连接对应既存、未暂停的同 Presence ingest pin 时，在当前入站会话内只读核验
 Binding、Presence、Registry 当前连接代次与能力，无需再次远端查询自身群成员资格。
-此结果不授予写权限；账本首次写入仍执行原持久路由围栏。冷路由、其他 Presence 的路由恢复、
-主动发送与显式恢复继续使用实时成员探针及原 CAS，不缓存成员资格或引入隐式接管。
+此结果不授予写权限；账本首次写入仍执行原持久路由围栏。[路由器](../../src/yuki/identity/routing.py)在冷接入、恢复或发现群候选时按需核验实时成员资格，路由变更沿原 CAS。已选定 Presence 或已有有效主动路由的发送核当前连接和发送能力，不逐条探测自身是否在群。
 
 Yuki 主动发起私聊（`proactive_turns`，第一个来源为看门狗）只读取人物已设置的主动路由：
 `resolve_send_for_person` 之前先确认 `person_active_routes` 行存在且未暂停，不为此调用
@@ -220,15 +217,15 @@ GatewayConnection 只存在于进程内 Registry。Registry 保存 Provider、Pr
 
 ASGI 应用先等待 NoneBot 停止适配器并收拢其连接、断连回调，再关闭 Container 和数据库。
 回调中的路由对账在应用仍持有数据库时完成，正常运行期间断连继续执行相同对账。
-应用持有的数据库实例锁在这些资源关闭后释放。Telegram、飞书与 App/ACP
+应用持有的数据库实例锁在这些资源关闭后释放。Telegram、飞书/Lark、QQ 官方 Bot 与 App/ACP
 由 Container 的既有反向关闭顺序收拢各自入站任务，随后才释放数据库依赖。
 
-Yuki 不再支持 NapCat，当前内置 SnowLuma QQ/OneBot v11、原生 Telegram、飞书/Lark 与进程内 App Provider。既有 GatewayProvider、
+[内置目录](../../src/yuki/gateway/providers/__init__.py)登记 SnowLuma QQ/OneBot v11、QQ 官方 Bot、Telegram、飞书/Lark 和进程内 App/ACP。既有 GatewayProvider、
 GatewayConnectionProfile、Catalog、Registry 和 ProviderOneBotAdapter 继续承载可替换网关，
 provider 标识仍是通用字符串，不把业务核心改成品牌专用逻辑：
 
 - 不同 QQ 可以通过 SnowLuma 同时在线。
-- 同一 QQ 只能有一条活动连接；重复连接在 Adapter 和 Registry 两层拒绝，新连接不会挤掉旧连接。
+- 同一 OneBot 账号只能有一条活动连接；重复连接在 Adapter 和 Registry 两层拒绝，新连接不会挤掉旧连接。
 - 同一 Provider 的重连、迟到断连和重复 socket 仍沿原连接合同处理。
 - 更换网关实现保留原 Presence 与业务 owner；连接变化不复制 Conversation、Memory 或历史。
 - App 使用迁移 0121 的 Presence 与配对生成的绑定，登记本地连接；它不表示 QQ 已连接。
@@ -265,28 +262,13 @@ Plugin API 当前为 `9.0`，Host 加载同主版本且所需次版本不高于 
 
 ## 管理入口与客户端接入
 
-当前管理入口沿同一个 Bot 的领域服务：
+原生平台消息与 App/ACP 聊天共用 MessageProcessor、Main 和领域服务。[个人客户端 API](client-api.md)使用聊天设备凭据，提供消息、Work、SSE 与文件访问。个人聊天正文不执行 `/ai admin`。
 
-```text
-QQ / Telegram / Feishu / Lark / App → MessageProcessor → Main / Work / Social / Memory / Workspace
-operator CLI → Admin API ────────────────┘
-```
-
-管理身份从服务器 operator 声明与 Bearer 凭据得到。`ApplicationContainer.admin_api`
-复用运行中的领域服务、模型文件服务和原命令回执；QQ `/ai` 仍调用原领域入口。
-请求不能提交主体或借管理权限以 Person 发言。正文权限、短事务、事务外效果和原操作查询
-见[管理 API](admin-api.md)与[管理控制面合同](control-plane-foundation.md)。
-
-旧浏览器入口、前端与旧控制面方法表已从源码删除。个人客户端接入同一事实源，
-使用 Person 设备身份，提供消息、原 Work 接续、SSE 与文件访问；HTTP-only 参考客户端
-复用这些接口。合同见[个人客户端 API](client-api.md)，本地验收与部署状态分别记录。
+[管理 API](admin-api.md) 接受 operator 或有效聊天设备凭据，按主体的实际能力授权。原生平台的管理命令与 HTTP 共用[控制面](control-plane-foundation.md)操作、领域服务与原命令回执。请求不能自报主体或凭管理权限以 Person 发言。
 
 ## 数据库与安全边界
 
-主库通过同一个 Database 的 `immediate_session()` 准入 writer，FIFO 等待发生在连接 checkout
-和 `BEGIN IMMEDIATE` 之前。`read_session()` 自己发 `BEGIN`，同一 reader 的多次查询读同一
-WAL 快照；它不自动 flush、提交或接纳写者，调用方不再手写 `BEGIN`。等待模型、网络或文件 I/O 前
-先关闭 reader。组合操作传入当前 session，由最外层持有提交，内层不另开 owner。
+事务准入、读快照、取消和提交见[SQLite 与诊断](development-contract.md#6-sqlite-与诊断)。
 已有身份、Conversation 和别名的入站接纳保持纯读，只有缺失的目标才进入短写并复核不存在条件。
 首次消息入账的正文、分词、账号观察和 transient 事件在准入前准备，writer 重绑当前行后，
 原 receipt、事件、媒体索引、FTS 和水位一次提交。重复原 receipt 保纯读回放。
@@ -304,14 +286,10 @@ JSON 候选检查解码后的键和值，脱敏先解析再序列化，数字账
 - 新数据库从无父 revision 的 `0048` canonical baseline 创建表，再依次执行后续迁移至当前 head。
 - 历史桥接只接受已经完成 canonical v2 的旧 `0048` 数据库；更早或过渡态数据库失败关闭。
 - 运行时没有 v1、dual-write、backfill 或 cutover 分支。
-- `0049` 不提供 downgrade；`0050` 追加事件因果引用，`0051` 仅追加 recall 评估观测列。
-  不修改事实、证据、身份、正文或路由；历史 used=false 保持未知口径。
+- 历史迁移的对象与限制以各版迁移文件为准。原事件的因果引用、社交操作回执和任务恢复事实必须保留。
 - 代码回退必须核验数据库兼容性，保留新写入的消息、文件、预算和回执。恢复旧数据库是
   独立的数据恢复操作，必须停止写入并评估恢复点之后的数据损失，不能作为默认回退步骤。
 - `/healthz` 保持公开瘦载荷；管理健康和连接详情只能通过授权后的控制面查询。
-- `0052` 增加无正文社交操作回执；发出后结果不确定时禁止自动重发，不提供丢弃回执的 downgrade。
-- `0053` 增加沙箱任务记录，`0054` 增加提示投影，`0055` 增加语音转写，
-  `0056` 增加持久工作运行时，`0057` 增加子 Agent。
 - secret 永不回读；日志与错误不输出 token、Cookie、完整外部 ID、消息正文或本地敏感路径。
   NoneBot 为每个平台事件打的一行描述（发送者、群号与全文）在 `configure_logging` 里丢弃，
   任何 `LOG_LEVEL` 都不输出；`nonebot.init` 的 DEBUG「Loaded Config」行（含 OneBot access token
@@ -320,7 +298,7 @@ JSON 候选检查解码后的键和值，脱敏先解析再序列化，数字账
   10 MB × 5 份轮转。
 
 部署与数据升级分别见 [SnowLuma Provider 部署](../deployment/snowluma.md) 和
-[3.9.0 升级指南](../upgrade-3.9.0.md)。
+[版本与升级](README.md#版本与升级)。
 
 ## 后台领取的事务边界
 

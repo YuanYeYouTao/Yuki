@@ -1,6 +1,6 @@
 """E2E: statement counts, plans and timings of the P2.1 episode index paths.
 
-Task book: docs/architecture/Yuki-记忆分层P2.1经历目录精简任务书-2026-11-23.md §11 and
+Task book: docs/history/2026-11/Yuki-记忆分层P2.1经历目录精简任务书-2026-11-23.md §11 and
 case K22. The owner's performance requirements: every turn's render issues a constant
 number of statements whatever the history (no N+1, batched ``IN``), reads rows bounded
 by the listed IDs alone; the nightly step

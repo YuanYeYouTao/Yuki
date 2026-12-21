@@ -3,4 +3,4 @@
 Dockerfile text eol=lf
 
 # Keep archived measurement CSV bytes and their published hashes intact.
-docs/architecture/experiments/**/*.csv -text whitespace=trailing-space,space-before-tab,cr-at-eol
+docs/history/experiments/**/*.csv -text whitespace=trailing-space,space-before-tab,cr-at-eol

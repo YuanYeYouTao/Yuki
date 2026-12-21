@@ -1,6 +1,6 @@
 # B4 只为测试保留的可选依赖删减实施记录（2026-11-07）
 
-任务书：[文件膨胀与函数爆炸删减任务书](../architecture/Yuki-文件膨胀与函数爆炸删减任务书-2026-11-07.md) §4.3、§5 B4。基线 `6581eced`。
+任务书：[文件膨胀与函数爆炸删减任务书](../history/2026-11/Yuki-文件膨胀与函数爆炸删减任务书-2026-11-07.md) §4.3、§5 B4。基线 `6581eced`。
 
 范围：`MessageProcessor`（`services/processor.py`）、`ChatService`（`services/chat.py`）、`CommandService`（`services/command_service.py`）及其直接下游 `AutomationCommandHandler`、`ConversationCommands`、`ModelCommands`。只改 bot 进程内代码；不新增文件、抽象层、配置项，不改权限。
 

@@ -1,6 +1,6 @@
 """Yuki's model loop and typed execution boundaries.
 
-Design references are recorded in docs/architecture/pi-port-provenance.md.
+Design references are recorded in docs/history/2026-10/pi-port-provenance.md.
 """
 
 from yuki.agent_core.loop import TRUNCATED_CALL_RECEIPT, run_agent_loop

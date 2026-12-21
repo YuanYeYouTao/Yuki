@@ -26,9 +26,9 @@ plugin.toml
 
 ## Conversation Runtime 主聊天
 
-主聊天由 Conversation Runtime 做确定性准入，再调用单一 Main Agent。私聊、@ 与回复机器人直接进入 Agent；群自主插话先评分，再决定是否回复。Runtime 不能授予权限；主 Agent 使用启动时冻结的完整工具声明，真实权限在执行处检查。参见 [共同架构约束](../architecture/development-contract.md)。
+[聊天策略](../../src/yuki/services/policies.py)先核入口与群聊是否启用。获准的私聊、群里提及或回复 Yuki、按角色名或别名直接呼叫等都可直接触发。开放群还可接纳普通消息。直接准入不意味着立即取得会话锁，后续还要处理[答复和插话归属](../architecture/main-agent-runtime.md#直接请求与插话归属)。
 
-插件可以贡献有界 `AdmissionSignal`，但只影响自主群评分，且总和会被 Host 裁剪。确定性 `/ai` 命令仍绕过该评分。
+自主参与由[当前控制器](../architecture/semantic-participation.md)决定。插件的 [`AdmissionSignal`](admission-signals.md) 只进入 legacy 本地评分。它不能否决直接请求、改变工具声明或授予执行权限。确定性 `/ai` 命令独立处理。
 
 ## 独立插件 AI 会话
 

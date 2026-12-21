@@ -29,29 +29,15 @@ uv run yuki-bot                            # 启动服务（NoneBot2 + FastAPI�
 - 在隔离的真实实例上做端到端验证（独立端口与 SQLite、模型 stub、证据存于 `test-results/verify-yuki/`）：见 `.claude/skills/verify-yuki/SKILL.md`。
 - `packages/yuki-agent-connector` 是独立发布的本机连接器，有自己的 `uv.lock`，在该目录下单独 `uv sync` / `ruff` / `mypy src` / `pytest`。
 
-## 架构概览
+## 代码入口
 
-开始改架构、运行时、工具或持久化前，先读 `docs/architecture/development-contract.md` 和 `docs/architecture/README.md` 中对应模块的现行文档（中文）。任务书和日期报告是当时的基线，不代表现行实现；源码与现行文档不符时直接删改，不叠加矛盾补丁。
+按 AGENTS.md 的[架构原语](docs/architecture/development-contract.md#架构原语)和[模块索引](docs/architecture/README.md)定位合同。以下路径相对 `src/yuki/`，仓库根路径以 `./` 开头。
 
-**依赖方向**：传输适配 → 应用运行时 → 领域服务/执行器 → 仓库或外部适配器。插件只经 `yuki_plugin_sdk` 使用能力，不直访 ORM、数据库或 Host 私有对象。
-
-**入口与装配**：`src/yuki/main.py` 是 NoneBot2/FastAPI 入口（`/livez`、`/healthz`），`src/yuki/container.py` 的 `ApplicationContainer` 装配全部服务；`src/yuki/cli.py` 是 `yuki` 管理 CLI。Docker 启动走 `scripts/start.sh`（`yuki init-db` 后 `exec yuki-bot`）。
-
-**身份模型**（`identity/`、`docs/architecture/canonical-runtime.md`）：Person、Account、Space、Conversation、GatewayConnection 各自是独立事实；`AccountAssignment` 是账号归属的唯一来源，Binding/Presence 只是其投影。平台消息 ID 只用于去重、引用、撤回和投递关联，业务沿内部事件 ID 传递。
-
-**多平台接入**：`adapters/onebot`（QQ via SnowLuma）与 `gateway/providers`（Telegram、飞书/Lark 等）只做原生协议转换；`client_api/` 是个人设备 API（配对、SSE、附件、Work 接续），`acp_adapter/` 是 ACP 服务，`external_agents/` 对接本机 Codex/Claude Code/ACP Agent（经 `packages/yuki-agent-connector`）。
-
-**统一主 Agent**：聊天、SELF 自主行动、定时任务、插件和长任务共用同一主 Agent loop（`agent_core/loop.py`），提示词装配在 `prompting/`，人格只来自 `character/SOUL.md`。`runtime/` 管 Work（任务/激活/预算/journal/父子工作者/投递回执），恢复按原执行 ID 和持久回执处理，不重置预算、不重发。
-
-**工具**：`capabilities/`、`executor/`（Tool Kernel）。部署冻结一份完整工具清单并直接声明全部工具。权限在执行处核验。
-
-**模型**：`llm/` 实现 Chat Completions、Responses、Claude Messages、Gemini 协议方言；`model_runtime/` 管 Profile 与用途路由。不按内容隐式切换 Provider 或增加付费调用。
-
-**记忆与上下文**：`memory/`（按事实 ID 的独立事实、提取/SELF/Dream 可分别配模型）、`conversation/`（每个 Conversation 一份公共历史与 compact 检查点）、`tool_results/`、`workspace/`、`sandbox/`（单独部署的持久 Linux 环境，由 Manager 管生命周期）。
-
-**持久化**：单个 SQLite（`persistence/database.py` 的 `Database`）。writer 通过 FIFO 排队 + `BEGIN IMMEDIATE`，`read_session()` 并行只读。写事务内不得等待模型/网络/文件 I/O，也不扫描历史；查证和身份解析在 reader 中先做完。迁移在 `migrations/versions/`（编号顺序，冻结迁移不依赖可变 ORM），当前 schema 版本见 `docs/architecture/README.md`。
-
-**插件**：`plugin_host/` + `src/yuki_plugin_sdk/`（Plugin API 9.0），示例在 `examples/plugins` 与 `plugins/`，文档在 `docs/plugin-development/`。
+- 启动与装配在 `main.py`、`container.py`、`cli.py` 和 `./scripts/start.sh`。
+- 接入在 `adapters/onebot/`、`gateway/providers/`、`client_api/`、`acp_adapter/`。本机 Agent 走 `external_agents/` 和 `./packages/yuki-agent-connector/`。
+- 主循环在 `agent_core/loop.py`，提示在 `prompting/`，工具在 `capabilities/`、`executor/`，协议和用途配置在 `llm/`、`model_runtime/`。
+- 业务事实见 `identity/`、`conversation/`、`runtime/`、`memory/`、`tool_results/`。SQLite 入口在 `persistence/database.py`，迁移在 `./migrations/versions/`。
+- 环境在 `workspace/`、`sandbox/`。插件在 `plugin_host/`、`./src/yuki_plugin_sdk/`，示例见 `./examples/plugins/` 和 `./plugins/`。
 
 ## 交付约定
 

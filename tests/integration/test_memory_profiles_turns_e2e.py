@@ -1,6 +1,6 @@
 """E2E: person profiles in Main turns and in the Dream selection step (memory layering P4).
 
-Authoritative spec: docs/architecture/Yuki-记忆分层P4人物画像任务书-2026-11-22.md §5
+Design history: docs/history/2026-11/Yuki-记忆分层P4人物画像任务书-2026-11-22.md §5
 (member lists), §7 (rendering), §8 (maintenance) and the §13 cases; the data-layer
 parts of the same cases live in ``test_memory_profiles_e2e.py``.
 

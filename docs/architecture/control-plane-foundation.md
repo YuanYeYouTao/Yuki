@@ -1,12 +1,13 @@
 # 管理控制面合同
 
-按[共同开发约束](development-contract.md)开发。当前管理入口为[管理 API 与 CLI](admin-api.md)与显式 `/ai admin`；旧浏览器控制面已退役。源码、PR、合并与生产分别记录。
+管理入口共用[架构原语](development-contract.md#架构原语)和领域服务。HTTP 路由、命令及逐项能力见[管理 API 与 CLI](admin-api.md)。
 
 ## 主体与入口
 
-超级管理员资格是 `Person.is_superuser` 的持久事实。平台账号只解析当前真实人物，解绑不丢资格，转给另一人不携带资格。有效授权保原 actor Person ID，核原人物与当前 root 启用及当前资格；合并保双方当前资格，撤销后不从旧成员恢复。operator 保独立 Bearer 与明确能力，不能冒充人物发言。
-
-App/ACP 个人消息不解析管理员或插件直达命令。Person 是超管不改变设备凭据用途，也不动态改写模型固定工具声明。长期执行中的写入、特权读取和外部效果按当前授权处理，原已发生效果和 paid 事实保留。
+- operator 使用独立 Bearer 和显式能力，不能冒充人物发言。
+- Person 的超管资格和合并规则见[人物归并](canonical-runtime.md#人物归并账号转移与名称)。原生平台命令与聊天设备访问管理 API 均沿 [ControlAccess](../../src/yuki/admin/control_resolution.py) 解析原人物、当前根、启用状态与资格。设备访问额外保留原设备 ID。超管能力是固定子集，不能据此推断拥有全部 operator 权限。
+- App/ACP 个人聊天正文不解析管理或插件直达命令。聊天设备、连接器凭据各有用途，均不改变固定模型工具声明。
+- 新动作按当前授权核验。撤权不修改已发生效果、回执或已付请求。
 
 ## 共同应用与领域
 
@@ -14,7 +15,7 @@ App/ACP 个人消息不解析管理员或插件直达命令。Person 是超管�
 
 原人物领域、RuntimeConfigService、PluginManager、Memory mutation 和 manage_work 继续拥有实际修改。公共身份 owner 由应用装配一次构造，分别注入个人 API、关联命令和管理操作，不依赖 Admin API 对象取得身份服务。
 
-管理语法为 `/ai admin <领域> <操作>`；普通会话控制、本人 Memory/Preference/Automation、`/ai link`、`forgetme` 与插件注册调用各保真实职责。原生平台共用停用/未登记群恢复入口，按接纳前的真实连接与同平台人物、路由证明执行，不依赖普通聊天先成功入账。Person disable 停用当前人物；enable 明确恢复指定来源，并启用其当前人物，不恢复其他已停用来源、设备或 Binding。旧 private/on/off 管理语法已删除。
+管理语法为 `/ai admin <领域> <操作>`；普通会话控制、本人 Memory/Preference/Automation、`/ai link`、`forgetme` 与插件注册调用各保真实职责。原生平台共用停用/未登记群恢复入口，按接纳前的真实连接与同平台人物、路由证明执行，不依赖普通聊天先成功入账。Person disable 停用当前人物；enable 明确恢复指定来源，并启用其当前人物，不恢复其他已停用来源、设备或 Binding。`/ai on`、`/ai off` 仍是 `/ai admin group current enable|disable` 的[简写](../../src/yuki/services/commands/group.py)，管理群启停，不控制私聊。
 
 Account 资料和 Assignment 归属各有唯一事实源。管理入口共用替换归属、暂停恢复与同人合并操作；
 解绑／注销结束阶段，不能用 disable 代替。显式人↔Yuki 转换建立新阶段；物理连接独立保留，
@@ -27,7 +28,6 @@ Account 资料和 Assignment 归属各有唯一事实源。管理入口共用替
 数据库命令使用主库统一 writer，授权、领域变更、savepoint 与原回执共用该 session。
 人物归并、清除和旧配置 rollback 先在 reader 准备正文及原选择；进入 writer 后核当前真实来源，
 变化只触发本次纯数据库准备重做。外部命令仍按原意图与真实效果结算，不进入数据库异常重试。
-
 
 普通聊天管理请求使用已入账事件本身的 canonical UUID 关联原请求，业务来源仍沿原内部账本主键；保存原 revision 后重放不读取今日 revision 重算指纹。平台消息号不重建已有业务身份。重复请求只读原回执，不同主体或新请求不全局合并。
 

@@ -1,6 +1,6 @@
 """Dream post-batch maintenance of person profiles (layered memory P4, #227).
 
-Contract: docs/architecture/Yuki-记忆分层P4人物画像任务书-2026-11-22.md §5 and §8. The
+Design history: docs/history/2026-11/Yuki-记忆分层P4人物画像任务书-2026-11-22.md §5 and §8. The
 resident selection step (``ResidentSelection.run``) calls, in order:
 
 1. ``activity`` + ``update_members``: one read query over the window from the previous

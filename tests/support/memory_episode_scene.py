@@ -1,7 +1,7 @@
 """Shared real scene for the memory layering P2 / P2.1 (episode index) E2E suites.
 
-Task books: docs/architecture/Yuki-记忆分层P2经历目录任务书-2026-11-22.md §10 and
-docs/architecture/Yuki-记忆分层P2.1经历目录精简任务书-2026-11-23.md §13. It
+Task books: docs/history/2026-11/Yuki-记忆分层P2经历目录任务书-2026-11-22.md §10 and
+docs/history/2026-11/Yuki-记忆分层P2.1经历目录精简任务书-2026-11-23.md §13. It
 extends the P1 resident scene (Person A the owner, B, C, B2; groups G and H; A and B
 in G, C only in H) with:
 

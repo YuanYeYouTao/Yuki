@@ -1,6 +1,6 @@
 # Yuki 沙箱 computer / browser 工具（阶段 1，2026-11-09）
 
-依据[统一 Computer Use 与 Browser Use 任务书](../architecture/Yuki-统一ComputerUse与BrowserUse任务书-2026-11-09.md)
+依据[统一 Computer Use 与 Browser Use 任务书](../history/2026-11/Yuki-统一ComputerUse与BrowserUse任务书-2026-11-09.md)
 §4.1、§5.1–§5.6、§6.1 与 §7。本记录先列出写代码前的失败情况（含实施时补充的协议级失败），再记录实现与验证。
 阶段 0（连接器稳定性）与阶段 3（本人电脑）不在本次范围。
 

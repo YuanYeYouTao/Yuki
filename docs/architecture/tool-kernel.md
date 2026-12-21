@@ -10,15 +10,14 @@ Tool Kernel 分开管理工具目录、固定声明与执行授权。主 Agent �
 `UnifiedToolCatalog` 负责目录，`MainAgentContract.definitions()` 在部署初始化时收集
 主工具注册表与已批准插件，加入工作控制、子任务和 short_state，
 按名称排序并冻结完整名称、说明和参数 schema。重名声明直接报错。
-所有入口共用一份声明与 revision。平台、App/ACP、SELF、插件和工作者的真实
+使用工具的各入口共用一份声明与 revision。平台、App/ACP、SELF、插件和工作者的真实
 actor、Conversation、设备来源及委托在执行处核验，不为选择声明查询入口或建立个人工具副本。
 
-`definitions()` 返回的冻结清单就是 Provider 直接声明、各执行处核验的同一份合同
-（内置 27 项，见下文“工具面”）。
-普通聊天、主动触发、自动化、插件主调用和持久续跑共用本部署合同。
-它不是按每条消息或每个用户生成的白名单。工具合同变更需重启并开启明确的新链。
+普通聊天、主动触发、自动化、插件主调用和持久续跑共用本部署的[冻结清单](../../src/yuki/services/main_agent_contract.py)。
+[SDK 主调用](../../src/yuki/plugin_host/main_turn.py)本次显式指定 `max_tool_calls=0` 或原控制来源的工具上限为零时使用空工具列表，角色或入口不会动态裁剪冻结清单。
+变更声明时需重启，在合法新链使用新的 revision。
 `read_chat(around=…)` 以内部事件 ID 定位实际目标会话账本；`target.operation_id` 未给 around
-时使用原回执锚点，其他目标需明确内部编号。声明变更随部署生成新的合同 revision，不沿用旧请求链。
+时使用原回执锚点，其他目标需明确内部编号。
 Provider 原生工具还有独立的协议和配置合同，不能只检查函数工具就声称整个请求相同。
 长期记忆的主 Agent 读取声明是统一 `search_memory`，按 `fact_id` 读取单条事实（原 `read_memory` 已并入，evidence 视图已删除；结果附本会话可见的证据 `{event_id, excerpt}` 与 `evidence_hidden` 计数，见[检索合同](memory-v2-retrieval.md#按编号读取的证据)），省略 `query` 时在同一授权范围列出记忆；
 写入为 `save_memory` 与 `edit_memory(action=correct|invalidate)`。旧三个 `get_*_memories` 执行入口已退出；已存回执只按原 call_id 读取，未知调用不取得重跑资格。插件只获 Person 或 Group 读权限时
@@ -124,7 +123,7 @@ Work 中的 Agent 记忆写把 `memory:<mutation_id>` 与原 effect 在领域提
 一轮工具结果已配对保存但模型尚未看到时，新业务激活保留这一轮原调用 ID、effect key 和详细回执，
 与当前聊天一起呈现；不复制旧聊天、Provider 签名或 reasoning。
 已观察的旧工具往返可退出，必要累积发现与中间值由有来源的 note（`manage_task(action=update, note=…)`）接续。
-`get_tasks` 只读查询可与业务工具同批。会改变生命周期的控制按原执行顺序和控制屏障处理。直接请求第一段业务调用派发前建立执行归属，后续控制不改写已发生操作。一个响应中靠前的 start 可接纳同一批次，失效的 start 不能让后续业务操作无主执行。
+`get_tasks` 可与业务工具同批。控制顺序、普通查询触发宿主登记及未决插话的归属，见[主 Agent](main-agent-runtime.md#直接请求与插话归属)。
 
 临时答复使用 `send(reply_to=内部事件 ID)`。`manage_task` 的 `event_id` 指定采纳或转交的输入，`update` 也可给 `event_ids` 原子采纳已看到的多条插话。已归入本任务的要求保留原分工及回执。移动使用 `id`、`conversation_id` 与 `previous_id`，只改后续默认投递。用移动回执和 `get_tasks(id)` 的 `move.accepted_deliveries` 核对上一位置各段的实际发送状态。暂停保留等待和在途效果。`wait` 可指定已送达提问的 `question_event_id`。这些参数使用同一份 Main 声明，执行时再核当前授权。升级后先读原声明对应的已付调用，在新的合法请求边界使用现行声明。
 
@@ -136,20 +135,19 @@ Work 中的 Agent 记忆写把 `memory:<mutation_id>` 与原 effect 在领域提
 仅在原 handle 的读取授权内返回像素，通用文字/JSON 读取不开放原始 Base64。
 
 Runner 按原 call 顺序配齐整批回执，再追加有 call_id 的 Host 原生媒体观察；并行完成先后
-不改变输入顺序。同批别名、缓存命中与 Work 断点恢复保留原媒体，而不是共享图片队列。
+不改变输入顺序。Work 恢复按原回执取媒体，新的调用沿自己的原件与授权读取。
 下一实际派发前核验本次实际携带图片的来源仍有效；重读工具声明或内容 hash 不代替权限。
 组装请求时超出帧/字节上限的最旧观察（含续写载荷中的）改为带 call_id 与句柄的文字，容量按
 替换后实际发送的图片检查；新结果与入站图合计仍超限或模型无图片能力时返回明确未读，不调用
 额外视觉模型或改变已冻结工具清单（见[结果预算](tool-results.md#工具图像与长循环)）。
 工作区新增 path 与媒体语义变更会改变主合同 revision，部署时旧链不能沿用旧声明继续。
 
-只有明确 cacheable 的只读工具参与新同批别名与跨批缓存复用；非缓存历史工具即使同参数
-也分别执行。已保存的旧 alias 仍按原回执恢复，不因当前 schema 变化重读或重扣。
-只读同批别名与跨批缓存复用在代表调用执行前，将确切原 effect/call_key 关系保存到原 response
-的 pending 检查点。恢复仅跟随同 Work、同原链、参数签名一致且明确只读的 accepted 回执，
-保留原别名 call_id 配对及媒体；不新增效果、预算或重读。代表调用尚未 accepted 时，未知或
-未派发状态仍如实保留，不能把缺失回执当成复用成功。缓存索引是本次激活中的派生引用，
-不是另一个执行账本；签名仅核对参数，不替代原内部执行 ID 和来源授权。
+[新调用各读当前事实](../../tests/integration/test_new_call_read_facts.py)。同批或跨轮出现不同的只读调用，即使参数相同也独立核权和执行。
+`result_cacheable` 元数据不使 [ToolInvocationCoordinator](../../src/yuki/capabilities/coordinator.py) 合并新调用。
+这与 Provider 前缀缓存、不可变文件复用和原调用按回执恢复分别处理。
+
+仅在恢复旧 alias 时按原 pending 中的关系核对同 Work、同链、参数签名一致且明确只读的 accepted 回执，
+保留原 call_id 配对与媒体。缺少回执不能宣称成功或重新派发。
 短效果键只解析 Host 的前两段，Provider ID 可包含冒号；长 ID 的散列键核对原持久
 Invocation 的 owner、原链、序号与完整 ID。长短键之间的别名复用使用当前 journal 的
 可信链身份，不解析当前别名的散列文本，也不借用其他 Work 或未来调用。
@@ -215,12 +213,8 @@ completion 与 pending。短结果、artifact/最小摘要和原持久效果回�
 执行前查询原请求回执；原复制成功后不再检查源或覆盖用户后续修改，确认中断保留原未知。
 普通文件覆盖不要求目标 CAS。旧 checkout 与导入迁移入口退役，原持久回执不重写。
 
-超大完整结果复用工具 artifact 文件存储，单对象最多 64 MiB、总登记容量默认 512 MiB。
-活动 Work 及仍活动 root 的 child 结果不受显示缓存 TTL 清理；终态至少保留七天，
-隐私删除释放其拥有的结果。清理先标记删除围栏、再删除文件、最后清理元数据，可恢复中断。
+超长结果的存储、续读、失败根和祖先保护见[工具结果](tool-results.md#存储与来源)。
 普通文件读写、搜索和目录操作交给终端；不再声明八项通用工作区接口或公开 artifact CRUD。
-
-主合同版本 12 明确退出 MCP 声明，即使旧部署没有启用 MCP 工具也建立新的合同边界。旧任务复用原 journal、预算及效果回执，不重派原调用。
 
 通用 OneBot 操作不另写无人读取的诊断表 `agent_actions`；0117 删除该旧表。授权、Work effect 与实际发送回执继续由各自执行链保存。
 
@@ -291,9 +285,11 @@ find_contacts 查找实际 Conversation／Binding，再明确选择，不由发�
 SocialOperation 的 source_conversation_id 仍是原主会话。明确发往另一 Conversation 不冒用本入口回复证明；
 本入口原回复及其冷恢复继续核原入站事件。文件说明沿同一绑定投递。
 
-## 工具面（2026-11-07 一次切换；2026-11-09 增 computer／browser，合同版本 36；2026-11-14 computer 增自己电脑的 wake／sleep／snapshot／restore，合同版本 37；2026-11-15 computer 增 scale、zoom、elements／element、修饰键、三击／中键、repeat 与自己电脑的 paste，合同版本 38）
+## 工具面
 
-内置 27 个模型工具（工具合同 41）：会话 `send`、`recall_message`、`read_chat`、`find_contacts`、`get_members`；
+[合同版本与 revision](../../src/yuki/services/main_agent_contract.py) 由声明代码维护。内置工具按领域列出，实际部署还受联网配置和已批准插件影响。
+
+会话 `send`、`recall_message`、`read_chat`、`find_contacts`、`get_members`，
 记忆 `search_memory`、`save_memory`、`edit_memory`、`set_short_note`；网络 `web_search`、`read_webpage`；
 文件 `view_file`、`copy_file`、`read_result`；电脑 `run_command`、`read_command`、`control_command`、
 `get_environment`、`computer`、`browser`；工作 `get_tasks`、`manage_task`、`start_subtask`、`message_task`、`wait`；安排
@@ -307,16 +303,19 @@ SocialOperation 的 source_conversation_id 仍是原主会话。明确发往另�
 provider 直接读取，不另设按名字的元数据表；插件领域授权（`_require_plugin_domain`）按这些
 namespace 与原参数语义判断，切换未收紧也未放宽权限。
 
-## 精简后的领域入口
-
-Main 固定合同保持每项固定名称、schema和顺序，各入口共用一份冻结声明。
-按实际装配收集工具，批准插件纳入同一合同；工具数量不作运行准入条件。
+## 领域入口
 
 - `run_command`／`read_command`／`control_command` 共用原 run/回执；run_command 可选 `device` 选择本人电脑，省略继续使用 Manager。read/control 以 `id`（run_command 返回的 id）认原目标，不因当前目录或实例变化切换设备。模型参数在工具边界翻成 Manager wire 参数（device→device_id、id→run_id、cursor 字符串→整数），RPC 方法与任务行不变。普通本机 Shell 不要求 Work；完整访问仅由本机开关授予。control 的 input 发送原样 text；read 的 wait_seconds 只观察，默认不等待，原终态 completion 与游标同时保留。环境默认无强制期限，显式期限按事实执行。`get_environment(device?)` 查看环境或本机状态。`device` 的来源是 `get_tasks(agents={})` 的 `devices[].id`，声明里直接写明（#873）；不存在、已移除或别人的设备在执行处返回 `device_not_found`，离线返回 `device_offline`，都没有执行。read/control 的 `id` 不在 Bot 的设备或原生台账中时交给 Manager 回答（Yuki 环境的运行和 Manager 自己的运行照常读取，没人发过的 ID 为 `run_not_found`），不再报“原目标未确认”的 unknown；读取或查询失败的说明不把它算成原命令失败（#882）。
-- `computer(action, x?, y?, x2?, y2?, dx?, dy?, text?, repeat?, scale?, region?, element?, window?, display?, snapshot?, device?)` 看和操作屏幕（合同版本 38 见 [Computer Use 任务书](Computer-Use任务书-2026-11-15.md) §7：`x,y` 是本次截图像素，`scale=1000` 时为 0–1000，越界 `coordinate_out_of_range`；`zoom`、`elements` 与 `screenshot`、`resume` 同为读动作；点击类／`drag`／`scroll` 的 `text` 是按住的修饰键；输入回显 `point`、`scale`、`route`、`hit`（投递前实际落点的命中测试），全屏截图回显 `cursor`；`element`（含 `drag` 的起点）隐含其所属窗口，省略 `window` 时按该窗口执行；前台 `type`／`key` 给 `x,y` 时先在该处点击；`device_not_supported` 附 `cause`；给 `device` 时 `LocalDeviceService` 按连接器 `device_capabilities.computer.features` 对照本次用到的新能力，缺少即 `connector_outdated` 且不发出。`paste`、`wake`、`sleep`、`snapshot`、`restore` 只作用于 Yuki 自己的电脑，给 `device` 时 Bot 返回 `device_not_supported`／`own_computer_only`；`wake`、`sleep`、`snapshot`、`restore`：Manager 在进驱动前分派到环境生命周期，`snapshot`／`restore` 按调用键登记到快照／还原记录并在 worker 中执行，给 `device` 时 Bot 直接返回 `device_not_supported`；省略 `device` 的 `snapshot`／`restore` 与 Desktop 同一操作一样在执行处按当前 actor Person 核超管，否则 `permission_denied` 且不发往 Manager，见[自己的电脑任务书](Yuki自己的电脑任务书-2026-11-14.md)），`browser(action, url?, node?, text?, tab?, device?)` 按页面节点操作 Yuki 专用浏览器；两者 `namespace="sandbox.run"`、`effect="write_state"`、不缓存，参数按[任务书](Yuki-统一ComputerUse与BrowserUse任务书-2026-11-09.md) §5.1 一次冻结。省略 `device` 时操作 Yuki 环境；给出 `device` 时由 `LocalDeviceService.screen_action` 以调用键为命令 ID 发给该电脑的连接器（`computer`／`browser` 资源，协议仍为 4），只按既有“设备归属本人”核验，输入在连接器 journal 中同键返回原回执、中断为 `unknown`，截图经设备文件传输的读／释放循环取回，旧连接器的 `invalid_resource` 报为 `device_not_supported`；`computer` 给出 `window`（取自截图结果的 `windows[].id`）时由连接器只截该窗口、在后台投递（macOS 无障碍动作优先、盖章 post-to-pid 后备，Windows 只用 UI Automation 模式），送不到时 `device_not_supported` 而不改用前台，服务端不另做判断（[3b 记录](../operations/computer-3b-20261110.md)）；本人叫停、权限与锁屏等见[本机连接器 · 屏幕与 Yuki 专用浏览器](../operations/local-agent-connector.zh-CN.md#屏幕与-yuki-专用浏览器)。Yuki 环境一侧，Bot 经 Manager RPC `computer_action`／`browser_action`（不设 bot 侧截止，Manager 自身有界等待）请求；Manager 按环境串行，输入类先写 `environment_mutations` 待定行、在进程内按调用键取 agent 租约，经 runtime 挂载把请求交给桌面服务托管的长驻驱动（`yuki_computer.py serve`，浏览器部分为共享 `yuki_agent_connector/cdp.py`），执行后写结果、`finally` 释放租约；同键重试返回原结果，只有待定行报 `unknown` 且不再执行；读类动作（截图、快照、沙箱 `resume`）不写待定行。图像由环境或连接器按当前显示几何与部署 `computer.screenshot_max_dimension`／`computer.screenshot_max_pixels`（`COMPUTER_SCREENSHOT_*`，默认 1568／115 万像素，可热改，与聊天图片的 `vision_*` 分开；`computer` 与 `browser` 的截图都用它）直接产出最终尺寸，`x,y` 即该图坐标；OpenAI 预设的 Chat Completions 与 Responses 给这类 `source="tool"` 图带 `detail:"original"`，Gemini 的 part 级 `mediaResolution` 只在 Profile 方言选项 `tool_image_media_resolution` 设定时发送；Bot 把它作为 `source="tool"` 的工具结果像素交给模型（归档为私有工具产物，结果带 `media_artifact_handle`），不再缩放或重压缩。细节见[持久环境桌面](../operations/desktop-computer.zh-CN.md)。
-- 本机编码 Agent 经子任务工具使用（合同 40，[第二阶段任务书](Yuki-外部Agent委派与协作第二阶段任务书-2026-11-18.md) §4.2）：`start_subtask(goal, …, executor={agent, device?}, session?, cwd?, relationship=delegate|observe|takeover, scope?, notify_turn_end?, fork?)` 创建委派或观察记录并派发原生输入或观察（会话在别处活着时设备返回 `session_live_elsewhere`，用户同意后 `fork=true` 分叉出新会话；`session` 给目录列出的内部会话 ID，或在给出 `agent` 时给该 Agent 下的原生会话 ID，记录一律保存内部 ID）；`message_task(id, text, mode=queue|steer)` 追加输入（queue 由原生决定并入运行中回合或回合后新开；steer 只进原执行正在运行的回合、错过即拒绝且不改排队，需实例声明 steer；卡片 `executor.capabilities` 给出实例最近声明的动作，#874），`message_task(id, reply_to=permission_id, answer, text)` 回答一个原生请求；`manage_task(action=cancel|resume|release, id)` 取消原生回合、在同一会话继续或只结束拥有关系；`get_tasks(id)` 读卡片与时间线，`get_tasks(agents={device?, agent?, session?}, history?, cursor?)` 浏览设备、Agent（含声明能力与各设备正在运行的委派）、会话与历史；`wait(for=[{run: 委派 ID}])` 沿子 Work 等待。声明不出现厂商名，不读设备在线状态或能力；可用动作只在执行处按当前连接的实时声明核验（不支持时 `unsupported_action`，带范围而连接器未声明 `scope` 时 `connector_outdated`），观察记录的输入、回答与原生控制一律 `observe_only`。
+- `computer(action, x?, y?, x2?, y2?, dx?, dy?, text?, repeat?, scale?, region?, element?, window?, display?, snapshot?, device?)` 看和操作屏幕（设计历史见 [Computer Use 任务书](../history/2026-11/Computer-Use任务书-2026-11-15.md) §7：`x,y` 是本次截图像素，`scale=1000` 时为 0–1000，越界 `coordinate_out_of_range`；`zoom`、`elements` 与 `screenshot`、`resume` 同为读动作；点击类／`drag`／`scroll` 的 `text` 是按住的修饰键；输入回显 `point`、`scale`、`route`、`hit`（投递前实际落点的命中测试），全屏截图回显 `cursor`；`element`（含 `drag` 的起点）隐含其所属窗口，省略 `window` 时按该窗口执行；前台 `type`／`key` 给 `x,y` 时先在该处点击；`device_not_supported` 附 `cause`；给 `device` 时 `LocalDeviceService` 按连接器 `device_capabilities.computer.features` 对照本次用到的新能力，缺少即 `connector_outdated` 且不发出。`paste`、`wake`、`sleep`、`snapshot`、`restore` 只作用于 Yuki 自己的电脑，给 `device` 时 Bot 返回 `device_not_supported`／`own_computer_only`；`wake`、`sleep`、`snapshot`、`restore`：Manager 在进驱动前分派到环境生命周期，`snapshot`／`restore` 按调用键登记到快照／还原记录并在 worker 中执行，给 `device` 时 Bot 直接返回 `device_not_supported`；省略 `device` 的 `snapshot`／`restore` 与 Desktop 同一操作一样在执行处按当前 actor Person 核超管，否则 `permission_denied` 且不发往 Manager，见[自己的电脑任务书](../history/2026-11/Yuki自己的电脑任务书-2026-11-14.md)），`browser(action, url?, node?, text?, tab?, device?)` 按页面节点操作 Yuki 专用浏览器；两者 `namespace="sandbox.run"`、`effect="write_state"`、不缓存，参数按[任务书](../history/2026-11/Yuki-统一ComputerUse与BrowserUse任务书-2026-11-09.md) §5.1 一次冻结。
 
-公开 device／agent／session／execution_id／operation_id 均为内部 ID；native ID 仅是适配器引用，不用于重建人物归属。确认丢失保持原关联，不以 resume、fork 或新 prompt 冒充恢复；原生能力缺失照实返回，不隐式取消重启。回答、纠偏和管理操作记录本次真实 actor 与独立稳定调用键。执行处核当前 Person 与设备授予；operator、平台超管和聊天 token 不自动获得电脑控制权。
+  省略 `device` 时操作 Yuki 环境；给出 `device` 时由 `LocalDeviceService.screen_action` 以调用键为命令 ID 发给该电脑的连接器（`computer`／`browser` 资源，沿[公共设备协议](../../packages/yuki-agent-connector/src/yuki_agent_connector/__init__.py)），只按既有“设备归属本人”核验，输入在连接器 journal 中同键返回原回执、中断为 `unknown`，截图经设备文件传输的读／释放循环取回，旧连接器的 `invalid_resource` 报为 `device_not_supported`；`computer` 给出 `window`（取自截图结果的 `windows[].id`）时由连接器只截该窗口、在后台投递（macOS 无障碍动作优先、盖章 post-to-pid 后备，Windows 只用 UI Automation 模式），送不到时 `device_not_supported` 而不改用前台，服务端不另做判断（[3b 记录](../operations/computer-3b-20261110.md)）；本人叫停、权限与锁屏等见[本机连接器 · 屏幕与 Yuki 专用浏览器](../operations/local-agent-connector.zh-CN.md#屏幕与-yuki-专用浏览器)。
+
+  Yuki 环境一侧，Bot 经 Manager RPC `computer_action`／`browser_action`（不设 bot 侧截止，Manager 自身有界等待）请求；Manager 按环境串行，输入类先写 `environment_mutations` 待定行、在进程内按调用键取 agent 租约，经 runtime 挂载把请求交给桌面服务托管的长驻驱动（[yuki_computer.py](../../src/yuki/sandbox/yuki_computer.py) 的 `serve`，浏览器部分复用连接器包的 [cdp.py](../../packages/yuki-agent-connector/src/yuki_agent_connector/cdp.py)），执行后写结果、`finally` 释放租约；同键重试返回原结果，只有待定行报 `unknown` 且不再执行；读类动作（截图、快照、沙箱 `resume`）不写待定行。
+
+  图像由环境或连接器按当前显示几何与部署 `computer.screenshot_max_dimension`／`computer.screenshot_max_pixels`（`COMPUTER_SCREENSHOT_*`，默认 1568／115 万像素，可热改，与聊天图片的 `vision_*` 分开；`computer` 与 `browser` 的截图都用它）直接产出最终尺寸，`x,y` 即该图坐标；OpenAI 预设的 Chat Completions 与 Responses 给这类 `source="tool"` 图带 `detail:"original"`，Gemini 的 part 级 `mediaResolution` 只在 Profile 方言选项 `tool_image_media_resolution` 设定时发送；Bot 把它作为 `source="tool"` 的工具结果像素交给模型（归档为私有工具产物，结果带 `media_artifact_handle`），不再缩放或重压缩。细节见[持久环境桌面](../operations/desktop-computer.zh-CN.md)。
+- 自有或获授权的编码 Agent 经子任务工具使用（[第二阶段任务书](../history/2026-11/Yuki-外部Agent委派与协作第二阶段任务书-2026-11-18.md) §4.2）：`start_subtask(goal, …, executor={agent, device?, model?, model_scope?}, session?, cwd?, relationship=delegate|observe|takeover, scope?, notify_turn_end?, fork?)` 创建委派或观察记录并派发原生输入或观察（会话在别处活着时设备返回 `session_live_elsewhere`，用户同意后 `fork=true` 分叉出新会话；`session` 给目录列出的内部会话 ID，或在给出 `agent` 时给该 Agent 下的原生会话 ID，记录一律保存内部 ID）；`message_task(id, text, mode=queue|steer)` 追加输入（queue 由原生决定并入运行中回合或回合后新开；steer 只进原执行正在运行的回合、错过即拒绝且不改排队，需实例声明 steer；卡片 `executor.capabilities` 给出实例最近声明的动作，#874），`message_task(id, reply_to=permission_id, answer, text)` 回答一个原生请求；`manage_task(action=pause|cancel|resume|release, id)` 暂停 Yuki 的推进、取消原生回合、在同一会话继续或只结束拥有关系；`get_tasks(id)` 读卡片与时间线，`get_tasks(agents={device?, agent?, session?}, history?, cursor?)` 浏览设备、Agent（含声明能力与各设备正在运行的委派）、会话与历史；`wait(for=[{run: 委派 ID}])` 沿子 Work 等待。声明不出现厂商名，不读设备在线状态或能力；可用动作只在执行处按当前连接的实时声明核验（不支持时 `unsupported_action`，带范围而连接器未声明 `scope` 时 `connector_outdated`），[各驱动的追加能力](persistent-subagents.md#外部委派的运行控制和交还)有差异。观察记录的输入、回答与原生控制一律 `observe_only`。
+
+公开 device／agent／session／execution_id／operation_id 均为内部 ID；native ID 仅是适配器引用，不用于重建人物归属。确认丢失保持原关联，不以 resume、fork 或新 prompt 冒充恢复；原生能力缺失照实返回，不隐式取消重启。回答、纠偏和管理操作记录本次真实 actor 与独立稳定调用键。执行处核当前 Person、设备和[实例授权](client-api.md#授权他人使用我的-agent)。共享目录中的 agent 为授权 ID，不能据此操作机主设备。operator、平台超管和聊天 token 不自动获得电脑控制权。
 
 - `view_file`、`send(file)` 与 `copy_file` 共用原设备文件桥：`device` 一律指源电脑，`copy_file` 的目标电脑为 `to_device`（来源三选一：path（可带 `device`）、artifact_id、event_id+attachment；任一来源都可写入 Yuki 环境或本人电脑）；view_file 是私有观察，send 内部 publish 才冻结不可变交付。普通文件操作及apt/pip/npm使用环境内管理员终端，不再提供environment_packages包装。
 - `get_schedules(id?, history?, limit?, cursor?)` 提供全局安全摘要（列出全部状态）与获准的完整定义/发生历史；get/history 按真实 owner/超管授权。`manage_schedule(action=create/update/pause/resume/cancel/run_now, id?, goal?, trigger?, name?, max_runs?)` 沿原 owner、版本、创建键与调度回执；name 与 max_runs 缺省保留、null 清除，创建回执带 `confirmation=persisted` 与真实 `id`。

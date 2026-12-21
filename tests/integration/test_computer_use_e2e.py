@@ -1,7 +1,7 @@
 """Computer Use on Yuki's own computer: the real Manager, desktop service, Xvnc, Chromium,
 driver, AT-SPI and xclip of the headed environment image (CI ``desktop-headed``).
 
-Failure cases were written before the code, from docs/architecture/Computer-Use任务书-2026-11-15.md
+Failure cases specified before coding in docs/history/2026-11/Computer-Use任务书-2026-11-15.md
 §11: C2, C7–C9, X1, X2 (sizes, coordinates, Manager receipts), A1, A3–A5, A8, A10–A13
 (actions), Z1–Z4 (zoom), P1 (the pointer in the picture), R1, R6, R8, R9 (echo), E1, E2, E4,
 E6, E12, E13, E14 (accessibility nodes of a GTK window), V1, V4, V5, V8 (paste). A local page

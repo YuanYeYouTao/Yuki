@@ -1,6 +1,6 @@
 """ACP 本机 Agent 扫描、启动环境与握手诊断。
 
-任务书：docs/architecture/Yuki-ACP本机Agent扫描与Antigravity接入任务书-2026-12-01.md §8
+任务书：docs/history/2026-12/Yuki-ACP本机Agent扫描与Antigravity接入任务书-2026-12-01.md §8
 S1–S11（扫描）与 R1–R4（启动与诊断）。扫描只看文件，不启动任何程序；诊断只做
 ``initialize``，不建会话。
 

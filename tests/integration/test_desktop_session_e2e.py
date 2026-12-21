@@ -1,6 +1,6 @@
 """Her desktop session, idle sleep and Yuki's own wake/sleep, on a real headed display.
 
-Task book: docs/architecture/Yuki自己的电脑任务书-2026-11-14.md §11 (A6, A8–A12,
+Task book: docs/history/2026-11/Yuki自己的电脑任务书-2026-11-14.md §11 (A6, A8–A12,
 R1–R5, R7, R9, R12, R14 at the Manager; R14's device refusal is the Bot's and is in
 tests/unit/test_computer_lifecycle.py). The Manager, Supervisor, desktop service,
 Xvnc, openbox-session, Chromium and the driver are the real programs of the headed

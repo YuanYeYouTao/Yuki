@@ -14,11 +14,13 @@ Compose 服务 `manager` 管理常驻容器 `yuki-environment`，标签为 `io.y
 
 三档环境均预装 `poppler-utils`。在终端执行 `pdftotext -enc UTF-8 input.pdf -` 可提取 PDF 文本层，纯扫描件需要另做 OCR。升级已有环境时，Manager 先安装并记录缺少的档位软件，再单独补装 PDF 工具。即便后一步失败，新装的桌面或浏览器仍可用，失败详情见 `environment_status.programs`。
 
-| 工具 | 行为 |
+模型使用[命令工具](../../src/yuki/sandbox/environment_tools.py)。下表的 `id` 是原命令执行号，Host 转为 Manager 的 `run_id`。`terminal_exec`、`terminal_read` 和 `terminal_control` 是内部名称。
+
+| 模型调用 | 行为 |
 | --- | --- |
-| `terminal_exec` | 启动一个原执行，约五秒交回原 `run_id`；`tty=true` 提供保留目录、变量和函数的真实交互 Bash |
-| `terminal_read` | 按原 `run_id` 和字节游标读进展、退出码及原终态 `completion/artifact`；`wait_seconds` 默认零，只等待观察 |
-| `terminal_control` | `input` 发送原样文本，`interrupt` 发送 SIGINT，`cancel/close` 停止原任务；已写文件保留 |
+| `run_command(command, tty?)` | 启动一次。约五秒后仍在运行时，保留返回的 `id`。`tty=true` 开启交互终端 |
+| `read_command(id, cursor?, wait_seconds?)` | 读取进度、状态与退出码。续读原样传回 `next_cursor`。`wait_seconds` 只改变观察等待时间 |
+| `control_command(id, action, text?)` | `input` 原样写入 `text`，回车需带换行。`interrupt` 发送中断，`cancel` 停止命令，`close` 关闭终端。已写文件保留 |
 
 在有归属的 Work 内，`run_command` 的 `on_finish` 由 Bot 处理，适用于 Yuki 自己的环境。它不改变 Manager 协议或本人电脑的执行方式。
 
@@ -37,11 +39,11 @@ request/run 提交后才 ACK；completion 与父 Work 输入仍原子结算。�
 在 writer 外完成。Manager 的独立 jobs.sqlite3 保留自己的 SQLite owner，不接入 Bot 的主库队列；
 取消观察或 Bot 重启不会凭空取消原 Manager 执行，也不会重新提交已有请求。
 
-新 Python、Node 和系统包工作均使用终端。`run_python`、`environment_packages`、`get_code_run`、`cancel_code_run` 和 `terminal_write` 不再接受新调用。旧 Python/APT 任务仍按原运行编号由 `terminal_read` 读取、由原 completion outbox 确认。升级不会启动旧未派发 APT，也不会重放已经派发但结果未知的安装。不再新建安装预算或 dpkg 收集；整台电脑的还原点见下文[整机快照与还原](#整机快照与还原)。
+新 Python、Node 和系统包工作均使用终端。`run_python`、`environment_packages`、`get_code_run`、`cancel_code_run` 和 `terminal_write` 不再接受新调用。旧 Python/APT 任务仍按原运行编号读取，由原 completion outbox 确认。升级不会启动旧未派发 APT，也不会重放已经派发但结果未知的安装。不再新建安装预算或 dpkg 收集；整台电脑的还原点见下文[整机快照与还原](#整机快照与还原)。
 
 Manager RPC `environment_service` 保留登记、启动、停止、删除、状态、日志和真正的跨环境启动恢复，沿原 `restart` 策略执行，供运维登记系统服务（如 runsc 下的 `sandbox-dns`）；模型工具 `environment_service` 已退役。显式停止先禁用恢复；没有服务数量或连续失败次数封顶。修改登记保留正在运行的原执行，下次实际启动采用新内容。
 
-普通文件读写、搜索、目录、修改和删除使用终端。八项普通 `workspace_*` CRUD、公开 artifact 目录/文本分页/删除及普通覆盖 CAS 全链退出，不保留新调用别名。`workspace_inspect` 仍把指定媒体交给模型；`send(path=..., attachment_kind=...)` 内部固化不可变 artifact 并交付，模型侧不再提供发布工具。收藏与附件保存直接从只读缓存流式复制到最终文件，不留下永久中转快照。会话附件提升、私有工具 artifact 和真实媒体桥保留；终端可经共享只读挂载读取临时媒体原件，Bot 私有 artifact 索引不挂载。已发布版本不随后续文件修改变化。
+普通文件的读写、搜索、移动和删除走终端。`view_file` 选读画面，`copy_file` 逐字节复制，`send(file={"path":"/workspace/report.pdf"})` 在发送前固化文件版本。来源与设备参数见[聊天媒体](../architecture/chat-media-workspace.md)。收藏与附件保存直接从只读缓存流式复制到最终文件，不留下永久中转快照。会话附件提升、私有工具 artifact 和真实媒体桥保留；终端可经共享只读挂载读取临时媒体原件，Bot 私有 artifact 索引不挂载。已发布版本不随后续文件修改变化。
 
 artifact manifest 使用独立 SQLite。文件准备、SHA256 和 fsync 在写事务外完成；短写事务核验真实 revision/不可变事实并提交 metadata。读取先安全打开原文件 FD，再释放读取事务并校验内容。发布异常只回收私有 pending 文件；结果未知时不删除已 rename 的 blob，留给按真实引用工作的原 GC。普通发布不设 200 MiB、512 MiB 或对象数量经验门槛；模型媒体与平台传输仍受其真实容量限制。
 
@@ -55,7 +57,7 @@ external_agent 已移出环境工具和 Manager 新任务路径。用户电脑�
 
 ## 她的电脑：快照、自启动与节律
 
-这台环境是 Yuki 自己的电脑：她布置、安装、改动，坏了能整体回到一个时间点。设计与验收见[任务书](../architecture/Yuki自己的电脑任务书-2026-11-14.md)。
+这台环境是 Yuki 自己的电脑：她布置、安装、改动，坏了能整体回到一个时间点。设计与验收见[任务书](../history/2026-11/Yuki自己的电脑任务书-2026-11-14.md)。
 
 ### 整机快照与还原
 

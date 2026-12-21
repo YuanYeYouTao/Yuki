@@ -1,6 +1,6 @@
 # 语义参与与持续接话交付记录
 
-状态：2026-10-04，双仓库已合并，Bot 已上线；真实 QQ 接话效果由用户验收。对应[任务书](../architecture/semantic-participation-continuation-taskbook-2026-10-03.md)，两个仓库联合交付。
+状态：2026-10-04，双仓库已合并，Bot 已上线；真实 QQ 接话效果由用户验收。对应[任务书](../history/2026-10/semantic-participation-continuation-taskbook-2026-10-03.md)，两个仓库联合交付。
 
 ## 行为变化
 

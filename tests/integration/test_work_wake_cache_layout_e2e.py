@@ -16,9 +16,9 @@
 下文 cur 与各变体沿用 12-15 对照口径，从实际传出的材料还原旧版单块顺序。
 physical、prev_close、L0、L8 与 HTTP 校验使用当次真实请求。
 
-依据 issue #845 第 4 条与 docs/architecture/Yuki-Agent操作系统与自主接续任务书-2026-12-15.md
+依据 issue #845 第 4 条与 docs/history/2026-12/Yuki-Agent操作系统与自主接续任务书-2026-12-15.md
 §4 第 3 条。当时唯一的 src 改动是 F11：start_subtask 回执不再强设 pending。
-结论见 docs/architecture/Yuki-Work唤醒首请求缓存布局实验-2026-12-15.md。
+结论见 docs/history/2026-12/Yuki-Work唤醒首请求缓存布局实验-2026-12-15.md。
 
 Main、Work、内建工作者、Social、WorkScheduler、Gemini 与 Responses 生产适配器、执行器、
 诊断写入和 SQLite 都是真实的。只在 HTTP 边界脚本化模型回复，命令 Manager 是本地 Unix

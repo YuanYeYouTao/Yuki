@@ -21,19 +21,19 @@
 | F05 | [真实换图](../../tests/integration/test_plugin_vision_source_edits.py) | TG原生编辑同事件换图，公共Plugin Vision读取新 hash；原图、只改caption及相同hash复用不重购 |
 | F06/F08/F09 | [身份与读取](../../tests/integration/test_audit_identity_contracts.py) | 原生提及与编辑投影一致；实际App配对→合法解绑→旧设备新消息不造新人，原回执继续读；旧Social资料不依赖目标新发送资格，真实source/委托scope仍有效 |
 | F07 | [Unicode原文坐标](../../tests/unit/test_tool_artifact_text_offsets.py) | `ß`、`İ`、`ﬃ` 前缀扩展不改变原文offset/next_offset；中文、普通分页、无匹配和匹配内容扩展对照 |
-| F10 | [schema资源边界](../../tests/unit/test_capability_schema_resources.py) | 六个漏检位置均不外取；examples.$defs不提升为活动schema；local defs继续校验类型，普通examples/const里的$ref不误拒，禁止真实网络 |
+| F10 | [schema资源边界](https://github.com/YuanYeYouTao/Yuki/blob/3848afefd4195747a610cc2e4d2dfd103f18c42e/tests/unit/test_capability_schema_resources.py) | 六个漏检位置均不外取；examples.$defs不提升为活动schema；local defs继续校验类型，普通examples/const里的$ref不误拒，禁止真实网络 |
 | F11 | [临时媒体清理恢复](../../tests/unit/test_plugin_media_cleanup_recovery.py) | 一次unlink失败保留可恢复原路径；正常过期、pending/processing outbox及跨插件读取对照。范围不涉及收到的原件/持久表情库 |
 | F12 | [贴纸来源](../../tests/integration/test_sticker_collection_source.py) | 真实TG入站与共享下载屏障中执行 `/ai new` 后仍收藏；无变化、edit、forget及原event/segments/SHA/可读原件对照 |
-| P01/P02 | [个人API查询增长](../../tests/unit/test_client_projection_costs.py) | 精确原件授权不读全部历史、不逐Work重建UI；home/sync保完整输出并批读辅助事实；原设备/版本/人物授权沿相邻既有回归验证 |
+| P01/P02 | [个人API查询增长](https://github.com/YuanYeYouTao/Yuki/blob/3848afefd4195747a610cc2e4d2dfd103f18c42e/tests/unit/test_client_projection_costs.py) | 精确原件授权不读全部历史、不逐Work重建UI；home/sync保完整输出并批读辅助事实；原设备/版本/人物授权沿相邻既有回归验证 |
 | P03 | [ACP](../../tests/unit/test_acp_adapter.py) 新增空增量用例 | 无result delta不重复拉无关尾页；保原POST/查询/原回执与输出结束语义 |
 | P04 | [群恢复](../../tests/unit/test_group_route_recovery.py) 新增异步屏障用例 | 仅无关TG断开不使QQ恢复冲突；原目标连接变化仍拒绝，原恢复回执不改 |
 | P05/P06/P11 | [Work查询规模](../../tests/unit/test_work_query_scaling.py) | 调度名额相同、定点run相同、归档空轮没有新工作，增加无关Work/兄弟/旧归档树不应同比放大；保真实Conversation外键、waiting后代与原结果 |
-| P07 | [工作区发布规模](../../tests/unit/test_workspace_publication_cost.py) | 发布新不可变文件不反复扫描全部永久manifest；原blob与新发布字节均保持 |
+| P07 | [工作区发布规模](https://github.com/YuanYeYouTao/Yuki/blob/3848afefd4195747a610cc2e4d2dfd103f18c42e/tests/unit/test_workspace_publication_cost.py) | 发布新不可变文件不反复扫描全部永久manifest；原blob与新发布字节均保持 |
 | P08 | [媒体I/O调度](../../tests/unit/test_media_io_scheduling.py) | 同一loop回调应能在受阻文件操作结束前运行；Timer仅防测试死锁，不用毫秒阈值。ASR/视频输出和解码协议另有正常控制 |
 | P09 | [Dream规划](../../tests/unit/test_dream_planning_cost.py) | 完全不变分区不做pair计算；有变分区仍保全部未变邻居，不能只聚类changed子集 |
-| P10 | [自动化等价查询](../../tests/unit/test_automation_equivalence_cost.py) | 实际完整规范比较与owner-independent目录保留；50→1000个候选允许线性增长余量，拒重复OFFSET的超线性工作 |
+| P10 | [自动化等价查询](https://github.com/YuanYeYouTao/Yuki/blob/3848afefd4195747a610cc2e4d2dfd103f18c42e/tests/unit/test_automation_equivalence_cost.py) | 实际完整规范比较与owner-independent目录保留；50→1000个候选允许线性增长余量，拒重复OFFSET的超线性工作 |
 
-SQL性能测试使用同一SQLite版本上的相对增长或辅助查询增长，不冻结精确VM、SQL文本、固定调用次数或墙钟耗时。[SQLite辅助探针](../../tests/support/sqlite_cost.py)捕获实际读取SQL，在不变临时库中以 `mode=ro` 重放并完整取回结果，统计SQLite VM steps；用于查询复杂度，不用于证明平台入站授权。调度/Work测试隔离真实查询，实际身份由HTTP/入站集成用例另验。
+SQL性能测试使用同一SQLite版本上的相对增长或辅助查询增长，不冻结精确VM、SQL文本、固定调用次数或墙钟耗时。[SQLite辅助探针](https://github.com/YuanYeYouTao/Yuki/blob/3848afefd4195747a610cc2e4d2dfd103f18c42e/tests/support/sqlite_cost.py)捕获实际读取SQL，在不变临时库中以 `mode=ro` 重放并完整取回结果，统计SQLite VM steps；用于查询复杂度，不用于证明平台入站授权。调度/Work测试隔离真实查询，实际身份由HTTP/入站集成用例另验。
 
 ## 删除与改写旧测试
 
@@ -56,7 +56,7 @@ SQL性能测试使用同一SQLite版本上的相对增长或辅助查询增长�
 
 现在每次pytest运行在session专用loop内真实建库、seed一次，checkpoint并关闭所有连接后把模板设为只读。每个测试仍复制到独立临时目录、创建新Database/engine/连接，身份写设置也仍逐例复原；不缓存到下次运行，不共享可写库或跨loop连接。显式测试初始化和迁移的用例仍自行真实建库。
 
-新增[三个隔离回归](../../tests/unit/test_database_fixture_isolation.py)，核对完整sqlite_master、模板与副本互不污染、设置复原、实际外键拒绝和正常写入，以及chat/memory两套FTS触发器的增改删。它们不冻结表、索引或触发器数量。Windows三项通过，Linux相关组合33 passed/2 known xfailed。
+新增[三个隔离回归](https://github.com/YuanYeYouTao/Yuki/blob/3848afefd4195747a610cc2e4d2dfd103f18c42e/tests/unit/test_database_fixture_isolation.py)，核对完整sqlite_master、模板与副本互不污染、设置复原、实际外键拒绝和正常写入，以及chat/memory两套FTS触发器的增改删。它们不冻结表、索引或触发器数量。Windows三项通过，Linux相关组合33 passed/2 known xfailed。
 
 ## CI 的实际调整
 

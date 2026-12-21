@@ -1,6 +1,6 @@
 """E2E: memory layering P3, extraction tightening (#682).
 
-Authoritative spec: docs/architecture/Yuki-记忆分层P3提取收紧任务书-2026-11-22.md §8
+Design history: docs/history/2026-11/Yuki-记忆分层P3提取收紧任务书-2026-11-22.md §8
 (cases 1-16 = X1-X16); every §9 question follows its 【推荐】 option.
 
 Real SQLite, the real batch extraction worker (``MemoryWorker.process_once``) and the

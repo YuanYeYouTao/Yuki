@@ -28,8 +28,7 @@ Embedding 是事实库的可选派生索引；`memory_facts`、真实证据和 c
 密钥由同目录 `model_profiles.secrets.json` 或所引用的进程环境变量提供，不进入可读配置、profile、
 数据库、日志、命令输出或健康响应。profile 指纹保持现有 provider、端点、模型、维度和模板身份。
 
-非聊天连接变化及其密钥轮换如实报告 `apply_mode=restart`；已经启动的连接与原向量 profile
-保持原事实，重启后按新配置生成新的不可变 profile，旧向量不覆盖或自动删除。聊天连接的原热应用
+非聊天连接变化及其密钥轮换按 `apply_mode=restart` 报告。重启后按新配置匹配不可变 profile。只换密钥不改变指纹，指纹变化才使用另一份 profile，保留旧向量。聊天连接的原热应用
 路径保留。OpenAI 兼容端点使用 `/embeddings`，真实协议错误只按类别报告，不尝试另一种协议或端点。
 
 ## 存储与任务
@@ -65,8 +64,8 @@ coverage 对照当前合法事实与 Vec1 值的数量，并核候选内容 hash
 和实际原生查询失败分别报告，失败继续沿既有 FTS 降级链。
 
 按 fact ID 的 correction 会创建新 fact，因此生成新的 FTS row 和 Embedding job；旧版本进入
-superseded 后不会参与普通语义检索。只改变 authority、confidence、conflict_state 或
-last_confirmed_at 不改变文档正文，不会重复向量化。Embedding 故障也不会阻断修正、证据保存或
+superseded 后不会参与普通语义检索。同一 fact ID 只改变 authority、confidence、conflict_state 或
+last_confirmed_at 不改变文档哈希。元数据操作若生成新 fact ID，仍按新 ID 和 profile 判定是否需要排队。Embedding 故障也不会阻断修正、证据保存或
 状态事件事务。
 
 ## 配置
@@ -104,10 +103,9 @@ MEMORY_HYBRID_SEMANTIC_WEIGHT=1.0
 MEMORY_HYBRID_RRF_K=60
 ```
 
-启用但缺少 base URL 或 API Key 时，Bot 仍可启动，向量状态为 `not_configured`，
-查询继续使用 FTS，结果标记为非穷尽。只有实际配置了两项凭据才创建 Embedding Provider。
-管理页可保存全局开关，重启 Bot 后生效；旧部署显式关闭的配置优先于新默认值。
-当前实现只接受 `qwen_dashscope`、dense 与 1024 维，避免 profile 声明和真实向量不一致。
+未配置 bundle 的 `[embedding]` 段时，旧设置缺少 base URL 或 API Key 会使运行时不构造 Provider。开启语义检索但无 Provider 时返回 `not_configured`，继续词法检索。显式启用的 bundle 连接须通过[连接配置校验](../../src/yuki/model_runtime/connections.py)，不能沿用缺配置时的启动假设。
+
+[运行时](../../src/yuki/memory/embedding/runtime.py)支持两种 dense 连接。[Qwen DashScope](../../src/yuki/memory/embedding/qwen.py) 限 1024 维。[OpenAI 兼容连接](../../src/yuki/memory/embedding/openai_compatible.py) 发送配置的正整数 `dimensions` 并校验返回向量，实际可用维度取决于端点与模型。
 查询缓存只存在于 Bot 进程内，重启即清空；TTL 和容量是启动配置，不影响数据库 schema。
 
 普通 reconcile 按内部 fact ID 做 128 条 keyset 页，集合连接当前 profile 的任务与向量；已有
@@ -130,11 +128,11 @@ updated_at 和 attempts，仅成功 CAS 的结果发布元数据及 Vec1 值。V
 ## 运维命令
 
 ```text
-/ai memory embedding status
-/ai memory embedding doctor
-/ai memory embedding retry
-/ai memory embedding rebuild
-/ai memory embedding purge-old
+/ai admin memory embedding status
+/ai admin memory embedding doctor
+/ai admin memory embedding retry
+/ai admin memory embedding rebuild
+/ai admin memory embedding purge-old
 ```
 
 - `status`：查看开关、当前 profile、覆盖率和任务计数。

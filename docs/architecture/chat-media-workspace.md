@@ -8,9 +8,9 @@
 文件语义；不再提供 `workspace_list/read/write/search/patch/mkdir/move/delete`，也不保留
 旧 artifact 的公开目录、分页文本读取和删除兼容接口。终端操作不要求工作区版本或 CAS。
 
-模型侧只保留 `view_file` 选读媒体（来源三选一：path 可带 device、artifact_id、event_id 加
+模型侧用 [`view_file`](../../src/yuki/workspace/tools.py) 选读媒体，用 `copy_file` 复制文件（来源三选一：path 可带 device、artifact_id、event_id 加
 attachment）。文字、图片、文件与表情统一通过 `send` 发送；文件传单个
-`file={path 或 artifact_id, device?, name?}`，图片默认显示为聊天图片，`as_file=true` 或非图片时按
+`file={"path":"/workspace/result.png"}` 或 `file={"artifact_id":"…"}`。`name` 可选，`device` 只搭配 `path`。`as_file` 放在 `file` 外层。图片默认显示为聊天图片，`as_file=true` 或非图片时按
 文件发送（QQ 群走 `upload_group_file`，私聊走 `send_private_msg` 的 `file` 段）；程序内部冻结不可变 artifact 后沿原
 Social 出口交付。没有独立发布或发文件的模型工具，也没有旧发送别名。
 终端后来改写或删除原文件，不改变已经发布的快照与投递回执。发布与普通 artifact 读回
@@ -85,8 +85,7 @@ SQLite writer。没有 `image_input` 时如实报告未读，不暗中调用 Qwe
 
 私有 `PreparedMediaData` / `ToolExecutionResult.images` 将像素与小型 JSON 回执分开。Runner
 先按原工具调用顺序配对本批全部文字回执，再追加含原 call_id 的 Host 媒体观察，交给原固定
-主模型继续。承载图片的 `user` 是协议角色，不新增真人消息、账本事件或用户授权。工具
-缓存、同批别名和恢复携带原不可变媒体；公开文字回执、普通历史和展示不包含 Base64。
+主模型继续。承载图片的 `user` 是协议角色，不新增真人消息、账本事件或用户授权。恢复同一调用时沿原回执取不可变媒体。新调用重新检查实际来源，不能借另一调用的同参结果跳过检查。公开文字回执、普通历史和展示不包含 Base64。
 长循环中超出帧/字节上限的最旧观察在每次请求组装时改为带 call_id 与句柄或路径的文字，
 见[结果预算](tool-results.md#工具图像与长循环)。
 
@@ -100,14 +99,13 @@ WebP、GIF；其他格式或损坏文件返回 `unsupported_format`／`corrupt_i
 
 共享媒体不受本轮 Conversation、generation 或 floor 限制。上下文来源检查只核实际聊天输入，不因附图而把另一会话的事件变成本轮历史依赖。Work journal 保存选中图片、原 call_id 与顺序，工具回执已落地而 paired 检查点未落地时按原回执恢复，不重新下载、搜索或执行已确认效果。原生续跑按本次请求实际携带的帧数，从新到旧匹配工具观察，固定输入单独核对。多处像素相同时，裁掉的旧观察不再参与检查，保留的每处来源仍须有效。普通下一轮不自动带入旧图，私有检查点只用于原执行恢复。
 
-获准工具图片 使用同一纯准备器进入原生输入，工具图片归入原
+获准工具图片使用同一纯准备器进入原生输入，工具图片归入原
 读取授权的私有 artifact。`read_result` 对图片 Artifact 自动返回像素；`structure=true` 只返回图片 manifest。来源权限、owner、generation、有效期和字节完整性在读取前后及派发前
 复核，不把任意 URL 当成可读取文件。插件自己拥有的媒体 handle 不因此开放跨插件读取；
 SDK `vision.analyze_current_media` 是另一个明确授予 `VISION_ANALYZE` 的辅助合同。
 它按实际原件内容 hash、问题和模型配置复用观察；同一事件编辑换图后读取新原件，同图不重复购买分析。
 插件工具本次显式返回 `PluginResult/ToolResult.media_artifacts` 才接入主模型；普通插件媒体句柄不自动附图。Host 保留实际插件、manifest revision、原工具与 TTL/hash，
-派发前重验当前批准、精确委托及原文件；归档副本不延长授权。该桥接已完成本地定向测试，
-真实 API 与生产验收另记。
+派发前重验当前批准、精确委托及原文件；归档副本不延长授权。
 
 Bot 与 sandbox Manager 的媒体读取实现须配套更新。来源、文件版本、GIF、采帧与
 原生请求配对可离线核验；实际 Provider 图片能力、端到端速度和 QQ 自然流量分别验收。
@@ -158,7 +156,7 @@ python /opt/yuki-runtime/sticker_index.py --workspace /workspace search --platfo
 
 重复原生表情先核原事件与附件来源，再按已发表原件哈希查询当前图库；已有有效原图与编目时复用资料，不再次读取、解析缓存原件或请求描述。首次收藏才读取原件、核实际哈希并直接复制；原生贴纸标记可补到已有普通图片资料，原标签和描述保持。首次收藏的可选描述是一次付费视觉调用，走 VisionService 的同一排队、全局并发和发送者按人/按群限流，原件或预览按 `vision_max_download_bytes` 有上限地读取并核哈希；被限流、排队拒绝或超过读取上限的表情照常收藏、不带描述，之后不补买（#762）。Manager 的显式媒体读取同次读取核内容版本与文件变化，不预先完整扫描一遍原件。
 
-`send.sticker`（`{goal, emotion?}`）表示可选配图意图。图文的配图输入与首条正文发送 claim 在同一短事务保存原来源，后台沿原文本回执等待正文派发结束，再选图、publish 和发送图片；Main 不等待选图或发图，正文后也不另开接纳写事务。正文的明确失败或未知不会删除配图意图；分段后续预检退出沿原父回执记录实际停止，不把未派发子项伪装成已发送。纯配图返回接纳事实，不能冒充已投递。图片沿原 Social 服务使用独立稳定派生键与不可变 artifact，发送结果只认原 Social 回执，不追加进已开始的正文分段计划。普通 Main/Work 完成不撤销已接纳配图，真实取消、换代和撤权在原 claim 边界处理；已 claim 中断保留未知，不自动重发。公共图片记录仅有表情标记和短 tags，长描述不进入公共历史或自动摘要。恢复与 Work 效果查询复用原 Social 实际分步回执，父 PREPARED 不否认已成功子项；已派发或未知不因图库或 Manager 失效而重发。纯图提及/引用交给原图片计划，有正文时仅正文提醒一次。
+`send.sticker`（`{goal, emotion?}`）表示可选配图意图。图文的配图输入与首条正文发送 claim 在同一短事务保存原来源，[后台任务](../../src/yuki/emoji/delivery.py)可先选图并冻结文件，发图前再核正文是否已结束派发；Main 不等待选图或发图，正文后也不另开接纳写事务。正文的明确失败或未知不会删除配图意图；分段后续预检退出沿原父回执记录实际停止，不把未派发子项伪装成已发送。纯配图返回接纳事实，不能冒充已投递。图片沿原 Social 服务使用独立稳定派生键与不可变 artifact，发送结果只认原 Social 回执，不追加进已开始的正文分段计划。普通 Main/Work 完成不撤销已接纳配图，真实取消、换代和撤权在原 claim 边界处理；已 claim 中断保留未知，不自动重发。公共图片记录仅有表情标记和短 tags，长描述不进入公共历史或自动摘要。恢复与 Work 效果查询复用原 Social 实际分步回执，父 PREPARED 不否认已成功子项；已派发或未知不因图库或 Manager 失效而重发。纯图提及/引用交给原图片计划，有正文时仅正文提醒一次。
 
 普通聊天的图文与纯配图都不要求先登记 Work。工具结果采集中的空 Work ID 只表示没有任务，不参与任务取消检查或 Work 效果绑定；配图仍保存原 Social 意图与发送回执。存在真实 Work 时保留原任务身份、效果归属及实际取消事实。
 
@@ -174,14 +172,14 @@ python /opt/yuki-runtime/sticker_index.py --workspace /workspace search --platfo
 私有恢复媒体按原 Work 的配额、引用和备份合同保存，不据此取得再次发送资格。
 Genie 出站 record 构造已退出；历史 record、真实转写和已接受回执继续按原来源读取。
 
-自动化 TaskSpec 到期激活共同 Main，发送仍用 `send` 和原 canonical Social 路由。模型需要表情时使用同一工具的结构化参数。选图和原件快照可以在第一段正文提交后开始，图片发送仍等正文派发结束。App 本地成功是同一事务里的事件和回执；飞书资源上传失败且尚未调用消息接口记为未发，进入消息接口后的超时仍是未知。语音合成与出站录音已退役，入站 ASR 和历史 record 继续读取。历史终态脚本和回执只读保留，不猜测或重发外部效果。自动化主 Agent 的 OneBot 辅助网关禁止直接 `send_*` 和 `upload_*`。插件通知仍走插件自身的持久 outbox 和授权传输；本地账本不要求外部消息号，已发送的 outbox 记下真实 event。
+自动化 TaskSpec 到期激活共同 Main，发送仍用 `send` 和原 canonical Social 路由。模型需要表情时使用同一工具的结构化参数。配图遵循[同一发送时序](#共享表情目录与后台配图)。App 本地成功是同一事务里的事件和回执；飞书资源上传失败且尚未调用消息接口记为未发，进入消息接口后的超时仍是未知。语音合成与出站录音已退役，入站 ASR 和历史 record 继续读取。历史终态脚本和回执只读保留，不猜测或重发外部效果。自动化主 Agent 的 OneBot 辅助网关禁止直接 `send_*` 和 `upload_*`。插件通知仍走插件自身的持久 outbox 和授权传输；本地账本不要求外部消息号，已发送的 outbox 记下真实 event。
 
 
 ## 本机设备文件
 
 `view_file`、`send(file)` 与 `copy_file` 的 `device` 一律表示**源**文件所属电脑；`copy_file` 的目标电脑另用 `to_device`，来源可以是附件、环境 `path`、`artifact_id`，或带 `device` 的本人电脑 `path`；四种来源都可写入 Yuki 环境或任一本人电脑。不传继续使用 Yuki 自己的环境。本机读取保所选原文件句柄/版本、内容 hash 和内部传输 ID，64KiB 分片只穿过同一 WSS，不写入模型文本。媒体读取沿原尺寸预算，发送成果不借此限定普通文件大小。模型参数在工具边界翻成服务层 `WorkspaceService.copy_file` 的参数。
 
-写入本人电脑时，`transfer_id` 就是原调用的 invocation key。先查 Connector 的原传输回执：成功原样返回、不读源；从未记录才读源；其余一律保持未知，不重传。读源时三种来源在上传前都已知 size 与 sha256：`path` 经 Manager `files_read` 流（Manager 先取快照再发头部，Bot 不落临时文件，按头部 size 读满，短读报 `source_stream_incomplete`；Manager 未回头部即断开报 `source_file_unavailable`）；`artifact_id` 按 ID 打开不可变 blob（可变旧 artifact 报 `artifact_not_immutable`，与 `send(artifact_id)` 同一条件）；附件沿原事件与序号读取缓存原件。Connector 末片核整文件 sha256 后才替换目标。未确认的写入返回 `status: unknown`，附源 sha256 并说明目标目录可能残留 `.yuki-transfer-*.part`。`path` 来源只接受 `/workspace` 下的普通文件，符号链接与硬链接被 Manager 拒绝。带 `device` 的 `path` 经同一设备文件桥读取：先 stat 拿到所选版本的 size 与 sha256，再按 64 KiB 原分片读取，Bot 不落临时文件、不另算整文件哈希，结束后 release；源在途中改变时 Connector 报 `file_changed`。
+写入本人电脑时，`transfer_id` 就是原调用的 invocation key。先查 Connector 的原传输回执：成功原样返回、不读源；从未记录才读源；其余一律保持未知，不重传。读源时各类来源在上传前都已知 size 与 sha256：`path` 经 Manager `files_read` 流（Manager 先取快照再发头部，Bot 不落临时文件，按头部 size 读满，短读报 `source_stream_incomplete`；Manager 未回头部即断开报 `source_file_unavailable`）；`artifact_id` 按 ID 打开不可变 blob（可变旧 artifact 报 `artifact_not_immutable`，与 `send(artifact_id)` 同一条件）；附件沿原事件与序号读取缓存原件。Connector 末片核整文件 sha256 后才替换目标。未确认的写入返回 `status: unknown`，附源 sha256 并说明目标目录可能残留 `.yuki-transfer-*.part`。此处经 Manager `files_read` 读取的环境 `path` 只接受 `/workspace` 下的普通文件，符号链接与硬链接被 Manager 拒绝。带 `device` 的 `path` 经同一设备文件桥读取：先 stat 拿到所选版本的 size 与 sha256，再按 64 KiB 原分片读取，Bot 不落临时文件、不另算整文件哈希，结束后 release；源在途中改变时 Connector 报 `file_changed`。
 
 `artifact_id` 与本人电脑文件写入 Yuki 环境时，Manager 请求 ID 同样是原调用的 invocation key，`source_key` 为 `artifact:<id>` 或 `device:<设备>:<path>`。先查 Manager 原回执（`workspace_copy_result`）：有记录原样返回、不读源；从未记录才读源。Bot 随后向 Manager 私有流 `workspace_write` 声明 destination、source_key、size 与 sha256：Manager 在读第一个字节前把该请求持久为未知，再回 `ready`；同 ID 已有回执时直接回原回执、不收字节，同 ID 不同参数报 `idempotency_conflict`。Manager 把收到的字节写入目标目录的 `.yuki-write-*` 临时文件，核整文件 sha256 后原子替换（不符报 `version_conflict`，目标不变），写入结果更新原回执。Bot 中途停止推送时 Manager 记 `source_stream_incomplete` 并删除临时文件；Manager 在接收途中重启时原回执保持未知（`file_mutation_unknown_read_current_version`），目标目录可能残留 `.yuki-write-*`，由模型在环境终端核对后以新调用重传，不盲目重跑。目标在 `/workspace` 之外、目标是已有目录等早期失败也先收完声明的字节再回答，Bot 读到的是确定失败而不是断流。父目录自动创建，已有文件被覆盖。
 

@@ -1,6 +1,6 @@
 # #448 实施与交付记录（2026-10-22）
 
-任务书：[聊天记录检索增强](../architecture/Yuki-448聊天记录检索增强任务书-2026-10-16.md)。
+任务书：[聊天记录检索增强](../history/2026-10/Yuki-448聊天记录检索增强任务书-2026-10-16.md)。
 基线 main `62bbacec`，最终任务书 `8e3721de`；实现分支 `codex/issue-448-chat-history`，独立工作树。
 
 产品已提交 `1b3a8987425aa4231994d1257bddf60496ec0d92`，五轮严格复审及本地验证已完成，
@@ -60,7 +60,7 @@ D12：旧数量帽、双声明及整行 SELECT * 断言迁为真实行为/原字
 | A08–A13、A28/A31/A32 | literal matcher、真实 FTS 与 repository；负 offset/Z/+08/无 offset、微秒半开端点 |
 | A14–A19、A24/A30/A35–A37 | repository、history interfaces、ClientViews；实时 ASR/keeper/floor、远隔邻文、稳定附件、ACP 成功出站、60 条页和删除尾锚续查 |
 | A20–A23、A26/A33/A42/A46 | search index、result sources、真实 Code run/resume、原 operation 锚、tool audit、原 paid/effect 与 Artifact 组 |
-| A27/A38/A39/A41/A43 | [完整运行时实验](../architecture/experiments/chat-history-448-2026-10-22/README.md)及取消/无 DML 行为测试；明确 FTS 内部工作与长文本调度限制 |
+| A27/A38/A39/A41/A43 | [完整运行时实验](../history/experiments/chat-history-448-2026-10-22/README.md)及取消/无 DML 行为测试；明确 FTS 内部工作与长文本调度限制 |
 | A29/A40 | 0145 冻结迁移、中断回归、实际快照升级和 DDL 保真审查 |
 
 ## 验证结果
@@ -70,7 +70,7 @@ D12：旧数量帽、双声明及整行 SELECT * 断言迁为真实行为/原字
 - 集成全量初跑：736 passed、3 failed（同一 observed_at 原因），修复后的涉及组 16 passed。新真实 Code 源链另为 5 passed，3 个真实 native worker 参数留原 CI native 作业执行；普通模拟引擎不冒充真实 native 验收。
 - Memory 相关 59、另 7 文件 50，来源/效果/原 audit 25，以及迁移 13、API 19、接口/Client 26 等均为定向组，计数重叠不相加。原 50 失败复跑的覆盖以独立 XML 为准。
 - direct 完整 Docker 镜像构建通过，SQLite contentless-delete 能力及 OpenCC t2s 实跑通过；标签 `yuki:448-preflight` 明确为未提交验证镜像，没有发布或上线。
-- 生产库只读快照 108,419 个事件，从 0143 升至 0145。9 类原字段行哈希逐项不变，integrity=ok、FK=[]；103,559 个索引事件、原生序列 114,063，12 个真实原文定点字面查询通过。FTS 页约 33.14 MiB。摘要见[快照演练数据](../architecture/experiments/chat-history-448-2026-10-22/migration_validation_results.json)。
+- 生产库只读快照 108,419 个事件，从 0143 升至 0145。9 类原字段行哈希逐项不变，integrity=ok、FK=[]；103,559 个索引事件、原生序列 114,063，12 个真实原文定点字面查询通过。FTS 页约 33.14 MiB。摘要见[快照演练数据](../history/experiments/chat-history-448-2026-10-22/migration_validation_results.json)。
 - 升级在原生产镜像加新源码/OpenCC 的无网络隔离容器执行，未挂活动业务库。DDL 独立对照：565 对象中 554 完全不变，剩余全为计划内差异；全部原 FK/索引/CHECK 与非旧 FTS 触发器保留。大表 dbstat LIKE 统计在已完成保真校验后停止，改按实际 FTS shadow 表定点统计。
 
 查询最坏成本、长文本的持锁与 GIL 间隔均按实测记录，没有用长度帽或空中间页伪装提速。实验不是线上缓存命中率或自然平台延迟的证据。

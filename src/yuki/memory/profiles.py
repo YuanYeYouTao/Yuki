@@ -1,6 +1,6 @@
 """Person profiles (layered memory P4, #227): storage, versions, member lists, eligibility.
 
-Contract: docs/architecture/Yuki-记忆分层P4人物画像任务书-2026-11-22.md §4-§7. Each person
+Design history: docs/history/2026-11/Yuki-记忆分层P4人物画像任务书-2026-11-22.md §4-§7. Each person
 root has at most one public and one private profile. The current entries live only
 in the version row the profile points at; versions are appended and never
 rewritten. Forgetting a person deletes whole profiles of the affected persons

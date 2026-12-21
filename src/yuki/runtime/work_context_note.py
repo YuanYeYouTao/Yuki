@@ -38,7 +38,7 @@ class ContextNote(BaseModel):
 
 
 async def validate_note(  # noqa: C901, PLR0912
-    control: WorkControl, value: Any
+    control: WorkControl, value: Any, *, goal: str | None = None
 ) -> tuple[dict[str, Any], tuple[str, ...], int, int, ArtifactAccess | None]:
     note = ContextNote.model_validate(value).model_dump()
     refs: set[str] = set()
@@ -86,7 +86,7 @@ async def validate_note(  # noqa: C901, PLR0912
             or 0
         )
         for ref in sorted(refs):
-            if ref == "goal":
+            if ref == "goal" and (goal or control.current["goal"]):
                 continue
             kind, _, key = ref.partition(":")
             valid: Any = None

@@ -1,7 +1,7 @@
 # SQLite统一写入实施记录
 
 源码起点：`c2ce7da66ab54efe192993b9615df48266a62137`。分支
-`codex/sqlite-writer-runtime-20261023`。完整范围认[任务书](../architecture/Yuki-SQLite统一写入与短事务重构任务书-2026-10-22.md)。
+`codex/sqlite-writer-runtime-20261023`。完整范围认[任务书](../history/2026-10/Yuki-SQLite统一写入与短事务重构任务书-2026-10-22.md)。
 
 状态：SQLite 产品实现与 R1/R2/R3 全范围复审完成，该阶段冻结快照为 `d23a487d`。
 该快照全仓 Ruff、mypy 与依赖锁检查通过；44 轮性能确认与真实 512 MiB 对照已完成。

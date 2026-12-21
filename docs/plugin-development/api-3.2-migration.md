@@ -45,5 +45,5 @@ send schema 为 2，Automation 的对应 Action 显式携带其 schema。旧脚�
 语音专属表、WAV 和参考资料有真实执行事实，须在停写一致快照中核引用并保存私有冷备，
 再执行目标迁移。文件/volume 清理需要精确归属与使用者清单，不删除普通音频或共享 artifact。
 
-完整范围与恢复状态矩阵见 [移除任务书](../architecture/genie-speech-output-removal-taskbook-2026-10-07.md)。
+完整范围与恢复状态矩阵见 [移除任务书](../history/2026-10/genie-speech-output-removal-taskbook-2026-10-07.md)。
 适配、测试、合并、发布和上线分别记录；本文不是已部署证明。

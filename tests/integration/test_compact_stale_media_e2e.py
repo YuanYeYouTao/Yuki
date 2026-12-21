@@ -1,7 +1,7 @@
 """An old tool image whose source first fails at the execution-compact dispatch (#894, #877).
 
 Failure cases, written before the test (T4–T6 in
-docs/architecture/experiments/agent-os-2026-12-17/b/plan.md):
+docs/history/experiments/agent-os-2026-12-17/b/plan.md):
 
 * T4 the viewed file is deleted, and the first request that rechecks it is the execution
   compaction bought at the soft trigger: the turn fails, the compaction or the next normal

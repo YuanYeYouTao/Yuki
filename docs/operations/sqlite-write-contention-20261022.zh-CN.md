@@ -141,6 +141,6 @@
 
 后续排查重点是：补齐九条自省状态更新的具体调用来源与最终结果，缩短已观察到的 writer 占用，并在同一时间窗口关联失败操作、候选 holder 和最终业务回执。
 
-后续统一架构设计见 [SQLite 统一写入与短事务重构任务书](../architecture/Yuki-SQLite统一写入与短事务重构任务书-2026-10-22.md)。这份任务书尚未实施，不以自省调度修复代替 writer 重构。
+后续统一架构设计见 [SQLite 统一写入与短事务重构任务书](../history/2026-10/Yuki-SQLite统一写入与短事务重构任务书-2026-10-22.md)。这份任务书尚未实施，不以自省调度修复代替 writer 重构。
 
 事务与恢复要求见[开发架构约束 §6](../architecture/development-contract.md#6-sqlite-与诊断)；自省的原 run、预算及检查点合同见 [Self Reflection](../architecture/self-reflection.md)。
