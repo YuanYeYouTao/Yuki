@@ -333,9 +333,15 @@ async def test_grant_revocation_filters_both_details_and_directory(bridge):
             parent = control.current["id"]
             child, op = await _delegate(bridge, control, grant["id"])
             await device.event(op.id, "progress", report("shared"))
+            await device.event(op.id, "progress", {"acp_preview": {"text": "visible preview"}})
             previous = await tasks(control, id=child)
+            assert previous["latest_preview"]["text"] == "visible preview"
             await shares.revoke(bridge.actor, grant["id"], str(uuid4()), stop=False)
             await device.event(op.id, "progress", report("withheld"))
+            await device.event(op.id, "progress", {"acp_preview": {"text": "withheld preview"}})
+            await device.event(
+                op.id, "progress", {"acp_message": {"message_id": "later", "text": "withheld"}}
+            )
             current = await tasks(control, id=child)
             [listed] = (await tasks(control, parent=parent, status="all"))["tasks"]
             history = await tasks(control, id=child, view="messages")
@@ -353,6 +359,7 @@ async def test_grant_revocation_filters_both_details_and_directory(bridge):
             assert row["id"] == child and "recent_messages" not in row
             detail = await tasks(owner, id=child, view="messages")
             assert "recent_messages" not in detail
+            assert "latest_preview" not in detail and "latest_preview" not in row
             write(
                 "share",
                 {

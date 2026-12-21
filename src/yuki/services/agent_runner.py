@@ -16,6 +16,7 @@ from yuki.capabilities.coordinator import (
     CoordinatedToolBackend,
     CoordinatedToolResult,
     ToolInvocationCoordinator,
+    refusal_evidence,
 )
 from yuki.capabilities.invocation import Invocation, direct_invocations
 from yuki.capabilities.media import result_images
@@ -35,6 +36,7 @@ from yuki.domain.messages import (
     ToolFunction,
 )
 from yuki.execution_trace.recorder import trace_span
+from yuki.execution_trace.tool_disposition import record_tool_disposition
 from yuki.llm.base import (
     LLMError,
 )
@@ -99,6 +101,24 @@ def _undeclared(name: str) -> str:
             "message": f"没有名为 {name} 的工具；只调用当前声明的工具。",
         },
         ensure_ascii=False,
+    )
+
+
+async def observe_tool_completion(
+    call: ToolCall,
+    fact: dict[str, Any],
+    *,
+    reused: bool,
+    batch: CoordinatedToolResult | None = None,
+) -> None:
+    """Observe pairing, independently of budget charges or presentation text."""
+    business_span = (
+        batch is not None
+        and call.function.name not in WORK_CONTROL_NAMES
+        and (call.id in batch.outcomes or reused)
+    )
+    await record_tool_disposition(
+        call.id, call.function.name, fact, reused=reused, business_span=business_span
     )
 
 
@@ -505,8 +525,10 @@ class AgentRunner:
         for item in pending:
             call = ToolCall(item["id"], ToolFunction(item["name"], item["arguments"]))
             key = await session._pending_result_key(item, session.call_key(call.id))
+            coordinated = None
             if call.id in paired or not await session.pending_dispatch(item, key):
                 result, fact = await recorded(call, key)
+                reused = True
             else:
                 binding = session.declaration_key(call)
                 if prior and current.get(binding) != prior["declarations"].get(binding):
@@ -522,6 +544,9 @@ class AgentRunner:
                         },
                         ensure_ascii=False,
                     )
+                    await observe_tool_completion(
+                        call, refusal_evidence("tool_contract_changed"), reused=False
+                    )
                     results.append((call, result, False))
                     continue
                 coordinated = await self._execute_tool_batch(
@@ -534,6 +559,8 @@ class AgentRunner:
                 )
                 result = coordinated.calls[0][1]
                 fact = coordinated.evidence.get(call.id)
+                reused = call.id in coordinated.reused_ids
+            await observe_tool_completion(call, fact or {}, reused=reused, batch=coordinated)
             if fact is not None:
                 facts[call.id] = fact
                 if call.id not in paired:
@@ -636,7 +663,13 @@ class AgentRunner:
             result = json.dumps(
                 {"ok": False, "executed": False, "error": "duplicate_provider_call_id"}
             )
-            return CoordinatedToolResult(tuple((call, result, False) for call in calls), 0)
+            return CoordinatedToolResult(
+                tuple((call, result, False) for call in calls),
+                0,
+                evidence={
+                    call.id: refusal_evidence("duplicate_provider_call_id") for call in calls
+                },
+            )
 
         if control is not None and control.accepted_ending() in {"failed", "cancelled"}:
             await save_response()
@@ -650,6 +683,7 @@ class AgentRunner:
                     for call in calls
                 ),
                 0,
+                evidence={call.id: refusal_evidence("work_control_closed") for call in calls},
             )
 
         if len(calls) > 1 and any(call.function.name in WORK_CONTROL_NAMES for call in calls):
@@ -659,7 +693,8 @@ class AgentRunner:
             mixed_calls: list[tuple[ToolCall, str, bool]] = []
             mixed_evidence: dict[str, dict[str, Any]] = {}
             mixed_outcomes: dict[str, ToolExecutionResult] = {}
-            mixed_executed = mixed_reused = index = 0
+            mixed_reused: set[str] = set()
+            mixed_executed = index = 0
             while index < len(calls):
                 end = index + 1
                 if calls[index].function.name not in WORK_CONTROL_NAMES:
@@ -679,23 +714,21 @@ class AgentRunner:
                 mixed_evidence.update(part_result.evidence)
                 mixed_outcomes.update(part_result.outcomes)
                 mixed_executed += part_result.executed_count
-                mixed_reused += part_result.reused_count
+                mixed_reused.update(part_result.reused_ids)
                 index = end
             return CoordinatedToolResult(
-                tuple(mixed_calls), mixed_executed, mixed_reused, mixed_evidence, mixed_outcomes
+                tuple(mixed_calls),
+                mixed_executed,
+                frozenset(mixed_reused),
+                mixed_evidence,
+                mixed_outcomes,
             )
 
-        def readonly_control(call: ToolCall) -> bool:
-            return call.function.name in READ_ONLY_CONTROLS
-
-        control_calls = [
-            call
-            for call in calls
-            if call.function.name in WORK_CONTROL_NAMES and not readonly_control(call)
-        ]
-        if control_calls:
-            await save_response()
+        if calls and calls[0].function.name in WORK_CONTROL_NAMES:
             call = calls[0]
+            readonly = call.function.name in READ_ONLY_CONTROLS
+            if not readonly:
+                await save_response()
             invocation = direct_invocations(
                 (call,),
                 runtime,
@@ -712,15 +745,17 @@ class AgentRunner:
                     tools,
                     runtime,
                     declared_names,
-                    runtime.work_control.session.call_key(call.id)
-                    if runtime.work_control is not None and runtime.work_control.session
-                    else f"{runtime.work_control.lease.owner}:{call.id}"
-                    if runtime.work_control is not None
-                    else call.id,
+                    session.call_key(call.id)
+                    if session is not None
+                    else call.id
+                    if readonly or control is None
+                    else f"{control.lease.owner}:{call.id}",
                     invocation,
                 )
             finally:
                 current_result_capture.reset(token)
+            if readonly:
+                await save_response()
             fact = captured_evidence(
                 capture,
                 tool=call.function.name,
@@ -728,44 +763,17 @@ class AgentRunner:
                 arguments=call.function.arguments,
             )
             return CoordinatedToolResult(
-                calls=((call, result, executed),),
+                calls=((call, result, executed and not readonly),),
                 # Lifecycle controls use the model and message budgets, not
                 # the caller's delegated business-tool execution allowance.
                 executed_count=0,
-                reused_count=0,
+                reused_ids=frozenset({call.id}) if capture.evidence is not None else frozenset(),
                 evidence={call.id: fact} if fact is not None else {},
             )
 
-        metadata_results: dict[str, str] = {}
-        for call in calls:
-            if readonly_control(call):
-                metadata_results[call.id], _ = await self._execute_control_call(
-                    call,
-                    tools,
-                    runtime,
-                    declared_names,
-                    session.call_key(call.id) if session is not None else call.id,
-                    direct_invocations(
-                        (call,),
-                        runtime,
-                        chain_id=chain_id,
-                        request_sequence=request_sequence,
-                        manifest_revision=runtime.manifest_revision
-                        or (self.main_contract.revision if self.main_contract is not None else ""),
-                    )[0],
-                )
-
-        if calls and len(metadata_results) == len(calls):
-            await save_response()
-            return CoordinatedToolResult(
-                tuple((call, metadata_results[call.id], False) for call in calls), 0
-            )
-
-        rejected_by_id: dict[str, str] = dict(metadata_results)
+        rejected_by_id: dict[str, str] = {}
         unique_calls: list[ToolCall] = []
         for call in calls:
-            if call.id in metadata_results:
-                continue
             if call.function.name not in declared_names:
                 rejected_by_id[call.id] = _undeclared(call.function.name)
                 continue
@@ -804,12 +812,13 @@ class AgentRunner:
                 )
             )
 
-        return CoordinatedToolResult(
+        return replace(
+            coordinated,
             calls=tuple(ordered),
-            executed_count=coordinated.executed_count,
-            reused_count=coordinated.reused_count,
-            evidence=coordinated.evidence,
-            outcomes=coordinated.outcomes,
+            evidence={
+                **coordinated.evidence,
+                **{identity: refusal_evidence("tool_not_declared") for identity in rejected_by_id},
+            },
         )
 
     @staticmethod

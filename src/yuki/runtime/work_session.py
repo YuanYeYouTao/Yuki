@@ -27,6 +27,7 @@ from yuki.domain.messages import (
     ToolFunction,
 )
 from yuki.execution_trace.phases import model_detail
+from yuki.execution_trace.tool_disposition import record_tool_disposition
 from yuki.llm.request_media import is_tool_media_observation
 from yuki.persistence.database import write_failure_committed, write_failure_retryable
 from yuki.runtime.effect_outcomes import (
@@ -368,6 +369,7 @@ class WorkSession:
             }
             paired = self.paired_call_ids()
             recovered_results = []
+            recovered_calls = []
             for call in value["pending"]:
                 key = await self._pending_result_key(call, self.call_key(call["id"]))
                 if self.pending or (
@@ -391,15 +393,20 @@ class WorkSession:
                     raise JournalUnavailable("original_effect_evidence_missing")
                 if call["id"] not in paired:
                     self.transcript.append_result(call["id"], result)
+                    recovered_calls.append((call["id"], call["name"], capture.evidence))
                 recovered_results.append((call["id"], result))
                 recovered_evidence = dict(capture.evidence)
                 recovered_evidence.setdefault("tool", call["name"])
                 recovered_evidence["effect_key"] = key
                 control.observe_evidence(recovered_evidence)
             if self.pending:
+                # The runner observes the entire batch, including the prefix
+                # already paired above. Only fully settled batches finish here.
                 self.pending = list(value["pending"])
             else:
                 self.transcript.append_tool_media(tuple(recovered_results))
+                for identity, name, fact in recovered_calls:
+                    await record_tool_disposition(identity, name, fact, reused=True)
             if self.pending or self.progress.get("provider_pause_replay"):
                 # Original calls and provider continuations keep the exact
                 # input selection. Dispatch still checks current dispositions.
