@@ -653,8 +653,7 @@ class WorkSession:
             {
                 "open_inputs": open_inputs,
                 "open_inputs_instruction": (
-                    "这些前台插话尚未归属，按 event_id 分别处理。"
-                    "同组补充可用 manage_task(update, event_ids) 一并采纳。"
+                    "这些是工作中收到、上一轮没来得及处理的本人消息。"
                     + self.control.interjection_guidance
                 ),
             }
@@ -722,7 +721,7 @@ class WorkSession:
             for row in rows:
                 images = await self.control.repository.input_images(dict(row))
                 if images:
-                    label = "前台插话" if row["id"] in open_media else "原要求"
+                    label = "新消息" if row["id"] in open_media else "原要求"
                     self.transcript.append(
                         ChatMessage(
                             "user",
@@ -804,7 +803,7 @@ class WorkSession:
                             inputs.c.kind == "message",
                             or_(
                                 self.control.repository._business_input_clause(),
-                                inputs.c.disposition == "open",
+                                inputs.c.disposition.in_(("open", "closed", "sending", "answered")),
                             ),
                             inputs.c.id > after_id,
                             func.json_extract(inputs.c.payload_json, "$.signal").is_(None),
@@ -827,6 +826,8 @@ class WorkSession:
                 item["open"] = True
             else:
                 item["source_key"] = row["source_key"]
+                if row["disposition"] == "answered":
+                    item["answered"] = True
             # One event can carry several instructions. Its appearance in
             # public history does not convey this Work's explicit assignment.
             if payload.get("origin") == "work_reply" and item["text"] != payload.get("source_text"):

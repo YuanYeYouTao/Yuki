@@ -227,8 +227,12 @@ class SubagentExecution:
                         group_id = recovered.external_target_id
                     else:
                         group_id = original.group_id if original is not None else None
+                    # A SELF scene names no person; its actor carries the authority.
+                    person_id = (
+                        None if source.principal_kind == "self" else recovered.actor_person_id
+                    )
                     config = await self.services.runtime_config.snapshot(
-                        user_id=recovered.actor_person_id, group_id=recovered.target_space_id
+                        user_id=person_id, group_id=recovered.target_space_id
                     )
                     inbound = (
                         recovered.inbound(original)
@@ -248,16 +252,14 @@ class SubagentExecution:
                             autonomous=recovered.origin == "autonomous_group",
                         )
                     actor = (
-                        recovered.actor(identity)
-                        if isinstance(recovered, (SelfTaskSource, AutomationTaskSource))
-                        else None
+                        None
+                        if isinstance(recovered, MessageTaskSource)
+                        else recovered.actor(identity)
                     )
-                    actor_is_superuser = getattr(recovered, "actor_is_superuser", False)
-                    if isinstance(recovered, MessageTaskSource):
-                        async with self.repository.database.read_session() as session:
-                            actor_is_superuser = await person_is_superuser(
-                                session, recovered.actor_person_id
-                            )
+                    async with self.repository.database.read_session() as session:
+                        actor_is_superuser = await person_is_superuser(
+                            session, recovered.actor_person_id
+                        )
                     delegated = source if isinstance(source, PluginInvocationWorkSource) else None
                     host: Any = None
                     memory_scopes = None
@@ -293,7 +295,7 @@ class SubagentExecution:
                         ).with_work(identity),
                         memory_session=memory,
                         conversation_id=recovered.conversation_id,
-                        person_id=recovered.actor_person_id,
+                        person_id=person_id,
                         space_id=recovered.target_space_id,
                         scope_type=ScopeType.GROUP
                         if recovered.target_space_id
@@ -315,7 +317,7 @@ class SubagentExecution:
                             presence_id=recovered.presence_id,
                             conversation_id=recovered.conversation_id,
                         ),
-                        read_target_id=(recovered.target_space_id or recovered.actor_person_id)
+                        read_target_id=(recovered.target_space_id or person_id)
                         if delegated is not None
                         else None,
                         target_presence_id=recovered.presence_id,

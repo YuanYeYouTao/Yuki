@@ -370,11 +370,7 @@ async def _check_followup(env, session, original, followup, case, answer):
     after = await settled(env, selected, followup)
     owner = before["work"]["work_id"]
     assert after["works"] == [] and after["work"] is None
-    assert after["input_disposition"] == ("adopted" if answer else "withdrawn")
-    if answer:
-        assert after["adopted_work"]["work_id"] == owner
-    else:
-        assert after.get("adopted_work") is None
+    assert after["input_disposition"] == ("closed" if answer else "withdrawn")
     response = await env.http.get(
         f"/client/v1/works/{owner}",
         headers={**bearer(env.device["token"]), "X-Yuki-Conversation": session.session_id},
@@ -382,7 +378,7 @@ async def _check_followup(env, session, original, followup, case, answer):
     response.raise_for_status()
     deliveries = response.json()["data"]["results"]
     assert len(deliveries) == (2 if answer else 1)
-    assert before["result_event_ids"] == [deliveries[0]["event_id"]]
+    assert before["result_event_ids"] == [item["event_id"] for item in deliveries]
     assert after["result_event_ids"] == ([deliveries[1]["event_id"]] if answer else [])
     if answer:
         assert deliveries[1]["text"] == answer
@@ -468,7 +464,6 @@ async def test_standard_stdio_answer_resumes_original_work_and_controls_its_outp
             else:
                 env.provider._responder = scripted(
                     [
-                        ("manage_task", {"action": "update", "event_id": continuation["event_id"]}),
                         ("send", {"text": "Taipei result"}),
                         ("manage_task", {"action": "finish", "result": "City task completed"}),
                     ]
@@ -571,11 +566,9 @@ async def test_standard_stdio_answer_keeps_original_work_across_cold_runtime(
                     assert continuation["work"] is None
                     assert continuation["input_disposition"] == "open"
                     assert continuation["result_event_ids"] == []
-                    event = continuation["event_id"]
                     provider._responder = scripted(
                         [
-                            ("manage_task", {"action": "update", "event_id": event}),
-                            ("send", {"text": "Taipei result after restart", "reply_to": event}),
+                            ("send", {"text": "Taipei result after restart"}),
                             (
                                 "manage_task",
                                 {"action": "finish", "result": "Original city task completed"},
@@ -606,8 +599,8 @@ async def test_standard_stdio_answer_keeps_original_work_across_cold_runtime(
                     assert (await asyncio.wait_for(pending, 5)).stop_reason == "end_turn"
                     completed = await repository.get(original["id"])
                     assert completed["id"] == original["id"] and completed["state"] == "completed"
-                    assert completed["model_requests"] == original["model_requests"] + 3
-                    assert len(provider.requests) == len(env.provider.requests) == 3
+                    assert completed["model_requests"] == original["model_requests"] + 2
+                    assert len(provider.requests) == 2 and len(env.provider.requests) == 3
                     assert [update.content.text for _, update in second_peer.updates] == [
                         "Taipei result after restart"
                     ]
@@ -637,7 +630,7 @@ async def test_standard_stdio_answer_keeps_original_work_across_cold_runtime(
                         prompt=[text("Use Taipei after restart")],
                         **{"yuki.requestId": second_id},
                     )
-                    assert repeated.stop_reason == "end_turn" and len(provider.requests) == 3
+                    assert repeated.stop_reason == "end_turn" and len(provider.requests) == 2
     finally:
         assert not await restored.lifecycle._close_entries(restored.lifecycle._entries)
 

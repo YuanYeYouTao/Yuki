@@ -485,7 +485,10 @@ async def test_original_wait_prepares_voice_and_memory_before_publication(
         assert json.loads(payload["text"])["wait_id"] == registered["id"]
         selected = await control.take_inputs("voice-signal")
         if mention:
-            assert VOICE_REQUIREMENT not in selected[0].content
+            # No public history shows this observer the request, so its signal quotes it.
+            (shown,) = json.loads(selected[0].content.split("\n", 1)[1])["requests"]
+            assert shown["event_id"] == event.id and VOICE_REQUIREMENT in shown["text"]
+            assert shown["handling"] == "由它自己的对话处理，尚未登记任务"
             (request,) = provider.requests
             submitted = "\n".join(item.content or "" for item in request.messages)
         else:

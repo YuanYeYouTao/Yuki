@@ -325,7 +325,6 @@ class RequestReceipt(PublicProjection):
     work: LinkedWork | None = None
     works: list[LinkedWork] | None = None
     input_disposition: str | None = None
-    adopted_work: LinkedWork | None = None
     result_event_ids: list[int] | None = None
 
 

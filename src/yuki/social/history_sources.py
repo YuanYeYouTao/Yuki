@@ -55,6 +55,14 @@ def history_delivery_predicates(acp_conversation_ids: tuple[str, ...]) -> tuple[
     )
 
 
+def notification_without_recipient(runtime: Any) -> bool:
+    """A group notification reads only the Conversation it was published to."""
+    return (
+        getattr(runtime, "origin", None) == "plugin_background"
+        and getattr(runtime, "actor_context", None) is None
+    )
+
+
 async def history_source_statement(  # noqa: C901, PLR0912
     session: AsyncSession,
     *,
@@ -159,14 +167,20 @@ async def history_source_statement(  # noqa: C901, PLR0912
         granted = getattr(runtime, "read_scope", None)
         if granted is not None and granted.conversation_id:
             statement = statement.where(entry.id == granted.conversation_id)
-    elif contact_entries and context.origin == "plugin_background" and target and target.person_id:
+    elif (
+        contact_entries
+        and context.origin == "plugin_background"
+        and context.actor is None
+        and target
+        and target.person_id
+    ):
         # Only current private entry metadata. History reads stay on the source conversation.
         statement = statement.where(
             entry.kind == "private",
             personal.status == "active",
             person_family_condition(personal.person_id, str(target.person_id)),
         )
-    elif runtime is not None and getattr(runtime, "origin", None) == "plugin_background":
+    elif notification_without_recipient(runtime):
         statement = statement.where(entry.id == context.conversation_id)
     if source is not None:
         if source.platform is not None:

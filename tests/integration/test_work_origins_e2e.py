@@ -254,11 +254,11 @@ async def test_interrupted_split_keeps_the_first_admission(
     }
 
 
-@pytest.mark.parametrize("case", ["separate", "ambiguous", "retry_update", "finish", "wait"])
-async def test_named_interjection(case, database, tmp_path, monkeypatch, results):
+@pytest.mark.parametrize("case", ["separate", "ambiguous", "finish", "wait"])
+async def test_named_interjection(case, database, tmp_path, results):
     """B is followed by C during the same live call.
 
-    Wrong source, lost post-crash adoption, natural completion of A by answering
+    Wrong source, a lost C, natural completion of A by answering
     a different request, and overriding an explicit finish/wait are independent
     failures. Only scripted model responses name the real event selected by the user.
     """
@@ -277,10 +277,6 @@ async def test_named_interjection(case, database, tmp_path, monkeypatch, results
             if case == "ambiguous":
                 args.pop("event_id")
             calls = [tool("manage_task", args, "second").tool_calls[0]]
-            if case == "retry_update":
-                calls.append(
-                    tool("manage_task", {"action": "update", "event_id": c}, "adopt").tool_calls[0]
-                )
             if case == "finish":
                 calls.append(
                     tool(
@@ -297,17 +293,6 @@ async def test_named_interjection(case, database, tmp_path, monkeypatch, results
 
     provider = scene.ScriptedProvider(respond, pauses={2})
     env, harness, chat, _ = await scene._private_scene(database, tmp_path, provider)
-    execute = chat.runtime.runner._execute_control_call
-    interrupted = False
-
-    async def stop(call, *args, **kwargs):
-        nonlocal interrupted
-        if call.id == "adopt" and not interrupted:
-            interrupted = True
-            raise LLMUnavailableError("before adoption")
-        return await execute(call, *args, **kwargs)
-
-    monkeypatch.setattr(chat.runtime.runner, "_execute_control_call", stop)
 
     async def send(key):
         return await harness.processor.handle(_private(env, "work " + key, key), MemorySender())
@@ -323,24 +308,23 @@ async def test_named_interjection(case, database, tmp_path, monkeypatch, results
     finally:
         provider.release[2].set()
         await asyncio.wait_for(active, 10)
-    if case == "retry_update":
-        assert interrupted
-        await retry_due_now(database)
-        scheduler = original_scheduler(WorkRepository(database), env, harness, chat)
-        await scheduler.drain_once()
-        await scheduler.drain_once()
     rows = {r["goal"]: r for r in await scene._rows(database, work)}
     assert set(rows) == {"A", "B"}
     assert json.loads(rows["B"]["source_json"])["trigger_event_id"] == b
     dispositions = {r["event_id"]: r["disposition"] for r in await scene._rows(database, inputs)}
     assert dispositions[b] == "transferred"
-    if case == "retry_update":
-        assert dispositions[c] == "adopted"
-        assert rows["A"]["model_requests"] == 4
+    if case not in {"wait", "finish"}:
+        # A still has to read C; the handoff ended its round first.
+        assert dispositions[c] == "open"
+        scheduler = original_scheduler(WorkRepository(database), env, harness, chat)
+        await scheduler.drain_once()
+        await scheduler.drain_once()
+        (after,) = await scene._rows(database, inputs, inputs.c.event_id == c)
+        assert after["disposition"] == "closed"
+        assert len(await scene._rows(database, work)) == 2
     assert rows["A"]["state"] == {
         "wait": "waiting_user",
         "finish": "completed",
-        "retry_update": "completed",
     }.get(case, "queued")
     results["named/" + case] = {
         "selected": "B",

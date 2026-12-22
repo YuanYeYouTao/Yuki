@@ -54,20 +54,6 @@ async def test_queries_do_not_require_automation_or_mutation_admission(query_env
 
 
 @pytest.mark.asyncio
-async def test_queries_require_trusted_internal_actor(query_environment):
-    chat, runtime = query_environment
-    invalid = (
-        replace(
-            runtime, inbound=replace(runtime.inbound, source_event_id=None), actor_context=None
-        ),
-        replace(runtime, inbound=None, actor_context=None),
-    )
-    for candidate in invalid:
-        backend = MainAgentBackend(chat, candidate)
-        assert not backend.work_query_allowed("get_tasks")
-
-
-@pytest.mark.asyncio
 async def test_delegated_query_scope_and_closed_profiles_are_enforced(query_environment):
     chat, runtime = query_environment
     delegated = MainAgentBackend(chat, runtime)
@@ -77,7 +63,7 @@ async def test_delegated_query_scope_and_closed_profiles_are_enforced(query_envi
 
 
 @pytest.mark.asyncio
-async def test_self_directory_reads_do_not_require_or_borrow_a_person(query_environment):
+async def test_a_round_without_a_person_reads_its_own_tasks(query_environment):
     chat, base = query_environment
     actor = ToolActor(
         user_id="",
@@ -103,9 +89,9 @@ async def test_self_directory_reads_do_not_require_or_borrow_a_person(query_envi
         replace(actor, user_id="1001")
     backend = MainAgentBackend(chat, runtime)
     assert backend.work_query_allowed("get_tasks")
-    for invalid in (replace(runtime, initiative_run_id="another-initiative"),):
-        refused = MainAgentBackend(chat, invalid)
-        assert not refused.work_query_allowed("get_tasks")
+    # A group notification names nobody at all.
+    notification = replace(runtime, actor_context=None, origin=TurnOrigin.PLUGIN_BACKGROUND)
+    assert MainAgentBackend(chat, notification).work_query_allowed("get_tasks")
 
 
 @pytest.mark.asyncio

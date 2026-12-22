@@ -6,7 +6,7 @@ import json
 from collections.abc import Iterable
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, func, literal_column, or_, select, union_all
+from sqlalchemy import ColumnElement, and_, func, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.runtime.work_schema_v1 import effects, inputs
@@ -121,7 +121,6 @@ async def temporary_answers(
     work_ids: Iterable[str],
     *,
     input_id: int | None = None,
-    include_adopted: bool = False,
 ) -> dict[int, int]:
     """Confirmed outbound event -> original input event, including partial sequences.
 
@@ -135,22 +134,39 @@ async def temporary_answers(
     selected: ColumnElement[bool] = inputs.c.work_id.in_(select(owners.c.value))
     if input_id is not None:
         selected = selected | (inputs.c.id == input_id)
-    original = (
+    return await _confirmed(session, _sends(selected).join_from(effects, inputs, temporary_reply()))
+
+
+async def sends_while_shown(session: AsyncSession, work_id: str, input_id: int) -> set[int]:
+    """What a Work sent for itself while a request it then closed was before it.
+
+    They stay the Work's own results. Whoever wrote that request sees them as its
+    outcome too, because nothing else will answer it.
+    """
+    shown = func.json_each(effects.c.receipt_json, "$.invocation.open_event_ids").table_valued(
+        "value"
+    )
+    sent = await _confirmed(
+        session,
+        _sends(inputs.c.id == input_id)
+        .join_from(effects, inputs, inputs.c.work_id == effects.c.work_id)
+        .join(shown, shown.c.value == inputs.c.event_id)
+        .where(effects.c.work_id == work_id, inputs.c.disposition == "closed"),
+    )
+    return sent.keys() - (await temporary_answers(session, (work_id,))).keys()
+
+
+def _sends(selected: ColumnElement[bool]) -> Any:
+    return (
         select(*_SEND_COLUMNS, Social.planned_parts, inputs.c.event_id.label("request"))
         .select_from(effects)
         .join(Social, Social.id == func.substr(_DOMAIN, 8))
         .where(selected, effects.c.work_id == inputs.c.work_id, _DOMAIN.like("social:%"))
     )
-    temporary = original.join_from(effects, inputs, temporary_reply())
-    # Business answers stay visible as Work results but still belong only
-    # to the specific follow-up when queried through the prompt API.
-    adopted = original.join_from(
-        effects,
-        inputs,
-        inputs.c.event_id
-        == func.json_extract(effects.c.receipt_json, "$.invocation.adopted_event_id"),
-    ).where(inputs.c.disposition == "adopted")
-    rows = await session.execute(union_all(temporary, adopted) if include_adopted else temporary)
+
+
+async def _confirmed(session: AsyncSession, sends: Any) -> dict[int, int]:
+    rows = await session.execute(sends)
     answers: dict[int, int] = {}
     plans = {}
     for row in rows:

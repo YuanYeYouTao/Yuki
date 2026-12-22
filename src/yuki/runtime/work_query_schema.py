@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from sqlalchemy import ColumnElement, Index, and_, func, literal_column, text
+from sqlalchemy import ColumnElement, Index, and_, func, literal_column, or_, text
 
 from yuki.runtime.work_schema_v1 import WORK_STATES, inputs, work
 from yuki.runtime.work_source import SOURCE_SCOPE_FIELDS
@@ -30,6 +30,19 @@ def user_request_root() -> ColumnElement[bool]:
         func.json_extract(work.c.source_json, "$.observation_id").is_(None),
         func.json_extract(work.c.source_json, "$.owner").is_(None),
         func.json_extract(work.c.source_json, "$.delivery_contract").is_(None),
+    )
+
+
+def question_root() -> ColumnElement[bool]:
+    """Goals whose question their person may answer by quoting it, whoever opened them."""
+    return or_(
+        user_request_root(),
+        and_(
+            work.c.parent_work_id.is_(None),
+            source_scope_column("origin").in_(("plugin_background", "scheduled_automation")),
+            source_scope_column("principal_kind") == "person",
+            func.json_extract(work.c.source_json, "$.observation_id").is_(None),
+        ),
     )
 
 

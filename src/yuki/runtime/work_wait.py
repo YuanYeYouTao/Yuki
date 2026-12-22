@@ -46,7 +46,7 @@ from yuki.runtime.work_repository import (
     wake_unwaited,
 )
 from yuki.runtime.work_schema_v1 import inputs, work
-from yuki.runtime.work_source import WorkSource
+from yuki.runtime.work_source import WorkSource, acting_principal
 from yuki.runtime.work_wait_schema import waits
 
 
@@ -114,6 +114,11 @@ class PreparedEventWaits:
     conditions: dict[str, list[dict[str, Any]]]
 
 
+def wait_principal(kind: str | None, person_id: str | None) -> tuple[str, str]:
+    kind, person_id = acting_principal(kind, person_id)
+    return kind, person_id if kind == "person" else "self"
+
+
 class WorkWaitRepository:
     def __init__(self, repository: WorkRepository) -> None:
         self.repository = repository
@@ -176,10 +181,7 @@ class WorkWaitRepository:
             {"mode": mode, "conditions": conditions, "deadline_at": deadline_at}
         )
         deadline = _timestamp(deadline_at) if deadline_at is not None else None
-        principal_kind = source.principal_kind or "person"
-        principal_id = "self" if principal_kind == "self" else source.actor_person_id
-        if not principal_id:
-            raise ValueError("wait_principal_unavailable")
+        principal_kind, principal_id = wait_principal(source.principal_kind, source.actor_person_id)
         questions = [c["question_event_id"] for c in normalized if c["kind"] == "question"]
         if questions:
             from yuki.runtime.work_replies import question_owner
@@ -217,8 +219,9 @@ class WorkWaitRepository:
             )
             if row is None:
                 raise WorkConflict("wait_work_source_changed")
-            original_kind = row["source_kind"]
-            original_principal = "self" if original_kind == "self" else row["source_person_id"]
+            original_kind, original_principal = wait_principal(
+                row["source_kind"], row["source_person_id"]
+            )
             if principal_kind != original_kind or (
                 principal_id != original_principal
                 and not (
@@ -538,8 +541,7 @@ class WorkWaitRepository:
                 .values(status="invalidated", updated=now)
             )
             return None
-        kind = original["source_kind"]
-        principal = "self" if kind == "self" else original["source_person_id"]
+        kind, principal = wait_principal(original["source_kind"], original["source_person_id"])
         if kind != binding["principal_kind"] or principal != binding["principal_id"]:
             await session.execute(
                 update(waits)

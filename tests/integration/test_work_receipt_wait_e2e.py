@@ -320,7 +320,7 @@ async def test_control_refusal_and_new_requests_follow_their_own_waits(
         await peer.close()
 
 
-@pytest.mark.parametrize("order", ["adopt", "settled", "aside"])
+@pytest.mark.parametrize("order", ["correct", "settled", "aside"])
 async def test_interjection_before_settlement_commits_either_side(
     database, tmp_path, monkeypatch, evidence, order
 ):
@@ -378,9 +378,13 @@ async def test_interjection_before_settlement_commits_either_side(
                     [("send", {"reply_to": event, "text": "Blue"}, "answer"), "结束插话"]
                 )
             else:
-                change = {"action": "update", "event_id": event, "goal": correction}
+                change = {"action": "update", "goal": correction}
                 script.queue.extend(
-                    [("manage_task", change, "adopt"), write("绿色", "green"), "已改"]
+                    [
+                        ("manage_task", change, "change"),
+                        write("绿色", "green"),
+                        ("manage_task", {"action": "finish"}, "finish"),
+                    ]
                 )
             provider.release[2].set()
 
@@ -397,7 +401,7 @@ async def test_interjection_before_settlement_commits_either_side(
     else:
         (row,) = await scene._rows(database, inputs, inputs.c.event_id == event)
         assert row["work_id"] == root["id"] and row["state"] == "consumed"
-        assert row["disposition"] == ("answered" if aside else "adopted")
+        assert row["disposition"] == ("answered" if aside else "closed")
         assert script.results["blue"]["executed"] is False
         (owner,) = await scene._rows(database, work)
         if aside:

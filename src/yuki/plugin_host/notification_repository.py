@@ -21,6 +21,7 @@ from yuki.conversation.canonical_db_models import (
 from yuki.conversation.hydrate import require_primary_alias_for_conversation
 from yuki.domain.conversations import ConversationScope
 from yuki.domain.identity import AuthorKind
+from yuki.identity.authority import require_counterpart
 from yuki.identity.db_models import (
     CanonicalPersonModel,
     IdentityBindingModel,
@@ -82,7 +83,6 @@ from yuki.runtime.work_repository import (
 )
 from yuki.runtime.work_schema_v1 import scope, work
 from yuki.runtime.work_source import PluginBackgroundWorkSource
-from yuki.runtime.work_tree import descendants
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.runtime.work_wait_schema import waits
 from yuki.time.formatting import stored_utc
@@ -1400,7 +1400,6 @@ class PluginNotificationRepository:
                 retained = await session.scalar(
                     select(work.c.id).where(
                         work.c.id == work_id,
-                        work.c.id.in_(descendants(stored.work_id, include_self=True)),
                         work.c.conversation_id == stored.canonical_conversation_id,
                         work.c.generation == job.generation,
                         func.json_extract(work.c.source_json, "$.owner") == "plugin_background",
@@ -1443,6 +1442,13 @@ class PluginNotificationRepository:
                     )
                 except CanonicalIdentityError as exc:
                     raise plugin_ownership_error(exc) from None
+                if stored.canonical_target_person_id is not None:
+                    try:
+                        await require_counterpart(
+                            session, conversation, stored.canonical_target_person_id
+                        )
+                    except ValueError:
+                        raise PluginOwnershipError(CANONICAL_OWNER_MISMATCH) from None
                 creator_id = stored.source_person_id
                 if not creator_id:
                     raise PluginOwnershipError(MISSING_CANONICAL_OWNER)

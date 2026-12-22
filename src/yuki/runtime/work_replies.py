@@ -9,7 +9,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Select, func, literal_column, or_, select, update
+from sqlalchemy import Select, and_, func, literal_column, or_, select, update
 from sqlalchemy.orm import aliased
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel as Conversation
@@ -20,13 +20,14 @@ from yuki.conversation.ordinary_admission import (
 from yuki.domain.audio import transcript_context
 from yuki.identity.person_identity import same_person_condition, same_person_id
 from yuki.persistence.models import ChatEventModel as Event
-from yuki.runtime.foreground import is_withdrawn, resolve_event
+from yuki.runtime.foreground import is_closed, is_withdrawn, resolve_event
 from yuki.runtime.work_moves import current_move
-from yuki.runtime.work_query_schema import OPEN_WORK, user_request_root
+from yuki.runtime.work_query_schema import OPEN_WORK, question_root, user_request_root
 from yuki.runtime.work_recovery_schema import deliveries
 from yuki.runtime.work_reply_receipts import part_of
 from yuki.runtime.work_repository import WorkConflict, encode_json, move_work
 from yuki.runtime.work_schema_v1 import effects, inputs, prompt_cancellations, work
+from yuki.runtime.work_source import takes_messages
 from yuki.runtime.work_wait_schema import waits
 from yuki.social.db_models import SocialOperationModel as Social
 
@@ -245,8 +246,12 @@ async def prepare_reply(
         .outerjoin(waits, (waits.c.work_id == work.c.id) & (waits.c.status == "active"))
         .where(
             work.c.generation == Conversation.generation,
-            user_request_root(),
-            func.json_type(work.c.source_json, "$.trigger_event_id") == "integer",
+            question_root()
+            if question
+            else and_(
+                user_request_root(),
+                func.json_type(work.c.source_json, "$.trigger_event_id") == "integer",
+            ),
             same_person_condition(
                 func.json_extract(work.c.source_json, "$.actor_person_id"), actor
             ),
@@ -603,8 +608,7 @@ async def forward_input(
     ):
         trigger = control.session.pending_fragment_event_id
     if (
-        (event_id != trigger and event_id not in control.presented_events)
-        or control.source.origin != "user_message"
+        not takes_messages(control.source)
         or not control.source.actor_person_id
         or control.lease.work_id
         or (text is not None and not text.strip())
@@ -612,6 +616,11 @@ async def forward_input(
         raise ValueError("resume_work_not_authorized")
     repo = control.repository
     parent = control.current["id"] if control.current else None
+    if event_id != trigger and event_id not in control.presented_events:
+        # An earlier round of this Work showed it; it is still hers to hand over.
+        async with repo.database.read_session() as reader:
+            if parent is None or not await is_closed(reader, parent, event_id):
+                raise ValueError("resume_work_not_authorized")
     if parent == target:
         raise ValueError("work_already_active_use_update")
     # Fragments of a single message may describe several independent goals.
@@ -721,7 +730,7 @@ async def _split_source(writer: AsyncSession, parent: str, event_id: int) -> boo
             select(inputs.c.id).where(
                 inputs.c.work_id == parent,
                 inputs.c.event_id == event_id,
-                inputs.c.disposition.in_(("transferred", "adopted")),
+                inputs.c.disposition == "transferred",
             )
         )
     )

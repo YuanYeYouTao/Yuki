@@ -7,7 +7,7 @@ Failure cases fixed before the replay:
   response, or queues another activation just to finish.
 * Only explicitly named roots or private messages preserve the decision.
 * A refused send is paired before a restart. Answering the aside on recovery
-  loses the original request, or an earlier adoption hides the later refusal.
+  loses the original request, or an earlier correction hides the later refusal.
   A source edit invalidates the old model input but cannot undo the refusal.
 
 Run pytest -q tests/integration/test_foreground_finish_recovery_e2e.py.
@@ -139,19 +139,17 @@ async def test_recover_finish_after_temporary_answer(database, tmp_path, monkeyp
     }
 
 
-@pytest.mark.parametrize("case", ["adopt", "restart", "edit"])
+@pytest.mark.parametrize("case", ["corrected", "restart", "edit"])
 async def test_interrupted_send_survives_aside(database, tmp_path, monkeypatch, case):
-    """Either restart at the paired refusal or adopt an earlier correction first."""
+    """Either restart at the paired refusal or read an earlier correction first."""
     call = scene._call
-    restart = case != "adopt"
+    restart = case != "corrected"
     cutoff = 2 if restart else 4
 
     def respond(request):
         step = len(provider.entered)
-        if step == 1 or (step == 2 and not restart):
-            return call("read_chat", {"limit": step}, f"lookup-{step}")
         if step < cutoff:
-            return call("manage_task", {"action": "update", "event_id": change}, "adopt")
+            return call("read_chat", {"limit": step}, f"lookup-{step}")
         if step == cutoff:
             return call("send", {"text": "stale"}, "stale")
         if step == cutoff + 1:
@@ -205,7 +203,7 @@ async def test_interrupted_send_survives_aside(database, tmp_path, monkeypatch, 
                 )
     else:
         (prior,) = await scene._rows(database, inputs, inputs.c.event_id == change)
-        assert prior["disposition"] == "adopted"
+        assert prior["disposition"] == "closed"
         assert foreground._outbound(env) == 1
     await database.close()
     reopened = Database(database.url)

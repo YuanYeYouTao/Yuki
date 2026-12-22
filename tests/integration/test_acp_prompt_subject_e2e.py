@@ -24,8 +24,8 @@ Failures to examine before any product changes:
   first closes B. If A moved, either reply can leak into the new session,
   or unquoted business output can go to the old one. Explicitly naming B's
   own conversation must not sever the link or bypass withdrawal.
-- A adopts B. The combined answer vanishes from A's Work or is emitted
-  twice by the two prompts.
+- A answers B with an unquoted send and closes it. The prompt that wrote B
+  ends without any output, or two overlapping prompts show the send twice.
 - After a timer wakes A, the same explicit reference to B may lose its
   disposition. A stale quote of a withdrawn request or another session's
   message must not become a valid delivery. A quoted integral JSON number
@@ -397,7 +397,7 @@ async def test_unassigned_prompt_stays_live(
         await adapter.close()
 
 
-@pytest.mark.parametrize("case", ["business", "separate", "moved", "adopted", "targeted"])
+@pytest.mark.parametrize("case", ["business", "separate", "moved", "targeted"])
 @pytest.mark.parametrize("after_wait", [False, True])
 async def test_followup_and_business_deliveries(database, acp_runtime, case, after_wait, evidence):
     """Check the actual requests, visible histories and linked results, by physical event."""
@@ -438,11 +438,6 @@ async def test_followup_and_business_deliveries(database, acp_runtime, case, aft
                 ("send", {"text": "\n".join(aside[1:]), **quote}),
             ]
         )
-    if case == "adopted":
-        prompts = [
-            ("manage_task", {"action": "update", "event_id": event}),
-            ("send", {"text": "\n".join(business), "reply_to": event}),
-        ]
     repo = WorkRepository(database)
     if after_wait:
         # The last send is a new operation in the same Work after a rebase.
@@ -473,8 +468,11 @@ async def test_followup_and_business_deliveries(database, acp_runtime, case, aft
     assert [item["text"] for item in events] == business + aside
     assert [item["event_id"] for item in detail] == primary
     assert all(item["work_ids"] == ([owner] if item["text"] in business else []) for item in events)
-    assert original["result_event_ids"] == ([] if case in {"adopted", "moved"} else primary)
-    assert followup["result_event_ids"] == (primary if case == "adopted" else temporary)
+    assert original["result_event_ids"] == ([] if case == "moved" else primary)
+    # Nothing else will answer a closed aside: what A sent while it was shown is
+    # its outcome too. A later round's business sends are not.
+    shared = case == "business" and not after_wait
+    assert followup["result_event_ids"] == (primary if shared else temporary)
     if case == "moved":
         assert [item["event_id"] for item in destination_events] == primary
         assert [item["event_id"] for item in source] == temporary
@@ -543,7 +541,10 @@ async def test_stale_quote_after_wake(database, acp_runtime, case, evidence):
     assert not detail and not source and not original["result_event_ids"]
     if case in {"different_session", "different_target"}:
         assert not (await _delivered(env, other, owner))[1]
-        assert (await settled(env, session, second))["input_disposition"] == "open"
+        # Only the refused answer was meant for the aside, so only it stays open.
+        assert (await settled(env, session, second))["input_disposition"] == (
+            "open" if case == "different_target" else "closed"
+        )
     if case in {"invalid", "huge"}:
         assert original["work"]["state"] == "completed"
 

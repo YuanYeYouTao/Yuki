@@ -155,15 +155,9 @@ class MainAgentBackend(AgentToolBackend):
         return not self._runtime.tools_closed
 
     def work_query_allowed(self, name: str) -> bool:
-        """Read Work facts using the original actor and tree scope."""
-        if self._runtime.tools_closed:
-            return False
-        try:
-            _ = self._runtime.require_actor().source_key
-            self._runtime.validate_source()
-        except (PermissionError, ValueError):
-            return False
-        return True
+        """Read Work facts; whose tasks and devices they show is decided per query."""
+        del name
+        return not self._runtime.tools_closed
 
     def refresh_catalog(self, runtime: AgentRuntime) -> None:
         """Refresh execution policy without constructing discarded declarations."""
