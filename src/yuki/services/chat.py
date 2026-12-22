@@ -50,6 +50,7 @@ from yuki.domain.messages import (
     sanitize_input,
 )
 from yuki.domain.profiles import UserProfileSnapshot
+from yuki.domain.tool_actor import notification_actor
 from yuki.execution_trace.phases import collect_phase_metrics, timed_lock, turn_detail
 from yuki.execution_trace.recorder import trace_span
 from yuki.llm.base import LLMEmptyResponseError
@@ -1272,9 +1273,7 @@ class ChatService:
         runtime = await self._prepare_tool_candidates(runtime)
         backend = MainAgentBackend(self, runtime)
         active_control = current_work_control.get()
-        if active_control is not None and (
-            active_control.source.actor_person_id or active_control.source.principal_kind == "self"
-        ):
+        if active_control is not None:
             from yuki.tool_results.access import access_from_runtime
 
             active_control.bind_context_access(
@@ -1401,6 +1400,7 @@ class ChatService:
             )
             tools = replace(
                 source_runtime,
+                actor_is_superuser=await self._person_is_superuser(source_runtime.actor_person_id),
                 runtime_config=runtime,
                 turn_token=turn_token,
                 turn_snapshot=turn_snapshot,
@@ -1470,12 +1470,15 @@ class ChatService:
         space_id: str | None = None,
         presence_id: str | None = None,
         conversation_id: str | None = None,
+        actor_person_id: str | None = None,
         before_model_request: Callable[[], Awaitable[None]] | None = None,
         source_runtime: ToolRuntime | None = None,
         plugin_turn: dict[str, Any] | None = None,
     ) -> AgentRunResult:
-        """Wake the normal Main Agent without inventing a message or Person actor.
+        """Wake the normal Main Agent without inventing a message.
 
+        ``actor_person_id`` is the recipient a private notification acts for. It decides
+        execution authority only; the composed context never names an actor.
         ``plugin_turn`` carries the owning Job attempt and its bound Work ID so
         the first admission binds atomically and later turns resume that Work.
         """
@@ -1509,10 +1512,39 @@ class ChatService:
                 allowed_capabilities=self.web_capabilities(runtime),
                 before_preparation=before_model_request,
             )
+            external_source = (
+                PluginBackgroundWorkSource(
+                    owner="plugin_background",
+                    origin=TurnOrigin.PLUGIN_BACKGROUND,
+                    plugin_id=trigger.plugin_id,
+                    trigger_event_id=event.id,
+                    conversation_id=conversation_id,
+                    generation=turn_snapshot.generation,
+                    presence_id=presence_id,
+                    space_id=space_id,
+                    bot_user_id=event.bot_user_id,
+                    actor_person_id=actor_person_id,
+                )
+                if isinstance(trigger, ExternalEventTurnTrigger)
+                else None
+            )
+            execution_id = f"event:{event.id}"
             tool_runtime = ToolRuntime(
                 inbound=None,
+                actor_context=notification_actor(
+                    person_id=actor_person_id,
+                    user_id=event.private_peer_user_id or "",
+                    bot_user_id=event.bot_user_id,
+                    instruction=event.content,
+                    execution_id=execution_id,
+                    conversation_id=conversation_id,
+                    presence_id=presence_id,
+                    platform=identity.platform,
+                ),
+                actor_is_superuser=await self._person_is_superuser(actor_person_id),
+                execution_id=execution_id,
+                sandbox_source=external_source,
                 conversation_key=conversation_key,
-                actor_is_superuser=False,
                 runtime_config=runtime,
                 origin=TurnOrigin.PLUGIN_BACKGROUND,
                 read_scope=identity,
@@ -1549,20 +1581,6 @@ class ChatService:
                     turn_snapshot=turn_snapshot,
                     selection_query=tool_runtime.selection_query,
                 )
-            external_source = (
-                PluginBackgroundWorkSource(
-                    owner="plugin_background",
-                    plugin_id=trigger.plugin_id,
-                    trigger_event_id=event.id,
-                    conversation_id=conversation_id,
-                    generation=turn_snapshot.generation,
-                    presence_id=presence_id,
-                    space_id=space_id,
-                    bot_user_id=event.bot_user_id,
-                )
-                if isinstance(trigger, ExternalEventTurnTrigger)
-                else None
-            )
             completed = await self._run_agent(
                 conversation_key,
                 composition.messages,

@@ -829,7 +829,6 @@ class HostPluginContext:
         )
         delegated_task = bool(
             invocation.actor is not None
-            and invocation.actor.principal_kind == "person"
             and invocation.actor.person_id == invocation.actor_person_id
             and invocation.actor.execution_id
         )

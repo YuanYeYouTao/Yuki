@@ -1,14 +1,15 @@
-"""E2E: a SELF wake survives a person-scoped tool and the trace counts its sends.
+"""E2E: a private SELF wake reads its owner's agents and the trace counts its sends.
 
 Replays 2026-12-01 07:53: a timer SELF wake in the owner's private chat waits for the
 owner's next message; the owner writes, the waiting SELF Work resumes with that message
-and the model first calls ``get_tasks(agents={})``. SELF has no Person, the directory
+and the model first calls ``get_tasks(agents={})``. SELF had no Person, the directory
 lookup raised ``ClientError("unauthenticated")`` and the whole Work failed, so the owner's
-message was never answered. The same production turns traced ``messages_sent: 0`` after a
-successful ``send``. Real owner private chat, Main, Social, ``PresenceRouter``, the SELF
-host and its outbox, the WorkScheduler, the external-agent service with the owner's
-paired connector and the execution trace recorder; only model replies and the timer
-clock are scripted. Facts (IDs replaced by labels) go to
+message was never answered. A private SELF round now uses its counterpart's authority
+(#920); a group one still has nobody's, see ``test_work_authority_e2e``. The same
+production turns traced ``messages_sent: 0`` after a successful ``send``. Real owner private
+chat, Main, Social, ``PresenceRouter``, the SELF host and its outbox, the WorkScheduler, the
+external-agent service with the owner's paired connector and the execution trace recorder;
+only model replies and the timer clock are scripted. Facts (IDs replaced by labels) go to
 ``test-results/self-wake-person-scope-e2e.json``.
 
 Failure cases written before the implementation:
@@ -17,8 +18,7 @@ E1  the SELF ``get_tasks(agents={})`` call fails the Work (state ``failed``, rec
     ``ClientError``) instead of returning that call's failed result;
 E2  the owner's merged message is not answered after that tool failure (no ``send``
     reaches the owner, the model gets no further request);
-E3  the failed result is the misleading ``unauthenticated`` ("reconnect the Desktop")
-    rather than the missing Person source;
+E3  the owner's directory is refused;
 E4  ``turn_end.messages_sent`` is 0 for a turn with one delivered ``send``;
 E5  ``turn_end.messages_sent`` does not equal the delivered sends for two sends in one
     turn, or is not 0 for a turn without ``send`` or with a refused ``send``.
@@ -128,7 +128,7 @@ async def test_self_wake_answers_the_owner_after_a_person_scoped_tool(database, 
             return _calls(("agents", "get_tasks", {"agents": {}}))
         if "reply" not in results:
             seen["agents"] = results["agents"]
-            return _calls(("reply", "send", {"text": "在的，电脑上的任务我现在看不了"}))
+            return _calls(("reply", "send", {"text": "在的，电脑上的任务我看过了"}))
         seen["reply"] = results["reply"]
         return "完成"
 
@@ -156,14 +156,13 @@ async def test_self_wake_answers_the_owner_after_a_person_scoped_tool(database, 
             {"messages_sent": end["messages_sent"], "work_state": end["work_state"]} for end in ends
         ],
     }
-    # E1: the Work did not fail on the tool's refusal.
+    # E1: the person-scoped tool did not fail the Work.
     assert settled["state"] != "failed", failure
-    # E3: the result names the missing Person source, not an expired credential.
-    assert seen["agents"]["ok"] is False
-    assert seen["agents"]["error"] == "external_agent_person_source_required"
+    # E3: the round reads the private counterpart's own directory.
+    assert "error" not in seen["agents"], seen["agents"]
     # E2: the owner's message is answered.
     assert seen["reply"]["status"] == "succeeded"
-    assert "在的，电脑上的任务我现在看不了" in sends
+    assert "在的，电脑上的任务我看过了" in sends
     # E4: the turn that delivered the reply counts it.
     assert [end["messages_sent"] for end in ends] == [0, 1]
 

@@ -430,14 +430,13 @@ class WorkRepository:
                     or source.conversation_id != lease.conversation_id
                     or source.generation != lease.generation
                     or source.actor_user_id
-                    or source.actor_person_id
                     or source.trigger_event_id is not None
                 ):
                     raise WorkConflict("invalid_self_automation_work_admission")
             else:
                 from yuki.conversation.autonomy_db_models import InitiativeRunModel
 
-                # SelfWorkSource itself carries no Person, account or trigger event.
+                # SelfWorkSource itself carries no account or trigger event.
                 initiative_run = await session.get(InitiativeRunModel, source.initiative_run_id)
                 if (
                     not isinstance(source, SelfWorkSource)

@@ -186,7 +186,7 @@ async def contact_subject(session: AsyncSession, target: HistoryTarget) -> tuple
 
 def _contact_query(arguments: dict[str, Any], context: SocialContext) -> ContactsQuery:
     request = ContactsQuery.model_validate(arguments)
-    if context.origin != "plugin_background":
+    if context.origin != "plugin_background" or context.actor is not None:
         return request
     recipient = context.person_refs.get("current_speaker")
     if not recipient or context.space_id or request.type == "group":
@@ -210,7 +210,7 @@ async def read_contacts(
         has_more = False
         if request.target is not None:
             kind, raw = await contact_subject(session, request.target)
-            if context.origin == "plugin_background":
+            if context.origin == "plugin_background" and context.actor is None:
                 await service.require_notification_recipient(session, context, kind, raw)
             if kind == "person":
                 raw = await current_person_id(session, raw)

@@ -40,7 +40,12 @@ from yuki.runtime.work_management import WorkManagementError, manage_work
 from yuki.runtime.work_query_schema import user_request_root
 from yuki.runtime.work_repository import WorkConflict, WorkLease, WorkRepository, move_work
 from yuki.runtime.work_schema_v1 import effects, inputs, work
-from yuki.runtime.work_source import WorkSource, parse_work_source
+from yuki.runtime.work_source import (
+    MessageWorkSource,
+    WorkSource,
+    parse_work_source,
+    takes_messages,
+)
 from yuki.runtime.work_tree import budget_root_id, descendants
 from yuki.runtime.work_wait import WorkWaitRepository, normalize_conditions
 from yuki.runtime.work_wait_schema import waits
@@ -535,11 +540,15 @@ class WorkControl:
             raise ValueError("artifact_source_changed")
         self.context_access = access
         self.source = self.source.model_copy(
-            update={
-                "actor_person_id": access.actor_person_id,
-                "principal_kind": access.principal_kind,
-                "read_scope": access.read_scope,
-            }
+            update={"read_scope": access.read_scope}
+            | (
+                {
+                    "actor_person_id": access.actor_person_id,
+                    "principal_kind": access.principal_kind,
+                }
+                if access.actor_person_id
+                else {}
+            )
         )
 
     def bind_validation(self, validate: Callable[[], Awaitable[None]]) -> None:
@@ -2166,7 +2175,7 @@ class WorkControl:
         from yuki.runtime.work_schema_v1 import prompt_cancellations
 
         assert self.current is not None
-        if self.source.origin != "user_message":
+        if not takes_messages(self.source):
             raise ValueError("independent_work_requires_new_user_input")
         goal = args.get("goal")
         if not isinstance(goal, str) or not goal.strip():
@@ -2204,16 +2213,25 @@ class WorkControl:
                     ),
                 )
             )
+            superuser = event is not None and await person_is_superuser(
+                reader, event.author_person_id
+            )
         if event is None:
             raise ValueError("independent_work_source_invalid")
-        source = self.source.model_copy(
-            update={
-                "actor_person_id": event.author_person_id,
-                "actor_user_id": event.sender_user_id,
-                "trigger_event_id": event.id,
-                "bot_user_id": event.bot_user_id,
-                "presence_id": event.ingress_presence_id,
-            }
+        source: WorkSource = (
+            self.source.model_copy(
+                update={
+                    "actor_person_id": event.author_person_id,
+                    "actor_user_id": event.sender_user_id,
+                    "trigger_event_id": event.id,
+                    "bot_user_id": event.bot_user_id,
+                    "presence_id": event.ingress_presence_id,
+                }
+            )
+            if self.source.origin == "user_message"
+            else MessageWorkSource.of(
+                event, generation=self.lease.generation, is_superuser=superuser
+            )
         )
         source_json = source.encode()
         source_key = "handoff:" + hashlib.sha256(f"{parent}:{call_key}".encode()).hexdigest()

@@ -28,7 +28,6 @@ from yuki.identity.authority import person_is_superuser
 from yuki.persistence.database import write_failure_committed
 from yuki.persistence.models import ChatEventModel
 from yuki.persistence.repository_helpers import _event_record
-from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_schema_v1 import effects, inputs, prompt_cancellations, work
 from yuki.runtime.work_source import MessageWorkSource
 from yuki.runtime.work_wait_schema import waits
@@ -448,18 +447,10 @@ async def _continue(repository: WorkRepository, row: Any) -> None:
         )
         if original is not None:
             prepared = admissions.prepare(_event_record(original), generation, 0)
-            source = MessageWorkSource(
-                origin=TurnOrigin.USER_MESSAGE,
-                principal_kind="person",
-                direct=True,
-                actor_person_id=original.author_person_id,
-                actor_user_id=original.sender_user_id,
-                actor_is_superuser=await person_is_superuser(reader, original.author_person_id),
-                trigger_event_id=event_id,
-                bot_user_id=original.bot_user_id,
+            source = MessageWorkSource.of(
+                original,
                 generation=generation,
-                conversation_id=scope,
-                presence_id=original.ingress_presence_id,
+                is_superuser=await person_is_superuser(reader, original.author_person_id),
             )
     if original is None:
         async with repository.database.immediate_session() as writer:

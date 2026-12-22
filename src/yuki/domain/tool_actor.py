@@ -72,7 +72,8 @@ class ToolActor:
                 or not self.presence_id
                 or not self.bot_user_id
                 or self.user_id
-                or self.person_id
+                # In a private Conversation SELF uses its counterpart's authority.
+                or (self.person_id and self.group_id is not None)
                 or self.event_id is not None
                 or self.mentioned_user_ids
                 or self.mentioned_person_ids
@@ -128,3 +129,34 @@ class ToolActor:
             platform=inbound.platform,
             space_id=inbound.space_id,
         )
+
+
+def notification_actor(
+    *,
+    person_id: str | None,
+    user_id: str,
+    bot_user_id: str,
+    instruction: str,
+    execution_id: str,
+    conversation_id: str,
+    presence_id: str | None,
+    platform: str,
+) -> ToolActor | None:
+    """The recipient a private notification acts for; a group notification has nobody.
+
+    The notification is not this person's message: the actor names no event.
+    """
+    if person_id is None:
+        return None
+    return ToolActor(
+        user_id=user_id,
+        bot_user_id=bot_user_id,
+        group_id=None,
+        origin=TurnOrigin.PLUGIN_BACKGROUND,
+        instruction=instruction,
+        execution_id=execution_id,
+        person_id=person_id,
+        conversation_id=conversation_id,
+        presence_id=presence_id,
+        platform=platform,
+    )

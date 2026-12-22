@@ -65,7 +65,7 @@ GatewayConnection 只负责连接。原作者不明时保留能证明的身份�
 
 部署冻结完整工具清单，执行时核来源、委托、权限与预算。SDK 的零工具回答见[声明与目录](tool-kernel.md#声明与目录)。无本地逐次拦截的原生工具按可信授权、配置和协议能力声明。
 
-Person 自动化核创建者在目标会话的当前权限。SELF 只用自身主体和原场景。工作者沿用 Main 完整合同，核自己的来源、目标、授权与原回执。插件批准单独核验。
+Person 自动化核创建者在目标会话的当前权限。一轮有对应的人，就按这个人当前的权限执行：真人消息是说话的人，私聊里的插件通知、SELF 唤醒和 SELF 日程是私聊对方（不是当初授权通知的人）。群通知和群里的 SELF 没有对应的人，只管 Yuki 自己的工作。执行权限不改归属，SELF 产生的记忆、经历和日程仍归 SELF。工作者沿用 Main 完整合同，核自己的来源、目标、授权与原回执。插件批准单独核验。
 
 见[主 Agent](main-agent-runtime.md)、[Tool Kernel](tool-kernel.md)、[工作者](persistent-subagents.md)和[插件架构](../plugin-development/architecture.md)。
 

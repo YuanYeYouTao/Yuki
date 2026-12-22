@@ -16,7 +16,8 @@ from yuki.conversation.autonomy_db_models import InitiativeRunModel
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.conversation.self_initiative import validate_self_initiative
 from yuki.domain.messages import InboundMessage, SenderIdentity
-from yuki.domain.tool_actor import ToolActor
+from yuki.domain.tool_actor import ToolActor, notification_actor
+from yuki.identity.authority import person_is_superuser, require_counterpart
 from yuki.identity.db_models import (
     CanonicalPersonModel,
     CanonicalSpaceModel,
@@ -103,10 +104,10 @@ class MessageTaskSource:
 
 @dataclass(frozen=True)
 class SelfTaskSource:
-    """Accepted SELF scene; it deliberately has no person or message anchor.
+    """Accepted SELF scene; it deliberately has no message anchor.
 
-    A group wake targets its group; a wake in a private Conversation (#541) has no Space
-    and targets that Conversation's counterpart account.
+    A group wake targets its group; a wake in a private Conversation (#541) has no Space,
+    targets that Conversation's counterpart account and acts with that Person's authority.
     """
 
     request_id: str
@@ -123,12 +124,11 @@ class SelfTaskSource:
     thread_id: str | None = None
     origin: str = TurnOrigin.SELF_INITIATIVE.value
     actor_user_id: str = ""
-    actor_person_id: None = None
+    actor_person_id: str | None = None
     event_id: None = None
-    actor_is_superuser: bool = False
 
     def actor(self, execution_id: str) -> ToolActor:
-        """The stable SELF principal of the original run; no person is borrowed."""
+        """The stable SELF principal of the original run, with its counterpart's authority."""
         return ToolActor(
             user_id="",
             bot_user_id=self.bot_user_id,
@@ -136,6 +136,7 @@ class SelfTaskSource:
             origin=TurnOrigin.SELF_INITIATIVE,
             instruction=self.content,
             execution_id=execution_id,
+            person_id=self.actor_person_id,
             conversation_id=self.conversation_id,
             presence_id=self.presence_id,
             principal_kind="self",
@@ -186,12 +187,17 @@ class AutomationTaskSource:
     automation_created_at: datetime | None = None
     scheduled_for: datetime | None = None
 
+    @property
+    def creator_person_id(self) -> str | None:
+        """Who made the schedule; SELF's own has nobody, whoever it acts for."""
+        return self.actor_person_id if self.principal_kind == "person" else None
+
     def activation_context(self) -> dict[str, Any]:
         return {
             "origin": self.origin,
             "automation_id": self.automation_id,
             "run_id": self.automation_run_id,
-            "creator": {"kind": self.principal_kind, "person_id": self.actor_person_id},
+            "creator": {"kind": self.principal_kind, "person_id": self.creator_person_id},
             "source": {"conversation_id": self.conversation_id, "platform": self.platform},
             "created_at": self.automation_created_at.isoformat()
             if self.automation_created_at
@@ -222,7 +228,7 @@ class AutomationTaskSource:
 
 @dataclass(frozen=True)
 class BackgroundTaskSource:
-    """Original plugin Job and canonical target, without a fabricated Person."""
+    """Original plugin Job and canonical target; a private one acts for its recipient."""
 
     request_id: str
     conversation_id: str
@@ -239,9 +245,23 @@ class BackgroundTaskSource:
     platform: str
     thread_id: str | None = None
     origin: str = TurnOrigin.PLUGIN_BACKGROUND.value
-    actor_person_id: None = None
-    actor_user_id: str = ""
-    actor_is_superuser: bool = False
+    actor_person_id: str | None = None
+
+    @property
+    def actor_user_id(self) -> str:
+        return self.external_target_id if self.actor_person_id is not None else ""
+
+    def actor(self, execution_id: str) -> ToolActor | None:
+        return notification_actor(
+            person_id=self.actor_person_id,
+            user_id=self.actor_user_id,
+            bot_user_id=self.bot_user_id,
+            instruction=self.content,
+            execution_id=execution_id,
+            conversation_id=self.conversation_id,
+            presence_id=self.presence_id,
+            platform=self.platform,
+        )
 
 
 TaskSource = MessageTaskSource | SelfTaskSource | AutomationTaskSource | BackgroundTaskSource
@@ -322,6 +342,7 @@ async def recover_background_source(
         event.content,
         presence.platform,
         conversation.thread_id,
+        actor_person_id=source.actor_person_id,
     )
 
 
@@ -355,7 +376,10 @@ async def recover_automation_source(
             or source.conversation_id != conversation_id
             or conversation.generation != source.generation
             or owner.creator_kind != (source.principal_kind or "person")
-            or owner.canonical_creator_person_id != (source.actor_person_id or None)
+            or (
+                owner.creator_kind != "self"
+                and owner.canonical_creator_person_id != source.actor_person_id
+            )
             or owner.canonical_presence_id != source.presence_id
             or owner.bot_user_id != source.bot_user_id
             or (
@@ -375,7 +399,6 @@ async def recover_automation_source(
             if (
                 actor_person is not None
                 or source.actor_user_id
-                or source.actor_person_id
                 or source.trigger_event_id is not None
                 or source.initiative_run_id is not None
                 or scene.get("canonical_conversation_id") != conversation_id
@@ -383,6 +406,10 @@ async def recover_automation_source(
                 or scene.get("canonical_presence_id") != presence.id
             ):
                 raise ValueError("invalid_self_automation_source")
+            if source.actor_person_id:
+                actor_person = source.actor_person_id
+                await require_counterpart(session, conversation, actor_person)
+                actor_is_superuser = await person_is_superuser(session, actor_person)
         else:
             assert actor_person is not None
             actor_user, permission = await resolve_execution_identity(
@@ -444,7 +471,7 @@ async def recover_self_source(
     generation reset and disabled identity still fence execution. Work owns its
     continuation; settling the original initiative does not close its children.
     """
-    # SelfWorkSource itself carries no Person, account or trigger event.
+    # SelfWorkSource itself carries no account or trigger event.
     if source.conversation_id != conversation_id or not source.instruction.strip():
         raise ValueError("invalid_self_task_source")
     async with database.read_session() as session:
@@ -480,6 +507,8 @@ async def recover_self_source(
             target = source.user_id
             if target is None or binding_row is None or binding_row.external_account_id != target:
                 raise ValueError("task_private_binding_unavailable")
+            if source.actor_person_id:
+                await require_counterpart(session, conversation, source.actor_person_id)
         else:
             binding_row = await _original_space_binding(
                 session, conversation, presence, source.group_id
@@ -500,6 +529,7 @@ async def recover_self_source(
             source.instruction,
             presence.platform,
             thread_id=conversation.thread_id,
+            actor_person_id=source.actor_person_id or None,
         )
 
     try:

@@ -161,8 +161,7 @@ class ToolArtifactRepository:
             from yuki.identity.person_identity import same_person_id
 
             actor_matches = source.get("actor_person_id") == access.actor_person_id or (
-                access.principal_kind == "person"
-                and bool(source.get("actor_person_id"))
+                bool(source.get("actor_person_id"))
                 and await same_person_id(session, source["actor_person_id"], access.actor_person_id)
             )
             return actor_matches and all(
@@ -194,22 +193,17 @@ class ToolArtifactRepository:
         ):
             return False
         from yuki.identity.person_identity import same_person_id
-        from yuki.runtime.work_source import parse_work_source
+        from yuki.runtime.work_source import acting_principal, parse_work_source
 
         stored = parse_work_source(original.source_json)
-        return bool(
-            (
-                stored.actor_person_id == access.actor_person_id
-                or (
-                    access.principal_kind == "person"
-                    and stored.actor_person_id
-                    and await same_person_id(
-                        session, stored.actor_person_id, access.actor_person_id
-                    )
-                )
-            )
-            and (stored.principal_kind or "person") == access.principal_kind
+        kind, person_id = acting_principal(stored.principal_kind, stored.actor_person_id)
+        return (
+            kind == access.principal_kind
             and (stored.read_scope or "") == access.read_scope
+            and (
+                person_id == access.actor_person_id
+                or await same_person_id(session, person_id, access.actor_person_id)
+            )
         )
 
     def configure_retention(self, retention_seconds: int) -> None:

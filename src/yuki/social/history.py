@@ -33,7 +33,11 @@ from yuki.persistence.repository_records import EventRecord
 from yuki.services.history_query import HistoryQuery
 from yuki.social.db_models import SocialEmojiIntentModel, SocialOperationModel
 from yuki.social.emoji_intents import EmojiIntentRepository
-from yuki.social.history_sources import history_delivery_predicates, history_source_statement
+from yuki.social.history_sources import (
+    history_delivery_predicates,
+    history_source_statement,
+    notification_without_recipient,
+)
 from yuki.social.models import SocialError
 from yuki.social.repository import (
     SocialOperationRepository,
@@ -235,8 +239,8 @@ async def _scope(session: AsyncSession, database: Database, statement: Select[An
 
 def _refuse_empty_scope(request: HistoryQuery, runtime: Any) -> None:
     """A listing with no permitted entry: a restricted reader or a named target is refused."""
-    if getattr(runtime, "read_target_id", None) is not None or (
-        runtime is not None and getattr(runtime, "origin", None) == "plugin_background"
+    if getattr(runtime, "read_target_id", None) is not None or notification_without_recipient(
+        runtime
     ):
         raise SocialError("history_scope_denied")
     if request.target is not None:

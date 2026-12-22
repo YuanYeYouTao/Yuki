@@ -13,12 +13,15 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import asdict
-from typing import Annotated, Any, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Discriminator, Tag, TypeAdapter
 
 from yuki.domain.tool_actor import ToolActor
 from yuki.runtime.origin import TurnOrigin
+
+if TYPE_CHECKING:
+    from yuki.persistence.models import ChatEventModel
 
 # The fields that keep one actor's Work apart from another's in a Conversation.
 SOURCE_SCOPE_FIELDS = (
@@ -30,6 +33,16 @@ SOURCE_SCOPE_FIELDS = (
     "principal_kind",
     "initiative_run_id",
 )
+
+
+def acting_principal(kind: str | None, person_id: str | None) -> tuple[str, str]:
+    """Whose wait, note or result it is: SELF's, or this Person's.
+
+    A source that corresponds to nobody, such as a group notification, is Yuki's own.
+    """
+    if kind == "self" or not person_id:
+        return "self", person_id or ""
+    return "person", person_id
 
 
 class _WorkSourceFields(BaseModel):
@@ -104,12 +117,30 @@ class MessageWorkSource(_WorkSourceFields):
     direct: bool = False
     principal_kind: Literal["person"] | None = None
 
+    @classmethod
+    def of(cls, event: ChatEventModel, *, generation: int, is_superuser: bool) -> Self:
+        """A new Work for this person's own message, whichever round hands it over."""
+        return cls(
+            origin=TurnOrigin.USER_MESSAGE,
+            principal_kind="person",
+            direct=True,
+            actor_person_id=event.author_person_id,
+            actor_user_id=event.sender_user_id,
+            actor_is_superuser=is_superuser,
+            trigger_event_id=event.id,
+            bot_user_id=event.bot_user_id,
+            generation=generation,
+            conversation_id=event.canonical_conversation_id,
+            presence_id=event.ingress_presence_id,
+        )
+
 
 class SelfWorkSource(_WorkSourceFields):
-    """An accepted SELF initiative run and its original scene; it borrows no Person.
+    """An accepted SELF initiative run and its original scene; what it makes is SELF's.
 
     A group wake targets ``group_id``; a wake in a private Conversation targets the
-    counterpart account in ``user_id``.
+    counterpart account in ``user_id`` and acts with the authority of that Person,
+    ``actor_person_id``. A group wake, and a row from before the Person was stored, has none.
     """
 
     origin: Literal["self_initiative"]
@@ -118,7 +149,6 @@ class SelfWorkSource(_WorkSourceFields):
     conversation_id: str
     generation: int
     instruction: str
-    actor_person_id: Literal[""] | None = None
     actor_user_id: Literal[""] | None = None
     trigger_event_id: None = None
     person_id: Literal[""] | None = None
@@ -139,7 +169,12 @@ class AutomationWorkSource(_WorkSourceFields):
 
 
 class PluginBackgroundWorkSource(_WorkSourceFields):
-    """A plugin Job's turn on its original event; it fabricates no Person."""
+    """A plugin Job's turn on its original event.
+
+    ``actor_person_id`` is the counterpart of the private Conversation it was published to,
+    never whoever granted the publication. A group turn, and a row from before the Person
+    was stored, has none.
+    """
 
     owner: Literal["plugin_background"]
     origin: TurnOrigin | None = None
@@ -242,6 +277,17 @@ _ORIGINS = {
     "plugin_session": "retired",
     "scheduled_automation": "retired",
 }
+
+
+def takes_messages(source: WorkSource) -> bool:
+    """The round's person may speak into it, so it can hand their message over.
+
+    A plugin's own invocation never opens Work under its actor's full authority.
+    """
+    return source.origin == TurnOrigin.USER_MESSAGE or (
+        bool(source.actor_person_id)
+        and isinstance(source, (SelfWorkSource, AutomationWorkSource, PluginBackgroundWorkSource))
+    )
 
 
 def source_variant(value: Any) -> str | None:

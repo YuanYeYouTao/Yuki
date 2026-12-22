@@ -284,6 +284,17 @@ class PluginBackgroundTurnWorker:
                 runtime.conversation_policy().interrupt_autonomous_on_new_message
             ),
         )
+        # A Work keeps the person it was admitted for; only a new one takes the recipient.
+        bound = (
+            work_item
+            if work_item is not None or job.work_id is None
+            else await WorkRepository(self._repository._database).get(job.work_id)
+        )
+        actor_person_id = (
+            context.person_id
+            if bound is None
+            else parse_work_source(bound["source_json"]).actor_person_id
+        )
         turn_snapshot = ConversationTurnSnapshot(
             conversation_id=context.conversation_id,
             scope_key=conversation_key,
@@ -343,6 +354,7 @@ class PluginBackgroundTurnWorker:
                     space_id=context.space_id,
                     presence_id=presence.id,
                     conversation_id=context.conversation_id,
+                    actor_person_id=actor_person_id,
                     before_model_request=validate,
                     plugin_turn=None
                     if work_item is not None

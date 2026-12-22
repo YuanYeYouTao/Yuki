@@ -27,6 +27,7 @@ from yuki.runtime.work_recovery_schema import deliveries
 from yuki.runtime.work_reply_receipts import part_of
 from yuki.runtime.work_repository import WorkConflict, encode_json, move_work
 from yuki.runtime.work_schema_v1 import effects, inputs, prompt_cancellations, work
+from yuki.runtime.work_source import takes_messages
 from yuki.runtime.work_wait_schema import waits
 from yuki.social.db_models import SocialOperationModel as Social
 
@@ -603,7 +604,7 @@ async def forward_input(
     ):
         trigger = control.session.pending_fragment_event_id
     if (
-        control.source.origin != "user_message"
+        not takes_messages(control.source)
         or not control.source.actor_person_id
         or control.lease.work_id
         or (text is not None and not text.strip())

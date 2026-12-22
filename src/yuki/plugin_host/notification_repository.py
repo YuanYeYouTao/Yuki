@@ -21,6 +21,7 @@ from yuki.conversation.canonical_db_models import (
 from yuki.conversation.hydrate import require_primary_alias_for_conversation
 from yuki.domain.conversations import ConversationScope
 from yuki.domain.identity import AuthorKind
+from yuki.identity.authority import require_counterpart
 from yuki.identity.db_models import (
     CanonicalPersonModel,
     IdentityBindingModel,
@@ -1443,6 +1444,13 @@ class PluginNotificationRepository:
                     )
                 except CanonicalIdentityError as exc:
                     raise plugin_ownership_error(exc) from None
+                if stored.canonical_target_person_id is not None:
+                    try:
+                        await require_counterpart(
+                            session, conversation, stored.canonical_target_person_id
+                        )
+                    except ValueError:
+                        raise PluginOwnershipError(CANONICAL_OWNER_MISMATCH) from None
                 creator_id = stored.source_person_id
                 if not creator_id:
                     raise PluginOwnershipError(MISSING_CANONICAL_OWNER)
