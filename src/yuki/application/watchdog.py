@@ -36,12 +36,7 @@ from yuki.automation.repository import failing_automations
 from yuki.external_agents.delegation import watch_records
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.runtime.proactive_schema import proactive_turns, watchdog_issues
-from yuki.runtime.protocol_store import (
-    GC_GRACE_SECONDS,
-    failed_holders,
-    stalled_unowned_object,
-    usage_bytes,
-)
+from yuki.runtime.protocol_store import failed_holders, usage_bytes
 from yuki.runtime.work_management import CLASSIFICATION_KEYS, resume_blocker
 from yuki.runtime.work_repository import runtime_failed_works, suspended_works
 from yuki.services.proactive_turns import (
@@ -417,7 +412,6 @@ class Watchdog:
                 ("work_suspended:", "work_failed:", "protocol_storage_"),
                 self._check_works,
             ),
-            ("protocol_gc", ("protocol_gc_stalled",), self._check_gc),
             ("delegations", ("delegation_", "operation_unconfirmed:"), self._check_delegations),
             ("automations", ("automation:",), self._check_automations),
             ("loops", ("loop_",), self._check_loops),
@@ -520,18 +514,6 @@ class Watchdog:
         }
         if used >= cap or capacity:
             observation.present["protocol_storage_capacity"] = storage
-
-    async def _check_gc(
-        self, now: float, snapshot: RuntimeConfigSnapshot, observation: Observation
-    ) -> None:
-        before = now - GC_GRACE_SECONDS - snapshot.watchdog.no_progress_seconds
-        async with self.database.read_session() as reader:
-            stalled = await stalled_unowned_object(reader, before)
-        if stalled is not None:
-            observation.present["protocol_gc_stalled"] = {
-                "oldest_unowned_prepared_at": _iso(stalled["prepared_at"]),
-                "grace_seconds": GC_GRACE_SECONDS,
-            }
 
     async def _check_delegations(
         self, now: float, snapshot: RuntimeConfigSnapshot, observation: Observation

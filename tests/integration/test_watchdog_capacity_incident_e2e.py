@@ -57,6 +57,13 @@ fix every read tool and ``send`` failed here):
 F29 any read tool (all parallel-safe ones, in one batch) or ``send`` (with a
     sticker) in a proactive turn ends the turn with an exception instead of a
     result, because its post-call bookkeeping assumes a group SELF source.
+
+Added for the false reports of December 2026 (5 of 5 followed a subtask archive by
+1 to 5 minutes, and the storage was reclaimed on the next GC pass each time):
+
+F30 the protocol objects a tree releases when it is archived, 7 days after its root
+    closed, are told as storage nobody reclaims; an issue still open from before the
+    upgrade is told, or stays open forever.
 """
 
 from __future__ import annotations
@@ -104,8 +111,11 @@ from yuki.llm.base import LLMUnavailableError
 from yuki.llm.fake import FakeLLMProvider
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.proactive_schema import proactive_turns, watchdog_issues
-from yuki.runtime.protocol_schema import objects
+from yuki.runtime.protocol_schema import objects, refs
+from yuki.runtime.protocol_store import ProtocolStore
+from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_schema import children
+from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import work
 from yuki.services.main_agent_backend import MainAgentBackend
 from yuki.services.main_agent_contract import MainAgentContract
@@ -945,6 +955,102 @@ async def test_failing_check_is_only_health(database, tmp_path):
     assert await scene.tick(CHECK) == []
     assert len(scene.sends()) == 1
     RESULTS["S11_failing_check"] = health["check_errors"]
+
+
+# --------------------------------------------------------------------------- F30
+
+
+async def test_objects_released_by_an_archive_are_not_a_problem(database, tmp_path):
+    scene = await _scene(database, tmp_path)
+    root, child = str(uuid.uuid4()), str(uuid.uuid4())
+    conversation = await scene.conversation()
+    long_ago = time.time() - 8 * 86400
+    async with database.immediate_session() as writer:
+        for identity, parent in ((root, None), (child, root)):
+            await writer.execute(
+                work.insert().values(
+                    id=identity,
+                    parent_work_id=parent,
+                    conversation_id=conversation,
+                    generation=1,
+                    source_key=f"archived:{identity}",
+                    source_json="{}",
+                    goal="整理资料",
+                    state="running",
+                    created=long_ago,
+                    updated=long_ago,
+                )
+            )
+        await writer.execute(
+            children.insert().values(
+                work_id=child,
+                source_key=f"worker:{child}",
+                brief_json="{}",
+                notified_revision=10,
+            )
+        )
+    before = await scene.count(objects)
+    store = ProtocolStore(database)
+    await store.put({"step": "a week-old checkpoint"})
+    async with store.publication(child) as prepared, database.immediate_session() as writer:
+        await store.publish_refs(writer, child, prepared)
+    digest = prepared[0]["sha256"]
+    async with database.immediate_session() as writer:
+        await writer.execute(
+            update(objects).where(objects.c.sha256 == digest).values(prepared_at=long_ago)
+        )
+        await writer.execute(
+            update(work)
+            .where(work.c.id.in_((root, child)))
+            .values(state="completed", updated=long_ago)
+        )
+    held = refs.c.sha256 == digest
+    assert len(await scene.rows(refs, held)) == 1  # a completed worker can still be resumed
+
+    await SubagentRepository(WorkRepository(database)).maintain(None)
+    assert (await scene.rows(children, children.c.work_id == child))[0]["archived_at"]
+    assert await scene.rows(refs, held) == []
+    assert await scene.count(objects) == before + 1  # released, not reclaimed yet
+    assert await scene.tick() == []
+    assert await scene.tick(MIN_INTERVAL) == []
+    assert await scene.rows(watchdog_issues) == []
+    assert await scene.rows(proactive_turns) == []
+
+    # The issue an earlier version opened, before and after its turn was told.
+    for told in (False, True):
+        async with database.immediate_session() as writer:
+            turn = await ProactivePrivateTurns.enqueue(
+                writer, scene.env.person, "watchdog", scene.clock()
+            )
+            if told:
+                await writer.execute(
+                    update(proactive_turns)
+                    .where(proactive_turns.c.id == turn)
+                    .values(state="finished")
+                )
+            await writer.execute(
+                watchdog_issues.insert().values(
+                    person_id=scene.env.person,
+                    issue_key="protocol_gc_stalled",
+                    opened=scene.clock(),
+                    facts_json="{}",
+                    turn_id=turn,
+                )
+            )
+        scene.restart()
+        assert await scene.tick() == ([] if told else ["cleared_before_start"])
+        await scene.tick(WINDOW)
+        assert await scene.rows(watchdog_issues) == []
+    assert scene.sends() == [] and scene.notice_requests == []
+
+    assert await ProtocolStore(database).cleanup() == 1
+    assert await scene.count(objects) == before
+    RESULTS["F30_archived_tree"] = {
+        "object_age_days": 8,
+        "told": scene.sends(),
+        "model_requests": len(scene.notice_requests),
+        "reclaimed_by_the_next_pass": 1,
+    }
 
 
 # --------------------------------------------------------------------------- S12 F19
