@@ -287,31 +287,6 @@ class ClientPrompts:
             )
             if disposition is not None:
                 projection["input_disposition"] = disposition
-            if disposition == "adopted":
-                # An actual supplement participates in A's next response.
-                # It did not create A and cannot cancel it via request_roots.
-                owner = (
-                    await session.execute(
-                        select(work.c.id, work.c.state, work.c.reason, work.c.revision).where(
-                            work.c.id == admission.work_id,
-                            work.c.parent_work_id.is_(None),
-                            work.c.conversation_id == event.canonical_conversation_id,
-                            work.c.generation == admission.generation,
-                            same_person_condition(
-                                func.json_extract(work.c.source_json, "$.actor_person_id"),
-                                principal.person_id,
-                            ),
-                        )
-                    )
-                ).first()
-                if owner:
-                    projection["adopted_work"] = {
-                        "work_id": owner.id,
-                        "state": owner.state,
-                        "revision": owner.revision,
-                        "reason": owner.reason,
-                        "active": bool(self._work_completions((owner.id,))),
-                    }
         return projection
 
     async def cancel(self, principal: ClientPrincipal, request_id: str) -> dict[str, Any]:  # noqa: C901

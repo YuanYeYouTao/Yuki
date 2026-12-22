@@ -24,7 +24,7 @@ from yuki.identity.person_identity import person_family_condition, same_person_i
 from yuki.identity.receipt_compat import transport_receipt
 from yuki.persistence.models import AdminOperationEventModel, ChatEventModel
 from yuki.runtime.work_recovery_schema import deliveries
-from yuki.runtime.work_reply_receipts import temporary_answers
+from yuki.runtime.work_reply_receipts import sends_while_shown, temporary_answers
 from yuki.runtime.work_schema_v1 import effects
 from yuki.social.db_models import SocialOperationModel
 
@@ -222,7 +222,7 @@ async def _confirmed_results(
     conversation = principal.conversation_id
     admission = await session.get(OrdinaryTurnAdmissionModel, event_id)
     answers = await temporary_answers(
-        session, work_ids, input_id=admission.input_id if admission else None, include_adopted=True
+        session, work_ids, input_id=admission.input_id if admission else None
     )
     turns = (
         f"{conversation}:event:{event_id}",
@@ -244,7 +244,9 @@ async def _confirmed_results(
                 ),
             )
         )
-    direct = [outbound for outbound, request in answers.items() if request == event_id]
+    direct = {outbound for outbound, request in answers.items() if request == event_id}
+    if admission is not None and admission.work_id and admission.input_id is not None:
+        direct |= await sends_while_shown(session, admission.work_id, admission.input_id)
     if direct:
         sources.append(select(social.id).where(social.event_id.in_(direct)))
     query = (

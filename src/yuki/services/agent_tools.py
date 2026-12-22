@@ -302,8 +302,6 @@ class ToolRuntime:
                 or actor.principal_kind != "self"
                 or actor.origin is not self.origin
                 or actor.user_id
-                or self.actor_is_superuser
-                or actor.person_id is not None
                 or self.person_id is not None
                 or (self.origin is TurnOrigin.SELF_INITIATIVE and not self.initiative_run_id)
                 or (
@@ -943,7 +941,7 @@ class AgentToolService:
         else:
             selected.setdefault("limit", self._settings.recent_history_tool_limit)
         try:
-            if runtime.origin is not TurnOrigin.PLUGIN_BACKGROUND:
+            if runtime.origin is not TurnOrigin.PLUGIN_BACKGROUND or runtime.actor_context:
                 data = await invoke_social(self.social_service, "read_chat", selected, runtime)
             else:
                 from yuki.social.history import read_history

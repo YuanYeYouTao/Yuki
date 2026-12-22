@@ -13,8 +13,9 @@ from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.execution_trace.db_models import ExecutionTraceStateModel
 from yuki.identity.person_identity import same_person_id
 from yuki.persistence.models import ChatEventModel, ToolArtifactModel
+from yuki.runtime.work_replies import question_owner
 from yuki.runtime.work_schema_v1 import effects, inputs, work
-from yuki.runtime.work_source import WorkSource, parse_work_source
+from yuki.runtime.work_source import acting_principal, parse_work_source
 from yuki.time.formatting import view_moment
 from yuki.tool_results.access import ArtifactAccess, access_from_source
 from yuki.tool_results.artifacts import ToolArtifactRepository
@@ -52,7 +53,7 @@ async def validate_note(  # noqa: C901, PLR0912
 
     identity = control.current["id"]
     source = parse_work_source(control.current["source_json"])
-    stored_actor = _stored_actor(source)
+    stored_kind, stored_actor = acting_principal(source.principal_kind, source.actor_person_id)
     selected_events = {
         source.trigger_event_id,
         *(control.session.event_ids if control.session is not None else ()),
@@ -61,14 +62,11 @@ async def validate_note(  # noqa: C901, PLR0912
     handles = []
     async with control.repository.database.read_session() as reader:
         if control.context_access is not None and (
-            (source.principal_kind or "person") != control.context_access.principal_kind
+            stored_kind != control.context_access.principal_kind
             or (
                 stored_actor != control.context_access.actor_person_id
-                and (
-                    not stored_actor
-                    or not await same_person_id(
-                        reader, stored_actor, control.context_access.actor_person_id
-                    )
+                and not await same_person_id(
+                    reader, stored_actor, control.context_access.actor_person_id
                 )
             )
         ):
@@ -106,6 +104,10 @@ async def validate_note(  # noqa: C901, PLR0912
                         ChatEventModel.canonical_conversation_id == control.lease.conversation_id,
                     )
                 )
+            elif kind == "event" and key.isdecimal():
+                # What this Work itself delivered, by its original send receipt.
+                sent = await question_owner(reader, int(key))
+                valid = sent is not None and sent.owner == identity
             elif kind == "effect" and key:
                 valid = await reader.scalar(
                     select(effects.c.effect_key).where(
@@ -183,18 +185,19 @@ async def readable_note(
         payload = ContextNote.model_validate(saved.get("payload")).model_dump()
     except ValueError:
         return None
-    if (source.principal_kind or "person") != access.principal_kind or any(
+    kind, actor_person_id = acting_principal(source.principal_kind, source.actor_person_id)
+    if kind != access.principal_kind or any(
         saved.get("access", {}).get(key) != value
         for key, value in asdict(access).items()
         if key != "actor_person_id"
     ):
         return None
     for person_id in (
-        _stored_actor(source),
+        actor_person_id,
         saved.get("access", {}).get("actor_person_id", ""),
     ):
-        if person_id != access.actor_person_id and (
-            not person_id or not await same_person_id(reader, person_id, access.actor_person_id)
+        if person_id != access.actor_person_id and not await same_person_id(
+            reader, person_id, access.actor_person_id
         ):
             return None
     conversation = await reader.get(CanonicalConversationModel, access.conversation_id)
@@ -216,8 +219,3 @@ async def readable_note(
     ):
         return None
     return payload
-
-
-def _stored_actor(source: WorkSource) -> str | None:
-    # A source stored without an actor reads as no Person (""); a stored null stays null.
-    return source.actor_person_id if "actor_person_id" in source.model_fields_set else ""

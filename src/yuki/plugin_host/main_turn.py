@@ -41,7 +41,7 @@ from yuki.services.agent_tools import ToolRuntime
 from yuki.services.durable_invocations import invocation_boundary, project_committed_result
 from yuki.services.execution_sources import (
     AutomationTaskSource,
-    SelfTaskSource,
+    MessageTaskSource,
     recover_execution_source,
 )
 from yuki.services.invocation_context import InvocationContextFactory
@@ -330,10 +330,8 @@ async def _execute_plugin_main_turn(  # noqa: C901, PLR0912
                     execution_source,
                     request_id=actor.execution_id,
                 )
-                recovered_actor = cast(SelfTaskSource | AutomationTaskSource, recovered).actor(
-                    actor.execution_id
-                )
-                if recovered_actor != actor:
+                assert not isinstance(recovered, MessageTaskSource)
+                if recovered.actor(actor.execution_id) != actor:
                     raise PluginPermissionError("plugin execution source changed")
                 if isinstance(recovered, AutomationTaskSource):
                     activation_context = recovered.activation_context
@@ -641,7 +639,8 @@ async def resume_plugin_work(
             source.execution_source,
             request_id=actor.execution_id,
         )
-        actor = cast(SelfTaskSource | AutomationTaskSource, recovered).actor(actor.execution_id)
+        assert not isinstance(recovered, MessageTaskSource)
+        actor = recovered.actor(actor.execution_id)
     actor_user_id = actor.user_id if actor is not None else source.actor_user_id
     invocation = (
         PluginInvocation.from_inbound(

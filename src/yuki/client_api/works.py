@@ -57,6 +57,7 @@ from yuki.persistence.models import ChatEventModel
 from yuki.runtime.subagent_schema import children as executor_records
 from yuki.runtime.work_budget_schema import budgets
 from yuki.runtime.work_management import WorkManagementError, manage_work
+from yuki.runtime.work_queries import request_texts
 from yuki.runtime.work_query_schema import work_statuses
 from yuki.runtime.work_recovery_schema import deliveries
 from yuki.runtime.work_reply_receipts import temporary_answers
@@ -74,6 +75,13 @@ logger = logging.getLogger(__name__)
 def _values(values: Iterable[Any]) -> Any:
     requested = func.json_each(json.dumps(tuple(dict.fromkeys(values)))).table_valued("value")
     return select(requested.c.value)
+
+
+def shown_goal(goal: str, request: str | None) -> dict[str, str | None]:
+    """An unnamed Work is titled by its request; goal_source keeps the two apart."""
+    if goal:
+        return {"goal": goal, "goal_source": "goal"}
+    return {"goal": request or "", "goal_source": "request" if request else None}
 
 
 def work_access(person_id: str) -> Any:
@@ -424,6 +432,7 @@ class ClientWorks:
             )
         ).all()
         results: dict[str, dict[int, dict[str, Any]]] = {}
+        titles = await request_texts(session, ids, characters=240)
         answers = await temporary_answers(session, ids)
         for work_id, event in result_rows:
             if event.id in answers:
@@ -479,7 +488,7 @@ class ClientWorks:
                 "generation": row["generation"],
                 "state": row["state"],
                 "revision": row["revision"],
-                "goal": row["goal"][:240],
+                **shown_goal(row["goal"][:240], titles.get(row["id"])),
                 "trigger_event_id": source.trigger_event_id,
                 # How the Work was admitted, when recorded: "host_execution" is the Host's own
                 # admission of a private request's tool execution.
@@ -656,7 +665,7 @@ class ClientWorks:
             row = await personal_work(session, principal.person_id, identity)
             result = (await self.public_many(session, [row]))[0]
             result.update(
-                goal=row["goal"],
+                shown_goal(row["goal"], (await request_texts(session, [identity])).get(identity)),
                 wait=await wait_view(
                     session, identity, self.computer.run_kind if self.computer else None
                 ),

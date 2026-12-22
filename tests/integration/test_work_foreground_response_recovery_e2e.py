@@ -4,8 +4,6 @@ Failure matrix before implementation, with and without explicit reply_to:
 
 * Main saw B on A. The answer is durable, but B is withdrawn while the
   processor is down. A restart dispatches a cancelled answer or cancels A.
-* A adopted B before answering. Reconstructing recipients only from open
-  inputs silently reassigns the answer to A's original client request.
 * A send with no reply target and an untouched B still belongs to A.
   A quoted answer belongs to B. After restart either can be misattributed
   or a later scheduler pass can buy a replacement or duplicate a delivery.
@@ -46,11 +44,11 @@ def evidence():
 
 
 @pytest.mark.parametrize("anchored", [False, True])
-@pytest.mark.parametrize("scenario", ["withdrawn", "adopted", "open"])
+@pytest.mark.parametrize("scenario", ["withdrawn", "open"])
 async def test_pending_reply_recovers_its_original_input(
     database, tmp_path, monkeypatch, scenario, anchored, evidence
 ):
-    sent_at = 4 if scenario == "adopted" else 3
+    sent_at = 3
 
     def respond(_):
         index = len(provider.entered)
@@ -61,8 +59,6 @@ async def test_pending_reply_recovers_its_original_input(
         if index == sent_at:
             args = {"text": foreground.ANSWER, **({"reply_to": event} if anchored else {})}
             return scene._call("send", args, "answer")
-        if index == 3:
-            return scene._call("manage_task", {"action": "update", "event_id": event}, "adopt")
         return "finished original A"
 
     provider = scene.ScriptedProvider(respond, pauses={2})
@@ -108,7 +104,7 @@ async def test_pending_reply_recovers_its_original_input(
         (owner,) = await scene._rows(reopened, work)
         (item,) = await scene._rows(reopened, inputs, inputs.c.event_id == event)
         async with reopened.read_session() as reader:
-            answers = await temporary_answers(reader, [owner["id"]], include_adopted=True)
+            answers = await temporary_answers(reader, [owner["id"]])
         outbound = foreground._outbound(env)
         evidence[f"{scenario}/{anchored}"] = {
             "outbound": outbound,
@@ -119,7 +115,7 @@ async def test_pending_reply_recovers_its_original_input(
         }
         expected = int(scenario != "withdrawn")
         assert outbound == expected
-        attributed = expected and (scenario == "adopted" or anchored)
+        attributed = expected and anchored
         assert list(answers.values()) == ([event] if attributed else [])
         expected_open = "answered" if anchored else "closed"
         assert item["disposition"] == (expected_open if scenario == "open" else scenario)

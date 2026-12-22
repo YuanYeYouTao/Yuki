@@ -33,7 +33,7 @@ from yuki_plugin_sdk.models import NotificationTarget, PublishNotificationReques
     ("budget", "artifacts_enabled"),
     [(24000, True), (40, False), (40, True)],
 )
-async def test_plugin_wakeup_send_receipt_only_requires_actor_for_actual_archive(
+async def test_group_notification_archives_a_long_receipt_as_yukis_own(
     database, tmp_path, monkeypatch, budget, artifacts_enabled
 ):
     env = await social_env(database, tmp_path)
@@ -140,23 +140,18 @@ async def test_plugin_wakeup_send_receipt_only_requires_actor_for_actual_archive
             presence_id=env.presence,
             conversation_id=event.canonical_conversation_id,
         )
-        if artifacts_enabled and budget == 40:
-            with pytest.raises(PermissionError, match="tool_actor_unavailable"):
-                await invocation
-            assert len(provider.requests) == 1 and len(actor_checks) == 1
-        else:
-            result = await invocation
-            assert result.model_requests == 2 and result.tool_calls_used == 1
-            assert not actor_checks
-            replies = [
-                message for message in provider.requests[1].messages if message.role == "tool"
-            ]
-            assert len(replies) == 1 and replies[0].tool_call_id == "original-send"
-            receipt = json.loads(replies[0].content)
-            assert "ok" not in receipt and receipt["status"] == "succeeded"
-            assert "artifact_handle" not in receipt
-            if not artifacts_enabled:
-                assert receipt["truncated"] is True
+        # A group has no counterpart: the round goes on and never borrows a person (#920).
+        archived = artifacts_enabled and budget == 40
+        result = await invocation
+        assert result.model_requests == 2 and result.tool_calls_used == 1
+        assert not actor_checks
+        replies = [message for message in provider.requests[1].messages if message.role == "tool"]
+        assert len(replies) == 1 and replies[0].tool_call_id == "original-send"
+        receipt = json.loads(replies[0].content)
+        assert "ok" not in receipt and receipt["status"] == "succeeded"
+        assert ("artifact_handle" in receipt) is archived
+        if budget == 40 and not archived:
+            assert receipt["truncated"] is True
     # Rendering cannot invalidate or repeat the already confirmed transport effect.
     assert [action for action, _ in env.bot.calls].count("send_group_msg") == 1
     async with database.read_session() as session:
@@ -170,8 +165,12 @@ async def test_plugin_wakeup_send_receipt_only_requires_actor_for_actual_archive
         assert operation.event_id is not None and operation.platform_reference
         delivered = await session.get(ChatEventModel, operation.event_id)
         assert delivered.content == "已收到更新。" and delivered.caused_by_event_id == event.id
-        assert not (await session.scalars(select(ToolArtifactModel))).all()
-    assert not (tmp_path / "tool-artifacts").exists()
+        artifacts = (await session.scalars(select(ToolArtifactModel))).all()
+        assert len(artifacts) == archived
+        for artifact in artifacts:
+            owner = json.loads(artifact.access_json)
+            assert (owner["principal_kind"], owner["actor_person_id"]) == ("self", "")
+    assert (tmp_path / "tool-artifacts").exists() is archived
 
 
 @pytest.mark.parametrize("name", ["web_search", "read_webpage"])

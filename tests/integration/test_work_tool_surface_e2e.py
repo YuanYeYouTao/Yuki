@@ -173,7 +173,6 @@ def test_declarations_are_the_new_work_and_schedule_tools():
         "action",
         "conversation_id",
         "event_id",
-        "event_ids",
         "goal",
         "id",
         "note",

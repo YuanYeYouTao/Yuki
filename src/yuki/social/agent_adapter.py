@@ -67,7 +67,11 @@ async def invoke_social(  # noqa: C901, PLR0912
             raise SocialError(exc.category) from exc
         except ValidationError as exc:
             raise SocialError(validation_code(exc)) from exc
-    if runtime.origin is TurnOrigin.PLUGIN_BACKGROUND and name in {"send", "find_contacts"}:
+    # Publishing stays bound to the granted target; everything else a private notification
+    # does goes through its recipient below.
+    if runtime.origin is TurnOrigin.PLUGIN_BACKGROUND and (
+        name == "send" or (name == "find_contacts" and runtime.actor_context is None)
+    ):
         from yuki.conversation.canonical_db_models import CanonicalConversationModel
 
         invocation = current_invocation.get()
@@ -109,6 +113,7 @@ async def invoke_social(  # noqa: C901, PLR0912
             space_id=runtime.space_id,
             origin="plugin_background",
             caused_by_event_id=event_id,
+            actor=runtime.actor_context,
             runtime_snapshot=getattr(runtime, "runtime_config", None),
             turn_token=getattr(runtime, "turn_token", None),
             conversation_key=getattr(runtime, "conversation_key", ""),
@@ -178,7 +183,9 @@ async def invoke_social(  # noqa: C901, PLR0912
             TurnOrigin.AUTONOMOUS_GROUP,
             TurnOrigin.SCHEDULED_AUTOMATION,
             TurnOrigin.PLUGIN_SESSION,
+            TurnOrigin.PLUGIN_BACKGROUND,
         }
+        or (runtime.origin is TurnOrigin.PLUGIN_BACKGROUND and runtime.actor_context is None)
         or runtime.tools_closed
     ):
         raise SocialError("permission_denied")

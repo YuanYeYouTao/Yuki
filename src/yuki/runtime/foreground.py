@@ -1,14 +1,17 @@
 """A direct input can visit an active Main without becoming its business input.
 
 The original mailbox row keeps its temporary handler and delivery progress.
-Only a direct source starts open. The existing operation writer records what
-actually happened to it. A terminal handler and an open row together are the
-scheduler's claim, including a preparation interrupted before publication.
+Only a direct source starts open. A round that Main ends herself closes what it
+showed, in the writer that settles the Work. An open row whose handler no longer
+runs is therefore a request nobody saw, or whose round broke: the scheduler wakes
+a waiting handler for the first and starts a root otherwise, including after a
+preparation interrupted before publication.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import and_, case, func, or_, select, true, update
@@ -25,7 +28,6 @@ from yuki.identity.authority import person_is_superuser
 from yuki.persistence.database import write_failure_committed
 from yuki.persistence.models import ChatEventModel
 from yuki.persistence.repository_helpers import _event_record
-from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_schema_v1 import effects, inputs, prompt_cancellations, work
 from yuki.runtime.work_source import MessageWorkSource
 from yuki.runtime.work_wait_schema import waits
@@ -66,16 +68,44 @@ async def pending_events(session: AsyncSession, work_id: str) -> list[int]:
     )
 
 
-async def is_withdrawn(session: AsyncSession, work_id: str, event_id: int) -> bool:
+async def _is(session: AsyncSession, work_id: str, event_id: int, disposition: str) -> bool:
     return bool(
         await session.scalar(
             select(inputs.c.id).where(
                 inputs.c.work_id == work_id,
                 inputs.c.event_id == event_id,
-                inputs.c.disposition == "withdrawn",
+                inputs.c.disposition == disposition,
             )
         )
     )
+
+
+async def is_withdrawn(session: AsyncSession, work_id: str, event_id: int) -> bool:
+    return await _is(session, work_id, event_id, "withdrawn")
+
+
+async def is_closed(session: AsyncSession, work_id: str, event_id: int) -> bool:
+    return await _is(session, work_id, event_id, "closed")
+
+
+async def close_seen(session: AsyncSession, work_id: str, event_ids: Collection[int]) -> None:
+    """Main ended a round that showed these requests: they are hers, answered or not.
+
+    An answer the platform refused keeps its ``effect_key``. She decided it, the
+    person never received it, so that request stays open.
+    """
+    if event_ids:
+        await session.execute(
+            update(inputs)
+            .where(
+                inputs.c.work_id == work_id,
+                inputs.c.event_id.in_(event_ids),
+                inputs.c.disposition == "open",
+                inputs.c.state == "consumed",
+                inputs.c.effect_key.is_(None),
+            )
+            .values(disposition="closed")
+        )
 
 
 async def resolve_event(
@@ -86,13 +116,16 @@ async def resolve_event(
     *,
     effect_key: str | None = None,
 ) -> bool:
-    """Resolve only the same open request in its actual operation's writer."""
+    """Resolve only the same request in its actual operation's writer.
+
+    A closed request can still be answered, handed over or withdrawn later.
+    """
     change = (
         update(inputs)
         .where(
             inputs.c.work_id == work_id,
             inputs.c.event_id == event_id,
-            inputs.c.disposition == "open",
+            inputs.c.disposition.in_(("open", "closed")),
         )
         .values(disposition=disposition, effect_key=effect_key)
     )
@@ -134,36 +167,27 @@ async def bind_answer(
     ):
         raise InputArrived(withdrawn=True)
     # A bare send remains the Work's delivery, even with only one open aside.
-    candidates = await pending_events(writer, work_id)
-    if reply_to in candidates:
-        await resolve_event(writer, work_id, reply_to, "sending", effect_key=key)
-    elif addressed and (reply_to is not None or not candidates):
-        # Retain the adoption or first answer's effect key. A further explicit
-        # reply has its own delivery plan, including any physical parts.
-        eligible = ("adopted", "sending", "answered") if reply_to is not None else ("adopted",)
-        linked = (
-            await writer.execute(
-                select(inputs.c.event_id, inputs.c.disposition)
-                .where(
-                    inputs.c.work_id == work_id,
-                    inputs.c.disposition.in_(eligible),
-                    inputs.c.event_id.in_(addressed),
-                )
-                .limit(2)
-            )
-        ).all()
-        if len(linked) == 1:
-            event, disposition = linked[0]
-            field = "adopted_event_id" if disposition == "adopted" else "answered_event_id"
-            await writer.execute(
-                update(effects)
-                .where(effects.c.work_id == work_id, effects.c.effect_key == key)
-                .values(
-                    receipt_json=func.json_set(
-                        effects.c.receipt_json, f"$.invocation.{field}", event
-                    )
+    if reply_to is None:
+        return
+    shown = select(inputs.c.id).where(
+        inputs.c.work_id == work_id,
+        inputs.c.event_id == reply_to,
+        inputs.c.state.in_(("staged", "consumed")),
+    )
+    if await writer.scalar(shown.where(inputs.c.disposition.in_(("open", "closed")))):
+        await resolve_event(writer, work_id, int(reply_to), "sending", effect_key=key)
+    elif await writer.scalar(shown.where(inputs.c.disposition.in_(("sending", "answered")))):
+        # Retain the first answer's effect key. A further explicit reply has
+        # its own delivery plan, including any physical parts.
+        await writer.execute(
+            update(effects)
+            .where(effects.c.work_id == work_id, effects.c.effect_key == key)
+            .values(
+                receipt_json=func.json_set(
+                    effects.c.receipt_json, "$.invocation.answered_event_id", int(reply_to)
                 )
             )
+        )
 
 
 async def attribute_dispatch(
@@ -321,46 +345,47 @@ async def check_dispatch(writer: AsyncSession, request: str, pending: Any) -> No
         raise InputArrived
 
 
-def _timed_wait() -> ColumnElement[bool]:
-    # Only an explicit timer can return an already shown request to this Main
-    # without another event. For an all-of wait every unmet condition must be a
-    # timer. A fallback deadline alone is not a request to revisit the inputs.
+def held_answer() -> ColumnElement[bool]:
+    """This input answered one condition of an all-of wait that still needs the others."""
     conditions = func.json_each(waits.c.conditions_json).table_valued("value")
-    timer = func.json_extract(conditions.c.value, "$.kind") == "time_due"
-    unmet = func.json_extract(conditions.c.value, "$.matched").is_(None)
-    answer = and_(
-        func.json_extract(conditions.c.value, "$.matched.kind") == "question",
-        func.json_extract(conditions.c.value, "$.matched.event_id") == inputs.c.event_id,
-    )
-    timed_return = (
+    return (
         select(waits.c.id)
         .select_from(waits.join(conditions, true()))
         .where(
-            waits.c.work_id == work.c.id,
+            waits.c.work_id == inputs.c.work_id,
             waits.c.status == "active",
+            waits.c.mode == "all",
+            func.json_extract(conditions.c.value, "$.matched.kind") == "question",
+            func.json_extract(conditions.c.value, "$.matched.event_id") == inputs.c.event_id,
         )
-        .group_by(waits.c.id)
-        .having(
-            # This request supplied evidence for A. It did not ask A to wake early.
-            func.count().filter(answer) == 0,
-            case(
-                (waits.c.mode == "all", func.min(timer).filter(unmet)),
-                else_=func.max(timer).filter(unmet),
-            ),
-        )
-        .correlate(work, inputs)
+        .correlate(inputs)
         .exists()
     )
-    return and_(work.c.state == "waiting_external", timed_return)
+
+
+def _unread() -> ColumnElement[bool]:
+    """Never shown, and its Work still waits: that Main reads it once.
+
+    After a broken round the request gets its own root, whose recovery is
+    bounded, instead of waking this wait again.
+    """
+    return and_(
+        inputs.c.state == "pending",
+        work.c.state.in_(("waiting_external", "waiting_user")),
+        ~held_answer(),
+    )
 
 
 def _unhandled() -> ColumnElement[bool]:
-    unread = and_(inputs.c.state == "pending", inputs.c.ready)
+    """Requests no Main has handled, whose Work is not going to run by itself.
+
+    One still being prepared wakes its waiting Work when it is published.
+    """
     return and_(
         inputs.c.disposition == "open",
         inputs.c.work_id == work.c.id,
         work.c.state.not_in(("running", "queued")),
-        or_(unread, ~_timed_wait()),
+        or_(inputs.c.ready, ~_unread()),
         work.c.reason.is_distinct_from("work_input_preparing"),
         work.c.reason.is_distinct_from("hard_boundary"),
     )
@@ -422,18 +447,10 @@ async def _continue(repository: WorkRepository, row: Any) -> None:
         )
         if original is not None:
             prepared = admissions.prepare(_event_record(original), generation, 0)
-            source = MessageWorkSource(
-                origin=TurnOrigin.USER_MESSAGE,
-                principal_kind="person",
-                direct=True,
-                actor_person_id=original.author_person_id,
-                actor_user_id=original.sender_user_id,
-                actor_is_superuser=await person_is_superuser(reader, original.author_person_id),
-                trigger_event_id=event_id,
-                bot_user_id=original.bot_user_id,
+            source = MessageWorkSource.of(
+                original,
                 generation=generation,
-                conversation_id=scope,
-                presence_id=original.ingress_presence_id,
+                is_superuser=await person_is_superuser(reader, original.author_person_id),
             )
     if original is None:
         async with repository.database.immediate_session() as writer:
@@ -451,7 +468,7 @@ async def _continue(repository: WorkRepository, row: Any) -> None:
         async with repository.database.immediate_session() as writer:
             current = (
                 await writer.execute(
-                    select(inputs.c.ready, _timed_wait().label("timed")).where(
+                    select(inputs.c.ready, _unread().label("unread")).where(
                         _unhandled(), inputs.c.id == row["id"]
                     )
                 )
@@ -477,9 +494,9 @@ async def _continue(repository: WorkRepository, row: Any) -> None:
             ):
                 await resolve_event(writer, row["work_id"], event_id, "withdrawn")
                 return
-            if current.timed:
+            if current.unread:
                 # Preparation won the writer before wait settlement. Match the
-                # opposite ordering in prepare_input without moving the deadline.
+                # opposite ordering in prepare_input without touching the wait.
                 await repository._assert_lease(writer, lease)
                 await writer.execute(
                     move_work(work.c.id == row["work_id"], state="queued", reason="input_prepared")

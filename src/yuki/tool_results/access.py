@@ -10,6 +10,8 @@ from sqlalchemy import select
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.conversation.observations import privacy_generation
+from yuki.runtime.origin import TurnOrigin
+from yuki.runtime.work_source import acting_principal
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -68,17 +70,17 @@ class ArtifactAccess:
 
 def access_from_source(conversation_id: str, generation: int, source: WorkSource) -> ArtifactAccess:
     """Only the host's already authenticated source may populate this value."""
-    return ArtifactAccess(
-        conversation_id,
-        generation,
-        source.actor_person_id or "",
-        source.principal_kind or "person",
-        source.read_scope or "",
-    )
+    kind, person_id = acting_principal(source.principal_kind, source.actor_person_id)
+    return ArtifactAccess(conversation_id, generation, person_id, kind, source.read_scope or "")
 
 
 def access_from_runtime(runtime: Any, *, generation: int | None = None) -> ArtifactAccess:
-    actor = runtime.require_actor()
+    # Only a notification without a recipient runs without an actor; it reads as Yuki.
+    actor = (
+        None
+        if runtime.actor_context is None and runtime.origin is TurnOrigin.PLUGIN_BACKGROUND
+        else runtime.require_actor()
+    )
     snapshot = runtime.turn_snapshot
     if snapshot is not None:
         generation = snapshot.generation
@@ -95,10 +97,11 @@ def access_from_runtime(runtime: Any, *, generation: int | None = None) -> Artif
         },
         sort_keys=True,
     )
+    kind, person_id = (
+        acting_principal(None, None)
+        if actor is None
+        else (actor.principal_kind, actor.person_id or "")
+    )
     return ArtifactAccess(
-        str(runtime.effective_conversation_id or ""),
-        generation,
-        str(actor.person_id or ""),
-        actor.principal_kind,
-        scope,
+        str(runtime.effective_conversation_id or ""), generation, person_id, kind, scope
     )

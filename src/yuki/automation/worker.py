@@ -262,7 +262,9 @@ class AutomationWorker:
                         conversation_id=state.id,
                         generation=state.generation,
                         principal_kind=original.creator_kind,
-                        actor_person_id=original.canonical_creator_person_id,
+                        # SELF's own schedule acts for the private counterpart, or nobody.
+                        actor_person_id=original.canonical_creator_person_id
+                        or conversation.person_id,
                         actor_user_id=actor_user_id,
                         presence_id=original.canonical_presence_id,
                         space_id=conversation.space_id,
@@ -297,7 +299,7 @@ class AutomationWorker:
                         automation_run_id=run.id,
                     )
                     runtime = await self._config.snapshot(
-                        user_id=recovered.actor_person_id,
+                        user_id=recovered.creator_person_id,
                         group_id=recovered.target_space_id,
                     )
                     control = WorkControl(
@@ -329,7 +331,7 @@ class AutomationWorker:
                                 origin=TurnOrigin.SCHEDULED_AUTOMATION,
                                 scope_type=identity.scope_type,
                                 conversation_id=state.id,
-                                person_id=recovered.actor_person_id,
+                                person_id=recovered.creator_person_id,
                                 space_id=recovered.target_space_id,
                                 external_target_id=recovered.external_target_id,
                                 sandbox_source=source,

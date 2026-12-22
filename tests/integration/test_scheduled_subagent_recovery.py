@@ -192,7 +192,10 @@ async def test_scheduled_child_runs_without_a_fabricated_message_or_initiative(
         {"actor_person_id": "other-canonical-owner"},
         {"parent_execution_id": "other-execution"},
     ):
-        with pytest.raises(ValueError, match="automation_task_source_changed"):
+        # A group has no counterpart, so SELF's schedule there acts for nobody.
+        borrowed = principal == "self" and "actor_person_id" in changed
+        refusal = "task_target_changed" if borrowed else "automation_task_source_changed"
+        with pytest.raises(ValueError, match=refusal):
             await recover_execution_source(
                 database,
                 child["conversation_id"],

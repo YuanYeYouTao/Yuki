@@ -125,7 +125,7 @@ Work 中的 Agent 记忆写把 `memory:<mutation_id>` 与原 effect 在领域提
 已观察的旧工具往返可退出，必要累积发现与中间值由有来源的 note（`manage_task(action=update, note=…)`）接续。
 `get_tasks` 可与业务工具同批。控制顺序、普通查询触发宿主登记及未决插话的归属，见[主 Agent](main-agent-runtime.md#直接请求与插话归属)。
 
-临时答复使用 `send(reply_to=内部事件 ID)`。`manage_task` 的 `event_id` 指定采纳或转交的输入，`update` 也可给 `event_ids` 原子采纳已看到的多条插话。已归入本任务的要求保留原分工及回执。移动使用 `id`、`conversation_id` 与 `previous_id`，只改后续默认投递。用移动回执和 `get_tasks(id)` 的 `move.accepted_deliveries` 核对上一位置各段的实际发送状态。暂停保留等待和在途效果。`wait` 可指定已送达提问的 `question_event_id`。这些参数使用同一份 Main 声明，执行时再核当前授权。升级后先读原声明对应的已付调用，在新的合法请求边界使用现行声明。
+临时答复使用 `send(reply_to=内部事件 ID)`。`manage_task` 的 `event_id` 指定交给 start 或 resume 的输入。看过的补充不用登记归属，`update` 只改目标和笔记。移动使用 `id`、`conversation_id` 与 `previous_id`，只改后续默认投递。用移动回执和 `get_tasks(id)` 的 `move.accepted_deliveries` 核对上一位置各段的实际发送状态。暂停保留等待和在途效果。`wait` 可指定已送达提问的 `question_event_id`。这些参数使用同一份 Main 声明，执行时再核当前授权。升级后先读原声明对应的已付调用，在新的合法请求边界使用现行声明。
 
 工具图片通过 Host 私有 `ToolExecutionResult.images` 交给 Runner，文字 `model_payload()`
 不复制像素。预算后的 `MediaResultText` 携带图片而仍以字符串保存公开回执。历史/工作区

@@ -31,6 +31,7 @@ def make_work_resumer(
     generate_origin=None,
     concurrency=None,
     deployment=None,
+    resume_plugin=None,
 ):
     return WorkResumer(
         repository,
@@ -47,7 +48,8 @@ def make_work_resumer(
             active_bindings=bindings or ActiveWorkBindings(),
             generate_self=generate_self,
             generate_wakeup=generate_wakeup,
-            resume_plugin=AsyncMock(side_effect=AssertionError("unexpected plugin recovery")),
+            resume_plugin=resume_plugin
+            or AsyncMock(side_effect=AssertionError("unexpected plugin recovery")),
             deployment=deployment or WorkDeployment(),
         ),
     )

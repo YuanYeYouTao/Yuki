@@ -305,7 +305,7 @@ class WorkResumer:
                 if control.current is None or control.current["id"] != item["id"]:
                     raise WorkConflict("work_schedule_target_changed")
                 runtime = await self.services.runtime_config.snapshot(
-                    user_id=recovered.actor_person_id,
+                    user_id=recovered.creator_person_id,
                     group_id=recovered.target_space_id,
                 )
 
@@ -326,7 +326,7 @@ class WorkResumer:
                         conversation_id=recovered.conversation_id,
                         scope_type=scene.identity.scope_type,
                         external_target_id=recovered.external_target_id,
-                        person_id=recovered.actor_person_id,
+                        person_id=recovered.creator_person_id,
                         space_id=recovered.target_space_id,
                         sandbox_source=source.with_work(item["id"]),
                         activation_context=recovered.activation_context,
@@ -375,7 +375,6 @@ class WorkResumer:
                     source_runtime=ToolRuntime(
                         inbound=None,
                         actor_context=actor,
-                        actor_is_superuser=False,
                         conversation_key=key,
                         execution_id=item["id"],
                         origin=TurnOrigin.SELF_INITIATIVE,

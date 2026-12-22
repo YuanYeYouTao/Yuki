@@ -34,7 +34,6 @@ from tests.support.canonical_identity import ensure_person
 from tests.support.event_seed import seed_scoped_event
 
 from yuki.domain.conversations import ConversationScope
-from yuki.domain.messages import ChatResponse
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_wait_schema import waits
 
@@ -171,17 +170,9 @@ async def test_split_corrections_from_independent_request(
                 return call("get_tasks", {}, "check")
             case 3:
                 assert all(f"event_id={event}" in scene._plain(request) for event in events)
-                facts["batch_guidance"] = scene._plain(request).count("只答插话用")
-                adopt = {"action": "update", "event_ids": [events[0], events[2]]}
+                facts["batch_guidance"] = scene._plain(request).count("单独回答它用")
                 split = {"action": "start", "event_id": events[1], "goal": other}
-                return ChatResponse(
-                    "",
-                    0,
-                    tool_calls=(
-                        *call("manage_task", adopt, "adopt").tool_calls,
-                        *call("manage_task", split, "split").tool_calls,
-                    ),
-                )
+                return call("manage_task", split, "split")
             case _:
                 return "done"
 
@@ -205,11 +196,11 @@ async def test_split_corrections_from_independent_request(
     rows = await scene._rows(database, inputs, inputs.c.work_id == roots[goal]["id"])
     decisions = {row["event_id"]: row["disposition"] for row in rows}
     facts["decisions"] = [decisions[event] for event in events]
-    assert facts["decisions"] == ["adopted", "transferred", "adopted"]
+    assert facts["decisions"] == ["closed", "transferred", "closed"]
     request = provider.entered[2]
-    facts["adopt_related"] = _guidance(request, "update", "event_ids")
+    facts["correct_in_place"] = _guidance(request, "补充或更正", "按最新要求")
     facts["split_by_event"] = _guidance(request, "独立", "event_id", "start")
-    assert facts["adopt_related"] and facts["split_by_event"]
+    assert facts["correct_in_place"] and facts["split_by_event"]
     assert facts["batch_guidance"] == 1
 
 

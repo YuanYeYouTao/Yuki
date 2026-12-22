@@ -60,7 +60,6 @@ FAILURES = {
     "string_generation": {"origin": "user_message", "generation": "1", "trigger_event_id": 5},
     "string_event": {"origin": "user_message", "generation": 1, "trigger_event_id": "5"},
     "numeric_person": {"origin": "user_message", "generation": 1, "actor_person_id": 7},
-    "self_with_person": {**SELF, "actor_person_id": "person-1"},
     "self_with_account": {**SELF, "actor_user_id": "10001"},
     "self_with_person_id": {**SELF, "person_id": "person-1"},
     "self_with_event": {**SELF, "trigger_event_id": 3},

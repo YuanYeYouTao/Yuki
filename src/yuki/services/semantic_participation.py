@@ -1842,6 +1842,8 @@ class SemanticParticipationService:
             space_id=run.space_id,
             presence_id=run.presence_id,
             bot_user_id=bot_user_id,
+            # Only a private Conversation has a Person; a group wake acts for nobody.
+            actor_person_id=conversation.person_id if conversation is not None else None,
             actor_user_id="",
             instruction=instruction,
             delivery_contract="return_to_caller",

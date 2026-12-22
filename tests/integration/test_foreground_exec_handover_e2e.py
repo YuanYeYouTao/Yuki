@@ -1,44 +1,39 @@
-"""#898 — an interjection already acted on is handed over without acting twice.
+"""#898, #921 — a message already acted on is never acted on twice.
 
-Root A works on its own goal. A direct confirmation E arrives as an unassigned
-interjection, A acts on it with ``run_command`` and parks on that run. Foreground
-repair may then give E to a new root B, which used to run the same operation
-again. The device is an isolated, non-idempotent counter: every executed
-``switch-plan`` writes once. The model is scripted and decides only from what
-its request shows; the runtime never decides by command text.
+Root A works on its own goal. A direct confirmation E arrives meanwhile, A acts
+on it with ``run_command`` and either ends its round or breaks. When A ends the
+round itself, E is A's and no other root appears. When the round breaks after E
+was shown, E goes to a new root B, which used to run the same operation again.
+The device is an isolated, non-idempotent counter: every executed ``switch-plan``
+writes once. The model is scripted and decides only from what its request shows;
+the runtime never decides by command text.
 
-Failure cases written before the fix (2026-12-17):
+Failure cases written before the first fix (2026-12-17):
 
-* F1 Run finished before A registers its wait, then foreground repair runs
-     before the wait tick (the incident order). B cannot see A's original run
-     and repeats it: 2 writes.
-* F2 Same, A's run finishes after the wait registration. Either order of
-     wait delivery and foreground repair repeats the write or loses the reply.
-* F3 Foreground repair runs while A's run is still running. B cannot find the
-     original run to check it, and repeats instead of reading it.
-* F4 A restart between A parking and foreground repair loses the attribution
-     of A's run to E.
-* F5 A's run failed (nothing written). B is told it succeeded, or is kept
-     from trying again.
-* F6 A's submission has an unknown result. B cannot verify the original
-     execution and either repeats it or reports success without a fact.
-* F7 The wait wakes A first. A answers E itself; a second root still appears,
-     or A's answer is attributed wrongly.
-* F8 A answered E without ``reply_to`` and finished. B repeats the write, or
-     the runtime treats that send as the answer and suppresses the transfer.
+* F1 Run finished before A registers its wait (the incident order).
+* F2 A's run finishes after the wait registration, in either order of wait
+     delivery and foreground repair.
+* F3 Repair runs while A's run is still running. B cannot find the original run
+     to check it, and repeats instead of reading it.
+* F4 A restart loses the attribution of A's run to E.
+* F5 A's run failed (nothing written). The next handler is told it succeeded.
+* F6 A's submission has an unknown result. B repeats it or reports success.
+* F7 The wait wakes A first. A answers E itself; a second root still appears.
+* F8 A answered E without ``reply_to`` and finished. The write is repeated.
 * F9 (review, 2026-12-18) A started an unrelated write with long arguments
-     while E was open. The receipt keeps the arguments in full and B's handover
-     repeats them unbounded in every request of B.
+     while E was open. B's handover repeats them unbounded in every request.
+Added with #921 (2026-12-22), before that change:
+* F10 A parked normally after acting on E. A second root still appears, buys
+     its own requests and must first find out that nothing is left to do.
+* F11 A saw E and did nothing about it. The backend starts a root anyway.
+* F12 A's round broke after acting on E. B starts without A's receipts.
 Controls (no suppression, no text deduplication):
-* C1 A ran its own unrelated command after seeing E. E must still go to B,
-     and B must do E's operation exactly once.
-* C2 A only queried. The query is not an answer; B handles E.
-* C3 A never acted on E (truly unhandled): B handles E with no handover facts.
-* C4 Two independent requests with the same text: the second must run again.
+* C1 A ran its own unrelated command after seeing E and then broke: B does E's
+     operation exactly once.
 * C5 An explicit "do it again" after the first was answered must run again.
 * C6 A direct delegation in a group behaves like the private chat. Another
      member's message never visits A as an aside (ingress requires the same
-     Person), and B is shown only what get_tasks(id=A) could already read.
+     Person).
 
 Artifact: ``test-results/foreground-exec-898/<case>.json`` lists events, inputs
 with their final disposition, the attribution recorded on each dispatch, the
@@ -64,6 +59,7 @@ from tests.conftest import MemorySender
 from tests.integration import test_execution_continuity_e2e as scene
 from tests.integration.test_work_foreground_e2e import _drain, _reopen
 
+from yuki.llm.base import LLMError
 from yuki.persistence.database import Database
 from yuki.runtime.foreground import HANDOVER_ARGUMENT_CHARACTERS, repair_foreground
 from yuki.runtime.work_repository import WorkRepository
@@ -211,7 +207,7 @@ def _open_events(request) -> set[int]:
     for block in _blocks(request):
         for item in block.get("open_inputs", []):
             shown.add(item["event_id"])
-    for found in re.findall(r"\[前台插话 event_id=(\d+)", scene._plain(request)):
+    for found in re.findall(r"\[工作中收到本人新消息 event_id=(\d+)", scene._plain(request)):
         shown.add(int(found))
     return shown
 
@@ -387,39 +383,45 @@ def _write(case: str, facts: dict[str, Any], a: str | None) -> None:
 
 
 CODES = {
-    "incident_done_before_wait": "F1",
-    "done_after_wait_repair_first": "F2",
+    "incident_done_before_wait": "F1/F10",
+    "done_after_wait_repair_first": "F2/F10",
     "done_after_wait_tick_first": "F2/F7",
-    "running_at_handover": "F3",
-    "restart": "F4",
-    "failed": "F5",
-    "unknown": "F6",
+    "restart": "F4/F10",
+    "failed": "F5/F10",
     "bare_answer_then_finish": "F8",
-    "long_arguments": "F9",
-    "own_command": "C1",
-    "query_only": "C2",
-    "unhandled": "C3",
-    "same_text_twice": "C4",
-    "explicit_again": "C5",
+    "own_command": "F11",
+    "query_only": "F11",
+    "unhandled": "F11",
     "group_direct": "C6",
+    "broken_running": "F3/F12",
+    "broken_restart": "F4/F12",
+    "broken_failed": "F5/F12",
+    "broken_unknown": "F6/F12",
+    "broken_long_arguments": "F9/F12",
+    "broken_own_command": "C1",
+    "broken_unhandled": "F12",
+    "broken_again": "C5",
 }
 CASES = {
     # case: (first switch-plan behaviour, how A acts on E, how A ends after its wake)
     "incident_done_before_wait": ("running", "switch", "reply"),
     "done_after_wait_repair_first": ("running", "switch", "reply"),
     "done_after_wait_tick_first": ("running", "switch", "reply"),
-    "running_at_handover": ("read_finishes", "switch", "reply"),
     "restart": ("running", "switch", "reply"),
     "failed": ("running", "switch", "reply"),
-    "unknown": ("lost", "switch", "reply"),
     "bare_answer_then_finish": ("running", "switch", "bare"),
-    "long_arguments": ("done", "own_long", "reply"),
-    "own_command": ("done", "own", "reply"),
-    "query_only": ("done", "query", "reply"),
-    "unhandled": ("done", "none", "reply"),
-    "same_text_twice": ("done", "switch_answered", "reply"),
-    "explicit_again": ("done", "switch_answered", "reply"),
+    "own_command": ("done", "own", "finish"),
+    "query_only": ("done", "query", "finish"),
+    "unhandled": ("done", "none", "finish"),
     "group_direct": ("running", "switch", "reply"),
+    "broken_running": ("read_finishes", "switch", "broken"),
+    "broken_restart": ("read_finishes", "switch", "broken"),
+    "broken_failed": ("running", "switch", "broken"),
+    "broken_unknown": ("lost", "switch", "broken"),
+    "broken_long_arguments": ("done", "own_long", "broken"),
+    "broken_own_command": ("done", "own", "broken"),
+    "broken_unhandled": ("done", "none", "broken"),
+    "broken_again": ("done", "switch_answered", "broken"),
 }
 
 
@@ -428,10 +430,14 @@ async def test_foreground_exec_handover(database, tmp_path, monkeypatch, case):
     behaviour, acts, ending = CASES[case]
     device = Device(monkeypatch, {SWITCH: [behaviour], OWN: ["running"], OWN_PART: ["running"]})
     state: dict[str, Any] = {"a": None, "a_steps": 0, "b_steps": {}, "results": {}}
-    second = AGAIN if case == "explicit_again" else CONFIRM
 
     def run_of(command: str) -> str:
         return device.by_command(command)[0]["run_id"]
+
+    def park(command: str, n: int) -> Any:
+        if ending == "broken":
+            raise LLMError("the provider rejected this round")
+        return scene._call("wait", {"for": [{"run": run_of(command)}]}, f"a-park-{n}")
 
     def a_step(request) -> Any:
         n = state["a_steps"] = state["a_steps"] + 1
@@ -451,27 +457,19 @@ async def test_foreground_exec_handover(database, tmp_path, monkeypatch, case):
                 return scene._call("run_command", {"command": LONG}, "a-own-long")
             if acts == "query":
                 return scene._call("read_command", {"id": run_of(OWN)}, "a-query")
-            return scene._call("wait", {"for": [{"run": run_of(OWN)}]}, "a-park")
+            return park(OWN, n)
         if n == 4:
-            if acts == "switch" and case == "unknown":
-                # The submission's reply was lost: there is no run to wait on.
-                return scene._call("wait", {"for": [{"run": run_of(OWN)}]}, "a-park")
-            if acts == "switch":
-                return scene._call("wait", {"for": [{"run": run_of(SWITCH)}]}, "a-park")
             if acts == "switch_answered":
                 return scene._call("send", {"reply_to": event, "text": REPLY}, "a-answer")
-            if acts == "own":
-                return scene._call("wait", {"for": [{"run": run_of(OWN_PART)}]}, "a-park")
-            if acts == "own_long":
-                return scene._call("wait", {"for": [{"run": run_of(LONG)}]}, "a-park")
-            return scene._call("wait", {"for": [{"run": run_of(OWN)}]}, "a-park")
+            return park(SWITCH if acts == "switch" else OWN, n)
         if acts == "switch_answered" and n == 5:
             return scene._call("get_tasks", {}, "a-look-2")
         if acts == "switch_answered" and n == 6:
             assert lab.events["E2"] in shown, "the second request must be shown to A"
-            return scene._call("wait", {"for": [{"run": run_of(OWN)}]}, "a-park-2")
-        # A's wake after its wait: answer E only if it is still A's open request.
-        if event in shown and not state.get("a_answered"):
+            return park(OWN, n)
+        # A's wake after its wait. E is no longer marked open; it is in the chat.
+        assert not shown and CONFIRM in scene._plain(request)
+        if ending in {"reply", "bare"} and not state.get("a_answered"):
             state["a_answered"] = True
             args = {"text": REPLY} if ending == "bare" else {"reply_to": event, "text": REPLY}
             return scene._call("send", args, f"a-reply-{n}")
@@ -482,29 +480,14 @@ async def test_foreground_exec_handover(database, tmp_path, monkeypatch, case):
         steps = state["b_steps"].setdefault(owner, [])
         results = scene._tool_results(request)
         if not steps:
-            prior = [
+            state.setdefault("b_handover", {})[owner] = _handover(request)
+            ran = [
                 item
                 for item in _handover(request)
                 if item.get("arguments_complete", True)
-                and (
-                    SWITCH in json.loads(item["arguments"]).values()
-                    or REPLY in json.loads(item["arguments"]).values()
-                )
+                and SWITCH in json.loads(item["arguments"]).values()
             ]
-            state.setdefault("b_handover", {})[owner] = _handover(request)
-            said = [item for item in prior if item.get("tool") == "send"]
-            ran = [item for item in prior if item.get("tool") == "run_command"]
-            if said and any(item.get("ok") for item in said):
-                steps.append("silent")
-                return scene._call("manage_task", {"action": "finish"}, f"b-{owner}-done")
-            if ran and ran[-1].get("ok") and not ran[-1].get("pending"):
-                steps.append("reply")
-                return scene._call("send", {"text": REPLY}, f"b-{owner}-reply")
-            if (
-                ran
-                and ran[-1].get("run_id")
-                and (ran[-1].get("pending") or ran[-1].get("uncertain"))
-            ):
+            if ran and ran[-1].get("run_id"):
                 steps.append("verify")
                 return scene._call(
                     "read_command", {"id": ran[-1]["run_id"], "wait_seconds": 1}, f"b-{owner}-read"
@@ -561,39 +544,37 @@ async def test_foreground_exec_handover(database, tmp_path, monkeypatch, case):
             provider.release[4].set()
         if acts == "switch_answered":
             await provider.wait(5)
-            assert (await lab.send("E2", second)).reason == "work_input_queued"
+            assert (await lab.send("E2", AGAIN)).reason == "work_input_queued"
             provider.release[5].set()
         await asyncio.wait_for(runner, 20)
         a = await WorkRepository(lab.db).get(state["a"])
-        lab.mark("a_parked", state=a["state"], requests=len(provider.entered))
-        assert a["state"] == "waiting_external", a
+        lab.mark("a_stopped", state=a["state"], requests=len(provider.entered))
+        assert a["state"] == ("failed" if ending == "broken" else "waiting_external"), a
 
-        if case in {
-            "done_after_wait_repair_first",
-            "done_after_wait_tick_first",
-            "restart",
-            "group_direct",
+        if acts == "switch" and case not in {
+            "incident_done_before_wait",
+            "broken_running",
+            "broken_restart",
+            "broken_unknown",
         }:
-            await complete(lab.db, device, run_of(SWITCH))
-            lab.mark("switch_completed", run_id=run_of(SWITCH))
-        if case == "failed":
-            await complete(lab.db, device, run_of(SWITCH), "failed")
-            lab.mark("switch_failed", run_id=run_of(SWITCH))
-        if case == "restart":
+            outcome = "failed" if case.endswith("failed") else "succeeded"
+            await complete(lab.db, device, run_of(SWITCH), outcome)
+            lab.mark(f"switch_{outcome}", run_id=run_of(SWITCH))
+        if case.endswith("restart"):
             await lab.restart()
-        if case == "done_after_wait_tick_first":
-            assert await lab.tick() == 1
-            await lab.drain()
-        elif case == "bare_answer_then_finish":
-            await complete(lab.db, device, run_of(SWITCH))
-            assert await lab.tick() == 1
-            await lab.drain()
-            await lab.drain()
-        else:
+        if ending == "finish":
+            await complete(lab.db, device, run_of(OWN))
+        if case != "done_after_wait_tick_first":
             await lab.repair()
-            await lab.drain()
-            await lab.tick()
-            await lab.drain()
+        await lab.tick()
+        await lab.drain()
+        # A finished Work still waits for the commands it left running.
+        for command in (SWITCH, OWN, OWN_PART):
+            for run in device.by_command(command):
+                if run["status"] == "running":
+                    await complete(lab.db, device, run["run_id"])
+        await lab.tick()
+        await lab.repair()
         await lab.drain()
     finally:
         for pause in provider.release.values():
@@ -611,46 +592,38 @@ async def test_foreground_exec_handover(database, tmp_path, monkeypatch, case):
     # Runtime facts, independent of the scripted model: only writes and sends
     # started while E was shown and open carry E; reads, waits and controls never.
     attributed = {(item["tool"], tuple(item["open_events"])) for item in summary["attributed"]}
-    expected = {
-        "switch": {("run_command", ("E",))},
-        "switch_answered": {("run_command", ("E",)), ("send", ("E",))},
-        "own": {("run_command", ("E",))},
-        "own_long": {("run_command", ("E",))},
-        "query": set(),
-        "none": set(),
-    }[acts]
-    if ending == "bare" or case == "done_after_wait_tick_first":
-        # A's own later answer to E, bare or anchored, started while E was open.
-        expected = expected | {("send", ("E",))}
-    assert attributed == expected, summary
-    if acts in {"query", "none", "switch_answered"}:
-        # Nothing was started for the request B handles (C2, C3, C4, C5).
-        assert shown == [], summary
+    assert (
+        attributed
+        == {
+            "switch": {("run_command", ("E",))},
+            "switch_answered": {("run_command", ("E",)), ("send", ("E",))},
+            "own": {("run_command", ("E",))},
+            "own_long": {("run_command", ("E",))},
+            "query": set(),
+            "none": set(),
+        }[acts]
+    ), summary
 
-    if case in {"same_text_twice", "explicit_again"}:
-        # Two separate requests: two operations, two replies, the second by B.
-        assert switch_writes == 2, facts
-        assert rows["E"]["disposition"] == "answered"
-        assert rows["E2"]["disposition"] == "transferred"
-        assert len(others) == 1 and len(replies) == 2
-        return
-    if case == "done_after_wait_tick_first":
-        # A woke first and answered E itself; no second root.
+    if ending != "broken":
+        # F10, F11: A ended the round, so E stays with A whatever A did about it.
         assert not others, facts
-        assert rows["E"]["disposition"] == "answered"
-        assert switch_writes == 1 and len(replies) == 1
+        assert rows["E"]["disposition"] == ("answered" if ending == "reply" else "closed")
+        assert facts["works"][0]["state"] == "completed"
+        assert facts["execs"].get(SWITCH, 0) == int(acts == "switch")
+        assert switch_writes == int(acts == "switch" and case != "failed")
+        assert len(replies) == int(acts == "switch"), facts
         return
-    if case == "bare_answer_then_finish":
-        # A's unanchored reply does not resolve E; E still goes to B, which sees the
-        # reply and the original run and neither repeats the operation nor the reply.
-        assert rows["E"]["disposition"] == "transferred"
-        assert len(others) == 1
-        assert switch_writes == 1 and len(replies) == 1, facts
-        return
-    # Every remaining case transfers E exactly once to exactly one new root.
-    assert rows["E"]["disposition"] == "transferred", facts
+    moved = "E2" if acts == "switch_answered" else "E"
+    assert rows[moved]["disposition"] == "transferred", facts
     (b,) = others
-    assert b["checkpoint"]["foreground_input_id"] == rows["E"]["id"]
+    assert b["checkpoint"]["foreground_input_id"] == rows[moved]["id"]
+    if case == "broken_again":
+        # Two separate requests: two operations, two replies, the second by B.
+        assert rows["E"]["disposition"] == "answered" and shown == []
+        assert switch_writes == 2 and len(replies) == 2, facts
+        return
+    if acts == "none":
+        assert shown == [], summary
     if acts in {"switch", "own"}:
         # B is shown A's original call with its current receipt (C1 sees the
         # unrelated command too, and still does E's operation itself).
@@ -662,7 +635,7 @@ async def test_foreground_exec_handover(database, tmp_path, monkeypatch, case):
         (item,) = (i for items in facts["b_handover"].values() for i in items)
         assert len(item["arguments"]) == HANDOVER_ARGUMENT_CHARACTERS, item
         assert item["arguments_complete"] is False, item
-    if case == "unknown":
+    if case == "broken_unknown":
         (item,) = (i for items in facts["b_handover"].values() for i in items)
         assert item["uncertain"] is True and item["request_id"] and item["effect_key"]
         assert switch_writes == 1 and facts["execs"][SWITCH] == 1, facts
@@ -670,5 +643,4 @@ async def test_foreground_exec_handover(database, tmp_path, monkeypatch, case):
         return
     assert switch_writes == 1, facts
     assert len(replies) == 1, facts
-    if case == "failed":
-        assert facts["execs"][SWITCH] == 2
+    assert facts["execs"][SWITCH] == (2 if case == "broken_failed" else 1)
