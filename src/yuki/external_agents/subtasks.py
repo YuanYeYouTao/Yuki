@@ -58,7 +58,8 @@ def _conflict(owner: str) -> ExternalAgentArgumentError:
     return ExternalAgentArgumentError(
         "conflict",
         f"该会话已由委派 {owner} 拥有（原生会话同时只有一个回合）；"
-        "用 message_task 追加，或等它结束。",
+        "要补充用 message_task；Agent 运行时不接收追加的，等这一轮结束后用 "
+        "manage_task(action=resume, id, text) 在同一会话继续。",
     )
 
 

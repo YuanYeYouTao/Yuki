@@ -31,7 +31,7 @@ from yuki.persistence.repositories import (
 from yuki.runtime.trigger import ExternalEventTurnTrigger, WorkResumeTrigger
 from yuki.runtime.work_activation import current_work_control
 from yuki.services.turn_coordinator import HistorySourceChangedError
-from yuki.time.formatting import stored_utc
+from yuki.time.formatting import local_iso, stored_utc
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -429,8 +429,8 @@ class ContextAssembler:
         await self._validate_history_source(snapshot, event)
         return context
 
-    @staticmethod
     def _external_wakeup_message(
+        self,
         event: EventRecord,
         trigger: ExternalEventTurnTrigger | WorkResumeTrigger,
     ) -> ChatMessage:
@@ -438,7 +438,7 @@ class ContextAssembler:
             "kind": "external_event_wakeup",
             "source": event.external_source or "external",
             "event_type": event.external_event_type or "event",
-            "occurred_at": event.occurred_at.isoformat(),
+            "occurred_at": local_iso(event.occurred_at, self._settings.default_timezone),
             "summary": event.content,
             "agent_intent": trigger.agent_intent,
         }

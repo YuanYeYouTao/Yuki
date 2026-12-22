@@ -283,7 +283,7 @@ def test_incremental_history_keeps_current_external_out_of_main_history() -> Non
         identity=current.scope,
         metadata={},
         content=current.content,
-        current_override=ContextAssembler._external_wakeup_message(current, trigger),
+        current_override=_assembler()._external_wakeup_message(current, trigger),
     )
     assert bounded.current_message.role == "user"
     assert "current trigger" in (bounded.current_message.content or "")
