@@ -229,7 +229,7 @@ class SubagentExecution:
                         group_id = original.group_id if original is not None else None
                     # A SELF scene names no person; its actor carries the authority.
                     person_id = (
-                        None if isinstance(recovered, SelfTaskSource) else recovered.actor_person_id
+                        None if source.principal_kind == "self" else recovered.actor_person_id
                     )
                     config = await self.services.runtime_config.snapshot(
                         user_id=person_id, group_id=recovered.target_space_id

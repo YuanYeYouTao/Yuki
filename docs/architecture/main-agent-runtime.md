@@ -40,7 +40,7 @@ Main 恢复同样登记活动。SELF 自省沿原 best-effort 后台名额退让
 运行状态用 `state_scope=current_activation` 区分本轮激活与持久 Work 生命周期。
 `no_active_work` 只表示本轮没有激活的 Work，不表示过去未接纳工作或工具失败。
 没有当前 Work 时，`recent_work` 保留本人（或同一 SELF 场景）在当前 Conversation 与 generation 最近有目标的 Work 的真实 ID、状态和目标短线索。用户消息和本人定时发生互相可见，插件、委托与执行边界来源仍分开。
-若最新执行没有目标，另列 `recent_execution`，含其原 ID 和状态。前者可以缺席。只给最新执行附 `recent_steps`，最多
+若最新执行没有目标，另列 `recent_execution`，含其原 ID 和状态。没有目标的执行和 `available_work` 都用 `request` 附上触发它的原消息摘录，让新的一轮看得出它在办哪件事；原文只在原会话或本人私聊里给。前者可以缺席。只给最新执行附 `recent_steps`，最多
 8 条原回执事实（tool、ok/pending/uncertain、status、run_id、error_code、artifacts、
 delivered），不含调用参数原文。这用于识别已有工作与已发生的效果，避免重复创建或重做；
 三项执行计数、完整步骤和创建者等详情使用既有查询工具按需读取，授权不变。
@@ -155,6 +155,7 @@ SELF 及当前真实授权核验；创建时的 USER 身份不永久封顶。每
 私聊仍属于这个人、账号没有转给别人、本人没有停用，通知还要求原投递授权有效。是否超级管理员在每次执行时重新查询。
 通知的 Job 另存 `source_person_id`（建立投递授权的超级管理员），它不用于执行权限。来源里没有人的旧 Work 照常续跑，仍按没有人处理。
 通知正文不是对方说过的话，不能作为其记忆证据；通知回合的 `send` 仍只能发给原授权的收件人。
+对方在 SELF 回合进行时说的话是自己的请求，开自己的一轮，不并入 SELF 的工作。私聊里的 SELF 可以管理对方的日程。
 这个人只用于执行时核权，不写进提示，各类回合共用同一段请求前缀。没有对应的人的等待、笔记和工具结果归 SELF。
 
 SELF 使用数据库内唯一的 `PrincipalRef(self, self)`，产生的记忆、经历和日程归它自己。私聊里的唤醒和日程由
@@ -810,7 +811,7 @@ work_id 或 usage 不授予恢复、控制或预算权。查询不重计旧累�
 | --- | --- |
 | `{"run": id}` | 核过归属的子任务、委派或命令。终态或未知状态按实际信号交付，未知不算成功。父 Work 已读过本轮结果且执行者声明 `followup` 时，委派记录等下一份结果 |
 | `{"message": true}` | 观察本会话登记水位之后的来信。直接请求仍可另行接纳，[唤醒信号](#直接请求唤醒观察者)写明由谁处理 |
-| `{"question_event_id": id}` | 本人对该已送达问题的答复。id 是出站内部事件号，按[答复回执](../../src/yuki/runtime/work_replies.py)定位原 Work |
+| `{"question_event_id": id}` | 本人对该已送达问题的答复，消息、插件通知或本人日程开的工作都可以等。id 是出站内部事件号，按[答复回执](../../src/yuki/runtime/work_replies.py)定位原 Work |
 | `{"seconds": n}` 或 `{"at": 带时区时间}` | 有限秒数或带时区的绝对时刻 |
 | `{"plugin_event": {plugin_id, event_type, source?}}` | 获准插件在同一会话发布的匹配事件 |
 

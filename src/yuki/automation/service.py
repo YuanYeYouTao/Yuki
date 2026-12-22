@@ -281,19 +281,20 @@ class AutomationService:
         actor: ToolActor,
         session: AsyncSession,
     ) -> AutomationModel:
-        actor_person_id, permission = await self._creator_context(actor, session=session)
+        from yuki.identity.authority import person_is_superuser
+
+        creator, _ = await self._creator_context(actor, session=session)
         row = await session.get(AutomationModel, automation_id)
         if row is None:
             raise ValueError("自动化任务不存在")
-        if permission is not PermissionLevel.SUPERUSER:
-            owner = self._canonical_owner(row)
-            matches = owner == actor_person_id or (
-                owner != "self"
-                and actor_person_id != "self"
-                and await same_person_id(session, owner, actor_person_id)
-            )
-            if not matches:
-                raise PermissionError("任务存在，但当前主体不是创建者或超级管理员")
+        # SELF manages its own; in a private Conversation also what its counterpart may.
+        owner, person = self._canonical_owner(row), actor.person_id
+        if not (
+            owner == creator
+            or await person_is_superuser(session, person)
+            or (person and owner != "self" and await same_person_id(session, owner, person))
+        ):
+            raise PermissionError("任务存在，但当前主体不是创建者或超级管理员")
         return row
 
     async def pause(self, automation_id: int, *, actor: ToolActor, conversation_key: str) -> bool:

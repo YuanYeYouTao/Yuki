@@ -9,7 +9,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Select, func, literal_column, or_, select, update
+from sqlalchemy import Select, and_, func, literal_column, or_, select, update
 from sqlalchemy.orm import aliased
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel as Conversation
@@ -22,7 +22,7 @@ from yuki.identity.person_identity import same_person_condition, same_person_id
 from yuki.persistence.models import ChatEventModel as Event
 from yuki.runtime.foreground import is_closed, is_withdrawn, resolve_event
 from yuki.runtime.work_moves import current_move
-from yuki.runtime.work_query_schema import OPEN_WORK, user_request_root
+from yuki.runtime.work_query_schema import OPEN_WORK, question_root, user_request_root
 from yuki.runtime.work_recovery_schema import deliveries
 from yuki.runtime.work_reply_receipts import part_of
 from yuki.runtime.work_repository import WorkConflict, encode_json, move_work
@@ -246,8 +246,12 @@ async def prepare_reply(
         .outerjoin(waits, (waits.c.work_id == work.c.id) & (waits.c.status == "active"))
         .where(
             work.c.generation == Conversation.generation,
-            user_request_root(),
-            func.json_type(work.c.source_json, "$.trigger_event_id") == "integer",
+            question_root()
+            if question
+            else and_(
+                user_request_root(),
+                func.json_type(work.c.source_json, "$.trigger_event_id") == "integer",
+            ),
             same_person_condition(
                 func.json_extract(work.c.source_json, "$.actor_person_id"), actor
             ),

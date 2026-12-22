@@ -29,10 +29,20 @@ Failure cases, written before the change (2026-12-22):
 * A9  A note cannot cite the message this Work just delivered, or may cite what
       another Work delivered.
 * A10 The person changes the shared prompt prefix or the tool declarations.
-* A11 A counterpart's message during a SELF or notification round opens a second
-      Work, or a separate request in it cannot be handed over.
+* A11 What the counterpart says during a SELF or notification round joins Yuki's own
+      Work, so what they asked for is recorded as SELF's.
+* A19 A notification or a schedule asks its person something and waits. Their quoted
+      answer opens another round and the one that asked waits for ever, or a separate
+      request in that answer cannot be handed over.
 * A12 A Work admitted before the change fails when it resumes.
 * A13 The same publication or signal runs twice.
+* A14 After a wait the round no longer recognizes its own Work or subtask: progress
+      is withheld and a stop is refused.
+* A15 A private SELF round cannot manage the counterpart's schedule, or a group one
+      can.
+* A16 A subtask of SELF's own schedule loses the tools that read as an actor.
+* A17 What an observation reports to a notification round never runs.
+* A18 A notification round cannot send a file from the recipient's own device.
 
 Real plugin installation, approval, registry, Host context, grant, publication,
 background worker, wait, scheduler, SELF host, Main and SQLite. Only the model
@@ -45,16 +55,18 @@ Run: ``uv run pytest -q tests/integration/test_work_authority_e2e.py``.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import re
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import select, update
+from sqlalchemy import insert, select, update
 from tests.conftest import MemorySender
 from tests.integration.test_foreground_exec_handover_e2e import Device
 from tests.integration.test_self_timed_wakeup_e2e import INTERVAL, WakeScene, _calls
@@ -86,11 +98,13 @@ from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_scheduler import WorkScheduler
 from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_source import parse_work_source
 from yuki.runtime.work_wait import WorkWaitRepository
 from yuki.runtime.work_wait_schema import waits
 from yuki.sandbox.db_models import SandboxTaskRunModel
 from yuki.services.main_agent_contract import MainAgentContract
 from yuki.time.service import TimeContextService
+from yuki.workspace.store import WorkspaceError
 from yuki_plugin_sdk import PLUGIN_API_VERSION
 from yuki_plugin_sdk.models import (
     NotificationTarget,
@@ -103,6 +117,7 @@ from yuki_plugin_sdk.registrar import ToolMetadata, ToolRegistration
 
 PLUGIN = "authority.notice"
 COMMAND = "probe-command"
+ASIDE = "顺便把周报整理一下，再记住我养了一只叫团子的猫"
 CAT = "主人养了一只叫团子的猫"
 EVIDENCE: dict[str, Any] = {}
 
@@ -168,7 +183,7 @@ class Room(WakeScene):
         await self.install()
         return self
 
-    async def speak(self, text: str, key: str, *, account: str = "10001"):
+    async def speak(self, text: str, key: str, *, account: str = "10001", quote=None):
         return await self.harness.processor.handle(
             InboundMessage(
                 ingress_key=key,
@@ -179,6 +194,7 @@ class Room(WakeScene):
                 text=text,
                 bot_user_id="80001",
                 presence_id=self.env.presence,
+                reply_to_message_id=quote,
             ),
             MemorySender(),
         )
@@ -339,6 +355,49 @@ class Room(WakeScene):
             )
             await self.host._dispatch(accepted.run)
         await self.scheduler.drain_once()
+
+    async def schedule_due(self, make) -> int:
+        """Someone makes a schedule in their round; the clock moves and it comes due."""
+        clock = FakeClock(datetime.now(UTC))
+        repository = AutomationRepository(self.database)
+        times = TimeContextService(
+            default_timezone=self.chat._settings.default_timezone, clock=clock
+        )
+        settings = self.chat._settings
+        self.chat.set_automation_tools(
+            AutomationToolService(
+                AutomationService(settings=settings, repository=repository, time_service=times)
+            )
+        )
+        occurrence = self.script
+        due = SCHEDULE | {"trigger": {"type": "after", "seconds": 60}}
+        steps = [(("schedule", "manage_schedule", due),)]
+        self.script = lambda request: _calls(*steps.pop(0)) if steps else "完成"
+        await make()
+        self.script = occurrence
+        asked = len(self.requests)
+        worker = AutomationWorker(
+            settings=settings,
+            repository=repository,
+            time_service=times,
+            generate=self.chat.generate_origin_turn,
+            runtime_config=self.config,
+            conversation_scopes=self.chat._conversation_scopes,
+            turns=self.chat._turn_coordinator,
+            concurrency=self.chat._concurrency,
+            work_repository=self.works,
+            bindings=self.chat.runtime.bindings,
+            deployment=self.chat.work_deployment,
+        )
+        clock.advance(120)
+        async for claimed in repository.claim_due(
+            worker_id="authority-e2e",
+            now=clock.now(),
+            lease_seconds=settings.automation_lease_seconds,
+            clock=clock.now,
+        ):
+            await worker._process_guarded(claimed)
+        return asked
 
     async def due(self) -> None:
         """Deliver every wait that is due and run the Works it queued."""
@@ -631,20 +690,7 @@ async def test_attribution_stays_with_self_and_with_real_words(room):
 async def test_self_schedule_acts_like_the_scene_it_was_made_in(room, scene):
     """A7b: the occurrence and its resumed Work use the private counterpart, or nobody."""
     seen: dict[str, Any] = {}
-    clock = FakeClock(datetime.now(UTC))
-    repository = AutomationRepository(room.database)
-    times = TimeContextService(default_timezone=room.chat._settings.default_timezone, clock=clock)
-    room.chat.set_automation_tools(
-        AutomationToolService(
-            AutomationService(
-                settings=room.chat._settings, repository=repository, time_service=times
-            )
-        )
-    )
-    due = SCHEDULE | {"trigger": {"type": "after", "seconds": 60}}
     steps = [
-        (("schedule", "manage_schedule", due),),
-        None,
         (("start", "manage_task", {"action": "start", "goal": "看看之后的情况"}),),
         (("before", room.names["admin"], {}), ("wait", "wait", {"for": [{"seconds": 60}]})),
         (("after", room.names["admin"], {}), ("tasks", "get_tasks", {})),
@@ -652,34 +698,10 @@ async def test_self_schedule_acts_like_the_scene_it_was_made_in(room, scene):
 
     def script(request):
         seen.update(_tool_results(request))
-        step = steps.pop(0) if steps else None
-        return _calls(*step) if step else "完成"
+        return _calls(*steps.pop(0)) if steps else "完成"
 
     room.script = script
-    await room.wake_self(scene)
-    assert outcome(seen.get("schedule")) == "ok"
-    worker = AutomationWorker(
-        settings=room.chat._settings,
-        repository=repository,
-        time_service=times,
-        generate=room.chat.generate_origin_turn,
-        runtime_config=room.config,
-        conversation_scopes=room.chat._conversation_scopes,
-        turns=room.chat._turn_coordinator,
-        concurrency=room.chat._concurrency,
-        work_repository=room.works,
-        bindings=room.chat.runtime.bindings,
-        deployment=room.chat.work_deployment,
-    )
-    clock.advance(120)
-    asked = len(room.requests)
-    async for claimed in repository.claim_due(
-        worker_id="authority-e2e",
-        now=clock.now(),
-        lease_seconds=room.chat._settings.automation_lease_seconds,
-        clock=clock.now,
-    ):
-        await worker._process_guarded(claimed)
+    asked = await room.schedule_due(lambda: room.wake_self(scene))
     await room.due()
     row = await room.one("scheduled_automation")
     source = json.loads(row["source_json"])
@@ -759,12 +781,20 @@ async def test_resumed_notification_uses_current_facts(room, change):
         assert len(room.requests) == paid and row["state"] == "failed"
 
 
-@pytest.mark.parametrize("start", ["private notification", "group notification", "private SELF"])
+@pytest.mark.parametrize(
+    "start",
+    ["private notification", "group notification", "private SELF", "private SELF schedule"],
+)
 async def test_subtask_keeps_the_same_authority(room, start):
     """A6: a subtask acts for the round's person; a group round's subtask has none."""
     child: dict[str, Any] = {}
     steps = [
-        (("child", room.names["admin"], {}), ("child-tasks", "get_tasks", {})),
+        (
+            ("child", room.names["admin"], {}),
+            ("child-tasks", "get_tasks", {}),
+            ("child-history", "read_chat", {}),
+            ("child-contacts", "find_contacts", {}),
+        ),
         (("done", "manage_task", {"action": "finish", "result": "子任务完成"}),),
     ]
 
@@ -773,6 +803,8 @@ async def test_subtask_keeps_the_same_authority(room, start):
         if current_work_control.get().lease.work_id:
             child.update(results)
             return _calls(*steps.pop(0))
+        if start.endswith("schedule") and "name" not in results:
+            return _calls(("name", "manage_task", {"action": "start", "goal": "查工单"}))
         if "start" not in results:
             return _calls(("start", "start_subtask", {"goal": "查一下工单"}))
         return _calls(("wait", "wait", {"for": [{"run": results["start"]["id"]}]}))
@@ -782,6 +814,8 @@ async def test_subtask_keeps_the_same_authority(room, start):
     room.restart_plugins()
     if start == "private SELF":
         await room.wake_self("owner")
+    elif start == "private SELF schedule":
+        await room.schedule_due(lambda: room.wake_self("owner"))
     else:
         await room.notify("group" if start == "group notification" else "owner")
     [task] = [row for row in await room.all_works() if row["parent_work_id"]]
@@ -799,6 +833,8 @@ async def test_subtask_keeps_the_same_authority(room, start):
         "acts_for": room.who(person),
         "administrator_tool": outcome(child.get("child")),
         "own_tasks": outcome(child.get("child-tasks")),
+        "history": outcome(child.get("child-history")),
+        "contacts": outcome(child.get("child-contacts")),
         "plugin_saw": [room.who(actor) for actor in room.acted],
     }
     assert outcome(child["child-tasks"]) == "ok"
@@ -807,6 +843,7 @@ async def test_subtask_keeps_the_same_authority(room, start):
         assert person is None and room.acted == [] and outcome(child["child"]) != "ok"
     else:
         assert person == room.owner and room.acted == [room.owner]
+        assert outcome(child["child-history"]) == outcome(child["child-contacts"]) == "ok"
 
 
 async def test_note_cites_only_what_this_work_delivered(room):
@@ -869,69 +906,257 @@ async def test_authority_stays_out_of_the_shared_prefix(room):
     }
 
 
-@pytest.mark.parametrize("kind", ["notification", "self"])
-async def test_counterpart_speaks_while_yuki_works(room, kind):
-    """A11: the message reaches the running Work once and can be handed over."""
+@pytest.mark.parametrize("asker", ["notification", "schedule"])
+async def test_a_quoted_answer_reaches_the_round_that_asked(room, asker):
+    """A19: the waiting Work gets its answer and passes on what is separate."""
     seen: dict[str, Any] = {}
-
-    async def interrupt() -> None:
-        await room.speak("顺便把周报整理一下", "aside")
+    # A wake rebuilds the request without earlier results, so the steps live here.
+    steps = ["name"] if asker == "schedule" else []
+    steps += ["ask", "wait", "start"]
 
     def script(request):
-        results = _tool_results(request)
-        origin = current_work_control.get().source.origin
-        if origin == "user_message":
+        if current_work_control.get().source.origin == "user_message":
             return "周报好了"
-        seen.update(results)
-        if "step" not in seen:
-            return _calls(("step", "send", {"text": "正在处理"}))
-        if "shown" not in seen:
-            seen["shown"] = "顺便把周报整理一下" in str(request.messages)
+        seen.update(_tool_results(request))
+        step = steps.pop(0) if steps else None
+        if step == "name":
+            return _calls(("name", "manage_task", {"action": "start", "goal": "看工单"}))
+        if step == "ask":
+            return _calls(("ask", "send", {"text": "要我回复他吗？"}))
+        if step == "wait":
+            question = {"question_event_id": seen["ask"]["event_id"]}
+            return _calls(("wait", "wait", {"for": [question]}))
+        if step == "start":
+            seen["shown"] = ASIDE in str(request.messages)
             start = {"action": "start", "goal": "整理周报", "event_id": seen["event"]}
             return _calls(("start", "manage_task", start))
-        return "完成"
+        return _calls(("end", "manage_task", {"action": "finish", "result": "回复了"}))
 
-    original = room.chat._tools.social_service.execute
+    room.script = script
+    if asker == "notification":
+        await room.notify("owner")
+    else:
+        await room.schedule_due(lambda: room.speak("过一会儿提醒我看工单", "ask"))
+    [original] = [row for row in await room.all_works() if row["state"] == "waiting_user"]
+    async with room.database.read_session() as reader:
+        asked = await reader.get(ChatEventModel, seen["ask"]["event_id"])
+    seen["event"] = asked.id + 1
+    await room.speak(ASIDE, "answer", quote=asked.native_message_id)
+    for _ in range(3):
+        await room.scheduler.drain_once()
+    works = {row["id"]: row for row in await room.all_works()}
+    [handed] = [row for row in works.values() if row["goal"] == "整理周报"]
+    source = json.loads(handed["source_json"])
+    EVIDENCE[f"a quoted answer to a {asker}"] = {
+        "shown_to_the_waiting_work": seen.get("shown"),
+        "handed_to": source["origin"],
+        "acts_for": room.who(source["actor_person_id"]),
+        "asker": works[original["id"]]["state"],
+        "handed": handed["state"],
+    }
+    assert EVIDENCE[f"a quoted answer to a {asker}"] == {
+        "shown_to_the_waiting_work": True,
+        "handed_to": "user_message",
+        "acts_for": "owner",
+        "asker": "completed",
+        "handed": "completed",
+    }
+    assert source["trigger_event_id"] == seen["event"]
+
+
+@pytest.mark.parametrize("kind", ["notification", "self"])
+async def test_what_the_counterpart_asks_for_is_theirs(room, kind):
+    """A11: a schedule and a memory asked for during Yuki's round belong to the person."""
+    seen: dict[str, Any] = {}
+    spoken: list[asyncio.Task] = []
+    deliver = room.chat._tools.social_service.execute
 
     async def execute(name, arguments, context):
-        result = await original(name, arguments, context)
-        if name == "send" and "event" not in seen:
-            seen["event"] = 0
-            # A message that opens its own turn would wait for this very round.
-            async with asyncio.timeout(20):
-                await interrupt()
-            async with room.database.read_session() as reader:
-                seen["event"] = await reader.scalar(
-                    select(ChatEventModel.id).where(ChatEventModel.native_message_id == "aside")
-                )
+        result = await deliver(name, arguments, context)
+        if name == "send" and not spoken:
+            # Another task of the process: it inherits nothing from the running tool.
+            outside = contextvars.Context()
+            spoken.append(asyncio.create_task(room.speak(ASIDE, "aside"), context=outside))
+            while seen.get("event") is None:
+                await asyncio.sleep(0.02)
+                async with room.database.read_session() as reader:
+                    seen["event"] = await reader.scalar(
+                        select(ChatEventModel.id).where(ChatEventModel.native_message_id == "aside")
+                    )
         return result
+
+    def script(request):
+        seen.update(_tool_results(request))
+        origin = current_work_control.get().source.origin
+        if "step" not in seen:
+            return _calls(("step", "send", {"text": "正在看"}))
+        if origin != "user_message" or "schedule" in seen:
+            return "完成"
+        remember = {"content": CAT, "target": {"person_id": room.owner}}
+        return _calls(
+            ("schedule", "manage_schedule", SCHEDULE), ("memory", "save_memory", remember)
+        )
 
     room.chat._tools.social_service.execute = execute
     room.script = script
-    before = {row["id"] for row in await room.all_works()}
-    if kind == "notification":
-        await room.notify("owner")
-    else:
-        await room.wake_self("owner")
-    # The handover yields first: the new Work runs, then the original one goes on.
+    async with asyncio.timeout(20):
+        await (room.notify if kind == "notification" else room.wake_self)("owner")
+        await spoken[0]
     for _ in range(3):
         await room.scheduler.drain_once()
-    created = [row for row in await room.all_works() if row["id"] not in before]
-    origins = sorted(str(json.loads(row["source_json"]).get("origin")) for row in created)
-    EVIDENCE[f"counterpart speaks during a {kind} round"] = {
-        "shown_to_the_running_work": seen.get("shown"),
-        "refused": outcome(seen["start"]) if "start" in seen else None,
-        "works": origins,
-        "states": sorted(row["state"] for row in created),
+    async with room.database.read_session() as reader:
+        schedules = list(await reader.scalars(select(AutomationModel)))
+        facts = list(await reader.scalars(select(MemoryFactModel)))
+    EVIDENCE[f"asked for during a {kind} round"] = {
+        "schedule": outcome(seen.get("schedule")),
+        "schedule_owner": [
+            "self" if row.creator_kind == "self" else room.who(row.canonical_creator_person_id)
+            for row in schedules
+        ],
+        "memory": outcome(seen.get("memory")),
+        "memory_owner": [room.who(fact.canonical_subject_person_id) for fact in facts],
     }
-    assert seen["shown"] and origins.count("user_message") == 1 and len(created) == 2
-    handed = next(
-        row for row in created if json.loads(row["source_json"]).get("origin") == "user_message"
+    assert EVIDENCE[f"asked for during a {kind} round"] == {
+        "schedule": "ok",
+        "schedule_owner": ["owner"],
+        "memory": "ok",
+        "memory_owner": ["owner"],
+    }
+
+
+@pytest.mark.parametrize("start", ["private notification", "group notification", "private SELF"])
+async def test_a_woken_round_still_manages_its_own_work(room, start):
+    """A14: the stored source and the resumed one name the same principal."""
+    seen: dict[str, Any] = {}
+
+    def steps(number: int):
+        if number == 0:
+            return (("child", "start_subtask", {"goal": "查一下工单"}),)
+        if number == 1:
+            return (("wait", "wait", {"for": [{"seconds": 60}]}),)
+        if number == 2:
+            own = current_work_control.get().current["id"]
+            return (
+                ("own", "get_tasks", {"id": own}),
+                ("stop", "manage_task", {"action": "cancel", "id": seen["child"]["id"]}),
+            )
+        return ()
+
+    done = [0]
+
+    def script(request):
+        seen.update(_tool_results(request))
+        calls = steps(done[0])
+        done[0] += 1
+        return _calls(*calls) if calls else "完成"
+
+    room.script = script
+    redeploy(room.chat, subagents_enabled=True)
+    room.restart_plugins()
+    if start == "private SELF":
+        await room.wake_self("owner")
+    else:
+        await room.notify("group" if start == "group notification" else "owner")
+    await room.due()
+    child = await room.works.get(seen["child"]["id"])
+    EVIDENCE[f"after a wait, {start}"] = {
+        "own_progress": seen["own"].get("progress_available", True),
+        "stop_subtask": outcome(seen.get("stop")),
+        "subtask": child["state"],
+    }
+    assert EVIDENCE[f"after a wait, {start}"] == {
+        "own_progress": True,
+        "stop_subtask": "ok",
+        "subtask": "cancelled",
+    }
+
+
+@pytest.mark.parametrize("scene", ["owner", "group"])
+async def test_self_round_manages_the_counterparts_schedule(room, scene):
+    """A15: only a private round has somebody whose schedules it may change."""
+    seen: dict[str, Any] = {}
+    steps = [(("made", "manage_schedule", SCHEDULE),)]
+
+    def script(request):
+        seen.update(_tool_results(request))
+        return _calls(*steps.pop(0)) if steps else "完成"
+
+    room.script = script
+    await room.speak("明天提醒我看一眼", "owner-schedule")
+    steps = [(("pause", "manage_schedule", {"action": "pause", "id": seen["made"]["id"]}),)]
+    await room.wake_self(scene)
+    async with room.database.read_session() as reader:
+        row = await reader.get(AutomationModel, seen["made"]["id"])
+    EVIDENCE[f"SELF in the {scene} scene pauses the owner's schedule"] = {
+        "result": outcome(seen.get("pause")),
+        "status": row.status,
+        "owner": room.who(row.canonical_creator_person_id),
+    }
+    assert row.canonical_creator_person_id == room.owner
+    assert row.status == ("paused" if scene == "owner" else "active")
+
+
+async def test_an_observation_reports_to_the_notification_round(room):
+    """A17: the report is its own root under the same Job, grant and recipient."""
+    room.script = lambda request: (
+        _calls(("one", "send", {"text": "收到"})) if not _tool_results(request) else "完成"
     )
-    source = json.loads(handed["source_json"])
-    assert handed["goal"] == "整理周报" and source["trigger_event_id"] == seen["event"]
-    assert source["actor_person_id"] == room.owner
-    assert {row["state"] for row in created} == {"completed"}
+    await room.notify("owner")
+    original = await room.one("plugin_background")
+    report = str(uuid4())
+    now = time.time()
+    async with room.database.immediate_session() as writer:
+        source = parse_work_source(original["source_json"]).for_notice("observation")
+        await writer.execute(
+            insert(work).values(
+                id=report,
+                conversation_id=original["conversation_id"],
+                generation=original["generation"],
+                source_key="observe-notice:observation:done",
+                source_json=source.encode(),
+                goal="告诉用户观察记录的新情况",
+                checkpoint_json="{}",
+                state="queued",
+                created=now,
+                updated=now,
+            )
+        )
+    sent = room.person_sends()
+    for _ in range(2):
+        await room.scheduler.drain_once()
+    row = await room.works.get(report)
+    EVIDENCE["observation report of a notification round"] = {
+        "state": row["state"],
+        "sent": room.person_sends() - sent,
+    }
+    assert row["state"] == "completed" and room.person_sends() == sent + 1
+
+
+async def test_notification_round_sends_from_the_recipients_device(room):
+    """A18: the file is read as the recipient, like any other round of theirs."""
+    asked: list[str | None] = []
+
+    class Files:
+        async def publish_for_send(self, **values):
+            asked.append(values["actor_person_id"])
+            raise WorkspaceError("local_device_offline")
+
+    room.chat._tools.social_service.workspace_service = Files()
+    seen: dict[str, Any] = {}
+    file = {"path": "/Users/owner/list.csv", "device": str(uuid4())}
+    steps = [(("file", "send", {"file": file}),)]
+
+    def script(request):
+        seen.update(_tool_results(request))
+        return _calls(*steps.pop(0)) if steps else "完成"
+
+    room.script = script
+    await room.notify("owner")
+    EVIDENCE["send a file from the recipient's device"] = {
+        "read_as": [room.who(person) for person in asked],
+        "result": outcome(seen.get("file")),
+    }
+    assert asked == [room.owner]
 
 
 @pytest.mark.parametrize("kind", ["notification", "self"])

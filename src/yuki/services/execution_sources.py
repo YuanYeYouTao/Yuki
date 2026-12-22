@@ -190,7 +190,7 @@ class AutomationTaskSource:
     @property
     def creator_person_id(self) -> str | None:
         """Who made the schedule; SELF's own has nobody, whoever it acts for."""
-        return self.actor_person_id if self.principal_kind == "person" else None
+        return None if self.principal_kind == "self" else self.actor_person_id
 
     def activation_context(self) -> dict[str, Any]:
         return {

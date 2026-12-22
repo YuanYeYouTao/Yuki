@@ -630,8 +630,9 @@ class ChatService:
             return matched
         from yuki.identity.person_identity import same_person_id
 
+        # What they say while SELF is busy is their own request, so it opens their own round.
         actor = control.source.actor_person_id
-        if not inbound.person_id or not actor:
+        if not inbound.person_id or not actor or control.source.principal_kind == "self":
             return matched
         async with self._ledger._database.read_session() as session:
             if not await same_person_id(session, actor, inbound.person_id):
@@ -1524,6 +1525,7 @@ class ChatService:
                     space_id=space_id,
                     bot_user_id=event.bot_user_id,
                     actor_person_id=actor_person_id,
+                    principal_kind="person" if actor_person_id else None,
                 )
                 if isinstance(trigger, ExternalEventTurnTrigger)
                 else None

@@ -282,11 +282,13 @@ _ORIGINS = {
 def takes_messages(source: WorkSource) -> bool:
     """The round's person may speak into it, so it can hand their message over.
 
-    A plugin's own invocation never opens Work under its actor's full authority.
+    SELF's own round leaves their message to a round of theirs, and a plugin's own
+    invocation never opens Work under its actor's full authority.
     """
     return source.origin == TurnOrigin.USER_MESSAGE or (
         bool(source.actor_person_id)
-        and isinstance(source, (SelfWorkSource, AutomationWorkSource, PluginBackgroundWorkSource))
+        and source.principal_kind != "self"
+        and isinstance(source, (AutomationWorkSource, PluginBackgroundWorkSource))
     )
 
 
