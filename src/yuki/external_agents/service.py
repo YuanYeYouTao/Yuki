@@ -70,6 +70,17 @@ _RELEASED = {
     "released_without_device": True,
 }
 _TOOL_ACTION = {"respond": "answer"}
+
+
+def _no_queue(declared: frozenset[str]) -> str:
+    """What the caller can still do with text this Agent does not queue."""
+    steer = "只对这一轮有效的要求用 mode=steer，其余" if "steer" in declared else ""
+    return (
+        f"这个 Agent 运行时不接收排队的要求。{steer}等这一轮结束后，"
+        "用 manage_task(action=resume, id, text) 在同一会话继续。本次未派发。"
+    )
+
+
 # Arguments that select the target; the command names its native target itself.
 _TARGET_KEYS = frozenset(
     {
@@ -1273,6 +1284,8 @@ class ExternalAgentService:
             and declared
             and action not in declared
         ):
+            if action == "queue":
+                raise ExternalAgentArgumentError("unsupported_action", _no_queue(declared))
             available = "、".join(
                 _TOOL_ACTION.get(item, item) for item in sorted(declared - {"list", "get"})
             )
