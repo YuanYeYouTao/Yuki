@@ -62,6 +62,7 @@ from tests.integration.test_external_agent_delegation import (
 )
 from tests.integration.test_external_agent_release_settlement import _responds
 from tests.integration.test_external_agent_review_fixes import _card, _texts, _unowned
+from tests.support.subagents_helpers import read_results
 
 from yuki.capabilities.invocation import direct_invocations
 from yuki.client_api.errors import ClientError
@@ -160,6 +161,7 @@ async def test_receipt_follows_caller_not_current_parent(bridge, peer, evidence,
         [steer] = commands(peer, "steer")
         assert steer["arguments"]["operation_id"] == first.id
         await peer.event(first.id, "completed", {"status": "completed"})
+        await read_results(p1.repository, p1.lease, p1.current["id"])
         assert (await _accept_complete(p1))["state"] == "completed"
         if not delayed:
             assert (await recover(p1, key))["operation_id"] == steer["id"]
@@ -222,6 +224,7 @@ async def finished_pair(bridge, peer, instance, session):
         await peer.event(first.id, "completed", {"status": "completed"})
         second = await resume(bridge, peer, p1, child, first)
         await peer.event(second.id, "completed", {"status": "completed"})
+        await read_results(p1.repository, p1.lease, p1.current["id"])
         assert (await _accept_complete(p1))["state"] == "completed"
         return child, {first.id, second.id}
 

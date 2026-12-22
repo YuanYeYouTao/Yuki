@@ -62,6 +62,7 @@ from tests.integration.test_external_agent_bridge import (
     settled,
 )
 from tests.integration.test_external_agent_bridge import bridge as bridge
+from tests.support.subagents_helpers import read_results
 from tests.support.work_sources import message_source
 
 from yuki.conversation.hydrate import bump_canonical_generation
@@ -244,6 +245,7 @@ async def test_resumed_delegation_reports_to_its_resumer_and_never_holds_the_par
             record, first = await _delegate(bridge, control, instance, session_id)
             if order == "parent_completed":
                 await computer.event(first.id, "completed", {"status": "completed", "text": "1"})
+                await read_results(control.repository, control.lease, parent)
             settled_parent = await _accept_complete(control)
         if order == "parent_completed":
             assert settled_parent["state"] == "completed"
@@ -370,6 +372,8 @@ async def test_manager_run_of_a_failed_child_ending_lets_the_deferred_parent_com
         current = await repository.get(child)
         await repository.transition(control.lease, child, current["revision"], "failed")
         assert (await _row(bridge, child))["state"] == "failed"
+        await SubagentRepository(repository).maintain(None)
+        await read_results(repository, control.lease, parent)
         settled_parent = await _accept_complete(control)
     assert (settled_parent["state"], settled_parent["reason"]) == DEFERRED
     await tasks.receive(

@@ -386,7 +386,9 @@ class TurnExecution:
             if (
                 pending
                 and pending[0]["ready"]
-                and await self.runtime.work_control.has_pending_business_inputs()
+                and await self.runtime.work_control.has_pending_business_inputs(
+                    completing=self.runtime.work_control.accepted_ending() == "completed"
+                )
             ):
                 await self.runtime.work_control.retire_accepted()
             ending = self.runtime.work_control.accepted_ending()

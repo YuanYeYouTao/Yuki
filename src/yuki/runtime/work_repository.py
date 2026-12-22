@@ -23,6 +23,7 @@ from sqlalchemy import (
     case,
     column,
     delete,
+    false,
     func,
     literal,
     literal_column,
@@ -118,6 +119,7 @@ def move_work(*conditions: ColumnElement[bool] | TextClause, state: str, **value
 async def deliver_notices(session: AsyncSession, notices: Sequence[dict[str, Any]]) -> None:
     """Store auxiliary notices (results, completions, progress: not business input).
 
+    Only a completion treats an unread child result as one (``_business_input_clause``).
     Each Work that receives a newly stored notice goes to ``wake_unwaited``; a notice
     already stored under the same source key wakes nothing.
     """
@@ -578,12 +580,25 @@ class WorkRepository:
             )
 
     @staticmethod
-    def _business_input_clause() -> ColumnElement[bool]:
+    def _business_input_clause(*, completing: bool = False) -> ColumnElement[bool]:
         # Child instructions and questions are business input. Progress and
         # completion notices remain auxiliary, including receipts saved before upgrade.
         child_text = func.json_extract(inputs.c.payload_json, "$.text")
-        child_kind = func.json_extract(
-            case((func.json_valid(child_text), child_text), else_="{}"), "$.kind"
+        child_fact = case((func.json_valid(child_text), child_text), else_="{}")
+        child_kind = func.json_extract(child_fact, "$.kind")
+        child = work.alias("returned_child")
+        # A completion was decided before a result it has not seen (#924). Only an
+        # ending the child itself returned carries its ``text``; the stop evidence of
+        # ``manage_work`` does not. A record another Work resumed reports there (#709).
+        returned = and_(
+            func.json_extract(child_fact, "$.state").in_(TERMINAL),
+            func.json_extract(child_fact, "$.text").is_not(None),
+            select(child.c.id)
+            .where(
+                child.c.id == func.json_extract(child_fact, "$.child_id"),
+                child.c.parent_work_id == inputs.c.work_id,
+            )
+            .exists(),
         )
         from yuki.runtime.foreground import held_answer
 
@@ -604,6 +619,7 @@ class WorkRepository:
                         # A delegation's request or lost executor needs the parent's
                         # decision exactly like a child's question (taskbook §4.6).
                         child_kind == "external_agent_card",
+                        returned if completing else false(),
                     ),
                 ),
             ),
@@ -617,6 +633,7 @@ class WorkRepository:
         *,
         input_ids: tuple[int, ...] | None = None,
         include_foreground: bool = False,
+        completing: bool = False,
         dispatched_input_ids: tuple[int, ...] | None = (),
     ) -> bool:
         async with self.database.read_session() as session:
@@ -628,7 +645,7 @@ class WorkRepository:
                 inputs.c.state.in_(("pending", "staged")),
                 or_(self._business_input_clause(), inputs.c.disposition == "open")
                 if include_foreground
-                else self._business_input_clause(),
+                else self._business_input_clause(completing=completing),
             )
             if dispatched_input_ids is None:
                 # A legacy dispatch without input evidence needs a new arrival.
@@ -677,6 +694,18 @@ class WorkRepository:
                 work.c.state == "running",
             )
             .exists(),
+            # A worker's ending commits before its result reaches this mailbox.
+            select(children.c.work_id)
+            .join(work, work.c.id == children.c.work_id)
+            .where(
+                work.c.parent_work_id == identity,
+                work.c.state.in_(TERMINAL),
+                children.c.notified_revision < work.c.revision,
+                children.c.archived_at.is_(None),
+            )
+            .exists()
+            if completing
+            else false(),
         )
 
     @staticmethod
@@ -720,11 +749,12 @@ class WorkRepository:
         """The activation's state writer, shared by normal settlement and failure recovery.
 
         Callers own the transaction and lease assertion. Only newly authorized
-        input and genuinely active owned execution can defer completion. Writers
-        without this activation's lease build their own ``move_work`` without these
-        settlement rules: management (``manage_work``), facts that wake a Work
-        (``wake_unwaited``, wait delivery, input preparation, ``resettle_deferred``)
-        and native executor settlement of delegation records.
+        input, a child's result the model has not seen and genuinely active owned
+        execution can defer completion. Writers without this activation's lease build
+        their own ``move_work`` without these settlement rules: management
+        (``manage_work``), facts that wake a Work (``wake_unwaited``, wait delivery,
+        input preparation, ``resettle_deferred``) and native executor settlement of
+        delegation records.
         """
         values: dict[str, Any] = {"state": state, "reason": reason}
         decision = (
@@ -763,7 +793,7 @@ class WorkRepository:
                         else inputs.c.state == "pending",
                         true()
                         if reason == "work_input_preparing"
-                        else self._business_input_clause(),
+                        else self._business_input_clause(completing=state == "completed"),
                     )
                     .order_by(inputs.c.id)
                     .limit(1)

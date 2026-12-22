@@ -7,6 +7,13 @@ from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.work_repository import WorkRepository
 
 
+async def read_results(repository, lease, work_id):
+    """The parent's next paired response has shown its model every returned result."""
+    while rows := await repository.pending(lease, work_id=work_id):
+        await repository.stage(lease, [row["id"] for row in rows], "read-results")
+        await repository.consume(lease, "read-results")
+
+
 async def stack(database, tmp_path):
     env = await social_env(database, tmp_path)
     repository = WorkRepository(database)

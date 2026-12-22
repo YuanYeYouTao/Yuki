@@ -288,10 +288,10 @@ target/binding，省略 target 仍是当前源会话；明确指定其他人的�
 `manage_task(action=finish)` 可附内部 `result`。主任务和工作者在 `checkpoint_json.accepted_control` 记录
 本次决定，finish 对应 complete。等待决定与原绑定同事务保存，根任务的单项消息观察和指定问题均记为
 need_input，其他组合记为 wait。状态含义见[等待条件与唤醒](#等待条件与唤醒)。普通结束、
-wait 与交接只登记决定，同一份原响应中仍获准的调用按原顺序收拢；不要求模型把控制放在最后，也不因普通结束提案裁剪工具。原批次和配对保存后，本次 activation 沿共同出口结束，不再请求后续模型。结算 writer 仅复核真实新授权输入及必须等待的所属执行，等待期间保留结束决定（`waiting_external/work_owned_execution_pending`）；任一所属运行在 `sandbox_task_runs` 结束、或所属工作者离开 running（结束、等待或暂停）的同一 writer 把这样的祖先重新排队结算，不依赖结束是否另有通知；真正提交 completed 时才把 result 原子转存为 `sync_result`。caller 与子任务通知只读已提交行。fail/cancel 的 `text` 和 note 是可选资料，不作为结束审批。
+wait 与交接只登记决定，同一份原响应中仍获准的调用按原顺序收拢；不要求模型把控制放在最后，也不因普通结束提案裁剪工具。原批次和配对保存后，本次 activation 沿共同出口结束，不再请求后续模型。结算 writer 仅复核真实新授权输入、模型还没看过的子项结果及必须等待的所属执行，等待期间保留结束决定（`waiting_external/work_owned_execution_pending`）；任一所属运行在 `sandbox_task_runs` 结束、或所属工作者离开 running（结束、等待或暂停）的同一 writer 把这样的祖先重新排队结算，不依赖结束是否另有通知；真正提交 completed 时才把 result 原子转存为 `sync_result`。结束决定早于还没看过的子项结果，因此提交 completed 前若有这样的结果，就撤回决定，带着结果再请求模型一轮，看过后仍结束则照常提交。只有子项自己交回的 completed、failed 或 cancelled 算结果；等待、暂停、父项自己的取消和命令完成通知都不算，已由另一个 Work 续接的子项归续接方。caller 与子任务通知只读已提交行。fail/cancel 的 `text` 和 note 是可选资料，不作为结束审批。
 Yuki 环境命令在首次登记时确定 Work 完成是否依赖进程退出。普通命令默认等退出，`tty=true` 默认保留交互终端。`run_command(on_finish=wait|keep|close)` 可显式选择。keep 和 close 在原运行的 `progress_json.terminal_on_finish` 留下选择，所属 Work 与祖先收尾时不再等这项退出。close 由原命令对账在所属 Work 已提交 completed 后执行，keep 仍能按原 ID 读写。终端仍归原 Work，显式 `wait`、未决定完成时的交接、本人电脑、原生委派与无标记旧执行沿原规则。晚到的真实终态只更新原调用步骤，不改已交付结果或重开 Work。
 
-合法无工具 final（包括空正文）按[插话归属](#直接请求与插话归属)确定结束范围。属于原请求时沿用 finish 的结算路径。正文供内部结果，QQ 仍须显式发送。旧 unknown、暂停子目标、产物标签与辅助通知不否决业务完成，查询仍保存实际失败和未知事实。
+合法无工具 final（包括空正文）按[插话归属](#直接请求与插话归属)确定结束范围。属于原请求时沿用 finish 的结算路径。正文供内部结果，QQ 仍须显式发送。旧 unknown、暂停子目标、产物标签与其他辅助通知不否决业务完成，查询仍保存实际失败和未知事实。
 原 wait 绑定仍 active 时，普通结算保留其 accepted_control；无新业务或匹配信号的辅助
 激活沿原等待收拢，不重购模型或改原截止时间。原 wait 在结算前兑现时，writer 认同一
 wait ID 的 delivered/expired 及尚待处理的原 signal，将 Work 续回 queued，避免用旧等待
@@ -299,13 +299,13 @@ wait ID 的 delivered/expired 及尚待处理的原 signal，将 Work 续回 que
 绑定并登记新绑定，保旧取消事实，同 call key 不续期，已兑现的旧 wait 不复活。
 主任务需要本人补充时，先用 `send` 交付问题，再用 `wait` 的 `question_event_id` 指定已送达问题的内部事件 ID。
 `wait(for=[{"message": true}])` 用于观察会话下一条消息。子任务用 `message_task(ask=true, text=问题)` 通过父子通信提问并等待父任务回答（状态 waiting_parent），无需再单独提问。
-恢复先读 accepted_control，配齐原调用后由同一 writer 收尾，不再购买模型确认完成；没有持久响应的丢进程请求不自动重购。真实输入和目标修改沿原边界接续。
+恢复先读 accepted_control，配齐原调用后由同一 writer 收尾，没有未读的子项结果就不再购买模型确认完成；没有持久响应的丢进程请求不自动重购。真实输入和目标修改沿原边界接续。
 已有 Work 的控制调用使用原 InvocationService 的 T1/T2/T3 保存调用与回执，不扣业务工具预算。原响应中明确未派发的尾部沿原调用键接续；已派发未知调用、旧未执行终结回执不因升级取得重派资格。合同变更在合法新链应用，旧已付请求、公共历史和固定前缀原件保持不变。
 
 Work.state 的写入由 `runtime/work_repository.py` 的 `move_work` 构造（例外见本节末），
 `rg -n "move_work\(" src` 列出这些 writer。每次写入都把 revision 加一并更新 updated；各 writer 保留自己的租约、CAS 和
 允许离开的状态等条件。持本次 activation 租约的结算走 `commit_state`，它把一组结算规则放在
-同一次写入里：晚到业务输入推迟终结、所属执行推迟完成、等待兑现续回 queued、accepted_control
+同一次写入里：晚到业务输入推迟终结、未读的子项结果和所属执行推迟完成、等待兑现续回 queued、accepted_control
 清理与 sync_result 转存、failed/cancelled 撤销所属执行、子 Work 结束后通知父 Work。其他 writer
 不持该租约，按各自的事实写入，不套用这组规则：
 
@@ -614,7 +614,7 @@ SubagentScheduler 同样启动以恢复原子任务；新子任务接纳关闭�
 
 [发言](../../src/yuki/external_agents/progress.py)按原事件记 `at`、`cursor`、`operation_id` 和可确认的 `execution_id`。记录可能跨轮，最新发言可能早于新输入。Codex 取已完成的 agentMessage，Claude 取有主执行者标识的文字块。嵌套代理、无来源碎片、命令与计划仍在时间线。驱动没给独立公开发言时列表为空，例如只在完成时交回正文的 ACP。没有新活动时省略 latest_activity。发言内容由模型判断，进度查询不唤醒父项、不替代等待、审批或交付。
 
-要在编码 Agent 交回后继续检查，成功委派的 `wait_for_result` 是可直接传给 `wait` 的参数，如 `{"for":[{"run":"子项 ID"}]}`。独立观察没有该字段。工具回执只提供选择，不登记等待。直接结束且无新业务输入时，普通完成通知不要求再运行一轮模型。
+要在编码 Agent 交回后继续检查，成功委派的 `wait_for_result` 是可直接传给 `wait` 的参数，如 `{"for":[{"run":"子项 ID"}]}`。独立观察没有该字段。工具回执只提供选择，不登记等待。没登记等待就结束时，委派交回的结果仍会[请模型看一轮](#结束决定与结算)，`wait` 用于还要接着做事的情况。
 
 **本轮结果与原始时间线。** 本轮结果是记录当前修订已发布的结果，即父项收到的 `worker-result` 通知里的同一张卡（不附检查点，检查点只是这张卡的副本；也不附内部发布修订）；续派或原生持有者自启的一轮未结束时没有本轮结果，不把上一轮结果当作本轮；父项交还（release）运行中的一轮后也没有，原结果、它的事件与通知照旧留在历史里；拒绝的续派恢复原记录、直接交还已完成的记录后仍是原结果。`manage_task` 的 release／cancel 回执写记录实际所处的状态：结束运行中的一轮或取消 failed 记录时为 cancelled，对已完成等终态记录不改写，回执仍是原状态。存下的结果须与记录当前状态一致才算本轮结果。结果由某条原生事件结算时，`result_json` 私下记下该设备事件 ID（`result_event`，与 `published_revision` 一样不随结果展示）；只有本轮结果的这条事件在时间线上带 `result: true`。取消、续派被拒等没有原生事件结算的结果不标记任何事件，即使上一轮的 completed 恰是最后一条事件；新一轮未结束时上一轮的事件也不再标记。时间线首页（不带 cursor）不含标记事件时另附 `result`，含它或翻页时不附，同一结果正文不重复出现。卡片的 `after_result` 只在记录终态时出现：以父项拿到的那份结果为界（原生事件结算的以那条事件为界，没有原生事件结算的以其通知写入时本记录已有的最后一条事件为界），统计其后的事件数 `{events}`，表示结果之后的活动，不是结果版本，也不作完成条件。被父项取消的记录之后又收到原生持有者自启回合的事件、续派运行被取消而原生没有回结果，都按这条界线计数；没有父 Work 的委派记录不发布结果，交还运行中一轮的记录没有本轮结果，都没有 `after_result`；有这类事件时 `status_line` 写“X 本轮已完成，之后收到 N 条进展”。`background` 汇总执行者公开的原生后台任务事实，形如 `{open: [{task_id, task_type, description}], ended: k}`：open 是见过帧、未见结束回执的任务，只说执行者报过这个 task ID，不声称它执行过或仍在运行（它唯一的帧可能只是 `pending` 状态）；ended 只数执行者标为 `ended` 的回执（结束与否由驱动按 SDK 判定，Bot 不另列终态），不按其状态判成败；同一任务的重复帧按 task ID 只算一次。执行者从未公开这类事实（Codex、ACP、旧连接器）时为 `"unknown"`，与空列表区分；哪种驱动能给出哪些事实见[连接器](../operations/local-agent-connector.zh-CN.md#状态断线与原执行)。open 非空时 `status_line` 补“k 个后台任务未见结束回执”。这些字段只读原事件，不写 Work 输入、不唤醒父 Work、不改结算，也不因记录已完成而隐去 open 或 unknown。唤醒父项的结果卡在执行者随结果报告了未结束任务时带 `background_tasks`（同样的 task ID、类型、描述，按卡片预算截断），没有时卡片字节不变，父项不必为此多查一次。
 
@@ -836,7 +836,7 @@ work_id 或 usage 不授予恢复、控制或预算权。查询不重计旧累�
 不创建第二项 Agent 工作。超时向原 Work 交付明确结果，
 不视作同意。插件必须显式设置 SDK 的 `resume_waiting_work`，否则维持原通知和新轮行为；
 命中原 Work 的事件不会同时启动独立的插件 Agent 轮。等待命中与输入只保存事件引用和匹配元数据；构造请求时按当前 canonical Conversation、generation 和可见性读取原账本正文，历史 matched.text 不再采用。
-只等 `message` 不会因普通子任务完成通知而唤醒。完成结果持久化、父 Work 入队、模型实际观察和用户交付是分别发生的事实；普通完成通知不撤销已接纳结束决定，恢复仍可按原 complete 直接收尾。用户交付以显式 `send` 的真实回执为准，完成通知不提供新授权。
+只等 `message` 不会因普通子任务完成通知而唤醒。完成结果持久化、父 Work 入队、模型实际观察和用户交付是分别发生的事实；命令完成通知不撤销已接纳结束决定，恢复仍可按原 complete 直接收尾；未读的子项结果会撤回 complete，见[结束决定与结算](#结束决定与结算)。用户交付以显式 `send` 的真实回执为准，完成通知不提供新授权。
 AutomationWorker 只扫描未来安排、接纳唯一发生并结算真实结果。实际 Work 的等待
 和信号由 WorkWaitRepository 与 WorkScheduler 沿原 Work ID 处理，不唤醒第二个步骤机，
 也不因停放或迟到信号创建另一份 run。

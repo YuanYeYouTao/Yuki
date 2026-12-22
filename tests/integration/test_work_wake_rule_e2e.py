@@ -32,6 +32,9 @@ W7 (#811) A native execution the Work owns reports a decision fact (here a strea
    b. An active wait that does not name the run (a clock wait): failure is waking the
       Work. State, revision and the active wait must stay.
    c. The Work is running in its own activation: failure is any state or revision change.
+W8 (#924) A worker returns its result to a parent whose completion waits for it. The model
+   has not seen that result: it is asked exactly once more, then the parent completes.
+   ``test_unread_subtask_result_e2e.py`` covers the rule itself.
 
 Main, Work, the worker executor, WorkScheduler, SubagentRepository.maintain, the wait
 clock and SQLite are real; only model replies are scripted (no paid call). W7 drives the
@@ -294,7 +297,7 @@ async def test_deferred_parent_completes_once_its_worker_waits(database, tmp_pat
 
 
 async def test_management_cancel_does_not_wake_parent_twice(database, tmp_path):
-    """W4, W5, W6."""
+    """W4, W5, W6, W8."""
     timeline: list[dict[str, Any]] = []
     RESULTS["management_cancel_single_wake"] = timeline
     parent_requests = 0
@@ -314,6 +317,8 @@ async def test_management_cancel_does_not_wake_parent_twice(database, tmp_path):
             return _calls(("wait", {"for": [{"seconds": 60}]}, "parent-wait"))
         if parent_requests == 3:
             return _calls(("manage_task", {"action": "finish", "result": "done"}, "finish"))
+        if parent_requests == 4:  # W8
+            return _calls(("manage_task", {"action": "finish", "result": "W read"}, "finish-w"))
         raise AssertionError(f"unexpected parent request {parent_requests}")
 
     env, provider, harness, chat, repository = await _stack(database, tmp_path, respond)
@@ -385,6 +390,7 @@ async def test_management_cancel_does_not_wake_parent_twice(database, tmp_path):
     facts = await record("worker_w_completed_and_parent_drained")
     assert facts["worker_w"]["state"] == "completed", timeline
     assert facts["parent"]["state"] == "completed", timeline
+    assert facts["parent"]["model_requests"] == settled["model_requests"] + 1, timeline  # W8
 
 
 @pytest.mark.parametrize("parked", ["deferred_completion", "clock_wait", "running"])

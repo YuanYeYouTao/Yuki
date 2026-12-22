@@ -9,7 +9,7 @@ import pytest
 from jsonschema import validate as validate_schema
 from sqlalchemy import select, update
 from tests.support.runtime_work_helpers import _persisted_tool_receipt
-from tests.support.subagents_helpers import stack
+from tests.support.subagents_helpers import read_results, stack
 from tests.support.work_runner_helpers import derive_business_child
 from tests.support.work_sources import message_source
 
@@ -163,6 +163,7 @@ async def test_archive_rechecks_new_active_descendant_after_discovery(
     await repo.transition(child_lease, identity, child["revision"], "completed")
     await workers.finish(child_lease)
     await repo.release(child_lease)
+    await read_results(repo, parent_lease, root["id"])
     await repo.checkpoint(parent_lease, root["id"], {"original": "retained root"})
     current = await repo.get(root["id"])
     await repo.transition(parent_lease, root["id"], current["revision"], "completed")
@@ -1138,6 +1139,7 @@ async def test_paused_descendant_retains_terminal_ancestors_and_resumes_without_
     await repo.transition(archived_lease, archived_child, archived["revision"], "completed")
     await workers.finish(archived_lease)
     await repo.release(archived_lease)
+    await read_results(repo, parent_lease, archived_root["id"])
     await repo.checkpoint(
         parent_lease, archived_root["id"], {"detail": "expired ancestor fact" * 3000}
     )
@@ -1354,6 +1356,7 @@ async def test_completed_nested_artifact_remains_readable_until_retained_tree_se
     await repo.transition(leaf_lease, leaf_id, leaf["revision"], "completed")
     await workers.finish(leaf_lease)
     await repo.release(leaf_lease)
+    await read_results(repo, lease, branch_id)
     await repo.accept_control(
         lease,
         branch_id,
