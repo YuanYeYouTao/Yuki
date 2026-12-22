@@ -478,7 +478,9 @@ class WorkQueries:
         items: Collection[dict[str, Any]],
     ) -> None:
         """Quote the request of an unnamed Work where its words were said, or to its author."""
-        unnamed = [item["work_id"] for item in items if not item["goal"]]
+        unnamed = [
+            item["work_id"] for item in items if not (item.get("goal") or item.get("goal_excerpt"))
+        ]
         if not unnamed:
             return
         texts = await request_texts(
@@ -539,7 +541,9 @@ class WorkQueries:
             .limit(PROMPT_AVAILABLE_LIMIT)
         )
         async with self.repository.database.read_session() as session:
-            return [dict(row) for row in (await session.execute(query)).mappings().all()]
+            items = [dict(row) for row in (await session.execute(query)).mappings().all()]
+            await self._name_requests(session, lease, source, items)
+        return items
 
     async def recent(self, lease: WorkLease, source: WorkSource) -> dict[str, Any]:
         """Latest goal and latest steps share one snapshot and authorization.
@@ -565,6 +569,9 @@ class WorkQueries:
                 if row["goal_excerpt"]
                 else (await session.execute(latest.where(work.c.goal != ""))).mappings().first()
             )
+            execution = {"work_id": row["work_id"], "state": row["state"]}
+            if row is not named:
+                await self._name_requests(session, lease, source, [execution])
             steps = await self._recent_steps(session, row["work_id"])
         result = {}
         if named is not None:
@@ -575,7 +582,7 @@ class WorkQueries:
         if row is named:
             recent = result["recent_work"]
         else:
-            recent = {"work_id": row["work_id"], "state": row["state"]}
+            recent = execution
             result["recent_execution"] = recent
         recent["recent_steps"] = steps
         return result

@@ -15,6 +15,9 @@ Failure cases, written before the change (2026-12-22):
 * T5 A named goal is replaced, or a client cannot tell a title from a goal.
 * T6 The message is gone. The list fails or invents a title.
 * T7 A long message floods the list.
+* T8 The next round learns only that some Work waits, not which request it is
+     on, and does that request again. Replayed with the production model on
+     2026-12-22, a remark sent during an installation started it a second time.
 
 Real processor, personal API, SQLite; the model is scripted.
 Artifact: ``test-results/work-unnamed-title-922.json``.
@@ -59,8 +62,12 @@ async def test_unnamed_works_carry_their_request(database, tmp_path):
     listed: dict[str, dict] = {}
     private = {"A": REQUEST, "B": "再看一下预算表"}
 
+    begun: dict[int, dict] = {}
+
     def respond(request):
         n = len(provider.entered)
+        if n in {3, 8}:
+            begun[n] = scene._runtime_context(request)
         if n == 1:
             return scene._call("read_chat", {"limit": 1}, "look")
         if n == 2:
@@ -130,6 +137,12 @@ async def test_unnamed_works_carry_their_request(database, tmp_path):
     items = {item["id"]: item for item in listed["group"]["tasks"]}
     assert unnamed["id"] in items and "request" not in items[unnamed["id"]]
 
+    # T8: a new round is told what the waiting Work is on, only in its own scope.
+    [waiting] = begun[3]["available_work"]
+    assert waiting["work_id"] == unnamed["id"] and waiting["request"] == REQUEST[:160]
+    assert begun[3]["recent_execution"]["request"] == REQUEST[:160]
+    assert REQUEST[:20] not in json.dumps(begun[8], ensure_ascii=False)
+
     # T6: the message left the ledger.
     async with database.immediate_session() as writer:
         await writer.execute(
@@ -146,6 +159,7 @@ async def test_unnamed_works_carry_their_request(database, tmp_path):
         "app_detail_characters": len(detail["goal"]),
         "get_tasks_private": REQUEST[:160],
         "get_tasks_group": None,
+        "next_round_available_work": waiting["request"],
         "after_message_left": gone["goal"],
         "paid_requests": len(provider.entered),
     }
