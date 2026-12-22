@@ -42,6 +42,7 @@ from typing import Any
 import pytest
 from sqlalchemy import func, insert, select, update
 from tests.support.social_identity_cases import social_env
+from tests.support.subagents_helpers import read_results
 from tests.support.work_sources import message_source
 
 from yuki.domain.messages import ChatImage, ChatMessage
@@ -185,6 +186,7 @@ async def _end_root(database, tree: dict[str, Any], how: str) -> None:
         await tree["control"].recover_failure(LLMInvalidRequestError("provider rejected"))
         assert (await repo.get(identity))["state"] == "failed"
     if how == "completed":
+        await read_results(repo, lease, identity)
         await repo.accept_control(lease, identity, {"action": "complete", "call_key": "done"})
         current = await repo.get(identity)
         await repo.transition(lease, identity, current["revision"], "completed")

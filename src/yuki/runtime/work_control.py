@@ -607,10 +607,12 @@ class WorkControl:
             self.lease, self.current["id"], include_foreground=True
         )
 
-    async def has_pending_business_inputs(self) -> bool:
+    async def has_pending_business_inputs(self, *, completing: bool = False) -> bool:
         if self.current is None:
             return False
-        return await self.repository.has_pending_business_inputs(self.lease, self.current["id"])
+        return await self.repository.has_pending_business_inputs(
+            self.lease, self.current["id"], completing=completing
+        )
 
     async def has_owned_execution(self) -> bool:
         if self.current is None:

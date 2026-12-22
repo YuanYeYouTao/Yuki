@@ -1,0 +1,945 @@
+"""#924: a parent never completes over a child's result its model has not seen.
+
+Failure cases, written before the change. P is the parent Work, A and B its children: a
+delegation to a native Agent on a device, or Yuki's own worker.
+
+U1  P accepts complete (by ``finish`` or by a plain final text) while its child runs, so
+    its completion is deferred. The child's result arrives. Failure: P completes and no
+    model request ever carries the result; or the result is shown more than once.
+    P may itself be a worker.
+U2  P has read the result and ends again. Failure: P does not end ``completed``, or any
+    later scheduler pass buys another request.
+U3  The result arrives while the model is still producing the ending of the same round.
+    Failure: that ending is committed over the unread result.
+U4  Two children return one after the other: each result must be shown, one request each.
+    They return together: one request shows both, within the 8 KiB of inputs any
+    request takes; larger ones follow one by one, and none is dropped.
+U5  P waits for something else. Failure: a result wakes P early, in either order:
+    a. P waits all(A, B) and A returns;
+    b. A returns while the model is producing ``wait(B)``, so the wait is settled over an
+       unread result. The wait must stay active and be the accepted decision.
+U6  The worker only pauses (its notice says ``suspended``). Failure: P buys a request
+    instead of completing. (A worker that waits is W1/W2 in test_work_wake_rule_e2e.)
+U7  Nobody has to be asked: a. P cancelled the child itself, then finishes; b. P fails
+    with the result unread; c. P was cancelled while deferred and the result comes later.
+    Failure: one more request, or P leaves its terminal state.
+    d. The counterpart: the native turn was interrupted by someone else. P did not do
+    that, so it is a returned result and is shown once.
+U8  A background command P owns ends normally. Failure: its completion notice buys a
+    request instead of letting the accepted completion settle.
+U9  The result and P's completion race. Failure: a lost result or a second question.
+    a. The result is committed before, after or together with P's settlement.
+    b. The process restarts after the result is stored and before P is settled again,
+       with P still queued or already in an activation.
+    c. The worker's ending is committed and the process dies before its result reaches
+       P's mailbox (two transactions). P is re-settled in that gap. Failure: P completes,
+       and the result that maintenance publishes afterwards is never read.
+U10 (#709) Another Work resumes the delegation after its first result reached P unread.
+    Failure: P asks about a delegation it no longer owns, or receives the resumed run's
+    result; the resumer does not receive it.
+U11 Settlement cost. Failure: the statements of a completion grow with the number of
+    children, or a query scans runtime_work, runtime_work_inputs or runtime_subagents.
+U12 A running ACP delegation speaks in public before it ends (``acp_message``,
+    ``acp_preview``). Those are events, not a returned result. Failure: P is asked while
+    the delegation still runs, or more than once after it has really ended.
+
+Boundary: real group ingress, Main, Work control, worker executor, WorkScheduler,
+SubagentRepository.maintain and SQLite, and the bridge suite's TLS device WebSocket with
+its protocol double (U12: the real connector and an ACP Agent process). Only model
+replies are scripted (no paid call). A request "shows" a result when the exact card of
+the child's ``worker-result`` notice is in its messages.
+
+Artifact: ``test-results/unread-subtask-result/<scenario>.json`` with labels, states and
+counts only, written even when an assertion fails, reproducible run to run.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import json
+import re
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import event, select, update
+from tests.conftest import MemorySender, make_settings
+from tests.integration import test_execution_continuity_e2e as scene
+from tests.integration.test_acp_connector_delegation_e2e import connected_acp, traced, until
+from tests.integration.test_delegation_next_result_e2e import Device, Scene, _source
+from tests.integration.test_external_agent_bridge import accepted_work, directory, settled
+from tests.integration.test_external_agent_bridge import bridge as bridge
+from tests.integration.test_work_completion_lookup_e2e import start
+from tests.integration.test_work_foreground_e2e import _reopen
+from tests.support.runtime_execution import make_child_executor
+from tests.support.work_deployment import redeploy
+
+from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
+from yuki.external_agents.db_models import AgentEventModel, AgentOperationModel
+from yuki.llm.fake import FakeLLMProvider
+from yuki.runtime.subagent_repository import SubagentRepository
+from yuki.runtime.subagent_schema import children
+from yuki.runtime.work_management import manage_work
+from yuki.runtime.work_repository import WorkRepository
+from yuki.runtime.work_schema_v1 import inputs, work
+from yuki.sandbox.task_repository import SandboxTaskRepository
+
+ROOT = Path(__file__).resolve().parents[2]
+ARTIFACT = ROOT / "test-results" / "unread-subtask-result"
+WORKER_MARK = '"cwd": "/workspace/tasks/'
+DEFERRED = ["waiting_external", "work_owned_execution_pending"]
+COMPLETED = ["completed", "completed"]
+GOAL = "整理巡检结果"
+
+
+def finish(key: str, result: str = "已交出") -> tuple[str, dict[str, Any], str]:
+    return "manage_task", {"action": "finish", "result": result}, key
+
+
+class Script(FakeLLMProvider):
+    """Scripted decisions for P and, separately, for Yuki's workers.
+
+    A step is a reply or an async callable that returns one, so a fact can arrive while
+    the model is producing that very reply. An exhausted script answers with a plain
+    final text; the request count shows it.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.steps: list[Any] = []
+        self.worker_steps: list[Any] = []
+        self.entered: list[Any] = []
+        self.results: dict[str, Any] = {}
+        self.unscripted = 0
+
+    async def _complete(self, request):
+        worker = any(WORKER_MARK in (item.content or "") for item in request.messages)
+        steps = self.worker_steps if worker else self.steps
+        if not worker:
+            self.entered.append(request)
+            self.results.update(scene._tool_results(request))
+        self.requests.append(request)
+        if not steps:
+            self.unscripted += 1
+            return ChatResponse("好的。", 0)
+        step = steps.pop(0)
+        value = await step() if callable(step) else step
+        if isinstance(value, str):
+            return ChatResponse(value, 0)
+        calls = value if isinstance(value, list) else [value]
+        return ChatResponse(
+            "",
+            0,
+            tool_calls=tuple(
+                ToolCall(key, ToolFunction(name, json.dumps(arguments)))
+                for name, arguments, key in calls
+            ),
+        )
+
+
+class Stage(Scene):
+    """The next-result scene, for a parent that ends before its children return."""
+
+    def __init__(self, name, bridge, database, provider, peer):
+        super().__init__(name, bridge, database, None, None, provider, provider, peer)
+        self.facts = {"scenario": name, **_source(), "timeline": [], "checks": {}}
+        self.facts["activations"] = []
+        self.facts["deliveries"] = []
+        self.executor = None
+        self.assemble()
+
+    def assemble(self) -> None:
+        """Build the application over this database, as a process start does."""
+        settings = make_settings(
+            self.database.url,
+            runtime_work_enabled=True,
+            enabled_groups_csv="20001",
+            subagents_enabled=True,
+        )
+        self.harness, self.router = _reopen(self.database, settings, self.provider, self.bridge.env)
+        chat = self.harness.processor._chat
+        redeploy(chat, subagents_enabled=True, external_agents=self.bridge.service)
+        runner = chat.runtime.runner
+        self.executor = make_child_executor(
+            WorkRepository(self.database),
+            chat=chat,
+            config=chat._runtime_config,
+            runner=runner,
+            load_tools=runner.main_contract.definitions,
+        )
+
+    # ---- facts -------------------------------------------------------------------
+
+    async def state(self, label: str = "P") -> list[str | None]:
+        (row,) = await self.rows(work, work.c.id == self.labels[label])
+        return [row["state"], row["reason"]]
+
+    async def cards(self, label: str) -> list[str]:
+        """The exact result cards ``label`` has returned, as its notices carry them."""
+        return [
+            json.loads(row["payload_json"])["text"]
+            for row in sorted(await self.rows(inputs), key=lambda item: item["id"])
+            if row["source_key"].startswith(f"worker-result:{self.labels[label]}:")
+        ]
+
+    async def shown(self, label: str) -> list[int]:
+        """Per request of P: how many times that request first adds a card of ``label``.
+
+        A request repeats its own chain, so a card counts where its occurrences grow.
+        """
+        cards = await self.cards(label)
+        added = []
+        seen = 0
+        for request in self.provider.entered:
+            text = "\n".join(str(item.content or "") for item in request.messages)
+            count = sum(text.count(card) for card in cards)
+            added.append(max(0, count - seen))
+            seen = max(seen, count)
+        return added
+
+    async def record(self, step: str) -> dict[str, Any]:
+        facts: dict[str, Any] = {
+            "step": step,
+            "requests": len(self.provider.entered),
+            "states": {label: await self.state(label) for label in sorted(self.labels)},
+            "shown": {
+                label: sum(await self.shown(label)) for label in sorted(self.labels) if label != "P"
+            },
+            "unread_results": sorted(
+                item["child"]
+                for item in await self.mailbox()
+                if item["kind"] == "result" and item["state"] in {"pending", "staged"}
+            ),
+        }
+        self.facts["timeline"].append(facts)
+        return facts
+
+    # ---- driving -----------------------------------------------------------------
+
+    async def open(self, *delegations: str, end: Any, middle: tuple[Any, ...] = ()) -> None:
+        """A group request: P delegates each label, runs ``middle`` and ends by ``end``."""
+        if self.peer is not None:
+            self.instance, _ = await directory(self.bridge)
+        self.provider.steps = [
+            start(GOAL, "parent"),
+            *(
+                (
+                    "start_subtask",
+                    {
+                        "goal": f"检查{label}",
+                        "executor": {"agent": self.instance},
+                        "cwd": f"/{label}",
+                    },
+                    label,
+                )
+                for label in delegations
+            ),
+            *middle,
+            end,
+        ]
+        handled = await self.harness.processor.handle(
+            scene._group(self.bridge.env, GOAL, "parent"), MemorySender()
+        )
+        assert handled.reason == "chat", handled
+        assert not self.provider.steps
+        await settled(self.bridge)
+        await self.know(*delegations)
+
+    async def know(self, *delegations: str) -> None:
+        """Learn the IDs P's own tool results named, and each delegation's operation."""
+        self.labels["P"] = self.provider.results["parent"]["id"]
+        for label in delegations:
+            self.labels[label] = self.provider.results[label]["id"]
+            (row,) = await self.rows(
+                AgentOperationModel.__table__,
+                AgentOperationModel.work_id == self.labels[label],
+                AgentOperationModel.action == "prompt",
+            )
+            self.ops[label] = row["id"]
+
+    async def returns(self, label: str, status: str = "completed", length: int = 1) -> None:
+        """The native turn of ``label`` ends."""
+        await self.peer.fact(
+            self.ops[label],
+            "completed",
+            {"status": status, "text": f"{label} 的结果" * length},
+        )
+
+    def returning(self, *labels: str, then: Any):
+        """A step whose reply is still being produced when ``labels`` return."""
+
+        async def step():
+            await settled(self.bridge)
+            await self.know(*labels)
+            for label in labels:
+                await self.returns(label)
+            return then(self) if callable(then) else then
+
+        return step
+
+    def spawn(self, coroutine) -> asyncio.Task[Any]:
+        """Run beside P, in a context of its own as a scheduler task is."""
+        return asyncio.create_task(coroutine, context=contextvars.Context())
+
+    async def finish(self, status: str = "passed") -> None:
+        self.facts.pop("deliveries")
+        if "P" in self.labels:
+            await self.record("end")
+            self.facts["shown_per_request"] = {
+                label: await self.shown(label) for label in sorted(self.labels) if label != "P"
+            }
+        self.facts.update(
+            status=status,
+            model_requests=len(self.provider.entered),
+            unscripted_finals=self.provider.unscripted,
+        )
+        ARTIFACT.mkdir(parents=True, exist_ok=True)
+        (ARTIFACT / f"{self.name}.json").write_text(
+            json.dumps(self.facts, ensure_ascii=False, indent=1, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+
+
+@asynccontextmanager
+async def _staged(request, database, bridge, peer):
+    name = re.sub(r"[^a-z0-9]+", "-", request.node.name.removeprefix("test_")).strip("-")
+    s = Stage(name, bridge, database, Script(), peer)
+    failed = request.session.testsfailed
+    try:
+        yield s
+    finally:
+        await s.finish("failed" if request.session.testsfailed > failed else "passed")
+
+
+@pytest.fixture
+async def stage(request, database, bridge):
+    peer = await Device(bridge).start()
+    try:
+        async with _staged(request, database, bridge, peer) as s:
+            yield s
+    finally:
+        await peer.close()
+
+
+@pytest.fixture
+async def acp_stage(request, database, bridge, tmp_path, monkeypatch):
+    """The device is the real connector, driving a real ACP Agent process."""
+    async with (
+        connected_acp(bridge, tmp_path, monkeypatch) as (instance, project, trace),
+        _staged(request, database, bridge, None) as s,
+    ):
+        s.instance, s.project, s.trace = instance["id"], project, trace
+        yield s
+
+
+async def _quiet(s: Stage, passes: int = 2) -> None:
+    """U2: every existing driver runs again; none of them buys a request."""
+    before = len(s.provider.entered)
+    for _ in range(passes):
+        await SubagentRepository(WorkRepository(s.database)).maintain(None)
+        await s.tick("quiet")
+        await s.drain("quiet")
+    assert len(s.provider.entered) == before, s.facts["timeline"]
+
+
+async def _reads_once_and_ends(s: Stage, *labels: str, requests: int = 1) -> None:
+    """The next activation shows each unread result once; P then ends for good (U1, U2)."""
+    for label in labels:
+        assert sum(await s.shown(label)) == 0
+    s.provider.steps = [
+        [("send", {"text": "结果已核对"}, "report"), finish(f"finish-{uuid4().hex[:6]}", "核对完")]
+    ]
+    asked = await s.drain("result_arrived")
+    facts = await s.record("result_read")
+    assert asked == requests, facts
+    assert {label: facts["shown"][label] for label in labels} == dict.fromkeys(labels, 1), facts
+    assert facts["states"]["P"] == COMPLETED, facts
+    assert facts["unread_results"] == [], facts
+    sent = [args for action, args in s.bridge.env.bot.calls if action == "send_group_msg"]
+    assert s.facts["checks"].setdefault("group_messages", len(sent)) == 1
+    await _quiet(s)
+    assert await s.state() == COMPLETED
+
+
+# ------------------------------------------------------------------------ U1 U2 (delegation)
+
+
+@pytest.mark.parametrize("ending", ["finish", "final_text"])
+async def test_delegation_result_after_the_ending_is_read_once(stage, ending):
+    s = stage
+    await s.open("A", end=finish("finish") if ending == "finish" else "已经交给电脑处理。")
+    facts = await s.record("ended_while_running")
+    assert facts["states"]["P"] == DEFERRED, facts
+    await s.returns("A")
+    assert (await s.record("result_stored"))["unread_results"] == ["A"]
+    await _reads_once_and_ends(s, "A")
+
+
+# ---------------------------------------------------------------------------- U1 U2 (worker)
+
+
+async def _worker_scene(s: Stage, *worker_steps: Any, crash: bool = False) -> None:
+    """P starts worker A, which is in flight when P ends; then A runs its script."""
+    entered, release = asyncio.Event(), asyncio.Event()
+    running: list[asyncio.Task[Any]] = []
+
+    async def held():
+        entered.set()
+        await release.wait()
+        return worker_steps[0]
+
+    async def ending():
+        s.labels["A"] = s.provider.results["A"]["id"]
+        running.append(s.spawn(s.executor.run(s.labels["A"])))
+        await asyncio.wait_for(entered.wait(), 5)
+        return finish("finish")
+
+    s.provider.worker_steps = [held, *worker_steps[1:]]
+    try:
+        await s.open(middle=(("start_subtask", {"goal": "检查 A"}, "A"),), end=ending)
+        facts = await s.record("ended_while_running")
+        assert facts["states"]["P"] == DEFERRED, facts
+        assert facts["states"]["A"][0] == "running", facts
+        if crash:
+
+            async def died(lease):
+                raise asyncio.CancelledError("process died before the result was published")
+
+            s.executor.children.finish = died
+    finally:
+        release.set()
+        ended = await asyncio.wait_for(asyncio.gather(*running, return_exceptions=True), 10)
+    assert crash == isinstance(ended[0], asyncio.CancelledError), ended
+
+
+async def test_worker_result_after_the_ending_is_read_once(stage):
+    s = stage
+    await _worker_scene(s, finish("w-finish", "A 的结果"))
+    facts = await s.record("result_stored")
+    assert facts["states"]["A"][0] == "completed", facts
+    assert facts["unread_results"] == ["A"], facts
+    await _reads_once_and_ends(s, "A")
+
+
+async def test_worker_reads_its_own_delegation_before_it_completes(stage):
+    """A worker that delegates is a parent too, through the same settlement."""
+    s = stage
+
+    async def delegate():
+        executor = {"agent": s.instance}
+        return ("start_subtask", {"goal": "检查 B", "executor": executor, "cwd": "/B"}, "B")
+
+    s.provider.worker_steps = [delegate, finish("w-finish", "A 的结果")]
+    await s.open(
+        middle=(("start_subtask", {"goal": "检查 A"}, "A"),),
+        end=("wait", {"for": [{"seconds": 3600}]}, "parent-wait"),
+    )
+    s.labels["A"] = s.provider.results["A"]["id"]
+    await s.executor.run(s.labels["A"])
+    await settled(s.bridge)
+    (child,) = await s.rows(work, work.c.parent_work_id == s.labels["A"])
+    s.provider.results["B"] = {"id": child["id"]}
+    await s.know("B")
+    facts = await s.record("worker_ended_while_running")
+    assert facts["states"]["A"] == DEFERRED, facts
+    await s.returns("B")
+    (card,) = await s.cards("B")
+    before = len(s.provider.requests)
+    s.provider.worker_steps = [finish("w-finish-2", "A 核对了 B")]
+    await s.executor.run(s.labels["A"])
+    facts = await s.record("worker_read_it")
+    assert len(s.provider.requests) == before + 1, facts
+    assert card in "\n".join(str(item.content or "") for item in s.provider.requests[-1].messages)
+    assert facts["states"]["A"][0] == "completed", facts
+    assert facts["unread_results"] == ["A"], facts
+
+
+async def test_failed_worker_is_a_returned_result(stage):
+    """A failing worker gives up its lease with its ending: maintenance publishes it (U9c)."""
+    s = stage
+    await _worker_scene(s, ("manage_task", {"action": "fail", "text": "缺少资料"}, "w-fail"))
+    assert await s.drain("before_maintenance") == 0
+    facts = await s.record("worker_failed")
+    assert facts["states"]["A"][0] == "failed", facts
+    assert facts["states"]["P"] == DEFERRED, facts
+    await SubagentRepository(WorkRepository(s.database)).maintain(None)
+    assert (await s.record("result_stored"))["unread_results"] == ["A"]
+    await _reads_once_and_ends(s, "A")
+
+
+# --------------------------------------------------------------------------------------- U3
+
+
+@pytest.mark.parametrize("ending", ["finish", "final_text"])
+async def test_result_arriving_under_the_ending_is_read_first(stage, ending):
+    s = stage
+    end = finish("finish") if ending == "finish" else "已经交给电脑处理。"
+    await s.open("A", end=s.returning("A", then=end))
+    facts = await s.record("ended_over_an_unread_result")
+    assert facts["states"]["P"][0] == "queued", facts
+    assert facts["unread_results"] == ["A"], facts
+    await _reads_once_and_ends(s, "A")
+
+
+# --------------------------------------------------------------------------------------- U4
+
+
+async def test_results_returned_one_after_another_are_each_read(stage):
+    s = stage
+    await s.open("A", "B", end=finish("finish"))
+    assert await s.state() == DEFERRED
+    await s.returns("A")
+    s.provider.steps = [finish("finish-2", "A 已核对")]
+    assert await s.drain("a_returned") == 1
+    facts = await s.record("a_read_b_running")
+    assert facts["shown"] == {"A": 1, "B": 0}, facts
+    assert facts["states"]["P"] == DEFERRED, facts
+    await s.returns("B")
+    await _reads_once_and_ends(s, "B")
+    assert sum(await s.shown("A")) == 1
+
+
+async def test_results_returned_together_are_read_in_one_request(stage):
+    s = stage
+    await s.open("A", "B", end=finish("finish"))
+    await s.returns("A")
+    await s.returns("B")
+    await _reads_once_and_ends(s, "A", "B", requests=1)
+
+
+async def test_large_results_returned_together_are_all_read(stage):
+    """One request takes 8 KiB of inputs, or one larger input whole; the rest follow."""
+    s = stage
+    await s.open("A", "B", end=finish("finish"))
+    await s.returns("A", length=1000)
+    await s.returns("B", length=1000)
+    s.provider.steps = [finish("finish-2", "A 已核对"), finish("finish-3", "B 已核对")]
+    assert await s.drain("both_returned") == 2
+    facts = await s.record("results_read")
+    assert facts["shown"] == {"A": 1, "B": 1}, facts
+    assert facts["states"]["P"] == COMPLETED, facts
+    await _quiet(s)
+
+
+# --------------------------------------------------------------------------------------- U5
+
+
+async def _active_wait(s: Stage) -> bool:
+    parent = await s.parent()
+    accepted = json.loads(parent["checkpoint_json"]).get("accepted_control") or {}
+    active = [row["id"] for row in await s.bindings() if row["status"] == "active"]
+    return len(active) == 1 and accepted.get("wait_id") == active[0]
+
+
+async def test_all_wait_is_not_cut_short_by_one_result(stage):
+    s = stage
+
+    async def wait_for_both():
+        ids = [s.provider.results[label]["id"] for label in "AB"]
+        return "wait", {"for": [{"run": item} for item in ids], "all": True}, "wait-all"
+
+    await s.open("A", "B", end=wait_for_both)
+    await s.returns("A")
+    assert await s.tick("a_returned") == 0
+    assert await s.drain("a_returned") == 0
+    facts = await s.record("a_returned")
+    assert facts["states"]["P"][0] == "waiting_external", facts
+    assert await _active_wait(s)
+    await s.returns("B")
+    assert await s.tick("b_returned") == 1
+    await _reads_once_and_ends(s, "A", "B")
+
+
+async def test_wait_settled_over_an_unread_result_keeps_waiting(stage):
+    s = stage
+    await s.open(
+        "A",
+        "B",
+        end=s.returning(
+            "A",
+            then=lambda s: (
+                "wait",
+                {"for": [{"run": s.provider.results["B"]["id"]}]},
+                "wait-b",
+            ),
+        ),
+    )
+    await s.know("A", "B")
+    facts = await s.record("waiting_for_b_with_a_unread")
+    assert facts["unread_results"] == ["A"], facts
+    assert facts["states"]["P"][0] == "waiting_external", facts
+    assert await _active_wait(s)
+    assert await s.drain("a_returned") == 0
+    await s.returns("B")
+    assert await s.tick("b_returned") == 1
+    await _reads_once_and_ends(s, "A", "B")
+
+
+# --------------------------------------------------------------------------------------- U6
+
+
+async def test_worker_that_only_pauses_buys_no_request(stage):
+    s = stage
+    await _worker_scene(s, ("manage_task", {"action": "pause"}, "w-pause"))
+    requests = len(s.provider.entered)
+    facts = await s.record("worker_paused")
+    assert facts["states"]["A"][0] == "suspended", facts
+    await _quiet(s)
+    facts = await s.record("after_drain")
+    assert facts["states"]["P"] == COMPLETED, facts
+    assert facts["states"]["A"][0] == "suspended", facts
+    assert len(s.provider.entered) == requests
+
+
+# --------------------------------------------------------------------------------------- U7
+
+
+async def test_child_cancelled_by_the_parent_buys_no_request(stage):
+    s = stage
+
+    async def cancel():
+        await settled(s.bridge)
+        return (
+            "manage_task",
+            {"action": "cancel", "id": s.provider.results["A"]["id"], "text": "不需要了"},
+            "cancel-a",
+        )
+
+    await s.open("A", middle=(cancel,), end=finish("finish"))
+    facts = await s.record("cancelled_then_finished")
+    assert facts["states"]["A"][0] == "cancelled", facts
+    # The native turn P cancelled ends later; P's completion waits only for that.
+    assert facts["states"]["P"] == DEFERRED, facts
+    await s.returns("A", status="interrupted")
+    requests = len(s.provider.entered)
+    await _quiet(s)
+    assert (await s.record("after_drain"))["states"]["P"] == COMPLETED
+    assert len(s.provider.entered) == requests
+
+
+async def test_worker_cancelled_under_the_ending_buys_no_request(stage):
+    """The stop evidence is still unread when P's completion is settled."""
+    s = stage
+
+    async def finish_and_cancel():
+        cancelled = {"action": "cancel", "id": s.provider.results["A"]["id"], "text": "不需要了"}
+        return [("manage_task", cancelled, "cancel-a"), finish("finish")]
+
+    await s.open(middle=(("start_subtask", {"goal": "检查 A"}, "A"),), end=finish_and_cancel)
+    s.labels["A"] = s.provider.results["A"]["id"]
+    requests = len(s.provider.entered)
+    await _quiet(s)
+    facts = await s.record("after_drain")
+    assert facts["states"]["A"][0] == "cancelled", facts
+    assert facts["states"]["P"] == COMPLETED, facts
+    assert len(s.provider.entered) == requests
+
+
+async def test_failing_parent_is_not_asked(stage):
+    s = stage
+    fail = ("manage_task", {"action": "fail", "text": "放弃"}, "fail")
+    await s.open("A", end=s.returning("A", then=fail))
+    requests = len(s.provider.entered)
+    assert (await s.record("failed"))["states"]["P"][0] == "failed"
+    await _quiet(s)
+    assert (await s.state())[0] == "failed"
+    assert len(s.provider.entered) == requests
+
+
+async def test_cancelled_parent_is_not_asked(stage):
+    s = stage
+    await s.open("A", end=finish("finish"))
+    assert await s.state() == DEFERRED
+    async with s.database.immediate_session() as writer:
+        parent = await s.parent()
+        await manage_work(writer, parent["id"], parent["revision"], "cancel")
+    await s.returns("A")
+    requests = len(s.provider.entered)
+    await _quiet(s)
+    assert (await s.record("after_drain"))["states"]["P"][0] == "cancelled"
+    assert len(s.provider.entered) == requests
+
+
+async def test_turn_interrupted_by_someone_else_is_read(stage):
+    s = stage
+    await s.open("A", end=finish("finish"))
+    await s.returns("A", status="interrupted")
+    facts = await s.record("interrupted")
+    assert facts["states"]["A"][0] == "cancelled", facts
+    await _reads_once_and_ends(s, "A")
+
+
+# --------------------------------------------------------------------------------------- U8
+
+
+async def test_background_command_completion_buys_no_request(stage):
+    s = stage
+    tasks = SandboxTaskRepository(s.database)
+    request_id, run_id = f"run:{uuid4()}", str(uuid4())
+
+    async def with_command():
+        parent = s.provider.results["parent"]["id"]
+        (row,) = await s.rows(work, work.c.id == parent)
+        source = {
+            **json.loads(row["source_json"]),
+            "conversation_id": row["conversation_id"],
+            "generation": row["generation"],
+            "work_id": parent,
+        }
+        await tasks.prepare(request_id, {"command": "make"}, source, run_id=run_id)
+        return finish("finish")
+
+    await s.open(end=with_command)
+    assert (await s.record("ended_while_running"))["states"]["P"] == DEFERRED
+    receipt = {"run_id": run_id, "status": "succeeded", "pending": False}
+    await tasks.receive({"request_id": request_id, "run_id": run_id, "result": receipt})
+    await WorkRepository(s.database).route_child_completion(request_id)
+    notices = [item for item in await s.mailbox() if item["kind"] == "completion"]
+    assert s.check("completion_notices", len(notices)) == 1
+    requests = len(s.provider.entered)
+    await _quiet(s)
+    assert (await s.record("after_drain"))["states"]["P"] == COMPLETED
+    assert len(s.provider.entered) == requests
+
+
+# --------------------------------------------------------------------------------------- U9
+
+
+async def test_result_racing_the_settlement_is_read_once(stage):
+    s = stage
+    racing: list[asyncio.Task[Any]] = []
+
+    async def ending():
+        await settled(s.bridge)
+        await s.know("A")
+        racing.append(s.spawn(s.returns("A")))
+        return finish("finish")
+
+    await s.open("A", end=ending)
+    await asyncio.wait_for(asyncio.gather(*racing), 5)
+    await s.record("raced")
+    await _reads_once_and_ends(s, "A")
+
+
+@pytest.mark.parametrize("died", ["before_activation", "inside_activation"])
+async def test_restart_between_result_and_settlement_loses_nothing(stage, died):
+    s = stage
+    await s.open("A", end=finish("finish"))
+    await s.returns("A")
+    assert (await s.record("result_stored"))["states"]["P"][0] == "queued"
+    if died == "inside_activation":
+        # What a killed process leaves: a running Work whose lease has run out.
+        async with s.database.immediate_session() as writer:
+            await writer.execute(
+                update(work).where(work.c.id == s.labels["P"]).values(state="running")
+            )
+    s.assemble()
+    await _reads_once_and_ends(s, "A")
+
+
+async def test_parent_does_not_complete_before_a_settled_result_is_published(stage):
+    s = stage
+    await _worker_scene(s, finish("w-finish", "A 的结果"), crash=True)
+    facts = await s.record("worker_settled_result_unpublished")
+    assert facts["states"]["A"][0] == "completed", facts
+    assert facts["unread_results"] == [], facts
+    s.assemble()
+    assert await s.drain("restarted_before_maintenance") == 0
+    facts = await s.record("resettled_in_the_gap")
+    assert facts["states"]["P"] == DEFERRED, facts
+    await SubagentRepository(WorkRepository(s.database)).maintain(None)
+    facts = await s.record("maintenance_published")
+    assert facts["unread_results"] == ["A"], facts
+    assert facts["states"]["P"][0] == "queued", facts
+    await _reads_once_and_ends(s, "A")
+
+
+# -------------------------------------------------------------------------------------- U10
+
+
+async def test_resumed_delegation_belongs_to_its_resumer(stage):
+    s = stage
+    await s.open("A", end=finish("finish"))
+    await s.returns("A")
+    before = await s.mailbox()
+    assert [item["child"] for item in before] == ["A"]
+    async with accepted_work(s.bridge) as resumer:
+        s.labels["W"] = resumer.current["id"]
+        resumed = await resumer.tool_outcome(
+            "manage_task", {"action": "resume", "id": s.labels["A"], "text": "继续"}, "resume"
+        )
+        assert resumed.ok, resumed
+        await settled(s.bridge)
+        waited = await resumer.tool_outcome(
+            "wait", {"for": [{"run": s.labels["A"]}]}, "wait-resumed"
+        )
+        assert waited.ok, waited
+        current = await resumer.repository.get(s.labels["W"])
+        await resumer.repository.transition(
+            resumer.lease, s.labels["W"], current["revision"], "waiting_external"
+        )
+    requests = len(s.provider.entered)
+    assert await s.drain("resumed_by_another") == 0
+    facts = await s.record("parent_settled")
+    assert facts["states"]["P"] == COMPLETED, facts
+    (operation,) = [
+        row["id"]
+        for row in await s.rows(
+            AgentOperationModel.__table__,
+            AgentOperationModel.work_id == s.labels["A"],
+            AgentOperationModel.action == "prompt",
+        )
+        if row["id"] != s.ops["A"]
+    ]
+    s.ops["A"] = operation
+    await s.returns("A")
+    assert await s.mailbox() == before
+    mine = [
+        row["source_key"]
+        for row in await s.rows(inputs, inputs.c.work_id == s.labels["W"])
+        if row["source_key"].startswith("worker-result:")
+    ]
+    assert s.check("resumer_results", len(mine)) == 1
+    assert len(s.provider.entered) == requests
+
+
+# -------------------------------------------------------------------------------------- U11
+
+
+async def test_completion_cost_does_not_grow_with_children(stage):
+    s = stage
+    database = s.database
+    repository = WorkRepository(database)
+    statements: list[tuple[str, Any]] = []
+
+    def capture(connection, cursor, statement, parameters, context, executemany):
+        statements.append((statement, parameters))
+
+    async def complete(count: int, *, unread: int) -> tuple[str, int, list[tuple[str, Any]]]:
+        async with accepted_work(s.bridge) as control:
+            parent = control.current["id"]
+            ids = [
+                await SubagentRepository(repository).start(
+                    control.lease,
+                    parent,
+                    f"{parent}:{index}",
+                    {"goal": "x"},
+                    admission_enabled=True,
+                )
+                for index in range(count)
+            ]
+            async with database.immediate_session() as writer:
+                await writer.execute(
+                    update(work)
+                    .where(work.c.id.in_(ids))
+                    .values(state="completed", revision=work.c.revision + 1)
+                )
+            await SubagentRepository(repository).maintain(None)
+            async with database.immediate_session() as writer:
+                keep = select(inputs.c.id).where(inputs.c.work_id == parent).limit(unread)
+                await writer.execute(
+                    update(inputs)
+                    .where(inputs.c.work_id == parent, inputs.c.id.not_in(keep))
+                    .values(state="consumed")
+                )
+            current = await repository.get(parent)
+            statements.clear()
+            settled_row = await repository.transition(
+                control.lease, parent, current["revision"], "completed"
+            )
+            return settled_row["state"], len(statements), list(statements)
+
+    engine = database.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        few = await complete(2, unread=0)
+        many = await complete(40, unread=0)
+        unread = await complete(40, unread=40)
+        s.check("statements", {"2": few[1], "40": many[1], "40_unread": unread[1]})
+        assert [few[0], many[0], unread[0]] == ["completed", "completed", "queued"]
+        assert few[1] == many[1] >= unread[1]
+        plans = {}
+        async with database.engine.connect() as connection:
+            for statement, parameters in (*many[2], *unread[2]):
+                if not statement.lstrip().upper().startswith(("SELECT", "WITH")):
+                    continue
+                rows = await connection.exec_driver_sql(
+                    "EXPLAIN QUERY PLAN " + statement, parameters
+                )
+                plans[" ".join(statement.split())[:160]] = [str(row[-1]) for row in rows]
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    s.check("plans", plans)
+    # Aliases of the recursive Work tree are read by primary key or parent index too.
+    scans = [
+        step
+        for plan in plans.values()
+        for step in plan
+        if re.match(r"SCAN (runtime_|child_work|parent_work)", step)
+    ]
+    assert scans == [], plans
+    async with database.read_session() as reader:
+        assert await reader.scalar(select(children.c.work_id).limit(1)) is not None
+
+
+# -------------------------------------------------------------------------------------- U12
+
+
+async def test_public_speech_of_a_running_delegation_buys_no_request(acp_stage, tmp_path):
+    s = acp_stage
+
+    def say(message_id, text):
+        content = {"type": "text", "text": text}
+        update = {"sessionUpdate": "agent_message_chunk", "messageId": message_id}
+        return {"update": {**update, "content": content}}
+
+    def tool(label):
+        return {"tool": {"toolCallId": label, "kind": "execute", "title": label}}
+
+    spoken, ended = tmp_path / "spoken", tmp_path / "ended"
+    script = [
+        {"wait": str(spoken)},
+        say("one", "已经查完第一处"),
+        say("two", "正在查第二处"),
+        tool("check"),
+        {"wait": str(ended)},
+        {"say": "两处都查完了"},
+    ]
+    delegation = {
+        "goal": json.dumps({"during": script}),
+        "executor": {"agent": s.instance},
+        "cwd": str(s.project),
+    }
+    await s.open(middle=(("start_subtask", delegation, "A"),), end=finish("finish"))
+    await s.know("A")
+    facts = await s.record("ended_while_running")
+    assert facts["states"]["P"] == DEFERRED, facts
+
+    async def speech():
+        rows = await s.rows(AgentEventModel.__table__, AgentEventModel.operation_id == s.ops["A"])
+        text = json.dumps([row["payload_json"] for row in rows])
+        return sorted(kind for kind in ("acp_message", "acp_preview") if kind in text)
+
+    assert await speech() == []
+    spoken.touch()
+    await until(lambda: _is(speech, ["acp_message", "acp_preview"]))
+    await _quiet(s)
+    facts = await s.record("spoke_while_running")
+    assert facts["states"]["P"] == DEFERRED, facts
+    assert facts["states"]["A"] == ["waiting_external", "native_executor"], facts
+    assert facts["requests"] == 3, facts
+    assert await s.mailbox() == []
+    s.facts["checks"]["speech_events"] = await speech()
+
+    ended.touch()
+    await until(lambda: s.cards("A"))
+    assert (await s.record("result_stored"))["unread_results"] == ["A"]
+    await _reads_once_and_ends(s, "A")
+    assert len(traced(s.trace, "session/prompt")) == 1
+
+
+async def _is(read, expected) -> bool:
+    return await read() == expected
