@@ -34,6 +34,7 @@ from yuki.domain.messages import (
     NativeToolEvent,
     ResponseCitation,
 )
+from yuki.execution_trace.tool_disposition import observed_execution
 from yuki.llm.base import (
     LLMEmptyResponseError,
     LLMError,
@@ -71,6 +72,7 @@ from yuki.services.agent_runner import (
     AgentRuntime,
     AgentToolBackend,
     _RequestNotStarted,
+    observe_tool_completion,
 )
 from yuki.services.context_boundary import ContextBoundary
 from yuki.services.evidence_observation import EVIDENCE_TOOLS, EvidenceObservation
@@ -1659,10 +1661,13 @@ class TurnExecution:
         self, request_index: int, response: ChatResponse, _outcome: ToolBatchOutcome
     ) -> TurnDecision:
 
-        batch = self.state.coordinated.calls
-        for call, result, _was_executed in batch:
-            fact = self.state.coordinated.evidence.get(call.id, {})
-            outcome = self.state.coordinated.outcomes.get(call.id)
+        coordinated = self.state.coordinated
+        batch = coordinated.calls
+        public_results = []
+        for call, result, _ in batch:
+            fact = coordinated.evidence.get(call.id, {})
+            outcome = coordinated.outcomes.get(call.id)
+            reused = call.id in coordinated.reused_ids
             if (
                 call.function.name == "web_search"
                 and fact.get("ok") is True
@@ -1690,31 +1695,20 @@ class TurnExecution:
                     "tool_result_staged",
                     request_index=request_index + 1,
                     tool=call.function.name,
-                    reused=not _was_executed,
+                    reused=reused,
                     ok=fact.get("ok") is True,
                 )
                 self.state.staged_evidence_results += 1
-            logger.info(
-                "agent_tool_complete tool=%s ok=%s error=%s reused=%s",
-                call.function.name,
-                fact.get("ok"),
-                fact.get("error_code"),
-                not _was_executed,
-            )
+            await observe_tool_completion(call, fact, reused=reused, batch=coordinated)
             self.state.transcript.append_result(call.id, result)
             # The paired send receipt already carries these exact ledger events.
             self.state.observed_event_ids.update(fact.get("observed_event_ids", ()))
-        self.state.transcript.append_tool_media(
-            tuple((call.id, result) for call, result, _ in batch)
-        )
-        public_results = []
-        for call, result, was_executed in batch:
             public_result = {
                 "call_id": call.id,
                 "name": call.function.name,
                 "arguments": call.function.arguments,
                 "output": result,
-                "executed": was_executed,
+                "executed": observed_execution(fact, reused=reused),
             }
             if self.state.control is not None and self.state.control.session is not None:
                 session = self.state.control.session
@@ -1722,6 +1716,9 @@ class TurnExecution:
                     call.id
                 ) or session.call_key(call.id)
             public_results.append(public_result)
+        self.state.transcript.append_tool_media(
+            tuple((call.id, result) for call, result, _ in batch)
+        )
         self.state.response_observation["results"] = public_results
         if self.runtime.work_control is not None and self.runtime.work_control.session is not None:
             control = self.runtime.work_control

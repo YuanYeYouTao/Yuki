@@ -265,7 +265,7 @@ stdout 新增三种行，不改变状态行的形状：
 
 确认丢失后按原 operation／run 查询。unknown 不代表未执行，不换 ID 重发。所有改动类动作登记后立即返回，写出由服务器承接，设备的回执作为可重传事件到达并在结算后 ACK（协议 5，见下文 0.9.0 一节），设备不读不答也不会占住 Yuki 的工作。设备离线或确认没有原记录时，显式释放只解除 Yuki 的所属关系（回执 `released_without_device`），原生状态保持未知。
 
-`list` 与会话级 `get`（不带 operation_id）是在线只读查询：连接器从本机记录读取会话目录和历史，不经过原生 SDK 会话或权限回调，但这次调用会等设备回复，设备连接断开时随之失败。所以“不占住工作”的承诺覆盖所有改动类动作和按原 operation 的查询，不覆盖这两种在线读。查证设备重连后的回执丢失只按原 ID 进行：控制动作只在目标仍未结算或发起它的 Work 仍未结束时读回，之后保持未知回执；设备对原 ID 答 not_found 只作为这条连接上的诊断显示，连接结束即失效。
+`list` 与会话级 `get`（不带 operation_id）是在线只读查询：目录与历史能读到什么取决于驱动。通用 ACP 的会话级 `get` 只给当前持有的会话或执行状态，回传 `history_available: false`，不加载原生历史。在线读会等设备回复，设备连接断开时随之失败。所以“不占住工作”的承诺覆盖所有改动类动作和按原 operation 的查询，不覆盖这两种在线读。查证设备重连后的回执丢失只按原 ID 进行：控制动作只在目标仍未结算或发起它的 Work 仍未结束时读回，之后保持未知回执；设备对原 ID 答 not_found 只作为这条连接上的诊断显示，连接结束即失效。
 
 Claude（连接器 0.8.0 起）每条输入用自己的 UUID 写入并开启 `--replay-user-messages`；CLI 取用这条输入时回放同一 UUID，才算接纳，prompt 返回只表示已写入（`submitted`）。prompt 只接受空闲会话，会话正执行自己发起的回合（例如后台任务完成通知）或已有输入排队时直接返回冲突。`queue` 追加一条输入，落点由 CLI 决定：它在当前回合的下一个工具边界并入（回执 `disposition: merged_into_running_turn`，只告知这条追加的去向，不转交该回合的结果、问题或控制），或在回合结束后开启新回合（`started_new_turn`，归追加它的操作）；挂起的权限请求会让它一直排着。这不是 steer：Claude 不能把输入绑定到指定回合，也不能撤回排队中的单条输入（interrupt 只停止当前回合，排队输入随后仍会执行），对排队输入的 cancel 返回 `queued_input_not_withdrawable`。行为依据 2026-11-18 在隔离目录用 Claude Code 2.1.311 做的实测；连接器启动时读取 CLI 的 `-v`，低于 2.1.311 时不声明 prompt／queue（返回 `cli_outdated` 并说明原因），查询与控制照常。子代理的帧（带 `parent_tool_use_id`）不算 CLI 自行开启的回合。还排在 CLI 里的输入，其操作被 detach 后，它开启或并入的回合不归任何操作；回合的所有接收者被 detach 后，仍挂起的权限请求转为只含元信息的无主等待。写入的 prompt 并入 CLI 自行开启、无主的回合时，该回合余下的结果归这条 prompt 的操作（`disposition: merged_into_unowned_turn`）。0.9.0 起，委派持有 SDK owner 期间 CLI 自行开启的回合归该委派的后续执行，只有 owner 被 detach 或释放之后才是无主（见下文 0.9.0 一节）；输入并入这种后续执行的回合时与并入运行中回合相同（`merged_into_running_turn`，`merged_into_execution` 为该自启回合，0.10.6 起），回合的结果、请求与任务仍只归后续执行。0.10.5 起 Claude 声明 `followup`：空闲时（没有回合或后续执行）SDK owner 消失，连接器向仍持有、未 detach 的 owner 操作报一条 `status: unknown`、`reason: native_sdk_connection_lost`，不指明执行。
 
@@ -277,10 +277,20 @@ operation 回执，包括没有 run 的 steer／respond／cancel／detach。它�
 完成；未知保留原操作 ID，已知失败仍是失败。公开查询和新效果继续核当前权限，隐私清退
 已删除的回执不从当前设备或其他操作重建。
 
+**执行中读 ACP 正文**
+
+委派还在执行时，先用 `get_tasks(id=委派ID)`，同时对照多份委派用 `get_tasks(parent=父项ID)`。Bot 只读该委派已经收到的事件，权限沿用原委派和授权撤销时间。连接器只把原 prompt 的公开 `agent_message_chunk` 文字送回这项委派，不转给中途加入的观察者。思考、用户输入、仅发给 assistant 的文字和工具参数都不作公开正文。
+
+- 相邻两条具名消息的 `messageId` 不同时，上一条作为 `acp_message` 进入 `recent_messages`。同一 ID 的文字即使被工具打断，也只合并发布一次。发言可跨轮查询，按 `operation_id`、`execution_id` 和 `message_id` 区分来源。
+- 遇到工具调用或更新、计划、权限请求，或消息标识出现或消失时，尚不能确认完整的新增文字合并为 `acp_preview`。例如同一消息先说「找到」，查完文件又说「两处」，两次工具前分别记录「找到」和「两处」。随后切到另一条具名消息时，才发布「找到两处」。`latest_preview` 只显示在途操作最近一段预览，后续工具活动不挤掉它。新发言或操作结束后不再显示旧预览，原片段仍可用 `view="timeline"` 回查。
+- 没有消息 ID 的执行者也能在这些断点给出预览。只有连续文字、还没遇到断点时，不会逐片写库。最后一段随原 `result` 交回。预览与发言只作进展，不登记等待、不唤醒父项，也不证明完成。
+
+这些字段沿用协议 5 的进展事件。旧连接器没有上送的正文，升级 Bot 无法补回。旧 Bot 仍能保存新版连接器的原始进展事件。
+
 结果之后的活动与后台任务（#843）。父 Work 用 `get_tasks(id=委派ID)` 读[公开发言与最新活动](../architecture/main-agent-runtime.md#外部-agent-委派)，用 `view="timeline"` 看原事件。卡片的 `after_result` 统计父项拿到的那份结果之后到达的事件，`background` 汇总执行者公开的后台任务事实，时间线从新到旧。三种驱动能证明的不同：
 
 - Claude（连接器 0.10.6 起）：SDK 的 `task_started`／`task_progress`／`task_notification`／`task_updated` 帧作为进度上报，只带 `native_task` 下的 task ID、类型、tool_use ID、描述（SDK 给的任务描述，后台命令可能就是命令本身）、最近工具名、用量、Claude 报的状态和 `ended`（SDK 认定这条回执结束了任务），不上传输出文件、摘要或进程列表。帧按 task ID 归首帧到达时持有会话的操作：当前回合、委派的后续执行，或空闲时的 owner 操作；该操作已 detach 时丢弃。CLI 在我们的输入尚未被取用时自行开始的回合（或只报了 running、尚未取用输入）没有确定的持有者，其间首次出现的任务不归任何操作。任务帧可以晚于所在后续回合的结果，它只送达已登记的后续操作：连接器不因此重新登记已结束的后续操作，Bot 也不为它新开后续操作。回合结果附 `background_tasks`，列出归本回合、到回合结束仍未见结束回执的任务，空列表表示没有。驱动只报告见过的帧：能证明的是 CLI 报过这个 task ID、收到过结束回执及 Claude 报的结束状态；只见过 `pending` 等非结束帧的任务不说明它执行过，未见回执的任务只是 open，不声称仍在运行，CLI 退出或 SDK 连接丢失后它会一直 open。连接器只在 SDK owner 存活期间按 task ID 记住任务的归属与描述，进程结束后即释放。
-- ACP：协议没有后台任务概念。已结束回合之后的文字记入原时间线（0.10.4），计入 `after_result`；`background` 为 `unknown`。
+- 通用 ACP 驱动没有上报后台任务列表，`background` 为 `unknown`。回合结束之后的公开文字记入原时间线（0.10.4），计入 `after_result`，不并入下一轮。
 - Codex 与 0.10.6 之前的连接器：不公开后台任务，`background` 为 `unknown`；结果之后若还有事件，同样只计入 `after_result`。
 
 这些事实都是普通进度：不唤醒父 Work，不改委派结算，原生的 `failed` 等结束状态只说明那个任务，不说明委派失败。
@@ -290,6 +300,8 @@ operation 回执，包括没有 run 的 steer／respond／cancel／detach。它�
 ## 验证范围
 
 [`test_external_agent_bridge.py`](../../tests/integration/test_external_agent_bridge.py) 使用真实 HTTPS／WSS、临时 SQLite、真实 Work 控制和可控本机协议对端，覆盖配对、内部 ID、进度／问题／终态可靠入账、精准目标、撤销、断线与原操作恢复；它不调用真实模型或发送 QQ 消息。
+
+运行 `.venv/bin/python -m pytest -q tests/integration/test_acp_connector_delegation_e2e.py -k public_reports`，通过真实连接器和脚本化 ACP 进程，核对两次工具之间的发言、无 ID 的预览、仅供助手阅读的文字过滤、终态与续派。产物见 `test-results/acp-connector-delegation/public-progress.json`。授权撤销和跨人读取另见 [委派进展验收](../../tests/integration/test_delegation_progress_e2e.py)。
 
 独立包分别验证 Codex 原生 RPC、Claude SDK 解析、通用 ACP stdio 回调及 journal。真实 Codex daemon 只读验证、独立 wheel 安装、Windows 用户服务、Linux／macOS 实机、Claude 真实账户与完整服务器到本机付费执行须在交付记录中逐项报告；不把协议替身、版本号或健康检查写成这些验收已经完成。
 

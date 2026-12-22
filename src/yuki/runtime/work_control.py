@@ -306,7 +306,8 @@ def work_control_tools() -> tuple[ChatTool, ...]:
             description=(
                 "查看任务和子任务。给 id 读取该任务的完整目标、状态、等待条件、最近步骤与结果。"
                 "子项另列 latest_activity 和 recent_messages（最近三条公开发言，可跨轮，"
-                "看时间与来源，发言不证明完成）。view=messages 只翻发言；编码 Agent 的 "
+                "看时间与来源）。latest_preview 是本轮公开片段，可能不完整。"
+                "view=messages 只翻发言。编码 Agent 的 "
                 "view=timeline 查原始事件、操作和用量，用 timeline.next_cursor 翻页。"
                 "more_messages 可直接续读更早发言。翻页保留 view，传 next_cursor 到 cursor。"
                 "编码 Agent 卡片区分指定、接受与实报模型。"
@@ -316,9 +317,9 @@ def work_control_tools() -> tuple[ChatTool, ...]:
                 "agents 浏览本人的电脑和其上的编码 Agent：{} 列出本人已配对的电脑"
                 "（devices[].id 即其他工具的 device；online 只表示连接器在线）、可委派的 Agent 实例"
                 "（含声明的能力；实例不是会话，不代表有打开的会话）和各电脑正在运行的委派，"
-                "给 agent 列出它的会话，给 session 读最近进展，history=true "
-                "带上历史。状态只说明生命周期，成果以步骤结果和交付回执为准；"
-                "在线或空闲不代表任务已完成。"
+                "给 agent 列出它的会话，给 session 查状态，history=true 向支持的执行者请求历史。"
+                "查 ACP 委派进展用子项 id。发言、预览和空闲状态都不证明完成，"
+                "核对结果与交付回执。"
             ),
             parameters={
                 "type": "object",
@@ -404,11 +405,12 @@ def work_control_tools() -> tuple[ChatTool, ...]:
             name="wait",
             result_cacheable=False,
             description=(
-                "暂停当前任务，直到 for 中的信号到达再继续：run 等子任务或命令结束，"
-                "message 观察当前会话，"
-                "question_event_id 等本人引用指定的已送达问题作答，没引用不算，"
-                "seconds 或 at 等到时间，plugin_event 等插件事件。"
-                "默认任一信号即唤醒，all=true 等全部；deadline 为最晚唤醒时间。"
+                "暂停当前任务。for 可组合 run 等子任务或命令、message 观察本会话来信、"
+                "question_event_id 等本人引用指定的已送达问题作答，没引用不算、"
+                "seconds 或 at 等时间、plugin_event 等插件事件。"
+                "默认任一命中即结束整组等待，all=true 等全部。"
+                "deadline 到期检查时条件仍未满足才超时唤醒，不会再提醒一次。"
+                "正常聊天无需加 message。"
             ),
             parameters={
                 "type": "object",
@@ -901,8 +903,9 @@ class WorkControl:
                     ids = []
                     questions = []
                     requests: list[int] = []
-                    for condition in signal.get("conditions", []):
-                        matched = condition.get("matched") if isinstance(condition, dict) else None
+                    signal["conditions"] = [_condition_view(c) for c in signal["conditions"]]
+                    for condition in signal["conditions"]:
+                        matched = condition.get("matched")
                         if isinstance(matched, dict):
                             matched.pop("text", None)
                             event_id = matched.get("event_id")

@@ -122,6 +122,40 @@ def modes(response: Any) -> list[str]:
 
 
 @dataclass
+class PromptText:
+    """One prompt's public text. Only a change between two known message IDs
+    proves a message boundary. A tool can interrupt a message mid-sentence.
+    """
+
+    chunks: list[str] = field(default_factory=list)
+    message_id: str | None = None
+    message_start: int = 0
+    preview_start: int = 0
+
+    def append(self, text: str, message_id: str | None) -> dict[str, Any] | None:
+        report = None
+        if message_id != self.message_id:
+            report = self.flush(complete=bool(self.message_id and message_id))
+            self.message_start = len(self.chunks)
+            self.message_id = message_id
+        self.chunks.append(text)
+        return report
+
+    def flush(self, *, complete: bool = False) -> dict[str, Any] | None:
+        # Previews carry only unseen text. A proven boundary publishes the
+        # whole message once, including parts on either side of a tool.
+        start = self.message_start if complete else self.preview_start
+        text = "".join(self.chunks[start:])
+        self.preview_start = len(self.chunks)
+        if not text.strip():
+            return None
+        segment = {"text": text}
+        if self.message_id:
+            segment["message_id"] = self.message_id
+        return {"acp_message" if complete else "acp_preview": segment}
+
+
+@dataclass
 class Session:
     id: str
     cwd: str
@@ -130,7 +164,7 @@ class Session:
     execution: str | None = None
     task: asyncio.Task[None] | None = None
     watches: dict[str, str | None] = field(default_factory=dict)
-    text: list[str] = field(default_factory=list)
+    text: PromptText = field(default_factory=PromptText)
     dispatched: asyncio.Event = field(default_factory=asyncio.Event)
     admitted: asyncio.Future[bool] | None = None
     modes: list[str] = field(default_factory=list)
@@ -563,6 +597,11 @@ class ACPDriver:
                 "session_not_loaded", "Session is not attached to this ACP owner"
             ) from None
 
+    async def _report(self, session: Session, segment: dict[str, Any] | None) -> None:
+        if segment is not None:
+            # A later watch may not have witnessed the beginning of this segment.
+            await self._publish(replace(session, watches={}), "progress", segment)
+
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
         session, _ = _arrival.get()
         live = self.sessions.get(session_id)
@@ -573,15 +612,21 @@ class ACPDriver:
             session.admitted.set_result(True)
         kind = payload.get("sessionUpdate")
         turn = self._turn(session, session.prompting)
+        active = turn == "prompt" and session.task is live.task and live.operation is not None
         if kind == "agent_message_chunk":
-            content = payload.get("content", {})
-            if content.get("type") == "text":
-                if turn == "prompt" and session.task is live.task and live.operation:
-                    live.text.append(content["text"])
-                elif turn in {"prompt", "owner", "followup"}:
-                    # Late text belongs to the held timeline, never the next prompt.
-                    await self._publish(session, "progress", {"native": payload}, turn=turn)
+            content = payload["content"]
+            audience = content.get("annotations", {}).get("audience")
+            if content["type"] != "text" or (audience is not None and "user" not in audience):
+                return
+            if active:
+                segment = live.text.append(content["text"], payload.get("messageId") or None)
+                await self._report(session, segment)
+            elif turn in {"prompt", "owner", "followup"}:
+                # Late text belongs to the held timeline, never the next prompt.
+                await self._publish(session, "progress", {"native": payload}, turn=turn)
         elif kind in {"tool_call", "tool_call_update", "plan", "usage_update"}:
+            if active and kind != "usage_update":
+                await self._report(session, live.text.flush())
             await self._publish(session, "progress", {"native": payload}, turn=turn)
 
     async def request_permission(
@@ -600,6 +645,8 @@ class ACPDriver:
         if arrived.prompting and session.admitted and not session.admitted.done():
             session.admitted.set_result(True)
         turn = self._turn(session, arrived.prompting)
+        if turn == "prompt" and session.operation:
+            await self._report(arrived, session.text.flush())
         scope = self._scope_of(session, turn)
         allowed = self._decide(session, tool_call, options, scope) if scope else None
         if allowed is not None:
@@ -686,7 +733,7 @@ class ACPDriver:
                 "completed",
                 {
                     "status": session.status,
-                    "text": "".join(session.text),
+                    "text": "".join(session.text.chunks),
                     "reason": result.stop_reason,
                     "native": dump(result),
                 },
@@ -711,7 +758,7 @@ class ACPDriver:
                 session.admitted.set_exception(
                     DriverError("unknown", "Native admission was not confirmed", uncertain=True)
                 )
-            session.text.clear()
+            session.text = PromptText()
             session.prompting = False
             session.before_dispatch = None
             if session.operation == operation_id:

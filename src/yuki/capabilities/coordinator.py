@@ -27,6 +27,11 @@ MISSING_TOOL_RESULT = json.dumps(
 )
 
 
+def refusal_evidence(code: str) -> dict[str, Any]:
+    """Pre-dispatch decisions with no backend result to capture."""
+    return {"ok": False, "error_code": code, "executed": False}
+
+
 class CoordinatedToolBackend(Protocol):
     async def execute_call(self, invocation: Invocation) -> str: ...
 
@@ -43,10 +48,16 @@ class CoordinatedToolBackend(Protocol):
 class CoordinatedToolResult:
     calls: tuple[tuple[ToolCall, str, bool], ...]
     executed_count: int
-    reused_count: int = 0
+    # Only the journal reader establishes reuse. Neither a refusal nor a
+    # budget-exempt control implies that an original receipt was read.
+    reused_ids: frozenset[str] = frozenset()
     evidence: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Live typed outcomes by call id; an original receipt read back has none.
     outcomes: dict[str, ToolExecutionResult] = field(default_factory=dict)
+
+    @property
+    def reused_count(self) -> int:
+        return len(self.reused_ids)
 
 
 class ToolInvocationCoordinator:
@@ -80,6 +91,7 @@ class ToolInvocationCoordinator:
             return CoordinatedToolResult(
                 tuple((call, unavailable, False) for call in calls),
                 0,
+                evidence={call.id: refusal_evidence("tools_unavailable") for call in calls},
             )
 
         def counts_toward_limit(call: ToolCall) -> bool:
@@ -87,6 +99,7 @@ class ToolInvocationCoordinator:
 
         overflow_ids: set[str] = set()
         rejected_ids: set[str] = set()
+        reused_ids: set[str] = set()
         counted_executions = 0
         results: dict[str, str] = {}
         facts: dict[str, dict[str, Any]] = {}
@@ -111,6 +124,7 @@ class ToolInvocationCoordinator:
                     {"ok": False, "executed": False, "error": "duplicate_provider_call_id"}
                 )
                 rejected_ids.add(call.id)
+                facts[call.id] = refusal_evidence("duplicate_provider_call_id")
                 return False
             if before_execute is not None:
                 rejection = await before_execute(call)
@@ -167,6 +181,8 @@ class ToolInvocationCoordinator:
             )
             if fact is not None:
                 facts[call.id] = fact
+            if capture.evidence is not None:
+                reused_ids.add(call.id)
             if capture.outcome is not None:
                 outcomes[call.id] = capture.outcome
             if facts.get(call.id, {}).get("executed") is False:
@@ -206,9 +222,11 @@ class ToolInvocationCoordinator:
                 ensure_ascii=False,
             )
             rejected_ids.add(identity)
+            facts[identity] = refusal_evidence("work_total_budget_exhausted")
         return CoordinatedToolResult(
             _attach_batch_results(calls, results=results, rejected_ids=rejected_ids),
             counted_executions,
+            reused_ids=frozenset(reused_ids),
             evidence=facts,
             outcomes=outcomes,
         )

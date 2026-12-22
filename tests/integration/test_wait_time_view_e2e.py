@@ -250,3 +250,79 @@ async def test_rewait_at_original_time_from_get_tasks(database, bridge, shape):
         "at": {"delivered": 1, "woke_main": True},
         "again": {"delivered": 0, "woke_main": False},
     }
+
+
+@pytest.mark.parametrize("decision", ["rewait", "finish"])
+async def test_message_before_reminder(database, tmp_path, decision):
+    """Reproduce with pytest -q tests/integration/test_wait_time_view_e2e.py.
+
+    Failure cases: an unrelated direct message is taken over by the reminder, the
+    signal lacks the original instant or fabricates an out-of-range one, any leaves
+    a second timer behind, a new chat breaks a time-only wait, or the original at
+    cannot be copied straight from the wake to deliver exactly once.
+    """
+    signals = []
+    facts = {"decision": decision}
+
+    def respond(request):
+        if len(provider.entered) == 1:
+            return scene._call(*start("十分钟后提醒，期间留意消息", "reminder"))
+        if len(provider.entered) == 2:
+            conditions = [{"message": True}, {"seconds": 600.25}, {"seconds": HUGE[1]}]
+            return scene._call("wait", {"for": conditions}, "observe")
+        for message in reversed(request.messages):
+            if (message.content or "").startswith("[Work 信号 "):
+                signal = json.loads(message.content.split("\n", 1)[1])
+                signals.append(signal)
+                if len(signals) == 1 and decision == "rewait":
+                    at = signal["conditions"][1].get("at")
+                    if at:
+                        return scene._call("wait", {"for": [{"at": at}]}, "remind")
+                return "已处理"
+        return "普通聊天"
+
+    provider = scene.ScriptedProvider(respond)
+    env, harness, _, _ = await scene._private_scene(database, tmp_path, provider)
+    timer = WorkWaitRepository(WorkRepository(database))
+    try:
+        await harness.processor.handle(scene._private(env, "十分钟后提醒", "A"), MemorySender())
+        (binding,) = await scene._rows(database, waits)
+        owner = binding["work_id"]
+        original = json.loads(binding["conditions_json"])
+        moment = _representable(original[1]["due"])
+        for key in ("B", "C"):
+            await harness.processor.handle(scene._private(env, "在吗？", key), MemorySender())
+            admission = await harness.processor.ordinary_admissions.get(
+                await scene._event_id(database, key)
+            )
+            assert admission is not None and admission.work_id != owner
+            await _drain(database, harness, env.router)
+            assert len(signals) == 1
+        signal = signals[0]
+        message, reminder, huge = signal["conditions"]
+        assert signal["wait_id"] == binding["id"]
+        assert message["matched"]["kind"] == "direct_request" and not signal["events"]
+        assert reminder["matched"] is None and reminder["due"] == original[1]["due"]
+        assert huge == original[2]
+        facts["signal_has_at"] = "at" in reminder
+        assert facts["signal_has_at"], reminder
+        assert datetime.fromisoformat(reminder["at"]) == moment
+        latest = await timer.describe(owner)
+        facts["after_chat"] = latest["status"]
+        assert latest["status"] == ("active" if decision == "rewait" else "delivered")
+        if decision == "rewait":
+            assert latest["wait_id"] != binding["id"]
+            (renewed,) = latest["conditions"]
+            assert _representable(renewed["due"]) == moment
+        due = moment.timestamp()
+        facts["deliveries"] = [await timer.deliver_due(t) for t in (due - 0.001, due, due)]
+        assert facts["deliveries"] == [0, int(decision == "rewait"), 0]
+        await _drain(database, harness, env.router)
+        facts["wakes"] = len(signals)
+        assert len(signals) == (2 if decision == "rewait" else 1)
+        if decision == "rewait":
+            (fired,) = signals[-1]["conditions"]
+            assert fired["matched"]["kind"] == "time_due" and fired["at"] == reminder["at"]
+    finally:
+        ARTIFACT.mkdir(parents=True, exist_ok=True)
+        (ARTIFACT / f"message-{decision}.json").write_text(json.dumps(facts, indent=2) + "\n")
