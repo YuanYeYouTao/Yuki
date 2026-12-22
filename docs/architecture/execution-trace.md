@@ -15,6 +15,9 @@
 - 逻辑请求的 `model_phases` 记录路由、状态、用量、工具调用 ID 与名称、阶段耗时，不复制请求或响应正文。turn 起点不复制初始上下文。
 - `turn_end.result.has_final_text` 只记录回合结算后是否有非空内部正文，不保存正文内容。这个标记不代表发言意图。实际发送数见 `messages_sent`，投递以真实回执为准。旧记录缺少该字段时，正文情况未知。
 - 工具参数和结果只在单项调用记录，不再复制工具批次的整份参数与结果；空的 Provider 成功结束事件不保存。Jev Snapshot 保存一次，观察结果不再携带同一 Snapshot。
+- 主 Agent 配对工具结果时，`agent_tool_complete` 记录工具名、`ok`、错误码、`executed` 与 `reused`。Work 控制、未进入工具执行段的拒绝和恢复时直接回读原调用，另以 `tool_disposition` 关联 `call_id`，只记以上字段，不复制参数、结果或错误详情。`call_id` 只在原所属模型请求内定位调用，跨请求可重复。已有普通工具执行段沿用 `tool_start`、`tool_end`。
+- `executed` 表示本次实际执行，与新写入的 `model_observations.results[].executed` 同义。只读、免计费和拒绝都不能推导出复用。例如 `get_tasks` 在读前被拒绝时 `executed=false`、`reused=false`，记录 `work_query_not_authorized`。查询执行后未找到可见目标时 `executed=true`、`ok=false`。
+- 沿原操作键对账补配时 `executed=false`、`reused=true`。原操作可能没有成功回执，例如首次接纳 Work 前的调用缺少可核验回执时会得到 `execution_outcome_unknown`。旧日志的 `reused` 无法区分这些情况，历史记录不回填。
 - 旧工具统计 `tool_invocations`、回合统计 `runtime_turn_observations` 没有现行读者，整链与两张表退役。真实 MemoryToolReceipt、原效果/发送回执、模型用量和关联 ID 保留。
 - 加密思考、签名与不透明续跑块
   只留类型/摘要提示，原恢复 journal 保持原样。

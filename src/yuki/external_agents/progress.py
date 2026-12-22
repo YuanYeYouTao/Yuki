@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC
 from typing import Any
 
-from sqlalchemy import Select, case, func, or_, select
+from sqlalchemy import Row, Select, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.external_agents.db_models import (
@@ -21,6 +21,8 @@ from yuki.external_agents.db_models import (
 from yuki.external_agents.model_usage import ASSISTANT
 from yuki.external_agents.repository import execution_key
 from yuki.runtime.subagent_schema import children
+from yuki.runtime.work_repository import TERMINAL
+from yuki.runtime.work_schema_v1 import work
 
 
 def _field(path: str) -> Any:
@@ -30,6 +32,7 @@ def _field(path: str) -> Any:
 # A plan can have text too. Claude's nested assistant belongs to a different
 # speaker. Unattributed fragments remain available on the original timeline.
 _REPORT = case(
+    (_field("acp_message.message_id").is_not(None), _field("acp_message.text")),
     (_field("item.type") == "agentMessage", func.coalesce(_field("item.text"), _field("text"))),
     (
         ASSISTANT
@@ -45,6 +48,15 @@ _REPORT = case(
 _ACTIVITY = case(
     (
         (Event.kind == "progress")
+        & _field("native.sessionUpdate").in_(
+            ("tool_call", "tool_call_update", "plan", "usage_update")
+        ),
+        _field("native.sessionUpdate"),
+    ),
+    (_field("acp_message.text").is_not(None), "acp_message"),
+    (_field("acp_preview.text").is_not(None), "acp_preview"),
+    (
+        (Event.kind == "progress")
         & (func.json_type(Event.payload_json, "$.payload.item.type") == "text"),
         _field("item.type"),
     ),
@@ -57,7 +69,7 @@ _ACTIVITY = case(
 )
 
 
-def _events(records: Any, *, reports: bool, limit: int, cursor: str | None) -> Select[Any]:
+def _events(records: Any, projection: str, *, limit: int, cursor: str | None) -> Select[Any]:
     """Use the (operation_id, id) index to take only the newest candidates per
     operation. A queued operation's creation time says nothing about event order.
     """
@@ -69,12 +81,23 @@ def _events(records: Any, *, reports: bool, limit: int, cursor: str | None) -> S
         )
         .correlate(Operation, records)
     )
-    if reports:
+    value: Any = _ACTIVITY
+    count = 1
+    if projection == "report":
+        value = _REPORT
+        count = limit + 1
         ids = ids.where(Event.kind == "progress", func.trim(_REPORT) != "")
         if cursor:
             ids = ids.where(Event.id < int(cursor))
-    ids = ids.order_by(Event.id.desc()).limit(limit + 1 if reports else 1)
-    return (
+    elif projection == "preview":
+        # A newer public report supersedes a preview. Tool events do not.
+        value = _field("acp_preview.text")
+        ids = ids.where(
+            Event.kind == "progress",
+            or_(value.is_not(None), _field("acp_message.text").is_not(None)),
+        )
+    ids = ids.order_by(Event.id.desc()).limit(count)
+    query = (
         select(
             Operation.work_id,
             Operation.session_id,
@@ -82,13 +105,48 @@ def _events(records: Any, *, reports: bool, limit: int, cursor: str | None) -> S
             Event.id,
             Event.created_at,
             func.json_extract(Event.payload_json, "$.execution_id").label("execution"),
-            (_REPORT if reports else _ACTIVITY).label("value"),
+            value.label("value"),
+            func.coalesce(_field("acp_message.message_id"), _field("acp_preview.message_id")).label(
+                "message_id"
+            ),
         )
         .select_from(records)
         .join(Operation, Operation.work_id == records.c.work_id)
         .join(Event, Event.id.in_(ids))
         .order_by(Event.id.desc())
     )
+    if projection == "preview":
+        query = query.join(work, work.c.id == Operation.work_id).where(
+            work.c.state.not_in(TERMINAL),
+            Operation.action == "prompt",
+            Operation.detached_at.is_(None),
+            func.json_extract(Operation.result_json, "$.pending") == 1,
+        )
+    return query
+
+
+def _add_event(item: dict[str, Any], projection: str, row: Row[Any], limit: int) -> None:
+    origin = {
+        "at": row.created_at.replace(tzinfo=UTC).isoformat(),
+        "cursor": str(row.id),
+        "operation_id": row.operation_id,
+    }
+    if row.execution and row.session_id:
+        origin["execution_id"] = execution_key(row.session_id, row.execution)
+    if projection == "activity":
+        item.setdefault("latest_activity", dict(origin, kind=row.value))
+        return
+    if row.message_id:
+        origin["message_id"] = row.message_id
+    if projection == "preview":
+        if row.value:
+            item.setdefault("latest_preview", dict(origin, text=row.value))
+        return
+    messages = item["recent_messages"]
+    if len(messages) == limit:
+        item["next_cursor"] = messages[-1]["cursor"]
+    else:
+        messages.append(dict(origin, text=row.value))
 
 
 async def progress(
@@ -131,23 +189,8 @@ async def progress(
         result[record.work_id] = item
     if not result:
         return result
-    for reports in (False, True):
-        query = _events(records, reports=reports, limit=limit, cursor=cursor)
+    for projection in ("activity", "report", "preview"):
+        query = _events(records, projection, limit=limit, cursor=cursor)
         for row in await reader.execute(query):
-            item = result[row.work_id]
-            messages = item["recent_messages"]
-            if reports and len(messages) == limit:
-                item["next_cursor"] = messages[-1]["cursor"]
-                continue
-            origin = {
-                "at": row.created_at.replace(tzinfo=UTC).isoformat(),
-                "cursor": str(row.id),
-                "operation_id": row.operation_id,
-            }
-            if row.execution and row.session_id:
-                origin["execution_id"] = execution_key(row.session_id, row.execution)
-            if reports:
-                messages.append(dict(origin, text=row.value))
-            else:
-                item.setdefault("latest_activity", dict(origin, kind=row.value))
+            _add_event(result[row.work_id], projection, row, limit)
     return result

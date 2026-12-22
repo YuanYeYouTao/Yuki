@@ -34,10 +34,11 @@ import asyncio
 import json
 import sys
 from collections import Counter
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from tests.integration.test_external_agent_bridge import accepted_work
 from tests.integration.test_external_agent_bridge import bridge as bridge
 from websockets.asyncio.client import connect
@@ -50,6 +51,7 @@ from yuki_agent_connector.journal import Journal
 
 from yuki.external_agents import service as service_module
 from yuki.external_agents.db_models import AgentEventModel, AgentOperationModel
+from yuki.external_agents.repository import execution_key
 from yuki.runtime.work_schema_v1 import inputs, work
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -581,10 +583,8 @@ async def test_acp_background_continuation_stays_idle_and_resumes(bridge, tmp_pa
         connector.journal.close()
 
 
-async def test_acp_activity_after_end_turn_is_on_the_card_and_the_first_page(
-    bridge, tmp_path, monkeypatch
-):
-    """O4, O5, O15, O16, O17, O18 with the real connector and ACP driver."""
+@asynccontextmanager
+async def connected_acp(bridge, tmp_path, monkeypatch):
     project = tmp_path / "project"
     project.mkdir()
     trace = tmp_path / "agent-trace.jsonl"
@@ -620,6 +620,23 @@ async def test_acp_activity_after_end_turn_is_on_the_card_and_the_first_page(
             return next((item for item in catalog["instances"] if item["online"]), None)
 
         instance = await until(online)
+        yield instance, project, trace
+    finally:
+        running.cancel()
+        if connector.stream is not None:
+            await connector.stream.close()
+        await asyncio.gather(running, return_exceptions=True)
+        await asyncio.gather(
+            *(driver.stop() for driver in connector.drivers.values()), return_exceptions=True
+        )
+        connector.journal.close()
+
+
+async def test_acp_activity_after_end_turn_is_on_the_card_and_the_first_page(
+    bridge, tmp_path, monkeypatch
+):
+    """O4, O5, O15, O16, O17, O18 with the real connector and ACP driver."""
+    async with connected_acp(bridge, tmp_path, monkeypatch) as (instance, project, trace):
         after = [
             {"tool": {"toolCallId": "bg-build", "title": "build", "kind": "execute"}},
             *({"say": f"step {index}"} for index in range(10)),
@@ -765,15 +782,6 @@ async def test_acp_activity_after_end_turn_is_on_the_card_and_the_first_page(
         assert "turn done" in view.data["result"]["text"]
         # O18: one result card; nothing after it reached the parent.
         assert woken == ["worker-result"]
-    finally:
-        running.cancel()
-        if connector.stream is not None:
-            await connector.stream.close()
-        await asyncio.gather(running, return_exceptions=True)
-        await asyncio.gather(
-            *(driver.stop() for driver in connector.drivers.values()), return_exceptions=True
-        )
-        connector.journal.close()
 
 
 @pytest.mark.parametrize(
@@ -957,3 +965,175 @@ async def test_acp_late_callbacks_keep_the_arriving_operation(tmp_path, method, 
         assert answer["error"] and not target.exists()
     assert not any(row["kind"] == "permission" for row in events)
     assert [row["payload"]["text"] for row in events if row["kind"] == "completed"] == ["A", "B"]
+
+
+async def test_acp_public_reports_and_inflight_previews(bridge, tmp_path, monkeypatch):
+    """Failures: token writes, hidden text, partials in pages, tool floods hiding a
+    preview, stale previews after completion/resume, paid prompts or wakeups on read.
+    A real ACP process waits at two file gates while Bot reads the same delegation.
+    """
+    from tests.integration.test_delegation_progress_e2e import tasks
+    from tests.integration.test_external_agent_delegation import _inputs, _operations
+
+    def chunk(message_id, text, kind="agent_message_chunk", **annotations):
+        return {
+            "update": {
+                "sessionUpdate": kind,
+                "messageId": message_id,
+                "content": {"type": "text", "text": text, "annotations": annotations},
+            }
+        }
+
+    def tool(label):
+        return {"tool": {"toolCallId": label, "kind": "execute", "title": "private tool"}}
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    fragment = "没有消息标识的文字"
+    script = [
+        chunk("one", "already "),
+        tool("interleaved-1"),
+        chunk("one", "checked", audience=["user"]),
+        tool("interleaved-2"),
+        chunk("two", "next"),
+        chunk("two", "hidden thought", "agent_thought_chunk"),
+        chunk("two", "hidden audience", audience=["assistant"]),
+        chunk("two", "hidden user input", "user_message_chunk"),
+        chunk("three", "not "),
+        chunk("three", "finished"),
+        tool("before"),
+        *(
+            {"update": {"sessionUpdate": "tool_call_update", "toolCallId": f"burst-{n}"}}
+            for n in range(12)
+        ),
+        {"wait": str(first)},
+        *({"say": part} for part in fragment),
+        tool("after"),
+        {"wait": str(second)},
+        {"say": "final"},
+    ]
+    async with (
+        connected_acp(bridge, tmp_path, monkeypatch) as (instance, project, trace),
+        accepted_work(bridge) as control,
+    ):
+        parent = control.current["id"]
+        started = await control.tool_outcome(
+            "start_subtask",
+            {
+                "goal": json.dumps({"during": script}),
+                "executor": {"agent": instance["id"]},
+                "cwd": str(project),
+            },
+            "public-reports",
+        )
+        assert started.ok, started
+        child = started.data["id"]
+
+        async def seen(label):
+            async with bridge.database.read_session() as reader:
+                return await reader.scalar(
+                    select(AgentEventModel.id)
+                    .join(
+                        AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id
+                    )
+                    .where(
+                        AgentOperationModel.work_id == child,
+                        func.json_extract(AgentEventModel.payload_json, "$.payload").contains(
+                            label
+                        ),
+                    )
+                )
+
+        await until(lambda: seen("burst-11"))
+        view = await tasks(control, id=child)
+        [listed] = (await tasks(control, parent=parent))["tasks"]
+        [prompt] = await _operations(bridge, child)
+        reports = view["recent_messages"]
+        assert [m["text"] for m in reports] == ["next", "already checked"]
+        assert [m["message_id"] for m in reports] == ["two", "one"]
+        assert listed["recent_messages"] == reports[:1]
+        assert listed["latest_activity"]["kind"] == "tool_call_update"
+        preview = view["latest_preview"]
+        assert preview == listed["latest_preview"]
+        assert preview["text"] == "not finished" and preview["message_id"] == "three"
+        for message in [*reports, preview]:
+            assert message["operation_id"] == prompt.id
+            assert message["execution_id"] == execution_key(
+                prompt.session_id, prompt.native_execution_id
+            )
+        assert "private tool" not in json.dumps([reports, preview, listed["latest_activity"]])
+        page = await tasks(control, id=child, view="messages", limit=1)
+        tail = await tasks(control, id=child, view="messages", cursor=page["next_cursor"])
+        assert page["recent_messages"] + tail["recent_messages"] == reports
+
+        first.touch()
+        await until(lambda: seen("after"))
+        partial = await tasks(control, id=child)
+        assert partial["latest_preview"]["text"] == fragment
+        assert "message_id" not in partial["latest_preview"]
+        assert partial["recent_messages"] == reports
+        assert partial["latest_activity"]["kind"] == "tool_call"
+        events = (await tasks(control, id=child, view="timeline", limit=50))["timeline"]["events"]
+        assert "hidden" not in json.dumps(events)
+        segments = [
+            event["payload"][key]["text"]
+            for event in reversed(events)
+            for key in ("acp_message", "acp_preview")
+            if key in event["payload"]
+        ]
+        # The two previews carry only new text. Once a new ID proves that the
+        # interrupted message ended, it appears exactly once in the report page.
+        assert segments == [
+            "already ",
+            "checked",
+            "already checked",
+            "next",
+            "not finished",
+            fragment,
+        ]
+        assert not await _inputs(bridge, parent)
+        assert len(traced(trace, "session/prompt")) == 1
+
+        second.touch()
+        await until(lambda: seen("final"))
+        final = await tasks(control, id=child)
+        assert "latest_preview" not in final
+        assert final["recent_messages"] == reports
+        assert "hidden" not in final["result"]["text"]
+        assert "".join(segments[2:]) + "final" in final["result"]["text"]
+        assert len(await _inputs(bridge, parent)) == 1
+
+        resumed = await control.tool_outcome(
+            "manage_task",
+            {
+                "action": "resume",
+                "id": child,
+                "text": json.dumps({"during": [chunk("one", "new"), chunk("two", "done")]}),
+            },
+            "resume-reports",
+        )
+        assert resumed.ok
+        await until(lambda: seen("newdone"))
+        latest = await tasks(control, id=child)
+        assert "latest_preview" not in latest
+        current = latest["recent_messages"][0]
+        assert current["text"] == "new" and current["operation_id"] != prompt.id
+        assert current["execution_id"] != preview["execution_id"]
+        assert latest["recent_messages"][1:] == reports
+        assert len(traced(trace, "session/prompt")) == 2
+        ARTIFACT.mkdir(parents=True, exist_ok=True)
+        (ARTIFACT / "public-progress.json").write_text(
+            json.dumps(
+                {
+                    "segments": segments,
+                    "activity": view["latest_activity"]["kind"],
+                    "anonymous_chunks": len(fragment),
+                    "new_turn_report": current["text"],
+                    "events_before_completion": len(events),
+                    "prompts": len(traced(trace, "session/prompt")),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
