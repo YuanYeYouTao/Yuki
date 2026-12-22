@@ -405,7 +405,8 @@ def work_control_tools() -> tuple[ChatTool, ...]:
             result_cacheable=False,
             description=(
                 "暂停当前任务，直到 for 中的信号到达再继续：run 等子任务或命令结束，"
-                "message 观察当前会话，question_event_id 等本人回复指定的已送达问题，"
+                "message 观察当前会话，"
+                "question_event_id 等本人引用指定的已送达问题作答，没引用不算，"
                 "seconds 或 at 等到时间，plugin_event 等插件事件。"
                 "默认任一信号即唤醒，all=true 等全部；deadline 为最晚唤醒时间。"
             ),
