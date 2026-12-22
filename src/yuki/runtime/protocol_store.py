@@ -638,30 +638,6 @@ class ProtocolStore:
             return len(deleted)
 
 
-async def stalled_unowned_object(reader: AsyncSession, before: float) -> dict[str, Any] | None:
-    """The oldest unowned object GC was allowed to reclaim before ``before`` (watchdog).
-
-    Same index walk as the GC's own candidate page, limited to one row.
-    """
-    row = (
-        (
-            await reader.execute(
-                select(objects.c.sha256, objects.c.byte_size, objects.c.prepared_at)
-                .where(
-                    objects.c.deleting.is_(False),
-                    objects.c.prepared_at < before,
-                    ~select(refs.c.sha256).where(refs.c.sha256 == objects.c.sha256).exists(),
-                )
-                .order_by(objects.c.prepared_at, objects.c.sha256)
-                .limit(1)
-            )
-        )
-        .mappings()
-        .first()
-    )
-    return dict(row) if row is not None else None
-
-
 async def usage_bytes(reader: AsyncSession) -> int:
     """Registered protocol bytes (owned and unowned), from the singleton counter."""
     return int(await reader.scalar(select(usage.c.byte_size).where(usage.c.id == 1)) or 0)
