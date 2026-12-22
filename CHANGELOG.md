@@ -8,6 +8,8 @@ See the [4.1.0 release notes](docs/releases/v4.1.0.en.md) and [upgrade guide](do
 
 ### 开发记录
 
+- 没有起名的工作在 App 列表、详情和 `get_tasks` 里显示触发它的原消息（#922）。App 接口的 `goal` 此时返回这句原话并新增 `goal_source: request`，桌面端无需更新；群里查任务不会带出私聊原文。存储的目标仍为空，不改变收尾判断。无需迁移。
+- A Work that never named a goal is shown by the message behind it, in the App list and detail and in `get_tasks` (#922). The App API returns those words as `goal` with a new `goal_source: request`, so the desktop client needs no update, and a group listing never quotes a private message. The stored goal stays empty and endings are unchanged. No migration is required.
 - 一条直接请求唤醒正在等消息的其他工作时，信号写明由哪个工作处理、当前状态和最近的回执（#922）。此前只提示“另行处理”，生产上出现过两个工作先后对同一环境执行安装、互相覆盖。还没登记工作时如实写明；原文不在当前聊天里才附上；群里不展示其他成员工作的回执。事实只写在本次唤醒末尾，不进入可复用材料，不增加模型请求。无需迁移。
 - When a direct request wakes other Works that wait for a message, the signal now says which Work handles it, its current state and its latest receipts (#922). It used to say only "handled elsewhere", and in production two Works then installed over each other. A request without a registered Work is reported as such, its text is attached only when the current chat does not show it, and a group observer does not see another member's receipts. The facts live at the end of that one wake, outside reusable material, and add no model request. No migration is required.
 - 工作中收到的本人插话，看过就归 Yuki 处理，后端只接手没看到的（#921）。此前每条没有登记归属的插话在她停下等待后都另建一个工作，13 天内 16 个这样的工作用了 152 次请求，多数只为确认事情已经办完。现在她自己结束的一轮把展示过的插话一并记为看过，不再需要用 `update(event_id/event_ids)` 采纳；没看到的插话把原工作唤醒一次；只有一轮中途坏掉或原工作已结束时才另建一次并带上原执行的回执。删除采纳参数、`adopted_work` 字段和只为采纳服务的分支。App 与 ACP 里没有得到单独答复的追问，会以当时的业务发送作为结果返回。无需迁移，旧记录照读。

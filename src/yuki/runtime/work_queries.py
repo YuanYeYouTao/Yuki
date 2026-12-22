@@ -9,11 +9,23 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import Select, case, func, literal_column, or_, select, tuple_, union
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    and_,
+    case,
+    func,
+    literal_column,
+    or_,
+    select,
+    tuple_,
+    union,
+)
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.identity.person_identity import person_root_id, same_person_condition
+from yuki.persistence.models import ChatEventModel
 from yuki.runtime.effect_outcomes import historical_evidence
 from yuki.runtime.subagent_schema import children, current_result, result_revision
 from yuki.runtime.work_query_schema import (
@@ -50,6 +62,36 @@ PROMPT_STEP_FIELDS = (
     "artifacts",
     "delivered",
 )
+
+
+async def request_texts(
+    session: AsyncSession,
+    work_ids: Collection[str],
+    *scope: ColumnElement[bool],
+    characters: int | None = None,
+) -> dict[str, str]:
+    """The message behind a Work that never named a goal, for display only.
+
+    Storing it as the goal would keep that Work open after its plain final.
+    """
+    if not work_ids:
+        return {}
+    text = ChatEventModel.content
+    rows = await session.execute(
+        select(work.c.id, text if characters is None else func.substr(text, 1, characters))
+        .join(
+            ChatEventModel,
+            ChatEventModel.id
+            == func.json_extract(work.c.source_json, literal_column("'$.trigger_event_id'")),
+        )
+        .where(
+            work.c.id.in_(work_ids),
+            work.c.goal == "",
+            ChatEventModel.suppression_status == "keeper",
+            *scope,
+        )
+    )
+    return {str(identity): content for identity, content in rows if content}
 
 
 class WorkQueries:
@@ -224,6 +266,7 @@ class WorkQueries:
         async with self.repository.database.read_session() as session:
             result = await self.directory_entry(session, lease, source, work_id, local=local)
             if result is not None:
+                await self._name_requests(session, lease, source, [result])
                 result["ancestor_work_ids"] = await ancestor_work_ids(session, work_id)
                 result["budget_root_id"] = await budget_root_id(session, work_id)
                 if include_progress:
@@ -383,14 +426,7 @@ class WorkQueries:
         # Everyone in a private chat serves its one counterpart. In a group,
         # another member's steps stay with the reads that member's Work allows.
         own = self._query(lease, source, local=True).with_only_columns(work.c.id)
-        private = (
-            select(CanonicalConversationModel.id)
-            .where(
-                CanonicalConversationModel.id == lease.conversation_id,
-                CanonicalConversationModel.kind == "private",
-            )
-            .exists()
-        )
+        private = self._private(lease)
         rows = await session.execute(
             select(
                 took.c.event_id,
@@ -422,6 +458,46 @@ class WorkQueries:
                 }
             )
         return found
+
+    @staticmethod
+    def _private(lease: WorkLease) -> ColumnElement[bool]:
+        return (
+            select(CanonicalConversationModel.id)
+            .where(
+                CanonicalConversationModel.id == lease.conversation_id,
+                CanonicalConversationModel.kind == "private",
+            )
+            .exists()
+        )
+
+    async def _name_requests(
+        self,
+        session: AsyncSession,
+        lease: WorkLease,
+        source: WorkSource,
+        items: Collection[dict[str, Any]],
+    ) -> None:
+        """Quote the request of an unnamed Work where its words were said, or to its author."""
+        unnamed = [item["work_id"] for item in items if not item["goal"]]
+        if not unnamed:
+            return
+        texts = await request_texts(
+            session,
+            unnamed,
+            or_(
+                work.c.conversation_id == lease.conversation_id,
+                and_(
+                    self._private(lease),
+                    same_person_condition(
+                        source_scope_column("actor_person_id"), source.actor_person_id
+                    ),
+                ),
+            ),
+            characters=PROMPT_GOAL_CHARACTERS,
+        )
+        for item in items:
+            if item["work_id"] in texts:
+                item["request"] = texts[item["work_id"]]
 
     @staticmethod
     async def _recent_steps(session: AsyncSession, work_id: str) -> list[dict[str, Any]]:
@@ -563,6 +639,7 @@ class WorkQueries:
                 rows.extend(dict(row) for row in result.mappings().all())
             rows.sort(key=lambda row: (row["updated_at"], row["work_id"]), reverse=True)
             items = rows[:limit]
+            await self._name_requests(session, lease, source, items)
             if parent_work_id is not None and items:
                 from yuki.external_agents.progress import progress
 

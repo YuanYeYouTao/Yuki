@@ -181,6 +181,7 @@ def task_view(row: dict[str, Any]) -> dict[str, Any]:
     view: dict[str, Any] = {
         "id": row["work_id"],
         "goal": row["goal"],
+        **({"request": row["request"]} if row.get("request") else {}),
         "status": "waiting_parent"
         if row["state"] == "waiting_user" and row.get("parent_work_id")
         else row["state"],
