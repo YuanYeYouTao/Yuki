@@ -9,7 +9,6 @@ Failure cases specified before implementation, I01/I02/I05/I23/I28:
   erases a call which has already completed. Compare private and direct group.
 * A direct correction cannot change A. Conversely an unrelated answer or a
   deliberate no-reply final completes A, strands A, or causes repeated wakes.
-  A source already adopted by A is salvaged again upon cancellation.
 * Only A is cancelled before B's admission (including ingress cancellation),
   while B is ready, staged, consumed after a directory lookup, or already
   answered. Reopening the scheduler and redelivery may lose B, recreate A,
@@ -26,7 +25,7 @@ Failure cases specified before implementation, I01/I02/I05/I23/I28:
 * A tool-only exchange receives and answers B, then pays for another Main
   just to finish. Conversely B causes an actual A write to be refused, or A
   is an independent goal, and the same answer mistakenly ends A. An explicit
-  finish, an unanswered aside, and an adopted correction have distinct scopes.
+  finish, an unanswered aside, and a plain correction have distinct scopes.
   A completed local edit does not need a public report to count, and the
   decision to continue after B must still be able to write the original note.
 
@@ -136,7 +135,6 @@ BOUNDARIES = {
     "directory_returned": 4,
     "answer_sent": 5,
     "withdrawn": 2,
-    "adopted": 4,
     "sending": 4,
 }
 
@@ -155,8 +153,6 @@ async def test_cancel_only_host(database, tmp_path, scope, phase, monkeypatch):
         if index == 2:
             return scene._call("get_tasks", {}, "first-check")
         if index == 3 and not recovered and provider.ownership[-1]:
-            if phase == "adopted":
-                return scene._call("manage_task", {"action": "update", "event_id": event}, "adopt")
             return scene._call("get_tasks", {"status": "all"}, "second-check")
         if B in scene._plain(request) and "answer" not in scene._tool_results(request):
             return scene._call("send", {"text": ANSWER, "reply_to": event}, "answer")
@@ -258,8 +254,8 @@ async def test_cancel_only_host(database, tmp_path, scope, phase, monkeypatch):
         if before["ready"]:
             assert admission.work_id == original["id"] and admission.input_id == before["id"]
         assert after["work_id"] == original["id"]
-        assert _outbound(env) == int(phase not in {"withdrawn", "adopted", "sending"})
-        if phase in {"before_publish", "answer_sent", "withdrawn", "adopted", "sending"}:
+        assert _outbound(env) == int(phase not in {"withdrawn", "sending"})
+        if phase in {"before_publish", "answer_sent", "withdrawn", "sending"}:
             assert len(rows) == 1
         else:
             (new,) = [r for r in rows if r["id"] != original["id"]]
@@ -321,7 +317,7 @@ async def test_foreground_final(database, tmp_path, kind):
         if returned:
             return "finished original A"
         if index == 3 and kind == "correction":
-            return scene._call("manage_task", {"action": "update", "event_id": event}, "adopt")
+            return scene._call("manage_task", {"action": "finish"}, "finish")
         if index == 3 and kind == "aside":
             return scene._call("send", {"text": ANSWER, "reply_to": event}, "answer")
         return "internal end"
@@ -356,10 +352,7 @@ async def test_foreground_final(database, tmp_path, kind):
     assert _outbound(env) == int(kind == "aside")
     assert before["state"] == ("completed" if kind == "correction" else "queued")
     assert after["state"] == "completed"
-    assert (
-        row["disposition"]
-        == {"correction": "adopted", "aside": "answered", "silent": "closed"}[kind]
-    )
+    assert row["disposition"] == ("answered" if kind == "aside" else "closed")
 
 
 @pytest.mark.parametrize("scope", ["private", "group"])

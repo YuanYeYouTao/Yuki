@@ -54,6 +54,8 @@ class _Prompt:
     submitted: bool = False
     ready: asyncio.Event = field(default_factory=asyncio.Event)
     cancelled: bool = False
+    # Overlapping prompts share it: one delivery can be the outcome of both.
+    sent: set[int] = field(default_factory=set)
 
 
 def _request_id(meta: dict[str, Any]) -> str:
@@ -288,7 +290,7 @@ class YukiAgent:
     async def _finish(
         self, client: PersonalClient, session_id: str, active: _Prompt
     ) -> PromptResponse:
-        sent: set[int] = set()
+        sent = active.sent
         while True:
             result = await client.query(active.request_id)
             if not result["found"]:
@@ -298,13 +300,11 @@ class YukiAgent:
             pending = set(result["result_event_ids"]) - sent
             if pending:
                 async for event in self._events(client, session_id, result["event_id"]):
-                    if event["direction"] == "outbound" and event["event_id"] in pending:
-                        await self._event_update(client, session_id, event)
+                    if event["direction"] == "outbound" and event["event_id"] in pending - sent:
                         sent.add(event["event_id"])
+                        await self._event_update(client, session_id, event)
             turn, work = result["turn"], result["work"]
             linked = result.get("works") or ([work] if work else [])
-            adopted = result.get("adopted_work")
-            observed = [*linked, adopted] if adopted else linked
             if turn["state"] == "unknown":
                 raise RequestError(
                     -32001, "Yuki turn outcome unknown", {"request_id": active.request_id}
@@ -317,7 +317,7 @@ class YukiAgent:
                     not item.get("active", False)
                     and item["state"]
                     in {"completed", "failed", "cancelled", "waiting_user", "suspended"}
-                    for item in observed
+                    for item in linked
                 )
             ):
                 cancelled = (
@@ -349,8 +349,9 @@ class YukiAgent:
         identity = _request_id(kwargs)
         task = asyncio.current_task()
         assert task is not None
-        active = _Prompt(identity, task)
-        self._active.setdefault(session_id, set()).add(active)
+        overlapping = self._active.setdefault(session_id, set())
+        active = _Prompt(identity, task, sent=next((p.sent for p in overlapping), set()))
+        overlapping.add(active)
         try:
             client = await self._session(session_id)
             text = await self._text(session_id, prompt)

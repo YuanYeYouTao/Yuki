@@ -586,28 +586,16 @@ class WorkRepository:
         child_kind = func.json_extract(
             case((func.json_valid(child_text), child_text), else_="{}"), "$.kind"
         )
+        from yuki.runtime.foreground import held_answer
+
         # An exact answer is already in the mailbox but an all-of wait can
         # still be waiting on the corresponding execution's result.
-        conditions = func.json_each(waits.c.conditions_json).table_valued("value")
-        held = (
-            select(waits.c.id)
-            .select_from(waits.join(conditions, true()))
-            .where(
-                waits.c.work_id == inputs.c.work_id,
-                waits.c.status == "active",
-                waits.c.mode == "all",
-                func.json_extract(conditions.c.value, "$.matched.kind") == "question",
-                func.json_extract(conditions.c.value, "$.matched.event_id") == inputs.c.event_id,
-            )
-            .correlate(inputs)
-            .exists()
-        )
         return and_(
             or_(
                 and_(
                     inputs.c.kind == "message",
-                    ~held,
-                    or_(inputs.c.disposition.is_(None), inputs.c.disposition == "adopted"),
+                    ~held_answer(),
+                    inputs.c.disposition.is_(None),
                 ),
                 and_(
                     inputs.c.kind == "subagent",
@@ -740,15 +728,23 @@ class WorkRepository:
         and native executor settlement of delegation records.
         """
         values: dict[str, Any] = {"state": state, "reason": reason}
-        if (
-            state == "suspended"
-            and await session.scalar(
-                select(
-                    func.json_extract(work.c.checkpoint_json, "$.accepted_control.action")
-                ).where(work.c.id == identity)
+        decision = (
+            json.loads(
+                await session.scalar(
+                    select(func.json_extract(work.c.checkpoint_json, "$.accepted_control")).where(
+                        work.c.id == identity
+                    )
+                )
+                or "{}"
             )
-            == "pause"
-        ):
+            if state != "running"
+            else {}
+        )
+        if decision.get("seen"):
+            from yuki.runtime.foreground import close_seen
+
+            await close_seen(session, identity, decision["seen"])
+        if state == "suspended" and decision.get("action") == "pause":
             from yuki.runtime.work_management import pause_workers
 
             await pause_workers(session, identity, include_self=False)
@@ -875,8 +871,6 @@ class WorkRepository:
                             == func.json_extract(work.c.checkpoint_json, f"{accepted}.wait_id"),
                             waits.c.work_id == work.c.id,
                             waits.c.status == "active",
-                            func.json_extract(work.c.checkpoint_json, f"{accepted}.action")
-                            == "wait",
                         )
                         .correlate(work)
                         .exists(),

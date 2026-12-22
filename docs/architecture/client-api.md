@@ -196,7 +196,7 @@ QQ 已派发消息也按派发时的绑定记录事实，发送途中转移不�
 
 `GET /delegations?group=active|ended` 按更新时间降序列出本人可见的委派和观察，当前查询最多返回 200 项。`parent_work_id` 关联父项，`delegation` 给出执行者、关系、状态、最近事件和待决请求。`/works/{id}/steps` 的子任务步骤通过 `detail.subtask_id` 指向子项。观察原生请求在原终端回答，委派请求可按 `answer_at` 由 Yuki 或用户回答，无主等待仅允许拒绝。共享资源的 `answer_at=resource_owner` 由机主处理。取消走原 Work 取消接口，结束观察不终止原生进程。
 
-普通发送的每个已确认分段保留在原 Work 的结果中。明确引用未采纳插话的临时答复按发送操作归给对应请求，不混入原 Work 的结果，跨激活的再次引用也按原输入查证。采纳补充后对它的答复仍属于业务结果。Work 移动后，原窗口的临时答复留在该窗口，普通业务交付沿当前投递位置。
+普通发送的每个已确认分段保留在原 Work 的结果中。明确引用插话的临时答复按发送操作归给对应请求，不混入原 Work 的结果，跨激活的再次引用也按原输入查证。插话展示期间未引用的发送仍是原 Work 的结果；Main 看过后没有单独答复这条插话时，它们也作为该请求的结果返回，因为不会再有别的答复。Work 移动后，原窗口的临时答复留在该窗口，普通业务交付沿当前投递位置。
 
 `POST /works/{id}/move {request_id,conversation_id,previous_id}` 只接纳同人有效私聊之间的个人根任务移动。初次 previous_id 为空，之后传最近 move.id。位置用独立的 move.id 比较版本，冲突可按原 UUID 查询。快照和 SSE 的 Work 变化含 move_id，详情中的 `source` 保留原执行来源，`move` 与 `result_delivery` 指示当前位置。SDK 使用 `prepare_move` 准备同一命令。群任务、子项和他人的会话不能作为移动对象。移动保留运行状态和原预算，已受理的投递与点名的其他目标保持原计划。
 
@@ -336,7 +336,7 @@ ACP 消息号、Work input source key、上传 UUID 与查询同时携带该真�
 Python 参考客户端可用 `entry_conversation_id=` 选择 ACP 会话，每个会话使用独立原 Outbox 文件。
 
 GET 原消息请求仍返回入账与已确认的 Social 结果，另有 `turn.state`（running、ended、unknown）
-与真实 `turn.outcome`；由该事件发起的全部独立根在 `works` 返回各自的 `work_id/state/revision/reason/active`。只有唯一根时才同时返回 `work`。暂由其他任务处理的请求可见 `input_disposition`，open 和 sending 期间适配器继续等待，withdrawn 表示该输入已撤回。明确采用补充后，`adopted_work` 表示承接这份要求的工作。它可以影响答复等待与结果归集，不进入该请求的取消范围。观察通知和借用消息来源的其他调用也不算该消息新建的目标。Main 结束、
+与真实 `turn.outcome`；由该事件发起的全部独立根在 `works` 返回各自的 `work_id/state/revision/reason/active`。只有唯一根时才同时返回 `work`。暂由其他任务处理的请求可见 `input_disposition`，open 和 sending 期间适配器继续等待，withdrawn 表示该输入已撤回。closed 表示原任务看过并已自行处理，不再有单独的答复。观察通知和借用消息来源的其他调用也不算该消息新建的目标。Main 结束、
 Work 完成和消息已发出是不同事实。`work.active` 只反映原 Work 及其后代尚未退出的现场 activation，终态也要等该原执行收拢、读取已准入的尾部发送回执后再结束 ACP prompt。没有现场任务且缺持久结束事实时保持 unknown；入账 ACK、
 模型 final、无 activity 或静默时间都不当作完成，不补跑原模型。普通轮结束投影复用原命令回执，
 不建第二套任务、请求日志或完成计数器。

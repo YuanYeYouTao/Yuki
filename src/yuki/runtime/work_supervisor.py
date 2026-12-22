@@ -215,7 +215,10 @@ async def settle(control: WorkControl, *, pending_inputs: bool) -> None:  # noqa
     elif control.handoff_work_id is not None:
         state = (
             "queued"
-            if pending_inputs or control.admission_calls
+            if pending_inputs
+            or control.admission_calls
+            # The handoff ended this round before Main got to the other messages.
+            or await control.pending_foreground_events()
             else await control.background_state()
         )
         if state is None:

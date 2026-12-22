@@ -233,9 +233,7 @@ async def test_last_tool_keeps_control_or_mailbox(database, room, monkeypatch, c
                 "probe",
             )
         if n == 3 and case == "same":
-            return scene._call(
-                "manage_task", {"action": "update", "event_id": room.events[2].id}, "adopt"
-            )
+            return scene._call("manage_task", {"action": "finish"}, "finish")
         return "done"
 
     provider = scene.ScriptedProvider(respond)
@@ -257,7 +255,7 @@ async def test_last_tool_keeps_control_or_mailbox(database, room, monkeypatch, c
     _evidence(case, state=state, final=final, request_owners=provider.ownership)
     if case == "same":
         (aside,) = await scene._rows(database, inputs, inputs.c.event_id == room.events[2].id)
-        assert aside["disposition"] == "adopted"
+        assert aside["disposition"] == "closed"
         assert state == final == {"原项": "completed"}
     elif case == "timer":
         (timer,) = await scene._rows(database, waits)

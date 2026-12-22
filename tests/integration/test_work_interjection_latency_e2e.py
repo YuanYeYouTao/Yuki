@@ -118,10 +118,6 @@ class Lab:
             for m in due:
                 event = scene._shown_event(request, m)
                 key = f"{m}-{len(self.timeline)}"
-                if m == CORRECTION:
-                    # The prompt's way: adopt the correction into A, then confirm it.
-                    update = {"action": "update", "event_id": event}
-                    calls.append(scene._call("manage_task", update, f"adopt-{key}"))
                 args: dict[str, Any] = {"text": f"回：{m}"}
                 if self.answer == "reply_to":
                     args["reply_to"] = event

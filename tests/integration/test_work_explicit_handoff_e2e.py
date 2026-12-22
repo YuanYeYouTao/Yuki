@@ -11,7 +11,7 @@ Failure cases specified before implementation
 - A different member, another conversation, an old event or a group fragment
   can change the target. A final completion or cancellation can reopen.
 - A separate group clarification is lost or the mixed message goes to B.
-- A timer reassigns the original request, an adopted or assigned input goes
+- A timer reassigns the original request, an assigned input goes
   to another Work as a whole, or a generation reset revives an old target.
 - An audio-only interjection loses its stored transcript on handoff. Protect
   the distinct ability to split two private assignments from a single event.
@@ -27,9 +27,7 @@ Failure cases specified before implementation
   buys the summary again or drops the correction while rebuilding Main.
 - A cut also covers the next batch, whose inputs are then incorrectly
   deduplicated against the pre-cut chat.
-- A handed-off requirement is presented as a fresh decision. An update
-  naming its event fails, takes ownership of a sibling assignment, or
-  overwrites the original effect of a previously adopted interjection.
+- A handed-off requirement is presented as a fresh decision.
 - A transferred event from the same source can still change the old host.
 
 Reproduce with pytest -q tests/integration/test_work_explicit_handoff_e2e.py
@@ -339,39 +337,8 @@ async def busy_work(lab, inbound, goal):
         await asyncio.wait_for(busy, 10)
 
 
-async def test_repeat_adoption_keeps_first_effect_and_rejects_transferred_event(lab):
-    target = (await park(lab, scene._private, "timer"))["id"]
-    async with busy_work(lab, scene._private, "B"):
-        for name in ("one", "two", "other"):
-            await lab.handle(scene._private(lab.env, f"补充 {name}", name))
-        one, two, other = [await scene._event_id(lab.db, i) for i in ("one", "two", "other")]
-        lab.script.extend(
-            [
-                task("update", "first", event_id=one),
-                task("resume", "transfer", id=target, event_id=other),
-                task("update", "invalid", event_ids=[one, two, other], goal="wrong"),
-                task("update", "both", event_ids=[one, two], goal="B updated"),
-                task("update", "again", event_id=one),
-            ]
-        )
-    roots, _, _ = await facts(lab, lab.db, other)
-    (host,) = [r for r in roots.values() if r["id"] != target]
-    items = await scene._rows(lab.db, inputs, inputs.c.work_id == host["id"])
-    keys = {r["event_id"]: r["effect_key"] for r in items}
-    lab.evidence["effect_keys"] = keys
-    assert lab.results["invalid"]["error"] == "work_input_not_open"
-    assert lab.results["both"]["id"] == lab.results["again"]["id"] == host["id"]
-    assert host["goal"] == "B updated"
-    assert keys[one].endswith(":first") and keys[two].endswith(":both")
-    assert {r["event_id"]: r["disposition"] for r in items} == {
-        one: "adopted",
-        two: "adopted",
-        other: "transferred",
-    }
-
-
 @pytest.mark.parametrize("inbound", [scene._private, scene._group], ids=["private", "group"])
-@pytest.mark.parametrize("case", ["aside", "explicit", "adopted", "voice"])
+@pytest.mark.parametrize("case", ["aside", "explicit", "voice"])
 async def test_interjection_while_busy(lab, inbound, case):
     target = (await park(lab, inbound, "timer"))["id"]
     async with busy_work(lab, inbound, "B"):
@@ -382,8 +349,6 @@ async def test_interjection_while_busy(lab, inbound, case):
             message = _voice(message)
         await lab.handle(message)
         event = await scene._event_id(lab.db, "aside")
-        if case == "adopted":
-            lab.script.append(task("update", "adopt", event_id=event))
         if case != "aside":
             lab.script.append(task("resume", "transfer", id=target, event_id=event))
         if case == "explicit":
@@ -406,9 +371,6 @@ async def test_interjection_while_busy(lab, inbound, case):
             assert lab.results["repeat"]["input_id"] == entry["id"]
         assert roots[target]["state"] == "completed"
     else:
-        if case == "adopted":
-            assert host["disposition"] == "adopted"
-            assert lab.results["transfer"].get("ok") is False
         assert len(rows) == 1 and host["disposition"] != "transferred"
         assert roots[target]["state"] == "waiting_external"
 

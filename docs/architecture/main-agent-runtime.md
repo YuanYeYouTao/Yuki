@@ -406,7 +406,7 @@ SDK 先沿原 durable 来源取得实际 Work 租约，再准备上下文和请�
 - 私有材料按有效期分块：`work_current_material` 带 `work_id`、原要求和说明；`work_checkpoint.task_material` 紧随其后；笔记放在已结算回执之后的 `work_judgment.context_note`。原始请求已在公共历史里时，`original_request` 为空。笔记按当前读取权限投影为 `context_note` 或 null。可见时 `context_note.saved_at` 取该版实际写入时间，精确到秒，`task_material.execution_checkpoint_input_prepared_at` 取私有整理输入的准备时间。没有时间来源的旧数据不补值。二者反映当时的判断，实际回执和后续更正仍独立可见。引用可定位关联对象，原文或当时版本可能已不可取。
 - 本项和后代的最近 32 条执行回执与全部未决回执在同一 SQLite 读快照中取并集，按 `effect_key` 去重，总数可超过 32。每条回执带该行的 `created`（登记执行的时间）和 `updated`（最后一次更新的时间），与 `saved_at` 同一格式，只取 effects 行的实际值，不用窗口排名或模型首见次序代替。已结算项分在一个或多个 `work_receipts` 块中，排列先后不表示时间：沿用上次仍逐项相同的前缀，其余按 `updated`、`effect_key` 从新到旧排列，`updated` 最新的两条放在其后，较早的在前。各块合起来恰为当前已结算窗口，不增不减。窗口之外的详情仍按 `get_tasks`、`run_id` 和权限另查。
 - 稳定部分之后保留必要媒体与 `work_unobserved_tool_round`。允许沿用原观察时，后者带最近尚未观察的工具调用和配对结果。原参数可能包含写入失败的笔记，写入是否成功看回执。同一轮在重组后仍可能未读。
-- `work_live` 按需携带全部未决 `execution_evidence`、未归属的前台插话、前台转交的 `handover` 和 `unfinished_subtask_ids`。未结束子项按创建顺序列出整棵子树的 ID，没有时省略，状态可用 `get_tasks` 查询。启动子项的回执不强设未决，外部委派沿真实 `dispatch.pending`。运行现场 `runtime_context` 随后给出当前时间、活动 Work ID 和当前目标，消息 Work 的唤醒末尾再带 `reply_hint`。
+- `work_live` 按需携带全部未决 `execution_evidence`、还没看过的前台插话、前台转交的 `handover` 和 `unfinished_subtask_ids`。未结束子项按创建顺序列出整棵子树的 ID，没有时省略，状态可用 `get_tasks` 查询。启动子项的回执不强设未决，外部委派沿真实 `dispatch.pending`。运行现场 `runtime_context` 随后给出当前时间、活动 Work ID 和当前目标，消息 Work 的唤醒末尾再带 `reply_hint`。
 
 旧 opaque、签名、思考、创建时聊天和更早各轮工具往返不搬入新链，当前 journal 按差额释放引用。
 `chain_links` 记 `business_resume`。同一激活后续请求的观察边界不再重复补入已装配的新聊天。
@@ -663,13 +663,13 @@ Executor 不在同一物理 attempt 前重复调用它。原 Work source guard �
 | 原问题的答复 | 引用已送达的问题，核同人、入口、代次和问题归属。普通消息观察不抢走答复 | [work_replies.py](../../src/yuki/runtime/work_replies.py) |
 | 活动 Main 暂接 | 私聊或群内直接请求未由等待接手，当前会话有已接纳 Work 的活动控制器，双方归同一人。接入时 `disposition=open` | [ChatService.stage_work_input](../../src/yuki/services/chat.py) |
 | 宿主登记执行 | 启用 Work 的真人私聊或群内直接委托，未有归属的首段业务调用派发前，同事务保存根、已用计量与原响应 | [TurnExecution.admit_execution](../../src/yuki/services/turn_execution.py) 与 [WorkControl](../../src/yuki/runtime/work_control.py) 的 `admission=host_execution` |
-| 未决请求接管 | 原处理者无法继续承接仍有效的 `open` 输入，调度器重新核权后入队 | [repair_foreground](../../src/yuki/runtime/foreground.py) 的 `source_key=foreground:<input_id>`、`foreground_input_id` |
-| 模型明确决定 | `manage_task` 采纳、转交、恢复或独立开始，沿原事件和调用键查证 | [群聊与私聊归属用例](../../tests/integration/test_group_work_attribution_e2e.py) |
+| 未决请求接管 | 原处理者已结束，或一轮中途坏掉时留下仍有效的 `open` 输入，调度器重新核权后入队 | [repair_foreground](../../src/yuki/runtime/foreground.py) 的 `source_key=foreground:<input_id>`、`foreground_input_id` |
+| 模型明确决定 | `manage_task` 转交、恢复或独立开始，沿原事件和调用键查证 | [群聊与私聊归属用例](../../tests/integration/test_group_work_attribution_e2e.py) |
 
 `send` 和五个 Work 控制工具本身不触发 `host_execution`。其他调用包括只读业务查询，连免扣业务次数的 `read_result` 也在内。
 前置 start 或 resume 先处理，尚无归属才检查下一段。旁听不会因发言人已有工作而自动成为它的输入。
 
-两条自动登记路径把触发事件留在来源中，`goal` 存空串。查询工具不因此产生业务目标。首次明确的原请求 start 或 update(goal) 在原根命名，保留既有等待、决定、来源、预算、子项和回执。命名、这次采纳的输入、调用引用和同一次 update 的笔记在同一事务写入。笔记校验冲突也不能留下半个成功回执。独立插话仍按它的事件交办。同一已付响应内多个 start 按原调用键分别接纳，恢复按链和请求序号核对，不凭“以前接纳过”推断同批。没有目标时不能引用空 goal 作笔记证据。旧记录保留原值，不按标题推断归属。
+两条自动登记路径把触发事件留在来源中，`goal` 存空串。查询工具不因此产生业务目标。首次明确的原请求 start 或 update(goal) 在原根命名，保留既有等待、决定、来源、预算、子项和回执。命名、调用引用和同一次 update 的笔记在同一事务写入。笔记校验冲突也不能留下半个成功回执。独立插话仍按它的事件交办。同一已付响应内多个 start 按原调用键分别接纳，恢复按链和请求序号核对，不凭“以前接纳过”推断同批。没有目标时不能引用空 goal 作笔记证据。旧记录保留原值，不按标题推断归属。
 
 真人前台对普通根的 `manage_task(action=resume)` 按参数区分管理与交办。子项控制、插件与个人接口各沿原合同。
 
@@ -679,41 +679,41 @@ Executor 不在同一物理 attempt 前重复调用它。原 Work source guard �
 | 给 `id, event_id` | 本人同会话同代交回完整要求，可恢复 failed。取原事件正文和本人转写。返回 `input_id`、`event_id` |
 | 给 `id, event_id, text` | 已有的本人私聊定向补充，按来源与调用分别入账，可拆给不同目标。群聊不接受局部转交 |
 
-整条移交只认本次真人触发或仍开放的已展示插话。后者随入队原子标明转交。控制回执中的 queued 记录接纳时的状态，
+整条移交只认本次真人触发，或已展示、尚未答复也未撤回的插话。后者随入队原子标明转交。控制回执中的 queued 记录接纳时的状态，
 同事件对同一目标的整条重试取原输入。原根的初始事件在定时唤醒时仍可作为历史读取，不能冒充这次真人新交办。
 中立前台整条交接后退出。先查聊天已经有执行时，查询回执和剩余工作留在本次执行上，不触发原执行让位重排。
 未配对批次沿原 journal 保留前台事件来源。旧批次缺少该标记时，只在结清原已付私聊片段时使用原触发来源，新请求不继承。
 整条交回按自己的声明键配对，旧版缺 text 的无效调用不会在升级后获得投递语义。
 工具名称、参数、权限和其余同批控制的声明核验不随之变化。
 
-邮箱的 `state` 记录取用进度，`disposition` 记录处置。`staged` 或 `consumed` 的插话仍可为 `open`。
+**看过的归 Main，没看到的归后端（#921）。** Main 自己结束一轮（final、`wait`、finish、fail、cancel、pause）时，这一轮展示过的插话随同一次结算记为 `closed`，不需要登记归属，也不会再为它们建工作。要不要答复、并入当前目标还是另行 start，由 Main 决定；以后的轮次仍可引用答复、转交或撤回。展示过哪些事件随 `accepted_control.seen` 落盘，进程在决定和结算之间退出时照旧认得。
+
+邮箱的 `state` 记录取用进度，`disposition` 记录处置。`staged` 或 `consumed` 的插话在这一轮结束前仍为 `open`。
 临时答复用 `send(reply_to=内部事件 ID)`，未引用的 `send` 仍交付原 Work，即便只有一项未决插话。
-[答复回执](../../src/yuki/runtime/foreground.py)先把命中的开放输入绑定为 `sending`。
-任一消息或附件确认送达即可记为 `answered`，整批是否送完另查分段。确认未交付退回 `open`，未决或未知仍等原回执。
+[答复回执](../../src/yuki/runtime/foreground.py)先把命中的 `open` 或 `closed` 输入绑定为 `sending`。
+任一消息或附件确认送达即可记为 `answered`，整批是否送完另查分段。确认未交付退回 `open`，随后的结束不把它当成看过就算，未决或未知仍等原回执。
 
 临时答复只处置对应的插话。原请求也办完时，Main 可显式 `finish`，包括和最后一次发送同批。没有显式决定时，[普通 final](../../src/yuki/runtime/work_control.py) 按本次实际展示的输入决定范围。
 
-- 已采纳的补充属于原请求。同轮另行交办的请求由接手方处理。若只剩这两类，且有补充被采纳，final 结算原请求。采纳一条不能替其他临时插话作决定。
 - 无独立目标的执行中，若余下插话均已答、也没有调用因新输入被拦下，Main 随后的 final 结算原请求。发送本身不会触发结束，Main 可以先继续原工作。无需向用户汇报原请求才可结算。
 - 其他情况下，临时 final 仅结束插话，原工作保留接续。因新输入被拦下的调用有 `new_input_before_execution` 回执。拒派事实随日志跨工具配对、重启和换链保留，普通 final 处理后或明确控制结算后即撤下。它不要求重试旧操作。等待、交接、已接纳决定和晚到的新业务输入仍按各自规则处理。
 
 回放见[群内多次发送与命令完成](../../tests/integration/test_group_interjection_cost_e2e.py)、[同人插话](../../tests/integration/test_work_foreground_e2e.py)和[原回执冷恢复](../../tests/integration/test_foreground_finish_recovery_e2e.py)。比较调度前后的实际请求、发送和原调用键。
 
-已交回当前 Work 的要求和已采纳的补充，无需再次采纳。仅在采纳尚未归属的前台插话时，用 `manage_task(action=update,event_id=…)` 或多条 `event_ids`。同一次选择合并去重。若更新目标或笔记时也点名了本次已呈现、已归属的业务输入，保留原分工内容和采纳回执，只对仍开放的插话做新采纳。未呈现、已撤回或已转交的输入不能采纳，任一项失效则整组不变。
+补充和更正不需要登记，Main 按最新要求继续。目标变了用 `manage_task(action=update,goal=…)`，不带事件 ID。被压缩出公共历史的已看插话保留在 Work 的 `original_inputs`，已答复的带 `answered: true`。
 
 临时插话不打断只读业务调用。尚未派发的发送、写和等待需先让 Main 看见新输入。
 [派发事务](../../src/yuki/runtime/work_repository.py)也会核对新的业务输入和另行接纳的抢占，已开始的调用仍按原键结算。
 
 [调度修复](../../src/yuki/runtime/foreground.py)只处理不在 running、queued 的开放输入，跳过 `work_input_preparing` 和 `hard_boundary`。
-能自行唤醒的时间等待留住已展示的插话（any 有计时器，all 剩下的全是计时器，单有 deadline 不算）。
-未读且准备好的普通插话可让原 Work 提前入队，不改变计时截止。被 all 部分命中的问题答复不靠计时器提前唤醒。其余仍有效、未被其他入口接手的请求，在登记新根的同一事务把原输入标为 `transferred`。
+原 Work 停在任何等待时，未读且准备好的普通插话让它提前入队一次，看过之后原等待继续有效，不改变计时截止。被 all 部分命中的问题答复不靠计时器提前唤醒。原 Work 已经结束，或这一轮展示插话之后中途坏掉时，仍有效、未被其他入口接手的请求只接管一次，在登记新根的同一事务把原输入标为 `transferred`。
 原事件无效、撤回或已答复的请求不据此再执行。重建时 `open_inputs` 保留事件 ID，公共历史可见的原文不重复附带。
 
-因此，看到“继续”多出一个根时，先区分本轮做了业务查询、上一轮遗留插话，还是模型显式 start。
+因此，看到“继续”多出一个根时，先区分本轮做了业务查询、上一轮坏掉后遗留的插话，还是模型显式 start。
 三者都不能证明这句话在语义上提出了新目标。对照[前台接管](../../tests/integration/test_work_foreground_e2e.py)、
 [带等待的插话](../../tests/integration/test_waiting_foreground_e2e.py)和[显式交接](../../tests/integration/test_work_explicit_handoff_e2e.py)。
 
-插话已展示且仍未归属时，Main 发起的发送和写操作（读、`wait`、`get_tasks`、`manage_task` 除外）在派发同一事务里把这些插话的内部 ID 和原参数的前 400 字符记在自己的执行回执上（`invocation.open_event_ids`、`invocation.arguments`，截断时 `invocation.arguments_complete` 为 false）。这只是“开始时它们开着”的事实，不答复、不归属、不阻止转交，也不按命令文本去重。原处理者停在非计时等待时，该插话照旧整条转给新根 `foreground:<输入行>`；新根的 `handover`（首次激活在工作材料里，之后的唤醒在 `work_live` 里）按当前读取范围（与 `get_tasks(id=…)` 能读的相同）列出这些原执行的当前回执、原参数与 `effect_key`、`run_id`，最近 32 条。由模型核对请求是否已经做到：已做到的只需按需答复；未决或结果未知时按 `run_id` 读取原执行或查原工作回执，不重做。默认运行的回执在原处理者的等待或读取结清后更新（带 `terminal_on_finish` 的运行完成时由 Host 直接结清），命令已经退出而原等待尚未结清时仍显示运行中，读取原执行即得最新状态。插话只会暂交同一 Person 的活动 Main，所以不会把别人的执行展示给新根（#898，[验证](../history/experiments/foreground-exec-898-2026-12-17/README.md)）。
+插话已展示、这一轮还没结束时，Main 发起的发送和写操作（读、`wait`、`get_tasks`、`manage_task` 除外）在派发同一事务里把这些插话的内部 ID 和原参数的前 400 字符记在自己的执行回执上（`invocation.open_event_ids`、`invocation.arguments`，截断时 `invocation.arguments_complete` 为 false）。这只是“开始时它们开着”的事实，不答复、不归属、不阻止转交，也不按命令文本去重。原处理者这一轮坏掉时，该插话整条转给新根 `foreground:<输入行>`；新根的 `handover`（首次激活在工作材料里，之后的唤醒在 `work_live` 里）按当前读取范围（与 `get_tasks(id=…)` 能读的相同）列出这些原执行的当前回执、原参数与 `effect_key`、`run_id`，最近 32 条。由模型核对请求是否已经做到：已做到的只需按需答复；未决或结果未知时按 `run_id` 读取原执行或查原工作回执，不重做。默认运行的回执在原处理者的等待或读取结清后更新（带 `terminal_on_finish` 的运行完成时由 Host 直接结清），命令已经退出而原等待尚未结清时仍显示运行中，读取原执行即得最新状态。插话只会暂交同一 Person 的活动 Main，所以不会把别人的执行展示给新根（#898，[验证](../history/experiments/foreground-exec-898-2026-12-17/README.md)）。
 
 A 交接独立目标 B 后结束本次激活，没有其他等待或终止决定时 A 仍排队续跑。有所属执行仍在运行时按原执行等待。
 
@@ -799,7 +799,7 @@ work_id 或 usage 不授予恢复、控制或预算权。查询不重计旧累�
 | `{"seconds": n}` 或 `{"at": 带时区时间}` | 有限秒数或带时区的绝对时刻 |
 | `{"plugin_event": {plugin_id, event_type, source?}}` | 获准插件在同一会话发布的匹配事件 |
 
-根 Work 单独等 message 或单独等 question 都会呈现 `waiting_user`，查绑定才能区分。App/ACP 未引用来信按提问限制、当前入口和登记水位先筛选，再判唯一，准备完成后提交时重查。可暂交唯一合格的普通消息等待，仍作为开放插话，不能替代指定问题的引用。见[问题归属用例](../../tests/integration/test_work_receipt_wait_e2e.py)。
+根 Work 单独等 message 或单独等 question 都会呈现 `waiting_user`，查绑定才能区分。App/ACP 未引用来信按提问限制、当前入口和登记水位先筛选，再判唯一，准备完成后提交时重查。可暂交唯一合格的普通消息等待，仍作为插话，不能替代指定问题的引用。见[问题归属用例](../../tests/integration/test_work_receipt_wait_e2e.py)。
 直接引用只满足 all 中一部分时，回答证据和整句处置共用原输入与普通接纳。即使只剩计时器，整句仍能在发言入口接手。若 A 先获执行，由 A 处理。若已交接，A 在条件齐备后只读当前仍获准的回答证据，按原来源核权。证据本身不能再作为 A 发起 start 的交办事件。群旁观不带来独立接管。见[竞态与撤回](../../tests/integration/test_work_reply_partial_e2e.py)。
 同时接收会话输入与子结果时，在 `for` 中同时列 `message` 与 `run`（默认任一命中即唤醒）。
 等待是一次性的。`any` 任一命中后，处理当前输入并继续可执行工作；仍依赖未完成子任务且当前没有可执行步骤时，按原 ID 等待剩余结果，不重新派生。

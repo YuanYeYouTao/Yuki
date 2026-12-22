@@ -109,7 +109,6 @@ _ERROR_MESSAGES = {
     "subagent_message_target_terminal": "该子任务已取消，不能再发消息。",
     "invalid_subagent_message": "text 不能为空。",
     "invalid_note": "note 的 facts、unresolved、next_steps 每项须含 text 与非空 refs。",
-    "work_input_not_open": "所选消息中有当前任务不能采纳的输入，本组未更改。只选待采纳的前台插话。",
     "invalid_work_query_cursor": "cursor 只能使用上次返回的 next_cursor。",
     "invalid_work_progress_cursor": "cursor 只能使用上次返回的 next_cursor。",
     "work_activation_obsolete": "本次执行已失效，操作未执行。",
@@ -340,10 +339,9 @@ def work_control_tools() -> tuple[ChatTool, ...]:
             result_cacheable=False,
             description=(
                 "start 逐项登记可单独交付的目标，一句可派生多项。"
-                "插话交办新事项时用 event_id 指明那条输入。"
+                "新消息交办独立事项时用 event_id 指明那条输入。"
                 "update 改要求或命名、finish 结束，都只作用于当前任务。"
                 "临时问答不结束原目标，也不把其他工作的要求写进原目标。"
-                "采纳插话用 update 和 event_id，同组多条用 event_ids 一次采纳。"
                 "普通根交回要求用 resume 和 event_id，详情见持续工作。"
                 "用户要换地方跟进时查 get_tasks(id)，用 move 指定原 id 和真实 conversation_id。"
                 "finish 结束并可在 result 给出内部结果；fail、cancel 终止 id 指定的任务"
@@ -381,11 +379,6 @@ def work_control_tools() -> tuple[ChatTool, ...]:
                     "event_id": {
                         "type": "integer",
                         "description": "本次已看到的内部用户事件 ID。多条输入时选实际委托的那条。",
-                    },
-                    "event_ids": {
-                        "type": "array",
-                        "items": {"type": "integer", "minimum": 1},
-                        "description": "update 一次采纳的同组插话，填写已看到的内部用户事件 ID。",
                     },
                     "note": {
                         **note_schema,
@@ -687,9 +680,17 @@ class WorkControl:
     async def _accept(self, action: str, call_key: str, **payload: Any) -> None:
         assert self.current is not None
         self.current = await self.repository.accept_control(
-            self.lease, self.current["id"], {"action": action, "call_key": call_key, **payload}
+            self.lease, self.current["id"], self._decision(action, call_key, **payload)
         )
         self.ending = ACCEPTED_ENDINGS[action]
+
+    def _decision(self, action: str, call_key: str, **payload: Any) -> dict[str, Any]:
+        """The decision carries the direct requests it was made after seeing.
+
+        Settlement closes exactly those, also when another process settles it.
+        """
+        seen = {"seen": sorted(self.presented_events)} if self.presented_events else {}
+        return {"action": action, "call_key": call_key, **seen, **payload}
 
     async def retire_fulfilled_wait(self) -> bool:
         accepted = self.accepted
@@ -723,47 +724,49 @@ class WorkControl:
     @property
     def interjection_guidance(self) -> str:
         guidance = (
-            "只答插话用 send(reply_to=该事件 ID)，不指定引用的发送归原任务。"
-            "答完继续原请求。两件事都办完时可用 manage_task(action=finish)，可与最后一次发送同批。"
+            "补充或更正直接按最新要求继续，不用登记归属。"
+            "单独回答它用 send(reply_to=该事件 ID)，不指定引用的发送归原任务。"
+            "独立的新目标用 manage_task(action=start, event_id=该事件 ID)。"
+            "展示过的消息由你负责，本轮结束后不再另行提醒。"
+            "两件事都办完时可用 manage_task(action=finish)，可与最后一次发送同批。"
         )
         if self.session and self.session.progress.get("interrupted_dispatch"):
-            return guidance + "有调用被新输入拦下，按最新要求判断还需做什么。"
+            return guidance + "有调用被新消息拦下，按最新要求判断还需做什么。"
         if self.current and self.current["goal"]:
-            return guidance + "只答插话不会结束原目标。"
-        return guidance + "全部插话答完后，选择普通结束就表示原请求也办完了。"
+            return guidance + "只答新消息不会结束原目标。"
+        return guidance + "新消息都答完后，选择普通结束就表示原请求也办完了。"
 
     async def complete_final(self, text: str, call_key: str) -> None:
         """A final after answering every aside can end an ordinary tool turn."""
+        from yuki.runtime.foreground import close_seen
+
         await self.validate()
         interrupted = self.session is not None and self.session.progress.pop(
             "interrupted_dispatch", False
         )
+        dispositions: set[str | None] = set()
         if self.presented_events and self.current is not None:
-            selection = (
-                inputs.c.work_id == self.current["id"],
-                inputs.c.event_id.in_(self.presented_events),
-                inputs.c.disposition.is_not(None),
-            )
             async with self.repository.database.immediate_session() as writer:
                 await self.repository._assert_lease(writer, self.lease)
-                dispositions = set(
-                    await writer.scalars(select(inputs.c.disposition).where(*selection))
-                )
-                if "open" in dispositions:
-                    await writer.execute(
-                        update(inputs)
-                        .where(*selection, inputs.c.disposition == "open")
-                        .values(disposition="closed")
+                await close_seen(writer, self.current["id"], self.presented_events)
+                dispositions.update(
+                    await writer.scalars(
+                        select(inputs.c.disposition).where(
+                            inputs.c.work_id == self.current["id"],
+                            inputs.c.event_id.in_(self.presented_events),
+                            inputs.c.disposition.is_not(None),
+                        )
                     )
-                # A correction can finish here alongside an independent handoff.
-                # It cannot decide the scope of another temporary question.
-                if "adopted" in dispositions:
-                    dispositions.difference_update({"adopted", "transferred"})
-                if dispositions and (
-                    self.current["goal"] or interrupted or dispositions != {"answered"}
-                ):
-                    self.ending = "foreground_yield"
-                    return
+                )
+        if self.accepted_ending() is not None:
+            return  # An earlier wait still stands; this round only visited it.
+        if (
+            dispositions
+            and self.current is not None
+            and (self.current["goal"] or interrupted or dispositions != {"answered"})
+        ):
+            self.ending = "foreground_yield"
+            return
         await self._accept("complete", call_key, result=text)
 
     async def effect_evidence(self) -> list[dict[str, Any]]:
@@ -974,9 +977,8 @@ class WorkControl:
             )
             if item["disposition"] == "open":
                 guidance = "" if explained_interjection else self.interjection_guidance
-                content = (
-                    f"[前台插话 event_id={item['event_id']}，尚未归入原目标。{guidance}]\n"
-                    + ("" if already_visible else text)
+                content = f"[工作中收到本人新消息 event_id={item['event_id']}。{guidance}]\n" + (
+                    "" if already_visible else text
                 )
                 explained_interjection = True
             elif signal_like:
@@ -984,7 +986,7 @@ class WorkControl:
             elif item["kind"] == "message":
                 content = (
                     f"[Work input_id={item['id']} event_id={item['event_id']} "
-                    "已归入当前任务，无需再采纳"
+                    "已归入当前任务"
                     + ("，原文已在当前聊天展示]" if already_visible else f"]\n{text}")
                 )
             elif already_visible:
@@ -1246,12 +1248,12 @@ class WorkControl:
             raise
 
     async def update_context_note(self, value: Any, call_key: str) -> None:
-        await self._adopt_request(None, set(), call_key, note=value)
+        await self._update_task(None, call_key, note=value)
 
     async def _prepare_note(
         self, value: Any, call_key: str, goal: str | None
     ) -> tuple[dict[str, Any], str] | None:
-        """Resolve evidence and read identity before opening the adoption writer."""
+        """Resolve evidence and read identity before opening the writer."""
         from yuki.runtime.work_context_note import validate_note
         from yuki.runtime.work_repository import encode_json
 
@@ -1593,12 +1595,8 @@ class WorkControl:
         elif self.current is None:
             raise ValueError("no_active_work")
         elif action == "update":
-            goal = args.get("goal")
-            selected = set(args.get("event_ids", ()))
-            if args.get("event_id") is not None:
-                selected.add(args["event_id"])
-            await self._adopt_request(
-                goal, selected, call_key, invocation=invocation, note=args.get("note")
+            await self._update_task(
+                args.get("goal"), call_key, invocation=invocation, note=args.get("note")
             )
         elif action in {"fail", "cancel", "pause"}:
             await self._accept(action, call_key, reason=text)
@@ -1653,42 +1651,9 @@ class WorkControl:
         async with self.repository.database.read_session() as reader:
             return await move_tool_result(reader, result)
 
-    async def _adopt_events(self, writer: AsyncSession, selected: set[int], key: str) -> bool:
-        assert self.current is not None
-        if selected:
-            # Look up only the selected events, even for a multi-event IN
-            # where SQLite would otherwise walk this Work's full mailbox.
-            candidates = select(inputs.c.id).where(inputs.c.event_id.in_(selected))
-            owned = await writer.scalars(
-                select(inputs.c.event_id).where(
-                    inputs.c.id.in_(candidates),
-                    inputs.c.work_id == self.current["id"],
-                    inputs.c.kind == "message",
-                    inputs.c.state.in_(("staged", "consumed")),
-                    self.repository._business_input_clause(),
-                )
-            )
-            # Keep existing assignments (including fragments) and receipts.
-            selected = selected.difference(owned)
-        if selected:
-            adopted = await writer.scalars(
-                update(inputs)
-                .where(
-                    inputs.c.work_id == self.current["id"],
-                    inputs.c.event_id.in_(selected),
-                    inputs.c.disposition == "open",
-                )
-                .values(disposition="adopted", effect_key=key)
-                .returning(inputs.c.event_id)
-            )
-            if set(adopted) != selected:
-                raise ValueError("work_input_not_open")
-        return bool(selected)
-
-    async def _adopt_request(
+    async def _update_task(
         self,
         goal: str | None,
-        selected: set[int],
         key: str,
         *,
         invocation: Invocation | None = None,
@@ -1698,20 +1663,17 @@ class WorkControl:
             raise ValueError("no_active_work")
         if goal is not None and not goal.strip():
             raise ValueError("work_goal_required")
-        if not selected.issubset(self.presented_events):
-            raise ValueError("independent_work_source_invalid")
         prepared = await self._prepare_note(note, key, goal) if note is not None else None
-        if prepared is None and not selected and goal is None:
+        if prepared is None and goal is None:
             return
         async with self.repository.database.immediate_session() as writer:
             await self.repository._assert_lease(writer, self.lease)
-            adopted = await self._adopt_events(writer, selected, key)
             row = self.current
             naming = goal is not None and not row["goal"]
             if naming:
                 assert goal is not None
                 row = await self._name_execution(writer, goal, key, invocation)
-            elif goal is not None or adopted:
+            elif goal is not None:
                 row = await self.repository.commit_state(
                     writer,
                     self.lease,
@@ -1721,13 +1683,13 @@ class WorkControl:
                     goal=goal,
                 )
             # One control call has one outcome. A failed note CAS also rolls
-            # back the name, domain receipt and every selected event.
+            # back the name and its domain receipt.
             if prepared is not None:
                 row = await self.repository.patch_context_note(
                     writer, self.lease, row["id"], *prepared
                 )
         self.current = row
-        if not naming and (goal is not None or adopted):
+        if goal is not None and not naming:
             await self.retire_accepted()
 
     async def _name_execution(
@@ -1933,7 +1895,7 @@ class WorkControl:
             mode="all" if every else "any",
             conditions=conditions,
             deadline_at=deadline,
-            accepted={"action": action, "call_key": call_key},
+            accepted=self._decision(action, call_key),
             # Only any waits for a read record's next result; in all an ended record's
             # terminal is its evidence and running batches are collected as before.
             followups=(
@@ -2178,7 +2140,7 @@ class WorkControl:
             not self.current["goal"]
             and event_id == parse_work_source(self.current["source_json"]).trigger_event_id
         ):
-            await self._adopt_request(goal, set(), call_key, invocation=invocation)
+            await self._update_task(goal, call_key, invocation=invocation)
             return {
                 "id": self.current["id"],
                 "status": self.current["state"],

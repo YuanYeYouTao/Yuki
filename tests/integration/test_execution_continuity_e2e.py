@@ -645,10 +645,8 @@ async def test_interjection_joins_admitted_execution_without_second_main(databas
         if number == 2:
             return _call("set_short_note", {"slot": 1, "text": "mac-write"}, "write")
         if number == 3:
-            return _call("manage_task", {"action": "update", "event_id": correction}, "adopt")
-        if number == 4:
             return _call("send", {"text": "已按补充改用正确路径"}, "deliver")
-        return "done"
+        return _call("manage_task", {"action": "finish"}, "finish")
 
     provider = ScriptedProvider(respond, pauses=(2,))
     env, harness, _, _ = await _private_scene(database, tmp_path, provider)
@@ -662,7 +660,6 @@ async def test_interjection_joins_admitted_execution_without_second_main(databas
         ),
         10,
     )
-    correction = await _event_id(database, "interject-2")
     provider.release[2].set()
     result = await asyncio.wait_for(first, 10)
     works = await _rows(database, work)
@@ -670,8 +667,7 @@ async def test_interjection_joins_admitted_execution_without_second_main(databas
     assert result.reason == "chat"
     assert second.reason == "work_input_queued", second
     assert len(works) == 1 and works[0]["state"] == "completed"
-    assert len(provider.requests) == 5
-    assert _tool_results(provider.requests[3])["adopt"]["id"] == works[0]["id"]
+    assert len(provider.requests) == 4
     assert "放到 Documents 目录" in _plain(provider.requests[2])
     assert refused["error"] == "new_input_before_execution"
     assert refused["executed"] is False

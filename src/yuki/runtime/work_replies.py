@@ -20,7 +20,7 @@ from yuki.conversation.ordinary_admission import (
 from yuki.domain.audio import transcript_context
 from yuki.identity.person_identity import same_person_condition, same_person_id
 from yuki.persistence.models import ChatEventModel as Event
-from yuki.runtime.foreground import is_withdrawn, resolve_event
+from yuki.runtime.foreground import is_closed, is_withdrawn, resolve_event
 from yuki.runtime.work_moves import current_move
 from yuki.runtime.work_query_schema import OPEN_WORK, user_request_root
 from yuki.runtime.work_recovery_schema import deliveries
@@ -603,8 +603,7 @@ async def forward_input(
     ):
         trigger = control.session.pending_fragment_event_id
     if (
-        (event_id != trigger and event_id not in control.presented_events)
-        or control.source.origin != "user_message"
+        control.source.origin != "user_message"
         or not control.source.actor_person_id
         or control.lease.work_id
         or (text is not None and not text.strip())
@@ -612,6 +611,11 @@ async def forward_input(
         raise ValueError("resume_work_not_authorized")
     repo = control.repository
     parent = control.current["id"] if control.current else None
+    if event_id != trigger and event_id not in control.presented_events:
+        # An earlier round of this Work showed it; it is still hers to hand over.
+        async with repo.database.read_session() as reader:
+            if parent is None or not await is_closed(reader, parent, event_id):
+                raise ValueError("resume_work_not_authorized")
     if parent == target:
         raise ValueError("work_already_active_use_update")
     # Fragments of a single message may describe several independent goals.
@@ -721,7 +725,7 @@ async def _split_source(writer: AsyncSession, parent: str, event_id: int) -> boo
             select(inputs.c.id).where(
                 inputs.c.work_id == parent,
                 inputs.c.event_id == event_id,
-                inputs.c.disposition.in_(("transferred", "adopted")),
+                inputs.c.disposition == "transferred",
             )
         )
     )

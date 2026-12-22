@@ -390,10 +390,10 @@ class TurnExecution:
             ):
                 await self.runtime.work_control.retire_accepted()
             ending = self.runtime.work_control.accepted_ending()
-            # A pending aside can wake a timer's owner without adopting the
-            # request or cancelling the original wait.
+            # An unread message can wake a waiting owner without cancelling
+            # the original wait.
             if ending is not None and not (
-                ending == "waiting_external"
+                ending in {"waiting_external", "waiting_user"}
                 and any(item["disposition"] == "open" for item in pending)
             ):
                 await self.runtime.work_control.validate()
@@ -1548,19 +1548,14 @@ class TurnExecution:
         if self.tools is not None:
             content = self.tools.finalize(content, self.runtime)
         control = self.state.control
-        if (
-            control is not None
-            and control.current is not None
-            and control.ending is None
-            and control.accepted_ending() is None
-        ):
+        if control is not None and control.current is not None and control.ending is None:
             # The sanitized internal final uses the original complete decision.
             await control.complete_final(content, f"final-answer:{request_index}")
         if self.state.control is not None and self.state.control.session is not None:
             if response.continuation is None and not assistant_recorded:
                 self.state.transcript.append(assistant_message)
             await self.state.control.session.save("paired")
-            if self.state.control.accepted_ending() == "waiting_external":
+            if self.state.control.accepted_ending() in {"waiting_external", "waiting_user"}:
                 return End(self._accepted_result(request_index + 1))
         return End(
             AgentRunResult(
