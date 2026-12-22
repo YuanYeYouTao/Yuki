@@ -39,11 +39,15 @@ U10 (#709) Another Work resumes the delegation after its first result reached P 
     result; the resumer does not receive it.
 U11 Settlement cost. Failure: the statements of a completion grow with the number of
     children, or a query scans runtime_work, runtime_work_inputs or runtime_subagents.
+U12 A running ACP delegation speaks in public before it ends (``acp_message``,
+    ``acp_preview``). Those are events, not a returned result. Failure: P is asked while
+    the delegation still runs, or more than once after it has really ended.
 
 Boundary: real group ingress, Main, Work control, worker executor, WorkScheduler,
 SubagentRepository.maintain and SQLite, and the bridge suite's TLS device WebSocket with
-its protocol double. Only model replies are scripted (no paid call). A request "shows" a
-result when the exact card of the child's ``worker-result`` notice is in its messages.
+its protocol double (U12: the real connector and an ACP Agent process). Only model
+replies are scripted (no paid call). A request "shows" a result when the exact card of
+the child's ``worker-result`` notice is in its messages.
 
 Artifact: ``test-results/unread-subtask-result/<scenario>.json`` with labels, states and
 counts only, written even when an assertion fails, reproducible run to run.
@@ -55,6 +59,7 @@ import asyncio
 import contextvars
 import json
 import re
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -63,6 +68,7 @@ import pytest
 from sqlalchemy import event, select, update
 from tests.conftest import MemorySender, make_settings
 from tests.integration import test_execution_continuity_e2e as scene
+from tests.integration.test_acp_connector_delegation_e2e import connected_acp, traced, until
 from tests.integration.test_delegation_next_result_e2e import Device, Scene, _source
 from tests.integration.test_external_agent_bridge import accepted_work, directory, settled
 from tests.integration.test_external_agent_bridge import bridge as bridge
@@ -72,7 +78,7 @@ from tests.support.runtime_execution import make_child_executor
 from tests.support.work_deployment import redeploy
 
 from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
-from yuki.external_agents.db_models import AgentOperationModel
+from yuki.external_agents.db_models import AgentEventModel, AgentOperationModel
 from yuki.llm.fake import FakeLLMProvider
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_schema import children
@@ -215,7 +221,8 @@ class Stage(Scene):
 
     async def open(self, *delegations: str, end: Any, middle: tuple[Any, ...] = ()) -> None:
         """A group request: P delegates each label, runs ``middle`` and ends by ``end``."""
-        self.instance, _ = await directory(self.bridge)
+        if self.peer is not None:
+            self.instance, _ = await directory(self.bridge)
         self.provider.steps = [
             start(GOAL, "parent"),
             *(
@@ -296,19 +303,36 @@ class Stage(Scene):
         )
 
 
-@pytest.fixture
-async def stage(request, database, bridge):
+@asynccontextmanager
+async def _staged(request, database, bridge, peer):
     name = re.sub(r"[^a-z0-9]+", "-", request.node.name.removeprefix("test_")).strip("-")
-    peer = await Device(bridge).start()
     s = Stage(name, bridge, database, Script(), peer)
     failed = request.session.testsfailed
     try:
         yield s
     finally:
-        try:
-            await s.finish("failed" if request.session.testsfailed > failed else "passed")
-        finally:
-            await peer.close()
+        await s.finish("failed" if request.session.testsfailed > failed else "passed")
+
+
+@pytest.fixture
+async def stage(request, database, bridge):
+    peer = await Device(bridge).start()
+    try:
+        async with _staged(request, database, bridge, peer) as s:
+            yield s
+    finally:
+        await peer.close()
+
+
+@pytest.fixture
+async def acp_stage(request, database, bridge, tmp_path, monkeypatch):
+    """The device is the real connector, driving a real ACP Agent process."""
+    async with (
+        connected_acp(bridge, tmp_path, monkeypatch) as (instance, project, trace),
+        _staged(request, database, bridge, None) as s,
+    ):
+        s.instance, s.project, s.trace = instance["id"], project, trace
+        yield s
 
 
 async def _quiet(s: Stage, passes: int = 2) -> None:
@@ -859,3 +883,63 @@ async def test_completion_cost_does_not_grow_with_children(stage):
     assert scans == [], plans
     async with database.read_session() as reader:
         assert await reader.scalar(select(children.c.work_id).limit(1)) is not None
+
+
+# -------------------------------------------------------------------------------------- U12
+
+
+async def test_public_speech_of_a_running_delegation_buys_no_request(acp_stage, tmp_path):
+    s = acp_stage
+
+    def say(message_id, text):
+        content = {"type": "text", "text": text}
+        update = {"sessionUpdate": "agent_message_chunk", "messageId": message_id}
+        return {"update": {**update, "content": content}}
+
+    def tool(label):
+        return {"tool": {"toolCallId": label, "kind": "execute", "title": label}}
+
+    spoken, ended = tmp_path / "spoken", tmp_path / "ended"
+    script = [
+        {"wait": str(spoken)},
+        say("one", "已经查完第一处"),
+        say("two", "正在查第二处"),
+        tool("check"),
+        {"wait": str(ended)},
+        {"say": "两处都查完了"},
+    ]
+    delegation = {
+        "goal": json.dumps({"during": script}),
+        "executor": {"agent": s.instance},
+        "cwd": str(s.project),
+    }
+    await s.open(middle=(("start_subtask", delegation, "A"),), end=finish("finish"))
+    await s.know("A")
+    facts = await s.record("ended_while_running")
+    assert facts["states"]["P"] == DEFERRED, facts
+
+    async def speech():
+        rows = await s.rows(AgentEventModel.__table__, AgentEventModel.operation_id == s.ops["A"])
+        text = json.dumps([row["payload_json"] for row in rows])
+        return sorted(kind for kind in ("acp_message", "acp_preview") if kind in text)
+
+    assert await speech() == []
+    spoken.touch()
+    await until(lambda: _is(speech, ["acp_message", "acp_preview"]))
+    await _quiet(s)
+    facts = await s.record("spoke_while_running")
+    assert facts["states"]["P"] == DEFERRED, facts
+    assert facts["states"]["A"] == ["waiting_external", "native_executor"], facts
+    assert facts["requests"] == 3, facts
+    assert await s.mailbox() == []
+    s.facts["checks"]["speech_events"] = await speech()
+
+    ended.touch()
+    await until(lambda: s.cards("A"))
+    assert (await s.record("result_stored"))["unread_results"] == ["A"]
+    await _reads_once_and_ends(s, "A")
+    assert len(traced(s.trace, "session/prompt")) == 1
+
+
+async def _is(read, expected) -> bool:
+    return await read() == expected
