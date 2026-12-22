@@ -887,16 +887,15 @@ class WorkControl:
                 if isinstance(signal, dict) and signal.get("kind") == "work_signal":
                     ids = []
                     questions = []
+                    requests: list[int] = []
                     for condition in signal.get("conditions", []):
                         matched = condition.get("matched") if isinstance(condition, dict) else None
                         if isinstance(matched, dict):
                             matched.pop("text", None)
                             event_id = matched.get("event_id")
                             if matched.get("kind") == "direct_request":
-                                signal["observation"] = (
-                                    "直接请求另行处理。本信号只供观察，按需 read_chat 查原文，"
-                                    "不要因观察重复答复。"
-                                )
+                                if isinstance(event_id, int) and event_id not in requests:
+                                    requests.append(event_id)
                                 continue
                             if isinstance(event_id, int):
                                 if matched.get("kind") == "question":
@@ -904,7 +903,25 @@ class WorkControl:
                                 elif event_id not in ids:
                                     ids.append(event_id)
 
+                    hidden = [
+                        identity
+                        for identity in requests
+                        if identity not in observed_event_ids
+                        and (self.session is None or identity not in self.session.public_event_ids)
+                    ]
+                    handled: dict[int, list[dict[str, Any]]] = {}
                     async with self.repository.database.read_session() as reader:
+                        if requests:
+                            from yuki.runtime.work_queries import WorkQueries
+
+                            handled = await WorkQueries(self.repository).handling(
+                                reader, self.lease, self.source, item["work_id"], requests
+                            )
+                            signal["observation"] = (
+                                "requests 是对方直接发来的消息，由 handling 所列的工作处理，"
+                                "不要重复执行或答复，细节用 get_tasks(id=work_id) 查。"
+                                "它正是你在等的内容时，按它继续你自己的工作。"
+                            )
                         if questions:
                             from yuki.runtime.work_replies import transferred_answers
 
@@ -926,7 +943,7 @@ class WorkControl:
                             (
                                 await reader.scalars(
                                     select(ChatEventModel).where(
-                                        ChatEventModel.id.in_(ids),
+                                        ChatEventModel.id.in_([*ids, *hidden]),
                                         ChatEventModel.canonical_conversation_id
                                         == self.lease.conversation_id,
                                         ChatEventModel.suppression_status == "keeper",
@@ -951,11 +968,29 @@ class WorkControl:
                         {"event_id": identity, "text": bodies.get(identity, "原事件正文不可读")}
                         for identity in ids
                     ]
+                    if requests:
+                        # Read once, for this wake only. Nothing here is kept as
+                        # material, so a handler's progress never changes a prefix.
+                        signal["requests"] = [
+                            {
+                                "event_id": identity,
+                                **(
+                                    {"text": bodies.get(identity, "原事件正文不可读")}
+                                    if identity in hidden
+                                    else {}
+                                ),
+                                "handling": handled.get(identity)
+                                or "由它自己的对话处理，尚未登记任务",
+                            }
+                            for identity in requests
+                        ]
                     text = json.dumps(signal, ensure_ascii=False)
                     if self.session is not None:
-                        self.presented_events.update(bodies)
-                        self.session.event_ids.extend(
+                        self.presented_events.update(
                             identity for identity in ids if identity in bodies
+                        )
+                        self.session.event_ids.extend(
+                            identity for identity in (*ids, *hidden) if identity in bodies
                         )
 
             # A signal carries its own wait/conditions; a shown anchor is no

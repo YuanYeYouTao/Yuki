@@ -4,20 +4,26 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from sqlalchemy import Select, case, func, literal_column, or_, select, tuple_
+from sqlalchemy import Select, case, func, literal_column, or_, select, tuple_, union
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.identity.person_identity import person_root_id, same_person_condition
 from yuki.runtime.effect_outcomes import historical_evidence
 from yuki.runtime.subagent_schema import children, current_result, result_revision
-from yuki.runtime.work_query_schema import OPEN_WORK, source_scope_column, work_statuses
+from yuki.runtime.work_query_schema import (
+    OPEN_WORK,
+    source_scope_column,
+    user_request_root,
+    work_statuses,
+)
 from yuki.runtime.work_repository import WorkLease, WorkRepository
-from yuki.runtime.work_schema_v1 import effects, work
+from yuki.runtime.work_schema_v1 import effects, inputs, work
 from yuki.runtime.work_source import SOURCE_SCOPE_FIELDS, WorkSource
 from yuki.runtime.work_tree import ancestor_work_ids, budget_root_id, descendants
 from yuki.runtime.work_wait import WorkWaitRepository
@@ -350,6 +356,98 @@ class WorkQueries:
             ).label("creator_display_name"),
         )
 
+    async def handling(
+        self,
+        session: AsyncSession,
+        lease: WorkLease,
+        source: WorkSource,
+        observer: str,
+        event_ids: Collection[int],
+    ) -> dict[int, list[dict[str, Any]]]:
+        """Which Works took each direct request, and what they last did about it."""
+        trigger = func.json_extract(work.c.source_json, literal_column("'$.trigger_event_id'"))
+        took = union(
+            select(trigger.label("event_id"), work.c.id.label("work_id")).where(
+                trigger.in_(event_ids), user_request_root()
+            ),
+            # An aside belongs to the Work that read it, until it is passed on.
+            select(inputs.c.event_id, inputs.c.work_id).where(
+                inputs.c.event_id.in_(event_ids),
+                inputs.c.kind == "message",
+                or_(
+                    inputs.c.disposition.is_(None),
+                    inputs.c.disposition.not_in(("transferred", "withdrawn")),
+                ),
+            ),
+        ).subquery()
+        # Everyone in a private chat serves its one counterpart. In a group,
+        # another member's steps stay with the reads that member's Work allows.
+        own = self._query(lease, source, local=True).with_only_columns(work.c.id)
+        private = (
+            select(CanonicalConversationModel.id)
+            .where(
+                CanonicalConversationModel.id == lease.conversation_id,
+                CanonicalConversationModel.kind == "private",
+            )
+            .exists()
+        )
+        rows = await session.execute(
+            select(
+                took.c.event_id,
+                work.c.id,
+                work.c.state,
+                func.substr(work.c.goal, 1, PROMPT_GOAL_CHARACTERS).label("goal"),
+                or_(private, work.c.id.in_(own)).label("readable"),
+            )
+            .join(work, work.c.id == took.c.work_id)
+            .where(
+                work.c.id != observer,
+                work.c.conversation_id == lease.conversation_id,
+                work.c.generation == lease.generation,
+            )
+            .order_by(took.c.event_id, work.c.created, work.c.id)
+        )
+        found: dict[int, list[dict[str, Any]]] = {}
+        for row in rows.all():
+            found.setdefault(row.event_id, []).append(
+                {
+                    "work_id": row.id,
+                    "state": row.state,
+                    **({"goal": row.goal} if row.goal else {}),
+                    **(
+                        {"recent_steps": await self._recent_steps(session, row.id)}
+                        if row.readable
+                        else {}
+                    ),
+                }
+            )
+        return found
+
+    @staticmethod
+    async def _recent_steps(session: AsyncSession, work_id: str) -> list[dict[str, Any]]:
+        steps = (
+            (
+                await session.execute(
+                    select(effects)
+                    .where(effects.c.work_id == work_id)
+                    .order_by(effects.c.updated.desc(), effects.c.effect_key.desc())
+                    .limit(PROMPT_RECENT_STEPS)
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return [
+            {
+                key: value
+                for key, value in historical_evidence(
+                    json.loads(step["receipt_json"]), state=step["state"], kind=step["kind"]
+                ).items()
+                if key in PROMPT_STEP_FIELDS
+            }
+            for step in steps
+        ]
+
     async def available(self, lease: WorkLease, source: WorkSource) -> list[dict[str, Any]]:
         """Only current scoped resumable work facts belong in the per-turn view."""
         query = (
@@ -391,18 +489,7 @@ class WorkQueries:
                 if row["goal_excerpt"]
                 else (await session.execute(latest.where(work.c.goal != ""))).mappings().first()
             )
-            steps = (
-                (
-                    await session.execute(
-                        select(effects)
-                        .where(effects.c.work_id == row["work_id"])
-                        .order_by(effects.c.updated.desc(), effects.c.effect_key.desc())
-                        .limit(PROMPT_RECENT_STEPS)
-                    )
-                )
-                .mappings()
-                .all()
-            )
+            steps = await self._recent_steps(session, row["work_id"])
         result = {}
         if named is not None:
             goal = dict(named)
@@ -414,16 +501,7 @@ class WorkQueries:
         else:
             recent = {"work_id": row["work_id"], "state": row["state"]}
             result["recent_execution"] = recent
-        recent["recent_steps"] = [
-            {
-                key: value
-                for key, value in historical_evidence(
-                    json.loads(step["receipt_json"]), state=step["state"], kind=step["kind"]
-                ).items()
-                if key in PROMPT_STEP_FIELDS
-            }
-            for step in steps
-        ]
+        recent["recent_steps"] = steps
         return result
 
     @staticmethod
