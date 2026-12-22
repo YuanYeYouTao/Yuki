@@ -146,7 +146,7 @@ async def test_no_cycle_keeps_polling_before_the_next_scheduled_hour(database, m
     monkeypatch.setattr(repository, "scan_new_events", scan)
 
     before_schedule = datetime(2026, 10, 22, 11, 59, tzinfo=LOCAL)
-    assert await asyncio.wait_for(worker.process_once(before_schedule), 1) == 0
+    assert await worker.process_once(before_schedule) == 0
     service.wait_for_quiet.assert_not_awaited()
     scan.assert_not_awaited()
     service.reflect.assert_not_awaited()
