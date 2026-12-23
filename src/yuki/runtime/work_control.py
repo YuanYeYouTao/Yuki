@@ -98,7 +98,9 @@ _ERROR_MESSAGES = {
     "work_already_active_use_update": "当前已有任务；同一目标用 update 修改，不重复 start。",
     "independent_work_requires_new_user_input": "只有新的用户消息才能另起一项独立任务。",
     "independent_work_source_invalid": "找不到能另起任务的新用户消息。",
-    "waiting_requires_owned_execution": "for 中的 run 必须是自己的子任务或自己运行的命令 id。",
+    "waiting_requires_owned_execution": (
+        "for 中的 run 必须是自己的子任务、自己运行的命令，或本会话里可以续接的编码 Agent 委派 id。"
+    ),
     "wait_time_requires_timezone": "at 和 deadline 必须是带时区的 ISO-8601 时间。",
     "invalid_wait_time": "at 和 deadline 必须是带时区的 ISO-8601 时间。",
     "wait_question_unavailable": "请用当前任务已送达的问题事件 ID 登记等待。",
@@ -1301,10 +1303,8 @@ class WorkControl:
     async def update_context_note(self, value: Any, call_key: str) -> None:
         await self._update_task(None, call_key, note=value)
 
-    async def _prepare_note(
-        self, value: Any, call_key: str, goal: str | None
-    ) -> tuple[dict[str, Any], str] | None:
-        """Resolve evidence and read identity before opening the writer."""
+    async def _prepare_note(self, value: Any, call_key: str) -> tuple[dict[str, Any], str] | None:
+        """Resolve cited artifacts and read identity before opening the writer."""
         from yuki.runtime.work_context_note import validate_note
         from yuki.runtime.work_repository import encode_json
 
@@ -1313,9 +1313,7 @@ class WorkControl:
         if refreshed is None:
             raise WorkConflict("work_context_note_obsolete")
         previous = json.loads(refreshed["checkpoint_json"]).get("context_note", {})
-        payload, handles, source_revision, privacy, access = await validate_note(
-            self, value, goal=goal
-        )
+        payload, handles, source_revision, privacy, access = await validate_note(self, value)
         if previous.get("call_key") == call_key:
             if previous["payload"] != payload:
                 raise ValueError("work_context_note_intent_changed")
@@ -1714,7 +1712,7 @@ class WorkControl:
             raise ValueError("no_active_work")
         if goal is not None and not goal.strip():
             raise ValueError("work_goal_required")
-        prepared = await self._prepare_note(note, key, goal) if note is not None else None
+        prepared = await self._prepare_note(note, key) if note is not None else None
         if prepared is None and goal is None:
             return
         async with self.repository.database.immediate_session() as writer:
@@ -1880,6 +1878,38 @@ class WorkControl:
             "本次未登记等待。",
         )
 
+    async def _may_wait(self, identity: str) -> bool:
+        """A Work waits for its own tree's Works and runs, and for a delegation it may resume.
+
+        ``identity`` names a Work, or a run by the Work it belongs to.
+        """
+        from yuki.runtime.work_queries import WorkQueries
+
+        assert self.current is not None
+        run_work = (
+            select(func.json_extract(SandboxTaskRunModel.source_json, "$.work_id"))
+            .where(SandboxTaskRunModel.run_id == identity)
+            .scalar_subquery()
+        )
+        target = func.coalesce(run_work, identity)
+        async with self.repository.database.read_session() as reader:
+            return bool(
+                await reader.scalar(
+                    select(
+                        or_(
+                            target.in_(descendants(self.current["id"], include_self=True)),
+                            WorkQueries.native_access(self.source)
+                            .where(
+                                work.c.id == target,
+                                work.c.conversation_id == self.lease.conversation_id,
+                                work.c.generation == self.lease.generation,
+                            )
+                            .exists(),
+                        )
+                    )
+                )
+            )
+
     async def _wait(self, args: dict[str, Any], call_key: str) -> dict[str, Any]:
         if self.current is None:
             raise ValueError("no_active_work")
@@ -1894,38 +1924,8 @@ class WorkControl:
             owned = (
                 self.resolve_child is not None and await self.resolve_child(identity) is not None
             )
-            if not owned:
-                owned_work = descendants(self.current["id"], include_self=True)
-                async with self.repository.database.read_session() as reader:
-                    owned = bool(
-                        await reader.scalar(
-                            select(
-                                or_(
-                                    select(work.c.id)
-                                    .where(
-                                        work.c.id == identity,
-                                        work.c.id != self.current["id"],
-                                        work.c.id.in_(owned_work),
-                                    )
-                                    .exists(),
-                                    select(SandboxTaskRunModel.request_id)
-                                    .where(
-                                        SandboxTaskRunModel.run_id == identity,
-                                        func.coalesce(
-                                            func.json_extract(
-                                                SandboxTaskRunModel.source_json,
-                                                "$.delegation_parent_id",
-                                            ),
-                                            func.json_extract(
-                                                SandboxTaskRunModel.source_json, "$.work_id"
-                                            ),
-                                        ).in_(owned_work),
-                                    )
-                                    .exists(),
-                                )
-                            )
-                        )
-                    )
+            if not owned and identity != self.current["id"]:
+                owned = await self._may_wait(identity)
             if not owned:
                 raise ValueError("waiting_requires_owned_execution")
         await self._refuse_waiting_on_self(normalized)
@@ -2281,15 +2281,18 @@ class WorkControl:
         }
         if active is not None:
             state.update(work_id=active["id"], goal=active["goal"])
-            return state
+            if active["parent_work_id"] is not None:
+                # A subtask works from what its parent asked, not from the Conversation.
+                return state
 
+        from yuki.runtime.other_works import HEADING, other_works
         from yuki.runtime.work_queries import WorkQueries
 
-        queries = WorkQueries(self.repository)
-        available = await queries.available(self.lease, self.source)
-        if available:
-            state["available_work"] = available
-        state.update(await queries.recent(self.lease, self.source))
+        if others := await other_works(self):
+            state[HEADING] = others
+        if active is None:
+            queries = WorkQueries(self.repository)
+            state.update(await queries.recent(self.lease, self.source))
         return state
 
     async def settle(self, *, pending_inputs: bool) -> None:

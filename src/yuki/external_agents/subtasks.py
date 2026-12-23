@@ -14,7 +14,7 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, or_, select, true, update
+from sqlalchemy import func, select, true, update
 
 from yuki.external_agents.db_models import AgentEventModel, AgentOperationModel
 from yuki.external_agents.delegation import (
@@ -36,8 +36,6 @@ from yuki.external_agents.sharing import (
 from yuki.runtime.work_repository import TERMINAL, move_work
 from yuki.runtime.work_schema_v1 import work
 from yuki.runtime.work_source import parse_work_source
-from yuki.runtime.work_tree import ancestors
-from yuki.runtime.work_wait_schema import waits
 
 _BRIEF = ("goal", "context", "acceptance", "files")
 # What an answer lists of each request still waiting on the parent.
@@ -654,12 +652,11 @@ async def manage_external(  # noqa: C901, PLR0912
 
 
 async def _resumer(writer: Any, control: Any, identity: str) -> str | None:
-    """The Work a resume moves the record to, or None when the record stays put (#709).
+    """The Work a resume moves the record to, or None when the record stays put.
 
-    The resumed run is the resumer's own execution: its results, its wait and its
-    completion's deferral belong to the Work that resumed. The record moves only from
-    a parent that no longer pursues its goal (ended, or its completion accepted) and
-    holds no active wait, so a live parent keeps its record and waits.
+    The resumed run is the resumer's own execution: its result, its questions and its
+    completion's deferral belong to the Work that resumed (#709, #844). Waits other
+    Works hold on the record stay valid: they read its runs, not its parent.
     A Work tree stays in one conversation and generation, as at creation.
     """
     if control.current is None:
@@ -672,26 +669,7 @@ async def _resumer(writer: Any, control: Any, identity: str) -> str | None:
         or record["generation"] != control.lease.generation
     ):
         return None
-    if record["parent_work_id"] is None:
-        return resumer
-    released = await writer.scalar(
-        select(work.c.id).where(
-            work.c.id == record["parent_work_id"],
-            or_(
-                work.c.state.in_(TERMINAL),
-                func.json_extract(work.c.checkpoint_json, "$.accepted_control.action")
-                == "complete",
-            ),
-            # A wait anywhere up the tree reads this record through the tree.
-            ~select(waits.c.id)
-            .where(
-                waits.c.work_id.in_(ancestors(record["parent_work_id"], include_self=True)),
-                waits.c.status == "active",
-            )
-            .exists(),
-        )
-    )
-    return resumer if released is not None else None
+    return resumer
 
 
 async def _unopen(database: Any, prior: Any, request_id: str, reopened_at: datetime) -> None:

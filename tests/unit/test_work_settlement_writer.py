@@ -10,6 +10,7 @@ from tests.support.work_runner_helpers import derive_business_child
 from tests.support.work_sources import message_source
 from tests.support.work_waits import match_event
 
+from yuki.runtime.other_works import other_works
 from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_queries import WorkQueries
 from yuki.runtime.work_repository import WorkRepository
@@ -691,12 +692,11 @@ async def test_retained_work_and_pending_inputs_do_not_block_new_intents(databas
             == 129
         )
     # A prompt excerpt cannot deny a known original Work beyond its first page.
-    target = created[-1]
+    target = created[0]
     control.current = None
     control.source_key = "resume-known-original"
-    available = await WorkQueries(control.repository).available(control.lease, control.source)
-    assert len(available) == 16
-    assert target["id"] not in {row["work_id"] for row in available}
+    listed = await other_works(control)
+    assert len(listed) == 17 and target["id"] not in "\n".join(listed)
     resumed = json.loads(
         await control.execute(
             "manage_task", {"action": "resume", "id": target["id"]}, "resume-last"
@@ -830,7 +830,8 @@ async def test_wait_shorthand_keeps_long_owned_run_id_and_completed_uncertainty(
     )
 
 
-async def test_batched_waits_keep_owner_tuple_and_sandbox_self_scope(database, tmp_path):
+async def test_batched_waits_of_two_works_on_one_run_are_each_delivered(database, tmp_path):
+    """#844: who may wait is proved once, when ``wait`` registers; a tick only reads the run."""
     from datetime import UTC, datetime
 
     from yuki.sandbox.db_models import SandboxTaskRunModel
@@ -848,7 +849,7 @@ async def test_batched_waits_keep_owner_tuple_and_sandbox_self_scope(database, t
                 source_conversation_id=lease.conversation_id,
                 source_json=json.dumps({"work_id": owner}),
                 payload_hash="0" * 64,
-                run_id=owner,
+                run_id="shared-run",
                 status="completed",
                 completion_json=json.dumps({"status": "uncertain"}),
                 created_at=now,
@@ -863,14 +864,15 @@ async def test_batched_waits_keep_owner_tuple_and_sandbox_self_scope(database, t
             source=control.source,
             call_key=f"tuple-wait:{identity}",
             mode="any",
-            conditions=[{"kind": "owned_run", "run_id": owner}],
+            conditions=[{"kind": "owned_run", "run_id": "shared-run"}],
             deadline_at=None,
         )
-    assert await waits.deliver_due() == 1
-    matched = await waits.describe(owner)
-    assert matched["conditions"][0]["matched"]["status"] == "uncertain"
-    assert (await waits.describe(other["id"]))["status"] == "active"
-    assert (await waits.describe(other["id"]))["conditions"][0]["matched"] is None
+    assert await waits.deliver_due() == 2
+    for identity in (owner, other["id"]):
+        delivered = await waits.describe(identity)
+        assert delivered["status"] == "delivered"
+        assert delivered["conditions"][0]["matched"]["status"] == "uncertain"
+    assert await waits.deliver_due() == 0
 
 
 async def test_abandoned_batch_repairs_original_inputs_and_advances_work_once(database, tmp_path):

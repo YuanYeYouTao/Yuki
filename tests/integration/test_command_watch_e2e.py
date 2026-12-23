@@ -28,6 +28,7 @@ from tests.integration.test_work_foreground_e2e import _drain, _reopen
 from tests.support.sandbox_submission_unknown_lifecycle_helpers import socket_receipts
 
 from yuki.persistence.database import Database
+from yuki.runtime.other_works import HEADING
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import work
 from yuki.runtime.work_wait import WorkWaitRepository
@@ -136,7 +137,7 @@ async def test_command_watch(database, tmp_path, monkeypatch, case, trace):
     def forward(request):
         args = {
             "action": "resume",
-            "id": scene._runtime_context(request)["available_work"][0]["work_id"],
+            "id": scene._runtime_context(request)[HEADING][0].split("｜")[0],
             "event_id": scene._shown_event(request, UPDATE),
         }
         return "manage_task", args, "forward"

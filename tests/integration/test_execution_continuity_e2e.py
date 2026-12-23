@@ -1023,7 +1023,7 @@ async def test_temporary_steps_keep_the_previous_goal_and_original_owner(databas
             _call("manage_task", {"action": "start", "goal": "A"}, "start"),
             "A done",
             _call("set_short_note", {"slot": 1, "text": "temporary"}, "temp"),
-            _call("manage_task", {"action": "update", "note": note}, "bad-note"),
+            _call("manage_task", {"action": "update", "note": note}, "note"),
             "checked",
             _call("get_tasks", {"status": "all"}, "list"),
             "answer",
@@ -1041,10 +1041,8 @@ async def test_temporary_steps_keep_the_previous_goal_and_original_owner(databas
     assert ctx["recent_execution"]["work_id"] == rows[""]["id"]
     assert "goal_excerpt" not in ctx["recent_execution"]
     assert "set_short_note" in {s.get("tool") for s in ctx["recent_execution"]["recent_steps"]}
-    assert (
-        _tool_results(provider.requests[4])["bad-note"]["error"]
-        == "work_context_note_invalid_reference"
-    )
+    # A note may cite the goal of a Work that never named one (#931).
+    assert "error" not in _tool_results(provider.requests[4])["note"]
     tasks = _tool_results(provider.requests[6])["list"]["tasks"]
     assert [t["id"] for t in tasks] == [rows["A"]["id"]]
     RESULTS["separate_goal_and_execution"] = {"context": ctx, "tasks": tasks}

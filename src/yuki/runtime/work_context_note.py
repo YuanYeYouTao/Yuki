@@ -12,9 +12,7 @@ from sqlalchemy import select
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.execution_trace.db_models import ExecutionTraceStateModel
 from yuki.identity.person_identity import same_person_id
-from yuki.persistence.models import ChatEventModel, ToolArtifactModel
-from yuki.runtime.work_replies import question_owner
-from yuki.runtime.work_schema_v1 import effects, inputs, work
+from yuki.persistence.models import ToolArtifactModel
 from yuki.runtime.work_source import acting_principal, parse_work_source
 from yuki.time.formatting import view_moment
 from yuki.tool_results.access import ArtifactAccess, access_from_source
@@ -38,9 +36,13 @@ class ContextNote(BaseModel):
     next_steps: list[SourcedFact] = Field(default_factory=list)
 
 
-async def validate_note(  # noqa: C901, PLR0912
-    control: WorkControl, value: Any, *, goal: str | None = None
+async def validate_note(
+    control: WorkControl, value: Any
 ) -> tuple[dict[str, Any], tuple[str, ...], int, int, ArtifactAccess | None]:
+    """The note as written, with the artifacts it cites that its reader may read.
+
+    The other references are the writer's own pointers: nothing reads them back.
+    """
     note = ContextNote.model_validate(value).model_dump()
     refs: set[str] = set()
     for section in ("facts", "unresolved", "next_steps"):
@@ -51,14 +53,8 @@ async def validate_note(  # noqa: C901, PLR0912
     # The note is saved under the read identity its readers are checked against.
     access = reader_access(control)
 
-    identity = control.current["id"]
     source = parse_work_source(control.current["source_json"])
     stored_kind, stored_actor = acting_principal(source.principal_kind, source.actor_person_id)
-    selected_events = {
-        source.trigger_event_id,
-        *(control.session.event_ids if control.session is not None else ()),
-        *(getattr(control.session, "public_event_ids", ()) if control.session is not None else ()),
-    }
     handles = []
     async with control.repository.database.read_session() as reader:
         if control.context_access is not None and (
@@ -84,63 +80,23 @@ async def validate_note(  # noqa: C901, PLR0912
             or 0
         )
         for ref in sorted(refs):
-            if ref == "goal" and (goal or control.current["goal"]):
+            kind, _, handle = ref.partition(":")
+            if kind != "artifact":
                 continue
-            kind, _, key = ref.partition(":")
-            valid: Any = None
-            if kind == "input" and key.isdecimal():
-                valid = await reader.scalar(
-                    select(inputs.c.id).where(
-                        inputs.c.id == int(key),
-                        inputs.c.work_id == identity,
-                        inputs.c.generation == control.lease.generation,
-                        inputs.c.state.in_(("staged", "consumed")),
-                    )
+            row = await reader.get(ToolArtifactModel, handle)
+            if (
+                row is not None
+                and not row.deleting
+                and await ToolArtifactRepository._authorized(
+                    reader,
+                    row,
+                    control.context_access
+                    or access_from_source(
+                        control.lease.conversation_id, control.lease.generation, source
+                    ),
                 )
-            elif kind == "event" and key.isdecimal() and int(key) in selected_events:
-                valid = await reader.scalar(
-                    select(ChatEventModel.id).where(
-                        ChatEventModel.id == int(key),
-                        ChatEventModel.canonical_conversation_id == control.lease.conversation_id,
-                    )
-                )
-            elif kind == "event" and key.isdecimal():
-                # What this Work itself delivered, by its original send receipt.
-                sent = await question_owner(reader, int(key))
-                valid = sent is not None and sent.owner == identity
-            elif kind == "effect" and key:
-                valid = await reader.scalar(
-                    select(effects.c.effect_key).where(
-                        effects.c.effect_key == key,
-                        effects.c.work_id == identity,
-                        effects.c.state != "prepared",
-                    )
-                )
-            elif kind == "child" and key:
-                valid = await reader.scalar(
-                    select(work.c.id).where(
-                        work.c.id == key,
-                        work.c.parent_work_id == identity,
-                    )
-                )
-            elif kind == "artifact" and key:
-                row = await reader.get(ToolArtifactModel, key)
-                if (
-                    row is not None
-                    and not row.deleting
-                    and await ToolArtifactRepository._authorized(
-                        reader,
-                        row,
-                        control.context_access
-                        or access_from_source(
-                            control.lease.conversation_id, control.lease.generation, source
-                        ),
-                    )
-                ):
-                    valid = key
-                    handles.append(key)
-            if not valid:
-                raise ValueError("work_context_note_invalid_reference")
+            ):
+                handles.append(handle)
     return note, tuple(handles), source_revision, privacy, access
 
 
@@ -178,13 +134,10 @@ async def readable_note(
 
     ``source_json`` is the Work that owns the note; ``access`` is the current caller.
     """
-    if not isinstance(saved, dict):
+    payload = _payload(saved)
+    if payload is None:
         return None
     source = parse_work_source(source_json)
-    try:
-        payload = ContextNote.model_validate(saved.get("payload")).model_dump()
-    except ValueError:
-        return None
     kind, actor_person_id = acting_principal(source.principal_kind, source.actor_person_id)
     if kind != access.principal_kind or any(
         saved.get("access", {}).get(key) != value
@@ -212,10 +165,33 @@ async def readable_note(
     if (
         conversation is None
         or conversation.generation != access.generation
-        or saved.get("privacy_generation") != privacy
-        # Notes saved before every writer encoded its read identity carry only the
-        # top-level generation; a recorded nested one must agree as well.
-        or saved.get("access", {}).get("privacy_generation", privacy) != privacy
+        or not _saved_under(saved, privacy)
     ):
         return None
     return payload
+
+
+def next_step(saved: Any, privacy: int) -> str | None:
+    """What a Work's note says it does next, unless forgetting someone retired the note."""
+    payload = _payload(saved)
+    if payload is None or not payload["next_steps"] or not _saved_under(saved, privacy):
+        return None
+    return str(payload["next_steps"][0]["text"])
+
+
+def _payload(saved: Any) -> dict[str, Any] | None:
+    if not isinstance(saved, dict):
+        return None
+    try:
+        return ContextNote.model_validate(saved.get("payload")).model_dump()
+    except ValueError:
+        return None
+
+
+def _saved_under(saved: dict[str, Any], privacy: int) -> bool:
+    # Notes saved before every writer encoded its read identity carry only the
+    # top-level generation; a recorded nested one must agree as well.
+    return bool(
+        saved.get("privacy_generation") == privacy
+        and saved.get("access", {}).get("privacy_generation", privacy) == privacy
+    )

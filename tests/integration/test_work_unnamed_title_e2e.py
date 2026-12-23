@@ -41,6 +41,7 @@ from tests.support.client_identity import client_identity_service
 from yuki.client_api.works import ClientWorks
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.foreground import repair_foreground
+from yuki.runtime.other_works import HEADING
 from yuki.runtime.work_queries import request_texts
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import work
@@ -138,8 +139,8 @@ async def test_unnamed_works_carry_their_request(database, tmp_path):
     assert unnamed["id"] in items and "request" not in items[unnamed["id"]]
 
     # T8: a new round is told what the waiting Work is on, only in its own scope.
-    [waiting] = begun[3]["available_work"]
-    assert waiting["work_id"] == unnamed["id"] and waiting["request"] == REQUEST[:160]
+    [waiting] = begun[3][HEADING]
+    assert waiting.startswith(unnamed["id"]) and f"原消息：“{REQUEST[:160]}…”" in waiting
     assert begun[3]["recent_execution"]["request"] == REQUEST[:160]
     assert REQUEST[:20] not in json.dumps(begun[8], ensure_ascii=False)
 
@@ -159,7 +160,7 @@ async def test_unnamed_works_carry_their_request(database, tmp_path):
         "app_detail_characters": len(detail["goal"]),
         "get_tasks_private": REQUEST[:160],
         "get_tasks_group": None,
-        "next_round_available_work": waiting["request"],
+        "next_round_other_work": waiting.split("｜", 1)[1],
         "after_message_left": gone["goal"],
         "paid_requests": len(provider.entered),
     }

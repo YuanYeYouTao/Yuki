@@ -144,7 +144,18 @@ async def test_rebased_roots_share_chat_but_keep_their_own_evidence(
                 active_root=[
                     root
                     for root, identity in story.roots.items()
-                    if any("<runtime_context>" in part and identity in part for part in parts)
+                    if any(
+                        "<runtime_context>" in part and f'"work_id":"{identity}"' in part
+                        for part in parts
+                    )
+                ],
+                # The other root is one line of the runtime context (#930), never evidence.
+                other_roots=[
+                    root
+                    for root, identity in story.roots.items()
+                    if any(
+                        "<runtime_context>" in part and f'"{identity}｜' in part for part in parts
+                    )
                 ],
                 saved_drafts=[
                     draft
@@ -172,6 +183,7 @@ async def test_rebased_roots_share_chat_but_keep_their_own_evidence(
             "public_corrections": 1,
             "correction_assigned": root == "A",
             "active_root": [root],
+            "other_roots": [other for other in story.roots if other != root],
             "saved_drafts": [DRAFT[root]],
             "start_receipt_owners": [root],
             "child_results": [RESULT[root]],
