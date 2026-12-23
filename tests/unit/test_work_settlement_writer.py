@@ -830,7 +830,8 @@ async def test_wait_shorthand_keeps_long_owned_run_id_and_completed_uncertainty(
     )
 
 
-async def test_batched_waits_keep_owner_tuple_and_sandbox_self_scope(database, tmp_path):
+async def test_batched_waits_of_two_works_on_one_run_are_each_delivered(database, tmp_path):
+    """#844: who may wait is proved once, when ``wait`` registers; a tick only reads the run."""
     from datetime import UTC, datetime
 
     from yuki.sandbox.db_models import SandboxTaskRunModel
@@ -848,7 +849,7 @@ async def test_batched_waits_keep_owner_tuple_and_sandbox_self_scope(database, t
                 source_conversation_id=lease.conversation_id,
                 source_json=json.dumps({"work_id": owner}),
                 payload_hash="0" * 64,
-                run_id=owner,
+                run_id="shared-run",
                 status="completed",
                 completion_json=json.dumps({"status": "uncertain"}),
                 created_at=now,
@@ -863,14 +864,15 @@ async def test_batched_waits_keep_owner_tuple_and_sandbox_self_scope(database, t
             source=control.source,
             call_key=f"tuple-wait:{identity}",
             mode="any",
-            conditions=[{"kind": "owned_run", "run_id": owner}],
+            conditions=[{"kind": "owned_run", "run_id": "shared-run"}],
             deadline_at=None,
         )
-    assert await waits.deliver_due() == 1
-    matched = await waits.describe(owner)
-    assert matched["conditions"][0]["matched"]["status"] == "uncertain"
-    assert (await waits.describe(other["id"]))["status"] == "active"
-    assert (await waits.describe(other["id"]))["conditions"][0]["matched"] is None
+    assert await waits.deliver_due() == 2
+    for identity in (owner, other["id"]):
+        delivered = await waits.describe(identity)
+        assert delivered["status"] == "delivered"
+        assert delivered["conditions"][0]["matched"]["status"] == "uncertain"
+    assert await waits.deliver_due() == 0
 
 
 async def test_abandoned_batch_repairs_original_inputs_and_advances_work_once(database, tmp_path):

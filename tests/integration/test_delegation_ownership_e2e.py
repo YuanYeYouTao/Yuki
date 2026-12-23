@@ -12,7 +12,7 @@ I26f    Complete release before or after D2 takeover         No stale holder, D2
 I26g    Re-enter an old release after D resumes              No detach or cancellation of new run
 I26h    A new run starts before release's local close        Close only the released runs
 I27a    Old D1 and fresh D3 contend with live D2              Same owner fact on both routes
-I27b    P2 waits on a D1 run after #709                       Reading D1 never grants P2 that run
+I27b    P2 waits on a D1 run after #709 and #844              It is told that run's own ending only
 I27c    A delayed native follow-up of a former holder        No reactivation over a current owner
 I15a    Outstanding native question, wait via concrete run   Neither run nor D can deadlock
 I15b    D1 finished before D2 resumed in same tree            Existing wait keeps its original run
@@ -198,7 +198,7 @@ async def test_receipt_follows_caller_not_current_parent(bridge, peer, evidence,
     assert evidence["old_errors_in_new_mailbox"] == 0 and evidence["deliveries"] == 1
     assert evidence["old_operation_recovered"]
     assert evidence["recovered_error"] == ("turn_not_running" if delayed else None)
-    assert old_wait.error_code == "waiting_requires_owned_execution"
+    assert old_wait.ok
     assert len(commands(peer, "steer")) == 1
 
 
@@ -377,7 +377,7 @@ async def test_registered_wait_survives_prompt_reuse(bridge, peer, evidence, alr
         await peer.event(first.id, "completed", {"status": "completed"})
     async with accepted_work(bridge) as other:
         second = await resume(bridge, peer, other, child, first)
-        assert (await _row(bridge, child))["parent_work_id"] == parent.current["id"]
+        assert (await _row(bridge, child))["parent_work_id"] == other.current["id"]
     evidence.update(
         delivered=await WorkWaitRepository(parent.repository).deliver_due(),
         new_pending=(await receipt(bridge, second.id))["pending"],
