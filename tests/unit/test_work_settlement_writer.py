@@ -10,6 +10,7 @@ from tests.support.work_runner_helpers import derive_business_child
 from tests.support.work_sources import message_source
 from tests.support.work_waits import match_event
 
+from yuki.runtime.other_works import other_works
 from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_queries import WorkQueries
 from yuki.runtime.work_repository import WorkRepository
@@ -691,12 +692,11 @@ async def test_retained_work_and_pending_inputs_do_not_block_new_intents(databas
             == 129
         )
     # A prompt excerpt cannot deny a known original Work beyond its first page.
-    target = created[-1]
+    target = created[0]
     control.current = None
     control.source_key = "resume-known-original"
-    available = await WorkQueries(control.repository).available(control.lease, control.source)
-    assert len(available) == 16
-    assert target["id"] not in {row["work_id"] for row in available}
+    listed = await other_works(control)
+    assert len(listed) == 17 and target["id"] not in "\n".join(listed)
     resumed = json.loads(
         await control.execute(
             "manage_task", {"action": "resume", "id": target["id"]}, "resume-last"

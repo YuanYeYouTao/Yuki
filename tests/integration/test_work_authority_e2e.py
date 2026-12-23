@@ -26,8 +26,7 @@ Failure cases, written before the change (2026-12-22):
       gains somebody's.
 * A7  A SELF round's memory or schedule is recorded as the counterpart's.
 * A8  The notification's text is stored as the counterpart's own words.
-* A9  A note cannot cite the message this Work just delivered, or may cite what
-      another Work delivered.
+* A9  A round of nobody's cannot save its note, whichever message it cites (#931).
 * A10 The person changes the shared prompt prefix or the tool declarations.
 * A11 What the counterpart says during a SELF or notification round joins Yuki's own
       Work, so what they asked for is recorded as SELF's.
@@ -846,8 +845,8 @@ async def test_subtask_keeps_the_same_authority(room, start):
         assert outcome(child["child-history"]) == outcome(child["child-contacts"]) == "ok"
 
 
-async def test_note_cites_only_what_this_work_delivered(room):
-    """A9: the original send receipt decides, not a number that happens to exist."""
+async def test_note_cites_any_delivery(room):
+    """A9: a round of nobody's saves its own notes; a cited number is only a pointer (#931)."""
     seen: dict[str, Any] = {}
     sent: dict[str, int] = {}
 
@@ -875,7 +874,7 @@ async def test_note_cites_only_what_this_work_delivered(room):
         "delivery_of_another_work": outcome(seen.get("foreign")),
     }
     assert outcome(seen["own"]) == "ok"
-    assert outcome(seen["foreign"]) == "work_context_note_invalid_reference"
+    assert outcome(seen["foreign"]) == "ok"
 
 
 async def test_authority_stays_out_of_the_shared_prefix(room):

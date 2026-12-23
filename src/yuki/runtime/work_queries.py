@@ -29,7 +29,6 @@ from yuki.persistence.models import ChatEventModel
 from yuki.runtime.effect_outcomes import historical_evidence
 from yuki.runtime.subagent_schema import children, current_result, result_revision
 from yuki.runtime.work_query_schema import (
-    OPEN_WORK,
     source_scope_column,
     user_request_root,
     work_statuses,
@@ -39,7 +38,6 @@ from yuki.runtime.work_schema_v1 import effects, inputs, work
 from yuki.runtime.work_source import SOURCE_SCOPE_FIELDS, WorkSource
 from yuki.runtime.work_tree import ancestor_work_ids, budget_root_id, descendants
 from yuki.runtime.work_wait import WorkWaitRepository
-from yuki.runtime.work_wait_schema import waits
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -47,8 +45,6 @@ if TYPE_CHECKING:
     from yuki.tool_results.access import ArtifactAccess
 
 PROMPT_GOAL_CHARACTERS = 160
-PROMPT_CREATOR_CHARACTERS = 64
-PROMPT_AVAILABLE_LIMIT = 16
 PROMPT_RECENT_STEPS = 8
 # Original receipt facts a later activation needs; arguments are not stored.
 PROMPT_STEP_FIELDS = (
@@ -165,6 +161,19 @@ class WorkQueries:
         )
 
     @staticmethod
+    def own_scope(
+        source: WorkSource, scope_fields: tuple[str, ...] = SOURCE_SCOPE_FIELDS
+    ) -> list[ColumnElement[bool]]:
+        """Works whose stored authority is this caller's own."""
+        return [
+            same_person_condition(source_scope_column(key), value)
+            if key == "actor_person_id" and value
+            else source_scope_column(key).is_(value)
+            for key, value in source.scope().items()
+            if key in scope_fields
+        ]
+
+    @staticmethod
     def _query(
         lease: WorkLease,
         source: WorkSource,
@@ -222,13 +231,7 @@ class WorkQueries:
                     CanonicalConversationModel.generation == lease.generation,
                 )
                 .exists(),
-                *(
-                    same_person_condition(source_scope_column(key), value)
-                    if key == "actor_person_id" and value
-                    else source_scope_column(key).is_(value)
-                    for key, value in source.scope().items()
-                    if key in scope_fields
-                ),
+                *WorkQueries.own_scope(source, scope_fields),
             )
         if local and lease.work_id:
             query = query.where(work.c.id.in_(descendants(lease.work_id, include_self=True)))
@@ -394,9 +397,6 @@ class WorkQueries:
             func.substr(work.c.goal, 1, PROMPT_GOAL_CHARACTERS).label("goal_excerpt"),
             (func.length(work.c.goal) <= PROMPT_GOAL_CHARACTERS).label("goal_complete"),
             work.c.state,
-            func.substr(
-                query.selected_columns.creator_display_name, 1, PROMPT_CREATOR_CHARACTERS
-            ).label("creator_display_name"),
         )
 
     async def handling(
@@ -525,25 +525,6 @@ class WorkQueries:
             }
             for step in steps
         ]
-
-    async def available(self, lease: WorkLease, source: WorkSource) -> list[dict[str, Any]]:
-        """Only current scoped resumable work facts belong in the per-turn view."""
-        query = (
-            self._prompt_query(lease, source)
-            .add_columns(
-                select(waits.c.id)
-                .where(waits.c.work_id == work.c.id, waits.c.status == "active")
-                .exists()
-                .label("has_wait")
-            )
-            .where(OPEN_WORK)
-            .order_by(work.c.created, work.c.id)
-            .limit(PROMPT_AVAILABLE_LIMIT)
-        )
-        async with self.repository.database.read_session() as session:
-            items = [dict(row) for row in (await session.execute(query)).mappings().all()]
-            await self._name_requests(session, lease, source, items)
-        return items
 
     async def recent(self, lease: WorkLease, source: WorkSource) -> dict[str, Any]:
         """Latest goal and latest steps share one snapshot and authorization.
