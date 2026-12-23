@@ -44,7 +44,7 @@ from tests.integration.test_work_note_read_check_e2e import forget_unrelated
 from tests.support.runtime_execution import make_child_executor
 from tests.support.work_deployment import redeploy
 
-from yuki.domain.messages import InboundMessage, ScopeType, SenderIdentity
+from yuki.domain.messages import InboundMessage, MessageMention, ScopeType, SenderIdentity
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_control import WorkControl
@@ -138,7 +138,20 @@ async def group_message(room: Room, words: str, key: str, account: str = "10001"
             event_type="message:test",
             scope_type=ScopeType.GROUP,
             sender=SenderIdentity(account, nickname=name),
-            text=words,
+            # Someone who types nothing still sends the native @.
+            text=words or "[提及Agent]",
+            mentions=()
+            if words
+            else (
+                MessageMention(
+                    kind="yuki",
+                    segment_index=0,
+                    text_start=0,
+                    text_end=len("[提及Agent]"),
+                    target_user_id="80001",
+                ),
+            ),
+            segments=() if words else ({"type": "at", "data": {"qq": "80001"}},),
             bot_user_id="80001",
             group_id="20001",
             mentions_bot=True,
