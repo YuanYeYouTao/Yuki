@@ -22,6 +22,7 @@ from yuki import __version__
 from yuki.admin.config_files import ConfigFileError, read_model_bundle
 from yuki.admin.platform_files import empty_platform, load_platforms
 from yuki.config import Settings
+from yuki.deployment_setup.connection_check import ConnectionFacts
 from yuki.deployment_setup.service import (
     EnvironmentDocument,
     PlatformChange,
@@ -30,6 +31,7 @@ from yuki.deployment_setup.service import (
     SetupValidationError,
     apply_pending_plugins,
     build_model_profiles,
+    check_main_model,
     commit_configuration,
     compose_profiles_with_features,
     disable_snowluma,
@@ -37,9 +39,9 @@ from yuki.deployment_setup.service import (
     initialize_soul,
     load_plugin_setup_states,
     main_protocol,
+    main_provider_for,
     migrate_platform_credentials,
     model_profiles_use_flash,
-    model_search_available,
     prepare_operator_configuration,
     prepare_platforms,
     require_migrated_model_profiles,
@@ -51,7 +53,11 @@ from yuki.deployment_setup.service import (
 )
 from yuki.deployment_setup.terminal import BackRequested, QuitRequested, TerminalUI
 from yuki.http_environment import load_http_environment
-from yuki.model_runtime.provider_presets import PROVIDER_PRESETS, provider_presets
+from yuki.model_runtime.provider_presets import (
+    PROVIDER_PRESETS,
+    ProviderPreset,
+    provider_presets,
+)
 from yuki.plugin_host.discovery import PluginDiscovery
 from yuki.web.models import WebMode
 from yuki_plugin_sdk.api import PLUGIN_API_VERSION
@@ -379,43 +385,39 @@ def _run_page_state_machine(
             )
 
 
+def _preset_choices() -> dict[str, ProviderPreset]:
+    """The same list Yuki Desktop shows, each under a name that can also be typed."""
+    choices: dict[str, ProviderPreset] = {}
+    for preset in PROVIDER_PRESETS:
+        name = preset.provider
+        if name in choices:
+            name = f"{name}/{preset.protocol}"
+        number = 2
+        while name in choices:
+            name = f"{preset.provider}/{number}"
+            number += 1
+        choices[name] = preset
+    return choices
+
+
 def _page_basic(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:
     del paths
     environment = draft.environment
     if not draft.initial:
         ui.info("模型连接与任务路由请编辑模型配置文件，再通过 admin model apply 应用。")
         return
-    draft.protocol = ui.choose(
-        "主模型接入类型",
-        (
-            ("chat_completions", "OpenAI-compatible Chat Completions"),
-            ("responses", "Responses API"),
-            ("anthropic_messages", "Claude 原生 Messages"),
-            ("gemini", "Gemini 原生 GenerateContent"),
-        ),
-        default=draft.protocol,
+    presets = _preset_choices()
+    existing = environment.get("LLM_PROVIDER", "openai")
+    chosen = ui.choose(
+        "主模型服务",
+        tuple((name, preset.display_name) for name, preset in presets.items()),
+        default=existing if existing in presets else "openai",
     )
-    default_provider = {
-        "responses": "deepseek",
-        "chat_completions": "openai_compatible",
-        "anthropic_messages": "anthropic",
-        "gemini": "gemini",
-    }[draft.protocol]
-    presets = {}
-    for preset in PROVIDER_PRESETS:
-        if preset.protocol == draft.protocol and preset.provider not in presets:
-            presets[preset.provider] = preset
-    existing = environment.get("LLM_PROVIDER", default_provider)
-    if draft.protocol in {"responses", "chat_completions"}:
-        environment["LLM_PROVIDER"] = ui.choose(
-            "主模型供应商",
-            tuple((value, presets[value].display_name) for value in sorted(presets)),
-            default=existing if existing in presets else default_provider,
-        )
-    else:
-        environment["LLM_PROVIDER"] = default_provider
-    ui.info("主模型需支持 Function Calling；原生搜索取决于供应商与模型能力。")
-    selected = presets[environment["LLM_PROVIDER"]]
+    selected = presets[chosen]
+    draft.protocol = selected.protocol
+    environment["LLM_PROVIDER"] = selected.provider
+    ui.info("主模型需支持 Function Calling。看图、联网搜索、按意思检索记忆和听语音沿用这把密钥，")
+    ui.info("写入前用几个极小的请求确认服务支持哪些，不必逐项配置。")
     base_url = _real_value(environment.get("LLM_BASE_URL", ""))
     environment["LLM_BASE_URL"] = ui.ask(
         "主模型 Base URL",
@@ -474,11 +476,13 @@ def _page_flash(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:
 def _page_embedding(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:
     del paths
     environment = draft.environment
-    ui.info("Embedding 让记忆按意思检索；不启用时按文字检索，夜间整理和人物画像照常。")
-    ui.info("启用后必须填写 API Key；向导只检查是否填写，不会联网验证凭据。")
+    ui.info("Embedding 让记忆按意思检索。主模型的服务商提供时自动接上，这里不必启用；")
+    ui.info("没有时按文字检索，夜间整理和人物画像照常。只有要用另一家时才在这里填写。")
     enabled = ui.confirm(
-        "启用 Embedding？",
-        default=_as_bool(environment.get("MEMORY_EMBEDDING_ENABLED", "false")),
+        "单独配置 Embedding？",
+        # The template's switch is on without a key; only a saved deployment chose it.
+        default=not draft.initial
+        and _as_bool(environment.get("MEMORY_EMBEDDING_ENABLED", "false")),
     )
     environment["MEMORY_EMBEDDING_ENABLED"] = _bool_text(enabled)
     if not enabled:
@@ -503,20 +507,18 @@ def _page_embedding(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> No
     _require_http_url("Embedding Base URL", environment["MEMORY_EMBEDDING_BASE_URL"])
 
 
-def _page_web(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:  # noqa: C901
+def _page_web(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:
     del paths
     environment = draft.environment
-    ui.info("模型搜索无需 Tavily 密钥；也可以关闭联网或选择 Tavily。模型和服务须支持所选方式。")
-    web_choices = [("disabled", "关闭"), ("tavily", "Tavily")]
-    provider = environment.get("LLM_PROVIDER", "").casefold()
-    model_search = model_search_available(provider, draft.protocol)
-    if model_search:
-        web_choices.insert(1, ("native", "模型搜索（无需 Tavily 密钥）"))
+    ui.info("读网页由 Yuki 自己完成；搜索沿用主模型的密钥另发请求，也可以改用 Tavily。")
+    web_choices = [
+        ("disabled", "关闭"),
+        ("native", "模型搜索与网页读取（无需其他密钥）"),
+        ("tavily", "Tavily"),
+    ]
     current = environment.get("WEB_MODE", "").casefold()
     if current == "both":
         web_choices.append(("both", "保留模型与外部搜索"))
-    if current == "native" and not draft.initial and not model_search:
-        web_choices.insert(1, ("native", "保留已配置模型搜索"))
     if not current:
         current = (
             ("native" if _as_bool(environment["WEB_ENABLED"]) else "disabled")
@@ -530,14 +532,6 @@ def _page_web(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:  #
     environment["WEB_ENABLED"] = _bool_text(web_mode != "disabled")
     if web_mode == "native":
         environment["WEB_SEARCH_BACKEND"] = "model"
-        if provider == "deepseek":
-            ui.info("将生成独立 DeepSeek Messages 搜索连接，共用已填写密钥；主对话仍用原协议。")
-        elif draft.protocol == "gemini":
-            ui.info("Gemini 将使用独立搜索桥，不把 Google Search 和函数声明混入同一个请求。")
-        else:
-            ui.info("将声明 native_web_search；请确认所选模型及接入服务支持原生联网。")
-    elif not model_search and draft.initial:
-        ui.info("此主连接没有可用的默认模型搜索；选择 Tavily 需密钥，或换用支持搜索的模型连接。")
     if web_mode == "tavily":
         environment["WEB_SEARCH_BACKEND"] = "tavily"
         environment["TAVILY_API_KEY"] = _ask_required_secret(
@@ -550,9 +544,9 @@ def _page_web(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:  #
 def _page_vision(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:
     del paths
     environment = draft.environment
-    ui.info("Vision 用于图片理解和部分表情分析，会调用独立视觉模型。")
+    ui.info("主模型能看图时，图片和表情一律由它看，不必启用。只有主模型看不了图才用得上。")
     enabled = ui.confirm(
-        "启用 Vision？",
+        "单独配置 Vision？",
         default=_as_bool(environment.get("VISION_ENABLED", "false")),
     )
     environment["VISION_ENABLED"] = _bool_text(enabled)
@@ -717,7 +711,16 @@ def _review_and_commit(  # noqa: C901, PLR0912
     except ConfigFileError as exc:
         raise SetupValidationError(f"无法读取模型配置（{exc.category}）") from exc
     write_model_profiles = True
+    facts = None
     if initial or saved_profiles is None:
+        ui.info("正在用几个极小的请求确认主模型连接……")
+        facts = check_main_model(
+            draft.environment,
+            protocol=draft.protocol,
+            provider=main_provider_for(draft.protocol, draft.environment.get("LLM_PROVIDER")),
+        )
+        if _as_bool(draft.environment.get("MEMORY_EMBEDDING_ENABLED", "false")):
+            facts = replace(facts, embedding=None)  # The one entered above is used.
         profiles = build_model_profiles(
             main_protocol=draft.protocol,
             flash_enabled=draft.flash_enabled,
@@ -725,6 +728,7 @@ def _review_and_commit(  # noqa: C901, PLR0912
             environment=draft.environment,
             web_mode=WebMode(draft.environment.get("WEB_MODE", "native")),
             search_backend=draft.environment.get("WEB_SEARCH_BACKEND", "model"),
+            facts=facts,
         )
     else:
         write_model_profiles = False
@@ -769,7 +773,15 @@ def _review_and_commit(  # noqa: C901, PLR0912
         ),
     )
     ui.success("Settings、模型路由和本地配置合同有效")
-    ui.warning("API Key 尚未在线验证；本次没有发起任何计费请求")
+    if facts is None:
+        ui.info("主模型连接没有改动，本次没有发起任何计费请求")
+    elif facts.answered:
+        _render_facts(ui, facts, draft.environment)
+    else:
+        ui.warning(
+            f"主模型没有接受请求（{type(facts.problem).__name__}），请核对地址、密钥和模型名。"
+        )
+        ui.warning("仍可继续写入：按完整能力配置，连接恢复后即可使用。")
     ui.info("人格原件：character/SOUL.md；已存在则保留，缺失时在确认后从 config/SOUL.md 初始化。")
     _render_summary(
         ui,
@@ -826,6 +838,18 @@ def _review_and_commit(  # noqa: C901, PLR0912
         "启动后检查沙箱：docker compose exec --user 10001:10001 bot yuki setup environment-check"
     )
     return 0
+
+
+def _render_facts(ui: TerminalUI, facts: ConnectionFacts, environment: dict[str, str]) -> None:
+    ui.success("主模型连接已确认")
+    ui.line(f"看图：{'支持' if facts.image_input else '这个模型不支持'}")
+    if facts.image_input:
+        ui.line(f"看视频：{'直接看原视频' if facts.video_input else '抽取画面来看'}")
+    embedding = facts.embedding is not None or _as_bool(
+        environment.get("MEMORY_EMBEDDING_ENABLED", "false")
+    )
+    ui.line(f"按意思检索记忆：{'已接上' if embedding else '这把密钥没有，按文字检索'}")
+    ui.line(f"听语音：{'已接上' if facts.asr is not None else '这把密钥没有'}")
 
 
 def _select_sections(ui: TerminalUI, draft: _SetupDraft) -> tuple[str, ...]:

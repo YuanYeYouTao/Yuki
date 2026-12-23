@@ -6,12 +6,41 @@ import os
 from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
 
+from yuki.llm.vendor_policy import search_endpoint
 from yuki.web.models import WebMode
 
 
-def normalize_model_search_document(  # noqa: C901, PLR0912
+def _search_profile(
+    profile: dict[str, Any], endpoint: str, found: tuple[str, str]
+) -> dict[str, Any]:
+    """The main connection's key and model, at the address and protocol that search."""
+    search = deepcopy(profile)
+    for field in (
+        "wire_options",
+        "search_mode",
+        "search_connection",
+        "thinking_mode",
+        "reasoning_effort",
+        "reasoning_effort_env",
+    ):
+        search.pop(field, None)
+    protocol, address = found
+    if address != endpoint:
+        search.pop("base_url_env", None)
+        search["base_url"] = address
+    search.update(protocol=protocol, thinking_enabled=False, capabilities=["native_web_search"])
+    return search
+
+
+def _endpoint(profile: dict[str, Any], environment: Mapping[str, str] | None) -> str:
+    if "base_url_env" not in profile:
+        return str(profile.get("base_url", ""))
+    name = profile["base_url_env"]
+    return (environment or {}).get(name) or os.environ.get(name, "")
+
+
+def normalize_model_search_document(  # noqa: C901
     document: dict[str, Any],
     *,
     environment: Mapping[str, str] | None = None,
@@ -20,8 +49,7 @@ def normalize_model_search_document(  # noqa: C901, PLR0912
 ) -> dict[str, Any]:
     """Fill missing search choices without changing explicit connections or protocols.
 
-    Called before catalog validation and persistence, never while dispatching a
-    request. Unknown gateway paths remain explicit operator configuration.
+    Called before catalog validation and persistence, never while dispatching a request.
     """
     result = deepcopy(document)
     backend = result.get("search_backend") or search_backend
@@ -50,72 +78,23 @@ def normalize_model_search_document(  # noqa: C901, PLR0912
             if mode is None:
                 profile["search_mode"] = "bridge"
             continue
+        vendor = profile.get("provider", "").casefold()
+        endpoint = _endpoint(profile, environment)
+        found = search_endpoint(vendor, protocol, endpoint)
+        if found is None:
+            continue
         search_id = profile_id
-        if profile.get("provider", "").casefold() == "deepseek" and protocol in {
-            "chat_completions",
-            "responses",
-        }:
-            endpoint = profile.get("base_url", "")
-            if "base_url_env" in profile:
-                name = profile["base_url_env"]
-                endpoint = (environment or {}).get(name) or os.environ.get(name, "")
-            address = urlsplit(endpoint)
-            # Unknown gateway paths and endpoints that carry credentials (userinfo or a
-            # query) stay explicit operator configuration: nothing of them is copied
-            # into the saved file or a read result.
-            if (
-                address.path.rstrip("/") not in {"", "/v1"}
-                or not address.scheme
-                or not address.netloc
-                or "@" in address.netloc
-                or address.query
-            ):
-                continue
+        if found[0] != protocol:
             search_id = f"{profile_id}_search"
             index = 2
             while search_id in profiles:
                 search_id = f"{profile_id}_search_{index}"
                 index += 1
-            search = deepcopy(profile)
-            for field in (
-                "base_url_env",
-                "wire_options",
-                "search_mode",
-                "search_connection",
-                "thinking_mode",
-                "reasoning_effort",
-                "reasoning_effort_env",
-            ):
-                search.pop(field, None)
-            search.update(
-                protocol="anthropic_messages",
-                base_url=urlunsplit((address.scheme, address.netloc, "/anthropic/v1", "", "")),
-                thinking_enabled=False,
-                capabilities=["native_web_search"],
-            )
-            profiles[search_id] = search
-        elif protocol not in {"gemini", "anthropic_messages", "responses"}:
-            continue
-
-        if mode is None:
-            if protocol == "anthropic_messages":
-                profile["search_mode"] = "native"
-                profile["capabilities"] = list(
-                    dict.fromkeys([*profile.get("capabilities", []), "native_web_search"])
-                )
-                continue
-            # A ChatGPT plan searches in its own request: what OpenAI finds inside the chat
-            # request is gone in the next one, and the model takes its answer for invented.
-            if (
-                protocol == "responses"
-                and search_id == profile_id
-                and not profile.get("oauth_account")
-            ):
-                profile["search_mode"] = "native"
-                profile["capabilities"] = list(
-                    dict.fromkeys([*profile.get("capabilities", []), "native_web_search"])
-                )
-                continue
-            profile["search_mode"] = "bridge"
+            profiles[search_id] = _search_profile(profile, endpoint, found)
+        # Search is its own request: what a vendor finds inside the chat request is gone in
+        # the next one, it takes page reading away, and an address that cannot search would
+        # refuse the chat itself.
         profile["search_connection"] = search_id
+        if mode is None:
+            profile["search_mode"] = "bridge"
     return result

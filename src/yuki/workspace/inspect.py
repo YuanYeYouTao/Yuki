@@ -15,6 +15,7 @@ from yuki.services.native_media import MAX_IMAGE_BYTES, NativeMediaPreparer, nat
 from yuki.services.video_frames import is_video_header
 from yuki.services.vision_service import VisionProcessingError
 from yuki.vision.models import DownloadedMedia
+from yuki.vision.video import VideoWatcher, watched_video
 from yuki.workspace.store import WorkspaceError, WorkspaceStore
 
 
@@ -25,8 +26,10 @@ class WorkspaceInspector:
         preprocessor: ImagePreprocessor,
         *,
         max_prepared_bytes: int = 6_291_456,
+        videos: VideoWatcher | None = None,
     ) -> None:
         self.store = store
+        self.videos = videos
         self.preparer = NativeMediaPreparer(preprocessor, max_bytes=max_prepared_bytes)
         self.slot = asyncio.Semaphore(1)
 
@@ -43,38 +46,33 @@ class WorkspaceInspector:
         if not 1 <= len(question) <= 2000:
             raise WorkspaceError("invalid_inspection_question")
         async with self.slot:
-            if artifact_id is not None:
-                metadata, data = await asyncio.to_thread(
-                    self.store.read_bytes, artifact_id, max_bytes=MAX_IMAGE_BYTES
+            metadata, data, digest = await self._original(artifact_id, file_metadata, data)
+        facts = {k: metadata[k] for k in ("artifact_id", "path", "version") if k in metadata}
+        if self.videos is not None and is_video_header(data):
+            answer = await self.videos.watch(
+                DownloadedMedia(
+                    content=data, content_type=None, content_hash=digest, byte_size=len(data)
+                ),
+                question,
+                max_duration_seconds=runtime.video_max_duration_seconds if runtime else 600,
+            )
+            if answer is not None:
+                return PreparedMediaData(
+                    {**facts, "sha256": digest, **watched_video(question, answer)}, ()
                 )
-                if not metadata["immutable"]:
-                    raise WorkspaceError("inspection_requires_published_artifact")
-            else:
-                if file_metadata is None or data is None:
-                    raise WorkspaceError("workspace_source_missing")
-                metadata = file_metadata
-            assert data is not None
-            digest = hashlib.sha256(data).hexdigest()
-            if len(data) > MAX_IMAGE_BYTES or digest != metadata.get(
-                "sha256", metadata.get("version")
-            ):
-                raise WorkspaceError("workspace_media_invalid")
+        async with self.slot:
             if data.startswith(b"\x1f\x8b"):
-                facts = await asyncio.to_thread(native_sticker_facts, data)
-                if facts is not None:
+                sticker = await asyncio.to_thread(native_sticker_facts, data)
+                if sticker is not None:
                     return PreparedMediaData(
                         {
-                            **{
-                                k: metadata[k]
-                                for k in ("artifact_id", "path", "version")
-                                if k in metadata
-                            },
+                            **facts,
                             "sha256": digest,
                             "question": question,
                             "mode": "sticker_metadata",
                             "format": "TGS",
-                            "width": facts.get("width"),
-                            "height": facts.get("height"),
+                            "width": sticker.get("width"),
+                            "height": sticker.get("height"),
                             "status": "preview_unavailable",
                         },
                         (),
@@ -116,7 +114,7 @@ class WorkspaceInspector:
             )
             return PreparedMediaData(
                 {
-                    **{k: metadata[k] for k in ("artifact_id", "path", "version") if k in metadata},
+                    **facts,
                     "sha256": digest,
                     "question": question,
                     "mode": mode,
@@ -126,6 +124,23 @@ class WorkspaceInspector:
                 },
                 images,
             )
+
+    async def _original(
+        self, artifact_id: str | None, metadata: dict[str, Any] | None, data: bytes | None
+    ) -> tuple[dict[str, Any], bytes, str]:
+        if artifact_id is not None:
+            stored, data = await asyncio.to_thread(
+                self.store.read_bytes, artifact_id, max_bytes=MAX_IMAGE_BYTES
+            )
+            if not stored["immutable"]:
+                raise WorkspaceError("inspection_requires_published_artifact")
+            metadata = stored
+        if metadata is None or data is None:
+            raise WorkspaceError("workspace_source_missing")
+        digest = hashlib.sha256(data).hexdigest()
+        if len(data) > MAX_IMAGE_BYTES or digest != metadata.get("sha256", metadata.get("version")):
+            raise WorkspaceError("workspace_media_invalid")
+        return metadata, data, digest
 
     async def validate_artifact(self, image: ChatImage) -> None:
         def metadata() -> dict[str, Any]:

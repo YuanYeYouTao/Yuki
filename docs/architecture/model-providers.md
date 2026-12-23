@@ -9,11 +9,23 @@ DashScope 默认提供，不要求前端虚构连接。启用时仍需要真实�
 
 同一 v3 `model_profiles.toml` bundle 可包含 `[embedding]`、`[vision]`、`[asr]` 与 `[search]`。
 前三段显式保存 `enabled`、端点、模型和 `api_key_env`；视觉使用现有 Chat Completions 适配，
-ASR 可明确选择 `chat_completions` 或 `audio_transcriptions`，Embedding 使用 DashScope 原生
+ASR 可明确选择 `chat_completions`、`audio_transcriptions`，或 `deepseek`、`minimax`、`xai`、`gemini` 各自的转写接口；Embedding 使用 DashScope 原生
 或 OpenAI 兼容 `/embeddings`。`[search]` 保存 `tavily_api_key_env` 与可选的 `mode`；
 `mode` 使用原有 `disabled/native/tavily/both`，与已有搜索路由共同确定运行方式。
 
 段存在时采用该段，不用旧设置补全；`enabled=false` 明确关闭，不退回另一套连接。
+表情识别与插件看图由声明了 `image_input` 的主模型完成；`[vision]` 只在当前主模型看不了图时使用，关闭它不影响主模型自己看图。
+`video_input` 表示模型能直接看整段视频，安装向导用一段 3 秒的纯色视频确认后写入，也可以手动添加；没有声明时采帧。各协议的写法：
+
+| 协议 | 视频部分 |
+| --- | --- |
+| Chat Completions（千问、Kimi、MiniMax、豆包、智谱等） | `video_url`，Base64 |
+| Responses（MiniMax、豆包、OpenRouter 等） | `input_video`，Base64 |
+| Gemini | `inlineData`，`video/mp4` |
+| Messages（MiniMax；Claude 不收视频） | `type: video`，Base64 |
+| OpenAI Responses（GPT-6.3 Astra） | 文件接口上传后用托管的 `video_read` 读取，回答后立即删除，最迟 1 小时过期 |
+
+ChatGPT 订阅路线只收文字、图片和文件，不要给它声明 `video_input`。千问的视觉模型只看画面、不听声音。
 段缺失的既有部署暂保留旧初始化来源，按升级命令迁移后退出。并发、超时、保留期限等原行为设置
 继续沿现行来源；客户端不另存配置或预设表。密钥同样只进 sidecar 或实际环境来源，不在可读文档
 或接口中回传。Settings 已读取的旧凭据别名在迁移期与进程环境、sidecar 沿同一解析链处理。
@@ -107,12 +119,13 @@ Responses 既能内联搜索，也能作为独立搜索连接；Chat 主 Agent �
 不把 Chat 搜索专用模型或 `web_search_options` 当作通用函数与搜索混用接口。
 安装向导、Admin API / CLI 与配置加载使用共享后端逻辑补齐缺省搜索项。官方 DeepSeek
 Chat / Responses 保留主协议，生成共用原密钥引用的独立 Messages 搜索 Profile；无需 Claude
-账户。Gemini 和 ChatGPT 订阅默认 `bridge` 并沿自身连接独立搜索，Anthropic Messages 默认 `native`。
+账户。其余连接也都默认 `bridge`：Gemini、Anthropic Messages 与 Responses 沿自身连接搜索，Chat Completions 生成同一主机、
+同一密钥的 Responses 搜索 Profile，见[供应商对照](../deepseek-search-bridge.md#选择连接)。
 显式搜索项不被这些默认覆盖。DeepSeek 的 Responses 内联原生搜索仍未验证，不自动开放。
 默认独立搜索连接绑定到对应主 Profile，聊天和插件路由使用不同模型时各用自己的搜索模型与凭据。
 旧 `deepseek_anthropic` 部署由升级 reader 保留原地址、模型与密钥来源。
 自定义网关保留实际 endpoint 和凭据，不按供应商名称将 key 发往另一服务；不确定的搜索
-路径由用户显式配置。普通 Chat 没有模型搜索默认映射时，搜索不可用，不要求 Tavily key
+路径由用户显式配置。供应商没有搜索接口时，搜索不可用，不要求 Tavily key
 才能启动 Bot；明确配置的无效搜索连接仍返回真实配置错误。
 
 真实搜索来源只来自上游结构化证据：Gemini 的
@@ -155,8 +168,9 @@ Tavily Extract，也不要求供应商返回 raw_content。`read_webpage` 明确
 这些字段不写入模型 TOML，已有连接继续保留实际地址和显式协议。
 自定义与 Azure 资源地址留空，由用户填写；本机 Ollama、LM Studio 使用各自默认端口。
 
-`embedding_provider` 与 `embedding_defaults` 给出已经接入的向量协议及其地址，
-`supports_embedding` 由是否有该配置派生。Qwen 聊天兼容地址为
+`embedding_provider` 与 `embedding_defaults` 给出已经接入的向量协议、地址和模型，
+`speech_defaults` 给出同一把密钥可用的转写协议和模型，`supports_embedding` 由是否有该配置派生。
+OpenAI 与 Azure 的首选预设是 Responses：GPT-6 在 Chat Completions 上不接受同时使用工具和推理。Qwen 聊天兼容地址为
 `https://dashscope.aliyuncs.com/compatible-mode/v1`，原生向量地址为
 `https://dashscope.aliyuncs.com/api/v1`，两者不互换。预设不证明任意模型支持向量或其他能力。
 快照的 `task_requirements` 直接沿用任务路由的能力要求，另列向量、独立图片理解、语音和搜索用途；

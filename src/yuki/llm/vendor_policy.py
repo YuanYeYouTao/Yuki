@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Literal
+from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -29,7 +30,49 @@ class ChatWireOptions(BaseModel):
     tool_image_media_resolution: Literal["low", "medium", "high", "ultra_high"] | None = None
 
 
-RESPONSES_VENDORS = frozenset({"openai", "openai_compatible", "deepseek"})
+RESPONSES_VENDORS = frozenset({"openai", "azure_openai", "openai_compatible", "deepseek"})
+# These vendors document no web search that returns its sources in a supported protocol.
+_WITHOUT_SEARCH = frozenset({"groq", "mistral", "siliconflow", "together", "fake"})
+
+
+def search_endpoint(vendor: str, protocol: str, base_url: str) -> tuple[str, str] | None:
+    """The protocol and address where this connection's own key searches the web.
+
+    ``None`` means the vendor offers no search, or that a gateway path does not tell where
+    it is; that stays the operator's explicit configuration.
+    """
+    if protocol in {"gemini", "anthropic_messages"} or (
+        protocol == "responses" and vendor != "deepseek"
+    ):
+        return protocol, base_url
+    address = urlsplit(base_url)
+    if (
+        vendor in _WITHOUT_SEARCH
+        or not address.scheme
+        or not address.netloc
+        # Nothing of an address that carries credentials is copied into a second profile.
+        or "@" in address.netloc
+        or address.query
+    ):
+        return None
+    moved = {
+        "deepseek": (("", "/v1"), "anthropic_messages", "/anthropic/v1"),
+        "zhipu": (("/api/paas/v4",), "responses", "/api/v1"),
+    }.get(vendor)
+    if moved is None:
+        return "responses", base_url
+    known_paths, search_protocol, path = moved
+    if address.path.rstrip("/") not in known_paths:
+        return None
+    return search_protocol, urlunsplit((address.scheme, address.netloc, path, "", ""))
+
+
+def responses_search_tool(vendor: str) -> dict[str, object]:
+    if vendor == "openrouter":
+        return {"type": "openrouter:web_search"}
+    if vendor == "doubao":
+        return {"type": "web_search", "sources": ["doubao"]}
+    return {"type": "web_search"}
 
 
 def wire_options(vendor: str, overrides: ChatWireOptions | None = None) -> ChatWireOptions:  # noqa: C901

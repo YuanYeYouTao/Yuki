@@ -9,12 +9,6 @@ from tests.unit.test_admin_api import command
 
 from yuki.application.lifecycle import LifecycleRegistry
 from yuki.application.modules.web import WebModule
-from yuki.domain.messages import (
-    ChatMessage,
-    ChatRequest,
-    NativeToolDefinition,
-    NativeToolType,
-)
 from yuki.model_runtime.models import ModelProtocol, ModelTask
 from yuki.model_runtime.pool import create_model_provider
 from yuki.model_runtime.profiles import load_model_profile_catalog, model_profile_environment
@@ -169,23 +163,12 @@ async def test_admin_apply_persists_native_defaults_and_dispatches_original_prov
         assert secret not in profiles_path.read_text()
         assert secret not in (await client.get("/admin/v1/models")).text
         assert not sent  # Applying/replaying configuration performs no provider call.
-        if protocol == "anthropic_messages":
-            response = await models.execute(
-                ModelTask.CHAT_AGENT,
-                ChatRequest(
-                    messages=(ChatMessage("user", "actual query"),),
-                    native_tools=(NativeToolDefinition(NativeToolType.WEB_SEARCH),),
-                ),
-            )
-            sources = response.citations
-        else:
-            token = current_web_model_task.set(ModelTask.CHAT_AGENT)
-            try:
-                response = await provider.search(WebSearchRequest("actual query"))
-            finally:
-                current_web_model_task.reset(token)
-            sources = response.sources
-        assert [source.url for source in sources] == ["https://source.example/page"]
+        token = current_web_model_task.set(ModelTask.CHAT_AGENT)
+        try:
+            response = await provider.search(WebSearchRequest("actual query"))
+        finally:
+            current_web_model_task.reset(token)
+        assert [source.url for source in response.sources] == ["https://source.example/page"]
         assert response.provider_request_id == "original-search-response"
         assert response.prompt_tokens == 100 and response.cached_prompt_tokens == 70
         assert response.completion_tokens == 20

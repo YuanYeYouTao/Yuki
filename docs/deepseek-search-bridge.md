@@ -15,11 +15,17 @@
 | 主连接 | 模型搜索默认配置 |
 | --- | --- |
 | 官方 DeepSeek Chat Completions / Responses | 保留主协议，生成 DeepSeek Anthropic Messages 独立搜索连接，共用原密钥引用，无需 Claude 账户 |
-| Gemini GenerateContent | `search_mode="bridge"`，通过自身连接发起独立 Google Search 请求 |
-| Anthropic Messages | `search_mode="native"`，声明该连接的原生搜索工具 |
+| Gemini GenerateContent、Anthropic Messages、Responses（含中转） | `search_mode="bridge"`，沿自身连接另发一次只带搜索工具的请求 |
+| Chat Completions：OpenAI、Azure、xAI、千问、Kimi、MiniMax、豆包、OpenRouter 与自定义中转 | 生成 `<id>_search`，同一地址、密钥和模型，走 Responses |
+| 智谱 Chat Completions | 同上，地址由 `/api/paas/v4` 换成同一主机的 `/api/v1` |
+| Groq、Mistral、硅基流动、Together | 供应商没有带来源的搜索接口，不生成连接；读网页照常 |
 
-自定义网关按实际协议、地址、模型和密钥来源配置。不会根据 Provider 名称将密钥发送到官方服务；
-无法确定的搜索地址应明确配置独立搜索连接；主地址带用户信息（`user:pass@`）或查询串时同样不自动生成，地址里的凭据不会被复制进模型文件或读取结果。普通 Chat 连接没有可用的模型搜索时，搜索如实不可用，
+默认不用 `native`：内联搜索的结果只有当次请求看得到，下一轮就没有了，它还会顶掉读网页的工具；
+地址不支持搜索时，整条聊天请求会一起被拒。分开以后，不支持的地址只让那一次搜索报错。
+豆包需先在火山方舟控制台开通联网内容插件，否则搜索返回 403。
+
+自定义网关沿用自己的地址，不会根据 Provider 名称把密钥发送到官方服务，生成的搜索连接与聊天始终在同一主机。
+DeepSeek 与智谱的聊天地址不是上述已知路径时不猜搜索地址，应明确配置独立搜索连接；主地址带用户信息（`user:pass@`）或查询串时同样不自动生成，地址里的凭据不会被复制进模型文件或读取结果。没有可用的模型搜索时，搜索如实不可用，
 不因缺少无关的 Tavily 密钥阻止 Bot 启动。声明能力及本地配置验证不证明端点真实可用。
 
 可用 `yuki admin model show` 读取现行配置与 revision，修改完整 TOML 后执行
@@ -59,15 +65,15 @@ Tavily 密钥是否存在推断外部搜索。全局 `WEB_MODE=disabled` 仍禁�
 修改供应商名称不会重设已有协议、地址或连接。
 
 独立搜索支持 Gemini GenerateContent、Anthropic Messages 和 Responses。Responses 也可
-在主对话中内联原生搜索，两种用途分开配置。普通 Chat 的标准函数调用本身不提供搜索，
-主 Agent 不因使用某种兼容协议就获得服务端搜索能力。DeepSeek Responses 原生搜索仍未
+在主对话中内联原生搜索，两种用途分开配置。DeepSeek Responses 原生搜索仍未
 经过可用性验证，不自动启用；DeepSeek 搜索由配置生成的或用户手选的 Anthropic 搜索连接执行。
+OpenRouter 的搜索工具名为 `openrouter:web_search`，豆包另带 `sources`，由适配器按供应商写出。
 
 ## 来源、读取与失败
 
 - Gemini 只认 `groundingMetadata.groundingChunks[].web` 的真实 URL/标题。
 - Anthropic 只认与原 `server_tool_use` 配对的 `web_search_tool_result` 及结构化引用。
-- Responses 识别真实 `web_search_call.action.sources` 和引用 annotations。
+- Responses 识别真实 `web_search_call` 的 `action.sources`、智谱的 `result` 和引用 annotations。
 
 模型正文的链接、总结或“已经搜索”不证明来源。没有真实来源或请求失败时直接报错，
 独立模型搜索不会退到 Tavily。显式选择 Tavily 后端才由 Tavily 搜索。

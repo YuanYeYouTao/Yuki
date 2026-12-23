@@ -84,7 +84,7 @@ async def test_audio_original_cache_and_real_asr_transcode_share_one_download(
             database, tmp_path / "cache", resolver, ImagePreprocessor()
         )
         transcript = AsyncMock(return_value="识别后的真实语音")
-        provider = SimpleNamespace(transcribe=transcript, close=AsyncMock())
+        provider = SimpleNamespace(container="mp3", transcribe=transcript, close=AsyncMock())
         asr = ASRService(
             settings=make_settings(database.url, asr_enabled=True).asr,
             provider=provider,
@@ -151,7 +151,7 @@ async def test_known_reply_audio_uses_edited_original_position_instead_of_old_pl
     transcribe = AsyncMock(return_value="真实原件的语音转写")
     asr = ASRService(
         settings=make_settings(database.url, asr_enabled=True).asr,
-        provider=SimpleNamespace(transcribe=transcribe, close=AsyncMock()),
+        provider=SimpleNamespace(container="mp3", transcribe=transcribe, close=AsyncMock()),
         resolver=reader.service.resolver,
     )
     env.harness.processor._asr = asr
@@ -232,7 +232,7 @@ async def test_quoted_voice_reuses_the_original_events_stored_transcript(
     monkeypatch.setattr("yuki.asr.service.prepare_audio", unchanged)
     asr = ASRService(
         settings=make_settings(database.url, asr_enabled=True).asr,
-        provider=SimpleNamespace(transcribe=transcribe, close=AsyncMock()),
+        provider=SimpleNamespace(container="mp3", transcribe=transcribe, close=AsyncMock()),
         resolver=reader.service.resolver,
     )
     env.harness.processor._asr = asr

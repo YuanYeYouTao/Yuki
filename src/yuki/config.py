@@ -197,7 +197,7 @@ class Settings(BaseSettings):
     memory_dream_similarity_threshold: float = Field(default=0.70, ge=-1, le=1)
     memory_dream_max_cluster_size: int = Field(default=6, gt=0)
     memory_dream_max_input_characters: int = Field(default=24_000, gt=0)
-    memory_dream_max_output_tokens: int = Field(default=4096, gt=0)
+    memory_dream_max_output_tokens: int = Field(default=16384, gt=0)
     memory_dream_evidence_per_fact: int = Field(default=2, ge=1)
     memory_dream_evidence_excerpt_characters: int = Field(default=300, gt=0)
     memory_maintenance_enabled: bool = True

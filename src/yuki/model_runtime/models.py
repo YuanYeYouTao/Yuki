@@ -51,6 +51,7 @@ class ModelCapability(StrEnum):
     LONG_CONTEXT = "long_context"
     NATIVE_WEB_SEARCH = "native_web_search"
     IMAGE_INPUT = "image_input"
+    VIDEO_INPUT = "video_input"
     PROMPT_CACHE_BREAKPOINTS = "prompt_cache_breakpoints"
 
 

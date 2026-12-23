@@ -124,6 +124,7 @@ from yuki.time.service import TimeContextService
 from yuki.tool_results.artifacts import ToolArtifactRepository
 from yuki.tool_results.recorder import ToolReceiptRepository
 from yuki.vision.base import VisionProvider
+from yuki.vision.video import VideoWatcher
 from yuki.workspace.inspect import WorkspaceInspector
 from yuki.workspace.service import WorkspaceService
 from yuki.workspace.short_state import ShortState
@@ -257,6 +258,7 @@ class ApplicationContainer:
             api_key=model_runtime.clients.api_key_for_alias(self.model_profiles.vision.api_key_env)
             if self.model_profiles.vision
             else "",
+            models=self.models,
         ).build()
 
         self.asr = build_asr(
@@ -289,6 +291,7 @@ class ApplicationContainer:
         self.sandbox_completions = CompletionReceiver(
             self.sandbox_client, self.sandbox_tasks, external_agents=self.external_agents
         )
+        videos = VideoWatcher(self.models)
         self.conversation_media = ConversationMediaService(
             self.database,
             settings.conversation_media_cache_directory,
@@ -296,6 +299,7 @@ class ApplicationContainer:
             media.image_preprocessor,
             gateway_registry=self.gateway_registry,
             max_prepared_bytes=settings.vision_max_prepared_bytes,
+            videos=videos,
         )
         self.workspace_service = WorkspaceService(
             store,
@@ -305,6 +309,7 @@ class ApplicationContainer:
                 store,
                 media.image_preprocessor,
                 max_prepared_bytes=settings.vision_max_prepared_bytes,
+                videos=videos,
             ),
         )
 

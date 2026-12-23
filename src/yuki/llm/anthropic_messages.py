@@ -109,13 +109,20 @@ class AnthropicMessagesProvider(JSONHTTPProvider):
     def _message(self, message: ChatMessage) -> dict[str, Any]:
         if message.response_item is not None:
             raise LLMInvalidRequestError("opaque history requires its original protocol")
-        blocks: list[dict[str, Any]] = []
+        # Claude takes no video; vendors with this protocol, such as MiniMax, do.
+        blocks: list[dict[str, Any]] = [
+            {
+                "type": "video",
+                "source": {"type": "base64", "media_type": "video/mp4", "data": video.base64},
+            }
+            for video in message.videos
+        ]
         if message.content:
             blocks.append({"type": "text", "text": message.content})
         if message.images:
             if message.role != "user":
                 raise LLMInvalidRequestError("images must be attached to a user message")
-            for image in message.images:
+            for image in message.pictures:
                 prefix, data = image.data_url.split(",", 1)
                 blocks.append(
                     {

@@ -10,6 +10,8 @@ from yuki.deployment_setup import service
 from yuki.deployment_setup.desktop import DesktopConfiguration, configure
 from yuki.deployment_setup.service import EnvironmentDocument, SetupPaths
 
+pytestmark = pytest.mark.usefixtures("no_vendor_is_asked")
+
 
 def test_desktop_setup_prepares_app_only_without_platform_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -45,19 +47,20 @@ def test_desktop_setup_prepares_app_only_without_platform_credentials(
 
 # A one-click install gets what Yuki can do, not a reduced one. Failure cases, written first:
 #   D1  scheduled tasks and Yuki's own subtasks are switched off in the new installation;
-#   D2  a vendor that can search is saved with web search disabled;
-#   D3  a relay or an unknown vendor is declared searchable, and every chat request is refused;
+#   D2  search and page reading are saved as disabled;
+#   D3  a relay or an unknown vendor searches inside the chat request and refuses all of it;
 #   D4  the search connection fails catalog validation or needs a key the user never entered.
 @pytest.mark.parametrize(
     "provider,protocol,base_url,search",
     [
         ("deepseek", "chat_completions", "https://api.deepseek.com/v1", "bridge"),
         ("gemini", "gemini", "https://generativelanguage.googleapis.com/v1beta", "bridge"),
-        ("anthropic", "anthropic_messages", "https://api.anthropic.com/v1/", "native"),
-        ("anthropic", "anthropic_messages", "https://relay.example/v1", None),
-        ("openai", "responses", "https://relay.example/v1", None),
-        ("qwen", "chat_completions", "https://dashscope.aliyuncs.com/compatible-mode/v1", None),
-        (None, "chat_completions", "http://host.docker.internal:12345/v1", None),
+        ("anthropic", "anthropic_messages", "https://api.anthropic.com/v1/", "bridge"),
+        ("anthropic", "anthropic_messages", "https://relay.example/v1", "bridge"),
+        ("openai", "responses", "https://relay.example/v1", "bridge"),
+        ("qwen", "chat_completions", "https://dashscope.aliyuncs.com/compatible-mode/v1", "bridge"),
+        (None, "chat_completions", "http://host.docker.internal:12345/v1", "bridge"),
+        ("groq", "chat_completions", "https://api.groq.com/openai/v1", None),
     ],
 )
 def test_desktop_setup_installs_the_full_yuki(
@@ -86,7 +89,7 @@ def test_desktop_setup_installs_the_full_yuki(
     )
     environment = EnvironmentDocument.load(paths).values()
     assert environment["AUTOMATION_ENABLED"] == environment["SUBAGENTS_ENABLED"] == "true"
-    assert environment["WEB_MODE"] == ("native" if search else "disabled")
+    assert environment["WEB_MODE"] == "native"
     main = tomllib.loads(paths.model_profiles.read_text("utf-8"))["profiles"]["primary_agent"]
     assert main.get("search_mode") == search
 

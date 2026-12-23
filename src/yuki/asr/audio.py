@@ -31,11 +31,14 @@ async def _run(*args: str) -> bytes:
             await process.wait()
 
 
-async def prepare_audio(content: bytes, *, max_duration_seconds: int) -> bytes:
-    """Transcode to mono MP3; QQ SILK is converted by get_record before this step."""
+async def prepare_audio(
+    content: bytes, *, max_duration_seconds: int, container: str = "mp3"
+) -> bytes:
+    """Transcode to mono 16 kHz; QQ SILK is converted by get_record before this step."""
+    codec = ("pcm_s16le",) if container == "wav" else ("libmp3lame", "-b:a", "64k")
     async with media_directory("yuki-asr-") as directory:
         source = directory / "input.audio"
-        output = directory / "output.mp3"
+        output = directory / f"output.{container}"
         await media_io(source.write_bytes, content)
         input_options = (
             "-v",
@@ -90,9 +93,7 @@ async def prepare_audio(content: bytes, *, max_duration_seconds: int) -> bytes:
             "-ar",
             "16000",
             "-c:a",
-            "libmp3lame",
-            "-b:a",
-            "64k",
+            *codec,
             "-threads",
             "1",
             "-fs",

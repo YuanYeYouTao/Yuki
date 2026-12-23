@@ -62,6 +62,8 @@ def load_real_models(source: Path):
 class ControlledASR:
     """Replace only the paid provider; resolution, decoding and persistence stay real."""
 
+    container = "mp3"
+
     def __init__(self):
         self.started = asyncio.Event()
         self.release = asyncio.Event()

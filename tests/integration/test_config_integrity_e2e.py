@@ -283,6 +283,10 @@ async def test_admin_accepts_exactly_what_the_environment_accepts(database, tmp_
     )
 
 
+@pytest.fixture(autouse=True)
+def _setup_asks_no_vendor(no_vendor_is_asked: None) -> None: ...
+
+
 def _deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SetupPaths:
     root = tmp_path / "deployment"
     (root / "config").mkdir(parents=True)
@@ -293,8 +297,7 @@ def _deployment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SetupPaths:
     first = iter(
         (
             "12345",
-            "responses",
-            "deepseek",
+            "deepseek/responses",
             "https://api.deepseek.com/v1",
             "deepseek-main",
             "n",

@@ -23,7 +23,7 @@ from yuki.model_runtime.models import (
     OAuthAccount,
     StructuredOutputMode,
 )
-from yuki.model_runtime.provider_presets import EmbeddingDefaults
+from yuki.model_runtime.provider_presets import EmbeddingDefaults, SpeechDefaults
 
 
 @with_config(ConfigDict(extra="forbid"))
@@ -98,6 +98,7 @@ class ProviderPresetView(BaseModel):
     docs_url: str
     supports_model_listing: bool
     embedding_defaults: EmbeddingDefaults | None
+    speech_defaults: SpeechDefaults | None
     embedding_provider: Literal["qwen_dashscope", "openai_compatible"] | None
     supports_embedding: bool
 

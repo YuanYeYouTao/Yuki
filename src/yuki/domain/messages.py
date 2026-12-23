@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from base64 import b64encode
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -395,6 +396,9 @@ class LocalDeliveryReceipt:
     event_id: int
 
 
+_MP4_PREFIX = "data:video/mp4;base64,"
+
+
 @dataclass(frozen=True, slots=True)
 class ChatImage:
     """Ephemeral, locally validated image; never a remote URL or persisted history."""
@@ -426,6 +430,26 @@ class ChatImage:
             raise ValueError("invalid image source")
 
 
+@dataclass(frozen=True, slots=True)
+class ChatVideo(ChatImage):
+    """A whole MP4 recording, for one request of its own; never part of a chat's history."""
+
+    # Where the vendor keeps it, for one that reads uploaded files only.
+    file_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.data_url.startswith(_MP4_PREFIX):
+            raise ValueError("chat video must be a prepared inline MP4")
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> ChatVideo:
+        return cls(_MP4_PREFIX + b64encode(data).decode())
+
+    @property
+    def base64(self) -> str:
+        return self.data_url.removeprefix(_MP4_PREFIX)
+
+
 @dataclass(frozen=True, slots=True, weakref_slot=True)
 class ChatMessage:
     """A message sent to a chat completion API, including tool-call turns."""
@@ -444,6 +468,14 @@ class ChatMessage:
     # after it untrusted material of this turn. An empty span at the end marks pure state,
     # one at the start pure material, such as the blocks of a Work.
     chat_span: tuple[int, int] | None = field(default=None, compare=False)
+
+    @property
+    def videos(self) -> tuple[ChatVideo, ...]:
+        return tuple(image for image in self.images if isinstance(image, ChatVideo))
+
+    @property
+    def pictures(self) -> tuple[ChatImage, ...]:
+        return tuple(image for image in self.images if not isinstance(image, ChatVideo))
 
 
 @dataclass(frozen=True, slots=True)

@@ -548,14 +548,14 @@ class TaskModelExecutor:
             required.add(ModelCapability.STRUCTURED_OUTPUT)
         if request.native_tools:
             required.add(ModelCapability.NATIVE_WEB_SEARCH)
-        if any(
-            message.images
-            for message in (
-                *request.messages,
-                *(item for item in request.continuation_items if isinstance(item, ChatMessage)),
-            )
+        for message in (
+            *request.messages,
+            *(item for item in request.continuation_items if isinstance(item, ChatMessage)),
         ):
-            required.add(ModelCapability.IMAGE_INPUT)
+            if message.pictures:
+                required.add(ModelCapability.IMAGE_INPUT)
+            if message.videos:
+                required.add(ModelCapability.VIDEO_INPUT)
         router, pool = self._runtime()
         route = router.catalog.routes[task]
         continuations = (

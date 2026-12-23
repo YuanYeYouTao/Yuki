@@ -21,7 +21,13 @@ from yuki.domain.messages import (
     NativeToolType,
     ResponseCitation,
 )
-from yuki.llm.base import LLMError, LLMProvider, LLMTimeoutError, LLMUnavailableError
+from yuki.llm.base import (
+    LLMAuthenticationError,
+    LLMError,
+    LLMProvider,
+    LLMTimeoutError,
+    LLMUnavailableError,
+)
 from yuki.model_runtime.dispatch_guard import check_model_dispatch
 from yuki.model_runtime.models import ModelProfile
 from yuki.model_runtime.repository import ModelInvocationRepository
@@ -147,6 +153,11 @@ class NativeSearchBridge:
                 if isinstance(exc, (LLMTimeoutError, LLMUnavailableError)):
                     raise WebSearchError(
                         "search_upstream_unavailable", "搜索上游暂时不可用或超时，本次没有结果"
+                    ) from exc
+                if isinstance(exc, LLMAuthenticationError):
+                    raise WebSearchError(
+                        "authentication_failed",
+                        "模型服务拒绝了搜索请求：密钥无效，或账号没有开通联网搜索",
                     ) from exc
                 raise WebSearchError("search_failed", "原生搜索请求失败") from exc
             except Exception as exc:

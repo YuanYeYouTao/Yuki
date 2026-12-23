@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from yuki.application.lifecycle import LifecycleRegistry
 from yuki.media.resolver import MediaResolver
 from yuki.model_runtime.connections import VisionConnection
+from yuki.model_runtime.executor import ModelExecutor
 from yuki.persistence.repositories import MediaAnalysisRepository
 from yuki.services.image_preprocessor import ImagePreprocessor
 from yuki.services.vision_rate_limit import VisionRateLimiter
@@ -14,15 +15,16 @@ from yuki.services.vision_service import VISION_PROMPT_VERSION, VisionService
 from yuki.settings_domains import VisionSettings
 from yuki.vision.base import VisionProvider
 from yuki.vision.fake import FakeVisionProvider
+from yuki.vision.main_model import MainModelVisionProvider
 from yuki.vision.qwen import QwenVisionProvider
 
 
 @dataclass(frozen=True, slots=True)
 class MediaBundle:
-    provider: VisionProvider | None
+    provider: VisionProvider
     resolver: MediaResolver
     image_preprocessor: ImagePreprocessor
-    vision: VisionService | None
+    vision: VisionService
 
 
 class MediaModule:
@@ -34,6 +36,7 @@ class MediaModule:
         settings: VisionSettings,
         analyses: MediaAnalysisRepository,
         lifecycle: LifecycleRegistry,
+        models: ModelExecutor,
         provider: VisionProvider | None = None,
         connection: VisionConnection | None = None,
         api_key: str = "",
@@ -44,11 +47,13 @@ class MediaModule:
         self._provider = provider
         self._connection = connection
         self._api_key = api_key
+        self._models = models
 
     def build(self) -> MediaBundle:
         settings = self._settings
-        provider = self._provider or self._build_provider(
-            settings, connection=self._connection, api_key=self._api_key
+        provider = self._provider or MainModelVisionProvider(
+            self._models,
+            self._build_provider(settings, connection=self._connection, api_key=self._api_key),
         )
         resolver = MediaResolver(
             max_download_bytes=settings.vision_max_download_bytes,
@@ -61,26 +66,22 @@ class MediaModule:
             max_prepared_bytes=settings.vision_max_prepared_bytes,
             gif_max_frames=settings.vision_gif_max_frames,
         )
-        vision: VisionService | None = None
-        if provider is not None:
-            vision = VisionService(
-                provider=provider,
-                resolver=resolver,
-                preprocessor=preprocessor,
-                analyses=self._analyses,
-                rate_limiter=VisionRateLimiter(),
-                max_prepared_bytes=settings.vision_max_prepared_bytes,
-                global_concurrency=settings.vision_global_concurrency,
-                queue_max_pending=settings.vision_queue_max_pending,
-                queue_timeout_seconds=settings.vision_queue_timeout_seconds,
-                prompt_version=(
-                    f"{VISION_PROMPT_VERSION}-{settings.vision_max_dimension:x}-"
-                    f"{settings.vision_max_pixels:x}-{settings.vision_max_prepared_bytes:x}"
-                ),
-            )
-            self._lifecycle.register("vision", close=vision.close)
-        else:
-            self._lifecycle.register("media_resolver", close=resolver.close)
+        vision = VisionService(
+            provider=provider,
+            resolver=resolver,
+            preprocessor=preprocessor,
+            analyses=self._analyses,
+            rate_limiter=VisionRateLimiter(),
+            max_prepared_bytes=settings.vision_max_prepared_bytes,
+            global_concurrency=settings.vision_global_concurrency,
+            queue_max_pending=settings.vision_queue_max_pending,
+            queue_timeout_seconds=settings.vision_queue_timeout_seconds,
+            prompt_version=(
+                f"{VISION_PROMPT_VERSION}-{settings.vision_max_dimension:x}-"
+                f"{settings.vision_max_pixels:x}-{settings.vision_max_prepared_bytes:x}"
+            ),
+        )
+        self._lifecycle.register("vision", close=vision.close)
         return MediaBundle(provider, resolver, preprocessor, vision)
 
     @staticmethod

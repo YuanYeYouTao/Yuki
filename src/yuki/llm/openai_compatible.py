@@ -70,6 +70,10 @@ class OpenAICompatibleProvider(JSONHTTPProvider):
             if message.role != "user":
                 raise LLMInvalidRequestError("images must be attached to a user message")
             item["content"] = [
+                *(
+                    {"type": "video_url", "video_url": {"url": video.data_url}}
+                    for video in message.videos
+                ),
                 {"type": "text", "text": message.content or ""},
                 *(
                     {
@@ -83,7 +87,7 @@ class OpenAICompatibleProvider(JSONHTTPProvider):
                             ),
                         },
                     }
-                    for image in message.images
+                    for image in message.pictures
                 ),
             ]
         if message.tool_calls:
@@ -161,10 +165,6 @@ class OpenAICompatibleProvider(JSONHTTPProvider):
                     payload["thinking"] = {"type": "enabled"}
                     if self.options.send_reasoning_effort and effort is not None:
                         payload["reasoning_effort"] = effort
-                    elif effort not in {None, "none", "minimal", "low"}:
-                        raise LLMUnsupportedFeatureError(
-                            "this thinking dialect has no effort control"
-                        )
                 case "enable_thinking":
                     payload["enable_thinking"] = True
                     payload["thinking_budget"] = self.options.thinking_budget_tokens
@@ -173,10 +173,7 @@ class OpenAICompatibleProvider(JSONHTTPProvider):
                     if effort is not None:
                         payload["reasoning"]["effort"] = effort
                 case "builtin":
-                    if effort not in {None, "none", "minimal", "low"}:
-                        raise LLMUnsupportedFeatureError(
-                            "this thinking-only model has no effort control"
-                        )
+                    pass  # The model always thinks, at an effort of its own.
                 case _:
                     raise LLMUnsupportedFeatureError("reasoning mode does not match Chat protocol")
         if self.options.reasoning_split:

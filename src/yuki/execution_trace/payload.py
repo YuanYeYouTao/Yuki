@@ -161,9 +161,9 @@ def _copy(value: Any, redactions: list[str], path: str = "$") -> Any:
             )
             media = (
                 key in {"inlineData", "inline_data", "fileData", "file_data", "data_url"}
-                or (key == "image_url")
+                or key in {"image_url", "video_url"}
                 or (
-                    block_type in {"image", "input_image", "input_audio"}
+                    block_type in {"image", "input_image", "input_audio", "video"}
                     and key in {"source", "url", "data", "image_url"}
                 )
             )
