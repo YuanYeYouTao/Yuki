@@ -37,12 +37,12 @@ def read_model_secrets(profile_path: Path) -> tuple[bytes | None, dict[str, str]
     return read_secret_file(model_secrets_path(profile_path))
 
 
-def read_secret_file(path: Path) -> tuple[bytes | None, dict[str, str]]:  # noqa: C901
-    """Require a private regular file; never include key material in errors."""
+def read_private_file(path: Path) -> bytes | None:
+    """Read a private regular file of this process's owner; None when it is absent."""
     try:
         before = path.lstat()
     except FileNotFoundError:
-        return None, {}
+        return None
     except OSError as exc:
         raise ValueError("cannot read model secret file") from exc
     if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
@@ -58,8 +58,19 @@ def read_secret_file(path: Path) -> tuple[bytes | None, dict[str, str]]:  # noqa
             if (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino):
                 raise ValueError("model secret file changed during read")
             raw = stream.read(MAX_SECRET_FILE_BYTES + 1)
-        if len(raw) > MAX_SECRET_FILE_BYTES:
-            raise ValueError("model secret file is too large")
+    except OSError as exc:
+        raise ValueError("cannot read model secret file") from exc
+    if len(raw) > MAX_SECRET_FILE_BYTES:
+        raise ValueError("model secret file is too large")
+    return raw
+
+
+def read_secret_file(path: Path) -> tuple[bytes | None, dict[str, str]]:
+    """Require a private regular file; never include key material in errors."""
+    raw = read_private_file(path)
+    if raw is None:
+        return None, {}
+    try:
         parsed = json.loads(raw)
         if not isinstance(parsed, dict) or set(parsed) != {"version", "keys"}:
             raise ValueError("invalid model secret file")
@@ -79,7 +90,7 @@ def read_secret_file(path: Path) -> tuple[bytes | None, dict[str, str]]:  # noqa
         ):
             raise ValueError("invalid model secret file")
         return raw, keys
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+    except (UnicodeError, json.JSONDecodeError) as exc:
         raise ValueError("cannot read model secret file") from exc
 
 

@@ -57,6 +57,7 @@ from yuki.model_runtime.models import (
     ModelTask,
     StructuredOutputMode,
 )
+from yuki.model_runtime.plan_usage import plan_usage
 from yuki.model_runtime.pool import ModelClientPool
 from yuki.model_runtime.profiles import ModelProfileCatalog
 from yuki.model_runtime.repository import ModelInvocationRepository
@@ -177,17 +178,25 @@ def _serialized_profile(profile: ModelProfile) -> dict[str, Any]:
     """The provider-facing settings of one profile, as fingerprinted for continuations."""
     # Capacity policy and connect timing are not serialized to the provider and
     # must not split a previously submitted prefix when operators tune them.
-    excluded = {"max_input_tokens", "context_window_tokens", "connect_timeout_seconds"}
-    if profile.max_output_tokens_limit is None:
-        excluded.add("max_output_tokens_limit")
-    if profile.wire_options is None:
-        excluded.add("wire_options")
-    if not profile.headers:
-        excluded.add("headers")
-    if profile.search_mode is None:
-        excluded.add("search_mode")
-    if profile.search_connection is None:
-        excluded.add("search_connection")
+    excluded = {
+        "max_input_tokens",
+        "context_window_tokens",
+        "connect_timeout_seconds",
+        "credit_rates",
+    }
+    # An unset optional field keeps the fingerprint it had before the field existed.
+    excluded.update(
+        name
+        for name in (
+            "oauth_account",
+            "max_output_tokens_limit",
+            "wire_options",
+            "headers",
+            "search_mode",
+            "search_connection",
+        )
+        if getattr(profile, name) in (None, "", {})
+    )
     serialized = profile.model_dump(mode="json", exclude=excluded)
     wire_provider = profile.provider.casefold()
     if wire_provider != "fake":
@@ -617,6 +626,11 @@ class TaskModelExecutor:
                     raise refusal
                 hops.append({"profile_id": profile.id, "outcome": skipped})
                 continue
+            if not continuations and (limited := await self._plan_limit(router, profile)):
+                # Only a new chain is held back: one already running on the plan finishes.
+                hops.append({"profile_id": profile.id, "outcome": "skipped_usage_limit"})
+                failure = failure or limited
+                continue
             if physical:
                 # Like a transport retry: another paid attempt of the same logical request.
                 work = current_work_control.get()
@@ -670,8 +684,30 @@ class TaskModelExecutor:
             hops.append({"profile_id": profile.id, "outcome": "success"})
             return response
         assert failure is not None
+        if continuations and len(route.chain) > 1 and isinstance(failure, LLMError):
+            # Only this chain's private state holds the request here. A Work that opens
+            # a new chain may still be answered by the route's other profiles.
+            failure.diagnostics = {**failure.diagnostics, "new_chain_may_switch": True}
         _chain_diagnostics(failure, hops, physical, not_accepted, unknown_usage)
         raise failure
+
+    async def _plan_limit(self, router: ModelRouter, profile: ModelProfile) -> LLMError | None:
+        account = router.catalog.oauth_accounts.get(profile.oauth_account)
+        if account is None or account.weekly_credit_limit is None or self._invocations is None:
+            return None
+        usage = await plan_usage(router.catalog, self._invocations, profile.oauth_account)
+        if not usage.reached:
+            return None
+        return LLMQuotaExhaustedError(
+            "Yuki's weekly limit for this ChatGPT plan account is reached",
+            diagnostics={
+                "reason": "weekly_credit_limit",
+                "oauth_account": profile.oauth_account,
+                "credits": round(usage.credits, 1),
+                "limit": usage.limit,
+                "resets_at": usage.resets_at.isoformat(),
+            },
+        )
 
     @staticmethod
     def _hop_refusal(

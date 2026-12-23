@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import re
+from dataclasses import replace
 from typing import Any
 
-from yuki.domain.messages import ChatRequest
+from yuki.domain.messages import ChatRequest, ResponseCitation, ToolCall
 from yuki.llm.deepseek_responses import DeepSeekResponsesProvider
+
+# After a hosted search the model marks its sources in private-use characters, also inside
+# the arguments of a call, where they may be JSON escapes. The sources arrive on their own.
+_CITATION = re.compile(r"(?:\ue200|\\ue200).*?(?:\ue201|\\ue201)")
 
 
 class OpenAIResponsesProvider(DeepSeekResponsesProvider):
@@ -36,6 +42,17 @@ class OpenAIResponsesProvider(DeepSeekResponsesProvider):
         if request.native_tools:
             payload["include"].append("web_search_call.action.sources")
         return payload
+
+    @classmethod
+    def _parse_message(cls, item: dict[str, Any]) -> tuple[str, tuple[ResponseCitation, ...]]:
+        text, citations = super()._parse_message(item)
+        return _CITATION.sub("", text), citations
+
+    @staticmethod
+    def _parse_function_call(item: dict[str, Any]) -> ToolCall:
+        call = DeepSeekResponsesProvider._parse_function_call(item)
+        arguments = _CITATION.sub("", call.function.arguments)
+        return replace(call, function=replace(call.function, arguments=arguments))
 
 
 class OpenAICompatibleResponsesProvider(OpenAIResponsesProvider):

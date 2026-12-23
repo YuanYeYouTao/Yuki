@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, replace
 from typing import Any, Literal
 
 from yuki.llm.vendor_policy import RESPONSES_VENDORS
+from yuki.model_runtime.models import CHATGPT_PLAN_BASE_URL
 from yuki.model_runtime.profiles import _DEFAULT_REQUIREMENTS
 
 
@@ -27,6 +28,44 @@ class ProviderPreset:
     docs_url: str
     supports_model_listing: bool
     embedding_defaults: EmbeddingDefaults | None = None
+
+
+# OpenAI's published credits per million input, cached input and output tokens (2026-12).
+_CHATGPT_PLAN_RATES = {
+    "gpt-6.3-astra": (200, 10, 1000),
+    "gpt-6.2-sol": (50, 2.5, 250),
+    "gpt-6.1-terra": (25, 1.25, 125),
+    "gpt-6-luna": (2.5, 0.25, 12.5),
+}
+
+
+def chatgpt_plan_profiles() -> list[dict[str, Any]]:
+    """Ready profiles for a ChatGPT plan account; the caller adds ``oauth_account``.
+
+    Which of them an account may use is the account's own model list, not this table.
+    """
+    return [
+        {
+            "provider": "openai",
+            "protocol": "responses",
+            "base_url": CHATGPT_PLAN_BASE_URL,
+            "model": model,
+            "credit_rates": {"input": incoming, "cached_input": cached, "output": output},
+            "timeout_seconds": 600.0,
+            "max_retries": 2,
+            "default_temperature": 0.7,
+            "default_max_output_tokens": 32768,
+            "reasoning_effort": "medium",
+            "capabilities": [
+                "tools",
+                "structured_output",
+                "reasoning",
+                "image_input",
+                "long_context",
+            ],
+        }
+        for model, (incoming, cached, output) in _CHATGPT_PLAN_RATES.items()
+    ]
 
 
 _CHAT_PRESETS = (

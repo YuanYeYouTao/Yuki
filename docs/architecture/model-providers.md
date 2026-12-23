@@ -247,6 +247,93 @@ OpenAI／兼容 Responses 的函数工具显式发送 `strict: false`，保留�
 schema 校验与授权，不将空设备号改路由到沙箱；原生工具不添加函数专属字段。
 DeepSeek Responses 与其他协议保留各自的声明方式。
 
+## ChatGPT 订阅连接
+
+一个 Responses Profile 可以用 ChatGPT 订阅代替 API Key，走 OpenAI 的 Sign in with ChatGPT。
+Yuki 自己登记、自己登录，不读取 Codex 或其他工具的凭据：
+
+```toml
+[oauth_accounts.main]
+weekly_credit_limit = 1500     # 可选；不写就不限制
+week_starts_on = "mon"         # 可选：mon…sun，默认 mon
+week_starts_at = "00:00"       # 可选，默认 00:00
+timezone = "Asia/Shanghai"     # 可选，默认 Asia/Shanghai
+
+[profiles.chatgpt_astra]
+provider = "openai"
+protocol = "responses"
+base_url = "https://api.openai.com/v1"
+oauth_account = "main"
+model = "gpt-6.3-astra"
+credit_rates = { input = 200, cached_input = 10, output = 1000 }  # 每百万 token 的 credits
+# 其余字段与普通 Profile 相同
+
+[routes]
+chat_agent = "chatgpt_astra"
+
+[fallbacks]
+chat_agent = ["backup"]
+```
+
+- `oauth_account` 只允许 `openai`、`responses` 与上面这个地址，且不能同时写 `api_key_env`：
+  令牌只会发给 OpenAI。能选哪些模型以账户返回的目录为准：`POST /models/discover` 传
+  `{"oauth_account": "main"}`，建 Profile 之前就能查。
+- 模型快照的 `plan_profiles` 是现成的订阅 Profile（含 OpenAI 公布的 credits 费率），只差 `oauth_account`；
+  Desktop 用它建 Profile。费率变了改 `model_runtime/provider_presets.py`，已保存的 Profile 按自己的 `credit_rates` 计算。
+- 登录有两个入口。Yuki Desktop 的「设置 → 模型 → 连接 → ChatGPT 订阅」自己接住浏览器的回调，不用粘贴，
+  并一起设好模型、备用和上限。命令行用 `yuki admin model oauth login`：打印授权地址，再粘贴浏览器最后停下的 `127.0.0.1` 网址。
+  那个页面打不开是正常的，Bot 不监听这个端口，所以它在容器或另一台机器上也能登录。
+  核验 state、PKCE、ID token 签名与声明，并确认授予了 `chatgpt.tokens.use.direct` 后才保存。
+- 令牌存在模型文件同目录的 `model_oauth_accounts.json`（仅本人可读，原子替换），不进 TOML、数据库、
+  bundle revision 或 Profile revision：续期不会拆开正在运行的请求链。并发请求和其他 Yuki 进程共用
+  一次续期；请求被取消时，已换到的新令牌仍会保存。续期进入终态才标记为需要重新登录，网络故障不清除凭据。
+- [适配器](../../src/yuki/llm/chatgpt_plan.py)只在订阅路线上改请求：`stream=true`，不发 `max_output_tokens`，
+  函数工具放进名为 `yuki` 的 namespace，`system` 项改为 `developer`，不用 `instructions`；
+  同一轮的消息顺序见[下文](#订阅路线的缓存顺序)。事件流整体收完再解析，
+  没有终止事件就是结果未知，不重发、不切换。派发前的 401 续期一次并重发一次。
+- 原生搜索（`native_tools = ["web_search"]`）可用。搜索后终止事件不列输出，以流里已完成的项为准；
+  模型写进正文和工具参数的私有引用标记会去掉，来源仍由 `citations` 提供。所有 OpenAI Responses 连接都这样处理。
+- 额度用完（`subscription_sharing_usage_limit_exceeded` 等）归为 `LLMQuotaExhaustedError`。它也可能在流里到达：
+  还没有任何输出和用量时按未受理处理，可以切换；已有输出或用量就不切换，避免买两次。
+
+### 订阅路线的缓存顺序
+
+OpenAI 不像 DeepSeek 那样复用任意公共前缀。[官方说明](https://developers.openai.com/api/docs/guides/prompt-caching)
+与 2026-12-23 在订阅路线上的实测一致：
+
+- 只在 `session-id` 请求头相同的请求之间查找；`prompt_cache_key` 和显式断点在这条路线上不起作用。
+  所以整个账户用同一个固定值，各会话和各 Work 共用系统提示。
+- 每个请求只存一个前缀，止于最后一条 user 消息或一组工具结果的末尾；后面的请求只在自己最近 21 个这样的位置里找。
+  assistant 消息和开头之后的 developer 消息不算位置。
+- `instructions` 排在输入之后，永远不命中。
+
+Yuki 的请求不是只追加的：每轮的状态会变，Work 醒来时材料也会变。照通用顺序发送，状态排在当前这句话之前，
+存下的前缀下一轮不会再出现，整段聊天每轮重付。因此适配器只调整本轮的部分，历史原文不动：
+
+```text
+规则（developer） → 聊天历史 → Work 材料（user） → 当前这句话（user） → 它的附件材料（user） → 本轮状态（developer）
+```
+
+- 当前这句话就是下一轮历史里的那一行，前缀正好停在这里。Work 材料放在全部历史之后，聊天轮存下的前缀各个 Work 都能读。
+  Work 自己的首个请求带着私有材料，存不下公共前缀；有附件材料的那一轮也存不下，下一轮用更早的位置。
+- 进 developer 的只有程序写的场景和状态。引用、附件、工具回执和 Work 材料留在 user，不因排在后面而得到规则的权限。
+- 超过 8 条的连续发言合成一条（最后一条除外），免得群里一热闹就把 21 个位置用完；没有回复的那一轮留下的那句话也因此还找得到。
+- 分段依据是 `ChatMessage.chat_span`：本轮组装的消息里，哪一段是以后会重复的那句话。它是和 `cache_breakpoint`
+  同类的提示，不参与比较，存在日志的消息旁边；旧版本读到会忽略。其他连接不读它，请求字节不变。
+
+### 每周用量上限
+
+OpenAI 不提供剩余额度和重置时间，所以上限按 Yuki 自己的 `model_invocations` 计算：同一账户下所有
+Profile 的输入、缓存输入和输出分别乘以 `credit_rates`，从本周起点累加。它不是 OpenAI 的账单，
+也不包含同一账户在 Codex 等别处的用量；OpenAI 侧的应用上限在 ChatGPT 的 Settings → Usage 里设置。
+
+- 周是固定的本地周，不是滚动七天：滚动窗口会让用量一点点回到上限以下，同一会话会来回换模型。
+- 达到上限后只拦新链：链首记为 `skipped_usage_limit`，直接试备用；已经在订阅上跑的链继续跑完，
+  因此实际用量会略微超过上限。没有备用时直接报错，不发请求，诊断带 `resets_at`。
+- 每条新链只查一次，走 `(profile_id, created_at)` 索引，重启不清零。改上限或费率立即生效，不改变 Profile revision。
+- 上游没报告用量的调用单独计数，不当作零。被取消的调用没有记录，不在其中。
+- Desktop 的「ChatGPT 订阅」与 `yuki admin model oauth status` 显示登录状态、本周用量、上限与重置时间。
+
 ## 私有状态与恢复
 
 公共和私有 compact 都使用当前 Main Profile 的超时、输出与思考设置，沿原 system、
@@ -316,6 +403,7 @@ DeepSeek Responses 与其他协议保留各自的声明方式。
   （额度或余额耗尽；2026-11-26 实际回复为 `type=insufficient_quota`、
   `code=credit_balance_exhausted`）是 `LLMQuotaExhaustedError`：充值前等待不会成功，
   Work 直接以该分类码失败、不重排（根 Work 由看门狗按失败 Work 报告），预算与回执沿原事实。
+  ChatGPT 订阅的两个 `…_usage_limit_exceeded` 同样归入此类。例外见[备用链](#显式备用链)的续接请求一条。
 - 402（DeepSeek 余额不足、OpenRouter 额度不足、Gemini 预付额度用尽、Anthropic
   `billing_error`）与 400 等其余 4xx：不可重试；Anthropic 余额过低以 400
   `invalid_request_error` 返回，按请求错误处理。
@@ -384,6 +472,9 @@ Work 对超时和不可用类错误核对失败诊断中的 `physical_request_co
 - 只有不带 ProviderContinuation（`continuation`、消息或 `continuation_items` 里的私有项）的请求走链（新链首请求、结构化任务的每次调用、公共 compact）。
   带续接状态的请求只发给产生它的那个 Profile（必须仍在链内），失败照常失败，不把私有状态发往
   别处；链内跟随由续接状态决定，没有计时、冷却或健康探测。每条新链都先试链首。
+- 续接请求确定未受理、且该用途还配了别的 Profile 时，根 Work 按 2/10/30 秒重排一次激活：它本来就会
+  开一条新的公共链，新链从链首走起，可以落到备用。已执行的工具只作为材料带入，不重跑，预算不重置。
+  子 Work 续的是同一条私有链，重排只会遇到同一个拒绝，仍按失败结束；没有备用时也不重排。
 - 链首（或续接所属 Profile）不满足请求能力或容量时照旧报错，不因此改选别的 Profile；
   只有切换途中的备用跳在缺能力（含原生搜索）或已知容量放不下时记为跳过。
 - 密钥缺失只在该用途配了链时记一行 0 次物理请求的失败调用；未配链时照旧直接报错、不记录。
@@ -406,6 +497,7 @@ revision 与没有备用链时相同。Admin 快照回传 `fallbacks`，Desktop 
 时保留已存链，显式空映射才清除；热保存后
 新请求立即用新链，已 pin 的激活保持原链。`yuki model routes` 显示 `fallback_profile_ids`。
 空链在保存时不写 `[fallbacks]` 段；本功能之前的代码会拒绝含该段的文件，回滚代码前须先删掉该段。
+`[oauth_accounts]` 与 Profile 的 `oauth_account`、`credit_rates` 同理。
 看门狗对配了链的用途读最近一次成功调用：落在备用上时报告 `component:model_fallback:<task>:<profile>`，
 链首再次成功即清除，不设时间窗。
 

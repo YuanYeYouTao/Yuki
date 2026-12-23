@@ -118,7 +118,11 @@ async def recover_failure(control: WorkControl, exc: BaseException) -> Activatio
         if prior and prior["failure_code"] == failure.code:
             attempts += int(prior["attempts"])
         not_before = 0.0
-        if failure.retryable:
+        # A root Work resumes on a new model chain, which may use the route's fallback.
+        # A child keeps its private chain and would only meet the same refusal again.
+        if failure.retryable or (
+            failure.diagnostics.get("new_chain_may_switch") is True and not control.lease.work_id
+        ):
             reason = ExitReason.RETRY
             delay = (
                 (0.25, 0.75, 1.5)[min(attempts, 3) - 1]

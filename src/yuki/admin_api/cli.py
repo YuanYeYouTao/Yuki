@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import tomllib
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 from yuki.admin_api.client import (
     admin_client,
@@ -157,6 +160,14 @@ def add_admin_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentPar
     setting.add_argument("name")
     setting.add_argument("--from-env", required=True)
     _mutation(setting)
+    oauth = model.add_parser("oauth", help="用 ChatGPT 订阅登录、查看用量或退出")
+    oauth_actions = oauth.add_subparsers(dest="oauth_action", required=True)
+    oauth_actions.add_parser("status", help="登录状态与本周已记录的用量")
+    for action, text in (
+        ("login", "打印授权地址，再粘贴浏览器最后停下的网址"),
+        ("logout", "撤销并删除本机令牌"),
+    ):
+        oauth_actions.add_parser(action, help=text).add_argument("--account", default="main")
     semantic = model.add_parser("semantic").add_subparsers(dest="semantic_action", required=True)
     use = semantic.add_parser("use")
     use.add_argument("--provider", required=True, choices=PROVIDER_IDS)
@@ -178,6 +189,25 @@ def add_admin_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentPar
         state = work.add_parser(action)
         state.add_argument("id")
         _mutation(state)
+
+
+async def _oauth(client: httpx.AsyncClient, args: argparse.Namespace) -> Any:
+    if args.oauth_action == "status":
+        return await read(client, "models/oauth")
+    path = f"/admin/v1/models/oauth/{args.account}"
+    if args.oauth_action == "login":
+        started = await client.post(f"{path}/login")
+        started.raise_for_status()
+        print(started.json()["data"]["authorize_url"])
+        # The browser ends on a loopback address nothing serves; its URL is the answer.
+        callback = await asyncio.to_thread(
+            input, "在浏览器打开上面的地址并同意，然后粘贴地址栏里 127.0.0.1 开头的完整网址："
+        )
+        response = await client.post(f"{path}/complete", json={"callback_url": callback})
+    else:
+        response = await client.post(f"{path}/logout")
+    response.raise_for_status()
+    return response.json()["data"]
 
 
 async def admin_command(settings: Settings, args: argparse.Namespace) -> int:  # noqa: C901, PLR0912
@@ -242,6 +272,8 @@ async def admin_command(settings: Settings, args: argparse.Namespace) -> int:  #
                     request_id=args.request_id,
                     document=document,
                 )
+            elif args.model_action == "oauth":
+                data = await _oauth(client, args)
             elif args.model_action == "semantic":
                 shown = await read(client, "models")
                 try:

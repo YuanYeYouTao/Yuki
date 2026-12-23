@@ -525,6 +525,7 @@ class ApplicationContainer:
             settings,
             self.model_profiles,
             model_executor=self.models,
+            oauth_accounts=model_runtime.accounts,
             web_module=web_module,
             semantic=self.semantic_participation,
         )

@@ -15,6 +15,7 @@ from yuki.model_runtime import (
     ModelTask,
     TaskModelExecutor,
 )
+from yuki.model_runtime.oauth_accounts import OAuthAccounts, oauth_accounts_path
 from yuki.model_runtime.secrets import model_secret_environment, read_model_secrets
 from yuki.persistence.database import Database
 from yuki.persistence.diagnostic_writer import DiagnosticWriter
@@ -28,6 +29,7 @@ class ModelRuntimeBundle:
     invocations: ModelInvocationRepository
     router: ModelRouter
     executor: TaskModelExecutor
+    accounts: OAuthAccounts
     chat_provider: LLMProvider
 
 
@@ -48,7 +50,9 @@ class ModelRuntimeModule:
     def build(self) -> ModelRuntimeBundle:
         settings = self._settings
         profiles = self._profiles
+        accounts = OAuthAccounts(oauth_accounts_path(settings.model_profiles_file))
         clients = ModelClientPool(
+            accounts=accounts,
             secret_overrides={
                 **model_secret_environment(settings),
                 **read_model_secrets(settings.model_profiles_file)[1],
@@ -87,5 +91,6 @@ class ModelRuntimeModule:
             invocations,
             router,
             executor,
+            accounts,
             clients.get(chat_profile),
         )

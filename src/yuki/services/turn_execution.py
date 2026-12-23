@@ -897,12 +897,12 @@ class TurnExecution:
     def _runtime_message(state: dict[str, Any]) -> ChatMessage:
         # Every prepared runtime context carries the absolute time it was prepared at.
         state = {"current_time": runtime_current_time(datetime.now(UTC)), **state}
-        return ChatMessage(
-            role="user",
-            content="\n\n<runtime_context>\n"
+        content = (
+            "\n\n<runtime_context>\n"
             + json.dumps(state, ensure_ascii=False, separators=(",", ":"))
-            + "\n</runtime_context>\n\n",
+            + "\n</runtime_context>\n\n"
         )
+        return ChatMessage("user", content, chat_span=(len(content), len(content)))
 
     async def _finalize_initial_layout(self) -> bool:
         """Freeze Host initialization only after restore/rebase and first steer."""
@@ -932,7 +932,8 @@ class TurnExecution:
         if layout is not None:
             host, fork = layout.split(host, initial)
         host = tuple(
-            replace(message, content="\n\n" + (message.content or "") + "\n\n") for message in host
+            replace(message, content=f"\n\n{message.content or ''}\n\n", chat_span=(0, 0))
+            for message in host
         )
         state = await control.runtime_state() if control is not None else {}
         participation = await self._participation_context(0)

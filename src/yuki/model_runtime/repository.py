@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from sqlalchemy import case, func, insert, literal, or_, select
+from sqlalchemy import and_, case, func, insert, literal, or_, select
 
 from yuki.conversation.correlation import stamp_conversation_correlation
 from yuki.execution_trace.db_models import ExecutionTraceStateModel
@@ -326,6 +326,39 @@ class ModelInvocationRepository:
         async with self._database.read_session() as session:
             profile_id: str | None = await session.scalar(statement)
         return profile_id
+
+    async def token_usage_since(
+        self, profile_ids: Sequence[str], since: datetime
+    ) -> dict[str, tuple[int, int, int, int]]:
+        """Input, cached input and output tokens, and calls that reported no usage.
+
+        One range per profile of ``ix_model_invocations_profile_created``. A call that
+        succeeded after a refused attempt keeps only its total and output, so its input is
+        the difference, at the uncached rate. An explicit refusal consumed nothing.
+        """
+        model = ModelInvocationModel
+        refused = model.error_category.in_(
+            ("LLMQuotaExhaustedError", "LLMRateLimitError", "LLMAuthenticationError")
+        )
+        unreported = and_(model.total_tokens.is_(None), model.physical_request_count > 0)
+        statement = (
+            select(
+                model.profile_id,
+                func.sum(
+                    func.coalesce(
+                        model.prompt_tokens, model.total_tokens - model.completion_tokens, 0
+                    )
+                ),
+                func.sum(func.coalesce(model.cached_prompt_tokens, 0)),
+                func.sum(func.coalesce(model.completion_tokens, 0)),
+                func.sum(case((refused, 0), (unreported, 1), else_=0)),
+            )
+            .where(model.profile_id.in_(profile_ids), model.created_at >= since)
+            .group_by(model.profile_id)
+        )
+        async with self._database.read_session() as session:
+            rows = (await session.execute(statement)).all()
+        return {row[0]: (row[1], row[2], row[3], row[4]) for row in rows}
 
     async def recent_errors(self, *, limit: int) -> tuple[ModelInvocationRecord, ...]:
         if limit <= 0:

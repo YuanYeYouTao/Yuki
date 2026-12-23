@@ -18,7 +18,8 @@ from pydantic import TypeAdapter, ValidationError
 from yuki.config import Settings
 from yuki.model_runtime.connections import CONNECTION_MODELS, SearchConnection
 from yuki.model_runtime.executor import TaskModelExecutor
-from yuki.model_runtime.models import ModelProfile, ModelTask
+from yuki.model_runtime.models import ModelProfile, ModelTask, OAuthAccount
+from yuki.model_runtime.oauth_accounts import OAuthAccounts, oauth_accounts_path
 from yuki.model_runtime.pool import ModelClientPool
 from yuki.model_runtime.profiles import (
     ModelProfileCatalog,
@@ -27,7 +28,11 @@ from yuki.model_runtime.profiles import (
     normalize_model_profile_document,
     parse_model_profile_catalog,
 )
-from yuki.model_runtime.provider_presets import provider_presets, task_requirements
+from yuki.model_runtime.provider_presets import (
+    chatgpt_plan_profiles,
+    provider_presets,
+    task_requirements,
+)
 from yuki.model_runtime.secrets import (
     KEY_ALIAS,
     encode_model_secrets,
@@ -125,12 +130,17 @@ class ConfigFileService:
         catalog: ModelProfileCatalog | None = None,
         *,
         model_executor: TaskModelExecutor | None = None,
+        oauth_accounts: OAuthAccounts | None = None,
         web_module: WebModule | None = None,
         semantic: Any = None,
     ) -> None:
         self._settings = settings
         self._catalog = catalog
         self._model_executor = model_executor
+        # Every pool of one process shares the account store that owns the token refresh.
+        self.oauth_accounts = oauth_accounts or OAuthAccounts(
+            oauth_accounts_path(settings.model_profiles_file)
+        )
         self._web_module = web_module
         self._semantic = semantic
         self._lock = asyncio.Lock()
@@ -140,6 +150,11 @@ class ConfigFileService:
             else {}
         )
         self._loaded_connection_identity = self._connection_identity(catalog, loaded_keys)
+
+    @property
+    def catalog(self) -> ModelProfileCatalog | None:
+        """The model configuration this process currently runs with."""
+        return self._catalog
 
     def _connection_identity(
         self, catalog: ModelProfileCatalog | None, keys: Mapping[str, str]
@@ -224,6 +239,7 @@ class ConfigFileService:
             "semantic_valid": True,
             "semantic_providers": provider_catalog(),
             "provider_presets": provider_presets(),
+            "plan_profiles": chatgpt_plan_profiles(),
             "task_requirements": task_requirements(),
             "writable_directory": await asyncio.to_thread(os.access, path.parent, os.W_OK),
         }
@@ -285,6 +301,10 @@ class ConfigFileService:
                     if isinstance(routes.get(task.value), str)
                 },
                 "fallbacks": raw.get("fallbacks", {}),
+                "oauth_accounts": {
+                    label: OAuthAccount.model_validate(account).model_dump(mode="json")
+                    for label, account in raw.get("oauth_accounts", {}).items()
+                },
             }
             semantic_section, semantic_valid = self._semantic_from_raw(loaded)
             if semantic_section is not None:
@@ -401,10 +421,11 @@ class ConfigFileService:
                         previous_secret_bytes,
                         encode_model_secrets(saved_keys),
                     )
-                if "fallbacks" not in document and "fallbacks" in existing:
-                    # An older client does not know the field; only an explicit value
-                    # (an empty mapping clears it) changes the saved chain.
-                    document["fallbacks"] = existing["fallbacks"]
+                for optional in ("fallbacks", "oauth_accounts"):
+                    if optional not in document and optional in existing:
+                        # An older client does not know the field; only an explicit value
+                        # (an empty mapping clears it) changes what is saved.
+                        document[optional] = existing[optional]
                 old_profiles = existing.get("profiles", {})
                 if not isinstance(old_profiles, dict):
                     raise ValueError("invalid previous profiles")
@@ -435,10 +456,11 @@ class ConfigFileService:
                     == self._loaded_connection_identity
                 ):
                     pending_pool = ModelClientPool(
+                        accounts=self.oauth_accounts,
                         secret_overrides={
                             **model_secret_environment(self._settings),
                             **saved_keys,
-                        }
+                        },
                     )
                     try:
                         for profile in pending_catalog.profiles.values():

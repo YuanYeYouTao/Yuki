@@ -61,6 +61,7 @@ operator 角色只作描述，能力逐项声明。operator 不能凭管理权�
 | `POST /plugin-outbox/{id}/retry` | `plugin retry-outbox` | `control.plugin.mutate` |
 | `GET /models`；`POST /models/apply`；`POST /models/secrets` | `admin model show\|apply`、`admin model secret set`、`admin model semantic use` | `control.config.file.content.read\|mutate` |
 | `POST /models/test`；`POST /models/discover` | 保存前或已保存连接的显式探测 | `control.config.file.mutate` |
+| `GET /models/oauth`；`POST /models/oauth/{account}/{login\|complete\|logout}` | `admin model oauth status\|login\|logout`，见[ChatGPT 订阅连接](model-providers.md#chatgpt-订阅连接) | `control.config.file.content.read\|mutate` |
 | `GET /models/stats` | 按明确时间范围、原用途与真实供应商/模型读取调用统计 | `control.config.file.content.read` |
 | `GET /platforms`；`POST /platforms/apply` | Yuki Desktop「设置 → 平台」，见[聊天平台凭据](#聊天平台凭据) | `control.config.file.content.read\|mutate` |
 | `GET /character`；`PATCH /character` | `admin character show\|update` | `control.character.read\|mutate` |
@@ -154,6 +155,9 @@ bundle revision 做比较交换，向导不编辑的 `semantic_observation` 段�
 先把已存的全部重启覆盖连同这次改动叠到环境上，按下次启动的完整 Settings 校验，不通过就拒绝，
 不写入。这次校验在写事务内只读一次覆盖行并在内存里完成，不读 SOUL 文件。环境后来变化导致已存
 覆盖不再成立时，启动失败并在错误里点名出问题的覆盖键，不回显值。
+ChatGPT 订阅的令牌在同目录的 `model_oauth_accounts.json`，由 Bot 自己续期，不参与 bundle revision；
+登录接口只返回授权地址、状态与用量，不返回令牌、issued client ID 或邮箱。登录与退出不写操作回执：
+授权码和回调只能用一次，重试从 `login` 重新开始。退出时 OpenAI 未确认撤销，返回 `revocation_confirmed=false`。
 配置文件中的 `api_key_env` 必须引用该别名。聊天 Profile 与语义连接都可以引用它。
 读取模型时只返回配置与已配置状态，响应、审计和 TOML 不包含密钥值。
 `base_url_env`、`model_env`、`reasoning_effort_env` 只返回变量名，读取不返回它们解析出的地址、

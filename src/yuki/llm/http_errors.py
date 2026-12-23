@@ -18,20 +18,22 @@ from yuki.llm.base import (
 )
 
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_.\[\]-]{1,120}\Z")
+# An exhausted quota, credit balance or ChatGPT plan limit: waiting does not help.
+QUOTA_CODES = frozenset(
+    {
+        "insufficient_quota",
+        "subscription_sharing_usage_limit_exceeded",
+        "subscription_sharing_workplace_individual_usage_limit_exceeded",
+    }
+)
 
 
-def check_provider_response(response: httpx.Response) -> None:
-    if response.status_code < 400:
-        return
+def provider_error_details(response: httpx.Response, error: object) -> dict[str, object]:
+    """Bounded identifiers of one provider error; never its message."""
     details: dict[str, object] = {
         "http_status": response.status_code,
         "body_sha256": hashlib.sha256(response.content).hexdigest(),
     }
-    try:
-        body = response.json()
-    except ValueError:
-        body = {}
-    error = body.get("error", {}) if isinstance(body, dict) else {}
     if isinstance(error, dict):
         for key in ("code", "type", "param"):
             value = error.get(key)
@@ -40,6 +42,19 @@ def check_provider_response(response: httpx.Response) -> None:
     request_id = response.headers.get("x-request-id", "")
     if _IDENTIFIER.fullmatch(request_id):
         details["request_id"] = request_id
+    return details
+
+
+def check_provider_response(response: httpx.Response) -> None:
+    if response.status_code < 400:
+        return
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    details = provider_error_details(
+        response, body.get("error") if isinstance(body, dict) else None
+    )
     try:
         delay = float(response.headers.get("retry-after", "0"))
         if 0 < delay <= 86400:
@@ -54,11 +69,9 @@ def check_provider_response(response: httpx.Response) -> None:
         if response.status_code >= 500
         else LLMAuthenticationError
         if response.status_code in {401, 403}
-        # OpenAI answers an exhausted quota or credit balance with 429 and the documented
-        # ``insufficient_quota`` type/code; waiting does not make it succeed.
         else LLMQuotaExhaustedError
         if response.status_code == 429
-        and "insufficient_quota" in (details.get("type"), details.get("code"))
+        and QUOTA_CODES.intersection((details.get("type"), details.get("code")))
         else LLMRateLimitError
         if response.status_code == 429
         else LLMInvalidRequestError

@@ -15,10 +15,12 @@ from yuki.model_runtime.connections import (
     VisionConnection,
 )
 from yuki.model_runtime.models import (
+    CreditRates,
     ModelCapability,
     ModelProtocol,
     ModelSearchMode,
     ModelTask,
+    OAuthAccount,
     StructuredOutputMode,
 )
 from yuki.model_runtime.provider_presets import EmbeddingDefaults
@@ -31,6 +33,8 @@ class ModelProfileDocument(TypedDict, total=False):
     base_url: str
     base_url_env: str
     api_key_env: str
+    oauth_account: str
+    credit_rates: CreditRates | None
     model: str
     model_env: str
     timeout_seconds: float
@@ -75,6 +79,7 @@ class ModelDocument(BaseModel):
     routes: dict[str, str]
     # Ordered fallback profiles per task; returned so a Desktop save keeps them.
     fallbacks: dict[str, list[str]] = Field(default_factory=dict)
+    oauth_accounts: dict[str, OAuthAccount] = Field(default_factory=dict)
     search_backend: Literal["model", "tavily"] | None = None
     search_connection: str | None = None
     semantic_observation: SemanticObservation | None = None
@@ -114,6 +119,8 @@ class _ModelBundleMetadata(BaseModel):
     semantic_valid: bool
     semantic_providers: list[SemanticProviderPreset]
     provider_presets: list[ProviderPresetView]
+    # Ready profiles for a ChatGPT plan account, still without their ``oauth_account``.
+    plan_profiles: list[ModelProfileDocument]
     task_requirements: dict[str, list[ModelCapability]]
     writable_directory: bool
 

@@ -402,8 +402,14 @@ class DeepSeekResponsesProvider(JSONHTTPProvider):
         for part in content:
             if not isinstance(part, dict):
                 continue
-            text = part.get("text")
-            if isinstance(text, str) and part.get("type") in {"output_text", "text", None}:
+            # A refusal is the model's whole answer, in a part of its own.
+            text = part.get("refusal" if part.get("type") == "refusal" else "text")
+            if isinstance(text, str) and part.get("type") in {
+                "output_text",
+                "text",
+                "refusal",
+                None,
+            }:
                 texts.append(text)
             annotations = part.get("annotations")
             if isinstance(annotations, list):

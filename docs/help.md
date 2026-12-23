@@ -61,6 +61,11 @@ API Base URL、模型与任务路由，通过 `yuki admin model apply` 保存。
 新增密钥使用 `yuki admin model secret set`，密钥进入服务器私有文件，不回显。
 连接配置与命令见[管理 API](architecture/admin-api.md)。
 
+用 ChatGPT 订阅代替 API Key：在 Yuki Desktop 打开「设置 → 模型 → 连接」，点「登录 ChatGPT」，
+在浏览器同意后选好模型、备用模型和每周上限。没有 Desktop 时用 `yuki admin model oauth login`
+登录，再自己改模型文件，见
+[ChatGPT 订阅连接](architecture/model-providers.md#chatgpt-订阅连接)。它与你自己的 Codex 共用同一份额度。
+
 语义观察不是聊天模型。`yuki admin model show` 会列出 `jev`、`tencent_jev`、`aliyun_decision` 和 `custom`。用 `yuki admin model semantic use` 选定一条连接；需要新钥匙时加 `--from-env`，连接和钥匙同一次保存。没有语义段时仍使用 `SEMANTIC_PARTICIPATION_API_KEY` 和 `SEMANTIC_PARTICIPATION_MODEL`。省略该段的模型保存会留下原段，提交空段才回到这两个环境变量。模型名和地址按所填的保存，程序不另设版本。保存不请求供应商。
 
 验证一项新连接时：

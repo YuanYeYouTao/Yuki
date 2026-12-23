@@ -89,7 +89,7 @@ async def test_bridge_reader_uses_web_timeout_without_a_model_request(tmp_path, 
     main = profile("main", ModelProtocol.CHAT_COMPLETIONS, search_mode=ModelSearchMode.BRIDGE)
     search = profile("search", ModelProtocol.GEMINI)
     model = FakeLLMProvider(lambda _: ChatResponse(content="unused", latency_seconds=0))
-    monkeypatch.setattr(web_module, "create_model_provider", lambda *_args: model)
+    monkeypatch.setattr(web_module, "create_model_provider", lambda *_args, **_accounts: model)
     clients = ModelClientPool(secret_overrides={"SEARCH_KEY": "synthetic"})
     module = WebModule(
         settings(tmp_path, web_timeout_seconds=0.03).web, lifecycle=LifecycleRegistry()
@@ -259,7 +259,7 @@ async def test_model_search_and_page_reading_never_select_tavily_by_key(
             citations=(ResponseCitation("https://example.com/source"),),
         )
     )
-    monkeypatch.setattr(web_module, "create_model_provider", lambda *_args: model)
+    monkeypatch.setattr(web_module, "create_model_provider", lambda *_args, **_accounts: model)
     clients = ModelClientPool(secret_overrides={"SEARCH_KEY": "search-secret"})
     module = WebModule(
         settings(tmp_path, tavily_api_key=tavily_key).web,
@@ -438,7 +438,7 @@ async def test_mixed_default_search_connections_keep_credentials_receipts_and_pi
     assert original.profiles["main"].protocol is ModelProtocol.CHAT_COMPLETIONS
     built = []
 
-    def factory(selected, credential):
+    def factory(selected, credential, **_accounts):
         provider = FakeLLMProvider(
             lambda _request: ChatResponse(
                 content="Provider summary",
@@ -561,7 +561,7 @@ async def test_explicit_bridge_and_external_choices_use_their_declared_connectio
     )
     built = []
 
-    def factory(selected, credential):
+    def factory(selected, credential, **_accounts):
         built.append((selected.id, credential))
         return FakeLLMProvider(
             lambda _request: ChatResponse(
