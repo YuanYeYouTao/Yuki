@@ -469,8 +469,7 @@ def build_model_profiles(
         raise SetupValidationError("主模型协议无效")
     provider = main_provider_for(main_protocol, main_provider)
     main_capabilities = ["tools", "structured_output", "long_context", "reasoning"]
-    if facts.image_input:
-        main_capabilities.append(ModelCapability.IMAGE_INPUT.value)
+    main_capabilities.extend(item.value for item in facts.media_capabilities)
     if main_search_mode in {ModelSearchMode.NATIVE, ModelSearchMode.BOTH}:
         main_capabilities.append("native_web_search")
     if (

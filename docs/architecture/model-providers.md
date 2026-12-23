@@ -15,6 +15,17 @@ ASR 可明确选择 `chat_completions`、`audio_transcriptions`，或 `deepseek`
 
 段存在时采用该段，不用旧设置补全；`enabled=false` 明确关闭，不退回另一套连接。
 表情识别与插件看图由声明了 `image_input` 的主模型完成；`[vision]` 只在当前主模型看不了图时使用，关闭它不影响主模型自己看图。
+`video_input` 表示模型能直接看整段视频，安装向导用一段 3 秒的纯色视频确认后写入，也可以手动添加；没有声明时采帧。各协议的写法：
+
+| 协议 | 视频部分 |
+| --- | --- |
+| Chat Completions（千问、Kimi、MiniMax、豆包、智谱等） | `video_url`，Base64 |
+| Responses（MiniMax、豆包、OpenRouter 等） | `input_video`，Base64 |
+| Gemini | `inlineData`，`video/mp4` |
+| Messages（MiniMax；Claude 不收视频） | `type: video`，Base64 |
+| OpenAI Responses（GPT-6.3 Astra） | 文件接口上传后用托管的 `video_read` 读取，回答后立即删除，最迟 1 小时过期 |
+
+ChatGPT 订阅路线只收文字、图片和文件，不要给它声明 `video_input`。千问的视觉模型只看画面、不听声音。
 段缺失的既有部署暂保留旧初始化来源，按升级命令迁移后退出。并发、超时、保留期限等原行为设置
 继续沿现行来源；客户端不另存配置或预设表。密钥同样只进 sidecar 或实际环境来源，不在可读文档
 或接口中回传。Settings 已读取的旧凭据别名在迁移期与进程环境、sidecar 沿同一解析链处理。

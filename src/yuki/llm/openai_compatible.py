@@ -70,6 +70,10 @@ class OpenAICompatibleProvider(JSONHTTPProvider):
             if message.role != "user":
                 raise LLMInvalidRequestError("images must be attached to a user message")
             item["content"] = [
+                *(
+                    {"type": "video_url", "video_url": {"url": video.data_url}}
+                    for video in message.videos
+                ),
                 {"type": "text", "text": message.content or ""},
                 *(
                     {
@@ -83,7 +87,7 @@ class OpenAICompatibleProvider(JSONHTTPProvider):
                             ),
                         },
                     }
-                    for image in message.images
+                    for image in message.pictures
                 ),
             ]
         if message.tool_calls:

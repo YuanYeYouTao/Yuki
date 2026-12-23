@@ -143,7 +143,8 @@ Work 取消与续跑调用 `manage_work`，沿原 revision、执行身份、来�
 官方 DeepSeek 使用独立 Messages 搜索连接，其他 Chat Completions 使用 Responses。已有的显式
 关闭、搜索模式、后端和手选连接保留；自定义网关沿实际地址与凭据处理。详见[独立原生搜索](../deepseek-search-bridge.md)。
 安装向导（`yuki setup`、桌面端首配）首次写入前按[连接确认](../../src/yuki/deployment_setup/connection_check.py)发几个极小的请求：
-聊天请求（带图、不带图、较小输出上限依次尝试，至多四次），通过后各试一次向量和转写。结果写成 `image_input`、输出上限、`[embedding]` 与 `[asr]`；
+聊天请求（带图、不带图、较小输出上限依次尝试，至多四次），通过后各试一次视频、向量和转写，不能看图的模型不试视频。结果写成 `image_input`、`video_input`、输出上限、`[embedding]` 与 `[asr]`；
+视频要答对画面颜色才算会看，有的服务收下视频却不交给模型。
 服务没有回应时按完整能力写入，不阻止部署。用量不进 Yuki 的用量账本。
 安装向导写 `model_profiles.toml` 也只走这一个保存：以向导读取模型文件时的
 bundle revision 做比较交换，向导不编辑的 `semantic_observation` 段和服务端 headers 按磁盘原值保留。

@@ -12,6 +12,7 @@ from yuki.domain.messages import (
     ChatMessage,
     ChatRequest,
     ChatResponse,
+    ChatVideo,
     CitationOrigin,
     FunctionCallOutput,
     ModelResponseStatus,
@@ -55,6 +56,9 @@ class DeepSeekResponsesProvider(JSONHTTPProvider):
 
     def _path(self, request: ChatRequest) -> str:
         return "/responses"
+
+    def _video_part(self, video: ChatVideo) -> dict[str, Any]:
+        return {"type": "input_video", "video_url": video.data_url}
 
     def _parse(self, response: httpx.Response, request: ChatRequest, payload: Any) -> ChatResponse:
         return self._parse_response(
@@ -179,6 +183,7 @@ class DeepSeekResponsesProvider(JSONHTTPProvider):
                     {
                         "role": "user",
                         "content": [
+                            *(self._video_part(video) for video in message.videos),
                             {"type": "input_text", "text": message.content or ""},
                             *(
                                 {
@@ -190,7 +195,7 @@ class DeepSeekResponsesProvider(JSONHTTPProvider):
                                         else {}
                                     ),
                                 }
-                                for image in message.images
+                                for image in message.pictures
                             ),
                         ],
                     }

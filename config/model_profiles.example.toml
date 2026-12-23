@@ -9,7 +9,8 @@ search_connection = "native_search"
 # Setup and Admin/CLI share these search defaults; explicit choices remain unchanged.
 
 [profiles.primary_agent]
-# For deepseek-flash (V4.1). Remove image_input for a text-only model.
+# For deepseek-flash (V4.1). Remove image_input for a text-only model. Add video_input for
+# one that watches whole videos (Gemini, Qwen, Kimi, MiniMax, ...); others get stills.
 provider = "deepseek"
 protocol = "responses"
 base_url_env = "LLM_BASE_URL"

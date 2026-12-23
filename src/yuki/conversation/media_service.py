@@ -57,6 +57,7 @@ from yuki.services.video_frames import is_video_header
 from yuki.services.vision_service import VisionProcessingError
 from yuki.time.formatting import stored_utc
 from yuki.vision.models import MediaReference
+from yuki.vision.video import VideoWatcher, watched_video
 
 _LIFETIME = timedelta(hours=24)
 _DEFAULT_VIDEO_READ_BYTES = 209_715_200
@@ -258,7 +259,9 @@ class ConversationMediaService:
         *,
         gateway_registry: GatewayConnectionRegistry | None = None,
         max_prepared_bytes: int = 6_291_456,
+        videos: VideoWatcher | None = None,
     ) -> None:
+        self.videos = videos
         self.database = database
         self.root = root / "v1"
         self.resolver = resolver
@@ -1012,6 +1015,21 @@ class ConversationMediaService:
             limit = runtime.video_max_download_bytes if runtime else _DEFAULT_VIDEO_READ_BYTES
             if (await asyncio.to_thread(path.stat)).st_size > limit:
                 raise ConversationMediaError("attachment_too_large")
+            if self.videos is not None:
+                answer = await self.videos.watch(
+                    path,
+                    question,
+                    max_duration_seconds=runtime.video_max_duration_seconds if runtime else 600,
+                )
+                if answer is not None:
+                    # The message may have been taken away while the model watched.
+                    await self._validated_cached_path(item, path)
+                    return {
+                        "event_id": item.source_event_id,
+                        "attachment_index": item.attachment_index,
+                        "sha256": digest,
+                        **watched_video(question, answer),
+                    }
             images = await self.preparer.prepare_video(path, source="history", runtime=runtime)
         else:
             image_path = (

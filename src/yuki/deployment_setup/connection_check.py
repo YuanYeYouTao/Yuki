@@ -13,7 +13,7 @@ import wave
 from dataclasses import dataclass
 
 from yuki.asr.provider import ASRError, HTTPASRProvider, audio_container
-from yuki.domain.messages import ChatImage, ChatMessage, ChatRequest, ChatTool
+from yuki.domain.messages import ChatImage, ChatMessage, ChatRequest, ChatTool, ChatVideo
 from yuki.llm.base import (
     LLMAuthenticationError,
     LLMConfigurationError,
@@ -28,7 +28,7 @@ from yuki.memory.embedding.openai_compatible import OpenAICompatibleEmbeddingPro
 from yuki.memory.embedding.provider import EmbeddingProviderError
 from yuki.memory.embedding.qwen import QwenDashScopeEmbeddingProvider
 from yuki.model_runtime.connections import ASRConnection, EmbeddingConnection
-from yuki.model_runtime.models import ModelProfile
+from yuki.model_runtime.models import ModelCapability, ModelProfile
 from yuki.model_runtime.pool import create_model_provider
 from yuki.model_runtime.provider_presets import PROVIDER_PRESETS, ProviderPreset
 
@@ -41,6 +41,27 @@ _PICTURE = (
     "gEsItuBCMY1Qi+hcEKLNXzWgQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQELg"
     "tc/AGWii/chAAAAABJRU5ErkJggg=="
 )
+# Three seconds of one plain colour: Qwen takes no shorter video.
+_VIDEO = (
+    "data:video/mp4;base64,AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAOAbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAA"
+    "C7gAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAgAAAs90cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAC7gAAAAAAAAAAAAA"
+    "AAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAEAAAABAAAAAAAAkZWR0cwAAABxlbHN0"
+    "AAAAAAAAAAEAAAu4AAAgAAABAAAAAAJHbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAAAwABVxAAAAAAALWhk"
+    "bHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAAB8m1pbmYAAAAUdm1oZAAAAAEAAAAAAAAA"
+    "AAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAbJzdGJsAAAAwnN0c2QAAAAAAAAAAQAAALJh"
+    "dmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAEAAQABIAAAASAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAGP//AAAAOGF2Y0MBZAAK/+EAGmdkAAqscgREJsBEAAADAAQAAAMAIDxIlhGAAQAHaOhDhEsi"
+    "wP34+AAAAAAQcGFzcAAAAAEAAAABAAAAFGJ0cnQAAAAAAAACCAAAAggAAAAYc3R0cwAAAAAAAAABAAAADAAAEAAA"
+    "AAAUc3RzcwAAAAAAAAABAAAAAQAAAEhjdHRzAAAAAAAAAAcAAAABAAAgAAAAAAEAAKAAAAAAAQAAQAAAAAADAAAA"
+    "AAAAAAQAABAAAAAAAQAAMAAAAAABAAAQAAAAABxzdHNjAAAAAAAAAAEAAAABAAAADAAAAAEAAABEc3RzegAAAAAA"
+    "AAAAAAAADAAAACoAAAAPAAAADQAAAA0AAAANAAAADQAAAA0AAAANAAAADQAAAA0AAAAVAAAADQAAABRzdGNvAAAA"
+    "AAAAAAEAAAOwAAAAPXVkdGEAAAA1bWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAI"
+    "aWxzdAAAAAhmcmVlAAAAy21kYXQAAAAmZYiBAAK//uOr+BS56CdDEGBO/PXRjT88Uj02FDS051ASzqK9Ad8AAAAL"
+    "QZoJLYgl//6M02AAAAAJQZ4QhxBP/wgJAAAACQGeGCaIIf8OSAAAAAkBnhhGiCH/DkkAAAAJAZ4YZogh/w5JAAAA"
+    "CQGeGK1IIf8OSQAAAAkBnhjNSCH/DkkAAAAJAZ4Y7Ugh/w5IAAAACQGeGQ1IIf8OSAAAABFBmhlpNQIC0TKYEEP/"
+    "/fGtgQAAAAkBniFFyCH/Dkg="
+)
 _SILENT_MP3 = (b"\xff\xf3\x18\xc4" + bytes(32)) * 28
 
 
@@ -50,11 +71,20 @@ class ConnectionFacts:
 
     answered: bool = False
     image_input: bool = True
+    # Not assumed: a model that turns out not to take video costs a failed request each time.
+    video_input: bool = False
     max_output_tokens: int = FULL_OUTPUT_TOKENS
     embedding: EmbeddingConnection | None = None
     asr: ASRConnection | None = None
     # Why no request was accepted, for a setup that can still show it.
     problem: LLMError | None = None
+
+    @property
+    def media_capabilities(self) -> tuple[ModelCapability, ...]:
+        return (
+            *((ModelCapability.IMAGE_INPUT,) if self.image_input else ()),
+            *((ModelCapability.VIDEO_INPUT,) if self.video_input else ()),
+        )
 
 
 async def accepts_picture(provider: LLMProvider, profile: ModelProfile, *, tools: bool) -> bool:
@@ -88,6 +118,31 @@ async def accepts_picture(provider: LLMProvider, profile: ModelProfile, *, tools
             if not images or not refused(exc):
                 raise
     raise AssertionError("unreachable")
+
+
+async def watches_video(provider: LLMProvider, profile: ModelProfile, *, pictures: bool) -> bool:
+    """Whether the model sees a video; some services accept one and silently drop it."""
+    if not pictures:
+        return False
+    try:
+        response = await provider.complete(
+            ChatRequest(
+                messages=(
+                    ChatMessage(
+                        role="user",
+                        content="Which color fills this video? Answer with one English word.",
+                        images=(ChatVideo(_VIDEO),),
+                    ),
+                ),
+                model=profile.model,
+                max_output_tokens=profile.default_max_output_tokens,
+                thinking_enabled=profile.thinking_enabled,
+                reasoning_effort=profile.reasoning_effort,
+            )
+        )
+    except LLMError:
+        return False
+    return "orange" in (response.content or "").casefold()
 
 
 def refused(error: LLMError) -> bool:
@@ -200,7 +255,7 @@ def _silence(container: str) -> bytes:
 
 
 async def check_connection(profile: ModelProfile, api_key: str) -> ConnectionFacts:
-    """At most four chat requests, one embedding and one transcription; nothing is retried."""
+    """At most four chat requests, then a video, an embedding and a transcription, each once."""
     problem: LLMError | None = None
     embedding, speech, own_address = _candidates(profile)
     for output in (FULL_OUTPUT_TOKENS, _SMALL_OUTPUT_TOKENS):
@@ -214,6 +269,11 @@ async def check_connection(profile: ModelProfile, api_key: str) -> ConnectionFac
         provider = create_model_provider(asked, api_key)
         try:
             pictures = await accepts_picture(provider, asked, tools=True)
+            watches, embeds, transcribes = await asyncio.gather(
+                watches_video(provider, asked, pictures=pictures),
+                _embeds(embedding, api_key),
+                _transcribes(speech, api_key),
+            )
         except LLMError as exc:
             problem = problem or exc
             if refused(exc):
@@ -221,12 +281,10 @@ async def check_connection(profile: ModelProfile, api_key: str) -> ConnectionFac
             break
         finally:
             await provider.close()
-        embeds, transcribes = await asyncio.gather(
-            _embeds(embedding, api_key), _transcribes(speech, api_key)
-        )
         return ConnectionFacts(
             answered=True,
             image_input=pictures,
+            video_input=watches,
             max_output_tokens=output,
             embedding=embedding if embeds else None,
             asr=speech if transcribes else None,

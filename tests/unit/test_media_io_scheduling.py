@@ -44,7 +44,9 @@ def local_decoder(monkeypatch):
         if args[0] == "ffprobe":
             return json.dumps(
                 {
-                    "streams": [{"width": 8, "height": 8, "avg_frame_rate": "1/1"}],
+                    "streams": [
+                        {"codec_type": "video", "width": 8, "height": 8, "avg_frame_rate": "1/1"}
+                    ],
                     "format": {"duration": "1"},
                 }
             ).encode()

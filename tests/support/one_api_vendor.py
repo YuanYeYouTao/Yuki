@@ -49,6 +49,7 @@ class OneApiVendor:
                     body = {"multipart": raw.decode("latin-1")}
                 vendor.requests.append(
                     {
+                        "method": self.command,
                         "path": self.path,
                         "host": self.headers.get("host", "").split(":")[0],
                         "authorization": self.headers.get("authorization", "")
@@ -67,6 +68,13 @@ class OneApiVendor:
                 self.send_header("content-length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
+
+            def do_DELETE(self) -> None:
+                vendor.requests.append({"method": self.command, "path": self.path, "body": {}})
+                self.send_response(200)
+                self.send_header("content-length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
 
             def log_message(self, format: str, *args: object) -> None:
                 del format, args

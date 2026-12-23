@@ -168,9 +168,12 @@ def test_setup_learns_from_one_tiny_request(
 ) -> None:
     with OneApiVendor({"/chat/completions": answer}) as vendor:
         environment, catalog = _install(tmp_path, monkeypatch, base_url=vendor.base_url)
-        sent = [item for item in vendor.requests if item["path"].endswith("completions")]
+        asked = [item for item in vendor.requests if item["path"].endswith("completions")]
+    # The one that shows a video has its cases in test_native_video_e2e.py.
+    sent = [item for item in asked if "data:video/" not in json.dumps(item["body"])]
     main = _main(catalog)
     facts = {
+        "videos": len(asked) - len(sent),
         "requests": [
             {
                 "picture": has_image(item["body"]),
@@ -197,7 +200,7 @@ def test_setup_learns_from_one_tiny_request(
     assert facts["image_input"] is pictures, facts  # I1, I2, I4
     assert facts["max_output_tokens"] == output, facts  # L1, L2
     assert facts["timeout_seconds"] == 600, facts  # L1
-    assert 1 <= len(sent) <= 4, facts  # I5
+    assert 1 <= len(sent) <= 4 and facts["videos"] <= 1, facts  # I5
     assert all(item["characters"] < 40 for item in facts["requests"]), facts  # I5
     assert {item["authorization"] for item in sent} == {f"Bearer {KEY}"}  # K1
     # The check is the request a chat would send, or it proves nothing about the chat.
@@ -399,7 +402,11 @@ def test_setup_connects_embeddings_and_speech_the_key_offers(
         paths = [item["path"] for item in vendor.requests]
         keys = {item["authorization"] for item in vendor.requests}
         address = vendor.base_url
-    assert sorted(paths) == ["/v1/audio/transcriptions", "/v1/chat/completions", "/v1/embeddings"]
+    assert sorted(set(paths)) == [
+        "/v1/audio/transcriptions",
+        "/v1/chat/completions",
+        "/v1/embeddings",
+    ]
     assert keys == {f"Bearer {KEY}"}
     assert catalog.embedding is not None and catalog.asr is not None
     for connection in (catalog.embedding, catalog.asr):

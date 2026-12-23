@@ -843,6 +843,8 @@ def _review_and_commit(  # noqa: C901, PLR0912
 def _render_facts(ui: TerminalUI, facts: ConnectionFacts, environment: dict[str, str]) -> None:
     ui.success("主模型连接已确认")
     ui.line(f"看图：{'支持' if facts.image_input else '这个模型不支持'}")
+    if facts.image_input:
+        ui.line(f"看视频：{'直接看原视频' if facts.video_input else '抽取画面来看'}")
     embedding = facts.embedding is not None or _as_bool(
         environment.get("MEMORY_EMBEDDING_ENABLED", "false")
     )

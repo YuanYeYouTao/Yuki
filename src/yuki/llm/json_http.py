@@ -177,23 +177,30 @@ class JSONHTTPProvider(LLMProvider):
             result.append(model)
         return result
 
-    async def list_models(self) -> list[ProviderModel]:
-        """Read one upstream page using this adapter's existing auth and base path."""
-
+    async def _exchange(
+        self, method: str, path: str, subject: str, **content: Any
+    ) -> httpx.Response:
+        """One request beside the chat itself, with this adapter's auth and base path."""
         prepared = self._client.build_request(
-            "GET", "models", headers=self._request_headers(), timeout=self._timeout
+            method, path, headers=self._request_headers(), timeout=self._timeout, **content
         )
         await self._authorize(prepared)
-        await check_model_dispatch()
         try:
             response = await self._client.send(prepared)
         except httpx.TimeoutException as exc:
-            raise LLMTimeoutError("model list request timed out") from exc
+            raise LLMTimeoutError(f"{subject} request timed out") from exc
         except httpx.TransportError as exc:
-            raise LLMUnavailableError("model list is unavailable") from exc
+            raise LLMUnavailableError(f"{subject} is unavailable") from exc
         if response.status_code in {404, 405, 501}:
-            raise LLMUnsupportedFeatureError("provider does not expose a model list")
+            raise LLMUnsupportedFeatureError(f"provider does not expose a {subject}")
         check_provider_response(response)
+        return response
+
+    async def list_models(self) -> list[ProviderModel]:
+        """Read one upstream page using this adapter's existing auth and base path."""
+
+        await check_model_dispatch()
+        response = await self._exchange("GET", "models", "model list")
         try:
             payload = response.json()
         except ValueError as exc:

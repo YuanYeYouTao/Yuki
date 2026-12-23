@@ -133,14 +133,17 @@ class GeminiProvider(JSONHTTPProvider):
     def _message(self, message: ChatMessage) -> dict[str, Any]:
         if message.response_item is not None:
             raise LLMInvalidRequestError("opaque history requires its original protocol")
-        parts: list[dict[str, Any]] = []
+        parts: list[dict[str, Any]] = [
+            {"inlineData": {"mimeType": "video/mp4", "data": video.base64}}
+            for video in message.videos
+        ]
         if message.content:
             parts.append({"text": message.content})
         if message.images:
             if message.role != "user":
                 raise LLMInvalidRequestError("images must be attached to a user message")
             resolution = self.options.tool_image_media_resolution
-            for image in message.images:
+            for image in message.pictures:
                 prefix, data = image.data_url.split(",", 1)
                 part: dict[str, Any] = {
                     "inlineData": {"mimeType": prefix[5:].split(";")[0], "data": data}
