@@ -134,13 +134,10 @@ async def readable_note(
 
     ``source_json`` is the Work that owns the note; ``access`` is the current caller.
     """
-    if not isinstance(saved, dict):
+    payload = _payload(saved)
+    if payload is None:
         return None
     source = parse_work_source(source_json)
-    try:
-        payload = ContextNote.model_validate(saved.get("payload")).model_dump()
-    except ValueError:
-        return None
     kind, actor_person_id = acting_principal(source.principal_kind, source.actor_person_id)
     if kind != access.principal_kind or any(
         saved.get("access", {}).get(key) != value
@@ -168,10 +165,33 @@ async def readable_note(
     if (
         conversation is None
         or conversation.generation != access.generation
-        or saved.get("privacy_generation") != privacy
-        # Notes saved before every writer encoded its read identity carry only the
-        # top-level generation; a recorded nested one must agree as well.
-        or saved.get("access", {}).get("privacy_generation", privacy) != privacy
+        or not _saved_under(saved, privacy)
     ):
         return None
     return payload
+
+
+def next_step(saved: Any, privacy: int) -> str | None:
+    """What a Work's note says it does next, unless forgetting someone retired the note."""
+    payload = _payload(saved)
+    if payload is None or not payload["next_steps"] or not _saved_under(saved, privacy):
+        return None
+    return str(payload["next_steps"][0]["text"])
+
+
+def _payload(saved: Any) -> dict[str, Any] | None:
+    if not isinstance(saved, dict):
+        return None
+    try:
+        return ContextNote.model_validate(saved.get("payload")).model_dump()
+    except ValueError:
+        return None
+
+
+def _saved_under(saved: dict[str, Any], privacy: int) -> bool:
+    # Notes saved before every writer encoded its read identity carry only the
+    # top-level generation; a recorded nested one must agree as well.
+    return bool(
+        saved.get("privacy_generation") == privacy
+        and saved.get("access", {}).get("privacy_generation", privacy) == privacy
+    )

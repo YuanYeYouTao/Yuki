@@ -2277,15 +2277,18 @@ class WorkControl:
         }
         if active is not None:
             state.update(work_id=active["id"], goal=active["goal"])
-            return state
+            if active["parent_work_id"] is not None:
+                # A subtask works from what its parent asked, not from the Conversation.
+                return state
 
+        from yuki.runtime.other_works import HEADING, other_works
         from yuki.runtime.work_queries import WorkQueries
 
-        queries = WorkQueries(self.repository)
-        available = await queries.available(self.lease, self.source)
-        if available:
-            state["available_work"] = available
-        state.update(await queries.recent(self.lease, self.source))
+        if others := await other_works(self):
+            state[HEADING] = others
+        if active is None:
+            queries = WorkQueries(self.repository)
+            state.update(await queries.recent(self.lease, self.source))
         return state
 
     async def settle(self, *, pending_inputs: bool) -> None:

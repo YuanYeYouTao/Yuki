@@ -28,6 +28,21 @@ def view_moment(seconds: float) -> str:
     )
 
 
+# The last second UTC+8 can write. A wait may be registered for later than that.
+_LAST_VIEW_SECOND = 253402271999.0
+
+
+def view_clock(seconds: float, now: float) -> str:
+    """A stored epoch time at a glance: the UTC+8 clock, dated when it is not today."""
+
+    zone = timezone(timedelta(hours=8))
+    moment = datetime.fromtimestamp(min(seconds, _LAST_VIEW_SECOND), zone)
+    today = datetime.fromtimestamp(now, zone)
+    if moment.date() == today.date():
+        return f"{moment:%H:%M}"
+    return f"{moment:%m-%d %H:%M}" if moment.year == today.year else f"{moment:%Y-%m-%d %H:%M}"
+
+
 @overload
 def utc_iso(value: datetime) -> str: ...
 
