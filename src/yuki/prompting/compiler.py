@@ -57,16 +57,13 @@ class PromptCompiler:
         if current_message is not None:
             # Turn-only inputs follow the trigger's own line in the same final user
             # message; the frozen history keeps only that line.
+            line = current_message.content or ""
             current_message = replace(
                 current_message,
                 content="\n\n".join(
-                    part
-                    for part in (
-                        current_message.content,
-                        *(item.content for item in current_inputs),
-                    )
-                    if part
+                    part for part in (line, *(item.content for item in current_inputs)) if part
                 ),
+                chat_span=(0, len(line)),
             )
             messages.append(_with_current_material(current_message, dynamic_text))
         elif dynamic_text:
@@ -102,7 +99,7 @@ def _with_current_material(message: ChatMessage, dynamic_text: str) -> ChatMessa
     if not dynamic_text:
         return message
     body = message.content or ""
-    return replace(
-        message,
-        content=f"{dynamic_text}\n\n{body}" if body else dynamic_text,
-    )
+    content = f"{dynamic_text}\n\n{body}" if body else dynamic_text
+    assert message.chat_span is not None
+    start = len(content) - len(body)
+    return replace(message, content=content, chat_span=(start, start + message.chat_span[1]))

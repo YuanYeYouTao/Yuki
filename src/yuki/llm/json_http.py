@@ -146,6 +146,17 @@ class JSONHTTPProvider(LLMProvider):
     def _path(self, request: ChatRequest) -> str:
         return "chat/completions"
 
+    async def _authorize(self, request: httpx.Request) -> None:
+        """Attach a credential that must be current when the request is dispatched."""
+
+    def _check(self, response: httpx.Response) -> None:
+        """Raise the provider's explicit failure of one received response."""
+        check_provider_response(response)
+
+    def _decode(self, response: httpx.Response) -> Any:
+        """The response object of one received body; ``ValueError`` when it has none."""
+        return response.json()
+
     def _request_headers(self) -> dict[str, str]:
         return {
             **self._headers,
@@ -172,6 +183,7 @@ class JSONHTTPProvider(LLMProvider):
         prepared = self._client.build_request(
             "GET", "models", headers=self._request_headers(), timeout=self._timeout
         )
+        await self._authorize(prepared)
         await check_model_dispatch()
         try:
             response = await self._client.send(prepared)
@@ -246,6 +258,7 @@ class JSONHTTPProvider(LLMProvider):
     async def _post(  # noqa: C901, PLR0912
         self, prepared: _PreparedHTTP, *, retry: bool = False
     ) -> tuple[httpx.Response, Any]:
+        await self._authorize(prepared.request)
         async with trace_span("provider", prepared.metadata(self.protocol)):
             # Keep the real permission/budget fence immediately before HTTP dispatch.
             with model_detail("attempt_dispatch_preparation"):
@@ -267,10 +280,10 @@ class JSONHTTPProvider(LLMProvider):
                 with model_detail("transport"):
                     response = await self._client.send(prepared.request)
                 try:
-                    check_provider_response(response)
+                    self._check(response)
                 except LLMError as exc:
                     try:
-                        payload = response.json()
+                        payload = self._decode(response)
                     except ValueError:
                         payload = {}
                     # The native mapping exposes nested cache and reasoning counts.
@@ -315,7 +328,7 @@ class JSONHTTPProvider(LLMProvider):
                     await self._record_full_attempt(prepared, response)
                 raise
             try:
-                body = response.json()
+                body = self._decode(response)
             except ValueError as exc:
                 if finish is not None:
                     await finish("unknown", None)

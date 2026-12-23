@@ -439,6 +439,11 @@ class ChatMessage:
     response_item: ProviderContinuation | None = field(default=None, repr=False)
     # A serialization hint on the original message, not part of its public evidence.
     cache_breakpoint: bool = field(default=False, compare=False)
+    # The same kind of hint on a message composed for one turn: which part of ``content``
+    # is the chat line that later turns repeat. Before it stands program state of this turn,
+    # after it untrusted material of this turn. An empty span at the end marks pure state,
+    # one at the start pure material, such as the blocks of a Work.
+    chat_span: tuple[int, int] | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

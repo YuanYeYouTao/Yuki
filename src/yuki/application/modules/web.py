@@ -266,7 +266,7 @@ class WebModule:
             if clients is None:
                 raise ValueError("Native search requires a configured model connection")
             for profile in selected_profiles:
-                if not clients.api_key_for(profile) and profile.provider.casefold() != "fake":
+                if not clients.configured(profile):
                     raise ValueError("Selected native search connection has no API key")
         if backend == "tavily" and needs_default and not settings.tavily_api_key:
             raise ValueError("Tavily search credentials are required")
@@ -306,7 +306,9 @@ class WebModule:
         return NativeSearchBridge(
             profile=profile,
             credential=key,
-            provider=create_model_provider(profile.model_copy(update={"max_retries": 0}), key),
+            provider=create_model_provider(
+                profile.model_copy(update={"max_retries": 0}), key, accounts=clients.accounts
+            ),
             state=BridgeState(settings.web_search_bridge_state_path),
             extractor=DirectPageExtractor(
                 state=BridgeState(settings.web_search_bridge_state_path),

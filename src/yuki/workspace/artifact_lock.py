@@ -1,4 +1,4 @@
-"""Shared and exclusive lock for one private artifact root.
+"""Shared and exclusive lock for one private artifact root or file.
 
 The lock file keeps a stable identity. Acquire does not write, truncate, or
 replace it, and it stores no pid, age, or version.
@@ -19,8 +19,8 @@ class ArtifactLockBusy(OSError):
 
 
 class ArtifactRootLock:
-    def __init__(self, root: Path) -> None:
-        self.path = root / _LOCK_NAME
+    def __init__(self, root: Path, name: str = _LOCK_NAME) -> None:
+        self.path = root / name
 
     def acquire(self, *, exclusive: bool, wait: bool = True) -> int:
         self.path.parent.mkdir(parents=True, exist_ok=True)

@@ -116,13 +116,13 @@ async def test_admin_apply_persists_native_defaults_and_dispatches_original_prov
             },
         )
 
-    def offline_provider(profile, api_key, *, client=None):
+    def offline_provider(profile, api_key, *, client=None, accounts=None):
         offline = httpx.AsyncClient(
             base_url=profile.base_url.rstrip("/") + "/",
             transport=httpx.MockTransport(transport),
         )
         http_clients.append(offline)
-        return create_model_provider(profile, api_key, client=offline)
+        return create_model_provider(profile, api_key, client=offline, accounts=accounts)
 
     monkeypatch.setattr("yuki.model_runtime.pool.create_model_provider", offline_provider)
     monkeypatch.setattr("yuki.application.modules.web.create_model_provider", offline_provider)

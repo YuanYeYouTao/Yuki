@@ -9,6 +9,7 @@ import httpx
 
 from yuki.llm.anthropic_messages import AnthropicMessagesProvider
 from yuki.llm.base import LLMConfigurationError, LLMProvider
+from yuki.llm.chatgpt_plan import ChatGPTPlanProvider
 from yuki.llm.deepseek_responses import DeepSeekResponsesProvider
 from yuki.llm.fake import FakeLLMProvider
 from yuki.llm.gemini import GeminiProvider
@@ -18,16 +19,36 @@ from yuki.llm.openai_responses import (
     OpenAIResponsesProvider,
 )
 from yuki.model_runtime.models import ModelCapability, ModelProfile, ModelProtocol
+from yuki.model_runtime.oauth_accounts import OAuthAccounts
 
 
 def create_model_provider(
-    profile: ModelProfile, api_key: str, *, client: httpx.AsyncClient | None = None
+    profile: ModelProfile,
+    api_key: str,
+    *,
+    client: httpx.AsyncClient | None = None,
+    accounts: OAuthAccounts | None = None,
 ) -> LLMProvider:
     """Construct an adapter; the caller owns its client lifetime."""
     if profile.provider.casefold() == "fake":
         return FakeLLMProvider()
     provider: LLMProvider
-    if profile.protocol is ModelProtocol.CHAT_COMPLETIONS:
+    if profile.oauth_account:
+        if accounts is None:
+            raise LLMConfigurationError(f"model profile {profile.id} has no sign-in store")
+        provider = ChatGPTPlanProvider(
+            accounts=accounts,
+            account=profile.oauth_account,
+            base_url=profile.base_url,
+            timeout_seconds=profile.timeout_seconds,
+            connect_timeout_seconds=profile.connect_timeout_seconds,
+            max_retries=profile.max_retries,
+            client=client,
+            options=profile.wire_options,
+            headers=profile.headers,
+            provider_name=profile.provider.casefold(),
+        )
+    elif profile.protocol is ModelProtocol.CHAT_COMPLETIONS:
         provider = OpenAICompatibleProvider(
             base_url=profile.base_url,
             api_key=api_key,
@@ -102,7 +123,9 @@ class ModelClientPool:
         *,
         secret_overrides: Mapping[str, str] | None = None,
         injected_profiles: Mapping[str, LLMProvider] | None = None,
+        accounts: OAuthAccounts | None = None,
     ) -> None:
+        self.accounts = accounts
         self._secret_overrides = dict(secret_overrides or {})
         self._injected_profiles = dict(injected_profiles or {})
         self._clients: dict[tuple[str, float], LLMProvider] = {}
@@ -155,7 +178,9 @@ class ModelClientPool:
                     limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
                 )
                 self._connection_pools[connection_key] = connection_pool
-            provider = create_model_provider(profile, api_key, client=connection_pool)
+            provider = create_model_provider(
+                profile, api_key, client=connection_pool, accounts=self.accounts
+            )
         self._clients[key] = provider
         return provider
 

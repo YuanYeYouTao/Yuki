@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime, time, timedelta
 from enum import StrEnum
+from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from yuki.domain.messages import ReasoningEffort
 from yuki.llm.vendor_policy import (
@@ -85,10 +87,58 @@ class StructuredOutputMode(StrEnum):
 # and a lost SYN/handshake packet, and caps a dead proxy at seconds instead of
 # ``timeout_seconds`` per attempt. The reply wait stays ``timeout_seconds``.
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 10.0
+# The only address a ChatGPT plan token may be sent to, and its OAuth resource.
+CHATGPT_PLAN_BASE_URL = "https://api.openai.com/v1"
+_WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
 class _FrozenModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class CreditRates(_FrozenModel):
+    """ChatGPT plan credits per million tokens, copied from OpenAI's published rate card."""
+
+    input: float = Field(ge=0)
+    cached_input: float = Field(ge=0)
+    output: float = Field(ge=0)
+
+
+class OAuthAccount(_FrozenModel):
+    """Usage policy of one ChatGPT plan account; its tokens live in the account file.
+
+    OpenAI exposes neither the remaining plan usage nor its reset time, so the week is a
+    fixed local one chosen by the operator. A rolling week would let usage fall back under
+    the limit bit by bit and alternate models within one conversation.
+    """
+
+    weekly_credit_limit: float | None = Field(default=None, gt=0)
+    week_starts_on: Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"] = "mon"
+    week_starts_at: time = time(0)
+    timezone: str = "Asia/Shanghai"
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError(f"unknown time zone: {value}") from None
+        return value
+
+    def week(self, now: datetime) -> tuple[datetime, datetime]:
+        """The current week's start and the next one's, both in UTC."""
+        zone = ZoneInfo(self.timezone)
+        local = now.astimezone(zone)
+        days = (local.weekday() - _WEEKDAYS.index(self.week_starts_on)) % 7
+        if days == 0 and local.time() < self.week_starts_at:
+            days = 7
+        first = local.date() - timedelta(days=days)
+        start, end = (
+            datetime.combine(day, self.week_starts_at, zone).astimezone(UTC)
+            for day in (first, first + timedelta(days=7))
+        )
+        return start, end
 
 
 class ModelProfile(_FrozenModel):
@@ -99,6 +149,9 @@ class ModelProfile(_FrozenModel):
     protocol: ModelProtocol = ModelProtocol.CHAT_COMPLETIONS
     base_url: str = ""
     api_key_env: str = ""
+    # A ChatGPT plan account from ``[oauth_accounts]``, instead of an API key.
+    oauth_account: str = ""
+    credit_rates: CreditRates | None = None
     model: str = Field(min_length=1)
     timeout_seconds: float = Field(gt=0)
     # Never longer than ``timeout_seconds``; see DEFAULT_CONNECT_TIMEOUT_SECONDS.
@@ -159,6 +212,16 @@ class ModelProfile(_FrozenModel):
             for name, value in self.headers.items()
         ):
             raise ValueError("headers cannot override authentication or contain line breaks")
+        if self.oauth_account and (
+            self.api_key_env
+            or vendor != "openai"
+            or self.protocol is not ModelProtocol.RESPONSES
+            or self.base_url.rstrip("/") != CHATGPT_PLAN_BASE_URL
+        ):
+            raise ValueError(
+                "oauth_account requires provider openai, protocol responses, "
+                f"base_url {CHATGPT_PLAN_BASE_URL} and no api_key_env"
+            )
         if self.provider.casefold() != "fake" and not self.base_url:
             raise ValueError("base_url is required for non-fake model profiles")
         if ModelCapability.NATIVE_WEB_SEARCH in self.capabilities and not supports_native_search(

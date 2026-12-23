@@ -23,6 +23,7 @@ from yuki.model_runtime.models import (
     ModelProtocol,
     ModelRoute,
     ModelTask,
+    OAuthAccount,
     StructuredOutputMode,
 )
 from yuki.model_runtime.search_defaults import normalize_model_search_document
@@ -61,6 +62,7 @@ class _ProfileDocument(BaseModel):
     routes: dict[str, str]
     # Optional ordered fallback profiles per task; absent or empty means none.
     fallbacks: dict[str, list[str]] = Field(default_factory=dict)
+    oauth_accounts: dict[str, OAuthAccount] = Field(default_factory=dict)
     search_backend: Literal["tavily", "model"] | None = None
     search_connection: str | None = None
     embedding: EmbeddingConnection | None = None
@@ -76,6 +78,7 @@ class ModelProfileCatalog(BaseModel):
 
     profiles: dict[str, ModelProfile]
     routes: dict[ModelTask, ModelRoute]
+    oauth_accounts: dict[str, OAuthAccount] = Field(default_factory=dict)
     search_backend: Literal["tavily", "model"] | None = None
     search_connection: str | None = None
     embedding: EmbeddingConnection | None = None
@@ -95,6 +98,17 @@ class ModelProfileCatalog(BaseModel):
                 raise ValueError(
                     f"profile {configured_profile.id} search connection references "
                     "an unknown model connection"
+                )
+        for configured_profile in self.profiles.values():
+            if not configured_profile.oauth_account:
+                continue
+            account = self.oauth_accounts.get(configured_profile.oauth_account)
+            if account is None:
+                raise ValueError(f"profile {configured_profile.id} names an unknown OAuth account")
+            if account.weekly_credit_limit is not None and configured_profile.credit_rates is None:
+                raise ValueError(
+                    f"profile {configured_profile.id} needs credit_rates for its account's "
+                    "weekly_credit_limit"
                 )
         missing = set(ModelTask).difference(self.routes)
         if missing:
@@ -217,6 +231,8 @@ def normalize_model_profile_document(
     normalized["fallbacks"] = {task: ids for task, ids in validated.fallbacks.items() if ids}
     if not normalized["fallbacks"]:
         del normalized["fallbacks"]
+    if not normalized["oauth_accounts"]:
+        del normalized["oauth_accounts"]
     return normalize_model_search_document(
         normalized,
         environment=environment,
@@ -267,6 +283,7 @@ def parse_model_profile_catalog(
         return ModelProfileCatalog(
             profiles=profiles,
             routes=routes,
+            oauth_accounts=document.oauth_accounts,
             search_backend=document.search_backend,
             search_connection=document.search_connection,
             embedding=document.embedding,

@@ -20,7 +20,7 @@ def test_media_guidance_preserves_casual_and_explicit_image_tasks():
     images = NativeMediaPreparer(ImagePreprocessor()).prepare_image(
         data.getvalue(), source="current"
     )
-    current = ChatMessage(role="user", content="哈哈哈 [图片附件0]", images=images)
+    current = ChatMessage(role="user", content="这张也太离谱了 [图片附件0]", images=images)
     history = (ChatMessage(role="user", content="[Ada] [表情: 好耶]"),)
     context = AssembledContext(
         metadata_payload={"scene": "群聊", "platform": "qq"},
@@ -47,4 +47,4 @@ def test_media_guidance_preserves_casual_and_explicit_image_tasks():
         assert composition.messages[-1].images == images
         assert composition.messages[-1].content.endswith(source.content)
         assert composition.messages[-2] == history[0]
-    assert explicit.content not in instructions and "哈哈哈" not in instructions
+    assert explicit.content not in instructions and "这张也太离谱了" not in instructions

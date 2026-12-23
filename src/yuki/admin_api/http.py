@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass, replace
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Header, Query
+from fastapi import Path as PathParameter
 from fastapi.responses import JSONResponse
 from pydantic import UUID4, BaseModel, ConfigDict, Field, SecretStr
 
@@ -24,6 +25,7 @@ from yuki.admin.model_connections import (
 )
 from yuki.admin.operations import AdminOperations
 from yuki.admin.operations.base import authorize, fail
+from yuki.admin.operations.models import OAuthAccountStatus, OAuthLogin, OAuthResult
 from yuki.admin.queries import AdminQueries
 from yuki.admin_api.model_models import ModelBundle, ModelControlResult, ModelDocument
 from yuki.admin_api.platform_models import PlatformsView
@@ -117,6 +119,12 @@ class PlatformApplyBody(CommandBody):
     enabled: bool
     settings: dict[str, str | bool] = Field(default_factory=dict)
     secrets: dict[str, SecretStr] = Field(default_factory=dict)
+
+
+class OAuthCallbackBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # It carries a one-time authorization code.
+    callback_url: SecretStr
 
 
 class SecretBody(CommandBody):
@@ -607,6 +615,28 @@ def attach_admin_api(app: FastAPI, resolve: Callable[[], AdminApi]) -> None:  # 
     @router.get("/models/stats", response_model=Envelope[ModelStatsView])
     async def model_stats(actor: Actor, query: Annotated[ModelUsageQuery, Query()]) -> Any:
         return {"data": await resolve().commands.model.stats(actor, query)}
+
+    AccountLabel = Annotated[str, PathParameter(pattern=r"^[a-z0-9_-]{1,32}$")]
+
+    @router.get("/models/oauth", response_model=Envelope[list[OAuthAccountStatus]])
+    async def oauth_accounts(actor: Actor) -> Any:
+        return {"data": await resolve().commands.model.oauth_accounts(actor)}
+
+    @router.post("/models/oauth/{label}/login", response_model=Envelope[OAuthLogin])
+    async def oauth_login(label: AccountLabel, actor: Actor) -> Any:
+        return {"data": await resolve().commands.model.oauth_login(actor, label)}
+
+    @router.post("/models/oauth/{label}/complete", response_model=Envelope[OAuthResult])
+    async def oauth_complete(label: AccountLabel, body: OAuthCallbackBody, actor: Actor) -> Any:
+        return {
+            "data": await resolve().commands.model.oauth_complete(
+                actor, label, body.callback_url.get_secret_value()
+            )
+        }
+
+    @router.post("/models/oauth/{label}/logout", response_model=Envelope[OAuthResult])
+    async def oauth_logout(label: AccountLabel, actor: Actor) -> Any:
+        return {"data": await resolve().commands.model.oauth_logout(actor, label)}
 
     @router.post("/models/apply", response_model=Envelope[ModelControlResult])
     async def apply_models(body: ModelsBody, actor: Actor) -> Any:

@@ -21,6 +21,7 @@ from yuki.llm.base import (
 )
 from yuki.model_runtime.models import ModelProfile, ModelProtocol
 from yuki.model_runtime.pool import ModelClientPool
+from yuki.model_runtime.provider_presets import chatgpt_plan_profiles
 
 type ModelConnectionError = Literal[
     "authentication",
@@ -70,8 +71,15 @@ class DraftModelDiscovery(BaseModel):
     api_key: SecretStr | None = None
 
 
+class AccountModelDiscovery(BaseModel):
+    """The models of a signed-in ChatGPT plan account, before any profile uses it."""
+
+    model_config = ConfigDict(extra="forbid")
+    oauth_account: str = Field(min_length=1)
+
+
 type ModelTestInput = SavedModelConnection | DraftModelTest
-type ModelDiscoverInput = SavedModelConnection | DraftModelDiscovery
+type ModelDiscoverInput = SavedModelConnection | DraftModelDiscovery | AccountModelDiscovery
 
 
 class ModelTestResult(BaseModel):
@@ -111,12 +119,14 @@ def _draft_key(profile: ModelProfile, api_key: SecretStr | None) -> dict[str, st
 
 async def test_connection(files: ConfigFileService, source: ModelTestInput) -> ModelTestResult:
     started = perf_counter()
+    accounts = None
     if isinstance(source, SavedModelConnection):
         profile, secrets = await files.model_connection(source.profile_id)
+        accounts = files.oauth_accounts
     else:
         profile = source.draft_profile
         secrets = _draft_key(profile, source.api_key)
-    pool = ModelClientPool(secret_overrides=secrets)
+    pool = ModelClientPool(secret_overrides=secrets, accounts=accounts)
     try:
         provider = pool.get(profile.model_copy(update={"max_retries": 0}))
         maximum = min(16, profile.default_max_output_tokens)
@@ -142,8 +152,15 @@ async def test_connection(files: ConfigFileService, source: ModelTestInput) -> M
 async def discover_models(
     files: ConfigFileService, source: ModelDiscoverInput
 ) -> ModelDiscoverResult:
+    accounts = None
     if isinstance(source, SavedModelConnection):
         profile, secrets = await files.model_connection(source.profile_id)
+        accounts = files.oauth_accounts
+    elif isinstance(source, AccountModelDiscovery):
+        profile = ModelProfile(
+            **chatgpt_plan_profiles()[0], id="discovery", oauth_account=source.oauth_account
+        )
+        secrets, accounts = {}, files.oauth_accounts
     else:
         profile = ModelProfile(
             id="discovery",
@@ -154,7 +171,7 @@ async def discover_models(
             **source.draft_connection.model_dump(),
         )
         secrets = _draft_key(profile, source.api_key)
-    pool = ModelClientPool(secret_overrides=secrets)
+    pool = ModelClientPool(secret_overrides=secrets, accounts=accounts)
     try:
         return ModelDiscoverResult(models=await pool.get(profile).list_models())
     except LLMError as exc:
