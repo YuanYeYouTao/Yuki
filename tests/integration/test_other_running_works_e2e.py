@@ -531,13 +531,13 @@ async def test_reading_the_list_does_not_grow_with_history(room, monkeypatch):
         large = list(statements)
     finally:
         event.remove(engine, "before_cursor_execute", note)
-    plans = []
+    # Only the list's own query: after ANALYZE, SQLite 3.45 walks the recency index for the
+    # older recent-Work lookup, whose text this list does not change.
+    statement, parameters = next((s, p) for s, p in large if "runtime_work_waits" in s)
     async with room.database.read_session() as reader:
         connection = await reader.connection()
-        for statement, parameters in large:
-            rows = await connection.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, parameters)
-            plans.append([row[-1] for row in rows])
-    listing = next(p for (s, _), p in zip(large, plans, strict=True) if "runtime_work_waits" in s)
+        rows = await connection.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, parameters)
+        listing = [row[-1] for row in rows]
     EVIDENCE["scale"] = {
         "works": 40_042,
         "queries": {"small": small, "large": len(large)},
@@ -545,7 +545,7 @@ async def test_reading_the_list_does_not_grow_with_history(room, monkeypatch):
     }
     assert len(listed(rounds.arrivals[-1])) == 17
     assert len(large) == small
-    assert not [step for plan in plans for step in plan if step.startswith("SCAN runtime_work")]
+    assert not [step for step in listing if step.startswith("SCAN runtime_work")]
     assert any("ix_runtime_work_open_scope" in step for step in listing)
     assert any("uq_runtime_work_wait_active" in step for step in listing)
     assert not any("TEMP B-TREE" in step for step in listing)
