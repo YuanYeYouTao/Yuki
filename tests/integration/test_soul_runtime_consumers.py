@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from sqlalchemy import select
@@ -18,6 +19,8 @@ from yuki.conversation.projection_models import PromptProjectionModel
 from yuki.llm.fake import FakeLLMProvider
 from yuki.model_runtime.capacity import estimate_request_tokens
 from yuki.persistence.models import ChatEventModel
+
+SHIPPED_SOUL = (Path(__file__).resolve().parents[2] / "config/SOUL.md").read_text(encoding="utf-8")
 
 
 def activate(settings: Settings, path, *, name, soul, revision):
@@ -91,6 +94,25 @@ async def test_main_rename_keeps_the_active_prefix_and_frozen_tool_contract(
     assert "Aurora" not in "\n".join(
         item.content or "" for item in observed[-1].messages if item.role != "system"
     )
+
+
+async def test_renamed_character_on_the_shipped_soul_knows_its_project(database, tmp_path):
+    """The shipped SOUL and the program rules in a real request, seen on 2026-12-23.
+
+    P1  nothing says which project runs the character: asked for it, she guesses from
+        her name and tools and will not confirm it;
+    P2  the project's name replaces the character's own, or is lost with a rename;
+    P3  the shipped SOUL has a fixed name or leaves ``{{name}}`` in the request.
+    """
+    provider = FakeLLMProvider(lambda _: "内部结束")
+    _env, harness, _chat, _state, message = await _scene(database, tmp_path, provider)
+    assert "Yuki" not in SHIPPED_SOUL
+    activate(harness.settings, tmp_path / "SOUL.md", name="初雪", soul=SHIPPED_SOUL, revision=1)
+    assert (await harness.processor.handle(message, MemorySender())).reason == "chat"
+    sent = prefix(provider.requests[0])
+    assert "你运行在开源项目 YuanYeYouTao/Yuki 上。" in sent
+    assert "当前角色的名称是 初雪。" in sent and "你当前正在扮演初雪" in sent
+    assert "{{name}}" not in sent
 
 
 async def test_new_reflection_uses_the_same_identity_and_soul_as_main(database, tmp_path):

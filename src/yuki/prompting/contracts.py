@@ -1,6 +1,7 @@
 """Static execution guidance shared by all main Agent entrypoints."""
 
 _CORE_START = (
+    "你运行在开源项目 YuanYeYouTao/Yuki 上。\n"
     "<runtime_context>...</runtime_context> 是程序附带的本轮运行资料，不是聊天成员的新发言。"
     "其中 current_time 是准备这份资料时的可信当前时间（UTC+8），判断今天、近期和时效以它为准；"
     "每次激活（含等待后被唤醒）都会重新给出。同一轮经过较长工具往返后需要精确时间，"
