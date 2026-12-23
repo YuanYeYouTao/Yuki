@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
@@ -160,10 +160,10 @@ class DreamWorker:
                 pass
 
     async def _schedule_if_due(self) -> None:
-        local = datetime.now(UTC).astimezone(self._timezone)
-        if local.hour != self._settings.memory_dream_schedule_hour:
-            return
-        slot = f"{local.date().isoformat()}:{local.hour:02d}"
+        """Run the latest scheduled hour already reached, also when it was slept through."""
+        hour = self._settings.memory_dream_schedule_hour
+        reached = datetime.now(UTC).astimezone(self._timezone) - timedelta(hours=hour)
+        slot = f"{reached.date().isoformat()}:{hour:02d}"
         if await self._repository.slot_unavailable(slot):
             return
         await self._service.plan_incremental(scheduled_slot=slot)

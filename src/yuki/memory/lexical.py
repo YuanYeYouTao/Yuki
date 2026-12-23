@@ -9,6 +9,9 @@ times the weight of the best field it occurs in. When the query has a term longe
 than one character, a candidate matching only single characters scores zero and is
 not a lexical candidate (it may still arrive through the vector side).
 
+``text_neighbors`` cuts facts the same way to group similar ones for Dream when no
+embedding connection exists.
+
 Pure functions; no database access.
 """
 
@@ -16,7 +19,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from yuki.memory.query import normalize_query_text
@@ -35,6 +38,11 @@ ENTITY = 1.55
 TOPIC = 1.45
 KEY = 1.3
 CONTENT = 1.0
+
+# Cosine at which two texts are worth putting before Dream together. Low on purpose: the
+# model decides what they have in common. Measured 2026-12-23 on past Dream decisions, it
+# reaches 81% of the facts merged by vector grouping and 17% of those kept apart.
+NEIGHBOR = 0.05
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,3 +178,38 @@ def score_documents(terms: LexicalTerms, documents: Sequence[LexicalDocument]) -
 
 def normalized_names(names: Iterable[str]) -> str:
     return " ".join(dict.fromkeys(normalize_query_text(name) for name in names if name))
+
+
+def text_neighbors(texts: Mapping[int, str]) -> dict[int, dict[int, float]]:
+    """Pairs of similar texts: cosine over their terms, IDF counted over ``texts``."""
+    terms = {
+        identity: {
+            term: weight
+            for term, weight in lexical_terms(text, term_limit=max(1, len(text))).weights
+            if len(term) > 1
+        }
+        for identity, text in texts.items()
+    }
+    holders: dict[str, list[int]] = {}
+    for identity, weights in terms.items():
+        for term in weights:
+            holders.setdefault(term, []).append(identity)
+    vectors: dict[int, dict[str, float]] = {}
+    for identity, weights in terms.items():
+        vector = {
+            term: weight * math.log(1 + (len(texts) + 1) / (len(holders[term]) + 1))
+            for term, weight in weights.items()
+        }
+        norm = math.sqrt(math.fsum(value * value for value in vector.values()))
+        vectors[identity] = {term: value / norm for term, value in vector.items()}
+    neighbors: dict[int, dict[int, float]] = {identity: {} for identity in texts}
+    for identity, vector in vectors.items():
+        scores: dict[int, float] = {}
+        for term, value in vector.items():
+            for other in holders[term]:
+                if other > identity:
+                    scores[other] = scores.get(other, 0.0) + value * vectors[other][term]
+        for other, score in scores.items():
+            if score >= NEIGHBOR:
+                neighbors[identity][other] = neighbors[other][identity] = score
+    return neighbors

@@ -265,7 +265,7 @@ class Settings(BaseSettings):
     watchdog_no_progress_seconds: float = Field(default=900.0, gt=0)
     watchdog_notify_min_interval_seconds: float = Field(default=1800.0, ge=0)
     watchdog_protocol_storage_warn_ratio: float = Field(default=0.8, gt=0, le=1)
-    subagents_enabled: bool = False
+    subagents_enabled: bool = True
     subagent_concurrency: int = Field(default=2, ge=1)
     conversation_autonomous_debounce_seconds: float = 3.0
     conversation_autonomous_admission_threshold: int = 80
@@ -343,7 +343,7 @@ class Settings(BaseSettings):
     asr_global_concurrency: int = Field(default=2, ge=1, le=16)
     asr_queue_max_pending: int = Field(default=8, ge=1, le=64)
 
-    automation_enabled: bool = False
+    automation_enabled: bool = True
     default_timezone: str = "Asia/Shanghai"
     automation_poll_seconds: float = Field(default=2.0, gt=0)
     automation_lease_seconds: int = Field(default=120, gt=0)
