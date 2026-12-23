@@ -297,7 +297,9 @@ async def test_local_audio_uses_original_asr_and_does_not_store_bytes(
     env = app_env
     device, _ = await owner(env, database)
     monkeypatch.setattr("yuki.asr.service.prepare_audio", AsyncMock(return_value=b"normalized"))
-    provider = SimpleNamespace(transcribe=AsyncMock(return_value="recognized original voice"))
+    provider = SimpleNamespace(
+        container="mp3", transcribe=AsyncMock(return_value="recognized original voice")
+    )
     service = ASRService(
         settings=make_settings(database.url, asr_enabled=True).asr,
         provider=provider,

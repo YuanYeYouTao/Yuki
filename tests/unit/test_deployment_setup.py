@@ -37,6 +37,8 @@ from yuki.model_runtime.models import ModelProtocol, ModelSearchMode
 from yuki.model_runtime.profiles import parse_model_profile_catalog
 from yuki.model_runtime.secrets import encode_model_secrets, model_secrets_path
 
+pytestmark = pytest.mark.usefixtures("no_vendor_is_asked")
+
 
 @pytest.mark.parametrize("profiles", ["", "external", "custom-a,custom-b"])
 def test_gateway_page_preserves_unselected_and_extension_profiles(
@@ -194,7 +196,6 @@ def test_new_setup_writes_platform_credentials_to_the_platform_document(
     }
     answers = iter(
         (
-            "chat_completions",
             "openai_compatible",
             "https://api.example.com/v1",
             "test-model",
@@ -289,7 +290,6 @@ def test_new_setup_writes_selected_profiles_and_private_operator_credentials(
     monkeypatch.chdir(tmp_path)
     answers = iter(
         (
-            "chat_completions",
             "openai_compatible",
             "https://api.example.com/v1",
             "test-model",
@@ -619,7 +619,7 @@ def test_deepseek_new_install_uses_model_backend_without_changing_main_protocol(
         ("responses", "deepseek", "https://api.deepseek.com/v1", "bridge"),
         ("chat_completions", "deepseek", "https://api.deepseek.com/v1", "bridge"),
         ("gemini", "gemini", "https://generativelanguage.googleapis.com/v1beta", "bridge"),
-        ("anthropic_messages", "anthropic", "https://api.anthropic.com/v1", "native"),
+        ("anthropic_messages", "anthropic", "https://api.anthropic.com/v1", "bridge"),
     ],
 )
 def test_native_setup_commits_provider_search_without_tavily(
@@ -641,8 +641,7 @@ def test_native_setup_commits_provider_search_without_tavily(
     answers = iter(
         (
             "12345",
-            protocol,
-            *([provider] if protocol in {"responses", "chat_completions"} else []),
+            f"{provider}/{protocol}" if protocol == "responses" else provider,
             endpoint,
             "deepseek-main",
             "n",
@@ -675,10 +674,8 @@ def test_native_setup_commits_provider_search_without_tavily(
         assert selected["protocol"] == "anthropic_messages"
         assert selected["api_key_env"] == main["api_key_env"]
         assert selected["model_env"] == main["model_env"]
-    elif protocol == "gemini":
-        assert main["search_connection"] == "primary_agent"
     else:
-        assert "native_web_search" in main["capabilities"]
+        assert main["search_connection"] == "primary_agent"
     assert "TAVILY_API_KEY=\n" in paths.env.read_text(encoding="utf-8")
 
 

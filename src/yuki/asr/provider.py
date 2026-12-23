@@ -10,6 +10,20 @@ import httpx
 
 from yuki.domain.audio import ASRProtocol
 
+# Vendors that take the file as multipart, each at a path of its own.
+_UPLOAD_PATHS: dict[ASRProtocol, str] = {
+    "audio_transcriptions": "/audio/transcriptions",
+    "deepseek": "/tools/asr",
+    "minimax": "/speech_to_text",
+    "xai": "/stt",
+}
+_INSTRUCTION = "按音频原语言逐字转写，只输出转写文本。"
+
+
+def audio_container(protocol: ASRProtocol) -> str:
+    """DeepSeek reads PCM WAV or Ogg Opus only; everyone else takes the smaller MP3."""
+    return "wav" if protocol == "deepseek" else "mp3"
+
 
 class ASRError(RuntimeError):
     def __init__(self, code: str) -> None:
@@ -18,13 +32,15 @@ class ASRError(RuntimeError):
 
 
 class ASRProvider(Protocol):
+    container: str
+
     async def transcribe(self, audio: bytes) -> str: ...
 
     async def close(self) -> None: ...
 
 
 class HTTPASRProvider:
-    """One ASR request through the configured chat or multipart transcription API."""
+    """One ASR request through the configured chat, multipart or Gemini API."""
 
     def __init__(
         self,
@@ -37,8 +53,11 @@ class HTTPASRProvider:
         client: httpx.AsyncClient | None = None,
     ) -> None:
         endpoint = (
-            "/audio/transcriptions" if protocol == "audio_transcriptions" else "/chat/completions"
+            f"/models/{model}:generateContent"
+            if protocol == "gemini"
+            else _UPLOAD_PATHS.get(protocol, "/chat/completions")
         )
+        self.container = audio_container(protocol)
         self._url = base_url.rstrip("/") + endpoint
         self._protocol = protocol
         self._api_key = api_key
@@ -51,10 +70,28 @@ class HTTPASRProvider:
         if not audio or len(audio) > 7_000_000:
             raise ASRError("audio_limit")
         request: dict[str, Any]
-        if self._protocol == "audio_transcriptions":
+        if self._protocol in _UPLOAD_PATHS:
+            fields = {"model": self._model}
+            if self._protocol == "audio_transcriptions":
+                fields["prompt"] = _INSTRUCTION
+            elif self._protocol == "deepseek":
+                fields = {}  # One model, not selectable.
+            mime_type = "audio/wav" if self.container == "wav" else "audio/mpeg"
             request = {
-                "data": {"model": self._model, "prompt": "按音频原语言逐字转写，只输出转写文本。"},
-                "files": {"file": ("audio.mp3", audio, "audio/mpeg")},
+                "data": fields,
+                "files": {"file": (f"audio.{self.container}", audio, mime_type)},
+            }
+        elif self._protocol == "gemini":
+            data_part = {"mime_type": "audio/mpeg", "data": base64.b64encode(audio).decode("ascii")}
+            request = {
+                "json": {
+                    "contents": [
+                        {
+                            "role": "user",
+                            "parts": [{"inline_data": data_part}, {"text": _INSTRUCTION}],
+                        }
+                    ]
+                }
             }
         else:
             request = {
@@ -84,7 +121,7 @@ class HTTPASRProvider:
                 "POST",
                 self._url,
                 **request,
-                headers={"Authorization": f"Bearer {self._api_key}"} if self._api_key else {},
+                headers=self._headers(),
                 timeout=self._timeout,
             ) as response:
                 if response.status_code in {401, 403}:
@@ -100,8 +137,17 @@ class HTTPASRProvider:
                         raise ASRError("invalid_response")
 
             payload = json.loads(data)
-            if self._protocol == "audio_transcriptions":
+            if self._protocol in _UPLOAD_PATHS:
                 result = payload["text"]
+            elif self._protocol == "gemini":
+                candidate = payload["candidates"][0]
+                if candidate.get("finishReason") != "STOP":
+                    raise ASRError("incomplete_transcript")
+                result = "".join(
+                    part.get("text", "")
+                    for part in candidate.get("content", {}).get("parts", [])
+                    if not part.get("thought")
+                )
             else:
                 choice = payload["choices"][0]
                 if choice.get("finish_reason") != "stop":
@@ -119,6 +165,13 @@ class HTTPASRProvider:
             raise ASRError("provider_failed") from exc
         except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
             raise ASRError("invalid_response") from exc
+
+    def _headers(self) -> dict[str, str]:
+        if not self._api_key:
+            return {}
+        if self._protocol == "gemini":
+            return {"x-goog-api-key": self._api_key}
+        return {"Authorization": f"Bearer {self._api_key}"}
 
     async def close(self) -> None:
         if self._owns_client:

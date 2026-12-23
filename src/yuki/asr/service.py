@@ -163,6 +163,7 @@ class ASRService:
                 audio = await prepare_audio(
                     media.content,
                     max_duration_seconds=self._settings.asr_max_duration_seconds,
+                    container=self._provider.container,
                 )
                 text = await self._provider.transcribe(audio)
                 if not text.strip():

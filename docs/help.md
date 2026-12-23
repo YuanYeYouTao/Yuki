@@ -119,7 +119,7 @@ compact 检查点、raw history、本轮资料、Prompt compiler、工具合同�
 ## Emoji 与 Vision
 
 - 共享表情原件与可重建索引位于持久工作区，文字与后台配图共用 Social 及原回执；见[表情文档](emoji-system/architecture.md)。
-- Vision 是可选 Provider，失败时不会把任意外部 URL 当作可信媒体。
+- 主模型能看图时，图片和表情一律由它识别；独立 Vision 只在主模型看不了图时识别表情。失败时不会把任意外部 URL 当作可信媒体。
 
 这些扩展都服从同一 Principal、Capability、审计、路由和 canonical owner 规则。
 

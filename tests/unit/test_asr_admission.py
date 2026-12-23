@@ -70,7 +70,7 @@ async def test_blank_transcript_still_reports_no_speech(database, monkeypatch):
     monkeypatch.setattr("yuki.asr.service.prepare_audio", AsyncMock(return_value=b"mp3"))
     service = ASRService(
         settings=make_settings(database.url, asr_enabled=True).asr,
-        provider=SimpleNamespace(transcribe=AsyncMock(return_value=" \n\t ")),
+        provider=SimpleNamespace(container="mp3", transcribe=AsyncMock(return_value=" \n\t ")),
         resolver=SimpleNamespace(
             resolve_audio=AsyncMock(return_value=SimpleNamespace(content=b"mp3"))
         ),

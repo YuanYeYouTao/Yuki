@@ -442,14 +442,14 @@ class DeepSeekResponsesProvider(JSONHTTPProvider):
     @staticmethod
     def _parse_native_sources(item: dict[str, Any], call_id: str) -> list[ResponseCitation]:
         action = item.get("action")
-        if not isinstance(action, dict):
-            return []
-        sources = action.get("sources")
+        sources = action.get("sources") if isinstance(action, dict) else None
+        if not isinstance(sources, list):
+            sources = item.get("result")  # Zhipu lists the pages beside the action.
         citations: list[ResponseCitation] = []
         for source in sources if isinstance(sources, list) else ():
             if not isinstance(source, dict):
                 continue
-            url = source.get("url")
+            url = source.get("url") or source.get("link")
             if not isinstance(url, str) or not url.startswith(("https://", "http://")):
                 continue
             title = source.get("title")

@@ -7,6 +7,7 @@ An existing connection keeps its explicit endpoint, protocol and credentials.
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Literal
 
+from yuki.domain.audio import ASRProtocol
 from yuki.llm.vendor_policy import RESPONSES_VENDORS
 from yuki.model_runtime.models import CHATGPT_PLAN_BASE_URL
 from yuki.model_runtime.profiles import _DEFAULT_REQUIREMENTS
@@ -16,6 +17,17 @@ from yuki.model_runtime.profiles import _DEFAULT_REQUIREMENTS
 class EmbeddingDefaults:
     provider: Literal["qwen_dashscope", "openai_compatible"]
     base_url: str
+    # Setup tries this model with the chat key and connects it when a vector comes back.
+    # Empty where the operator names the model: a local server, an Azure deployment.
+    model: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class SpeechDefaults:
+    """The vendor's transcription on the chat address; ``model`` empty: the chat model."""
+
+    protocol: ASRProtocol
+    model: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +40,7 @@ class ProviderPreset:
     docs_url: str
     supports_model_listing: bool
     embedding_defaults: EmbeddingDefaults | None = None
+    speech_defaults: SpeechDefaults | None = None
 
 
 # OpenAI's published credits per million input, cached input and output tokens (2026-12).
@@ -77,7 +90,10 @@ _CHAT_PRESETS = (
         "OPENAI_API_KEY",
         "https://developers.openai.com/api/reference/overview",
         True,
-        EmbeddingDefaults("openai_compatible", "https://api.openai.com/v1"),
+        EmbeddingDefaults(
+            "openai_compatible", "https://api.openai.com/v1", "text-embedding-3-small"
+        ),
+        speech_defaults=SpeechDefaults("audio_transcriptions", "gpt-transcribe"),
     ),
     ProviderPreset(
         "deepseek",
@@ -87,6 +103,7 @@ _CHAT_PRESETS = (
         "DEEPSEEK_API_KEY",
         "https://api-docs.deepseek.com/",
         True,
+        speech_defaults=SpeechDefaults("deepseek"),
     ),
     ProviderPreset(
         "qwen",
@@ -96,7 +113,10 @@ _CHAT_PRESETS = (
         "DASHSCOPE_API_KEY",
         "https://help.aliyun.com/zh/model-studio/getting-started/first-api-call-to-qwen",
         True,
-        EmbeddingDefaults("qwen_dashscope", "https://dashscope.aliyuncs.com/api/v1"),
+        EmbeddingDefaults(
+            "qwen_dashscope", "https://dashscope.aliyuncs.com/api/v1", "qwen3.7-text-embedding"
+        ),
+        speech_defaults=SpeechDefaults("chat_completions", "qwen3-asr-flash"),
     ),
     ProviderPreset(
         "moonshot",
@@ -115,6 +135,10 @@ _CHAT_PRESETS = (
         "ZHIPU_API_KEY",
         "https://docs.bigmodel.cn/",
         False,
+        embedding_defaults=EmbeddingDefaults(
+            "openai_compatible", "https://open.bigmodel.cn/api/paas/v4", "embedding-3"
+        ),
+        speech_defaults=SpeechDefaults("audio_transcriptions", "glm-asr-2512"),
     ),
     ProviderPreset(
         "doubao",
@@ -133,6 +157,7 @@ _CHAT_PRESETS = (
         "MINIMAX_API_KEY",
         "https://platform.minimax.io/docs/api-reference/text-openai-api",
         False,
+        speech_defaults=SpeechDefaults("minimax", "asr-1.0"),
     ),
     ProviderPreset(
         "openrouter",
@@ -142,6 +167,10 @@ _CHAT_PRESETS = (
         "OPENROUTER_API_KEY",
         "https://openrouter.ai/docs/quickstart",
         True,
+        embedding_defaults=EmbeddingDefaults(
+            "openai_compatible", "https://openrouter.ai/api/v1", "openai/text-embedding-3-small"
+        ),
+        speech_defaults=SpeechDefaults("audio_transcriptions", "openai/whisper-large-v3"),
     ),
     ProviderPreset(
         "siliconflow",
@@ -151,7 +180,10 @@ _CHAT_PRESETS = (
         "SILICONFLOW_API_KEY",
         "https://api-docs.siliconflow.cn/",
         True,
-        EmbeddingDefaults("openai_compatible", "https://api.siliconflow.cn/v1"),
+        EmbeddingDefaults(
+            "openai_compatible", "https://api.siliconflow.cn/v1", "Qwen/Qwen3-Embedding-8B"
+        ),
+        speech_defaults=SpeechDefaults("audio_transcriptions", "FunAudioLLM/SenseVoiceSmall"),
     ),
     ProviderPreset(
         "together",
@@ -162,6 +194,7 @@ _CHAT_PRESETS = (
         "https://docs.together.ai/docs/openai-api-compatibility",
         True,
         EmbeddingDefaults("openai_compatible", "https://api.together.xyz/v1"),
+        speech_defaults=SpeechDefaults("audio_transcriptions", "openai/whisper-large-v3"),
     ),
     ProviderPreset(
         "groq",
@@ -171,6 +204,7 @@ _CHAT_PRESETS = (
         "GROQ_API_KEY",
         "https://console.groq.com/docs/overview",
         True,
+        speech_defaults=SpeechDefaults("audio_transcriptions", "whisper-large-v3"),
     ),
     ProviderPreset(
         "mistral",
@@ -180,7 +214,8 @@ _CHAT_PRESETS = (
         "MISTRAL_API_KEY",
         "https://docs.mistral.ai/api/",
         True,
-        EmbeddingDefaults("openai_compatible", "https://api.mistral.ai/v1"),
+        EmbeddingDefaults("openai_compatible", "https://api.mistral.ai/v1", "mistral-embed"),
+        speech_defaults=SpeechDefaults("audio_transcriptions", "voxtral-small-transcribe-3-1"),
     ),
     ProviderPreset(
         "xai",
@@ -190,6 +225,7 @@ _CHAT_PRESETS = (
         "XAI_API_KEY",
         "https://docs.x.ai/docs/overview",
         True,
+        speech_defaults=SpeechDefaults("xai", "grok-voice-transcribe-2.0"),
     ),
     ProviderPreset(
         "azure_openai",
@@ -209,14 +245,25 @@ _CHAT_PRESETS = (
         "YUKI_MODEL_API_KEY",
         "https://developers.openai.com/api/reference/overview",
         True,
-        EmbeddingDefaults("openai_compatible", ""),
+        EmbeddingDefaults("openai_compatible", "", "text-embedding-3-small"),
+        speech_defaults=SpeechDefaults("audio_transcriptions", "gpt-transcribe"),
     ),
 )
 
+# GPT-6 refuses function tools together with reasoning on Chat Completions.
+_RESPONSES_FIRST = frozenset({"openai", "azure_openai"})
+
 PROVIDER_PRESETS = (
-    *_CHAT_PRESETS,
     *(
-        replace(preset, protocol="responses", display_name=f"{preset.display_name} · Responses")
+        replace(preset, protocol="responses") if preset.provider in _RESPONSES_FIRST else preset
+        for preset in _CHAT_PRESETS
+    ),
+    *(
+        replace(preset, display_name=f"{preset.display_name} · Chat Completions")
+        if preset.provider in _RESPONSES_FIRST
+        else replace(
+            preset, protocol="responses", display_name=f"{preset.display_name} · Responses"
+        )
         for preset in _CHAT_PRESETS
         if preset.provider in RESPONSES_VENDORS
     ),
@@ -237,6 +284,12 @@ PROVIDER_PRESETS = (
         "GEMINI_API_KEY",
         "https://ai.google.dev/gemini-api/docs",
         True,
+        EmbeddingDefaults(
+            "openai_compatible",
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "gemini-embedding-2",
+        ),
+        SpeechDefaults("gemini"),
     ),
     ProviderPreset(
         "anthropic",
@@ -255,6 +308,7 @@ PROVIDER_PRESETS = (
         "YUKI_MODEL_API_KEY",
         "https://ai.google.dev/gemini-api/docs",
         True,
+        speech_defaults=SpeechDefaults("gemini"),
     ),
     ProviderPreset(
         "openai_compatible",

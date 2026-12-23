@@ -39,9 +39,13 @@ from yuki.admin.platform_files import (
 )
 from yuki.admin_api.client import admin_client, plugin_mutation, read
 from yuki.config import Settings
-from yuki.llm.vendor_policy import supports_native_search
+from yuki.deployment_setup.connection_check import (
+    FULL_OUTPUT_TOKENS,
+    ConnectionFacts,
+    check_connection,
+)
 from yuki.model_runtime import ModelCapability, ModelTask
-from yuki.model_runtime.models import ModelSearchMode
+from yuki.model_runtime.models import ModelProfile, ModelProtocol, ModelSearchMode
 from yuki.model_runtime.profiles import parse_model_profile_catalog
 from yuki.model_runtime.search_defaults import normalize_model_search_document
 from yuki.model_runtime.secrets import read_model_secrets
@@ -73,6 +77,10 @@ _FLASH_TASKS = frozenset(
         ModelTask.MEMORY_DREAM,
     }
 )
+
+
+# What a new installation assumes before its API was asked.
+_UNASKED = ConnectionFacts()
 
 
 class SetupValidationError(ValueError):
@@ -405,10 +413,43 @@ class EnvironmentDocument:
         return "\n".join(output).rstrip() + "\n"
 
 
-def model_search_available(provider: str, protocol: str) -> bool:
-    """Whether a main connection can search on its own or through its vendor's search address."""
-    return provider == "deepseek" or supports_native_search(
-        provider, protocol, None, has_functions=True
+def check_main_model(
+    environment: dict[str, str], *, protocol: str, provider: str, api_key_env: str = "LLM_API_KEY"
+) -> ConnectionFacts:
+    """Ask the entered API what it can do, and keep background requests within its limit."""
+    api_key = environment["LLM_API_KEY"] if api_key_env else ""
+    facts = asyncio.run(
+        check_connection(
+            ModelProfile(
+                id="setup",
+                provider=provider,
+                protocol=ModelProtocol(protocol),
+                base_url=environment["LLM_BASE_URL"],
+                api_key_env=api_key_env,
+                model=environment["LLM_MODEL"],
+                timeout_seconds=60,
+                max_retries=0,
+                default_temperature=0.7,
+                default_max_output_tokens=FULL_OUTPUT_TOKENS,
+            ),
+            api_key,
+        )
+    )
+    if facts.max_output_tokens < FULL_OUTPUT_TOKENS:
+        for name in ("MEMORY_DREAM", "MEMORY_SELF_REFLECTION"):
+            environment[f"{name}_MAX_OUTPUT_TOKENS"] = str(facts.max_output_tokens)
+    return facts
+
+
+def main_provider_for(protocol: str, provider: str | None) -> str:
+    return (
+        provider
+        or {
+            "responses": "deepseek",
+            "chat_completions": "openai_compatible",
+            "anthropic_messages": "anthropic",
+            "gemini": "gemini",
+        }[protocol]
     )
 
 
@@ -422,19 +463,14 @@ def build_model_profiles(
     environment: Mapping[str, str] | None = None,
     web_mode: WebMode = WebMode.NATIVE,
     search_backend: str = "model",
+    facts: ConnectionFacts = _UNASKED,
 ) -> str:
     if main_protocol not in {"chat_completions", "responses", "anthropic_messages", "gemini"}:
         raise SetupValidationError("主模型协议无效")
-    provider = (
-        main_provider
-        or {
-            "responses": "deepseek",
-            "chat_completions": "openai_compatible",
-            "anthropic_messages": "anthropic",
-            "gemini": "gemini",
-        }[main_protocol]
-    )
+    provider = main_provider_for(main_protocol, main_provider)
     main_capabilities = ["tools", "structured_output", "long_context", "reasoning"]
+    if facts.image_input:
+        main_capabilities.append(ModelCapability.IMAGE_INPUT.value)
     if main_search_mode in {ModelSearchMode.NATIVE, ModelSearchMode.BOTH}:
         main_capabilities.append("native_web_search")
     if (
@@ -448,8 +484,6 @@ def build_model_profiles(
         version = re.match(r"gpt-(\d+)(?:\.(\d+))?(?:-|$)", environment.get("LLM_MODEL", ""))
         if version and (int(version[1]), int(version[2] or 0)) >= (5, 6):
             main_capabilities.append(ModelCapability.PROMPT_CACHE_BREAKPOINTS.value)
-    # Protocol alone proves neither native web search nor image support.
-    # image_input is an explicit profile capability, enabled after model validation.
     lines = [
         "schema_version = 3",
         "",
@@ -460,10 +494,10 @@ def build_model_profiles(
         'base_url_env = "LLM_BASE_URL"',
         f"api_key_env = {json.dumps(main_api_key_env)}",
         'model_env = "LLM_MODEL"',
-        "timeout_seconds = 120.0",
+        "timeout_seconds = 600.0",
         "max_retries = 2",
         "default_temperature = 0.7",
-        "default_max_output_tokens = 8192",
+        f"default_max_output_tokens = {facts.max_output_tokens}",
         'thinking_mode = "enabled"',
         'reasoning_effort = "medium"',
         'reasoning_effort_env = "LLM_REASONING_EFFORT"',
@@ -481,10 +515,10 @@ def build_model_profiles(
                 'base_url_env = "LLM_FLASH_BASE_URL"',
                 'api_key_env = "LLM_FLASH_API_KEY"',
                 'model_env = "LLM_FLASH_MODEL"',
-                "timeout_seconds = 30.0",
+                "timeout_seconds = 600.0",
                 "max_retries = 1",
                 "default_temperature = 0.1",
-                "default_max_output_tokens = 4096",
+                "default_max_output_tokens = 8192",
                 'thinking_mode = "enabled"',
                 'reasoning_effort = "medium"',
                 'structured_output_mode = "function_tool"',
@@ -495,9 +529,13 @@ def build_model_profiles(
     for task in ModelTask:
         profile = "background_tasks" if flash_enabled and task in _FLASH_TASKS else "primary_agent"
         lines.append(f'{task.value} = "{profile}"')
+    document = tomllib.loads("\n".join(lines))
+    for name, connection in (("embedding", facts.embedding), ("asr", facts.asr)):
+        if connection is not None:
+            document[name] = connection.model_dump(mode="json")
     return tomlkit.dumps(
         normalize_model_search_document(
-            tomllib.loads("\n".join(lines)),
+            document,
             environment=environment,
             web_mode=web_mode,
             search_backend=search_backend,

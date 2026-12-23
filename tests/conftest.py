@@ -603,3 +603,16 @@ async def database(tmp_path: Path, _database_template: Path) -> Database:
         while _OPEN_ORDINARY_INPUTS:
             await _OPEN_ORDINARY_INPUTS.pop().close()
         await db.close()
+
+
+@pytest.fixture
+def no_vendor_is_asked(monkeypatch):
+    """Setup cases that name real vendor addresses. What setup asks a vendor is checked over
+    a loopback one in ``test_one_api_full_ability_e2e.py``."""
+    from yuki.deployment_setup import service
+    from yuki.deployment_setup.connection_check import ConnectionFacts
+
+    async def silent(_profile, _api_key):
+        return ConnectionFacts()
+
+    monkeypatch.setattr(service, "check_connection", silent)

@@ -139,10 +139,13 @@ Work 取消与续跑调用 `manage_work`，沿原 revision、执行身份、来�
 ## 模型与重启配置
 
 模型保存调用共享 `ConfigFileService` 原子保存并热应用，返回 `applied` 或实际的待重启状态。
-安装向导与模型保存共用搜索默认配置生成：官方 DeepSeek Chat / Responses 使用同密钥的独立
-Messages 搜索连接，Gemini 使用自身独立桥，Anthropic Messages 使用原生搜索。已有的显式
+安装向导与模型保存共用搜索默认配置生成：每个主连接用自己的密钥在同一主机另发搜索请求，
+官方 DeepSeek 使用独立 Messages 搜索连接，其他 Chat Completions 使用 Responses。已有的显式
 关闭、搜索模式、后端和手选连接保留；自定义网关沿实际地址与凭据处理。详见[独立原生搜索](../deepseek-search-bridge.md)。
-安装向导（`yuki setup`、桌面端首配）写 `model_profiles.toml` 也只走这一个保存：以向导读取模型文件时的
+安装向导（`yuki setup`、桌面端首配）首次写入前按[连接确认](../../src/yuki/deployment_setup/connection_check.py)发几个极小的请求：
+聊天请求（带图、不带图、较小输出上限依次尝试，至多四次），通过后各试一次向量和转写。结果写成 `image_input`、输出上限、`[embedding]` 与 `[asr]`；
+服务没有回应时按完整能力写入，不阻止部署。用量不进 Yuki 的用量账本。
+安装向导写 `model_profiles.toml` 也只走这一个保存：以向导读取模型文件时的
 bundle revision 做比较交换，向导不编辑的 `semantic_observation` 段和服务端 headers 按磁盘原值保留。
 确认前文件已被其他入口修改时保存被拒绝，本次不写入任何配置文件，向导重新读取后再确认。
 密钥写入 `model_profiles.secrets.json`，可新增或更新已有别名；别名使用合法环境变量名称。

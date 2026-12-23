@@ -64,6 +64,7 @@ async def test_provider_metadata_matches_cli_without_mutating_configuration(admi
             assert qwen["embedding_defaults"] == {
                 "provider": "qwen_dashscope",
                 "base_url": "https://dashscope.aliyuncs.com/api/v1",
+                "model": "qwen3.7-text-embedding",
             }
             assert qwen["embedding_provider"] == "qwen_dashscope"
             assert all(
@@ -115,7 +116,7 @@ async def test_provider_metadata_matches_cli_without_mutating_configuration(admi
 
 
 def test_initial_wizard_prefills_selected_provider_address(tmp_path):
-    answers = iter(("chat_completions", "qwen", "", "explicit-model-id"))
+    answers = iter(("qwen", "", "explicit-model-id"))
     prompts = StringIO()
 
     def answer(prompt):

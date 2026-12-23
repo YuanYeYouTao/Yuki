@@ -90,8 +90,9 @@ async def test_responses_sources_include_and_original_tail_survive_replay(kind):
         adapter = provider(kind, client)
         original = native_request()
         answer = await adapter.complete(original)
+        # Kimi accepts only search values beside a search on its own.
         assert wire[0]["include"] == [
-            "reasoning.encrypted_content",
+            *(["reasoning.encrypted_content"] if kind is OpenAIResponsesProvider else []),
             "web_search_call.action.sources",
         ]
         assert wire[0]["store"] is False

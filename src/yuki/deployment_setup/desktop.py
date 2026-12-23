@@ -25,13 +25,13 @@ from yuki.deployment_setup.service import (
     SetupConfiguration,
     SetupPaths,
     build_model_profiles,
+    check_main_model,
     commit_configuration,
     initialize_soul,
-    model_search_available,
+    main_provider_for,
     prepare_operator_configuration,
     validate_configuration,
 )
-from yuki.model_runtime.provider_presets import PROVIDER_PRESETS
 from yuki.web.models import WebMode
 
 
@@ -44,24 +44,11 @@ class DesktopConfiguration(BaseModel):
     provider: str | None = None
 
 
-def _web_mode(body: DesktopConfiguration) -> WebMode:
-    """Model search at a vendor's own address; a relay may refuse a search it cannot do."""
-    provider = body.provider or ""
-    own_address = any(
-        preset.provider == provider and preset.default_base_url == body.base_url.rstrip("/")
-        for preset in PROVIDER_PRESETS
-    )
-    if own_address and model_search_available(provider, body.protocol):
-        return WebMode.NATIVE
-    return WebMode.DISABLED
-
-
 def configure(paths: SetupPaths, body: DesktopConfiguration) -> dict[str, object]:
     if paths.env.is_file():
         return {"configured": True, "version": __version__, "preserved": True}
     document = EnvironmentDocument.load(paths)
     environment = document.values()
-    web_mode = _web_mode(body)
     environment.update(
         YUKI_VERSION=__version__,
         COMPOSE_PROFILES="",
@@ -71,24 +58,29 @@ def configure(paths: SetupPaths, body: DesktopConfiguration) -> dict[str, object
         LLM_MODEL=body.model,
         MODEL_PROFILES_FILE="webui-config/model_profiles.toml",
         SOUL_FILE="character/SOUL.md",
-        WEB_MODE=web_mode.value,
+        WEB_MODE=WebMode.NATIVE.value,
         MEMORY_EMBEDDING_ENABLED="false",
         VISION_ENABLED="false",
     )
     operator = prepare_operator_configuration(paths, environment)
     saved_profiles, model_revision = read_model_bundle(paths.model_profiles)
-    profiles = (
-        saved_profiles.decode("utf-8")
-        if saved_profiles is not None
-        else build_model_profiles(
+    if saved_profiles is not None:
+        profiles = saved_profiles.decode("utf-8")
+    else:
+        api_key_env = "LLM_API_KEY" if body.api_key.get_secret_value() else ""
+        profiles = build_model_profiles(
             main_protocol=body.protocol,
             main_provider=body.provider,
             flash_enabled=False,
             environment=environment,
-            web_mode=web_mode,
-            main_api_key_env="LLM_API_KEY" if body.api_key.get_secret_value() else "",
+            main_api_key_env=api_key_env,
+            facts=check_main_model(
+                environment,
+                protocol=body.protocol,
+                provider=main_provider_for(body.protocol, body.provider),
+                api_key_env=api_key_env,
+            ),
         )
-    )
     configuration = SetupConfiguration(
         environment,
         profiles,

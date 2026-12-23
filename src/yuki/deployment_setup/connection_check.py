@@ -1,0 +1,239 @@
+"""What the one entered API can do, asked with a few tiny requests while setting up.
+
+A vendor's model list, the model's name or the protocol do not tell whether a model reads
+pictures or which reply length it accepts, and a relay documents nothing. Setup therefore
+sends the request a chat would send and writes down what was accepted.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import wave
+from dataclasses import dataclass
+
+from yuki.asr.provider import ASRError, HTTPASRProvider, audio_container
+from yuki.domain.messages import ChatImage, ChatMessage, ChatRequest, ChatTool
+from yuki.llm.base import (
+    LLMAuthenticationError,
+    LLMConfigurationError,
+    LLMError,
+    LLMProvider,
+    LLMQuotaExhaustedError,
+    LLMRateLimitError,
+    LLMTimeoutError,
+    LLMUnavailableError,
+)
+from yuki.memory.embedding.openai_compatible import OpenAICompatibleEmbeddingProvider
+from yuki.memory.embedding.provider import EmbeddingProviderError
+from yuki.memory.embedding.qwen import QwenDashScopeEmbeddingProvider
+from yuki.model_runtime.connections import ASRConnection, EmbeddingConnection
+from yuki.model_runtime.models import ModelProfile
+from yuki.model_runtime.pool import create_model_provider
+from yuki.model_runtime.provider_presets import PROVIDER_PRESETS, ProviderPreset
+
+FULL_OUTPUT_TOKENS = 32768
+_SMALL_OUTPUT_TOKENS = 8192
+_TIMEOUT_SECONDS = 60.0
+# A plain 64 x 64 picture (Qwen refuses sides of 10 pixels or less) and a second of silence.
+_PICTURE = (
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAT0lEQVR42u3PQQkAAA"
+    "gEsItuBCMY1Qi+hcEKLNXzWgQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQELg"
+    "tc/AGWii/chAAAAABJRU5ErkJggg=="
+)
+_SILENT_MP3 = (b"\xff\xf3\x18\xc4" + bytes(32)) * 28
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectionFacts:
+    """Until the address answered, a new installation assumes a current, capable model."""
+
+    answered: bool = False
+    image_input: bool = True
+    max_output_tokens: int = FULL_OUTPUT_TOKENS
+    embedding: EmbeddingConnection | None = None
+    asr: ASRConnection | None = None
+    # Why no request was accepted, for a setup that can still show it.
+    problem: LLMError | None = None
+
+
+async def accepts_picture(provider: LLMProvider, profile: ModelProfile, *, tools: bool) -> bool:
+    """Whether the model takes a picture; raises when it takes no request at all.
+
+    Only a refusal is asked again without the picture: a rejected key, a limit or silence
+    says nothing about pictures.
+    """
+    for images in ((ChatImage(_PICTURE),), ()):
+        try:
+            await provider.complete(
+                ChatRequest(
+                    messages=(ChatMessage(role="user", content="Reply OK.", images=images),),
+                    tools=(
+                        ChatTool(
+                            name="noop",
+                            description="Unused.",
+                            parameters={"type": "object", "properties": {}},
+                        ),
+                    )
+                    if tools
+                    else (),
+                    model=profile.model,
+                    max_output_tokens=profile.default_max_output_tokens,
+                    thinking_enabled=profile.thinking_enabled,
+                    reasoning_effort=profile.reasoning_effort,
+                )
+            )
+            return bool(images)
+        except LLMError as exc:
+            if not images or not refused(exc):
+                raise
+    raise AssertionError("unreachable")
+
+
+def refused(error: LLMError) -> bool:
+    """The model was reached and did not take this request."""
+    if isinstance(error, LLMUnavailableError) and not isinstance(error, LLMRateLimitError):
+        # Some vendors answer an unexpected picture with a server error.
+        return "http_status" in error.diagnostics
+    return not isinstance(
+        error,
+        (
+            LLMAuthenticationError,
+            LLMConfigurationError,
+            LLMQuotaExhaustedError,
+            LLMRateLimitError,
+            LLMTimeoutError,
+        ),
+    )
+
+
+def _preset(provider: str, protocol: str, base_url: str) -> tuple[ProviderPreset, bool] | None:
+    """The vendor's preset and whether the address is the vendor's own."""
+    presets = [
+        item for item in PROVIDER_PRESETS if (item.provider, item.protocol) == (provider, protocol)
+    ]
+    address = base_url.rstrip("/")
+    own = next((item for item in presets if item.default_base_url == address), None)
+    return (own, True) if own is not None else (presets[0], False) if presets else None
+
+
+def _candidates(
+    profile: ModelProfile,
+) -> tuple[EmbeddingConnection | None, ASRConnection | None, bool]:
+    """Connections worth asking for. Each stays at the address the user entered."""
+    found = _preset(profile.provider.casefold(), profile.protocol.value, profile.base_url)
+    if found is None:
+        return None, None, False
+    preset, own = found
+    embedding = speech = None
+    if (defaults := preset.embedding_defaults) is not None and defaults.model:
+        embedding = EmbeddingConnection(
+            provider=defaults.provider if own else "openai_compatible",
+            base_url=defaults.base_url if own else profile.base_url,
+            api_key_env=profile.api_key_env,
+            model=defaults.model,
+        )
+    if preset.speech_defaults is not None:
+        speech = ASRConnection(
+            protocol=preset.speech_defaults.protocol,
+            base_url=profile.base_url,
+            api_key_env=profile.api_key_env,
+            model=preset.speech_defaults.model or profile.model,
+        )
+    return embedding, speech, own
+
+
+async def _embeds(connection: EmbeddingConnection | None, api_key: str) -> bool:
+    if connection is None:
+        return False
+    build = (
+        QwenDashScopeEmbeddingProvider
+        if connection.provider == "qwen_dashscope"
+        else OpenAICompatibleEmbeddingProvider
+    )
+    provider = build(
+        base_url=connection.base_url,
+        api_key=api_key,
+        model=connection.model,
+        dimensions=connection.dimensions,
+        timeout_seconds=_TIMEOUT_SECONDS,
+    )
+    try:
+        await provider.embed_documents(("OK",))
+        return True
+    except EmbeddingProviderError:
+        return False
+    finally:
+        await provider.close()
+
+
+async def _transcribes(connection: ASRConnection | None, api_key: str) -> bool:
+    if connection is None:
+        return False
+    provider = HTTPASRProvider(
+        base_url=connection.base_url,
+        api_key=api_key,
+        model=connection.model,
+        protocol=connection.protocol,
+        timeout_seconds=_TIMEOUT_SECONDS,
+    )
+    try:
+        await provider.transcribe(_silence(audio_container(connection.protocol)))
+        return True
+    except ASRError as exc:
+        # Silence was understood as silence.
+        return exc.code == "no_speech"
+    finally:
+        await provider.close()
+
+
+def _silence(container: str) -> bytes:
+    if container == "mp3":
+        return _SILENT_MP3
+    output = io.BytesIO()
+    with wave.open(output, "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(16000)
+        audio.writeframes(bytes(32000))
+    return output.getvalue()
+
+
+async def check_connection(profile: ModelProfile, api_key: str) -> ConnectionFacts:
+    """At most four chat requests, one embedding and one transcription; nothing is retried."""
+    problem: LLMError | None = None
+    embedding, speech, own_address = _candidates(profile)
+    for output in (FULL_OUTPUT_TOKENS, _SMALL_OUTPUT_TOKENS):
+        asked = profile.model_copy(
+            update={
+                "default_max_output_tokens": output,
+                "max_retries": 0,
+                "timeout_seconds": _TIMEOUT_SECONDS,
+            }
+        )
+        provider = create_model_provider(asked, api_key)
+        try:
+            pictures = await accepts_picture(provider, asked, tools=True)
+        except LLMError as exc:
+            problem = problem or exc
+            if refused(exc):
+                continue
+            break
+        finally:
+            await provider.close()
+        embeds, transcribes = await asyncio.gather(
+            _embeds(embedding, api_key), _transcribes(speech, api_key)
+        )
+        return ConnectionFacts(
+            answered=True,
+            image_input=pictures,
+            max_output_tokens=output,
+            embedding=embedding if embeds else None,
+            asr=speech if transcribes else None,
+        )
+    # The vendor's own address keeps what the vendor documents; a relay stays unknown.
+    return ConnectionFacts(
+        embedding=embedding if own_address else None,
+        asr=speech if own_address else None,
+        problem=problem,
+    )

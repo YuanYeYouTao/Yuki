@@ -4,7 +4,9 @@ import json
 from dataclasses import dataclass
 from typing import Literal
 
-ASRProtocol = Literal["chat_completions", "audio_transcriptions"]
+ASRProtocol = Literal[
+    "chat_completions", "audio_transcriptions", "deepseek", "minimax", "xai", "gemini"
+]
 
 
 @dataclass(frozen=True, slots=True)

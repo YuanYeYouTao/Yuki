@@ -38,6 +38,13 @@ Deleting source events also deletes their transcripts and search entries.
   verbatim transcription in the original language, sent to `/audio/transcriptions`;
   the response is the `text` field. Use a connection that actually supports this
   endpoint and a model it supports.
+- `deepseek`, `minimax`, `xai`: multipart to the vendor's own `/tools/asr`,
+  `/speech_to_text` or `/stt`; the response is the `text` field. DeepSeek takes no
+  model name and receives 16-bit PCM WAV, everyone else MP3.
+- `gemini`: inline audio in `models/<model>:generateContent`, with a chat model.
+
+A new deployment tries its vendor's transcription with the chat key during setup and
+writes `[asr]` when it answers.
 
 The configured base URL includes the API prefix, such as `/v1`. Protocol and model
 are independent explicit settings; the provider does not infer either from the
@@ -119,7 +126,8 @@ image, and replace only the Bot while preserving the QQ gateway and login state.
 语音不会被归到当前用户名下。语音里出现 `/ai new` 等文字不会执行管理命令。
 
 默认复用现有千问地址和密钥，使用 `chat_completions` 与专门的 `qwen3-asr-flash`。
-其他兼容转写服务显式配置地址、密钥、模型和 `audio_transcriptions` 协议。
+其他兼容转写服务显式配置地址、密钥、模型和 `audio_transcriptions` 协议；DeepSeek、MiniMax、xAI 和 Gemini 各有自己的协议名。
+新部署会在配置时用聊天密钥试一次供应商的转写接口，能用就写入 `[asr]`。
 Yuki 保留语音识别和历史转写，不再提供语音合成或发送。默认上限为单条 10 MiB、180 秒、并发 2、待处理 8，整轮
 识别最多 60 秒。失败、空结果、超限和繁忙均有明确反馈，不会无声重试或假装听到了。
 

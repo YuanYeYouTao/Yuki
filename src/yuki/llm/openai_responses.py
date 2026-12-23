@@ -8,6 +8,7 @@ from typing import Any
 
 from yuki.domain.messages import ChatRequest, ResponseCitation, ToolCall
 from yuki.llm.deepseek_responses import DeepSeekResponsesProvider
+from yuki.llm.vendor_policy import responses_search_tool
 
 # After a hosted search the model marks its sources in private-use characters, also inside
 # the arguments of a call, where they may be JSON escapes. The sources arrive on their own.
@@ -59,3 +60,15 @@ class OpenAICompatibleResponsesProvider(OpenAIResponsesProvider):
     """Keep compatible endpoints in their configured provider continuation domain."""
 
     provider_name = "openai_compatible"
+
+    def _build_payload(self, request: ChatRequest) -> dict[str, Any]:
+        payload = super()._build_payload(request)
+        if request.native_tools:
+            payload["tools"] = [
+                *(tool for tool in payload["tools"] if tool["type"] == "function"),
+                responses_search_tool(self.provider_name),
+            ]
+            if not request.tools:
+                # A search on its own is never continued, and Kimi accepts only search values.
+                payload["include"] = ["web_search_call.action.sources"]
+        return payload

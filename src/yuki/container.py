@@ -257,6 +257,7 @@ class ApplicationContainer:
             api_key=model_runtime.clients.api_key_for_alias(self.model_profiles.vision.api_key_env)
             if self.model_profiles.vision
             else "",
+            models=self.models,
         ).build()
 
         self.asr = build_asr(
