@@ -61,8 +61,8 @@ Review round 2 (written before any change that answers it):
       another status); or if P, having read it, waits on A again and the old result
       counts as unread (the wait is not a next-result wait, or is delivered at once).
 * F26 The other Work's resume really dispatches while P waits (#709 R4 combined).
-      Fails if P is woken before the resumed run ends, A moves to the other Work, or the
-      resumed run's result is not delivered on the next tick, or arrives twice.
+      Fails if P is woken before the resumed run ends, A does not move to the other Work
+      (#844), or P is not woken on the next tick after that run ended, or woken twice.
 * F27 A obtained a native session and failed; P read the failure and waits on A; the
       same person's other Work cancels the failed record. Fails if P's wait never ends,
       ends with the stale ``failed`` instead of the real ``cancelled``, or if P, having
@@ -353,12 +353,12 @@ class Scene:
         async with self.database.read_session() as reader:
             return [dict(r) for r in (await reader.execute(select(table).where(*where))).mappings()]
 
-    async def parent(self) -> dict[str, Any]:
-        (row,) = await self.rows(work, work.c.id == self.labels["P"])
+    async def parent(self, who: str = "P") -> dict[str, Any]:
+        (row,) = await self.rows(work, work.c.id == self.labels[who])
         return row
 
-    async def bindings(self) -> list[dict[str, Any]]:
-        found = await self.rows(waits, waits.c.work_id == self.labels["P"])
+    async def bindings(self, who: str = "P") -> list[dict[str, Any]]:
+        found = await self.rows(waits, waits.c.work_id == self.labels[who])
         return sorted(found, key=lambda item: (item["created"], item["id"]))
 
     def name_of(self, identity: str | None) -> str:
@@ -383,7 +383,7 @@ class Scene:
             }
         return fact
 
-    async def waits_view(self) -> list[dict[str, Any]]:
+    async def waits_view(self, who: str = "P") -> list[dict[str, Any]]:
         return [
             {
                 "status": row["status"],
@@ -391,14 +391,14 @@ class Scene:
                 "deadline": row["deadline"] is not None,
                 "conditions": [self.condition(c) for c in json.loads(row["conditions_json"])],
             }
-            for row in await self.bindings()
+            for row in await self.bindings(who)
         ]
 
-    async def mailbox(self) -> list[dict[str, Any]]:
-        """P's inputs as labels: wait signals with their matched facts, child cards."""
+    async def mailbox(self, who: str = "P") -> list[dict[str, Any]]:
+        """A Work's inputs as labels: wait signals with their matched facts, child cards."""
         found = []
         for row in sorted(
-            await self.rows(inputs, inputs.c.work_id == self.labels["P"]),
+            await self.rows(inputs, inputs.c.work_id == self.labels[who]),
             key=lambda item: item["id"],
         ):
             payload = json.loads(row["payload_json"])
@@ -587,14 +587,14 @@ class Scene:
         return value
 
 
-async def _open(name, database, bridge, *, followup=True, pauses=()):
-    responder = Responder()
+async def _open(name, database, bridge, *, followup=True, pauses=(), kind=Scene, cast=Responder):
+    responder = cast()
     provider = scene.ScriptedProvider(responder, pauses=pauses)
     settings = make_settings(database.url, runtime_work_enabled=True, enabled_groups_csv="20001")
     harness, router = _reopen(database, settings, provider, bridge.env)
     redeploy(harness.processor._chat, subagents_enabled=True, external_agents=bridge.service)
     peer = await Device(bridge, followup=followup).start()
-    return Scene(name, bridge, database, harness, router, provider, responder, peer)
+    return kind(name, bridge, database, harness, router, provider, responder, peer)
 
 
 def _signal(mail: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1519,7 +1519,7 @@ async def test_real_resume_by_another_work_reports_its_run_once(database, bridge
             AgentOperationModel.id != s.ops["A"],
         )
         record = s.check("record_resumed", await _record(s))
-        assert record["parent"] == "P" and record["state"] == "waiting_external", record
+        assert record["parent"] == "other" and record["state"] == "waiting_external", record
         assert s.check("running_delivered", await s.tick("resumed_running")) == 0
         await s.peer.fact(op["id"], "completed", {"status": "completed", "text": "A 续"})
         s.check("record_after_run", await _record(s))

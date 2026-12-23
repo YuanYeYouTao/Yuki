@@ -18,19 +18,19 @@ R3  P is deferred on a Manager run of a child Work that already failed; the run'
     ``completed``).
 
 Review round 1 (written before the change that answers it):
-R4  P is still live and waits on ``run=D``; D's run ends and another Work resumes D
-    before the wait is delivered. Moving D away strands P's wait: P must keep D and
-    its wait must be delivered once the resumed run ends.
+R4  P is still live and waits on ``run=D``; D's run ends and another Work W resumes D
+    before the wait is delivered. D moves to W (#844), W can wait on it, and P's wait must
+    still be delivered: a wait never depends on who owns the record later.
 R5  The resume's dispatch raises before any operation is registered: D must keep its
     state and its parent.
 R6  After ``/ai new`` a Work of the next generation resumes a record of the previous
     one: the record must keep its parent (Work trees stay in one generation, as at
-    creation).
+    creation), and that Work cannot wait on a record it does not take over (#844).
 
 Review round 2 (written before the change that answers it):
 R7  A grandparent waits on ``run=D`` while D's own parent has accepted complete; another
-    Work resumes D before that wait is delivered: D must stay in the grandparent's tree
-    and the wait must be delivered once the resumed run ends.
+    Work resumes D before that wait is delivered: D moves to the resumer (#844) and the
+    grandparent's wait must still be delivered.
 R8  The same resume call is replayed after its run ended: the original receipt is
     returned, nothing is dispatched, and the record is neither reopened nor moved.
 R9  While a refused resume is outside the writer, another caller registers a run on
@@ -389,7 +389,7 @@ async def test_manager_run_of_a_failed_child_ending_lets_the_deferred_parent_com
     assert final["state"] == "completed", dict(final)
 
 
-async def test_live_parent_waiting_on_its_delegation_keeps_it_and_gets_its_wait(bridge, evidence):
+async def test_live_parent_gets_its_wait_after_another_work_resumed(bridge, evidence):
     computer = await NativeComputer(bridge).start()
     try:
         instance, session_id = await directory(bridge)
@@ -410,15 +410,24 @@ async def test_live_parent_waiting_on_its_delegation_keeps_it_and_gets_its_wait(
             assert resumed.ok, resumed
             await settled(bridge)
             second = await _prompt(bridge, record, skip=[first.id])
-            refused = await resumer.tool_outcome("wait", {"for": [{"run": record}]}, "wait-w")
-            assert refused.error_code == "waiting_requires_owned_execution"
-        await _snapshot(bridge, evidence, "after_resume", [parent, record])
-        assert (await _row(bridge, record))["parent_work_id"] == parent
-        await computer.event(second.id, "completed", {"status": "completed", "text": "2"})
-        delivered = await WorkWaitRepository(WorkRepository(bridge.database)).deliver_due()
-        await _snapshot(bridge, evidence, "settled", [parent, record])
-        assert delivered == 1
+            other = resumer.current["id"]
+            waited = await resumer.tool_outcome("wait", {"for": [{"run": record}]}, "wait-w")
+            assert waited.ok, waited
+            current = await resumer.repository.get(other)
+            await resumer.repository.transition(
+                resumer.lease, other, current["revision"], "waiting_external"
+            )
+        await _snapshot(bridge, evidence, "after_resume", [parent, record, other])
+        assert (await _row(bridge, record))["parent_work_id"] == other
+        waiting = WorkWaitRepository(WorkRepository(bridge.database))
+        # The round P waited for has ended; the resumed one is W's.
+        assert await waiting.deliver_due() == 1
         assert (await _row(bridge, parent))["state"] == "queued"
+        assert (await _row(bridge, other))["state"] == "waiting_external"
+        await computer.event(second.id, "completed", {"status": "completed", "text": "2"})
+        assert await waiting.deliver_due() == 1
+        await _snapshot(bridge, evidence, "settled", [parent, record, other])
+        assert (await _row(bridge, other))["state"] == "queued"
     finally:
         await computer.close()
 
@@ -508,6 +517,8 @@ async def test_next_generation_resume_keeps_the_previous_generation_parent(bridg
             )
             assert resumed.ok, resumed
             await settled(bridge)
+            waited = await resumer.tool_outcome("wait", {"for": [{"run": record}]}, "wait-1")
+            assert waited.error_code == "waiting_requires_owned_execution"
         finally:
             current_work_control.reset(token)
             await repository.release(lease)
@@ -517,7 +528,7 @@ async def test_next_generation_resume_keeps_the_previous_generation_parent(bridg
         await computer.close()
 
 
-async def test_grandparent_wait_on_a_delegation_keeps_it_in_its_tree(bridge, evidence):
+async def test_grandparent_wait_is_delivered_after_another_work_resumed(bridge, evidence):
     computer = await NativeComputer(bridge).start()
     repository = WorkRepository(bridge.database)
     try:
@@ -566,12 +577,14 @@ async def test_grandparent_wait_on_a_delegation_keeps_it_in_its_tree(bridge, evi
             assert resumed.ok, resumed
             await settled(bridge)
             second = await _prompt(bridge, record, skip=[first.id])
-        await _snapshot(bridge, evidence, "after_resume", [grandparent, parent, record])
-        assert (await _row(bridge, record))["parent_work_id"] == parent
+            other = resumer.current["id"]
+        await _snapshot(bridge, evidence, "after_resume", [grandparent, parent, record, other])
+        assert (await _row(bridge, record))["parent_work_id"] == other
         await computer.event(second.id, "completed", {"status": "completed", "text": "2"})
         delivered = await WorkWaitRepository(repository).deliver_due()
         await _snapshot(bridge, evidence, "settled", [grandparent, parent, record])
         assert delivered == 1
+        assert (await _row(bridge, grandparent))["state"] == "queued"
     finally:
         await computer.close()
 
