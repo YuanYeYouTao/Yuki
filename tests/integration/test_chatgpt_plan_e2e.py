@@ -102,6 +102,13 @@ H5  after a hosted search the terminal event carries an empty ``output`` and the
 H6  after a hosted search the model puts OpenAI's private citation marks into a ``send``
     call, and the member reads ``citeturn1search0``.
 
+Web search (seen with a real account on 2026-12-23)
+J1  OpenAI hands the results of its hosted search only to the request that searched, and
+    ignores them in a replay. Yuki speaks through a tool, so its next request shows the
+    model its own statements without any source: it takes them for invented, apologises
+    to the member, searches again and contradicts itself round after round;
+J2  a plan profile that names no search gets that hosted search by default.
+
 Cached chat history. OpenAI keeps one prefix per request, up to the last user message or
 tool result, and a later request looks at its own last 21 such places (``_Cache``).
 I1  the state of this turn stands before the line that the next turn repeats, so nothing
@@ -193,6 +200,7 @@ from yuki.model_runtime.pool import ModelClientPool
 from yuki.model_runtime.profiles import ModelProfileCatalog
 from yuki.model_runtime.repository import ModelInvocationRepository
 from yuki.model_runtime.routes import ModelRouter
+from yuki.model_runtime.search_defaults import normalize_model_search_document
 from yuki.prompting.compiler import PromptCompiler
 from yuki.prompting.models import PromptChannel, PromptContribution, PromptProgram
 from yuki.runtime.work_journal import decode_transcript, encode_transcript
@@ -201,7 +209,7 @@ from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import work
 from yuki.services.turn_execution import TurnExecution
 from yuki.services.turn_transcript import TurnTranscript
-from yuki.web.models import WebSearchRequest
+from yuki.web.models import WebMode, WebSearchRequest
 from yuki.web.route_context import current_web_model_task
 
 admin = admin_fixture
@@ -1888,6 +1896,88 @@ async def test_plan_profile_serves_as_search_connection(database, monkeypatch, t
         "tools": [tool["type"] for tool in sent["tools"]],
         "sources": [source.url for source in result.sources],
     }
+
+
+async def test_search_results_stay_with_the_turn(database, monkeypatch, tmp_path):
+    """J1, J2: search, speak, go on: every later request still holds what was found."""
+    env = await social_env(database, tmp_path)
+    settings = make_settings(
+        database.url,
+        runtime_work_enabled=True,
+        enabled_groups_csv="20001",
+        web_mode="native",
+        web_search_bridge_state_path=tmp_path / "search.sqlite3",
+    )
+    summary = _message("The profile lists 27 repositories.")
+    summary["content"][0]["annotations"] = [
+        {"type": "url_citation", "url": "https://source.example/page", "title": "Source"}
+    ]
+    found = {"type": "web_search_call", "id": "ws_1", "status": "completed"}
+    async with _openai(
+        monkeypatch,
+        _answer(_call("web_search", {"query": "profile"}, "search_1")),
+        _answer(found, summary),
+        _answer(_call("send", {"text": "27 repositories"}, "send_1")),
+        _answer(_message("done")),
+    ) as server:
+        accounts = await _signed_in(server, tmp_path)
+        document = {
+            "schema_version": 3,
+            "profiles": {
+                "plan": _plan(server).model_dump(
+                    mode="json", exclude={"id"}, exclude_none=True, exclude_defaults=True
+                )
+            },
+            "routes": {task.value: "plan" for task in ModelTask},
+            "oauth_accounts": {"main": {}},
+        }
+        normalized = normalize_model_search_document(
+            document, web_mode=WebMode.NATIVE, search_backend="model"
+        )
+        plan = ModelProfile(id="plan", **normalized["profiles"]["plan"])
+        assert (plan.search_mode, plan.search_connection) == ("bridge", "plan")
+        catalog = ModelProfileCatalog(
+            profiles={"plan": plan},
+            routes={
+                task: ModelRoute(
+                    task=task,
+                    profile_id="plan",
+                    required_capabilities=frozenset({ModelCapability.TOOLS}),
+                )
+                for task in ModelTask
+            },
+            oauth_accounts={"main": OAuthAccount()},
+            search_backend="model",
+        )
+        pool = ModelClientPool(accounts=accounts)
+        web = WebModule(
+            settings.web, lifecycle=LifecycleRegistry(), catalog=catalog, clients=pool
+        ).build()
+        harness = build_harness(database, settings, FakeLLMProvider(), web_provider=web.provider)
+        bind_main_contract(harness, tmp_path)
+        chat = harness.processor._chat
+        chat._tools.social_service = env.service
+        env.service.runtime_config = chat._runtime_config
+        executor = _executor(database, accounts, plan)
+        chat.runtime.runner._models = executor
+        await harness.processor.handle(chained(env, "look at the profile", "ask"), MemorySender())
+        await executor.close()
+        await web.provider.close()
+        await pool.close()
+    main = [body for body in server.bodies if any(t["type"] == "namespace" for t in body["tools"])]
+    assert len(server.bodies) == 4 and len(main) == 3
+    for body in main:
+        assert [tool["type"] for tool in body["tools"]] == ["namespace"]
+    # The request after the search and the one after speaking both show the source.
+    for body in main[1:]:
+        results = [
+            item["output"]
+            for item in body["input"]
+            if item.get("type") == "function_call_output" and item["call_id"] == "search_1"
+        ]
+        assert len(results) == 1
+        assert "27 repositories" in results[0] and "https://source.example/page" in results[0]
+    RESULTS["J1_search_results_stay"] = {"main_requests": len(main), "search_requests": 1}
 
 
 async def _status(client) -> Any:

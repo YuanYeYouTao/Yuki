@@ -104,7 +104,13 @@ def normalize_model_search_document(  # noqa: C901, PLR0912
                     dict.fromkeys([*profile.get("capabilities", []), "native_web_search"])
                 )
                 continue
-            if protocol == "responses" and search_id == profile_id:
+            # A ChatGPT plan searches in its own request: what OpenAI finds inside the chat
+            # request is gone in the next one, and the model takes its answer for invented.
+            if (
+                protocol == "responses"
+                and search_id == profile_id
+                and not profile.get("oauth_account")
+            ):
                 profile["search_mode"] = "native"
                 profile["capabilities"] = list(
                     dict.fromkeys([*profile.get("capabilities", []), "native_web_search"])

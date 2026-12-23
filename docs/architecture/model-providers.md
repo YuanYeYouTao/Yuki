@@ -107,7 +107,7 @@ Responses 既能内联搜索，也能作为独立搜索连接；Chat 主 Agent �
 不把 Chat 搜索专用模型或 `web_search_options` 当作通用函数与搜索混用接口。
 安装向导、Admin API / CLI 与配置加载使用共享后端逻辑补齐缺省搜索项。官方 DeepSeek
 Chat / Responses 保留主协议，生成共用原密钥引用的独立 Messages 搜索 Profile；无需 Claude
-账户。Gemini 默认 `bridge` 并沿自身连接独立搜索，Anthropic Messages 默认 `native`。
+账户。Gemini 和 ChatGPT 订阅默认 `bridge` 并沿自身连接独立搜索，Anthropic Messages 默认 `native`。
 显式搜索项不被这些默认覆盖。DeepSeek 的 Responses 内联原生搜索仍未验证，不自动开放。
 默认独立搜索连接绑定到对应主 Profile，聊天和插件路由使用不同模型时各用自己的搜索模型与凭据。
 旧 `deepseek_anthropic` 部署由升级 reader 保留原地址、模型与密钥来源。
@@ -291,8 +291,12 @@ chat_agent = ["backup"]
   函数工具放进名为 `yuki` 的 namespace，`system` 项改为 `developer`，不用 `instructions`；
   同一轮的消息顺序见[下文](#订阅路线的缓存顺序)。事件流整体收完再解析，
   没有终止事件就是结果未知，不重发、不切换。派发前的 401 续期一次并重发一次。
-- 原生搜索（`native_tools = ["web_search"]`）可用。搜索后终止事件不列输出，以流里已完成的项为准；
-  模型写进正文和工具参数的私有引用标记会去掉，来源仍由 `citations` 提供。所有 OpenAI Responses 连接都这样处理。
+- 联网搜索默认 `bridge`，由订阅自己的连接另发一次搜索请求，结果作为 `web_search` 的回执留在本轮历史。
+  不用 `native`：OpenAI 只让执行搜索的那次请求看到结果，回放时即使带上 `results` 模型也读不到。
+  Yuki 用 `send` 发言后还有下一次请求，模型在那里只看到自己的话、看不到出处，会当成编造而道歉、
+  重查、再改口。显式写 `native` 仍按配置执行。
+- 搜索后终止事件不列输出，以流里已完成的项为准；模型写进正文和工具参数的私有引用标记会去掉，
+  来源仍由 `citations` 提供。所有 OpenAI Responses 连接都这样处理。
 - 额度用完（`subscription_sharing_usage_limit_exceeded` 等）归为 `LLMQuotaExhaustedError`。它也可能在流里到达：
   还没有任何输出和用量时按未受理处理，可以切换；已有输出或用量就不切换，避免买两次。
 
