@@ -207,19 +207,15 @@ async def test_empty_body_with_real_input_still_reaches_main(database, carrier):
         assert "附件未读取，原因=" not in material
 
 
-async def test_mention_only_greeting_and_explicit_command_keep_their_routes(database):
+async def test_explicit_command_keeps_its_route(database):
     provider = FakeLLMProvider(lambda _: "NO_REPLY")
     harness = build_harness(database, make_settings(database.url), provider)
-    incoming = message(scope_type=ScopeType.GROUP, group_id="2001", mentions_bot=True)
-    assert (await harness.processor.handle(incoming, MemorySender())).reason == "chat"
-    assert len(provider.requests) == 1
-    assert "只 @ 了你" in str(provider.requests[0].messages)
     sender = MemorySender()
     result = await harness.processor.handle(
         message(ingress_key="help", native_message_id="help", text="/ai help"), sender
     )
     assert result.reason == "command_help" and sender.calls == 1
-    assert len(provider.requests) == 1
+    assert not provider.requests
 
 
 @pytest.mark.parametrize("internal", [False, True])

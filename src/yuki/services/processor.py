@@ -147,7 +147,6 @@ class DirectPluginCommandResolver(Protocol):
 
 
 RATE_LIMIT_MESSAGE = "请求过于频繁，请稍后再试。"
-MENTION_ONLY_CONTEXT = "[用户在群聊中只 @ 了你，没有附带文字；请自然地回应这次招呼。]"
 
 
 def _attachment_only_context(message: InboundMessage) -> str:
@@ -328,14 +327,6 @@ def _input_content(message: InboundMessage, text: str) -> str:
         quoted = sanitize_input(message.reply_text)
         if quoted:
             content = f"[回复的消息]\n{quoted}\n\n{content}".strip()
-    if (
-        not content
-        and message.scope_type is ScopeType.GROUP
-        and message.mentions_bot
-        and not message.attachments
-        and not message.reply_attachments
-    ):
-        content = MENTION_ONLY_CONTEXT
     return content
 
 
@@ -596,7 +587,6 @@ class MessageProcessor:
         if not (
             message.text.strip()
             or message.attachments
-            or message.mentions_bot
             or (message.reply_text or "").strip()
             or message.reply_attachments
             or message.reply_to_message_id
