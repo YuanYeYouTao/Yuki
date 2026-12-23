@@ -1167,7 +1167,7 @@ class WorkWaitRepository:
 
     @staticmethod
     def _owned_runs_query(requested_json: str) -> Any:
-        from yuki.runtime.work_tree import ancestors
+        """Registration proved who may wait for these runs; a tick reads their states."""
         from yuki.sandbox.db_models import SandboxTaskRunModel
 
         records = func.json_each(requested_json).table_valued("value")
@@ -1175,43 +1175,21 @@ class WorkWaitRepository:
             func.json_extract(records.c.value, "$.owner").label("owner_id"),
             func.json_extract(records.c.value, "$.run").label("run_id"),
         ).cte("requested_runs")
-        owned_work = (
-            select(
-                requested.c.owner_id,
-                requested.c.run_id,
-                work.c.state,
-                literal(None).label("completion_json"),
-                literal(False).label("sandbox"),
-            )
-            .select_from(requested.join(work, work.c.id == requested.c.run_id))
-            .where(requested.c.owner_id.in_(ancestors(requested.c.run_id)))
-        )
-        owned_sandbox = (
-            select(
-                requested.c.owner_id,
-                requested.c.run_id,
-                SandboxTaskRunModel.status,
-                SandboxTaskRunModel.completion_json,
-                literal(True),
-            )
-            .select_from(
-                requested.join(
-                    SandboxTaskRunModel, SandboxTaskRunModel.run_id == requested.c.run_id
-                )
-            )
-            .where(
-                requested.c.owner_id.in_(
-                    ancestors(
-                        func.coalesce(
-                            func.json_extract(
-                                SandboxTaskRunModel.source_json, "$.delegation_parent_id"
-                            ),
-                            func.json_extract(SandboxTaskRunModel.source_json, "$.work_id"),
-                        ),
-                        include_self=True,
-                    )
-                )
-            )
+        owned_work = select(
+            requested.c.owner_id,
+            requested.c.run_id,
+            work.c.state,
+            literal(None).label("completion_json"),
+            literal(False).label("sandbox"),
+        ).select_from(requested.join(work, work.c.id == requested.c.run_id))
+        owned_sandbox = select(
+            requested.c.owner_id,
+            requested.c.run_id,
+            SandboxTaskRunModel.status,
+            SandboxTaskRunModel.completion_json,
+            literal(True),
+        ).select_from(
+            requested.join(SandboxTaskRunModel, SandboxTaskRunModel.run_id == requested.c.run_id)
         )
         return owned_work.union_all(owned_sandbox)
 
