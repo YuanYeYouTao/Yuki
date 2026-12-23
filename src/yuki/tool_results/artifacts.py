@@ -114,7 +114,7 @@ class ToolArtifactRepository:
     async def add_refs(
         session: AsyncSession, owner_kind: str, owner_id: str, handles: tuple[str, ...]
     ) -> None:
-        """Publish prepared references in their owner's existing short transaction."""
+        """Keep the prepared handles still available, in their owner's own short transaction."""
         from sqlalchemy.dialects.sqlite import insert
 
         from yuki.tool_results.schema import artifact_refs
@@ -122,7 +122,7 @@ class ToolArtifactRepository:
         if owner_kind not in {"work_note", "observation", "summary"} or not owner_id:
             raise ValueError("artifact_reference_owner_invalid")
         for handle in dict.fromkeys(handles):
-            if not await session.scalar(
+            if await session.scalar(
                 select(ToolArtifactModel.handle_id).where(
                     ToolArtifactModel.handle_id == handle,
                     ToolArtifactModel.deleting.is_(False),
@@ -132,12 +132,11 @@ class ToolArtifactRepository:
                     ),
                 )
             ):
-                raise ValueError("artifact_reference_unavailable")
-            await session.execute(
-                insert(artifact_refs)
-                .values(owner_kind=owner_kind, owner_id=owner_id, handle_id=handle)
-                .on_conflict_do_nothing()
-            )
+                await session.execute(
+                    insert(artifact_refs)
+                    .values(owner_kind=owner_kind, owner_id=owner_id, handle_id=handle)
+                    .on_conflict_do_nothing()
+                )
 
     @staticmethod
     async def _authorized(

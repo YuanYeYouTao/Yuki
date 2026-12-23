@@ -1301,10 +1301,8 @@ class WorkControl:
     async def update_context_note(self, value: Any, call_key: str) -> None:
         await self._update_task(None, call_key, note=value)
 
-    async def _prepare_note(
-        self, value: Any, call_key: str, goal: str | None
-    ) -> tuple[dict[str, Any], str] | None:
-        """Resolve evidence and read identity before opening the writer."""
+    async def _prepare_note(self, value: Any, call_key: str) -> tuple[dict[str, Any], str] | None:
+        """Resolve cited artifacts and read identity before opening the writer."""
         from yuki.runtime.work_context_note import validate_note
         from yuki.runtime.work_repository import encode_json
 
@@ -1313,9 +1311,7 @@ class WorkControl:
         if refreshed is None:
             raise WorkConflict("work_context_note_obsolete")
         previous = json.loads(refreshed["checkpoint_json"]).get("context_note", {})
-        payload, handles, source_revision, privacy, access = await validate_note(
-            self, value, goal=goal
-        )
+        payload, handles, source_revision, privacy, access = await validate_note(self, value)
         if previous.get("call_key") == call_key:
             if previous["payload"] != payload:
                 raise ValueError("work_context_note_intent_changed")
@@ -1714,7 +1710,7 @@ class WorkControl:
             raise ValueError("no_active_work")
         if goal is not None and not goal.strip():
             raise ValueError("work_goal_required")
-        prepared = await self._prepare_note(note, key, goal) if note is not None else None
+        prepared = await self._prepare_note(note, key) if note is not None else None
         if prepared is None and goal is None:
             return
         async with self.repository.database.immediate_session() as writer:
