@@ -39,6 +39,7 @@ from yuki.admin.platform_files import (
 )
 from yuki.admin_api.client import admin_client, plugin_mutation, read
 from yuki.config import Settings
+from yuki.llm.vendor_policy import supports_native_search
 from yuki.model_runtime import ModelCapability, ModelTask
 from yuki.model_runtime.models import ModelSearchMode
 from yuki.model_runtime.profiles import parse_model_profile_catalog
@@ -402,6 +403,13 @@ class EnvironmentDocument:
             output.append("")
         output.extend(f"{key}={_encode_env_value(normalized[key])}" for key in missing)
         return "\n".join(output).rstrip() + "\n"
+
+
+def model_search_available(provider: str, protocol: str) -> bool:
+    """Whether a main connection can search on its own or through its vendor's search address."""
+    return provider == "deepseek" or supports_native_search(
+        provider, protocol, None, has_functions=True
+    )
 
 
 def build_model_profiles(

@@ -78,7 +78,7 @@ _DREAM_PREVIEW_SCHEMA_VERSION = 2
 class DreamCandidate:
     fact: MemoryFact
     bot_user_id: str
-    normalized_vector: EmbeddingVector
+    normalized_vector: EmbeddingVector | None  # None: no embedding connection
     signature: str
     current_owner: tuple[str | None, str | None, str | None, str | None] | None = None
 
@@ -141,7 +141,7 @@ class DreamRepository:
     async def load_candidates(  # noqa: C901, PLR0912
         self,
         *,
-        profile_id: int,
+        profile_id: int | None,
         dimensions: int,
         documents: EmbeddingDocumentBuilder,
         maximum_fact_id: int | None = None,
@@ -161,22 +161,25 @@ class DreamRepository:
             missing = 0
             ambiguous = 0
             after_id = 0
-            vectors = vector_table(profile_id)
+            statement = select(MemoryFactModel.id)
+            if profile_id is not None:
+                vectors = vector_table(profile_id)
+                statement = (
+                    statement.add_columns(
+                        MemoryEmbeddingModel.content_hash,
+                        vectors.c.vector.label("vector_blob"),
+                    )
+                    .outerjoin(
+                        MemoryEmbeddingModel,
+                        (MemoryEmbeddingModel.fact_id == MemoryFactModel.id)
+                        & (MemoryEmbeddingModel.profile_id == profile_id),
+                    )
+                    .outerjoin(vectors, vectors.c.rowid == MemoryEmbeddingModel.id)
+                )
             while True:
                 rows = (
                     await active.execute(
-                        select(
-                            MemoryFactModel.id,
-                            MemoryEmbeddingModel.content_hash,
-                            vectors.c.vector.label("vector_blob"),
-                        )
-                        .outerjoin(
-                            MemoryEmbeddingModel,
-                            (MemoryEmbeddingModel.fact_id == MemoryFactModel.id)
-                            & (MemoryEmbeddingModel.profile_id == profile_id),
-                        )
-                        .outerjoin(vectors, vectors.c.rowid == MemoryEmbeddingModel.id)
-                        .where(*conditions, MemoryFactModel.id > after_id)
+                        statement.where(*conditions, MemoryFactModel.id > after_id)
                         .order_by(MemoryFactModel.id)
                         .limit(256)
                     )
@@ -245,16 +248,16 @@ class DreamRepository:
                     fact = facts.get(int(row.id))
                     if fact is None:
                         continue
-                    if row.vector_blob is None or row.content_hash is None:
-                        missing += 1
-                        continue
-                    expected_hash = documents.content_hash_fields(
-                        kind=fact.kind.value,
-                        category=fact.category,
-                        memory_key=fact.memory_key,
-                        content=fact.content,
-                    )
-                    if str(row.content_hash) != expected_hash:
+                    if profile_id is not None and (
+                        row.vector_blob is None
+                        or row.content_hash
+                        != documents.content_hash_fields(
+                            kind=fact.kind.value,
+                            category=fact.category,
+                            memory_key=fact.memory_key,
+                            content=fact.content,
+                        )
+                    ):
                         missing += 1
                         continue
                     if fact.id in legacy_ids or not dream_canonical_owner_complete(fact):
@@ -266,8 +269,12 @@ class DreamRepository:
                         DreamCandidate(
                             fact=fact,
                             bot_user_id=next(iter(bot_ids), "self"),
-                            normalized_vector=self._codec.decode_normalized(
-                                bytes(row.vector_blob), dimensions=dimensions
+                            normalized_vector=(
+                                None
+                                if profile_id is None
+                                else self._codec.decode_normalized(
+                                    bytes(row.vector_blob), dimensions=dimensions
+                                )
                             ),
                             signature=fact_signature(fact),
                             current_owner=(

@@ -39,6 +39,7 @@ from yuki.memory.dream.repository import (
 from yuki.memory.embedding.codec import Float32VectorCodec
 from yuki.memory.embedding.runtime import MemoryEmbeddingRuntime
 from yuki.memory.enums import MemoryAuthority, MemorySourceType
+from yuki.memory.lexical import text_neighbors
 from yuki.memory.models import MemoryEvidence, MemoryFact
 from yuki.memory.mutation.service import DreamRecomposePlan, MemoryMutationService
 from yuki.memory.service import MemoryFactService
@@ -105,24 +106,26 @@ class PreparedDreamPlan:
     snapshot_max_fact_id: int
 
 
+async def _load_candidates(
+    repository: DreamRepository, embeddings: MemoryEmbeddingRuntime
+) -> DreamCandidateLoad:
+    """Facts with their stored vectors, or without any when no embedding connection exists."""
+    if embeddings.jobs is not None:
+        await embeddings.jobs.reconcile()
+    return await repository.load_candidates(
+        profile_id=embeddings.profile_id,
+        dimensions=embeddings.dimensions,
+        documents=embeddings.documents,
+    )
+
+
 async def prepare_full_core(
     *,
     settings: Settings,
     repository: DreamRepository,
     embeddings: MemoryEmbeddingRuntime,
 ) -> PreparedDreamPlan:
-    if not embeddings.enabled:
-        raise RuntimeError("Memory Dream 需要启用 memory embedding")
-    profile_id = embeddings.profile_id
-    if profile_id is None:
-        raise RuntimeError("Memory Dream embedding profile 尚未就绪")
-    if embeddings.jobs is not None:
-        await embeddings.jobs.reconcile()
-    loaded = await repository.load_candidates(
-        profile_id=profile_id,
-        dimensions=embeddings.dimensions,
-        documents=embeddings.documents,
-    )
+    loaded = await _load_candidates(repository, embeddings)
     planner = object.__new__(DreamService)
     planner._settings = settings
     planner._codec = Float32VectorCodec()
@@ -231,7 +234,7 @@ class DreamService:
         )
 
     async def plan_incremental(self, *, scheduled_slot: str) -> DreamRun:
-        loaded = await self._load()
+        loaded = await _load_candidates(self._repository, self._embeddings)
         clusters, isolated = await self._clusters(loaded, incremental=True)
         attempted = await self._repository.attempted_fingerprints()
         unique = {self._candidate_cluster_fingerprint(items): items for items in clusters}
@@ -514,20 +517,6 @@ class DreamService:
             await self._repository.mark_preview_applied(preview_id, session=session)
         return embedding_ids, operation_count
 
-    async def _load(self) -> DreamCandidateLoad:
-        if not self._embeddings.enabled:
-            raise RuntimeError("Memory Dream 需要启用 memory embedding")
-        profile_id = self._embeddings.profile_id
-        if profile_id is None:
-            raise RuntimeError("Memory Dream embedding profile 尚未就绪")
-        if self._embeddings.jobs is not None:
-            await self._embeddings.jobs.reconcile()
-        return await self._repository.load_candidates(
-            profile_id=profile_id,
-            dimensions=self._embeddings.dimensions,
-            documents=self._embeddings.documents,
-        )
-
     async def _clusters(
         self,
         loaded: DreamCandidateLoad,
@@ -539,7 +528,29 @@ class DreamService:
             self._cluster_candidates, loaded, checkpoints=checkpoints, incremental=incremental
         )
 
-    def _cluster_candidates(  # noqa: C901, PLR0912
+    def _neighbors(self, rows: list[DreamCandidate]) -> dict[int, dict[int, float]]:
+        """Similar facts of one partition: by stored vectors, or by their text without them."""
+        vectors = {
+            item.fact.id: item.normalized_vector
+            for item in rows
+            if item.normalized_vector is not None
+        }
+        if not vectors:
+            return text_neighbors(
+                {item.fact.id: f"{item.fact.memory_key} {item.fact.content}" for item in rows}
+            )
+        neighbors: dict[int, dict[int, float]] = {identity: {} for identity in vectors}
+        for index, left in enumerate(rows):
+            for right in rows[index + 1 :]:
+                similarity = self._codec.dot_normalized(
+                    vectors[left.fact.id], vectors[right.fact.id]
+                )
+                if similarity >= self._settings.memory_dream_similarity_threshold:
+                    neighbors[left.fact.id][right.fact.id] = similarity
+                    neighbors[right.fact.id][left.fact.id] = similarity
+        return neighbors
+
+    def _cluster_candidates(  # noqa: C901
         self,
         loaded: DreamCandidateLoad,
         *,
@@ -562,16 +573,7 @@ class DreamService:
             if not pending:
                 continue
             by_id = {item.fact.id: item for item in rows}
-            vectors = {item.fact.id: item.normalized_vector for item in rows}
-            neighbors: dict[int, dict[int, float]] = {identity: {} for identity in by_id}
-            for index, left in enumerate(rows):
-                for right in rows[index + 1 :]:
-                    similarity = self._codec.dot_normalized(
-                        vectors[left.fact.id], vectors[right.fact.id]
-                    )
-                    if similarity >= self._settings.memory_dream_similarity_threshold:
-                        neighbors[left.fact.id][right.fact.id] = similarity
-                        neighbors[right.fact.id][left.fact.id] = similarity
+            neighbors = self._neighbors(rows)
             degrees = {identity: len(adjacent) for identity, adjacent in neighbors.items()}
             remaining = set(by_id)
             while pending:

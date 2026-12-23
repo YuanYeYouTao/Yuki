@@ -39,6 +39,7 @@ from yuki.deployment_setup.service import (
     main_protocol,
     migrate_platform_credentials,
     model_profiles_use_flash,
+    model_search_available,
     prepare_operator_configuration,
     prepare_platforms,
     require_migrated_model_profiles,
@@ -50,7 +51,6 @@ from yuki.deployment_setup.service import (
 )
 from yuki.deployment_setup.terminal import BackRequested, QuitRequested, TerminalUI
 from yuki.http_environment import load_http_environment
-from yuki.llm.vendor_policy import supports_native_search
 from yuki.model_runtime.provider_presets import PROVIDER_PRESETS, provider_presets
 from yuki.plugin_host.discovery import PluginDiscovery
 from yuki.web.models import WebMode
@@ -474,7 +474,7 @@ def _page_flash(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:
 def _page_embedding(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:
     del paths
     environment = draft.environment
-    ui.info("Embedding 提升长期记忆语义召回，关闭后仍保留 SQLite FTS。")
+    ui.info("Embedding 让记忆按意思检索；不启用时按文字检索，夜间整理和人物画像照常。")
     ui.info("启用后必须填写 API Key；向导只检查是否填写，不会联网验证凭据。")
     enabled = ui.confirm(
         "启用 Embedding？",
@@ -509,11 +509,7 @@ def _page_web(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:  #
     ui.info("模型搜索无需 Tavily 密钥；也可以关闭联网或选择 Tavily。模型和服务须支持所选方式。")
     web_choices = [("disabled", "关闭"), ("tavily", "Tavily")]
     provider = environment.get("LLM_PROVIDER", "").casefold()
-    model_search = (
-        provider == "deepseek"
-        or draft.protocol == "gemini"
-        or supports_native_search(provider, draft.protocol, None, has_functions=True)
-    )
+    model_search = model_search_available(provider, draft.protocol)
     if model_search:
         web_choices.insert(1, ("native", "模型搜索（无需 Tavily 密钥）"))
     current = environment.get("WEB_MODE", "").casefold()
@@ -602,7 +598,7 @@ def _page_automation(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> N
     ui.info("Automation 支持提醒和周期任务，不会自动创建任务。")
     enabled = ui.confirm(
         "启用 Automation？",
-        default=_as_bool(environment.get("AUTOMATION_ENABLED", "false")),
+        default=_as_bool(environment.get("AUTOMATION_ENABLED", "true")),
     )
     environment["AUTOMATION_ENABLED"] = _bool_text(enabled)
     if not enabled:
@@ -850,7 +846,7 @@ def _select_sections(ui: TerminalUI, draft: _SetupDraft) -> tuple[str, ...]:
             "Plugin", _as_bool(draft.environment.get("PLUGIN_SYSTEM_ENABLED", "false"))
         ),
         "automation": _feature_label(
-            "Automation", _as_bool(draft.environment.get("AUTOMATION_ENABLED", "false"))
+            "Automation", _as_bool(draft.environment.get("AUTOMATION_ENABLED", "true"))
         ),
         "gateway": "聊天平台（QQ："
         + (", ".join(selected_gateway_providers(draft.environment)) or "未选择附带网关")
@@ -993,7 +989,7 @@ def _render_summary(
         "Web": environment.get("WEB_MODE", "disabled") != "disabled",
         "Vision": _as_bool(environment.get("VISION_ENABLED", "false")),
         "Plugin": _as_bool(environment.get("PLUGIN_SYSTEM_ENABLED", "false")),
-        "Automation": _as_bool(environment.get("AUTOMATION_ENABLED", "false")),
+        "Automation": _as_bool(environment.get("AUTOMATION_ENABLED", "true")),
     }
     for name, enabled in states.items():
         (ui.success if enabled else ui.disabled)(f"{name}：{'开启' if enabled else '关闭'}")

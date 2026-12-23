@@ -43,6 +43,54 @@ def test_desktop_setup_prepares_app_only_without_platform_credentials(
     assert {path: path.read_bytes() for path in before} == before
 
 
+# A one-click install gets what Yuki can do, not a reduced one. Failure cases, written first:
+#   D1  scheduled tasks and Yuki's own subtasks are switched off in the new installation;
+#   D2  a vendor that can search is saved with web search disabled;
+#   D3  a relay or an unknown vendor is declared searchable, and every chat request is refused;
+#   D4  the search connection fails catalog validation or needs a key the user never entered.
+@pytest.mark.parametrize(
+    "provider,protocol,base_url,search",
+    [
+        ("deepseek", "chat_completions", "https://api.deepseek.com/v1", "bridge"),
+        ("gemini", "gemini", "https://generativelanguage.googleapis.com/v1beta", "bridge"),
+        ("anthropic", "anthropic_messages", "https://api.anthropic.com/v1/", "native"),
+        ("anthropic", "anthropic_messages", "https://relay.example/v1", None),
+        ("openai", "responses", "https://relay.example/v1", None),
+        ("qwen", "chat_completions", "https://dashscope.aliyuncs.com/compatible-mode/v1", None),
+        (None, "chat_completions", "http://host.docker.internal:12345/v1", None),
+    ],
+)
+def test_desktop_setup_installs_the_full_yuki(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str | None,
+    protocol: str,
+    base_url: str,
+    search: str | None,
+) -> None:
+    root = Path(__file__).resolve().parents[2]
+    (tmp_path / ".env.example").write_bytes((root / ".env.example").read_bytes())
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/SOUL.md").write_bytes((root / "config/SOUL.md").read_bytes())
+    monkeypatch.chdir(tmp_path)
+    paths = SetupPaths(tmp_path)
+    configure(
+        paths,
+        DesktopConfiguration(
+            protocol=protocol,  # type: ignore[arg-type]
+            base_url=base_url,
+            api_key="isolated-local-test",
+            model="local-test-model",
+            provider=provider,
+        ),
+    )
+    environment = EnvironmentDocument.load(paths).values()
+    assert environment["AUTOMATION_ENABLED"] == environment["SUBAGENTS_ENABLED"] == "true"
+    assert environment["WEB_MODE"] == ("native" if search else "disabled")
+    main = tomllib.loads(paths.model_profiles.read_text("utf-8"))["profiles"]["primary_agent"]
+    assert main.get("search_mode") == search
+
+
 @pytest.mark.parametrize("interrupted_file", ["model_profiles.toml", ".env"])
 def test_desktop_setup_resumes_interrupted_first_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupted_file: str

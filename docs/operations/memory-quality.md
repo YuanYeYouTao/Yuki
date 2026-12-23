@@ -51,7 +51,7 @@ Rebuild 已提交事实与 proposal 回执共同核对，确认已提交不再�
 **模型调用与写入。** `resident select`、`episodes generate`、`episodes backfill-titles`、`profile generate` 和 `hygiene task-scoped scan` 均可能调用部署配置的真实模型。[CLI](../../src/yuki/cli.py) 使用共享数据库记录模型调用。生成计划与 `--dry-run` 不提交对应的记忆修改，仍可能产生费用。
 
 每轮 system 消息只自动携带已发布的常驻条目。新事实提交后可直接检索，Dream 收尾时再更新常驻段。
-迁移 `0181` 沿最后一次已完成或部分失败的 Dream 回填发布位置。未运行过 Dream 的库须等首次收尾，主请求才自动带入常驻记忆与经历目录。
+迁移 `0181` 沿最后一次已完成或部分失败的 Dream 回填发布位置。未运行过 Dream 的库须等首次收尾，主请求才自动带入常驻记忆与经历目录；首次收尾在 Bot 启动后随即进行，不需要 embedding。
 管理命令的 `show` 查看当前编辑结果，按会话 `render` 查看主请求实际使用的版本。手工设置核心集、改写经历标题、
 应用计划、回滚画像或固定群成员都要等下一次 Dream 收尾才一起进入主请求。停用 Dream 后，这些更新保持待发布。
 撤回、失效、遗忘或失去权限的内容从下一次激活起隐藏。
