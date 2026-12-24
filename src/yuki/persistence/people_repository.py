@@ -66,8 +66,6 @@ from yuki.identity.person_state import (
     set_canonical_space_flags,
 )
 from yuki.memory.dream.db_models import MemoryDreamClusterModel
-from yuki.memory.rebuild.privacy import PreparedRebuildForget
-from yuki.memory.rebuild.repository import MemoryRebuildRepository
 from yuki.model_runtime.db_models import ModelInvocationModel
 from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.history_search import prepare_terms
@@ -279,7 +277,6 @@ class PersonForgetPreparation:
     source_receipt_ids: tuple[int, ...]
     source_artifact_ids: tuple[str, ...]
     redactions: tuple[_EventRedaction, ...]
-    rebuild: PreparedRebuildForget
     audit_redactions: tuple[tuple[int, dict[str, str]], ...]
     sandbox_request_ids: tuple[str, ...]
     initiative_ids: tuple[str, ...]
@@ -390,14 +387,8 @@ def _privacy_mentions(
 class PeopleRepository:
     """Keep one global person and exact per-group memberships."""
 
-    def __init__(
-        self,
-        database: Database,
-        *,
-        memory_rebuilds: MemoryRebuildRepository | None = None,
-    ) -> None:
+    def __init__(self, database: Database) -> None:
         self._database = database
-        self._memory_rebuilds = memory_rebuilds or MemoryRebuildRepository(database)
 
     @property
     def database(self) -> Database:
@@ -1192,9 +1183,6 @@ class PeopleRepository:
             source_proofs = tuple(
                 [await _privacy_selection(reader, query) for query in proof_queries]
             )
-        rebuild = await self._memory_rebuilds.prepare_forget_people(
-            legacy, ownership=ownership, person_id=person_id, session=session
-        )
         prepared = PersonForgetPreparation(
             person_id=person_id,
             person_ids=person_ids,
@@ -1204,7 +1192,6 @@ class PeopleRepository:
             source_receipt_ids=source_receipt_ids,
             source_artifact_ids=source_artifact_ids,
             redactions=tuple(redactions),
-            rebuild=rebuild,
             audit_redactions=tuple(audit_redactions),
             sandbox_request_ids=resources.request_ids,
             initiative_ids=initiative_ids,
@@ -1258,14 +1245,6 @@ class PeopleRepository:
                 raise ValueError("external_agent_cleanup_unconfirmed")
         ownership = prepared.ownership
         legacy = prepared.legacy_aliases
-        try:
-            await self._memory_rebuilds.forget_people(
-                legacy, prepared=prepared.rebuild, session=session
-            )
-        except ValueError as exc:
-            if str(exc) != "memory_rebuild_privacy_preparation_changed":
-                raise
-            raise PrivacyPreparationChanged() from exc
         await session.execute(
             update(MemorySelfReflectionRunModel)
             .where(MemorySelfReflectionRunModel.id.in_(prepared.reflection_checkpoint_ids))

@@ -6,26 +6,20 @@ import json
 
 from yuki.admin.models import AdminActor
 from yuki.domain.identity import PersonId
-from yuki.memory.rebuild.models import MemoryRebuildSelection
-from yuki.memory.rebuild.service import MemoryRebuildService
 from yuki.memory.self_reflection.reporting import format_report
 from yuki.services.admin.memory_admin import MemoryAdminService
 from yuki.services.commands.help import ADMIN_ACTIONS, ADMIN_SUBACTIONS
 
 
 class MemoryCommands:
-    def __init__(
-        self, memory_admin: MemoryAdminService, memory_rebuild: MemoryRebuildService
-    ) -> None:
+    def __init__(self, memory_admin: MemoryAdminService) -> None:
         self._memory_admin = memory_admin
-        self._memory_rebuild = memory_rebuild
 
     async def memory(self, *, actor: AdminActor, argument: str, admin: bool = False) -> str:  # noqa: C901, PLR0912
         operation = argument.strip().split(maxsplit=1)[0].casefold() if argument.strip() else ""
         if operation and operation not in ADMIN_ACTIONS["memory"]:
             return "未知记忆操作，请使用 /ai help。"
         admin_operations = {
-            "rebuild",
             "search",
             "index",
             "embedding",
@@ -41,8 +35,6 @@ class MemoryCommands:
                 "该操作使用 /ai admin memory；本人记忆使用 /ai memory "
                 "list|add|update|delete|evidence|show|explain|history|conflicts|correct|invalidate|restore。"
             )
-        if argument.strip().casefold().startswith("rebuild"):
-            return await self._memory_rebuild_command(actor, argument.strip()[7:].strip())
         special = await self._memory_diagnostics(actor, argument)
         if special is not None:
             return special
@@ -105,82 +97,6 @@ class MemoryCommands:
         return (
             "可用操作：list、add、update、delete、evidence、search、index、embedding、"
             "self-reflection。"
-        )
-
-    async def _memory_rebuild_command(self, actor: AdminActor, argument: str) -> str:  # noqa: C901
-        if actor.person_id is None:
-            raise PermissionError("没有找到当前 Person。")
-        operation, _, rest = argument.partition(" ")
-        operation = operation.casefold()
-        rest = rest.strip()
-        if operation and operation not in ADMIN_SUBACTIONS["memory.rebuild"]:
-            return "未知历史重建操作，请使用 /ai help。"
-        try:
-            if operation == "list":
-                rows = await self._memory_rebuild.list(actor_user_id=actor.person_id)
-                return (
-                    "\n".join(
-                        f"{row.public_id} [{row.status.value}] "
-                        f"{row.plan_statistics.eligible_events} events"
-                        for row in rows
-                    )
-                    or "暂无历史记忆重建任务。"
-                )
-            if operation == "plan":
-                selection = MemoryRebuildSelection.model_validate_json(rest)
-                run = await self._memory_rebuild.plan(selection, actor_user_id=actor.person_id)
-                return (
-                    f"已规划 {run.public_id}：匹配 {run.plan_statistics.matched_events}，"
-                    f"可提取 {run.plan_statistics.eligible_events}；plan 未调用模型。"
-                )
-            if operation in {
-                "start",
-                "status",
-                "pause",
-                "resume",
-                "cancel",
-                "commit",
-                "retry",
-                "purge",
-            }:
-                if not rest:
-                    return f"格式：/ai memory rebuild {operation} <run_id>"
-                if operation == "status":
-                    data = await self._memory_rebuild.status(rest, actor_user_id=actor.person_id)
-                    return json.dumps(data, ensure_ascii=False, indent=2)
-                method = getattr(self._memory_rebuild, operation)
-                result = await method(rest, actor_user_id=actor.person_id)
-                if isinstance(result, bool):
-                    return "重建暂存数据已清理。" if result else "没有找到该重建任务。"
-                return f"{result.public_id} -> {result.status.value}"
-            if operation == "review":
-                run_id, _, raw_page = rest.partition(" ")
-                review_entries = await self._memory_rebuild.review(
-                    run_id,
-                    actor_user_id=actor.person_id,
-                    page=int(raw_page or "1"),
-                )
-                return json.dumps(
-                    [row.model_dump(mode="json") for row in review_entries],
-                    ensure_ascii=False,
-                    indent=2,
-                )
-            if operation in {"approve", "reject"}:
-                run_id, _, selector = rest.partition(" ")
-                if not run_id or not selector:
-                    return f"格式：/ai memory rebuild {operation} <run_id> <all|ids|filter-json>"
-                count = await self._memory_rebuild.set_review(
-                    run_id,
-                    selector,
-                    approved=operation == "approve",
-                    actor_user_id=actor.person_id,
-                )
-                return f"已{('批准' if operation == 'approve' else '拒绝')} {count} 条 proposal。"
-        except (ValueError, RuntimeError, PermissionError, json.JSONDecodeError) as exc:
-            return f"操作未完成：{exc}"
-        return (
-            "可用操作：list、plan、start、status、pause、resume、cancel、review、"
-            "approve、reject、commit、retry、purge。"
         )
 
     async def _memory_diagnostics(self, actor: AdminActor, argument: str) -> str | None:  # noqa: C901, PLR0912

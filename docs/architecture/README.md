@@ -30,7 +30,7 @@
 | [会话 Compact](conversation-compact.md) | 独立整理触发值、Profile 硬容量、公共检查点、私有执行尾部与已付恢复 |
 | [聊天媒体](chat-media-workspace.md) | 附件索引、缓存、工作区提升与发送 |
 | [Memory](memory-v2.md) | 独立事实、证据、读取和写入权限 |
-| 记忆专题 | [检索](memory-v2-retrieval.md) · [向量索引](memory-v2-embedding.md) · [失效](memory-v2-lifecycle.md) · [来源审计](memory-v2-quality.md) · [历史重建](memory-v2-rebuild.md) · [第三方事实](memory-v2-third-party-facts.md) |
+| 记忆专题 | [检索](memory-v2-retrieval.md) · [向量索引](memory-v2-embedding.md) · [失效](memory-v2-lifecycle.md) · [来源审计](memory-v2-quality.md) · [第三方事实](memory-v2-third-party-facts.md) |
 | [记忆变更](memory-change.md) | 按 fact ID 的日常修改和原回执 |
 | [Self Reflection](self-reflection.md) | 本批新证据创建SELF、工具回执、周期预算与原批次恢复 |
 | [语义参与宿主](semantic-participation.md) | 普通持续接话、SELF 自主行动、Jev 与真实反馈 |

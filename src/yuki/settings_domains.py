@@ -210,15 +210,6 @@ class MemorySettings(DomainSettings):
     memory_embedding_http_concurrency: int = Field(gt=0)
     memory_embedding_query_cache_ttl_seconds: float = Field(gt=0)
     memory_embedding_query_cache_max_entries: int = Field(gt=0)
-    memory_rebuild_enabled: bool
-    memory_rebuild_worker_interval_seconds: float = Field(gt=0)
-    memory_rebuild_scan_batch_size: int = Field(gt=0)
-    memory_rebuild_extraction_concurrency: int = Field(gt=0)
-    memory_rebuild_commit_batch_size: int = Field(gt=0)
-    memory_rebuild_context_event_limit: int = Field(gt=0)
-    memory_rebuild_retry_initial_seconds: float = Field(gt=0)
-    memory_rebuild_review_page_size: int = Field(gt=0)
-    memory_rebuild_source_excerpt_characters: int = Field(gt=0)
 
     @model_validator(mode="after")
     def _memory_batch_shape(self) -> MemorySettings:

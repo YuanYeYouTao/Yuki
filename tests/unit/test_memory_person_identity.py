@@ -1,6 +1,5 @@
-"""Normal legacy QQ ledger -> account transfer -> real rebuild extraction."""
+"""Original Memory owners survive account transfer, person merge and privacy erasure."""
 
-import json
 from uuid import uuid4
 
 import pytest
@@ -9,14 +8,11 @@ from tests.support.account_observations import apply_observations, profile_messa
 from tests.support.event_seed import seed_event, seed_scoped_event
 from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.unit.test_dream_owner_projection import _scene
-from tests.unit.test_memory_rebuild import _admin, _service
 
 from yuki.domain.conversations import ScopeType
 from yuki.identity.canonical_repository import find_identity_binding
 from yuki.llm.fake import FakeLLMProvider
 from yuki.memory.dream.db_models import MemoryDreamClusterPreviewModel
-from yuki.memory.rebuild.models import MemoryRebuildSelection
-from yuki.persistence.models import MemoryRebuildProposalModel
 from yuki.persistence.people_repository import PeopleRepository
 
 
@@ -316,87 +312,6 @@ async def test_paid_dream_preview_survives_person_merge_with_original_proof(data
     assert [row.canonical_subject_person_id for row in originals] == [
         row.canonical_subject_person_id for row in rows
     ]
-
-
-async def test_rebuild_keeps_original_legacy_mention_after_account_transfer(database):
-    async with database.read_session() as reader:
-        old_owner = (await find_identity_binding(reader, "1001")).person_id
-
-    def extract(request):
-        payload = json.loads(request.messages[-1].content)
-        member = next(
-            s for s in payload["available_subjects"] if s["subject_ref"].startswith("member_")
-        )
-        return json.dumps(
-            {
-                "claims": [
-                    {
-                        "subject_ref": member["subject_ref"],
-                        "scope_type": "person_group",
-                        "kind": "fact",
-                        "memory_key": "profile:city",
-                        "category": "profile",
-                        "content": "住在杭州",
-                        "evidence_quote": "1001住在杭州",
-                        "confidence": 0.9,
-                    }
-                ]
-            }
-        )
-
-    provider = FakeLLMProvider(extract)
-    _, ledger, _, _, service = await _service(
-        database, provider=provider, people=PeopleRepository(database)
-    )
-    event, _ = await seed_event(
-        ledger,
-        bot_user_id="8000",
-        origin_key=str(uuid4()),
-        scope_type=ScopeType.GROUP,
-        group_id="2001",
-        sender_user_id="1002",
-        direction="inbound",
-        content="1001住在杭州",
-        segments=({"type": "at", "data": {"qq": "1001"}},),
-    )
-    assert not event.mentioned_person_ids  # Original pre-platform ledger has transport selectors.
-    from tests.support.memory_identity import transfer_account
-
-    async with database.read_session() as reader:
-        current_owner = (await find_identity_binding(reader, "1003")).person_id
-    await transfer_account(database, "1001", "1003")
-    assert (await ledger.hydrate_rebuild_subjects(event)).mentioned_person_ids == (old_owner,)
-    run = await service.plan(
-        MemoryRebuildSelection(
-            all_events=True,
-            minimum_event_id=event.id,
-            maximum_event_id=event.id,
-            third_party_mode="trusted_metadata",
-        ),
-        actor_user_id=await _admin(database),
-    )
-    run = await service.start(run.public_id, actor_user_id=await _admin(database))
-    assert await service.process_extraction_once(run) == 1
-    async with database.read_session() as reader:
-        proposal = await reader.scalar(select(MemoryRebuildProposalModel))
-        assert proposal is not None
-        assert proposal.canonical_subject_person_id == old_owner
-        assert proposal.canonical_subject_person_id != current_owner
-    assert await service.process_extraction_once(run) == 0
-    assert (
-        await service.set_review(
-            run.public_id, "all", approved=True, actor_user_id=await _admin(database)
-        )
-        == 1
-    )
-    run = await service.commit(run.public_id, actor_user_id=await _admin(database))
-    assert await service.process_commit_once(run) == 1
-    from yuki.persistence.models import MemoryFactModel
-
-    async with database.read_session() as reader:
-        fact = await reader.scalar(select(MemoryFactModel))
-        assert fact is not None
-        assert fact.canonical_subject_person_id == old_owner != current_owner
 
 
 async def test_new_dream_merges_same_person_original_facts_without_rewriting_source_owners(

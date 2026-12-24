@@ -22,8 +22,6 @@ from yuki.memory.embedding.runtime import MemoryEmbeddingRuntime
 from yuki.memory.episode_index import EpisodeIndex
 from yuki.memory.maintenance import MemoryMaintenanceWorker
 from yuki.memory.mutation.service import MemoryMutationService
-from yuki.memory.rebuild.service import MemoryRebuildService
-from yuki.memory.rebuild.worker import MemoryRebuildWorker
 from yuki.memory.resident import ResidentMemory
 from yuki.memory.resident_selection import ResidentSelection
 from yuki.memory.runtime.partition_lookup import DatabaseMemoryPartitionLookup
@@ -55,8 +53,6 @@ class ConversationBundle:
     chat: ChatService
     memory_mutations: MemoryMutationService
     memory_worker: MemoryWorker
-    memory_rebuild_service: MemoryRebuildService
-    memory_rebuild_worker: MemoryRebuildWorker
     memory_maintenance_worker: MemoryMaintenanceWorker
     memory_self_reflection_worker: SelfReflectionWorker
     memory_dream_worker: DreamWorker
@@ -169,17 +165,6 @@ class ConversationModule:
             resident=self._resident,
             episodes=self._episodes,
         )
-        memory_rebuild_service = MemoryRebuildService(
-            settings=settings,
-            repository=persistence.memory_rebuilds,
-            ledger=persistence.ledger,
-            extractor=memory_worker.extractor,
-            processor=memory_worker.processor,
-        )
-        memory_rebuild_worker = MemoryRebuildWorker(
-            memory_rebuild_service,
-            interval_seconds=settings.memory_rebuild_worker_interval_seconds,
-        )
         memory_maintenance_worker = MemoryMaintenanceWorker(
             settings=settings,
             facts=persistence.memories,
@@ -227,8 +212,6 @@ class ConversationModule:
             chat,
             memory_mutations,
             memory_worker,
-            memory_rebuild_service,
-            memory_rebuild_worker,
             memory_maintenance_worker,
             memory_self_reflection_worker,
             memory_dream_worker,
@@ -240,11 +223,6 @@ class ConversationModule:
             "memory_worker",
             start=bundle.memory_worker.start,
             close=bundle.memory_worker.close,
-        )
-        lifecycle.register(
-            "memory_rebuild_worker",
-            start=bundle.memory_rebuild_worker.start,
-            close=bundle.memory_rebuild_worker.close,
         )
         lifecycle.register(
             "memory_maintenance_worker",

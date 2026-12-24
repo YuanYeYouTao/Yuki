@@ -4,7 +4,7 @@
 
 | 写入入口 | 目标与来源 |
 |---|---|
-| 实时提取、历史重建 | 由 [SubjectResolver](../../src/yuki/memory/subjects.py) 按该事件提供的候选解析人物。[MemoryClaimValidator](../../src/yuki/memory/validation.py) 对第三方只接受 `person_group`。重建候选依 [selection](memory-v2-rebuild.md#安全处理链) 的来源模式提供。 |
+| 实时提取 | 由 [SubjectResolver](../../src/yuki/memory/subjects.py) 按该事件提供的候选解析人物。[MemoryClaimValidator](../../src/yuki/memory/validation.py) 对第三方只接受 `person_group`。 |
 | 真人触发的 Main 工具 | [`save_memory`](../../src/yuki/services/agent_tools.py) 直接接收人物内部 ID，单给人物目标为 `person`，另给 `group` 才为 `person_group`。写入调用者本人在当前会话的原消息作证。[变更服务](../../src/yuki/memory/mutation/service.py) 核对目标、来源和操作权限，不复用提取器的第三方范围限制。 |
 | SELF 自主轮 | 只能写 SELF 并核对原执行的工具回执。提议交流的对象不授予写入其人物事实的权限。 |
 

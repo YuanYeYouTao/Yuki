@@ -111,7 +111,6 @@ async def scene(database, tmp_path):
     scene = await ResidentScene(database, tmp_path).build(
         memory_batch_trigger_count=1,
         memory_batch_max_wait_seconds=0,
-        memory_rebuild_enabled=True,
     )
     # Extraction requests carry their output schema as the function-tool parameters
     # (a production structured mode), so the schema actually sent can be compared.
@@ -342,83 +341,6 @@ async def test_x04_category_comes_from_kind(scene):
             "claim_schema_properties": sorted(claim_schema["properties"]),
             "schema_sha256": _schema_sha(request),
             "facts": facts,
-        },
-    )
-
-
-# --------------------------------------------------------------------------- X5
-def _v8_paragraph(instruction: str) -> str:
-    start = instruction.index(V8_SENTENCES[0][:12])
-    end = instruction.index(V8_SENTENCES[-1]) + len(V8_SENTENCES[-1])
-    return instruction[start:end]
-
-
-async def test_x05_rebuild_and_live_send_the_same_v8_paragraph(scene):
-    """Case 5: the same event through Rebuild and live; Rebuild records the v8 versions."""
-    from yuki.memory.rebuild.models import MemoryRebuildSelection
-    from yuki.memory.rebuild.repository import MemoryRebuildRepository
-    from yuki.memory.rebuild.service import MemoryRebuildService, extraction_fingerprint
-
-    event_id = await scene.event("private:A", "A", MIXED, key="mixed")
-    worker = scene.harness.processor._memory_worker
-    rebuild = MemoryRebuildService(
-        settings=scene.settings,
-        repository=MemoryRebuildRepository(scene.database),
-        ledger=scene.harness.ledger,
-        extractor=worker.extractor,
-        processor=worker.processor,
-    )
-    rebuild_requests: list[Any] = []
-
-    def respond(request):
-        rebuild_requests.append(request)
-        if MIXED not in request.messages[-1].content:
-            return _emit({"claims": []})
-        return _emit(
-            {"claims": [_claim("汇报先写结论再写过程", LONG_TERM_QUOTE, category="多给的类别")]}
-        )
-
-    previous, scene.responder = scene.responder, respond
-    try:
-        run = await rebuild.plan(
-            MemoryRebuildSelection(event_ids=(event_id,)), actor_user_id=scene.persons["A"]
-        )
-        await rebuild.start(run.public_id, actor_user_id=scene.persons["A"])
-        while await rebuild.process_extraction_once(
-            await rebuild.repository.get_run(run.public_id)
-        ):
-            pass
-    finally:
-        scene.responder = previous
-    # Rebuild skips events live extraction already processed, so it goes first.
-    live_requests, _ = await _extract(
-        scene, ["mixed"], [_claim("汇报先写结论再写过程", LONG_TERM_QUOTE)]
-    )
-
-    (live,) = live_requests
-    (rebuilt,) = rebuild_requests
-    assert _v8_paragraph(_instruction(live)) == _v8_paragraph(_instruction(rebuilt))
-    assert "category" not in _claim_properties(_schema(rebuilt))["properties"]
-    model_name = worker.extractor.model_name
-    stored = (await rebuild.repository.get_run(run.public_id)).extraction_fingerprint
-    assert stored == extraction_fingerprint(scene.settings, model_name=model_name)
-    async with scene.database.read_session() as reader:
-        from yuki.persistence.models import MemoryRebuildProposalModel
-
-        proposals = [
-            json.loads(value)
-            for value in await reader.scalars(select(MemoryRebuildProposalModel.claim_json))
-        ]
-    assert [item["category"] for item in proposals] == ["preference"]
-    _artifact(
-        scene,
-        "X5",
-        {
-            "v8_paragraph_sha256": _sha(_v8_paragraph(_instruction(live))),
-            "rebuild_instruction_sha256": _sha(_instruction(rebuilt)),
-            "rebuild_schema_sha256": _schema_sha(rebuilt),
-            "rebuild_records_v8": True,
-            "staged_categories": [item["category"] for item in proposals],
         },
     )
 

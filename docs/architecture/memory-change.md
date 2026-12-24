@@ -13,7 +13,7 @@
 CREATE 不搜索同 key 的旧事实，不调用关系分类模型，不争议化、替换或淘汰已有事实。
 事实的 confidence、authority 和各条 evidence 的原始值保留，不经固定权重、权威等级或证据乘积重算。
 
-普通提取与 Rebuild 只创建 Person、PersonGroup、Group 事实；自省只以本批新证据创建 SELF 记忆和 Episode，
+普通提取只创建 Person、PersonGroup、Group 事实；自省只以本批新证据创建 SELF 记忆和 Episode，
 模型输出不再携带旧 fact 操作或候选裁决。以下完整领域操作供命令、管理入口、Client API 与 Dream
 显式使用；收窄自省不删除共享操作、SELF 主体解析或原执行授权。
 

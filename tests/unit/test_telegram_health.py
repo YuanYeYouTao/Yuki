@@ -57,10 +57,6 @@ def health_container(database, gateway):
                 )
             )
         ),
-        persistence=SimpleNamespace(
-            memory_rebuilds=SimpleNamespace(health=AsyncMock(return_value=json_health))
-        ),
-        memory_rebuild_service=SimpleNamespace(active_in_flight_calls=0),
         memory_self_reflection_worker=SimpleNamespace(
             running=False, health=AsyncMock(return_value=json_health)
         ),

@@ -16,7 +16,7 @@ Route 有独立的 `route_generation`，有效发送路由迁移、暂停或恢�
 同一人合并后，当前事实主体、private SELF 可见性、本人权限与共同群关系使用 Person 归并集合，
 包括没有 Binding 的来源人物；SQL 直接查同一份 Person 事实，不复制事实或维护授权缓存。
 原 subject 与 visibility 是两个独立角色，分别归并，不用证据作者替代第三方事实目标。
-App/TG 主体不需要 QQ 投影才能查询、反思、重建或写入获准事实。
+App/TG 主体不需要 QQ 投影才能查询、反思或写入获准事实。
 
 SELF 主入口、Work 和保留的子任务沿实际发起来源解析分区：主动轮用原 initiative，定时任务用原 occurrence、版本和 execution。原主动轮结束、任务后来被编辑不单独阻止已接纳任务继续读取。仍核对真实 run 归属、当前 generation、Space、Presence 与 Binding，执行授权由原 Work 租约和领域入口核验；不重开祖先或把目标 Person 当作私聊授权。
 
@@ -40,8 +40,7 @@ Worker、Main Agent、自省和 Dream 的新事实复用 [变更合同](memory-c
 实际来源引用、原模型 confidence 和原 evidence；不设 retention/importance 最低价值门槛或待确认
 候选评分队列。无事实可记录时允许正常空输出。
 提取合同为 `memory-v2-extraction-v8` / schema 8，直接生效、无开关。live 提取按批调用
-`BATCH_EXTRACTION_INSTRUCTION`，Rebuild 按单事件调用 `EXTRACTION_INSTRUCTION`（`memory/event_extractor.py`）；
-两份指令正文与输入结构不同，只共用版本号和下面的价值、当次任务规则。指令写明：只为当前这件事给出、
+`BATCH_EXTRACTION_INSTRUCTION`（`memory/event_extractor.py`）。指令写明：只为当前这件事给出、
 指向某个 PR、issue、分支、文件、任务书、当次交付物或当次会话的要求、决定或安排是当次任务指令，不提取，
 它们留在会话历史与任务记录里；以后都适用或一般做事方式才作为长期偏好；同一批同一个意思只输出一条。
 模型判断长期价值。后端另检验真实来源、目标、必填字段和时间范围。跨批的同义条目交给 Dream 整理。
@@ -53,12 +52,12 @@ Worker、Main Agent、自省和 Dream 的新事实复用 [变更合同](memory-c
 两者都属于同一事件；没有原生自提及的普通文字不会凭空多出 `@bot_name`。
 同 owner/key 可以创建独立 active 事实；纠正和撤回按实际 fact ID 执行。0102 只删除四个单 active
 唯一索引，保留已部署 0101 的全部事实与历史回执。
-自动提取与 Rebuild 只生成 Person、PersonGroup、Group 新事实，不声明 SELF、确认、纠正或撤回操作。
+自动提取只生成 Person、PersonGroup、Group 新事实，不声明 SELF、确认、纠正或撤回操作。
 SELF 的新资料由当前自省或 Main 的明确变更入口创建；普通提取不再暂存 SELF 候选或等待自省裁决。
 纠正和撤回仍由实际 fact ID 的完整变更入口执行。
 
 提取、自省和 Dream 分别绑定 `memory_extraction`、`memory_self_reflection`、`memory_dream`
-任务，可各自选择 Profile，也可共享配置；Rebuild 复用提取，Embedding 独立配置。结构化
+任务，可各自选择 Profile，也可共享配置；Embedding 独立配置。结构化
 输出沿 Profile 显式模式，不按 Provider 或 Memory 任务强制 JSON Schema。
 提取、Dream 及其常驻核心集、画像、经历挑选步骤与定时任务、SELF 等后台 Main 同用共享模型执行器的后台档：
 已在等待的前台请求先拿到名额，全局并发大于 1 时非前台调用（含自省）给前台至少留一个名额；
@@ -394,19 +393,16 @@ Memory mutation 的来源与候选可并行准备，不使用进程全局锁跨�
 Hygiene 因缺少有效来源失效的 fact 使用 `invalid_provenance`，与状态事件一致。
 原历史原因仍可读，不回写旧事件。
 
-Rebuild 提案保存经原 Claim 校验的 canonical Person/Space 目标，第三方目标不等于来源作者。人物遗忘的默认和显式装配都在同一 WAL 读快照准备完整人物族、原账号时段、实际相关源和 selection，
-再进入短 writer 核对实际相关 selection 集合、原 JSON 与来源后清退；包含新匹配行的复核，不以全库隐私 token 或无关 run 变化拒绝写入。
-每次抽取的 proposals、item 与 usage 一次暂存，失败收尾只处理原 extracting 状态，不能把已暂存结果
-改回 pending。最终 receipt sweep 在 writer 核原正文、ASR、segments 等实际输入字段，不能仅凭
-source hash、数量或会话身份推进完成。
+人物遗忘在同一 WAL 读快照准备完整人物族、原账号时段和实际相关源，再进入短 writer 核对来源后清退；
+包含新匹配行的复核，不以全库隐私 token 或无关 run 变化拒绝写入。
 删除覆盖无 Binding 的归并人物，跨平台同号或账号后来的其他真人不扩大删除范围。
 Sandbox 的原私有任务和 continuation 随实际来源清退；其他作者的引用断开但正文保留。
 退役的 SELF 候选保留历史读取；显式遗忘按实际事件和证据引用清退相关候选正文，
 不会只删除 evidence 留下父候选，也不按旧外部数字标签扩大到其他平台同号人物。
 群自省检查点中的实际被擦来源及旧事实/候选副本同样清退：首写前按内部来源准备 run ID，
 短 writer 只清其 checkpoint JSON，保原请求、运行状态、累计预算及已提交结果，不清同群无关原件。
-主动任务的实际被擦除来源及其敏感回执清退；只有 target_person_id 命中时置空目标，保留其他群 SELF 原经历、证据与反馈。迁移 `0127` 仅凭原内部作者、提及目标、同会话引用或已提交 fact 回填旧目标，不用今日账号绑定猜测旧提案归属。
+主动任务的实际被擦除来源及其敏感回执清退；只有 target_person_id 命中时置空目标，保留其他群 SELF 原经历、证据与反馈。
 
-Dream 新预览指纹使用实际模型输入、canonical fact 与原证据。旧已付预览的传输标签只通过原主体历史绑定重建旧编码，并精确匹配完整指纹；真实证据变化仍使原预览失效。Rebuild 已提交提案的数据库收尾核原来源和回执，不要求今日外部 Binding 继续属于原人物；两者均不重置预算或重复购买模型结果。
+Dream 新预览指纹使用实际模型输入、canonical fact 与原证据。旧已付预览的传输标签只通过原主体历史绑定重建旧编码，并精确匹配完整指纹；真实证据变化仍使原预览失效。收尾不重置预算或重复购买模型结果。
 
 当前检索结果按归并后的人物组织展示与排序，原 fact/evidence 对象及 ID 保留。名称只是当前查找与展示资料，不参与原已付模型输入的证明。自省仍按原 raw Person/Space 的源水位独立扫描和恢复，Main、工具和 Dream 的当前可见 Memory 读取使用归并语义；不拼接已执行 batch、游标或回执。

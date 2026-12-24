@@ -33,7 +33,6 @@ from yuki.gateway.platforms import PlatformGateways
 from yuki.gateway.providers import builtin_provider_catalog
 from yuki.gateway.registry import GatewayConnectionRegistry
 from yuki.identity.db_models import CanonicalPersonModel, IdentityBindingModel, PresenceModel
-from yuki.memory.rebuild.repository import MemoryRebuildRepository
 from yuki.model_runtime.executor import TaskModelExecutor
 from yuki.model_runtime.pool import ModelClientPool
 from yuki.model_runtime.profiles import load_model_profile_catalog, model_profile_environment
@@ -127,7 +126,7 @@ capabilities = ["control.health.read", "control.execution.metadata.read"]
         return [{"name": "fixture", "enabled": True, "running": True, "healthy": None}]
 
     identities = client_identity_service(database, fixture_ingress(database)._router)
-    people = PeopleRepository(database, memory_rebuilds=MemoryRebuildRepository(database))
+    people = PeopleRepository(database)
     api = AdminApi(
         ControlOperatorAccess(database, policy),
         AdminOperations(

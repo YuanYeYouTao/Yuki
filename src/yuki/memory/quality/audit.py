@@ -422,29 +422,6 @@ class MemoryProductionQualityAudit:
                     id_expression="j.id",
                 ),
             ),
-            (
-                "multiple_active_rebuilds",
-                "error",
-                """
-                WITH tally AS (
-                  SELECT CASE WHEN COUNT(*) > 1 THEN COUNT(*) ELSE 0 END AS n,
-                         MIN(id) AS id
-                  FROM memory_rebuild_runs
-                  WHERE status IN ('extracting','committing')
-                ) SELECT n, CASE WHEN n>0 THEN id ELSE NULL END FROM tally
-                """,
-            ),
-            (
-                "rebuild_committed_without_receipt",
-                "error",
-                _query(
-                    "memory_rebuild_proposals p",
-                    "p.commit_status='committed' AND NOT EXISTS "
-                    "(SELECT 1 FROM memory_jobs j WHERE j.event_id=p.event_id "
-                    "AND j.rebuild_run_id=p.run_id AND j.status='done')",
-                    id_expression="p.id",
-                ),
-            ),
         )
 
 

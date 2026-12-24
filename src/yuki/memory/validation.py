@@ -238,8 +238,6 @@ class MemoryClaimValidator:
         authority: MemoryAuthority,
         source_type: MemorySourceType,
     ) -> MemoryEvidenceRelation:
-        if source_type is MemorySourceType.REBUILD:
-            return MemoryEvidenceRelation.REBUILD
         if source_type is MemorySourceType.EXPLICIT:
             return MemoryEvidenceRelation.EXPLICIT_COMMAND
         if authority is MemoryAuthority.THIRD_PARTY:

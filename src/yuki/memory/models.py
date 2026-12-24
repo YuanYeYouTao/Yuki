@@ -281,7 +281,6 @@ class MemoryJob(_MemoryModel):
     updated_at: datetime
     error_category: str | None = None
     processing_source: MemoryProcessingSource = MemoryProcessingSource.LIVE
-    rebuild_run_id: int | None = None
     outcome: MemoryRebuildJobOutcome | None = None
     completed_at: datetime | None = None
     event: EventRecord

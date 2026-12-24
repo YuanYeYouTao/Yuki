@@ -286,7 +286,7 @@ yuki admin presence transfer <presence-id> --to-person <person-id> --revision <r
 ```
 
 `--request-id` 可显式保留原请求；不要在未知结果后换 ID 重做。密钥从命令进程环境读取，
-不作为命令行参数传入。配置覆盖、Space 启停、表情与 Memory rebuild 使用 `/ai admin <领域>` 命令。人物启停也可使用上表的 HTTP 和 CLI 入口。自主参与参数沿原 JSON 文件热更新。
+不作为命令行参数传入。配置覆盖、Space 启停与表情使用 `/ai admin <领域>` 命令。人物启停也可使用上表的 HTTP 和 CLI 入口。自主参与参数沿原 JSON 文件热更新。
 
 
 ## 人物资格、恢复与查询

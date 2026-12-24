@@ -123,7 +123,6 @@ forbidden_modules = [
     "yuki.admin.models",
     "yuki.external_agents.service",
     "yuki.memory.eligibility",
-    "yuki.memory.rebuild.models",
     "yuki.sandbox.client",
 ]
 allow_indirect_imports = true

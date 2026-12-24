@@ -302,10 +302,7 @@ def build_harness(
     from yuki.gateway.providers import builtin_provider_catalog
     from yuki.gateway.registry import GatewayConnectionRegistry
     from yuki.memory.claim_processor import MemoryClaimProcessor
-    from yuki.memory.event_extractor import MemoryEventExtractor
     from yuki.memory.mutation.service import MemoryMutationService
-    from yuki.memory.rebuild.repository import MemoryRebuildRepository
-    from yuki.memory.rebuild.service import MemoryRebuildService
     from yuki.model_runtime.repository import ModelInvocationRepository
     from yuki.plugin_host.admission_adapter import PluginAdmissionSignalAdapter
     from yuki.plugin_host.command_adapter import PluginCommandAdapter
@@ -386,23 +383,10 @@ def build_harness(
         return []
 
     queries = AdminQueries(database, plugins, files, health)
-    rebuild = MemoryRebuildService(
-        settings=settings,
-        repository=MemoryRebuildRepository(database),
-        ledger=ledger,
-        extractor=MemoryEventExtractor(
-            models,
-            concurrency,
-            people=profiles,
-            timezone=settings.default_timezone,
-        ),
-        processor=claim_processor,
-    )
     command_service = command_service or CommandService(
         admin_operations=operations,
         admin_queries=queries,
         conversation_scopes=conversation_scopes,
-        memory_rebuild=rebuild,
         settings=settings,
         people=profiles,
         memories=memories,

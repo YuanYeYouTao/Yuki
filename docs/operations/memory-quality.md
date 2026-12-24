@@ -21,7 +21,7 @@ Dream 沿既有正式记忆、证据和分区做整理。普通提取不再生�
 新自省检查点不含旧版必填的 payload/fact_map/candidate_map；镜像回退前核对未完成的原已付输出及可用 reader，
 不恢复旧数据库覆盖新事实，也不重新购买输出。显式隐私擦除会按实际来源清退敏感 checkpoint JSON，
 保原 run、请求账本、已提交结果和预算；迟到返回不能将已擦正文写回。
-未选择事实不自动写处理 checkpoint，批准的 Rebuild 子集可提交，未决项保持 REVIEW。
+未选择事实不自动写处理 checkpoint。
 
 Dream 模型以本簇的局部事实别名、正文、scope/visibility/kind、事实元数据与证据摘录作判断。
 模型请求移除 `subject_user_id`、`group_id`、`visibility_user_id`、`visibility_group_id` 四个外部定位字段；
@@ -29,7 +29,7 @@ Dream 模型以本簇的局部事实别名、正文、scope/visibility/kind、�
 
 维护只按事实的 valid_until 处理到期；不按来源、置信度、年龄或 scope 容量隐式遗忘。旧的归因、强化、Activation 和按相似度自动注入已退出。主 Agent 仍按[常驻记忆与经历目录](../architecture/memory-v2.md#常驻记忆段)装配资料。统计或健康检查不证明模型实际使用或自然聊天质量。
 
-普通提取任务按失败类别处理，不设次数阈值。传输、限流、鉴权等失败沿原 job 整批退避重排，保留累计 attempts 和错误。上游已回答但结果不可用（输出截断、结构不合法、安全或复述拦截）时，再买同一批只会得到同样结果：多条的批次在同次运行里对半拆开各自重提，单条以 `failed` 结束并记录类别（如 `StructuredTaskError:output_budget_exhausted`、`LLMInvalidResponseError`），不再自动重买；健康检查的 `failure_categories` 按类别计数，Rebuild 的选择项 `include_failed_live_jobs` 可显式纳入它们（#764）。
+普通提取任务按失败类别处理，不设次数阈值。传输、限流、鉴权等失败沿原 job 整批退避重排，保留累计 attempts 和错误。上游已回答但结果不可用（输出截断、结构不合法、安全或复述拦截）时，再买同一批只会得到同样结果：多条的批次在同次运行里对半拆开各自重提，单条以 `failed` 结束并记录类别（如 `StructuredTaskError:output_budget_exhausted`、`LLMInvalidResponseError`），不再自动重买；健康检查的 `failure_categories` 按类别计数（#764）。
 无事实结果正常完成；历史失败记录不因本次策略调整改写。
 完成阶段的可信 SQLite BUSY 只重备原数据库收尾，不重新执行刚完成的提取。
 普通提取未新增通用的跨进程模型输出检查点，不能把该收尾修复当作所有已付输出都可恢复。
@@ -42,9 +42,8 @@ App/TG 无 QQ 投影不构成缺失主体。新查询每次执行当前 SQL 授�
 纯 query embedding cache 只复用向量。查询请求、向量缓存命中、失败和实际 usage 分别看待，
 缺 Token 字段不算零，也不能当成 Main 模型缓存命中率。
 
-Embedding 的可恢复失败与 Rebuild 的未提交失败按原任务、item 或 proposal 重新领取，
+Embedding 的可恢复失败按原任务重新领取，
 沿配置的重试等待间隔保留累计尝试，不按次数转 FAILED，也不因提交准备完成就第一次封口。
-Rebuild 已提交事实与 proposal 回执共同核对，确认已提交不再次写入；历史失败状态保留。
 
 ## 常驻记忆核心集
 
@@ -180,9 +179,9 @@ yuki memory profile status
 
 ## 提取收紧与当次任务指令清理
 
-[实时提取与 Rebuild](../../src/yuki/memory/event_extractor.py) 共享 `memory-v2-extraction-v8` / schema 8。实时提取按批使用 `BATCH_EXTRACTION_INSTRUCTION`，重建逐事件使用 `EXTRACTION_INSTRUCTION`。两种指令均要求当次任务指令
+[实时提取](../../src/yuki/memory/event_extractor.py)使用 `memory-v2-extraction-v8` / schema 8，按批使用 `BATCH_EXTRACTION_INSTRUCTION`，要求当次任务指令
 不提取、同一批同义只出一条，提取输出不带 `category`，写入时 `category` 取 kind（fact / preference / episode），
-经历的 `title` 照常给出。Rebuild 运行在规划时把合同版本记进 `extraction_fingerprint`。合同不影响主 Agent
+经历的 `title` 照常给出。合同不影响主 Agent
 提示词、恢复哈希与工具清单，存量事实的 `category` 不改。
 
 Dream 每次运行的簇上限 `MEMORY_DREAM_MAX_CLUSTERS_PER_RUN` 默认 24，与调用预算

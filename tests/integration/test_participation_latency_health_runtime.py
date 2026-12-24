@@ -384,9 +384,8 @@ async def test_public_health_does_not_wait_for_authorized_history_detail(
         await app.close()
 
 
-@pytest.mark.parametrize("target", ["rebuild", "dream"])
-async def test_public_health_does_not_wait_for_other_historical_aggregates(
-    database, tmp_path, monkeypatch, latency_evidence, target
+async def test_public_health_does_not_wait_for_dream_history(
+    database, tmp_path, monkeypatch, latency_evidence
 ):
     app, root, ordinary = await build_real_container(database, tmp_path, monkeypatch, False)
     gate = asyncio.Event()
@@ -397,15 +396,12 @@ async def test_public_health_does_not_wait_for_other_historical_aggregates(
     main.register_health_routes(http_app)
     try:
         with pytest.raises(PermissionError):
-            await app.memory_rebuild_service.list(actor_user_id=ordinary.person_id)
-        with pytest.raises(PermissionError):
             await app.memory_admin.dream_list(ordinary)
-        rebuild_list = await app.memory_rebuild_service.list(actor_user_id=root.person_id)
         dream_list = await app.memory_admin.dream_list(root)
-        assert isinstance(rebuild_list, tuple) and isinstance(dream_list, tuple)
+        assert isinstance(dream_list, tuple)
         lifecycle = await app.lifecycle.health()
         assert "memory_dream_worker" in lifecycle
-        owner = app.persistence.memory_rebuilds if target == "rebuild" else app.memory_dream_worker
+        owner = app.memory_dream_worker
         original = owner.health
 
         async def blocked(*args, **kwargs):
@@ -430,13 +426,11 @@ async def test_public_health_does_not_wait_for_other_historical_aggregates(
             latency_evidence.update(
                 boundary=(
                     "actual ASGI health, real ApplicationContainer and SQLite; "
-                    "authorized rebuild/dream list and real dream lifecycle health"
+                    "authorized dream list and real dream lifecycle health"
                 ),
-                target=target,
                 public_completed_before_release=finished,
                 public_entered_aggregate=entered.is_set(),
                 unauthorized_lists_denied=True,
-                authorized_rebuild_count=len(rebuild_list),
                 authorized_dream_count=len(dream_list),
                 dream_lifecycle_present=True,
             )
@@ -445,14 +439,7 @@ async def test_public_health_does_not_wait_for_other_historical_aggregates(
             assert response.status_code == 200
             assert response.json()["database_read"] == "ok"
             assert response.json()["database_writer"] == "accepting"
-            if target == "rebuild":
-                detail = await original(
-                    enabled=app.settings.memory_rebuild_enabled,
-                    active_in_flight_calls=app.memory_rebuild_service.active_in_flight_calls,
-                )
-            else:
-                detail = await original()
-            assert detail is not None
+            assert await original() is not None
             assert finished, "public health waited for a historical aggregate"
     finally:
         gate.set()

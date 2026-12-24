@@ -432,7 +432,6 @@ class ApplicationContainer:
         self.runtime.register_worker("runtime_work", self.work_scheduler)
         self.runtime.register_worker("subagents", self.subagent_scheduler)
         self.memory_mutations = conversation.memory_mutations
-        self.memory_rebuild_service = conversation.memory_rebuild_service
         self.memory_maintenance_worker = conversation.memory_maintenance_worker
         self.memory_self_reflection_worker = conversation.memory_self_reflection_worker
         self.memory_dream_worker = conversation.memory_dream_worker
@@ -583,7 +582,6 @@ class ApplicationContainer:
             model_executor=self.models,
             runtime_config=self.runtime_config,
             memory_admin=self.memory_admin,
-            memory_rebuild=self.memory_rebuild_service,
             preference_admin=admin.preferences,
             vision_service=media.vision,
             automation_service=self.automation,

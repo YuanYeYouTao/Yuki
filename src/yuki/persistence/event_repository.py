@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections.abc import Collection, Coroutine
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, cast
 
@@ -16,9 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncScalarResult, AsyncSession
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.conversation.hydrate import conversation_for_scope
 from yuki.conversation.observations import validate_observations
-from yuki.domain.conversations import ConversationScope, ScopeType
-from yuki.identity.db_models import PresenceModel
-from yuki.identity.ownership_interval import historical_person_ids
+from yuki.domain.conversations import ConversationScope
 from yuki.identity.person_identity import person_family_ids
 from yuki.persistence.database import Database, _complete
 from yuki.persistence.history_search import (
@@ -633,66 +631,6 @@ class EventLedgerRepository:
             records = tuple(_event_record(row) for row in rows)
             sides.append(tuple(reversed(records)) if previous else records)
         return sides[0], sides[1]
-
-    async def hydrate_rebuild_subjects(self, event: EventRecord) -> EventRecord:
-        """Read legacy selectors in their actual platform; recorded Person IDs win."""
-        if event.scope_type is not ScopeType.GROUP or not event.group_id:
-            return replace(
-                event, mentioned_user_ids=(), mentioned_person_ids=(), reply_sender_user_id=None
-            )
-
-        async with self._database.read_session() as session:
-            presence = (
-                await session.get(PresenceModel, event.ingress_presence_id)
-                if event.ingress_presence_id
-                else None
-            )
-            mentions = list(event.mentioned_user_ids)
-            if not mentions and presence is not None and presence.platform == "qq":
-                for segment in event.segments:
-                    data = segment.get("data")
-                    if segment.get("type") == "at" and isinstance(data, dict):
-                        raw = str(data.get("qq", "")).strip()
-                        if raw.isdigit():
-                            mentions.append(raw)
-            accounts = tuple(
-                dict.fromkeys(item for item in mentions if item != event.sender_user_id)
-            )
-            recorded_people = bool(event.mentioned_person_ids) or any(
-                part.get("type") == "yuki_context"
-                and isinstance(data := part.get("data"), dict)
-                and "mentioned_person_ids" in data
-                for part in event.segments
-            )
-            observed_at = await session.scalar(
-                select(ChatEventModel.observed_at).where(ChatEventModel.id == event.id)
-            )
-            people = (
-                await historical_person_ids(session, presence.platform, accounts, observed_at)
-                if presence is not None and observed_at is not None and not recorded_people
-                else {}
-            )
-        mention_accounts = tuple(
-            account for account in accounts if recorded_people or account in people
-        )
-        mention_people = (
-            event.mentioned_person_ids
-            if recorded_people
-            else tuple(dict.fromkeys(people[account] for account in mention_accounts))
-        )
-        reply_sender = None
-        if event.reply_to_event_id is not None and event.canonical_conversation_id is not None:
-            reply = await self.get_reply_event(
-                event.reply_to_event_id, conversation_id=event.canonical_conversation_id
-            )
-            if reply is not None and reply.author_person_id is not None:
-                reply_sender = reply.sender_user_id
-        return replace(
-            event,
-            mentioned_user_ids=mention_accounts,
-            mentioned_person_ids=mention_people,
-            reply_sender_user_id=reply_sender,
-        )
 
     async def set_visual_summary(self, event_id: int, summary: str) -> bool:
         """Attach one compact derived observation to its immutable source event."""

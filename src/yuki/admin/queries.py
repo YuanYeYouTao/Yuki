@@ -28,7 +28,6 @@ from yuki.identity.person_identity import (
 from yuki.memory.dream.db_models import MemoryDreamRunModel
 from yuki.persistence.command_receipts import control_operation, run_operation
 from yuki.persistence.database import Database
-from yuki.persistence.models import MemoryRebuildRunModel
 from yuki.persistence.unit_of_work import state_revision
 from yuki.plugin_host.configuration_service import PluginConfigurationService
 from yuki.plugin_host.manager import PluginManager
@@ -137,7 +136,7 @@ class AdminQueries:
                 parts = ["control", principal.principal_id.text, RequestId.parse(identity).text]
             if len(parts) == 3 and parts[0] == "control":
                 actor, request = PrincipalId.parse(parts[1]), RequestId.parse(parts[2])
-            elif len(parts) == 2 and parts[0] in {"rebuild", "dream"}:
+            elif len(parts) == 2 and parts[0] == "dream":
                 public_id = RequestId.parse(parts[1]).text
             else:
                 raise ValueError("invalid operation ID")
@@ -158,22 +157,21 @@ class AdminQueries:
                             "expected_revision": row.expected_revision,
                         }
                 else:
-                    model = MemoryRebuildRunModel if parts[0] == "rebuild" else MemoryDreamRunModel
                     run = (
                         await session.execute(
                             select(
-                                model.public_id,
-                                model.status,
-                                model.created_at,
-                                model.updated_at,
-                                model.error_category,
-                            ).where(model.public_id == public_id)
+                                MemoryDreamRunModel.public_id,
+                                MemoryDreamRunModel.status,
+                                MemoryDreamRunModel.created_at,
+                                MemoryDreamRunModel.updated_at,
+                                MemoryDreamRunModel.error_category,
+                            ).where(MemoryDreamRunModel.public_id == public_id)
                         )
                     ).one_or_none()
                     if run is not None:
                         return operation_view(
                             run_operation(
-                                OperationKind(parts[0]),
+                                OperationKind.DREAM,
                                 run.public_id,
                                 run.status,
                                 created_at=run.created_at,

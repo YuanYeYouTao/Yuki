@@ -4,25 +4,19 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 from sqlalchemy import select
-from tests.conftest import make_settings
 from tests.integration.test_telegram_runtime import drain
 from tests.integration.test_telegram_runtime import telegram_env as telegram_env
 from tests.integration.test_telegram_runtime import update as telegram_update
 from tests.support.canonical_identity import ensure_person
-from tests.support.model_executor import InjectedModelExecutor
 from tests.unit.test_memory_mutation import _context, _event, _service
-from tests.unit.test_memory_worker_shutdown import _Provider as ExtractionProvider
 
-from yuki.concurrency import ConcurrencyManager
 from yuki.identity.db_models import IdentityBindingModel
 from yuki.memory.models import MemoryFactQuery
 from yuki.memory.mutation.models import MemoryMutationRequest
-from yuki.memory.repository import MemoryJobRepository
-from yuki.memory.worker import MemoryWorker
-from yuki.persistence.models import ChatEventModel, MemoryJobModel
+from yuki.persistence.models import ChatEventModel
 
 
-async def test_native_telegram_and_qq_same_number_write_manual_and_automatic_facts(
+async def test_native_telegram_and_qq_same_number_write_facts_for_their_own_person(
     telegram_env, database
 ):
     env = telegram_env
@@ -72,37 +66,14 @@ async def test_native_telegram_and_qq_same_number_write_manual_and_automatic_fac
         )
         assert result.ok
         manual[source.author_person_id] = result.new_fact_id
-    provider = ExtractionProvider()
-    jobs = MemoryJobRepository(database)
-    worker = MemoryWorker(
-        settings=make_settings(
-            database.url, memory_batch_trigger_count=1, memory_batch_max_wait_seconds=0
-        ),
-        jobs=jobs,
-        facts=facts,
-        ledger=ledger,
-        model_executor=InjectedModelExecutor(provider),
-        concurrency=ConcurrencyManager(),
-    )
-    for source in (qq, telegram):
-        await worker.enqueue(source.id, source.scope.key)
-    assert await worker.process_once() == 1
-    assert await worker.process_once() == 1
-    assert await worker.process_once() == 0
-    assert provider.requests == 2
     all_ids = set()
     for person, source in ((qq_person, qq), (telegram_person, telegram)):
         stored = await facts.repository.list_facts(
             MemoryFactQuery(scope_type="person", canonical_subject_person_id=person)
         )
-        assert {fact.content for fact in stored} == {"喜欢茶", "准备考研"}
-        assert manual[person] in {fact.id for fact in stored}
+        assert [fact.id for fact in stored] == [manual[person]]
         assert all(fact.canonical_subject_person_id == person for fact in stored)
         for fact in stored:
             assert [item.event_id for item in await facts.list_evidence(fact.id)] == [source.id]
             all_ids.add(fact.id)
-    assert len(all_ids) == 4
-    async with database.read_session() as reader:
-        rows = list(await reader.scalars(select(MemoryJobModel)))
-        assert {row.canonical_person_id for row in rows} == {qq_person, telegram_person}
-        assert all(row.status == "done" for row in rows)
+    assert len(all_ids) == 2

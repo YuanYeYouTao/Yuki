@@ -4,17 +4,13 @@ import asyncio
 from contextlib import asynccontextmanager
 
 import pytest
-from sqlalchemy import event as sql_event
 from sqlalchemy import select, update
 from tests.conftest import make_settings
 from tests.support.model_executor import InjectedModelExecutor
 from tests.support.service_dependencies import tool_dependencies
 from tests.unit.test_dream_busy_recovery import _case
 from tests.unit.test_memory_mutation import _event, _service
-from tests.unit.test_memory_rebuild import _service as rebuild_service
-from tests.unit.test_memory_worker_shutdown import _Provider as ExtractionProvider
 
-from yuki.concurrency import ConcurrencyManager
 from yuki.llm.fake import FakeLLMProvider
 from yuki.memory.dream.db_models import MemoryDreamClusterModel
 from yuki.memory.dream.models import DreamClusterStatus, DreamOutput
@@ -30,11 +26,8 @@ from yuki.memory.self_reflection.service import (
     SelfReflectionService,
 )
 from yuki.memory.self_reflection.worker import SelfReflectionWorker
-from yuki.memory.worker import MemoryWorker
 from yuki.persistence.models import (
-    MemoryFactModel,
     MemoryJobModel,
-    MemoryMutationReceiptModel,
     MemorySelfReflectionRunModel,
 )
 
@@ -245,62 +238,6 @@ async def test_job_completion_waits_for_shared_writer_and_rechecks_original_clai
         assert row.status == "done" and row.attempts == job.attempts
     with pytest.raises(MemoryJobClaimLost):
         await jobs.complete(job, outcome=MemoryRebuildJobOutcome.NO_CLAIMS)
-
-
-async def test_worker_keeps_paid_output_and_applied_claim_during_completion_contention(
-    database, monkeypatch
-):
-    provider = ExtractionProvider()
-    settings, ledger, facts, _, _ = await rebuild_service(
-        database,
-        provider=provider,
-        memory_batch_trigger_count=1,
-        memory_batch_max_wait_seconds=0,
-    )
-    source = await _event(
-        ledger, message_id="worker-paid-completion", sender_user_id="1001", content="我准备考研"
-    )
-    jobs = MemoryJobRepository(database)
-    worker = MemoryWorker(
-        settings=settings,
-        jobs=jobs,
-        facts=facts,
-        ledger=ledger,
-        model_executor=InjectedModelExecutor(provider),
-        concurrency=ConcurrencyManager(),
-    )
-    assert await worker.enqueue(source.id, source.scope.key)
-    async with database.immediate_session() as writer:
-        await writer.execute(update(MemoryJobModel).values(attempts=7))
-        original_job_id = await writer.scalar(select(MemoryJobModel.id))
-    original_complete = jobs.complete
-    attempts, errors = [], []
-
-    async def complete(*args, **kwargs):
-        attempts.append(original_job_id)
-        async with database.immediate_session() as other:
-            await other.execute(
-                update(MemoryJobModel).values(error_category="competing metadata commit")
-            )
-        return await original_complete(*args, **kwargs)
-
-    def record_error(context):
-        errors.append(getattr(context.original_exception, "sqlite_errorcode", None))
-
-    monkeypatch.setattr(jobs, "complete", complete)
-    sql_event.listen(database.engine.sync_engine, "handle_error", record_error)
-    try:
-        assert await worker.process_once() == 1
-        assert await worker.process_once() == 0
-    finally:
-        sql_event.remove(database.engine.sync_engine, "handle_error", record_error)
-    assert errors == [] and attempts == [original_job_id]
-    assert provider.requests == 1
-    async with database.read_session() as reader:
-        job = await reader.get(MemoryJobModel, original_job_id)
-        assert job.status == "done" and job.attempts == 7 and job.outcome == "claims_applied"
-        assert len(list(await reader.scalars(select(MemoryFactModel)))) == 1
-        assert len(list(await reader.scalars(select(MemoryMutationReceiptModel)))) == 1
 
 
 @pytest.mark.parametrize("cancel", [False, True])

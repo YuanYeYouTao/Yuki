@@ -6,11 +6,11 @@ from datetime import UTC, datetime
 import pytest
 from sqlalchemy import event, func, select
 from tests.conftest import make_settings
+from tests.support.admin_person import admin_person
 from tests.support.canonical_identity import ensure_person
 from tests.support.person_merge import merge_persons
 from tests.unit.test_embedding_claim_boundaries import _jobs
 from tests.unit.test_memory_mutation import _service
-from tests.unit.test_memory_rebuild import _admin
 
 from yuki.admin.audit import AdminAuditService
 from yuki.admin.models import AdminActor
@@ -65,7 +65,7 @@ async def scene(database):
                     )
                 ],
             )
-    owner = await _admin(database)
+    owner = await admin_person(database)
     admin = MemoryAdminService(
         settings=settings,
         memories=facts,

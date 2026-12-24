@@ -7,8 +7,8 @@ from sqlalchemy import event, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from tests.conftest import make_settings
+from tests.support.admin_person import admin_person
 from tests.unit.test_memory_mutation import _service
-from tests.unit.test_memory_rebuild import _admin
 
 from yuki.admin.audit import AdminAuditService
 from yuki.admin.models import AdminActor
@@ -30,7 +30,7 @@ async def test_admin_fts_rebuild_keeps_database_phase_and_original_error(databas
     )
     actor = AdminActor(
         user_id="9000",
-        person_id=await _admin(database),
+        person_id=await admin_person(database),
         is_superuser=True,
         trigger_message_id="fts-rebuild",
         conversation_key="private:9000",
