@@ -7,7 +7,7 @@ in G, C only in H) with:
 
 - episodes written through real write paths: ``MemoryFactService.remember`` for
   fixture rows with fixed evidence, the real ``SelfReflectionService`` over real
-  claimed batches of chat events, the real batch extraction worker, Dream and Main
+  claimed batches of chat events, Dream and Main
   ``save_memory``;
 - the nightly index: a real Dream run created, started and drained through the
   worker loop body; its selection step writes ``memory_episode_indexes`` (P2.1);
@@ -394,7 +394,7 @@ class EpisodeScene(ResidentScene):
             payload = json.loads(request.messages[-1].content)
             key = current["key"]
             if key is None:
-                return json.dumps({"proposals": [], "episodes": []})
+                return json.dumps({"episodes": []})
             refs = {item["ref"]: item["rendered"] for item in payload["events"]}
             output = []
             for item in plan[key]:
@@ -411,7 +411,7 @@ class EpisodeScene(ResidentScene):
                 if "title" in item:
                     episode["title"] = item["title"]
                 output.append(episode)
-            return json.dumps({"proposals": [], "episodes": output}, ensure_ascii=False)
+            return json.dumps({"episodes": output}, ensure_ascii=False)
 
         self.reflection_responder = respond
         try:
@@ -433,8 +433,8 @@ class EpisodeScene(ResidentScene):
                 conversation = batch.events[0].canonical_conversation_id if batch.events else None
                 current["key"] = by_conversation.get(conversation or "")
                 before = set(await self.fact_ids_after(0))
-                proposals, committed = await service.reflect(batch)
-                await repository.complete(batch, proposals=proposals, committed=committed)
+                results, committed = await service.reflect(batch)
+                await repository.complete(batch, results=results, committed=committed)
                 if current["key"] is not None:
                     created[current["key"]].extend(
                         fact_id for fact_id in await self.fact_ids_after(0) if fact_id not in before
@@ -628,8 +628,7 @@ def _is_reflection(request) -> bool:
         payload = json.loads(request.messages[-1].content or "")
     except ValueError:
         return False
-    # SelfReflectionInput (defaults dropped); extraction inputs always carry bot_name.
-    return isinstance(payload, dict) and "events" in payload and "bot_name" not in payload
+    return isinstance(payload, dict) and "events" in payload  # SelfReflectionInput
 
 
 __all__ = [

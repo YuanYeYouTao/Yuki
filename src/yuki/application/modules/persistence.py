@@ -14,8 +14,7 @@ from yuki.memory.context import MemoryContextService
 from yuki.memory.fts import SQLiteMemoryFTSIndex
 from yuki.memory.metrics import MemoryLifecycleMetrics
 from yuki.memory.query import MemoryQueryBuilder
-from yuki.memory.rebuild.repository import MemoryRebuildRepository
-from yuki.memory.repository import MemoryFactRepository, MemoryJobRepository
+from yuki.memory.repository import MemoryFactRepository
 from yuki.memory.retrieval import MemoryRetriever
 from yuki.memory.service import MemoryFactService
 from yuki.memory.targets import MemoryTargetResolver
@@ -44,10 +43,8 @@ class PersistenceBundle:
     memories: MemoryFactService
     memory_context: MemoryContextService
     memory_index: SQLiteMemoryFTSIndex
-    memory_jobs: MemoryJobRepository
     memory_audit: MemoryAuditService
     memory_metrics: MemoryLifecycleMetrics
-    memory_rebuilds: MemoryRebuildRepository
     web_sources: WebSearchSourceRepository
     media_analyses: MediaAnalysisRepository
 
@@ -78,11 +75,7 @@ class PersistenceModule:
             database=database,
         )
 
-        memory_rebuilds = MemoryRebuildRepository(database)
-        people = PeopleRepository(
-            database,
-            memory_rebuilds=memory_rebuilds,
-        )
+        people = PeopleRepository(database)
         memory_repository = MemoryFactRepository(database)
         memory_metrics = MemoryLifecycleMetrics()
         memories = MemoryFactService(memory_repository)
@@ -103,10 +96,8 @@ class PersistenceModule:
             memories=memories,
             memory_context=memory_context,
             memory_index=memory_index,
-            memory_jobs=MemoryJobRepository(database),
             memory_audit=MemoryAuditService(memory_repository, metrics=memory_metrics),
             memory_metrics=memory_metrics,
-            memory_rebuilds=memory_rebuilds,
             web_sources=WebSearchSourceRepository(database),
             media_analyses=MediaAnalysisRepository(database),
         )

@@ -97,21 +97,6 @@ class MemoryProvenanceHygiene:
                         {"profile_id": int(profile.id)},
                     )
                 )
-            terminal_runs = tuple(
-                int(item)
-                for item in await session.scalars(
-                    text(
-                        """
-                        SELECT r.id FROM memory_rebuild_runs r
-                        WHERE r.status IN ('completed','cancelled','failed')
-                          AND (EXISTS (SELECT 1 FROM memory_rebuild_items i WHERE i.run_id=r.id)
-                            OR EXISTS (SELECT 1 FROM memory_rebuild_proposals p
-                                      WHERE p.run_id=r.id))
-                        ORDER BY r.id LIMIT 500
-                        """
-                    )
-                )
-            )
         issue_counts: dict[str, int] = {}
         for item in audit.issues:
             if item.count:
@@ -125,7 +110,6 @@ class MemoryProvenanceHygiene:
             "invalid_fact_ids": invalid,
             "rebuild_fts": rebuild_fts,
             "enqueue_embedding_fact_ids": missing_embeddings,
-            "purge_terminal_rebuild_run_ids": terminal_runs,
         }
         fingerprint = hashlib.sha256(
             json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -138,7 +122,6 @@ class MemoryProvenanceHygiene:
             invalid_fact_ids=invalid,
             rebuild_fts=rebuild_fts,
             enqueue_embedding_fact_ids=missing_embeddings,
-            purge_terminal_rebuild_run_ids=terminal_runs,
         )
 
     async def apply(self, fingerprint: str) -> HygienePlan:
@@ -177,8 +160,6 @@ class MemoryProvenanceHygiene:
             await jobs.enqueue_facts(
                 current.enqueue_embedding_fact_ids, only_if_latest_profile=True
             )
-        for offset in range(0, len(current.purge_terminal_rebuild_run_ids), 128):
-            await self._purge_page(current.purge_terminal_rebuild_run_ids[offset : offset + 128])
         # FTS work remains visible in the returned plan and has its own explicit window.
         return current
 
@@ -321,28 +302,6 @@ class MemoryProvenanceHygiene:
                 )
                 invalidated += 1
             return invalidated
-
-    async def _purge_page(self, run_ids: tuple[int, ...]) -> None:
-        async with self._database.immediate_session() as session:
-            placeholders = ",".join(f":run_{index}" for index in range(len(run_ids)))
-            params = {f"run_{index}": value for index, value in enumerate(run_ids)}
-            terminal = tuple(
-                await session.scalars(
-                    text(f"""
-                SELECT id FROM memory_rebuild_runs WHERE id IN ({placeholders})
-                  AND status IN ('completed','cancelled','failed')
-            """),
-                    params,
-                )
-            )
-            if not terminal:
-                return
-            placeholders = ",".join(f":run_{index}" for index in range(len(terminal)))
-            params = {f"run_{index}": value for index, value in enumerate(terminal)}
-            for table in ("memory_rebuild_proposals", "memory_rebuild_items"):
-                await session.execute(
-                    text(f"DELETE FROM {table} WHERE run_id IN ({placeholders})"), params
-                )
 
     async def rebuild_fts(self, fingerprint: str) -> HygienePlan:
         """Explicit full-index maintenance; intentionally owns the writer for rebuild."""

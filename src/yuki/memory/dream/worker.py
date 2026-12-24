@@ -179,6 +179,8 @@ class DreamWorker:
             run = refreshed
             cluster = await self._repository.claim_next_cluster(run.public_id)
             if cluster is None:
+                if await self._service.plan_organize(run):
+                    continue
                 await self._select_resident(run.public_id)
                 await self._repository.finalize_run(run.public_id)
                 return

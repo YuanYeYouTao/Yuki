@@ -39,7 +39,7 @@ async def test_paid_completion_recovers_once_without_losing_a_large_tail(
     await repository.save_checkpoint(
         batch.run_id,
         _CHECKPOINT.dump_json(
-            ReflectionCheckpoint({"proposals": [], "episodes": []}, {"event_1": first}, {}, (0, 0))
+            ReflectionCheckpoint({"episodes": []}, {"event_1": first}, {}, (0, 0))
         ).decode(),
     )
     contents = [f"pending {index}: " + "unfinished source " * 80 for index in range(64)]

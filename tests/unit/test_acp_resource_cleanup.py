@@ -23,7 +23,6 @@ from yuki.domain.conversations import ConversationScope
 from yuki.domain.identity import PrincipalId
 from yuki.external_agents.service import ExternalAgentService
 from yuki.identity.db_models import CanonicalPersonModel
-from yuki.memory.rebuild.repository import MemoryRebuildRepository
 from yuki.persistence.models import AdminOperationEventModel
 from yuki.persistence.people_repository import PeopleRepository
 from yuki.persistence.scoped_event_uow import ScopedEventLedgerUnitOfWork
@@ -135,7 +134,7 @@ def forget(database, person, entry, retirement):
     commands = IdentityOperations(
         CommandExecutor(database),
         client_identity_service(database, fixture_ingress(database)._router),
-        PeopleRepository(database, memory_rebuilds=MemoryRebuildRepository(database)),
+        PeopleRepository(database),
         router=fixture_ingress(database)._router,
         external_agents=retirement,
     )

@@ -8,7 +8,6 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import select, text
-from tests.support.account_observations import apply_observations, profile_message
 from tests.support.canonical_identity import ensure_person, ensure_space
 from tests.support.canonical_ingress import fixture_ingress
 from tests.support.user_profiles_helpers import inbound, observe_members
@@ -25,14 +24,12 @@ from yuki.identity.db_models import (
     SpaceBindingModel,
 )
 from yuki.memory.enums import MemoryScopeType, MemoryTargetRole
-from yuki.memory.extraction import MemoryClaim
 from yuki.memory.partition import (
     MemoryPartitionResolutionError,
     format_canonical_memory_partition,
     resolve_memory_partition_for_event,
 )
 from yuki.memory.read_scope import MemoryReadScopeResolver
-from yuki.memory.subjects import SubjectContextBuilder
 from yuki.memory.targets import MemoryTargetResolver
 from yuki.persistence.database import Database
 from yuki.persistence.models import ChatEventModel, MembershipModel
@@ -377,57 +374,3 @@ async def test_batch_person_scopes_use_direct_membership_and_forgetting_takes_ef
         assert membership is not None
         await session.delete(membership)
     assert (await resolver.person(people_ids["1001"], people_ids["62041"])).targets == ()
-
-
-@pytest.mark.asyncio
-async def test_normalized_claim_names_resolve_complete_exact_candidates_without_fuzzy_selection(
-    database: Database,
-) -> None:
-    repeated = tuple(str(62061 + index) for index in range(7))
-    people = await observe_members(database, ("1001", "62060", *repeated))
-    await apply_observations(
-        database,
-        profile_message(user_id="62060", nickname="Ａ-lpHa", group_id="2001", group_card=""),
-    )
-    for user_id in repeated:
-        await apply_observations(
-            database,
-            profile_message(user_id=user_id, nickname="同名", group_id="2001", group_card=""),
-        )
-    exact = await people.find_group_members_by_normalized_names(
-        ("alpha", "A lp-ha", "同名"), "2001"
-    )
-    assert tuple(item.user_id for item in exact["alpha"]) == ("62060",)
-    assert exact["alpha"] == exact["A lp-ha"]
-    assert len(exact["同名"]) == len(repeated)
-    message = await _canonical_message(
-        database,
-        inbound("declarations", message_id="claims", group_id="2001", nickname="event nickname"),
-    )
-    from yuki.persistence.repositories import EventLedgerRepository
-
-    event = await EventLedgerRepository(database).get_event(message.source_event_id)
-    assert event is not None
-    claims = tuple(
-        MemoryClaim(
-            subject_ref="named_member",
-            subject_name=name,
-            scope_type=MemoryScopeType.PERSON_GROUP,
-            memory_key=f"claim-{index}",
-            category="declared",
-            content="reported fact",
-            evidence_quote="declarations",
-        )
-        for index, name in enumerate(("alpha", "A lp-ha", "同名", "alph"))
-    )
-    builder = SubjectContextBuilder(people)
-    resolved, context = await builder.resolve_claim_names(event, claims, await builder.build(event))
-    assert resolved[0].subject_ref == resolved[1].subject_ref != "named_member"
-    assert resolved[2:] == claims[2:]
-    subject = context.resolve(f"{resolved[0].subject_ref}:person_group")
-    assert subject is not None and subject.subject_user_id == "62060"
-    displayed = await builder.build(event)
-    assert (
-        displayed.available_subjects[0].display_label
-        == f"event nickname（Person {event.author_person_id}）"
-    )

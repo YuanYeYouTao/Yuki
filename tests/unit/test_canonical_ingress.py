@@ -23,7 +23,13 @@ from yuki.gateway.provider import GatewayConnectionProfile, GatewayProviderCatal
 from yuki.gateway.registry import GatewayConnectionRegistry
 from yuki.identity.canonical_repository import find_identity_binding, set_identity_failpoint
 from yuki.identity.canonical_uow import CanonicalIngressUnitOfWork
-from yuki.identity.db_models import IdentityBindingModel
+from yuki.identity.db_models import (
+    AccountModel,
+    AccountNameObservationModel,
+    AccountSpaceProfileModel,
+    IdentityBindingModel,
+    SpaceBindingModel,
+)
 from yuki.identity.errors import CanonicalIdentityError
 from yuki.identity.ingress import CanonicalIngressResolver, overlay_yuki_signals
 from yuki.identity.routing import PresenceRouter
@@ -33,7 +39,6 @@ from yuki.identity.write_settings import (
 )
 from yuki.persistence.database import Database
 from yuki.persistence.models import ChatEventModel
-from yuki.persistence.people_repository import PeopleRepository
 
 _NOW = datetime(2026, 8, 24, tzinfo=UTC)
 
@@ -125,9 +130,29 @@ async def _true(*_args: object, **_kwargs: object) -> bool:
     return True
 
 
-async def _members_named(people: PeopleRepository, name: str) -> tuple[str, ...]:
-    found = await people.find_group_members_by_normalized_names((name,), "2001")
-    return tuple(sorted(item.user_id for item in found[name]))
+async def _members_named(database: Database, name: str) -> tuple[str, ...]:
+    """Accounts seen in group 2001 under this name, there or everywhere."""
+
+    async with database.read_session() as session:
+        space = await session.scalar(
+            select(SpaceBindingModel.id).where(SpaceBindingModel.external_space_id == "2001")
+        )
+        return tuple(
+            await session.scalars(
+                select(AccountModel.external_account_id)
+                .join(AccountNameObservationModel)
+                .join(
+                    AccountSpaceProfileModel, AccountSpaceProfileModel.account_id == AccountModel.id
+                )
+                .where(
+                    AccountSpaceProfileModel.space_binding_id == space,
+                    AccountNameObservationModel.name == name,
+                    AccountNameObservationModel.space_binding_id.is_(None)
+                    | (AccountNameObservationModel.space_binding_id == space),
+                )
+                .distinct()
+            )
+        )
 
 
 @pytest.mark.asyncio
@@ -1194,7 +1219,7 @@ async def test_profile_batch_preserves_accounts_names_and_known_empty_group_card
     assert await people.members_in_group(accounts, "2001") == {"61021", "61022", "61023"}
     card_only = await people.get(user_id="61021", group_id="2001", include_nickname=False)
     assert card_only is not None and card_only.nickname == card_only.group_card == ""
-    assert await _members_named(people, "card-61021") == ("61021",)
+    assert await _members_named(database, "card-61021") == ("61021",)
     async with database.read_session() as session:
         binding = await session.scalar(
             select(IdentityBindingModel).where(IdentityBindingModel.external_account_id == "61021")
@@ -1249,9 +1274,9 @@ async def test_profile_batch_preserves_accounts_names_and_known_empty_group_card
     assert fallback["61021"].nickname == ""
     assert fallback["61029"].nickname == "alternate display"
     assert (await people.get(person_id=person_id)).nickname == "name-61021"
-    assert not await _members_named(people, "cross-platform fallback")
-    assert not await _members_named(people, "disabled fallback")
-    assert not await _members_named(people, "foreign scoped nickname")
+    assert not await _members_named(database, "cross-platform fallback")
+    assert not await _members_named(database, "disabled fallback")
+    assert not await _members_named(database, "foreign scoped nickname")
 
     # New observed aliases stay searchable without replacing the Person name.
     async with database.immediate_session() as session:
@@ -1269,4 +1294,4 @@ async def test_profile_batch_preserves_accounts_names_and_known_empty_group_card
             )
     tied = await people.get_many(("61021", "61029"), group_id="2001")
     assert tied["61021"].nickname == "" and tied["61029"].nickname == "alternate display"
-    assert await _members_named(people, "tied later nickname") == ("61021",)
+    assert await _members_named(database, "tied later nickname") == ("61021",)

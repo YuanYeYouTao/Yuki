@@ -5,7 +5,7 @@ automatic reflection nor explicit writes should inject new titles in the tail.
 Every render rechecks the visibility of the published IDs.
 
 Every case runs real SQLite and real write paths (``MemoryFactService``, the real
-self-reflection over claimed chat batches, the batch extraction worker, Dream, Main
+self-reflection over claimed chat batches, Dream, Main
 ``save_memory``), real Dream runs for the watermark, and real ``MessageProcessor`` ->
 ``ContextAssembler`` -> ``MainAgentTurns.compose`` -> request assembly; only model
 replies are scripted. Each case writes normalized JSON (index text from the end of the
@@ -41,7 +41,7 @@ Failure cases, written before the implementation. The index:
       backfill / repeated owner edits leak into the prefix before Dream finishes;
   G22 publishes new IDs before a completed Dream step or loses them afterwards;
   G23 leaves Dream outputs without titles;
-  G24 stops writers (self-reflection, extraction) storing titles.
+  G24 stops self-reflection storing titles.
 
 Failure baselines for the leakage cases (§10, P1 task book §15 #20). These pass on the
 old implementation that renders nothing at all, so their red baseline is the renderer
@@ -1521,84 +1521,26 @@ async def test_g21_empty_titles_never_reject_writer_outputs(database, tmp_path):
     """Case 21 (writers): an empty title is a missing title, never a rejected output.
 
     Failure case written before the fix: a ``min_length=1`` title made one empty title
-    (also on a non-episode claim, whose title is discarded anyway) fail the whole paid
-    reflection or extraction output, although a missing title is not an admission
+    fail the whole paid reflection output, although a missing title is not an admission
     condition (task book §4.2).
     """
-    scene = await EpisodeScene(database, tmp_path).build(
-        memory_batch_trigger_count=1, memory_batch_max_wait_seconds=0
-    )
+    scene = await EpisodeScene(database, tmp_path).build()
     await scene.event("private:A", "A", "今天下午去爬了香山", key="a1")
     reflected = await scene.reflect(
         {"private:A": [{"title": "", "content": "A 说下午爬了香山。", "cites": ["香山"]}]}
     )
-    await scene.event("private:A", "A", "我昨天第一次去潜水了，也很喜欢喝美式", key="a2")
-    newest = max(await scene.fact_ids_after(0))
-    claims = [
-        {
-            "subject_ref": "speaker",
-            "scope_type": "person",
-            "kind": "episode",
-            "memory_key": "diving:first",
-            "category": "experience",
-            "content": "昨天第一次去潜水",
-            "evidence_quote": "我昨天第一次去潜水了",
-            "title": "",
-            "importance": 4,
-            "confidence": 0.9,
-            "source_type": "automatic",
-        },
-        {
-            "subject_ref": "speaker",
-            "scope_type": "person",
-            "kind": "preference",
-            "memory_key": "coffee",
-            "category": "drink",
-            "content": "喜欢喝美式",
-            "evidence_quote": "也很喜欢喝美式",
-            "title": "",
-            "importance": 3,
-            "confidence": 0.9,
-            "source_type": "automatic",
-        },
-    ]
-
-    def respond(request):
-        # Raw model JSON: the real extraction path does the validation.
-        payload = json.loads(request.messages[-1].content)
-        source = next(
-            item["source_event_id"] for item in payload["events"] if "潜水" in item["content"]
-        )
-        return json.dumps(
-            {"claims": [{"source_event_id": source, "claim": claim} for claim in claims]},
-            ensure_ascii=False,
-        )
-
-    event = scene.records["a2"]
-    worker = scene.harness.processor._memory_worker
-    scene.extraction_responder = respond
-    try:
-        await worker.enqueue(event.id, event.scope.key)
-        processed = await worker.process_once()
-    finally:
-        scene.extraction_responder = None
-    extracted = await scene.fact_ids_after(newest)
-    kinds = {fact_id: (await scene.fact_row(fact_id))["kind"] for fact_id in extracted}
-    titles = await scene.titles([*reflected["private:A"], *extracted])
+    (episode,) = reflected["private:A"]
+    titles = await scene.titles([episode])
     await scene.advance()
     rendered = await scene.render("private:A")
-    episode_ids = [*reflected["private:A"], *(i for i, k in kinds.items() if k == "episode")]
 
-    assert processed >= 1
-    assert sorted(kinds.values()) == ["episode", "preference"]
     assert set(titles.values()) == {None}
-    assert rendered.index_fact_ids == tuple(episode_ids)
-    for fact_id in episode_ids:
-        assert _line(fact_id, UNTITLED) in item_lines(rendered.index_text)
+    assert rendered.index_fact_ids == (episode,)
+    assert _line(episode, UNTITLED) in item_lines(rendered.index_text)
     scene.write(
         "G21-empty-titles",
         {
-            "facts": {**scene.facts, "reflected": reflected, "extracted": extracted},
+            "facts": {**scene.facts, "reflected": reflected},
             "titles": {str(key): value for key, value in sorted(titles.items())},
             "render": render_record(rendered),
         },
@@ -1730,11 +1672,8 @@ async def test_g23_dream_outputs_carry_titles(scene, tmp_path, monkeypatch):
 
 # --------------------------------------------------------------------------- G24
 async def test_g24_writers_store_titles_before_dream_lists_them(database, tmp_path):
-    """Case 24: self-reflection and extraction save titles, without changing the active index."""
-    scene = await EpisodeScene(database, tmp_path).build(
-        memory_batch_trigger_count=1,
-        memory_batch_max_wait_seconds=0,
-    )
+    """Case 24: self-reflection saves titles, without changing the active index."""
+    scene = await EpisodeScene(database, tmp_path).build()
     a1 = await scene.event("private:A", "A", "上周我们讨论了新家的装修", key="a1")
     e0 = await scene.episode("e0", "A", "讨论新家装修", title="讨论装修", evidence=(a1,))
     watermark = await scene.advance()
@@ -1742,60 +1681,21 @@ async def test_g24_writers_store_titles_before_dream_lists_them(database, tmp_pa
     reflected = await scene.reflect(
         {"private:A": [{"title": "A 去爬香山", "content": "A 说下午爬了香山。", "cites": ["香山"]}]}
     )
-    await scene.event("private:A", "A", "我昨天第一次去潜水了，也很喜欢喝美式", key="a3")
-    newest = max(await scene.fact_ids_after(0))
-    processed = await scene.extract(
-        "a3",
-        [
-            {
-                "subject_ref": "speaker",
-                "scope_type": "person",
-                "kind": "episode",
-                "memory_key": "diving:first",
-                "content": "昨天第一次去潜水",
-                "evidence_quote": "我昨天第一次去潜水了",
-                "title": "第一次潜水",
-                "importance": 4,
-                "confidence": 0.9,
-                "source_type": "automatic",
-            },
-            {
-                "subject_ref": "speaker",
-                "scope_type": "person",
-                "kind": "preference",
-                "memory_key": "coffee",
-                "content": "喜欢喝美式",
-                "evidence_quote": "也很喜欢喝美式",
-                "title": "不该写进偏好的标题",
-                "importance": 3,
-                "confidence": 0.9,
-                "source_type": "automatic",
-            },
-        ],
-    )
-    extracted = await scene.fact_ids_after(newest)
+    (new,) = reflected["private:A"]
     turn = await scene.episode_turn("A", "经历目录")
+    titles = await scene.titles([new])
 
-    titles = await scene.titles([*reflected["private:A"], *extracted])
-    rows = {fact_id: await scene.fact_row(fact_id) for fact_id in extracted}
-    episode_rows = [fact_id for fact_id, row in rows.items() if row["kind"] == "episode"]
-    preference_rows = [fact_id for fact_id, row in rows.items() if row["kind"] == "preference"]
-
-    assert processed >= 1
-    assert titles[reflected["private:A"][0]] == "A 去爬香山"
-    assert [titles[item] for item in episode_rows] == ["第一次潜水"]
-    assert [titles[item] for item in preference_rows] == [None]
+    assert titles == {new: "A 去爬香山"}
     assert turn.index_ids == [e0]
-    prompt = request_text(turn.requests[0])
-    assert "A 去爬香山" not in prompt and "第一次潜水" not in prompt
+    assert "A 去爬香山" not in request_text(turn.requests[0])
     after_watermark = await scene.advance()
     published = await scene.episode_turn("A", "次日的经历目录")
-    assert set(published.index_ids) == {e0, *reflected["private:A"], *episode_rows}
+    assert set(published.index_ids) == {e0, new}
     contract = await scene.contract()
     scene.write(
         "G24",
         {
-            "facts": {**scene.facts, "reflected": reflected, "extracted": extracted},
+            "facts": {**scene.facts, "reflected": reflected},
             "turn": turn_record(turn, contract, watermark),
             "after_dream": turn_record(published, contract, after_watermark),
             "titles": {str(key): value for key, value in sorted(titles.items())},

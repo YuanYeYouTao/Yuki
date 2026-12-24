@@ -16,7 +16,7 @@ Route 有独立的 `route_generation`，有效发送路由迁移、暂停或恢�
 同一人合并后，当前事实主体、private SELF 可见性、本人权限与共同群关系使用 Person 归并集合，
 包括没有 Binding 的来源人物；SQL 直接查同一份 Person 事实，不复制事实或维护授权缓存。
 原 subject 与 visibility 是两个独立角色，分别归并，不用证据作者替代第三方事实目标。
-App/TG 主体不需要 QQ 投影才能查询、反思、重建或写入获准事实。
+App/TG 主体不需要 QQ 投影才能查询、反思或写入获准事实。
 
 SELF 主入口、Work 和保留的子任务沿实际发起来源解析分区：主动轮用原 initiative，定时任务用原 occurrence、版本和 execution。原主动轮结束、任务后来被编辑不单独阻止已接纳任务继续读取。仍核对真实 run 归属、当前 generation、Space、Presence 与 Binding，执行授权由原 Work 租约和领域入口核验；不重开祖先或把目标 Person 当作私聊授权。
 
@@ -34,38 +34,32 @@ History 是不可变事件账本；公共 compact 检查点压缩当前上下文
 external_event 保持原事件类型，不伪装成人类聊天，不自动进入人物记忆。
 插件的受控读取也不产生普通用户社会关系授权。
 
-## 提取与事实写入
+## 事实写入
 
-Worker、Main Agent、自省和 Dream 的新事实复用 [变更合同](memory-change.md)。提取保留真实主体、
-实际来源引用、原模型 confidence 和原 evidence；不设 retention/importance 最低价值门槛或待确认
-候选评分队列。无事实可记录时允许正常空输出。
-提取合同为 `memory-v2-extraction-v8` / schema 8，直接生效、无开关。live 提取按批调用
-`BATCH_EXTRACTION_INSTRUCTION`，Rebuild 按单事件调用 `EXTRACTION_INSTRUCTION`（`memory/event_extractor.py`）；
-两份指令正文与输入结构不同，只共用版本号和下面的价值、当次任务规则。指令写明：只为当前这件事给出、
-指向某个 PR、issue、分支、文件、任务书、当次交付物或当次会话的要求、决定或安排是当次任务指令，不提取，
-它们留在会话历史与任务记录里；以后都适用或一般做事方式才作为长期偏好；同一批同一个意思只输出一条。
-模型判断长期价值。后端另检验真实来源、目标、必填字段和时间范围。跨批的同义条目交给 Dream 整理。
-提取输出不带 `category`（模型多给的忽略），写入取 kind 的值；存量事实的 `category` 不改。
+长期记忆有三个来源：当场由 Main 写入（用户要求记住、纠正，或当场定下长期规则），自省写经历，
+Dream 每晚从新经历里沉淀事实和偏好。聊天本身不触发任何提取，也不为记忆多发请求；原文一直在事件账本里，
+可以按需查询。所有写入复用[变更合同](memory-change.md)，保留真实主体、实际来源引用和原 evidence，
+没有内容时允许正常空输出。
 
 事实正文使用真实身份或名片。历史引用继续匹配原实际来源，不用当前展示名改写旧 quote。
-提取输入带 `bot_name`（当前角色名），Yuki 的原生提及按 `@bot_name` 渲染，她自己的消息署名
-也用角色名，不用群名片或兜底的 “Agent”。新 quote 可以摘自入库原文，也可以摘自这份渲染文：
-两者都属于同一事件；没有原生自提及的普通文字不会凭空多出 `@bot_name`。
+Yuki 的原生提及按 `@角色名` 渲染，新 quote 可以摘自入库原文，也可以摘自这份渲染文：
+两者都属于同一事件；没有原生自提及的普通文字不会凭空多出 `@角色名`。
 同 owner/key 可以创建独立 active 事实；纠正和撤回按实际 fact ID 执行。0102 只删除四个单 active
-唯一索引，保留已部署 0101 的全部事实与历史回执。
-自动提取与 Rebuild 只生成 Person、PersonGroup、Group 新事实，不声明 SELF、确认、纠正或撤回操作。
-SELF 的新资料由当前自省或 Main 的明确变更入口创建；普通提取不再暂存 SELF 候选或等待自省裁决。
-纠正和撤回仍由实际 fact ID 的完整变更入口执行。
+唯一索引，保留已部署 0101 的全部事实与历史回执。存量事实的 `category` 不改。
 
-提取、自省和 Dream 分别绑定 `memory_extraction`、`memory_self_reflection`、`memory_dream`
-任务，可各自选择 Profile，也可共享配置；Rebuild 复用提取，Embedding 独立配置。结构化
+自省和 Dream 分别绑定 `memory_self_reflection`、`memory_dream`
+任务，可各自选择 Profile，也可共享配置；Embedding 独立配置。结构化
 输出沿 Profile 显式模式，不按 Provider 或 Memory 任务强制 JSON Schema。
-提取、Dream 及其常驻核心集、画像、经历挑选步骤与定时任务、SELF 等后台 Main 同用共享模型执行器的后台档：
+Dream（沉淀、整理、常驻核心集、画像、经历挑选）与定时任务、SELF 等后台 Main 同用共享模型执行器的后台档：
 已在等待的前台请求先拿到名额，全局并发大于 1 时非前台调用（含自省）给前台至少留一个名额；
 后台调用不取消在途自省，也不刷新自省的安静间隔。自省是唯一的 best-effort 档，前台到达即让路。
 自省生成结构与实际来源预算见 [自省](self-reflection.md)，Dream 运行见 [运维](../operations/memory-quality.md)。
 自省只消费本批新事件、工具回执、核心人格与必要衔接上下文，不回灌正式旧事实或旧 Episode。
-Dream 对已有正式记忆做去重、合并与重组，不接管历史 pending candidate，也不负责恢复失效事实。
+Dream 不接管历史 pending candidate，也不负责恢复失效事实。
+
+SELF kind/category/key 不设固定标签白名单；私聊资料向 global 传播继续核验真实可见范围。
+
+## 每晚的 Dream
 
 定时增量规划每天一个时段，从 `memory_dream_timezone` 下的 `memory_dream_schedule_hour` 点开始，到次日同一时刻为止
 （如 `2026-12-06:05`）。到点时电脑睡着或 Bot 没有运行，醒来后的第一次轮询就补上这一时段；更早错过的不补。
@@ -73,24 +67,63 @@ Dream 对已有正式记忆做去重、合并与重组，不接管历史 pending
 有运行中的任务时推迟到它结束后的下一次轮询；这次检查是对 `memory_dream_runs` 的一次索引查询，
 在 embedding 对账与候选加载之前完成。规划期间另一写入方先占了该时段时，唯一约束冲突记
 `memory_dream_loop_failed error_category=IntegrityError`，不静默吞掉。
-增量规划每次运行至多 `memory_dream_max_clusters_per_run` 个簇（默认 24，与调用预算相同）；
-active / 争议且没有 checkpoint 或签名已变的事实数由 `DreamHealth.unreviewed_facts` 报告。
-增量规划跳过签名完全未变化的分区；有变化的分区只从变化事实（没有 checkpoint 或签名已变）中
-按 degree、再按最小 ID 选 seed，簇按 complete-link 收入该分区剩余的邻居（变化或未变化都收），变化事实全部入簇即停止，
-不与任何变化事实相邻的未变化事实不成簇。这样新提取的同义事实与已审阅的原事实同簇，即使原事实
-还与另一条已审阅事实相近，Dream 也能合并重复；全量规划每条事实都算变化，分组与此前相同。
-没有 embedding 连接（未启用，或启用而没有可用的 Provider）时，Dream 照常规划、合并并发布常驻记忆、画像与经历目录；
+
+一次运行分两步，之后才是常驻记忆、画像与经历目录的收尾：先[沉淀](#从经历沉淀)有新经历的会话，
+再[整理](#整理已有记忆)包括刚沉淀出来的在内的相似记忆。两步共用
+`memory_dream_max_clusters_per_run`（默认 24，与调用预算相同），沉淀用掉几次，整理就少几次，
+每晚的请求上限不变。没有新经历的晚上直接整理。管理员手动发起的全量运行只整理。
+第二步的计划在第一步全部结束后写入同一运行（`organize_planned_at`），中途重启按库里的状态接着做。
+
+### 从经历沉淀
+
+[`memory/dream/distill.py`](../../src/yuki/memory/dream/distill.py) 替代原来每小时的碎片提取。一个簇就是一个会话范围
+（一个群，或与一个人的私聊），一晚处理一次，发一次请求；
+输出结构不合格时与整理一样带错误重试一次，计入同一预算。值不值得长期记住由模型按指令判断，程序不设次数、字数或类别门槛：
+只写平时相处就该知道、等到搜原文就晚了的东西（身份和关系、长期要求与授权、稳定的喜好和做事方式、长期计划、
+常用设备和环境），拿不准就不写，一条都没有是正常结果。
+
+- **待沉淀的经历**在 `memory_distill_pending`，每条未读经历一行，随事实删除。只有新写入的私聊或群 SELF 经历进入，
+  与写经历同一事务。`0182` 建表时为空，所以升级前的经历不补；经历被更正时，未读标记转给新版本，撤回的不再沉淀。
+  已读的经历被更正、合并或回滚都不重新进入。
+- **输入**是未读经历、它们引用的人和角色的原始消息、同一会话里相关的较早经历，以及已经记住的事实和偏好
+  （涉及的人物、本群、SELF）。总长不超过 `memory_dream_max_input_characters`，每条消息至多
+  `memory_dream_evidence_excerpt_characters` 字；已有记忆至多占一半，按与新经历的相似度取，没有向量时按文字；
+  从最早的经历开始装，装不下的留到下一晚。没有真人说话的经历不发请求，直接记为已读。
+- **可见范围由来源决定。** 群的请求里只有群里本来就看得到的记忆，私聊的请求里只有该私聊看得到的，用的是常驻段和画像的同一套证据判定。
+- **结果**只能引用输入里的消息别名。写某个人的事必须有这个人自己说的话，写入归真实发言人，转述不算；
+  群成员的事默认归 Person，只对本群成立的归 PersonGroup；新的 SELF 内容沿用所在会话的可见范围。
+  站不住的那条丢弃并记 `memory_dream_distill_dropped`（只有编号与原因），不影响其他条，也不再买一次。
+- **更新已有的**通过 `updates` 走 correct，保留版本链。用户明确要求记住的、主人在核心集里锁定的、global SELF，
+  以及在这个会话里改写会带到别处的，输入中标为 `locked`，写入时同样拒绝。
+- **先存后写。** 模型输出连同别名对照先存为 preview，再在一个短事务里写入全部事实、回执和操作行并清掉未读标记。
+  提交前中断沿用已存的输出，提交后中断不会再写。回滚沿 Dream 原有命令，回滚后经历不重新沉淀。
+- **积压**看 `DreamHealth.undistilled_episodes`。一晚轮不到的会话留到下一晚，等得最久的先做。
+
+人物遗忘会一并删除未读标记和提到该人物的已存输出。私聊里沉淀出来的 Person 事实不会自动出现在群聊、群的沉淀请求或公共画像里，
+但仍受[历史共同群读取](#历史共同群读取)约束：有共同群关系的人显式查询时可以读到。
+
+### 整理已有记忆
+
+Dream 对已有正式记忆做去重、合并与重组。
+增量规划跳过签名完全未变化的分区；有变化的分区里，取至少一方是变化事实（没有 checkpoint 或签名已变）的相似对，
+从最相似的一对开始，按 complete-link 收入该分区剩余的邻居（变化或未变化都收），直到
+`memory_dream_max_cluster_size`。这样最像重复的先处理，新写入的同义事实与已审阅的原事实同簇。
+没有任何相似项的变化事实不占名额也不发请求，直接写 checkpoint，以后有相似的新事实时再一起看。
+有相似项但这次没进簇的留到以后。同一簇之前处理过而没有变化的，排在没试过的后面。
+每次运行至多用剩下的簇名额；active / 争议且没有 checkpoint 或签名已变的事实数由 `DreamHealth.unreviewed_facts` 报告。
+全量规划每条事实都算变化。
+
+merge 的 anchor 由模型选正文更完整的一条，一样完整就选更早的；有明确要求记住的事实时锚点固定是它。
+较晚的一条说得更全时，保留的是它的正文。synthesize 的锚点仍是最早的一条。
+
+没有 embedding 连接（未启用，或启用而没有可用的 Provider）时，Dream 照常沉淀、整理并发布常驻记忆、画像与经历目录；
 分组相似度改由 `memory_key` 与正文的词项余弦给出（[`text_neighbors`](../../src/yuki/memory/lexical.py)，
 分词同 `search_memory`，IDF 在同一分区内计），达到 `NEIGHBOR` 即视为相邻，是否同一件事仍由模型判断。
-有连接时仍用已存向量，当时缺向量的事实留待下次。以后接上或断开 embedding 都不重审已有 checkpoint 的事实。
-每个候选向量只归一化一次，相似度使用归一化向量点积；全量与增量的剩余聚类计算都在工作线程完成，避免阻塞共享事件循环。
-精确两两比较仍有二次计算量，不以事实数量上限截断规划。
-每个 pair 只算一次原 fsum 分数，仅保存达到原阈值的双向精确权重边。分数 tie、
-complete-link、簇大小上限与原顺序不变；剩余变化事实的最大 degree 已为零时一次输出它们的
-singleton 分组，不再逐 seed 重扫无边尾段。稠密图内存仍可能二次，不将这项优化称为 ANN。
-自省所有结果都可保存完整真实引用，
-不强制把同一来源复制成 episode 和 proposal。SELF kind/category/key 不设固定标签白名单；
-私聊资料向 global 传播继续核验真实可见范围。
+有连接时仍用已存向量，刚沉淀出来的先补向量再整理，当时缺向量的事实留待下次。
+以后接上或断开 embedding 都不重审已有 checkpoint 的事实。
+每个候选向量只归一化一次，相似度使用归一化向量点积；聚类计算在工作线程完成，避免阻塞共享事件循环。
+精确两两比较仍有二次计算量，不以事实数量上限截断规划；每个 pair 只算一次原 fsum 分数，
+仅保存达到阈值的边。稠密图内存仍可能二次，不将这项优化称为 ANN。
 
 ## 历史共同群读取
 
@@ -271,7 +304,7 @@ system 消息末尾的“经历目录”（`memory.episode_index`，静态贡献
 渲染失败时 `ContextAssembler` 记录 `memory_episode_index_render_failed`，本轮省略该目录。
 
 **标题**存于 `memory_facts.title`（schema `0163`，只有 episode 使用）。由写这条经历的那次模型调用给出：
-自省 `episodes[].title` 必填；提取 claim 的 `title` 在 kind=episode 时保存，其他 kind 丢弃；Dream recompose
+自省 `episodes[].title` 必填；Dream recompose
 的 episode 输出取该输出的 `focus`，synthesize 沿用锚点标题；Main `save_memory` 不带标题。空标题按无标题存 NULL，
 不会让整次输出校验失败（缺标题不是准入条件）。
 标题不进入 FTS5 trigram 索引、Embedding 文档或 Dream 事实签名，但参与[短词扫描与词法打分](memory-v2-retrieval.md#词法打分)。
@@ -394,19 +427,16 @@ Memory mutation 的来源与候选可并行准备，不使用进程全局锁跨�
 Hygiene 因缺少有效来源失效的 fact 使用 `invalid_provenance`，与状态事件一致。
 原历史原因仍可读，不回写旧事件。
 
-Rebuild 提案保存经原 Claim 校验的 canonical Person/Space 目标，第三方目标不等于来源作者。人物遗忘的默认和显式装配都在同一 WAL 读快照准备完整人物族、原账号时段、实际相关源和 selection，
-再进入短 writer 核对实际相关 selection 集合、原 JSON 与来源后清退；包含新匹配行的复核，不以全库隐私 token 或无关 run 变化拒绝写入。
-每次抽取的 proposals、item 与 usage 一次暂存，失败收尾只处理原 extracting 状态，不能把已暂存结果
-改回 pending。最终 receipt sweep 在 writer 核原正文、ASR、segments 等实际输入字段，不能仅凭
-source hash、数量或会话身份推进完成。
+人物遗忘在同一 WAL 读快照准备完整人物族、原账号时段和实际相关源，再进入短 writer 核对来源后清退；
+包含新匹配行的复核，不以全库隐私 token 或无关 run 变化拒绝写入。
 删除覆盖无 Binding 的归并人物，跨平台同号或账号后来的其他真人不扩大删除范围。
 Sandbox 的原私有任务和 continuation 随实际来源清退；其他作者的引用断开但正文保留。
 退役的 SELF 候选保留历史读取；显式遗忘按实际事件和证据引用清退相关候选正文，
 不会只删除 evidence 留下父候选，也不按旧外部数字标签扩大到其他平台同号人物。
 群自省检查点中的实际被擦来源及旧事实/候选副本同样清退：首写前按内部来源准备 run ID，
 短 writer 只清其 checkpoint JSON，保原请求、运行状态、累计预算及已提交结果，不清同群无关原件。
-主动任务的实际被擦除来源及其敏感回执清退；只有 target_person_id 命中时置空目标，保留其他群 SELF 原经历、证据与反馈。迁移 `0127` 仅凭原内部作者、提及目标、同会话引用或已提交 fact 回填旧目标，不用今日账号绑定猜测旧提案归属。
+主动任务的实际被擦除来源及其敏感回执清退；只有 target_person_id 命中时置空目标，保留其他群 SELF 原经历、证据与反馈。
 
-Dream 新预览指纹使用实际模型输入、canonical fact 与原证据。旧已付预览的传输标签只通过原主体历史绑定重建旧编码，并精确匹配完整指纹；真实证据变化仍使原预览失效。Rebuild 已提交提案的数据库收尾核原来源和回执，不要求今日外部 Binding 继续属于原人物；两者均不重置预算或重复购买模型结果。
+Dream 新预览指纹使用实际模型输入、canonical fact 与原证据。旧已付预览的传输标签只通过原主体历史绑定重建旧编码，并精确匹配完整指纹；真实证据变化仍使原预览失效。收尾不重置预算或重复购买模型结果。
 
 当前检索结果按归并后的人物组织展示与排序，原 fact/evidence 对象及 ID 保留。名称只是当前查找与展示资料，不参与原已付模型输入的证明。自省仍按原 raw Person/Space 的源水位独立扫描和恢复，Main、工具和 Dream 的当前可见 Memory 读取使用归并语义；不拼接已执行 batch、游标或回执。

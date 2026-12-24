@@ -21,7 +21,6 @@ from yuki.domain.conversations import ConversationScope, ScopeType
 from yuki.domain.messages import InboundMessage, OutboundMessage
 from yuki.domain.profiles import UserProfileSnapshot
 from yuki.gateway.media import PlatformMediaGateway
-from yuki.memory.rebuild.service import MemoryRebuildService
 from yuki.memory.service import MemoryFactService
 from yuki.model_runtime.executor import ModelExecutor
 from yuki.model_runtime.repository import ModelInvocationRepository
@@ -73,7 +72,6 @@ class CommandService:
         conversation_scopes: ConversationScopeRepository,
         admin_operations: AdminOperations,
         admin_queries: AdminQueries,
-        memory_rebuild: MemoryRebuildService,
         vision_service: VisionService | None,
         automation_service: AutomationService,
         automation_repository: AutomationRepository,
@@ -88,7 +86,7 @@ class CommandService:
         self._concurrency, self._turn_coordinator = concurrency, turn_coordinator
         self._plugin_commands = plugin_commands
         self._control = ControlAccess(people._database)
-        memory_commands = MemoryCommands(memory_admin, memory_rebuild)
+        memory_commands = MemoryCommands(memory_admin)
         self._profiles = ProfileCommandHandler(
             people=people,
             memories=memories,

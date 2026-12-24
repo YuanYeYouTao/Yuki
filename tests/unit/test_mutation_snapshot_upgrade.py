@@ -13,11 +13,9 @@ from sqlalchemy import event as sqlalchemy_event
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import OperationalError
 from tests.unit.test_memory_mutation import _context, _event, _service
-from tests.unit.test_memory_v2 import _claim
 
 from yuki.identity.canonical_repository import find_identity_binding, replace_assignment
 from yuki.identity.db_models import CanonicalPersonModel
-from yuki.memory.claim_processor import MemoryProcessingContext
 from yuki.memory.enums import MemoryScopeType
 from yuki.memory.mutation.models import (
     MemoryMutationOperation,
@@ -25,19 +23,17 @@ from yuki.memory.mutation.models import (
     MemoryMutationTarget,
 )
 from yuki.memory.mutation.service import MemoryMutationRejected
-from yuki.memory.repository import MemoryJobRepository
 from yuki.persistence.models import MemoryFactModel, MemoryMutationReceiptModel
 
 
-@pytest.mark.parametrize("entry", ["tool", "worker"])
 @pytest.mark.parametrize("phase", ["commit", "rollback"])
 @pytest.mark.parametrize("code", [5, 517])
 async def test_mutation_unknown_transaction_ack_uses_original_receipt_without_replay(
-    database, monkeypatch, entry, phase, code
+    database, monkeypatch, phase, code
 ):
     mutations, facts, ledger, processor = _service(database)
     source = await _event(
-        ledger, message_id=f"unknown-{entry}", sender_user_id="1001", content="我准备考研"
+        ledger, message_id="unknown-tool", sender_user_id="1001", content="我准备考研"
     )
     transaction = facts.repository.write_session
     resolve = processor.resolve
@@ -77,31 +73,18 @@ async def test_mutation_unknown_transaction_ack_uses_original_receipt_without_re
     monkeypatch.setattr(processor, "resolve", resolve_once)
     monkeypatch.setattr(mutations._receipts, "reserve", reserve_once)
     monkeypatch.setattr(mutations._receipts, "finalize", finalize_once)
-    if entry == "tool":
-        invocation = mutations.mutate(
-            MemoryMutationRequest(
-                operation=MemoryMutationOperation.CREATE,
-                target=MemoryMutationTarget(
-                    subject_ref="current_speaker", scope_type=MemoryScopeType.PERSON
-                ),
-                new_content="准备考研",
-                memory_key="education:plan",
-                category="education",
+    invocation = mutations.mutate(
+        MemoryMutationRequest(
+            operation=MemoryMutationOperation.CREATE,
+            target=MemoryMutationTarget(
+                subject_ref="current_speaker", scope_type=MemoryScopeType.PERSON
             ),
-            _context(source),
-        )
-    else:
-        claim = processor.validate(_claim(), source)
-        assert claim is not None
-        jobs = MemoryJobRepository(database)
-        assert await jobs.enqueue(source.id, "private:1001")
-        (job,) = await jobs.claim()
-        invocation = mutations.mutate_validated_claim(
-            claim,
-            MemoryProcessingContext(event=source),
-            conversation_key="private:1001",
-            job=job,
-        )
+            new_content="准备考研",
+            memory_key="education:plan",
+            category="education",
+        ),
+        _context(source),
+    )
     if phase == "commit":
         result = await invocation
         assert result.ok and result.deduplicated and result.mutation_id == mutation_ids[0]
@@ -119,14 +102,13 @@ async def test_mutation_unknown_transaction_ack_uses_original_receipt_without_re
         )
 
 
-@pytest.mark.parametrize("entry", ["tool", "worker"])
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_prepared_mutation_waits_for_writer_without_resolution_replay(
-    database, monkeypatch, entry, cancel
+    database, monkeypatch, cancel
 ):
     mutations, facts, ledger, processor = _service(database)
     source = await _event(
-        ledger, message_id=f"owner-wait-{entry}", sender_user_id="1001", content="我准备考研"
+        ledger, message_id="owner-wait", sender_user_id="1001", content="我准备考研"
     )
     resolutions = []
     resolve, prepare = processor.resolve, facts.prepare_write
@@ -144,27 +126,18 @@ async def test_prepared_mutation_waits_for_writer_without_resolution_replay(
 
     monkeypatch.setattr(processor, "resolve", once)
     monkeypatch.setattr(facts, "prepare_write", capture)
-    if entry == "tool":
-        invocation = mutations.mutate(
-            MemoryMutationRequest(
-                operation=MemoryMutationOperation.CREATE,
-                target=MemoryMutationTarget(
-                    subject_ref="current_speaker", scope_type=MemoryScopeType.PERSON
-                ),
-                new_content="准备考研",
-                memory_key="education:plan",
-                category="education",
+    invocation = mutations.mutate(
+        MemoryMutationRequest(
+            operation=MemoryMutationOperation.CREATE,
+            target=MemoryMutationTarget(
+                subject_ref="current_speaker", scope_type=MemoryScopeType.PERSON
             ),
-            _context(source),
-        )
-    else:
-        claim = processor.validate(_claim(), source)
-        jobs = MemoryJobRepository(database)
-        await jobs.enqueue(source.id, source.scope.key)
-        (job,) = await jobs.claim()
-        invocation = mutations.mutate_validated_claim(
-            claim, MemoryProcessingContext(event=source), conversation_key=source.scope.key, job=job
-        )
+            new_content="准备考研",
+            memory_key="education:plan",
+            category="education",
+        ),
+        _context(source),
+    )
     async with database.immediate_session() as writer:
         await writer.execute(text("UPDATE accounts SET display_name='unrelated commit'"))
         task = asyncio.create_task(invocation)
@@ -186,15 +159,14 @@ async def test_prepared_mutation_waits_for_writer_without_resolution_replay(
         ) == int(not cancel)
 
 
-@pytest.mark.parametrize("entry", ["tool", "worker"])
 @pytest.mark.parametrize("change", ["binding_owner", "source_hidden"])
 async def test_prepared_commit_keeps_original_owner_and_rejects_hidden_source(
-    database, monkeypatch, entry, change
+    database, monkeypatch, change
 ):
     mutations, facts, ledger, processor = _service(database)
     source = await _event(
         ledger,
-        message_id=f"snapshot-rejection-{entry}-{change}",
+        message_id=f"snapshot-rejection-{change}",
         sender_user_id="1001",
         content="我准备考研",
     )
@@ -243,29 +215,16 @@ async def test_prepared_commit_keeps_original_owner_and_rejects_hidden_source(
 
     monkeypatch.setattr(processor, "resolve", resolve)
     monkeypatch.setattr(facts, "prepare_write", prepare)
-    if entry == "tool":
-        request = MemoryMutationRequest(
-            operation=MemoryMutationOperation.CREATE,
-            target=MemoryMutationTarget(
-                subject_ref="current_speaker", scope_type=MemoryScopeType.PERSON
-            ),
-            new_content="准备考研",
-            memory_key="education:plan",
-            category="education",
-        )
-        operation = mutations.mutate(request, _context(source))
-    else:
-        claim = processor.validate(_claim(), source)
-        assert claim is not None
-        jobs = MemoryJobRepository(database)
-        assert await jobs.enqueue(source.id, "private:1001")
-        (job,) = await jobs.claim()
-        operation = mutations.mutate_validated_claim(
-            claim,
-            MemoryProcessingContext(event=source),
-            conversation_key="private:1001",
-            job=job,
-        )
+    request = MemoryMutationRequest(
+        operation=MemoryMutationOperation.CREATE,
+        target=MemoryMutationTarget(
+            subject_ref="current_speaker", scope_type=MemoryScopeType.PERSON
+        ),
+        new_content="准备考研",
+        memory_key="education:plan",
+        category="education",
+    )
+    operation = mutations.mutate(request, _context(source))
     sqlalchemy_event.listen(database.engine.sync_engine, "handle_error", capture_error)
     try:
         if change == "source_hidden":

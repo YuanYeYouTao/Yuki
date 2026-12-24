@@ -38,7 +38,6 @@ CONTROL_CAPABILITY_IDS: Final[frozenset[str]] = frozenset(
         "control.memory.maintenance",
         "control.memory.metadata.read",
         "control.memory.mutate",
-        "control.memory.rebuild",
         "control.operation.cancel",
         "control.operation.read",
         "control.operation.retry",

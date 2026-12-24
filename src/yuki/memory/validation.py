@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from yuki.event_prompt import self_mention_evidence
+from yuki.memory.claims import MemoryClaim
 from yuki.memory.enums import (
     MemoryAuthority,
     MemoryClaimOperation,
@@ -15,7 +16,6 @@ from yuki.memory.enums import (
     MemoryScopeType,
     MemorySourceType,
 )
-from yuki.memory.extraction import MemoryClaim
 from yuki.memory.models import MemoryEvidenceCreate, MemoryFactCreate
 from yuki.memory.subjects import SubjectResolutionContext, SubjectResolver
 from yuki.memory.temporal import MemoryTemporalResolver
@@ -135,7 +135,7 @@ class MemoryClaimValidator:
         if not event.evidence_content.strip():
             raise _MemoryClaimRejected("empty_event")
         raw_quote = claim.evidence_quote.strip()
-        # The extractor read Yuki's own mentions under her character name; either form counts.
+        # The model reads Yuki's own mentions under her character name; either form counts.
         if not raw_quote or (
             raw_quote not in event.evidence_content
             and raw_quote not in self_mention_evidence(event, self_name)
@@ -238,8 +238,6 @@ class MemoryClaimValidator:
         authority: MemoryAuthority,
         source_type: MemorySourceType,
     ) -> MemoryEvidenceRelation:
-        if source_type is MemorySourceType.REBUILD:
-            return MemoryEvidenceRelation.REBUILD
         if source_type is MemorySourceType.EXPLICIT:
             return MemoryEvidenceRelation.EXPLICIT_COMMAND
         if authority is MemoryAuthority.THIRD_PARTY:

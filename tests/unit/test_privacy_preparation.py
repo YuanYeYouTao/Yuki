@@ -3,23 +3,17 @@
 import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from uuid import uuid4
 
 import pytest
 from sqlalchemy import select, update
 from tests.support.event_seed import seed_event
 from tests.support.person_forget import NO_NATIVE_TASKS, delete_person
-from tests.unit.test_rebuild_privacy_preparation import _selection
-from tests.unit.test_rebuild_receipt_finalization import _seed
 
 from yuki.domain.conversations import ScopeType
 from yuki.identity.db_models import CanonicalPersonModel, IdentityBindingModel
-from yuki.memory.rebuild.models import MemoryRebuildSelection
-from yuki.memory.rebuild.repository import MemoryRebuildRepository
 from yuki.persistence.models import (
     AdminOperationEventModel,
     ChatEventModel,
-    MemoryRebuildRunModel,
 )
 from yuki.persistence.people_repository import PeopleRepository, PrivacyPreparationChanged
 from yuki.persistence.repositories import EventLedgerRepository
@@ -111,54 +105,6 @@ async def test_forget_preserves_unknown_commit_instead_of_repreparing_as_source_
     assert prepare.await_count == 2
     async with database.read_session() as reader:
         assert await reader.get(CanonicalPersonModel, person_id) is None
-
-
-async def test_forget_reprepares_changed_rebuild_selection_before_atomic_write(
-    database, monkeypatch
-):
-    races = 4
-    seeded = await _seed(database, 1, proposals=True)
-    rebuilds = MemoryRebuildRepository(database)
-    prepare = rebuilds.prepare_forget_people
-    attempts = 0
-    async with database.read_session() as reader:
-        people = dict(
-            (
-                await reader.execute(
-                    select(
-                        IdentityBindingModel.external_account_id, IdentityBindingModel.person_id
-                    ).where(IdentityBindingModel.external_account_id.in_(("1001", "1002")))
-                )
-            ).all()
-        )
-    changing_ids = [str(uuid4()) for _ in range(races)]
-
-    async def race(aliases, **kwargs):
-        nonlocal attempts
-        plan = await prepare(aliases, **kwargs)
-        attempts += 1
-        if attempts <= races:
-            async with database.immediate_session() as writer:
-                await writer.execute(
-                    update(MemoryRebuildRunModel)
-                    .where(
-                        MemoryRebuildRunModel.id == seeded.run_id,
-                    )
-                    .values(
-                        **_selection(
-                            person_ids=(people["1001"], people["1002"], changing_ids[attempts - 1])
-                        )
-                    )
-                )
-        return plan
-
-    monkeypatch.setattr(rebuilds, "prepare_forget_people", race)
-    assert await delete_person(PeopleRepository(database, memory_rebuilds=rebuilds), "1001")
-    assert attempts == races + 1
-    async with database.read_session() as reader:
-        run = await reader.get(MemoryRebuildRunModel, seeded.run_id)
-        selected = MemoryRebuildSelection.model_validate_json(run.selection_json)
-        assert set(selected.person_ids) == {people["1002"], changing_ids[-1]}
 
 
 async def test_invalid_legacy_json_rolls_back_entire_privacy_transaction(database):

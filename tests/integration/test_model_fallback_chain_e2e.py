@@ -1175,7 +1175,6 @@ capabilities = {backup_capabilities}
 
 [routes]
 chat_agent = "head"
-memory_extraction = "head"
 memory_self_reflection = "head"
 memory_dream = "head"
 plugin_agent_session = "head"
@@ -1213,7 +1212,7 @@ INVALID_CHAINS = {
         '[fallbacks]\nchat_agent = ["backup"]', backup_capabilities="[]"
     ),
     "structured_mode_mismatch": _toml(
-        '[fallbacks]\nmemory_extraction = ["backup"]',
+        '[fallbacks]\nmemory_dream = ["backup"]',
         backup_capabilities="[]",
         head_extra='structured_output_mode = "json_schema"\n'
         'capabilities = ["tools", "structured_output"]',
@@ -1293,7 +1292,7 @@ async def test_structured_task_sends_the_head_mode_to_the_fallback(database):
             ),
         )
         result = await StructuredTaskRunner(executor).run(
-            task=ModelTask.MEMORY_EXTRACTION,
+            task=ModelTask.MEMORY_DREAM,
             instruction="extract",
             structured_input={"text": "x"},
             output_model=_Extracted,

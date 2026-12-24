@@ -6,8 +6,8 @@ import pytest
 from sqlalchemy import event as sql_event
 from sqlalchemy import func, select
 from tests.conftest import make_settings
+from tests.support.admin_person import admin_person
 from tests.unit.test_memory_mutation import _event, _service
-from tests.unit.test_memory_rebuild import _admin
 
 from yuki.admin.audit import AdminAuditService
 from yuki.admin.models import AdminActor
@@ -50,7 +50,8 @@ def admin_for(database):
 
 async def test_missing_facts_keep_original_noops_without_secondary_writes(database):
     admin, _, _ = admin_for(database)
-    actor = AdminActor("9000", True, "missing", "private:9000", person_id=await _admin(database))
+    owner = await admin_person(database)
+    actor = AdminActor("9000", True, "missing", "private:9000", person_id=owner)
     assert await admin.correct_fact(actor, 999999, "correction") is None
     assert await admin.invalidate_fact(actor, 999999) is False
     assert await admin.restore_fact(actor, 999999) is None
@@ -103,10 +104,10 @@ async def test_command_correction_returns_original_result_for_authorized_scope(d
         "group:3001",
         bot_user_id=event.bot_user_id,
         trigger_event_id=event.id,
-        person_id=await _admin(database),
+        person_id=await admin_person(database),
         decision_actor_type="command",
     )
-    commands = MemoryCommands(admin, None)
+    commands = MemoryCommands(admin)
     response = await commands.memory(actor=actor, argument=f"correct {original.id} corrected fact")
     async with database.read_session() as reader:
         receipt = await reader.scalar(select(MemoryMutationReceiptModel))

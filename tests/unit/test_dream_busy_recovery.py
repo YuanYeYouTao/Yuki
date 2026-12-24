@@ -71,7 +71,7 @@ async def _case(database, monkeypatch, *, clusters=1):
     assert await dreams.start_run(run.public_id)
     calls = []
 
-    async def decide(_payload, *, run, cluster, **_kwargs):
+    async def decide(*_args, run, cluster):
         assert await dreams.reserve_model_call(
             run_public_id=run.public_id,
             cluster_id=cluster.id,

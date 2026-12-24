@@ -2,25 +2,18 @@
 
 import asyncio
 
-import pytest
 from tests.unit.test_memory_mutation import _context, _event, _service
-from tests.unit.test_memory_v2 import _claim
 
-from yuki.memory.claim_processor import MemoryProcessingContext
 from yuki.memory.enums import MemoryScopeType
 from yuki.memory.mutation.models import (
     MemoryMutationOperation,
     MemoryMutationRequest,
     MemoryMutationTarget,
 )
-from yuki.memory.repository import MemoryJobRepository
 
 
-@pytest.mark.parametrize("entry", ["tool", "worker"])
-async def test_independent_resolutions_do_not_hold_a_global_mutation_lock(
-    database, monkeypatch, entry
-):
-    service, facts, ledger, processor = _service(database)
+async def test_independent_resolutions_do_not_hold_a_global_mutation_lock(database, monkeypatch):
+    service, facts, ledger, _ = _service(database)
     sources = [
         await _event(
             ledger, message_id=f"parallel-{user}", sender_user_id=user, content="我准备考研"
@@ -43,31 +36,16 @@ async def test_independent_resolutions_do_not_hold_a_global_mutation_lock(
         return original_result
 
     monkeypatch.setattr(service._receipts, "find", find)
-    if entry == "tool":
-        request = MemoryMutationRequest(
-            operation=MemoryMutationOperation.CREATE,
-            target=MemoryMutationTarget(
-                subject_ref="current_speaker", scope_type=MemoryScopeType.PERSON
-            ),
-            new_content="准备考研",
-            memory_key="education:plan",
-            category="education",
-        )
-        tasks = [service.mutate(request, _context(source)) for source in sources]
-    else:
-        jobs = MemoryJobRepository(database)
-        for source in sources:
-            assert await jobs.enqueue(source.id, f"private:{source.sender_user_id}")
-        claimed = {job.event_id: job for job in await jobs.claim()}
-        tasks = [
-            service.mutate_validated_claim(
-                processor.validate(_claim(), source),
-                MemoryProcessingContext(event=source),
-                conversation_key=f"private:{source.sender_user_id}",
-                job=claimed[source.id],
-            )
-            for source in sources
-        ]
+    request = MemoryMutationRequest(
+        operation=MemoryMutationOperation.CREATE,
+        target=MemoryMutationTarget(
+            subject_ref="current_speaker", scope_type=MemoryScopeType.PERSON
+        ),
+        new_content="准备考研",
+        memory_key="education:plan",
+        category="education",
+    )
+    tasks = [service.mutate(request, _context(source)) for source in sources]
     running = [asyncio.create_task(task) for task in tasks]
     try:
         results = await asyncio.gather(*running)

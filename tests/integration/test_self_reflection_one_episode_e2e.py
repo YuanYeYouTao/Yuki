@@ -14,7 +14,6 @@ Instruction and schema (§8.1)
       (no per-batch cap: three proposed episodes are all committed).
 
 Metric (§8.2)
-  F7  proposals are counted as episodes;
   F8  initiative-receipt runs (slot ``self:…``, no messages) are counted as batches;
   F9  runs outside the requested local-date window are counted;
   F10 runs that are not completed are counted;
@@ -100,16 +99,6 @@ def _episode(title: str, *refs: str) -> dict[str, object]:
     }
 
 
-def _proposal(ref: str) -> dict[str, object]:
-    return {
-        "category": "self_reflection",
-        "kind": "fact",
-        "memory_key": "self:one-episode-proposal",
-        "content": "我在群里玩接龙时会先确认规则。",
-        "evidence_refs": [ref],
-    }
-
-
 def _digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -127,7 +116,6 @@ class Scene:
     def __init__(self, database: Database) -> None:
         self.database = database
         self.plan: dict[str, list[dict[str, object]]] = {}
-        self.proposals: dict[str, list[dict[str, object]]] = {}
         self.provider = FakeLLMProvider(self._respond)
         self.mutations, _, self.ledger, _ = _service(database, self_memory_enabled=True)
         self.repository = SelfReflectionRepository(database)
@@ -155,7 +143,7 @@ class Scene:
         payload = json.loads(request.messages[-1].content)
         scope = str(payload["scope_type"])
         return json.dumps(
-            {"proposals": self.proposals.get(scope, []), "episodes": self.plan.get(scope, [])},
+            {"episodes": self.plan.get(scope, [])},
             ensure_ascii=False,
         )
 
@@ -219,7 +207,7 @@ async def test_one_episode_instruction_reaches_request_and_weekly_metric(databas
     scene.plan = {"group": [_episode("早先的接龙", "event_1")]}
     assert await scene.cycle(date(2026, 11, 3)) == 1
 
-    # W46: a group batch with three unrelated activities and one proposal (F6, F7),
+    # W46: a group batch with three unrelated activities (F6),
     # and a private batch with no episode.
     await scene.say(group=3, private=2)
     scene.plan = {
@@ -230,11 +218,9 @@ async def test_one_episode_instruction_reaches_request_and_weekly_metric(databas
         ],
         "private": [],
     }
-    scene.proposals = {"group": [_proposal("event_1")]}
     requests_before = len(scene.provider.requests)
     assert await scene.cycle(date(2026, 11, 10)) == 2
     week_requests = scene.provider.requests[requests_before:]
-    scene.proposals = {}
 
     # W47: one group batch, one episode.
     await scene.say(group=4)
@@ -400,7 +386,7 @@ async def test_offline_replay_compares_old_and_new_instructions_without_writing(
             episodes = [_episode("一局接龙", *refs[:-1])]
         else:
             episodes = [_episode("一局接龙", *refs)]
-        return json.dumps({"proposals": [], "episodes": episodes}, ensure_ascii=False)
+        return json.dumps({"episodes": episodes}, ensure_ascii=False)
 
     provider = FakeLLMProvider(respond)
     copy = tmp_path / "replay.db"

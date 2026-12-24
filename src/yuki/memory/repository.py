@@ -1,4 +1,4 @@
-"""Persistence-only repositories for Memory V2 facts, evidence, and jobs."""
+"""Persistence-only repositories for Memory V2 facts and evidence."""
 
 from __future__ import annotations
 
@@ -11,36 +11,22 @@ from typing import Any, TypeVar, cast
 
 from sqlalchemy import and_, case, func, literal, or_, select, text, true, update
 from sqlalchemy.dialects.sqlite import insert
-from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
-from yuki.domain.identity import AuthorKind
-from yuki.identity.db_models import PresenceModel
-from yuki.identity.memory_guard import refuse_legacy_live_event
 from yuki.identity.person_identity import person_family_condition, same_person_condition
 from yuki.memory.authorized_scope import AuthorizedMemoryScope, authorized_fact_condition
-from yuki.memory.eligibility import MemoryEventEligibilityPolicy
 from yuki.memory.enums import (
     MemoryAuthority,
     MemoryConflictState,
     MemoryFactRelationType,
     MemoryInvalidationReason,
-    MemoryJobStatus,
     MemoryKind,
-    MemoryProcessingSource,
-    MemoryRebuildJobOutcome,
     MemoryReviewState,
     MemoryScopeType,
     MemoryStateAction,
     MemoryStatus,
     SelfMemoryVisibility,
-)
-from yuki.memory.job_claims import (
-    MemoryJobClaimLost,
-    PreparedJobClaim,
-    commit_job_claims,
-    memory_job_claim_conditions,
 )
 from yuki.memory.models import (
     MemoryEntityTarget,
@@ -51,7 +37,6 @@ from yuki.memory.models import (
     MemoryFactQuery,
     MemoryFactRelation,
     MemoryFactStateEvent,
-    MemoryJob,
     MemoryTemporalIntent,
 )
 from yuki.memory.partition import (
@@ -60,7 +45,6 @@ from yuki.memory.partition import (
     resolve_active_person_id,
     resolve_active_space_id,
     resolve_fact_canonical_owners,
-    resolve_memory_partition_for_event,
 )
 from yuki.memory.projections import project_memory_fact_rows
 from yuki.memory.self_origin import sql_self_receipt_evidence_predicate
@@ -68,14 +52,14 @@ from yuki.memory.temporal_filter import strict_time_conditions
 from yuki.persistence.database import Database
 from yuki.persistence.models import (
     ChatEventModel,
+    MemoryDistillPendingModel,
     MemoryEvidenceModel,
     MemoryFactModel,
     MemoryFactRelationModel,
     MemoryFactStateEventModel,
-    MemoryJobModel,
     MemoryToolReceiptModel,
 )
-from yuki.persistence.repository_helpers import _event_record, keeper_event_clause
+from yuki.persistence.repository_helpers import keeper_event_clause
 
 logger = logging.getLogger(__name__)
 _Result = TypeVar("_Result")
@@ -278,7 +262,7 @@ def readable_evidence_count_expression() -> Any:
 
 
 class MemoryFactRepository:
-    """Store and query facts without extraction or prompt logic."""
+    """Store and query facts without model or prompt logic."""
 
     def __init__(self, database: Database) -> None:
         self._database = database
@@ -934,10 +918,29 @@ class MemoryFactRepository:
         )
         session.add(row)
         await session.flush()
+        if (
+            supersedes_id is None
+            and fact.kind is MemoryKind.EPISODE
+            and fact.visibility_type in {SelfMemoryVisibility.PRIVATE, SelfMemoryVisibility.GROUP}
+        ):
+            # Dream reads what happened in one conversation once, for lasting facts.
+            session.add(MemoryDistillPendingModel(fact_id=row.id))
         if "memory_evidence_counts" in session.info:
             session.info["memory_evidence_counts"][row.id] = 0
             session.info["memory_evidence_rows"][row.id] = ()
         return row
+
+    @staticmethod
+    async def carry_distill_pending(
+        old_fact_id: int, new_fact_id: int, *, session: AsyncSession
+    ) -> None:
+        """A corrected episode is still unread; its corrected text takes its place."""
+
+        await session.execute(
+            update(MemoryDistillPendingModel)
+            .where(MemoryDistillPendingModel.fact_id == old_fact_id)
+            .values(fact_id=new_fact_id)
+        )
 
     async def transition(
         self,
@@ -1695,590 +1698,3 @@ class MemoryFactRepository:
             MemoryFactModel.canonical_visibility_person_id.is_(None),
             MemoryFactModel.canonical_visibility_space_id.is_(None),
         )
-
-
-class MemoryJobRepository:
-    """Durable one-event extraction queue; a failed job backs off or ends FAILED."""
-
-    def __init__(
-        self,
-        database: Database,
-        *,
-        eligibility: MemoryEventEligibilityPolicy | None = None,
-    ) -> None:
-        self._database = database
-        self._eligibility = eligibility or MemoryEventEligibilityPolicy()
-
-    async def enqueue(self, event_id: int, conversation_key: str) -> bool:
-        created, _partition = await self.enqueue_resolved(event_id, conversation_key)
-        return created
-
-    async def enqueue_resolved(  # noqa: C901, PLR0912
-        self,
-        event_id: int,
-        conversation_key: str,
-    ) -> tuple[bool, str]:
-        now = datetime.now(UTC)
-        async with self._database.read_session() as session:
-            stored_key = await session.scalar(
-                select(MemoryJobModel.conversation_key).where(MemoryJobModel.event_id == event_id)
-            )
-            if stored_key is not None:
-                return False, stored_key
-            event = await session.get(ChatEventModel, event_id)
-            if event is None:
-                logger.warning(
-                    "memory_job_enqueue_skipped event_id=%d reason=event_not_found",
-                    event_id,
-                )
-                return False, conversation_key[:255]
-
-            if await refuse_legacy_live_event(session, event):
-                logger.info(
-                    "memory_job_enqueue_skipped event_id=%d reason=legacy_event_replay",
-                    event_id,
-                )
-                return False, conversation_key[:255]
-            if event.author_kind == AuthorKind.PERSON.value or event.author_person_id:
-                if not event.author_person_id:
-                    logger.info(
-                        "memory_job_enqueue_skipped event_id=%d reason=author_person_missing",
-                        event_id,
-                    )
-                    return False, conversation_key[:255]
-                try:
-                    presence = (
-                        await session.get(PresenceModel, event.ingress_presence_id)
-                        if event.ingress_presence_id
-                        else None
-                    )
-                    owner = await resolve_active_person_id(
-                        session,
-                        event.sender_user_id,
-                        platform=presence.platform if presence is not None else "qq",
-                    )
-                except MemoryPartitionResolutionError:
-                    owner = None
-                if owner != event.author_person_id:
-                    logger.info(
-                        "memory_job_enqueue_skipped event_id=%d reason=author_owner_mismatch",
-                        event_id,
-                    )
-                    return False, conversation_key[:255]
-            rejection_reason = self._eligibility.rejection_reason(_event_record(event))
-            if rejection_reason is not None:
-                logger.info(
-                    "memory_job_enqueue_skipped event_id=%d reason=%s",
-                    event_id,
-                    rejection_reason,
-                )
-                return False, conversation_key[:255]
-            partition = await resolve_memory_partition_for_event(session, event)
-            if bool(partition.person_id) == bool(partition.space_id):
-                raise MemoryPartitionResolutionError("owner_shape")
-            person_id = partition.person_id
-            space_id = partition.space_id
-            stored_key = partition.value[:255]
-            event_values = {
-                name: getattr(event, name)
-                for name in (
-                    "id",
-                    "canonical_event_id",
-                    "canonical_conversation_id",
-                    "author_person_id",
-                    "sender_user_id",
-                    "ingress_presence_id",
-                    "group_id",
-                    "private_peer_user_id",
-                    "scope_type",
-                )
-            }
-            author_lookup = (
-                (
-                    event.sender_user_id,
-                    presence.platform if presence is not None else "qq",
-                    event.author_person_id,
-                )
-                if event.author_person_id
-                else None
-            )
-        async with self._database.immediate_session() as session:
-            current_event_id = await session.scalar(
-                select(ChatEventModel.id).where(
-                    *(getattr(ChatEventModel, key) == value for key, value in event_values.items()),
-                    *cast(Any, self._eligibility.sql_conditions(include_failed_live_jobs=False)),
-                )
-            )
-            if current_event_id is None or await refuse_legacy_live_event(session, event):
-                return False, stored_key
-            if await resolve_memory_partition_for_event(session, event) != partition:
-                return False, stored_key
-            if author_lookup is not None:
-                try:
-                    current_author = await resolve_active_person_id(
-                        session, author_lookup[0], platform=author_lookup[1]
-                    )
-                except MemoryPartitionResolutionError:
-                    current_author = None
-                if current_author != author_lookup[2]:
-                    return False, stored_key
-            statement = insert(MemoryJobModel).values(
-                event_id=event_id,
-                conversation_key=stored_key,
-                canonical_person_id=person_id,
-                canonical_space_id=space_id,
-                status=MemoryJobStatus.PENDING.value,
-                attempts=0,
-                next_attempt_at=now,
-                created_at=now,
-                updated_at=now,
-                error_category=None,
-                processing_source=MemoryProcessingSource.LIVE.value,
-                outcome=None,
-                completed_at=None,
-            )
-            result = await session.execute(
-                statement.on_conflict_do_nothing(index_elements=[MemoryJobModel.event_id])
-            )
-            created = bool(cast(CursorResult[Any], result).rowcount)
-            if not created:
-                logger.debug(
-                    "memory_job_enqueue_skipped event_id=%d reason=already_enqueued",
-                    event_id,
-                )
-            return created, stored_key
-
-    async def batch_health(
-        self, *, trigger_count: int, max_characters: int, max_wait_seconds: float
-    ) -> dict[str, object]:
-        """Content-free queue readiness; normal sub-hour accumulation is not blocked."""
-        now = datetime.now(UTC)
-        stale = now - timedelta(minutes=5)
-        job = MemoryJobModel
-        pending = job.status == MemoryJobStatus.PENDING.value
-        processing = job.status == MemoryJobStatus.PROCESSING.value
-        failed = job.status == MemoryJobStatus.FAILED.value
-        has_person = func.coalesce(job.canonical_person_id, "") != ""
-        has_space = func.coalesce(job.canonical_space_id, "") != ""
-        valid_owner = has_person != has_space
-        open_conditions = (
-            job.status.in_(
-                (
-                    MemoryJobStatus.PENDING.value,
-                    MemoryJobStatus.PROCESSING.value,
-                    MemoryJobStatus.FAILED.value,
-                )
-            ),
-        )
-        async with self._database.read_session() as session:
-            summary = (
-                await session.execute(
-                    select(
-                        func.sum(case((pending, 1), else_=0)),
-                        func.sum(case((processing, 1), else_=0)),
-                        func.sum(case((failed, 1), else_=0)),
-                        func.sum(case((and_(processing, job.updated_at <= stale), 1), else_=0)),
-                        func.sum(case((~valid_owner, 1), else_=0)),
-                        func.min(case((or_(pending, processing), job.created_at))),
-                    )
-                    .select_from(job)
-                    .join(ChatEventModel, ChatEventModel.id == job.event_id)
-                    .where(*open_conditions)
-                )
-            ).one()
-            owners = (
-                await session.execute(
-                    select(
-                        job.canonical_person_id,
-                        job.canonical_space_id,
-                        func.count(),
-                        func.sum(
-                            func.length(ChatEventModel.content)
-                            + func.length(ChatEventModel.audio_transcript)
-                        ),
-                        func.max(case((or_(job.attempts > 0, processing), 1), else_=0)),
-                        func.min(job.created_at),
-                    )
-                    .join(ChatEventModel, ChatEventModel.id == job.event_id)
-                    .where(
-                        valid_owner,
-                        or_(
-                            and_(pending, job.next_attempt_at <= now),
-                            and_(processing, job.updated_at <= stale),
-                        ),
-                    )
-                    .group_by(job.canonical_person_id, job.canonical_space_id)
-                )
-            ).all()
-            category = func.substr(
-                func.coalesce(func.nullif(job.error_category, ""), "unknown"), 1, 64
-            )
-            failure_rows = await session.execute(
-                select(category, func.count())
-                .join(ChatEventModel, ChatEventModel.id == job.event_id)
-                .where(failed)
-                .group_by(category)
-            )
-            failures = {str(category): int(count) for category, count in failure_rows}
-        ready = sum(
-            1
-            for _person, _space, count, characters, retried, created in owners
-            if (
-                retried
-                or count >= max(1, trigger_count)
-                or int(characters or 0) >= max(1, max_characters)
-                or (now - created.replace(tzinfo=UTC)).total_seconds() >= max_wait_seconds
-            )
-        )
-        oldest_age = (
-            max(0, int((now - summary[5].replace(tzinfo=UTC)).total_seconds()))
-            if summary[5] is not None
-            else 0
-        )
-        return {
-            "pending_events": int(summary[0] or 0),
-            "processing_events": int(summary[1] or 0),
-            "failed_events": int(summary[2] or 0),
-            "stale_processing_events": int(summary[3] or 0),
-            "oldest_open_age_seconds": oldest_age,
-            "ready_owner_count": ready,
-            "waiting_owner_count": max(0, len(owners) - ready),
-            "normal_waiting_is_blocked": False,
-            "invalid_owner_count": int(summary[4] or 0),
-            "failure_categories": dict(sorted(failures.items())),
-        }
-
-    async def claim(self, *, limit: int = 20) -> tuple[MemoryJob, ...]:
-        now = datetime.now(UTC)
-        stale = now - timedelta(minutes=5)
-        prepared: list[PreparedJobClaim] = []
-        async with self._database.read_session() as session:
-            rows = (
-                await session.scalars(
-                    select(MemoryJobModel)
-                    .where(
-                        or_(
-                            MemoryJobModel.status == MemoryJobStatus.PENDING.value,
-                            (
-                                (MemoryJobModel.status == MemoryJobStatus.PROCESSING.value)
-                                & (MemoryJobModel.updated_at <= stale)
-                            ),
-                        ),
-                        MemoryJobModel.next_attempt_at <= now,
-                    )
-                    .order_by(MemoryJobModel.id)
-                    .limit(max(1, limit))
-                )
-            ).all()
-            jobs: list[MemoryJob] = []
-
-            for row in rows:
-                prior = (row.id, row.status, row.updated_at)
-                event = await session.get(ChatEventModel, row.event_id)
-                if event is None:
-                    prepared.append(PreparedJobClaim(*prior, None))
-                    continue
-                if (
-                    row.processing_source == MemoryProcessingSource.LIVE.value
-                    and await refuse_legacy_live_event(session, event)
-                ):
-                    prepared.append(
-                        PreparedJobClaim(
-                            *prior,
-                            {
-                                "status": MemoryJobStatus.FAILED.value,
-                                "error_category": "legacy_event_replay",
-                            },
-                        )
-                    )
-                    continue
-                if row.processing_source == MemoryProcessingSource.LIVE.value:
-                    if bool(row.canonical_person_id) == bool(row.canonical_space_id):
-                        prepared.append(
-                            PreparedJobClaim(
-                                *prior,
-                                {
-                                    "status": MemoryJobStatus.FAILED.value,
-                                    "error_category": "missing_canonical_owner",
-                                },
-                            )
-                        )
-                        continue
-                prepared.append(
-                    PreparedJobClaim(
-                        *prior,
-                        {"status": MemoryJobStatus.PROCESSING.value},
-                        row.event_id
-                        if row.processing_source == MemoryProcessingSource.LIVE.value
-                        else None,
-                    )
-                )
-                jobs.append(
-                    MemoryJob(
-                        id=row.id,
-                        event_id=row.event_id,
-                        conversation_key=row.conversation_key,
-                        status=MemoryJobStatus.PROCESSING.value,
-                        attempts=row.attempts,
-                        next_attempt_at=row.next_attempt_at,
-                        created_at=row.created_at,
-                        updated_at=now,
-                        error_category=row.error_category,
-                        processing_source=row.processing_source,
-                        rebuild_run_id=row.rebuild_run_id,
-                        outcome=row.outcome,
-                        completed_at=row.completed_at,
-                        event=_event_record(event),
-                    )
-                )
-        accepted = await commit_job_claims(self._database, prepared)
-        return tuple(
-            job.model_copy(update={"updated_at": accepted[job.id]})
-            for job in jobs
-            if job.id in accepted
-        )
-
-    async def claim_ready_batch(
-        self,
-        *,
-        limit: int,
-        trigger_count: int,
-        max_characters: int,
-        max_wait_seconds: float,
-        now: datetime | None = None,
-    ) -> tuple[MemoryJob, ...]:
-        """Claim one ready conversation batch without mixing conversation scopes."""
-
-        claimed_at = now or datetime.now(UTC)
-        stale = claimed_at - timedelta(minutes=5)
-        oldest_ready = claimed_at - timedelta(seconds=max_wait_seconds)
-        eligible = and_(
-            or_(
-                MemoryJobModel.status == MemoryJobStatus.PENDING.value,
-                (
-                    (MemoryJobModel.status == MemoryJobStatus.PROCESSING.value)
-                    & (MemoryJobModel.updated_at <= stale)
-                ),
-            ),
-            MemoryJobModel.next_attempt_at <= claimed_at,
-        )
-        job_count = func.count(MemoryJobModel.id)
-        recovery_count = func.sum(
-            case(
-                (
-                    or_(
-                        MemoryJobModel.attempts > 0,
-                        MemoryJobModel.status == MemoryJobStatus.PROCESSING.value,
-                    ),
-                    1,
-                ),
-                else_=0,
-            )
-        )
-        character_count = func.coalesce(
-            func.sum(
-                func.length(ChatEventModel.content) + func.length(ChatEventModel.audio_transcript)
-            ),
-            0,
-        )
-        oldest_job = func.min(MemoryJobModel.created_at)
-        first_job_id = func.min(MemoryJobModel.id)
-        xor_owner = or_(
-            and_(
-                MemoryJobModel.canonical_person_id.is_not(None),
-                MemoryJobModel.canonical_space_id.is_(None),
-            ),
-            and_(
-                MemoryJobModel.canonical_person_id.is_(None),
-                MemoryJobModel.canonical_space_id.is_not(None),
-            ),
-        )
-        prepared: list[PreparedJobClaim] = []
-        async with self._database.read_session() as session:
-            owner_ready = (
-                await session.execute(
-                    select(
-                        MemoryJobModel.canonical_person_id,
-                        MemoryJobModel.canonical_space_id,
-                        first_job_id.label("first_job_id"),
-                        case(
-                            (recovery_count > 0, "recovery"),
-                            (job_count >= max(1, trigger_count), "event_count"),
-                            (character_count >= max(1, max_characters), "characters"),
-                            else_="age",
-                        ).label("batch_trigger"),
-                    )
-                    .join(ChatEventModel, ChatEventModel.id == MemoryJobModel.event_id)
-                    .where(eligible, xor_owner)
-                    .group_by(
-                        MemoryJobModel.canonical_person_id,
-                        MemoryJobModel.canonical_space_id,
-                    )
-                    .having(
-                        or_(
-                            recovery_count > 0,
-                            job_count >= max(1, trigger_count),
-                            character_count >= max(1, max_characters),
-                            oldest_job <= oldest_ready,
-                        )
-                    )
-                    .order_by(first_job_id)
-                    .limit(1)
-                )
-            ).first()
-            if owner_ready is None:
-                return ()
-            person_id = owner_ready[0]
-            space_id = owner_ready[1]
-            owner_filter = (
-                and_(
-                    MemoryJobModel.canonical_person_id == person_id,
-                    MemoryJobModel.canonical_space_id.is_(None),
-                )
-                if person_id is not None
-                else and_(
-                    MemoryJobModel.canonical_space_id == space_id,
-                    MemoryJobModel.canonical_person_id.is_(None),
-                )
-            )
-            rows = (
-                await session.scalars(
-                    select(MemoryJobModel)
-                    .where(eligible, owner_filter)
-                    .order_by(MemoryJobModel.id)
-                    .limit(max(1, limit))
-                )
-            ).all()
-            jobs: list[MemoryJob] = []
-            characters = 0
-
-            for row in rows:
-                prior = (row.id, row.status, row.updated_at)
-                event = await session.get(ChatEventModel, row.event_id)
-                if event is None:
-                    prepared.append(PreparedJobClaim(*prior, None))
-                    continue
-                if (
-                    row.processing_source == MemoryProcessingSource.LIVE.value
-                    and await refuse_legacy_live_event(session, event)
-                ):
-                    prepared.append(
-                        PreparedJobClaim(
-                            *prior,
-                            {
-                                "status": MemoryJobStatus.FAILED.value,
-                                "error_category": "legacy_event_replay",
-                            },
-                        )
-                    )
-                    continue
-                if row.processing_source == MemoryProcessingSource.LIVE.value:
-                    if bool(row.canonical_person_id) == bool(row.canonical_space_id):
-                        prepared.append(
-                            PreparedJobClaim(
-                                *prior,
-                                {
-                                    "status": MemoryJobStatus.FAILED.value,
-                                    "error_category": "missing_canonical_owner",
-                                },
-                            )
-                        )
-                        continue
-                event_characters = len(event.evidence_content)
-                if jobs and characters + event_characters > max(1, max_characters):
-                    break
-                characters += event_characters
-                prepared.append(
-                    PreparedJobClaim(
-                        *prior,
-                        {"status": MemoryJobStatus.PROCESSING.value},
-                        row.event_id
-                        if row.processing_source == MemoryProcessingSource.LIVE.value
-                        else None,
-                    )
-                )
-                jobs.append(
-                    MemoryJob(
-                        id=row.id,
-                        event_id=row.event_id,
-                        conversation_key=row.conversation_key,
-                        status=MemoryJobStatus.PROCESSING.value,
-                        attempts=row.attempts,
-                        next_attempt_at=row.next_attempt_at,
-                        created_at=row.created_at,
-                        updated_at=claimed_at,
-                        error_category=row.error_category,
-                        processing_source=row.processing_source,
-                        rebuild_run_id=row.rebuild_run_id,
-                        outcome=row.outcome,
-                        completed_at=row.completed_at,
-                        event=_event_record(event),
-                        batch_trigger=str(owner_ready[3]),
-                    )
-                )
-        accepted = await commit_job_claims(self._database, prepared)
-        return tuple(
-            job.model_copy(update={"updated_at": accepted[job.id]})
-            for job in jobs
-            if job.id in accepted
-        )
-
-    async def complete(
-        self,
-        job: MemoryJob,
-        *,
-        outcome: MemoryRebuildJobOutcome = MemoryRebuildJobOutcome.CLAIMS_APPLIED,
-        result_category: str | None = None,
-    ) -> None:
-        now = datetime.now(UTC)
-
-        async def finish(session: AsyncSession) -> None:
-            result = await session.execute(
-                update(MemoryJobModel)
-                .where(*memory_job_claim_conditions(job))
-                .values(
-                    status=MemoryJobStatus.DONE.value,
-                    updated_at=now,
-                    error_category=(result_category[:64] if result_category else None),
-                    outcome=outcome.value,
-                    completed_at=now,
-                )
-            )
-            if not getattr(result, "rowcount", 0):
-                raise MemoryJobClaimLost(f"memory job {job.id} claim lost")
-
-        try:
-            async with self._database.immediate_session() as session:
-                await finish(session)
-        except MemoryJobClaimLost:
-            raise
-        except Exception:
-            async with self._database.read_session() as reader:
-                current = await reader.get(MemoryJobModel, job.id)
-                if (
-                    current is not None
-                    and current.event_id == job.event_id
-                    and current.status == MemoryJobStatus.DONE.value
-                    and current.outcome == outcome.value
-                ):
-                    return
-            raise
-
-    async def fail(self, job: MemoryJob, error_category: str, *, retry: bool = True) -> None:
-        """Record one failed attempt: pending again after a backoff, or FAILED for good."""
-        now = datetime.now(UTC)
-        attempts = job.attempts + 1
-        async with self._database.immediate_session() as session:
-            result = await session.execute(
-                update(MemoryJobModel)
-                .where(*memory_job_claim_conditions(job))
-                .values(
-                    attempts=attempts,
-                    status=(MemoryJobStatus.PENDING if retry else MemoryJobStatus.FAILED).value,
-                    next_attempt_at=now + timedelta(seconds=30 * attempts),
-                    updated_at=now,
-                    error_category=error_category[:64],
-                )
-            )
-            if not getattr(result, "rowcount", 0):
-                raise MemoryJobClaimLost(f"memory job {job.id} claim lost")

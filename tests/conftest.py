@@ -29,10 +29,9 @@ from yuki.domain.messages import OutboundMessage, OutboundSendReceipt
 from yuki.llm.base import LLMProvider
 from yuki.llm.fake import FakeLLMProvider
 from yuki.media.resolver import MediaResolver
-from yuki.memory.repository import MemoryFactRepository, MemoryJobRepository
+from yuki.memory.repository import MemoryFactRepository
 from yuki.memory.runtime.partition_lookup import DatabaseMemoryPartitionLookup
 from yuki.memory.service import MemoryFactService
-from yuki.memory.worker import MemoryWorker
 from yuki.persistence.database import Database
 from yuki.persistence.repositories import (
     EventLedgerRepository,
@@ -302,10 +301,7 @@ def build_harness(
     from yuki.gateway.providers import builtin_provider_catalog
     from yuki.gateway.registry import GatewayConnectionRegistry
     from yuki.memory.claim_processor import MemoryClaimProcessor
-    from yuki.memory.event_extractor import MemoryEventExtractor
     from yuki.memory.mutation.service import MemoryMutationService
-    from yuki.memory.rebuild.repository import MemoryRebuildRepository
-    from yuki.memory.rebuild.service import MemoryRebuildService
     from yuki.model_runtime.repository import ModelInvocationRepository
     from yuki.plugin_host.admission_adapter import PluginAdmissionSignalAdapter
     from yuki.plugin_host.command_adapter import PluginCommandAdapter
@@ -386,23 +382,10 @@ def build_harness(
         return []
 
     queries = AdminQueries(database, plugins, files, health)
-    rebuild = MemoryRebuildService(
-        settings=settings,
-        repository=MemoryRebuildRepository(database),
-        ledger=ledger,
-        extractor=MemoryEventExtractor(
-            models,
-            concurrency,
-            people=profiles,
-            timezone=settings.default_timezone,
-        ),
-        processor=claim_processor,
-    )
     command_service = command_service or CommandService(
         admin_operations=operations,
         admin_queries=queries,
         conversation_scopes=conversation_scopes,
-        memory_rebuild=rebuild,
         settings=settings,
         people=profiles,
         memories=memories,
@@ -443,14 +426,6 @@ def build_harness(
         ),
         concurrency=concurrency,
         people=profiles,
-        memory_worker=MemoryWorker(
-            settings=settings,
-            jobs=MemoryJobRepository(database),
-            facts=memories,
-            ledger=ledger,
-            model_executor=models,
-            concurrency=concurrency,
-        ),
         autonomous_groups=_ImmediateOrdinaryInput(),
         runtime_config=runtime_config,
         asr_service=ASRService(

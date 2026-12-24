@@ -143,12 +143,6 @@ class PluginSettings(DomainSettings):
 
 
 class MemorySettings(DomainSettings):
-    memory_batch_seconds: float = Field(ge=0)
-    memory_batch_trigger_count: int = Field(gt=0)
-    memory_batch_max_events: int = Field(gt=0)
-    memory_batch_max_characters: int = Field(gt=0)
-    memory_batch_max_wait_seconds: float = Field(ge=0)
-    memory_batch_max_output_tokens: int = Field(gt=0)
     memory_retrieval_enabled: bool
     self_memory_enabled: bool
     memory_self_reflection_enabled: bool
@@ -210,18 +204,9 @@ class MemorySettings(DomainSettings):
     memory_embedding_http_concurrency: int = Field(gt=0)
     memory_embedding_query_cache_ttl_seconds: float = Field(gt=0)
     memory_embedding_query_cache_max_entries: int = Field(gt=0)
-    memory_rebuild_enabled: bool
-    memory_rebuild_worker_interval_seconds: float = Field(gt=0)
-    memory_rebuild_scan_batch_size: int = Field(gt=0)
-    memory_rebuild_extraction_concurrency: int = Field(gt=0)
-    memory_rebuild_commit_batch_size: int = Field(gt=0)
-    memory_rebuild_context_event_limit: int = Field(gt=0)
-    memory_rebuild_retry_initial_seconds: float = Field(gt=0)
-    memory_rebuild_review_page_size: int = Field(gt=0)
-    memory_rebuild_source_excerpt_characters: int = Field(gt=0)
 
     @model_validator(mode="after")
-    def _memory_batch_shape(self) -> MemorySettings:
+    def _reflection_hours(self) -> MemorySettings:
         hours = self.memory_self_reflection_schedule_hours.split(",")
         if any(not item.strip().isdigit() or not 0 <= int(item) <= 23 for item in hours):
             raise ValueError("memory self-reflection schedule hours must be between 0 and 23")

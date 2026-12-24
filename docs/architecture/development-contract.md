@@ -77,7 +77,7 @@ Person 自动化核创建者在目标会话的当前权限。一轮有对应的�
 
 逻辑请求、物理尝试和 Work 重排分别核对。一个请求序号可有多次 [HTTP 尝试](model-providers.md#传输超时与断连)，没有切换备用模型也可能多扣辅助请求预算。缺失 usage 不按零费用计算。
 
-Memory 提取、SELF、Dream 可分别配置；事实仍归原 Person/Space/SELF，不随模型复制。检索按事实 ID 和授权范围返回独立事实，key 是标签而非唯一槽位。允许部分整理、未决冲突与未处理事实，不以遗漏冒充已检查。
+自省与 Dream 可分别配置模型；事实仍归原 Person/Space/SELF，不随模型复制。检索按事实 ID 和授权范围返回独立事实，key 是标签而非唯一槽位。允许部分整理、未决冲突与未处理事实，不以遗漏冒充已检查。
 
 见[Provider](model-providers.md)和[Memory](memory-v2.md)。
 

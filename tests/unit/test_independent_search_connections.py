@@ -634,8 +634,8 @@ async def test_background_profile_does_not_require_unused_search(tmp_path, backg
             "profiles": {main.id: main, background.id: background},
             "routes": {
                 **mixed.routes,
-                ModelTask.MEMORY_EXTRACTION: ModelRoute(
-                    task=ModelTask.MEMORY_EXTRACTION,
+                ModelTask.MEMORY_DREAM: ModelRoute(
+                    task=ModelTask.MEMORY_DREAM,
                     profile_id=background.id,
                 ),
             },

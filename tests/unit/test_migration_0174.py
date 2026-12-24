@@ -81,9 +81,6 @@ def test_upgrade_indexes_exactly_the_unresolved_effects(tmp_path, monkeypatch):
         assert plan == [
             f"SEARCH runtime_work_effects USING INDEX {INDEX} (work_id=? AND effect_key>?)"
         ]
-    command.upgrade(Config("alembic.ini"), "head")
-    asyncio.run(require_canonical_schema(url))
-
     command.downgrade(Config("alembic.ini"), "0173")
     with closing(sqlite3.connect(path)) as connection:
         assert _schema(connection) == before

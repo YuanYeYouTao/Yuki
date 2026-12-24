@@ -38,4 +38,3 @@ class HygienePlan(_QualityModel):
     invalid_fact_ids: tuple[int, ...] = ()
     rebuild_fts: bool = False
     enqueue_embedding_fact_ids: tuple[int, ...] = ()
-    purge_terminal_rebuild_run_ids: tuple[int, ...] = ()

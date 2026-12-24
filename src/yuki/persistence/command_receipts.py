@@ -144,21 +144,6 @@ def _op_ref(
     )
 
 
-def _rebuild_status(value: str) -> OperationStatus:
-    mapping = {
-        "planned": OperationStatus.QUEUED,
-        "extracting": OperationStatus.RUNNING,
-        "extraction_paused": OperationStatus.BLOCKED,
-        "review": OperationStatus.WAITING,
-        "committing": OperationStatus.RUNNING,
-        "commit_paused": OperationStatus.BLOCKED,
-        "completed": OperationStatus.SUCCEEDED,
-        "cancelled": OperationStatus.CANCELLED,
-        "failed": OperationStatus.FAILED,
-    }
-    return mapping[value]
-
-
 def _dream_status(value: str) -> OperationStatus:
     mapping = {
         "planned": OperationStatus.QUEUED,
@@ -183,11 +168,10 @@ def run_operation(
 ) -> OperationRef:
     return _op_ref(
         f"{kind.value}:{public_id}",
-        _rebuild_status(status) if kind is OperationKind.REBUILD else _dream_status(status),
+        _dream_status(status),
         created_at=stored_utc(created_at),
         updated_at=stored_utc(updated_at),
-        error_category=error_category
-        or ("rebuild_failed" if kind is OperationKind.REBUILD else "partial_failed"),
+        error_category=error_category or "partial_failed",
     )
 
 

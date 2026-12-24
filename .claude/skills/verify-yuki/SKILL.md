@@ -103,7 +103,7 @@ $VY doctor            # 只读；健康时退出 0，否则 1
 
 - 普通消息：调用 `send`，`{"text": "verify-yuki stub reply <nonce>"}`，然后给出最终回答 `已完成。`。最终回答不会投递，用户只看到 `send` 的内容。
 - 带 nonce 的那一行同时含 `verify-work`：依次 `manage_task` start（goal `verify-yuki work <nonce>`）、`send`、`manage_task` finish（result `verify-yuki work done <nonce>`），最后给出最终回答。
-- 没有 `send` 工具的请求（记忆提取等后台用途）一律返回 `{}`，不会写入编造的事实。
+- 没有 `send` 工具的请求（自省、Dream 等后台用途）一律返回 `{}`，不会写入编造的事实。
 
 要证明别的工具链路，就扩展 `decide()` 的脚本，并在对应 feature 文件里写明触发词。不要改 Yuki 源码去迁就 stub。
 
@@ -152,4 +152,4 @@ $VY runs              # 列出所有运行目录与 bot 是否仍在运行，找
 
 - 不经过 Docker 镜像：`scripts/start.sh` 的 `setpriv` 降权、`/app` 卷布局、healthcheck 和容器网络不在验证范围内。本 skill 运行的是同一套 `yuki init-db` / `yuki-bot` 入口，但用的是 checkout 的 `.venv`。
 - 本机没有持久环境 Manager：启动日志里的 `sandbox_completion_receive_failed category=RuntimeError` 是预期内的。`computer`、`run_command` 等工具与 `/client/v1/computer*` 端点不能用本 skill 证明。
-- SELF 反思、Dream、embedding、ASR、视觉、联网搜索、语义参与和插件在 `.env` 中关闭；记忆提取仍会运行，但 stub 只回 `{}`，不会产生事实。要验证这些功能，需要另行配置并扩展 stub。
+- SELF 反思、Dream、embedding、ASR、视觉、联网搜索、语义参与和插件在 `.env` 中关闭。要验证这些功能，需要另行配置并扩展 stub。

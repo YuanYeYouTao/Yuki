@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -56,7 +55,6 @@ from yuki.identity.person_identity import person_family_ids
 from yuki.identity.person_state import (
     load_canonical_aliases,
     load_canonical_group,
-    load_canonical_group_member_name_projections,
     load_canonical_members_in_group,
     load_canonical_membership_count,
     load_canonical_person_enabled,
@@ -65,9 +63,10 @@ from yuki.identity.person_state import (
     set_canonical_person_enabled,
     set_canonical_space_flags,
 )
-from yuki.memory.dream.db_models import MemoryDreamClusterModel
-from yuki.memory.rebuild.privacy import PreparedRebuildForget
-from yuki.memory.rebuild.repository import MemoryRebuildRepository
+from yuki.memory.dream.db_models import (
+    MemoryDreamClusterModel,
+    MemoryDreamClusterPreviewModel,
+)
 from yuki.model_runtime.db_models import ModelInvocationModel
 from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.history_search import prepare_terms
@@ -82,7 +81,6 @@ from yuki.persistence.models import (
     MemoryClaimCandidateModel,
     MemoryEvidenceModel,
     MemoryFactModel,
-    MemoryJobModel,
     MemoryProfileModel,
     MemoryPromptMembersModel,
     MemoryResidentSetModel,
@@ -114,30 +112,6 @@ from yuki.runtime.work_schema_v1 import effects, work
 from yuki.sandbox.db_models import SandboxTaskContinuationModel, SandboxTaskRunModel
 from yuki.sandbox.resource_cleanup import ResourceCleanupPreparation, TaskRetirement
 from yuki.social.db_models import SocialEmojiIntentModel
-
-
-@dataclass(frozen=True, slots=True)
-class GroupMemberNameMatch:
-    user_id: str
-    nickname: str
-    group_card: str
-    matched_alias: str
-    score: float
-    exact: bool
-    person_id: str | None = None
-
-    @property
-    def display_name(self) -> str:
-        return self.group_card or self.nickname or self.user_id
-
-
-def normalize_person_name(value: str) -> str:
-    """Normalize identity labels without inferring any linguistic role."""
-
-    normalized = unicodedata.normalize("NFKC", value).casefold()
-    return "".join(
-        character for character in normalized if unicodedata.category(character)[0] in {"L", "N"}
-    )
 
 
 def _redact_privacy_json(value: str, pattern: re.Pattern[str], marker: str) -> str:
@@ -279,7 +253,6 @@ class PersonForgetPreparation:
     source_receipt_ids: tuple[int, ...]
     source_artifact_ids: tuple[str, ...]
     redactions: tuple[_EventRedaction, ...]
-    rebuild: PreparedRebuildForget
     audit_redactions: tuple[tuple[int, dict[str, str]], ...]
     sandbox_request_ids: tuple[str, ...]
     initiative_ids: tuple[str, ...]
@@ -390,14 +363,8 @@ def _privacy_mentions(
 class PeopleRepository:
     """Keep one global person and exact per-group memberships."""
 
-    def __init__(
-        self,
-        database: Database,
-        *,
-        memory_rebuilds: MemoryRebuildRepository | None = None,
-    ) -> None:
+    def __init__(self, database: Database) -> None:
         self._database = database
-        self._memory_rebuilds = memory_rebuilds or MemoryRebuildRepository(database)
 
     @property
     def database(self) -> Database:
@@ -598,55 +565,6 @@ class PeopleRepository:
         return await load_canonical_members_in_group(
             session, unique_ids, group_id, person_ids=person_ids
         )
-
-    async def find_group_members_by_normalized_names(
-        self,
-        names: tuple[str, ...],
-        group_id: str,
-        *,
-        platform: str = "qq",
-        space_id: str | None = None,
-    ) -> dict[str, tuple[GroupMemberNameMatch, ...]]:
-        """Resolve all declared normalized exact names from one complete group projection."""
-        queries = {name: normalize_person_name(name) for name in dict.fromkeys(names)}
-        if not queries:
-            return {}
-        async with self._database.read_session() as session:
-            projections = await load_canonical_group_member_name_projections(
-                session, group_id, platform=platform, space_id=space_id
-            )
-        wanted = {query for query in queries.values() if query}
-        labels: dict[str, str] = {}
-        matches: dict[str, dict[str, GroupMemberNameMatch]] = {}
-        for item in projections:
-            for label in dict.fromkeys((item.group_card, item.nickname, *sorted(item.aliases))):
-                if label not in labels:
-                    labels[label] = normalize_person_name(label)
-                normalized = labels[label]
-                if normalized not in wanted:
-                    continue
-                candidates = matches.setdefault(normalized, {})
-                previous = candidates.get(item.user_id)
-                if previous is None or label.casefold() < previous.matched_alias.casefold():
-                    candidates[item.user_id] = GroupMemberNameMatch(
-                        user_id=item.user_id,
-                        nickname=item.nickname,
-                        group_card=item.group_card,
-                        matched_alias=label,
-                        score=1.0,
-                        exact=True,
-                        person_id=item.person_id,
-                    )
-        ranked = {
-            query: tuple(
-                sorted(
-                    candidates.values(),
-                    key=lambda item: (item.display_name.casefold(), item.user_id),
-                )
-            )
-            for query, candidates in matches.items()
-        }
-        return {name: ranked.get(query, ()) for name, query in queries.items()}
 
     async def set_enabled(
         self,
@@ -1192,9 +1110,6 @@ class PeopleRepository:
             source_proofs = tuple(
                 [await _privacy_selection(reader, query) for query in proof_queries]
             )
-        rebuild = await self._memory_rebuilds.prepare_forget_people(
-            legacy, ownership=ownership, person_id=person_id, session=session
-        )
         prepared = PersonForgetPreparation(
             person_id=person_id,
             person_ids=person_ids,
@@ -1204,7 +1119,6 @@ class PeopleRepository:
             source_receipt_ids=source_receipt_ids,
             source_artifact_ids=source_artifact_ids,
             redactions=tuple(redactions),
-            rebuild=rebuild,
             audit_redactions=tuple(audit_redactions),
             sandbox_request_ids=resources.request_ids,
             initiative_ids=initiative_ids,
@@ -1258,14 +1172,6 @@ class PeopleRepository:
                 raise ValueError("external_agent_cleanup_unconfirmed")
         ownership = prepared.ownership
         legacy = prepared.legacy_aliases
-        try:
-            await self._memory_rebuilds.forget_people(
-                legacy, prepared=prepared.rebuild, session=session
-            )
-        except ValueError as exc:
-            if str(exc) != "memory_rebuild_privacy_preparation_changed":
-                raise
-            raise PrivacyPreparationChanged() from exc
         await session.execute(
             update(MemorySelfReflectionRunModel)
             .where(MemorySelfReflectionRunModel.id.in_(prepared.reflection_checkpoint_ids))
@@ -1581,6 +1487,22 @@ class PeopleRepository:
             MemoryDreamClusterModel.canonical_visibility_person_id.in_(person_ids),
         )
         await session.execute(delete(MemoryDreamClusterModel).where(person_dream))
+        # A group's distilled output names each person it wrote about.
+        await session.execute(
+            delete(MemoryDreamClusterPreviewModel).where(
+                MemoryDreamClusterPreviewModel.cluster_id.in_(
+                    select(MemoryDreamClusterModel.id).where(
+                        MemoryDreamClusterModel.step == "distill"
+                    )
+                ),
+                or_(
+                    *(
+                        func.instr(MemoryDreamClusterPreviewModel.proposal_json, person_id) > 0
+                        for person_id in person_ids
+                    )
+                ),
+            )
+        )
         erased_receipts = select(MemoryToolReceiptModel.id).where(
             or_(
                 MemoryToolReceiptModel.canonical_person_id.in_(person_ids),
@@ -1630,9 +1552,6 @@ class PeopleRepository:
             )
         )
         await PeopleRepository._prune_self_resident_set(session)
-        await session.execute(
-            delete(MemoryJobModel).where(MemoryJobModel.canonical_person_id.in_(person_ids))
-        )
         await session.execute(
             delete(MemoryToolReceiptModel).where(
                 or_(

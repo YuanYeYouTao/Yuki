@@ -203,7 +203,7 @@ async def test_metadata_trigger_closure_and_noop_preserve_revision(database):
             )
         )
     assert before == after
-    from yuki.memory.extraction import source_event_fingerprint
+    from yuki.memory.claims import source_event_fingerprint
 
     persisted = await ledger.get_event(source.id)
     assert persisted is not None

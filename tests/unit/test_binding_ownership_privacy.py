@@ -1,10 +1,8 @@
 """Ownership intervals survive both erasure orders and a later account owner."""
 
-from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
 from tests.support.canonical_identity import ensure_person
 from tests.support.event_seed import seed_scoped_event
 from tests.support.memory_identity import transfer_account
@@ -13,19 +11,14 @@ from tests.support.person_merge import merge_persons
 from tests.support.social_identity_cases import social_env
 from tests.support.work_sources import message_source
 from tests.unit.test_client_identity import code_for
-from tests.unit.test_rebuild_receipt_finalization import _seed
 
 from yuki.client_api.errors import ClientError
 from yuki.domain.conversations import ConversationScope
 from yuki.identity.canonical_repository import find_identity_binding
 from yuki.identity.db_models import IdentityBindingModel
-from yuki.memory.rebuild.repository import MemoryRebuildRepository
 from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.persistence.models import (
     ChatEventModel,
-    MemoryRebuildItemModel,
-    MemoryRebuildProposalModel,
-    MemoryRebuildRunModel,
 )
 from yuki.persistence.people_repository import PeopleRepository
 from yuki.persistence.scoped_event_uow import ScopedEventLedgerUnitOfWork
@@ -63,7 +56,7 @@ def values(row):
 
 @pytest.mark.parametrize("forget_current", [False, True])
 async def test_transfer_erases_only_selected_person_and_source_period(database, forget_current):
-    seeded = await _seed(database, 2, proposals=True)
+    sources = [await append(database, f"old owner {index}") for index in range(2)]
     service, current_person, _code = await code_for(database, "1002")
     async with database.read_session() as session:
         old = await find_identity_binding(session, "1001")
@@ -76,46 +69,8 @@ async def test_transfer_erases_only_selected_person_and_source_period(database, 
         database, "current period mentions 1001", account="1003", group=True
     )
     current_device = await pair_owner(service, current_person)
-    async with database.immediate_session() as session:
-        # One run built after transfer explicitly selects source events from both periods.
-        run = await session.get(MemoryRebuildRunModel, seeded.run_id)
-        run.created_at = datetime.now(UTC) + timedelta(days=1)
-        run.selection_json = '{"sender_user_ids":["1001"],"all_events":true}'
-        run.selection_hash = "f" * 64
-        selection = run.selection_json
-        item = MemoryRebuildItemModel(
-            run_id=run.id,
-            event_id=current.id,
-            status="staged",
-            source_event_hash="a" * 64,
-            claim_count=1,
-            created_at=run.created_at,
-            updated_at=run.created_at,
-        )
-        session.add(item)
-        await session.flush()
-        session.add(
-            MemoryRebuildProposalModel(
-                run_id=run.id,
-                item_id=item.id,
-                event_id=current.id,
-                claim_index=0,
-                claim_json="{}",
-                claim_hash="b" * 64,
-                scope_type="person",
-                subject_user_id="1001",
-                operation="assert",
-                kind="fact",
-                authority="observed",
-                confidence=0.9,
-                review_status="approved",
-                commit_status="committed",
-                created_at=run.created_at,
-                updated_at=run.created_at,
-            )
-        )
     survivor = old_person if forget_current else current_person
-    survivor_event = seeded.event_ids[0] if forget_current else current.id
+    survivor_event = sources[0].id if forget_current else current.id
     work = WorkRepository(database)
     async with database.read_session() as session:
         event = await session.get(ChatEventModel, survivor_event)
@@ -130,7 +85,7 @@ async def test_transfer_erases_only_selected_person_and_source_period(database, 
     )
     await work.release(lease)
     work_before = await work.get(accepted["id"])
-    people = PeopleRepository(database, memory_rebuilds=MemoryRebuildRepository(database))
+    people = PeopleRepository(database)
     if forget_current:
         assert await delete_person(people, "1001")
     else:
@@ -138,9 +93,12 @@ async def test_transfer_erases_only_selected_person_and_source_period(database, 
     assert await work.get(accepted["id"]) == work_before
     async with database.read_session() as session:
         assert values(await session.get(ChatEventModel, survivor_event)) == snapshot
-        assert (await session.get(MemoryRebuildRunModel, seeded.run_id)).selection_json == selection
-        sources = set(await session.scalars(select(MemoryRebuildProposalModel.event_id)))
-        assert sources == (set(seeded.event_ids) if forget_current else {current.id})
+        kept = {
+            item.id
+            for item in [*sources, current]
+            if await session.get(ChatEventModel, item.id) is not None
+        }
+        assert kept == ({item.id for item in sources} if forget_current else {current.id})
         old_text = (await session.get(ChatEventModel, old_mention.id)).content
         current_text = (await session.get(ChatEventModel, current_mention.id)).content
         assert old_text == (

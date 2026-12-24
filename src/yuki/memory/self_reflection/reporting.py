@@ -43,7 +43,7 @@ def format_report(cycle: dict[str, Any], *, page: int = 1) -> str:
             f"批次：尝试 {cycle['attempted_batches']}，成功 {cycle['completed_batches']}，"
             f"失败 {cycle['failed_batches']}，延后 {cycle['deferred_batches']}。",
             f"成功覆盖 {cycle['processed_events']} 事件/{cycle['processed_characters']} 字符；"
-            f"proposal {cycle['proposal_count']}，写入 {cycle['committed_count']}。",
+            f"输出经历 {cycle['proposal_count']}，写入 {cycle['committed_count']}。",
             f"原因 {cycle['reason']}；边界 {cycle['limit_flags']}；错误 {cycle['errors']}。",
         ]
     for key in ("waiting_retry", "isolated", "recent_not_due", "processing"):

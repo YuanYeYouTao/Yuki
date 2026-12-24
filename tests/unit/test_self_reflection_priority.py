@@ -199,9 +199,7 @@ async def test_old_retry_cycle_retires_without_consuming_checkpoint_or_new_owner
     service.reflect.side_effect = BackgroundModelPreempted("foreground arrived")
     await worker.process_once(SCHEDULED)
     original_run_id = service.reflect.await_args.args[0].run_id
-    saved = _CHECKPOINT.dump_json(
-        ReflectionCheckpoint({"proposals": [], "episodes": []}, {}, {})
-    ).decode()
+    saved = _CHECKPOINT.dump_json(ReflectionCheckpoint({"episodes": []}, {}, {})).decode()
     await repository.save_checkpoint(original_run_id, saved)
     legacy = await worker.control.enqueue(trigger="retry", key="legacy-queued-retry")
     async with database.immediate_session() as writer:
@@ -265,7 +263,7 @@ async def test_cleanup_keeps_ordinary_paid_checkpoint_tool_source(database):
     tools = await repository.tool_receipts(batch)
     ids = tuple(tool.id for tool in tools)
     saved = _CHECKPOINT.dump_json(
-        ReflectionCheckpoint({"proposals": [], "episodes": []}, {}, {"tool_1": tools[0]})
+        ReflectionCheckpoint({"episodes": []}, {}, {"tool_1": tools[0]})
     ).decode()
     await repository.save_checkpoint(run_id, saved)
     async with database.immediate_session() as writer:

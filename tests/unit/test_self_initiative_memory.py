@@ -301,7 +301,7 @@ async def test_concurrent_reflection_claims_keep_one_original_run(
         (previous,) = await repository.claim_due(**options, self_name="Yuki")
         original_id = previous.run_id
         await repository.fail(original_id, "provider_unavailable")
-        checkpoint = '{"output":{"proposals":[],"episodes":[]}}'
+        checkpoint = '{"output":{"episodes":[]}}'
         async with database.immediate_session() as session:
             stored = await session.get(MemorySelfReflectionRunModel, original_id)
             original_fingerprint = stored.input_fingerprint
@@ -374,7 +374,7 @@ async def test_initiative_claim_keeps_original_paid_window_after_unrelated_wal_c
     await record(database, initial, initiative_id, "original", result_excerpt="真实的原始工具来源")
     await finish(database, initiative_id)
     repository = SelfReflectionRepository(database)
-    provider = FakeLLMProvider(responder=lambda _: '{"proposals":[],"episodes":[]}')
+    provider = FakeLLMProvider(responder=lambda _: '{"episodes":[]}')
     reflection = SelfReflectionService(
         settings=make_settings(database.url, self_memory_enabled=True),
         repository=repository,
@@ -419,7 +419,7 @@ async def test_initiative_claim_keeps_original_paid_window_after_unrelated_wal_c
             assert stored.input_fingerprint == fingerprint and stored.checkpoint_json == checkpoint
     assert await reflection.reflect(batch) == (0, 0)
     assert len(provider.requests) == 1
-    await repository.complete(batch, proposals=0, committed=0)
+    await repository.complete(batch, results=0, committed=0)
     (remaining,) = await claim(database, "late-only")
     assert remaining.run_id != batch.run_id
     assert remaining.first_receipt_id > batch.last_receipt_id
@@ -472,7 +472,7 @@ async def test_reflection_transition_keeps_original_source_after_unrelated_wal_c
         if operation == "claim":
             (batch,) = await repository.claim_due(**options, self_name="Yuki")
         elif operation == "complete":
-            await repository.complete(batch, proposals=0, committed=0)
+            await repository.complete(batch, results=0, committed=0)
         elif operation == "recover_interrupted":
             assert await repository.recover_interrupted(batch.run_id, "interrupted") == "completed"
         else:
@@ -503,7 +503,7 @@ async def test_reflection_transition_keeps_original_source_after_unrelated_wal_c
         assert (await session.get(InitiativeRunModel, initiative_id)).feedback_sequence == 1
     if operation != "claim":
         assert await repository.completed_result(batch.run_id) == (0, 0)
-        await repository.complete(batch, proposals=0, committed=0)
+        await repository.complete(batch, results=0, committed=0)
         assert await repository.recover_interrupted(batch.run_id, "duplicate-recovery") is None
         assert await repository.recover_stale_runs(started_before=datetime.now(UTC)) == 0
         (next_batch,) = await repository.claim_due(
@@ -520,7 +520,7 @@ async def test_reflection_request_does_not_grow_with_old_self_memory(database):
     await record(database, event, run_id)
     await finish(database, run_id)
     (batch,) = await claim(database)
-    provider = FakeLLMProvider(lambda _: '{"proposals":[],"episodes":[]}')
+    provider = FakeLLMProvider(lambda _: '{"episodes":[]}')
     reflection = SelfReflectionService(
         settings=make_settings(database.url, self_memory_enabled=True),
         repository=SelfReflectionRepository(database),
@@ -784,7 +784,7 @@ async def test_silent_reflection_cursor_survives_restart_and_late_receipt(databa
     assert batch.events == () and batch.initiative_run_id == run_id
     assert len(await SelfReflectionRepository(database).tool_receipts(batch)) == 1
     assert await claim(database, "cycle-2") == ()
-    await SelfReflectionRepository(database).complete(batch, proposals=0, committed=0)
+    await SelfReflectionRepository(database).complete(batch, results=0, committed=0)
     assert await claim(database, "cycle-3") == ()
     await record(database, event, run_id, "call-2")
     (later,) = await claim(database, "cycle-4")
@@ -808,7 +808,7 @@ async def test_silent_receipt_windows_keep_large_source_complete_and_remaining_s
         )
     await finish(database, run_id)
     repository = SelfReflectionRepository(database)
-    provider = FakeLLMProvider(responder=lambda _: '{"proposals":[],"episodes":[]}')
+    provider = FakeLLMProvider(responder=lambda _: '{"episodes":[]}')
     reflection = SelfReflectionService(
         settings=make_settings(database.url),
         repository=repository,
@@ -821,14 +821,14 @@ async def test_silent_receipt_windows_keep_large_source_complete_and_remaining_s
     assert await reflection.reflect(first) == (0, 0)
     first_payload = json.loads(provider.requests[0].messages[-1].content)
     assert [item["result_excerpt"] for item in first_payload["tool_receipts"]] == ["甲" * 8000]
-    await repository.complete(first, proposals=0, committed=0)
+    await repository.complete(first, results=0, committed=0)
     (second,) = await claim(database, "small-second", max_characters=4000)
     assert second.run_id != first.run_id
     assert second.first_receipt_id == second.last_receipt_id > first.last_receipt_id
     assert await reflection.reflect(second) == (0, 0)
     second_payload = json.loads(provider.requests[1].messages[-1].content)
     assert [item["result_excerpt"] for item in second_payload["tool_receipts"]] == ["乙" * 1000]
-    await repository.complete(second, proposals=0, committed=0)
+    await repository.complete(second, results=0, committed=0)
     assert await claim(database, "finished", max_characters=4000) == ()
 
 
@@ -854,7 +854,7 @@ async def test_silent_original_receipt_window_retries_without_reselecting_new_bu
     async with database.read_session() as session:
         row = await session.get(MemorySelfReflectionRunModel, original.run_id)
         assert row.input_fingerprint == original_fingerprint and row.retry_state != "isolated"
-    provider = FakeLLMProvider(responder=lambda _: '{"proposals":[],"episodes":[]}')
+    provider = FakeLLMProvider(responder=lambda _: '{"episodes":[]}')
     reflection = SelfReflectionService(
         settings=make_settings(database.url),
         repository=repository,
@@ -869,7 +869,7 @@ async def test_silent_original_receipt_window_retries_without_reselecting_new_bu
     ]
     assert await reflection.reflect(retried) == (0, 0)
     assert len(provider.requests) == 1
-    await repository.complete(retried, proposals=0, committed=0)
+    await repository.complete(retried, results=0, committed=0)
     assert await claim(database, "finished", max_characters=1000) == ()
 
 
@@ -1306,7 +1306,7 @@ async def test_incoming_reflection_keeps_complete_source_without_own_reply(datab
         self_name="Yuki",
     )
     assert [item.id for item in batch.events] == [source.id]
-    provider = FakeLLMProvider(responder=lambda _: '{"proposals":[],"episodes":[]}')
+    provider = FakeLLMProvider(responder=lambda _: '{"episodes":[]}')
     reflection = SelfReflectionService(
         settings=settings,
         repository=repository,
@@ -1319,7 +1319,7 @@ async def test_incoming_reflection_keeps_complete_source_without_own_reply(datab
     assert content in payload["events"][0]["rendered"]
     assert await reflection.reflect(batch) == (0, 0)
     assert len(provider.requests) == 1
-    await repository.complete(batch, proposals=0, committed=0)
+    await repository.complete(batch, results=0, committed=0)
     assert await repository.completed_result(batch.run_id) == (0, 0)
     assert (await ReflectionControlRepository(database, settings).snapshot())["actionable"][
         "events"
@@ -1391,7 +1391,7 @@ async def test_reflection_only_live_source_ranges_block_claim_and_cursor(databas
     else:
         (batch,) = claimed
         assert [item.id for item in batch.events] == [current.id]
-        await repository.complete(batch, proposals=0, committed=0)
+        await repository.complete(batch, results=0, committed=0)
         assert (
             await repository.claim_due(**options, cycle_id="after-completion", self_name="Yuki")
             == ()
@@ -1444,7 +1444,7 @@ async def test_silent_receipt_window_uses_character_budget_without_eight_row_cap
     repository = SelfReflectionRepository(database)
     (batch,) = await claim(database, "all-small-receipts", max_characters=10000)
     assert tuple(item.result_excerpt for item in await repository.tool_receipts(batch)) == excerpts
-    await repository.complete(batch, proposals=0, committed=0)
+    await repository.complete(batch, results=0, committed=0)
     assert await claim(database, "all-small-receipts-finished", max_characters=10000) == ()
 
 
@@ -1523,7 +1523,7 @@ async def test_initiative_claim_rechecks_original_input_without_absorbing_late_r
         assert [row.result_excerpt for row in inputs] == ["actual changed input"]
     else:
         assert [row.result_excerpt for row in inputs] == ["original input"]
-        await SelfReflectionRepository(database).complete(batch, proposals=0, committed=0)
+        await SelfReflectionRepository(database).complete(batch, results=0, committed=0)
         (late,) = await claim(database, "late-only")
         assert late.first_receipt_id > batch.last_receipt_id
         assert [

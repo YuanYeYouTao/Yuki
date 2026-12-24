@@ -4,20 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from yuki.domain.conversations import ScopeType
 from yuki.domain.identity import AuthorKind
-from yuki.memory.enums import MemoryKind
 from yuki.persistence.repository_records import EventRecord
-
-
-class SelfReflectionVisibility(StrEnum):
-    CURRENT_SCOPE = "current_scope"
-    GLOBAL = "global"
 
 
 class _Contract(BaseModel):
@@ -73,18 +66,6 @@ class SelfReflectionInput(_Contract):
         return self
 
 
-class SelfReflectionProposal(_Contract):
-    evidence_refs: tuple[str, ...] = Field(min_length=1)
-    visibility: SelfReflectionVisibility = SelfReflectionVisibility.CURRENT_SCOPE
-    category: str
-    kind: MemoryKind
-    memory_key: str
-    content: str
-    reason: str = ""
-    confidence: float = Field(default=0.85, ge=0, le=1)
-    importance: int = Field(default=3, ge=1, le=5)
-
-
 class SelfEpisodePassage(_Contract):
     """One contiguous narrative passage with explicit source bindings."""
 
@@ -124,7 +105,6 @@ class SelfEpisodeProposal(_Contract):
 
 
 class SelfReflectionOutput(_Contract):
-    proposals: tuple[SelfReflectionProposal, ...] = Field(default=())
     episodes: tuple[SelfEpisodeProposal, ...] = Field(
         default=(),
         description="同一段活动只写一条；本批里互不相干的几段活动才分成几条。",

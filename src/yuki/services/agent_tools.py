@@ -122,8 +122,8 @@ _MEMORY_EVIDENCE: dict[str, object] = {
 _MEMORY_USER_REQUESTED: dict[str, object] = {
     "type": "boolean",
     "description": (
-        "仅用于保存或纠正。用户明确要求记住或修改这一条时才填 true。"
-        "从聊天、文件或工具结果中自行提炼的记忆默认 false。"
+        "仅用于保存或纠正。用户明确要求记住或修改这一条，或当场定下长期规则、禁令、偏好要求时"
+        "填 true，不必等对方说“记住”。从聊天、文件或工具结果中自行提炼的记忆默认 false。"
     ),
 }
 _RUNTIME_SNAPSHOT: ContextVar[RuntimeConfigSnapshot | None] = ContextVar(

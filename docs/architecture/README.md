@@ -7,7 +7,7 @@
 | “继续”为什么多出一个任务 | [接纳与插话](main-agent-runtime.md#直接请求与插话归属) | [等待条件](main-agent-runtime.md#等待条件与唤醒) |
 | 新消息为什么还在等 | [会话锁](main-agent-runtime.md#会话锁与抢占) | [调度顺序](main-agent-runtime.md#根-work-选择顺序) |
 | 唤醒后首请求为什么变了 | [根 Work 的恢复点](main-agent-runtime.md#根工作唤醒与精确恢复) | [公共与私有覆盖范围](conversation-compact.md#原件与两种覆盖范围) · [真实用量](model-providers.md#用量与-http-请求口径) |
-| 记忆已写入，为什么提示里没有 | [事实写入](memory-v2.md#提取与事实写入) · [检索](memory-v2.md#检索与使用) | [常驻记忆段](memory-v2.md#常驻记忆段) · [经历目录](memory-v2.md#经历目录) |
+| 记忆已写入，为什么提示里没有 | [事实写入](memory-v2.md#事实写入) · [从经历沉淀](memory-v2.md#从经历沉淀) · [检索](memory-v2.md#检索与使用) | [常驻记忆段](memory-v2.md#常驻记忆段) · [经历目录](memory-v2.md#经历目录) |
 | 同一请求为什么多次扣预算 | [传输重试](model-providers.md#传输超时与断连) · [备用链](model-providers.md#显式备用链) | [根预算](main-agent-runtime.md#根预算与实际计量) · [执行过程](execution-trace.md) |
 | Agent 结束了，用户收到了吗 | [外部委派](main-agent-runtime.md#外部-agent-委派) · [结算](main-agent-runtime.md#结束决定与结算) | [显式发送](provider-output-boundary.md) · [原操作回执](chat-history.md#范围与页) |
 
@@ -30,7 +30,7 @@
 | [会话 Compact](conversation-compact.md) | 独立整理触发值、Profile 硬容量、公共检查点、私有执行尾部与已付恢复 |
 | [聊天媒体](chat-media-workspace.md) | 附件索引、缓存、工作区提升与发送 |
 | [Memory](memory-v2.md) | 独立事实、证据、读取和写入权限 |
-| 记忆专题 | [检索](memory-v2-retrieval.md) · [向量索引](memory-v2-embedding.md) · [失效](memory-v2-lifecycle.md) · [来源审计](memory-v2-quality.md) · [历史重建](memory-v2-rebuild.md) · [第三方事实](memory-v2-third-party-facts.md) |
+| 记忆专题 | [检索](memory-v2-retrieval.md) · [向量索引](memory-v2-embedding.md) · [失效](memory-v2-lifecycle.md) · [来源审计](memory-v2-quality.md) · [第三方事实](memory-v2-third-party-facts.md) |
 | [记忆变更](memory-change.md) | 按 fact ID 的日常修改和原回执 |
 | [Self Reflection](self-reflection.md) | 本批新证据创建SELF、工具回执、周期预算与原批次恢复 |
 | [语义参与宿主](semantic-participation.md) | 普通持续接话、SELF 自主行动、Jev 与真实反馈 |

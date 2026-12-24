@@ -137,8 +137,8 @@ class SelfReflectionWorker:
                 break
             attempted += 1
             try:
-                proposals, committed = await self._service.reflect(batch)
-                await self._repository.complete(batch, proposals=proposals, committed=committed)
+                results, committed = await self._service.reflect(batch)
+                await self._repository.complete(batch, results=results, committed=committed)
             except asyncio.CancelledError:
                 await self._repository.recover_interrupted(batch.run_id, "interrupted")
                 raise

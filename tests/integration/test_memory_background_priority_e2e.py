@@ -1,17 +1,17 @@
 """E2E (#794): background memory model work never preempts or delays SELF reflection.
 
-Production fact (audit 2026-12, issue #794): extraction, Dream and the Dream selection
-step (core sets, profiles, episode comparisons) called the shared model executor
-without a priority, so they ran as FOREGROUND. Every extraction batch then cancelled the
-in-flight SELF reflection request (best-effort, up to 180 s and 32k output; the
+Production fact (audit 2026-12, issue #794): Dream and the Dream selection step (core
+sets, profiles, episode comparisons) called the shared model executor without a
+priority, so they ran as FOREGROUND. Every such request then cancelled the in-flight
+SELF reflection request (best-effort, up to 180 s and 32k output; the
 disconnected request is not refunded, the batch is recorded ``preempted`` and the next
 cycle buys it again against the daily cap), restarted the reflection's quiet interval,
 and competed with real chat for provider slots.
 
 Real SQLite, one shared real ``TaskModelExecutor`` (production default
 ``global_llm_concurrency=4``) with the real Chat Completions adapter, the real
-``SelfReflectionWorker`` cycle, the real ``MemoryWorker`` extraction batch and a real
-Dream run drained through ``DreamWorker`` (cluster call, then the selection step). Each
+``SelfReflectionWorker`` cycle and a real Dream run drained through ``DreamWorker``
+(cluster call, then the selection step). Each
 model task has its own Profile, as production may configure, so the scripted upstream
 (an in-process ``httpx.MockTransport``) knows the task from the wire ``model`` field
 alone. The upstream can hold a request open; a held request the client abandons is
@@ -20,16 +20,14 @@ Main runner do (``foreground_activity()`` and ``execute(CHAT_AGENT)`` at FOREGRO
 
 Failure cases, written before the change:
 
-P1 an extraction batch started while a reflection request is in flight cancels it: the
-   upstream sees the reflection request abandoned, the run ends ``preempted`` and a
-   later cycle buys the batch again (a second reserved daily request);
-P2 a Dream run (cluster call and the resident/profile/episode selection step) does the
-   same;
-P3 extraction restarts the reflection quiet interval: after real chat ends, a
-   reflection waits ``quiet`` past the end of the extraction instead of ``quiet`` past
-   the chat;
-P4 with every provider slot taken, an extraction batch that arrives while a chat request
-   is already waiting overtakes it and takes the next freed slot;
+P1 a Dream run (cluster call and the resident/profile/episode selection step) started
+   while a reflection request is in flight cancels it: the upstream sees the reflection
+   request abandoned, the run ends ``preempted`` and a later cycle buys the batch again
+   (a second reserved daily request);
+P3 Dream restarts the reflection quiet interval: after real chat ends, a reflection
+   waits ``quiet`` past the end of the Dream call instead of ``quiet`` past the chat;
+P4 with every provider slot taken, a Dream call that arrives while a chat request is
+   already waiting overtakes it and takes the next freed slot;
 P5 (control) real chat no longer preempts an in-flight reflection, or the preempted
    batch is not recorded ``preempted``;
 P6 memory work cannot complete while a reflection is in flight (it would wait up to
@@ -58,12 +56,9 @@ from tests.support.memory_resident_scene import ResidentScene, build_dream_worke
 
 from yuki.concurrency import ConcurrencyManager
 from yuki.domain.messages import ChatMessage, ChatRequest
-from yuki.memory.repository import MemoryFactRepository, MemoryJobRepository
 from yuki.memory.self_reflection.repository import SelfReflectionRepository
 from yuki.memory.self_reflection.service import SelfReflectionService
 from yuki.memory.self_reflection.worker import SelfReflectionWorker
-from yuki.memory.service import MemoryFactService
-from yuki.memory.worker import MemoryWorker
 from yuki.model_runtime.db_models import ModelInvocationModel
 from yuki.model_runtime.executor import TaskModelExecutor
 from yuki.model_runtime.models import (
@@ -79,7 +74,6 @@ from yuki.model_runtime.profiles import ModelProfileCatalog
 from yuki.model_runtime.repository import ModelInvocationRepository
 from yuki.model_runtime.routes import ModelRouter
 from yuki.persistence.models import MemorySelfReflectionRunModel
-from yuki.persistence.repositories import EventLedgerRepository
 
 ARTIFACT = (
     Path(__file__).resolve().parents[2] / "test-results" / "memory-background-priority-e2e.json"
@@ -88,14 +82,12 @@ RESULTS: dict[str, Any] = {}
 KEY_ENV = "MEMORY_PRIORITY_E2E_KEY"
 KIND = {
     "m-chat": "chat",
-    "m-extraction": "extraction",
     "m-reflection": "reflection",
     "m-dream": "dream",
 }
 MODEL = {
     ModelTask.CHAT_AGENT: "m-chat",
     ModelTask.PLUGIN_AGENT_SESSION: "m-chat",
-    ModelTask.MEMORY_EXTRACTION: "m-extraction",
     ModelTask.MEMORY_SELF_REFLECTION: "m-reflection",
     ModelTask.MEMORY_DREAM: "m-dream",
 }
@@ -201,10 +193,8 @@ def _payload(body: dict[str, Any]) -> dict[str, Any]:
 def _reply(kind: str, payload: dict[str, Any]) -> str:
     if kind == "chat":
         return "好的"
-    if kind == "extraction":
-        return '{"claims": []}'
     if kind == "reflection":
-        return '{"proposals": [], "episodes": []}'
+        return '{"episodes": []}'
     if kind == "selection":
         return json.dumps({"selected": [row["ref"] for row in payload["new"]]})
     if kind == "profile":
@@ -256,9 +246,6 @@ async def _scene(database, tmp_path) -> ResidentScene:
     scene = await ResidentScene(database, tmp_path).build(
         memory_self_reflection_event_threshold=1,
         memory_self_reflection_max_batches_per_run=1,
-        memory_batch_trigger_count=1,
-        memory_batch_max_events=1,
-        memory_batch_max_wait_seconds=0,
     )
     # The worker's first scan sets its baseline (``start()`` in production).
     await SelfReflectionRepository(database).scan_new_events()
@@ -293,15 +280,6 @@ def _workers(scene: ResidentScene, executor: TaskModelExecutor) -> SimpleNamespa
         ),
         social=scene.env.service,
     )
-    jobs = MemoryJobRepository(database)
-    extraction = MemoryWorker(
-        settings=settings,
-        jobs=jobs,
-        facts=MemoryFactService(MemoryFactRepository(database)),
-        ledger=EventLedgerRepository(database),
-        model_executor=executor,
-        concurrency=ConcurrencyManager(),
-    )
     memories = scene.chat._memories
     dream_repository = DreamRepository(database)
     service = DreamService(
@@ -330,13 +308,11 @@ def _workers(scene: ResidentScene, executor: TaskModelExecutor) -> SimpleNamespa
         worker=build_dream_worker(scene, dream_repository, service, selection),
         selection=selection,
     )
-    return SimpleNamespace(reflection=reflection, extraction=extraction, jobs=jobs)
+    return SimpleNamespace(reflection=reflection)
 
 
-async def _extract(scene: ResidentScene, workers: SimpleNamespace, text: str) -> bool:
-    event = await scene.event("private:B", "B", text, key=text)
-    assert await workers.jobs.enqueue(event, scene.records[text].scope.key)
-    return await workers.extraction.process_once()
+async def _dream(scene: ResidentScene) -> str:
+    return (await scene.dream_run(clusters=(("hike", "tea"),))).status.value
 
 
 async def _chat(executor: TaskModelExecutor) -> None:
@@ -385,7 +361,7 @@ async def _facts(database, workers: SimpleNamespace, upstream: _Upstream) -> dic
 
 
 async def test_memory_work_runs_beside_an_inflight_reflection(database, tmp_path):
-    """P1, P2, P6."""
+    """P1, P6."""
     scene = await _scene(database, tmp_path)
     upstream = _Upstream(hold=frozenset({"reflection"}))
     executor = _executor(database, upstream)
@@ -393,8 +369,7 @@ async def test_memory_work_runs_beside_an_inflight_reflection(database, tmp_path
     cycle = asyncio.create_task(workers.reflection.process_once(SCHEDULED))
     try:
         await upstream.arrived("reflection-1")
-        extracted = await asyncio.wait_for(_extract(scene, workers, "我下周去杭州出差"), 10)
-        dream = await asyncio.wait_for(scene.dream_run(clusters=(("hike", "tea"),)), 10)
+        dream = await asyncio.wait_for(_dream(scene), 10)
         reflection_open = "cancelled:reflection-1" not in upstream.log and not cycle.done()
         upstream.release("reflection-1")
         completed = await asyncio.wait_for(cycle, 10)
@@ -403,43 +378,37 @@ async def test_memory_work_runs_beside_an_inflight_reflection(database, tmp_path
         await asyncio.gather(cycle, return_exceptions=True)
         await executor.close()
     facts = await _facts(database, workers, upstream)
-    facts["extraction_batch_processed"] = extracted
-    facts["dream_run_status"] = dream.status.value
+    facts["dream_run_status"] = dream
     facts["reflection_open_after_memory_work"] = reflection_open
     facts["reflection_batches_completed"] = completed
-    RESULTS["P1_P2_P6_memory_work_beside_reflection"] = facts
-    assert extracted and facts["dream_run_status"] == "completed", facts
+    RESULTS["P1_P6_memory_work_beside_reflection"] = facts
+    assert facts["dream_run_status"] == "completed", facts
     assert reflection_open and completed == 1, facts
     assert facts["upstream"][0] == "arrive:reflection-1", facts
     assert facts["upstream"][-1] == "done:reflection-1", facts
     assert not any(item.startswith("cancelled:") for item in facts["upstream"]), facts
-    assert {
-        "done:extraction-1",
-        "done:dream-1",
-        "done:selection-1",
-        "done:profile-1",
-    } <= set(facts["upstream"]), facts
+    assert {"done:dream-1", "done:selection-1", "done:profile-1"} <= set(facts["upstream"]), facts
     assert facts["reflection_runs"] == [{"status": "completed", "error_category": None}], facts
     assert facts["reflection_requests_reserved_today"] == 1, facts
     assert all(row["success"] for row in facts["invocations"]), facts
 
 
 async def test_memory_work_does_not_restart_the_reflection_quiet_interval(database, tmp_path):
-    """P3: quiet counts from the last real chat, not from the end of extraction."""
-    quiet, extraction_seconds = 1.0, 0.8
+    """P3: quiet counts from the last real chat, not from the end of the Dream call."""
+    quiet, dream_seconds = 1.0, 0.8
     scene = await _scene(database, tmp_path)
-    upstream = _Upstream(delay={"extraction": extraction_seconds})
+    upstream = _Upstream(delay={"dream": dream_seconds})
     executor = _executor(database, upstream, quiet=quiet)
     workers = _workers(scene, executor)
     tasks: list[asyncio.Task[Any]] = []
     try:
         await _chat(executor)
         chat_ended = time.monotonic()
-        tasks.append(asyncio.create_task(_extract(scene, workers, "我下周去杭州出差")))
+        tasks.append(asyncio.create_task(_dream(scene)))
         tasks.append(asyncio.create_task(workers.reflection.process_once(SCHEDULED)))
         await upstream.arrived("reflection-1")
         waited = upstream.arrival_time["reflection-1"] - chat_ended
-        assert await asyncio.wait_for(asyncio.gather(*tasks), 10) == [True, 1]
+        assert await asyncio.wait_for(asyncio.gather(*tasks), 10) == ["completed", 1]
     finally:
         for task in tasks:
             task.cancel()
@@ -447,18 +416,18 @@ async def test_memory_work_does_not_restart_the_reflection_quiet_interval(databa
         await executor.close()
     facts = await _facts(database, workers, upstream)
     facts["reflection_waited_the_quiet_interval_after_chat"] = waited >= quiet * 0.9
-    facts["quiet_interval_restarted_by_extraction"] = waited >= quiet + extraction_seconds / 2
+    facts["quiet_interval_restarted_by_dream"] = waited >= quiet + dream_seconds / 2
     RESULTS["P3_quiet_interval"] = facts
-    assert facts["upstream"].index("done:extraction-1") < facts["upstream"].index(
+    assert facts["upstream"].index("done:dream-1") < facts["upstream"].index(
         "arrive:reflection-1"
     ), facts
     assert facts["reflection_waited_the_quiet_interval_after_chat"], (waited, facts)
-    assert not facts["quiet_interval_restarted_by_extraction"], (waited, facts)
+    assert not facts["quiet_interval_restarted_by_dream"], (waited, facts)
     assert facts["reflection_runs"] == [{"status": "completed", "error_category": None}], facts
 
 
 async def test_memory_work_does_not_overtake_a_waiting_chat(database, tmp_path):
-    """P4: all four provider slots are taken; a chat request queues, then extraction."""
+    """P4: all four provider slots are taken; a chat request queues, then Dream."""
     scene = await _scene(database, tmp_path)
     upstream = _Upstream(hold=frozenset({"chat"}))
     executor = _executor(database, upstream)
@@ -471,8 +440,8 @@ async def test_memory_work_does_not_overtake_a_waiting_chat(database, tmp_path):
         # A fifth chat request waits for a provider slot ...
         tasks.append(asyncio.create_task(_chat(executor)))
         await _until(lambda: executor._ordinary_active == CONCURRENCY + 1)
-        # ... then an extraction batch enters the executor and waits as well.
-        tasks.append(asyncio.create_task(_extract(scene, workers, "我下周去杭州出差")))
+        # ... then a Dream call enters the executor and waits as well.
+        tasks.append(asyncio.create_task(_dream(scene)))
         await _until(lambda: executor._ordinary_active == CONCURRENCY + 2)
         upstream.release("chat-1")
         # Four arrivals, "done:chat-1", then exactly one dispatch into the freed slot.
@@ -490,7 +459,7 @@ async def test_memory_work_does_not_overtake_a_waiting_chat(database, tmp_path):
     facts["first_dispatch_after_a_slot_freed"] = first_after_release
     RESULTS["P4_memory_work_does_not_overtake_waiting_chat"] = facts
     assert first_after_release == f"arrive:chat-{CONCURRENCY + 1}", facts
-    assert "done:extraction-1" in facts["upstream"], facts
+    assert "done:dream-1" in facts["upstream"], facts
 
 
 async def test_chat_still_preempts_an_inflight_reflection(database, tmp_path):

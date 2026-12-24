@@ -31,7 +31,6 @@ class OperationStatus(StrEnum):
 @final
 class OperationKind(StrEnum):
     CONTROL = "control"
-    REBUILD = "rebuild"
     DREAM = "dream"
 
 
@@ -54,7 +53,7 @@ def _sanitize_error_category(value: object) -> str:
 @final
 @dataclass(frozen=True, slots=True)
 class OperationRef:
-    """Projection of an existing rebuild/dream/automation run."""
+    """Projection of an existing dream/automation run."""
 
     operation_id: str
     status: OperationStatus

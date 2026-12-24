@@ -149,12 +149,6 @@ class Settings(BaseSettings):
     observe_enabled_groups: bool = True
     recent_history_tool_limit: int = 20
     local_context_event_limit: int = 2_048
-    memory_batch_seconds: float = 30.0
-    memory_batch_trigger_count: int = Field(default=12, gt=0)
-    memory_batch_max_events: int = Field(default=12, gt=0)
-    memory_batch_max_characters: int = Field(default=8000, gt=0)
-    memory_batch_max_wait_seconds: float = Field(default=3600.0, ge=0)
-    memory_batch_max_output_tokens: int = Field(default=4096, gt=0)
     memory_retrieval_enabled: bool = True
     self_memory_enabled: bool = True
     memory_self_reflection_enabled: bool = True
@@ -225,15 +219,6 @@ class Settings(BaseSettings):
     memory_embedding_http_concurrency: int = 2
     memory_embedding_query_cache_ttl_seconds: float = 600.0
     memory_embedding_query_cache_max_entries: int = 512
-    memory_rebuild_enabled: bool = False
-    memory_rebuild_worker_interval_seconds: float = 5.0
-    memory_rebuild_scan_batch_size: int = 100
-    memory_rebuild_extraction_concurrency: int = 2
-    memory_rebuild_commit_batch_size: int = 20
-    memory_rebuild_context_event_limit: int = 8
-    memory_rebuild_retry_initial_seconds: float = 30.0
-    memory_rebuild_review_page_size: int = 20
-    memory_rebuild_source_excerpt_characters: int = 500
     agent_tool_result_max_characters: int = Field(default=64000, gt=0)
 
     tooling_max_parallel_calls: int = 8

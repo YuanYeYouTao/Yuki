@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from yuki.identity.ownership import DreamShape, optional_dream_owner_from_facts
+from yuki.memory.dream.models import DreamStep
 from yuki.persistence.unit_of_work import state_revision
 
 DreamClusterSpec = tuple[str, str, str, str, tuple[int, ...], str]
@@ -50,6 +51,7 @@ class PreparedDreamCluster:
     spec: DreamClusterSpec
     owner: DreamShape
     facts: tuple[PreparedDreamFact, ...]
+    step: DreamStep = DreamStep.ORGANIZE
 
 
 def prepare_clusters_from_facts(
@@ -57,6 +59,7 @@ def prepare_clusters_from_facts(
     facts: tuple[Any, ...],
     *,
     person_roots: Mapping[str, str] | None = None,
+    step: DreamStep = DreamStep.ORGANIZE,
 ) -> tuple[PreparedDreamCluster, ...]:
     sources = {fact.id: PreparedDreamFact.from_fact(fact) for fact in facts}
     if len({cluster[0] for cluster in clusters}) != len(clusters):
@@ -85,5 +88,5 @@ def prepare_clusters_from_facts(
             raise ValueError("incomplete_dream_owner")
         shape = shapes[0]
         assert shape is not None
-        prepared.append(PreparedDreamCluster(spec, shape, selected))
+        prepared.append(PreparedDreamCluster(spec, shape, selected, step))
     return tuple(prepared)

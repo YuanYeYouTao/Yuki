@@ -38,7 +38,6 @@ SUPERUSER_CAPABILITIES: frozenset[str] = USER_CAPABILITIES | frozenset(
         "control.memory.metadata.read",
         "control.memory.content.read",
         "control.memory.mutate",
-        "control.memory.rebuild",
         "control.memory.dream",
         "control.memory.maintenance",
         "control.plugin.read",

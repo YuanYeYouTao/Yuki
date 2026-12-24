@@ -354,7 +354,6 @@ def cmd_launch(args: argparse.Namespace) -> None:
             f'{task} = "verify_stub"\n'
             for task in (
                 "chat_agent",
-                "memory_extraction",
                 "memory_self_reflection",
                 "memory_dream",
                 "plugin_agent_session",

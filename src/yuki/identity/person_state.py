@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime
 from uuid import uuid4
 
@@ -51,15 +51,6 @@ class ObservationChanged(CanonicalIdentityError):
 
 
 PreparedPersonObservation = Callable[[AsyncSession], Awaitable[Callable[[], None]]]
-
-
-@dataclass(frozen=True, slots=True)
-class CanonicalMemberNameProjection:
-    user_id: str
-    nickname: str
-    group_card: str
-    aliases: tuple[str, ...]
-    person_id: str | None = None
 
 
 async def prepare_message_account_observations(  # noqa: C901, PLR0912
@@ -593,55 +584,6 @@ async def load_canonical_members_in_group(
         include_nickname=False,
     )
     return frozenset(values)
-
-
-async def load_canonical_group_member_name_projections(
-    session: AsyncSession,
-    group_id: str,
-    *,
-    space_id: str | None = None,
-    platform: str = "qq",
-) -> tuple[CanonicalMemberNameProjection, ...]:
-    binding = await find_space_binding(session, group_id, platform=platform)
-    if binding is None or (space_id is not None and binding.space_id != space_id):
-        return ()
-    rows = (
-        await session.execute(
-            select(AccountModel, AccountSpaceProfileModel, AccountAssignmentModel.person_id)
-            .join(AccountSpaceProfileModel, AccountSpaceProfileModel.account_id == AccountModel.id)
-            .outerjoin(
-                AccountAssignmentModel,
-                (AccountAssignmentModel.account_id == AccountModel.id)
-                & (AccountAssignmentModel.status != "ended"),
-            )
-            .where(AccountSpaceProfileModel.space_binding_id == binding.id)
-            .order_by(AccountModel.id)
-        )
-    ).all()
-    account_ids = tuple(account.id for account, _, _ in rows)
-    aliases: dict[str, dict[str, None]] = {}
-    for account_id, name in (
-        await session.execute(
-            select(AccountNameObservationModel.account_id, AccountNameObservationModel.name)
-            .where(
-                AccountNameObservationModel.account_id.in_(account_ids),
-                AccountNameObservationModel.space_binding_id.is_(None)
-                | (AccountNameObservationModel.space_binding_id == binding.id),
-            )
-            .order_by(AccountNameObservationModel.id)
-        )
-    ).all():
-        aliases.setdefault(account_id, {})[name] = None
-    return tuple(
-        CanonicalMemberNameProjection(
-            account.external_account_id,
-            account.display_name,
-            profile.display_name,
-            tuple(aliases.get(account.id, {})),
-            person_id,
-        )
-        for account, profile, person_id in rows
-    )
 
 
 async def load_canonical_group(

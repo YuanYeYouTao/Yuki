@@ -65,7 +65,7 @@ async def test_nine_original_tool_sources_survive_completed_reflection_and_recei
         models=InjectedModelExecutor(provider),
     )
     assert await service.reflect(batch) == (1, 1)
-    await repository.complete(batch, proposals=1, committed=1)
+    await repository.complete(batch, results=1, committed=1)
     stored = await facts.repository.list_facts(
         MemoryFactQuery(
             scope_type=MemoryScopeType.SELF,

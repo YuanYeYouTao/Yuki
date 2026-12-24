@@ -72,7 +72,6 @@ _RETIRED_ROLE_ENV = frozenset(
 )
 _FLASH_TASKS = frozenset(
     {
-        ModelTask.MEMORY_EXTRACTION,
         ModelTask.MEMORY_SELF_REFLECTION,
         ModelTask.MEMORY_DREAM,
     }
@@ -556,7 +555,7 @@ def model_profiles_use_flash(profile_path: Path) -> bool:
         return False
     payload = tomllib.loads(profile_path.read_text(encoding="utf-8"))
     routes = payload["routes"]
-    return bool(routes["memory_extraction"] != routes["chat_agent"])
+    return bool(routes["memory_dream"] != routes["chat_agent"])
 
 
 def validate_configuration(paths: SetupPaths, configuration: SetupConfiguration) -> Settings:

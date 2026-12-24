@@ -74,7 +74,6 @@ ADMIN_ACTIONS = {
         "embedding",
         "self-reflection",
         "dream",
-        "rebuild",
     ),
     "preference": ("list", "set", "delete"),
 }
@@ -117,21 +116,6 @@ ADMIN_SUBACTIONS = {
         "resume": True,
         "retry": True,
         "rollback": True,
-    },
-    "memory.rebuild": {
-        "plan": True,
-        "list": False,
-        "status": False,
-        "review": False,
-        "start": True,
-        "pause": True,
-        "resume": True,
-        "cancel": True,
-        "approve": True,
-        "reject": True,
-        "commit": True,
-        "retry": True,
-        "purge": True,
     },
 }
 

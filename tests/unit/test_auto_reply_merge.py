@@ -27,7 +27,6 @@ from yuki.domain.messages import (
 )
 from yuki.identity.db_models import CanonicalSpaceModel
 from yuki.llm.fake import FakeLLMProvider
-from yuki.persistence.models import MemoryJobModel
 from yuki.runtime.work_control import WorkControl, WorkDeployment
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import inputs
@@ -474,9 +473,6 @@ async def test_original_wait_prepares_voice_and_memory_before_publication(
         current = await harness.processor.ordinary_admissions.current(event.id)
         assert current is not None and current.activation_id == admission.activation_id
         async with database.read_session() as reader:
-            assert await reader.scalar(
-                select(MemoryJobModel.id).where(MemoryJobModel.event_id == event.id)
-            )
             payload = json.loads(
                 await reader.scalar(
                     select(inputs.c.payload_json).where(inputs.c.work_id == control.current["id"])
@@ -533,7 +529,7 @@ async def test_open_floor_merge_keeps_prior_voice_in_actual_main_input(
         await worker.close()
 
 
-async def test_unmatched_group_voice_does_not_buy_asr_or_enqueue_memory(database, tmp_path):
+async def test_unmatched_group_voice_does_not_buy_asr(database, tmp_path):
     provider = FakeLLMProvider()
     env, harness, worker, message = await _open_group_scene(
         database, tmp_path, provider, debounce=0
@@ -550,8 +546,6 @@ async def test_unmatched_group_voice_does_not_buy_asr_or_enqueue_memory(database
         assert result.reason == "group_observed"
         assert not provider.requests and not await _admissions(database)
         service.prepare.assert_not_awaited()
-        async with database.read_session() as reader:
-            assert await reader.scalar(select(MemoryJobModel.id)) is None
     finally:
         await worker.close()
 
@@ -686,7 +680,6 @@ async def test_failed_or_cancelled_wait_voice_does_not_publish_unprepared_input(
         ] == "active"
         async with database.read_session() as reader:
             assert await reader.scalar(select(inputs.c.id)) is None
-            assert await reader.scalar(select(MemoryJobModel.id)) is None
     finally:
         release.set()
         await asyncio.gather(task, return_exceptions=True)

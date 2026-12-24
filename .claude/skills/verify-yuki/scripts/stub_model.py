@@ -12,7 +12,7 @@ the same way ``tests/support/soul_reference_server.py`` does:
   messages), then a plain final answer;
 - when the line carrying that nonce also contains ``verify-work``, the script
   is ``manage_task`` start, ``send``, ``manage_task`` finish, final answer;
-- any other request (memory extraction and other background purposes) gets
+- any other request (self-reflection, Dream and other background purposes) gets
   ``{}`` so it cannot write invented facts.
 
 Every request body is saved under ``--record-dir`` with a JSONL index. Request

@@ -4,8 +4,8 @@ from contextlib import asynccontextmanager
 
 import pytest
 from sqlalchemy import func, select, update
+from tests.support.admin_person import admin_person
 from tests.unit.test_embedding_claim_boundaries import _jobs
-from tests.unit.test_memory_rebuild import _admin
 
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.persistence.models import MemoryEmbeddingJobModel
@@ -13,7 +13,7 @@ from yuki.persistence.models import MemoryEmbeddingJobModel
 
 async def test_manual_reconcile_stops_after_role_revoked_between_pages(database, monkeypatch):
     jobs = await _jobs(database, 129)
-    actor = await _admin(database)
+    actor = await admin_person(database)
     enqueue = jobs._enqueue_prepared
     calls = 0
 
@@ -38,7 +38,7 @@ async def test_manual_reconcile_stops_after_role_revoked_between_pages(database,
 
 async def test_manual_retry_checks_role_inside_original_writer(database, monkeypatch):
     jobs = await _jobs(database)
-    actor = await _admin(database)
+    actor = await admin_person(database)
     assert await jobs.reconcile() == 1
     async with database.immediate_session() as writer:
         await writer.execute(update(MemoryEmbeddingJobModel).values(status="failed", attempts=3))
