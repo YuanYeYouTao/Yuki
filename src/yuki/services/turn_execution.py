@@ -48,6 +48,7 @@ from yuki.llm.base import (
 )
 from yuki.llm.request_media import (
     MediaSourceUnavailable,
+    ObservationKey,
     RequestImage,
     carry_request_media,
     is_tool_media_observation,
@@ -122,6 +123,8 @@ class TurnState:
     # Tool observations whose source failed validation, by call ID: their
     # pixels stop riding along in this activation; the reason stays visible.
     withheld_media: dict[str, str] = field(default_factory=dict)
+    # Tool observations cut to make room; they stay text afterwards.
+    replaced_media: set[ObservationKey] = field(default_factory=set)
     # The last Main request with provider usage: its chain, local estimate and
     # the provider's actual input tokens. Lives only in this activation.
     measured_input: _MeasuredInput | None = None
@@ -1110,7 +1113,11 @@ class TurnExecution:
         """Replace old tool media observations in this outgoing request only."""
         frames, limit = self.runner._media_limits(self.runtime, self.tools)
         return carry_request_media(
-            request, max_frames=frames, max_bytes=limit, withheld=self.state.withheld_media
+            request,
+            max_frames=frames,
+            max_bytes=limit,
+            replaced=self.state.replaced_media,
+            withheld=self.state.withheld_media,
         )
 
     def _prepare_capacity(self, request: ChatRequest) -> PreparedModelInput:

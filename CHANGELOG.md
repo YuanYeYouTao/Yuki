@@ -1,5 +1,10 @@
 # 更新日志
 
+## 未发布
+
+- 看图多的任务不再每看一张就重建一次缓存。此前一次请求最多带 16 张图，第 17 张起每来一张就去掉最旧的一张，前面缓存过的内容每次都要按全价重算；生产上三个各看了二十多张图的子任务，未命中的输入里大部分来自这里。现在超限时一次放掉较旧的一半，到下次用满之前请求只在末尾增长；刚取得、模型还没看过的图不会为此被放掉。默认上限从 16 提到 32，放掉一半后还剩约 16 张，和以前能带的差不多。直连 Claude 最多 20 张，因为它在超过 20 张时拒绝单边大于 3000 像素的图。已有部署的 `.env` 写着 `VISION_MAX_FRAMES_PER_TURN=16` 的保持 16，建议改成 32 或删掉这一行。提示和工具声明不变，不增加模型请求，无需迁移。
+- A task that looks at many pictures no longer rebuilds its cache with every one. A request carried at most 16 images, and from the 17th on each new image removed the oldest one, so everything cached after it was billed in full again; in production this was most of the uncached input of three subtasks that viewed some two dozen images each. Exceeding the limit now removes the older half at once, and requests only grow at the end until it is full again. Images just obtained, which the model has not seen, are not removed for this. The default limit rises from 16 to 32, so the half that stays is about the 16 of before. A direct Claude connection carries at most 20, because above that Claude refuses any image with a side over 3,000 px. An existing `.env` with `VISION_MAX_FRAMES_PER_TURN=16` keeps 16; change it to 32 or delete the line. Prompts and tool declarations are unchanged, no model request is added and no migration is required.
+
 ## 4.2.0
 
 从 4.1.0 到本版的 [64 个 PR 与功能说明](docs/releases/v4.2.0.md) 涵盖一个模型 API 配全能力、原生看视频、ChatGPT 订阅、多任务与插话、按人授权 Agent、任务唤醒的缓存续接和夜间统一发布记忆。数据库升到 `0181`，设备协议仍为 5，升级前请阅读[升级指南](docs/upgrade-4.2.0.md)。

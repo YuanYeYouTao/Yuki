@@ -45,6 +45,7 @@ from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "test-results" / "computer-browser"
 LOOP = 30
+FRAMES = 16  # below the default, so that this loop reaches the limit
 TAKE_AT = 13  # the loop step (a click) at which the human takes the screen
 
 pytestmark = pytest.mark.skipif(
@@ -267,6 +268,7 @@ async def test_sandbox_computer_and_browser_drive_real_desktop_end_to_end(tmp_pa
     app = ApplicationContainer(
         make_settings(
             database.url,
+            vision_max_frames_per_turn=FRAMES,
             model_profiles_file=write_fake_profiles(tmp_path / "models.toml"),
             plugin_system_enabled=False,
             plugin_directory=tmp_path / "plugins",
@@ -520,7 +522,7 @@ async def test_sandbox_computer_and_browser_drive_real_desktop_end_to_end(tmp_pa
     assert manager_control_after(timeline) == "none"
     # M5: 30+ screenshots in one Work and no request carried more than the frame limit.
     assert len(frames) >= LOOP
-    assert max(item["images"] for item in requests) <= 16
+    assert max(item["images"] for item in requests) <= FRAMES
     replaced = [
         note
         for item in requests
@@ -528,7 +530,7 @@ async def test_sandbox_computer_and_browser_drive_real_desktop_end_to_end(tmp_pa
         if "未随本次请求发送" in note
     ]
     assert replaced and all("media_artifact_handle=" in note for note in replaced), replaced
-    assert max(item["images"] for item in requests) == 16
+    assert max(item["images"] for item in requests) == FRAMES
     # H1: Work steps project the new tools into their Desktop categories.
     assert {"computer", "browser"} <= {step["category"] for step in steps}
 

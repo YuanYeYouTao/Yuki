@@ -304,7 +304,8 @@ def hot_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "vision.max_frames_per_turn",
             "每轮视觉总帧数上限",
-            "一轮内静态图片、动态图片和视频采样合计允许发送的帧数。",
+            "一次请求里静态图片、动态图片和视频采样合计允许发送的帧数；"
+            "工具看过的旧图超限时一次放掉较旧的一半。",
             aliases=("视觉总帧数",),
             value_type="integer",
             scopes=_GGU,

@@ -46,7 +46,7 @@ class ToolArtifactRepository:
         max_artifact_bytes: int = 64 * 1024 * 1024,
         max_total_bytes: int = 512 * 1024 * 1024,
         max_media_bytes: int = 6_291_456,
-        max_media_frames: int = 16,
+        max_media_frames: int = 32,
     ) -> None:
         if retention_seconds <= 0 or max_media_bytes <= 0 or max_media_frames <= 0:
             raise ValueError("artifact retention must be positive")
