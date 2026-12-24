@@ -1,12 +1,12 @@
 # Yuki 使用与运维帮助
 
-本页跟随 Yuki **4.1.0**，Alembic head 为 `0174`，Plugin API 为 `9.0`。
+本页跟随 Yuki **4.2.0**，Alembic head 为 `0181`，Plugin API 为 `9.0`。
 人物、账号、空间与会话的关系见[当前架构](architecture/canonical-runtime.md)，
-版本迁移见 [4.1 升级指南](upgrade-4.1.0.md)。
+版本迁移见 [4.2 升级指南](upgrade-4.2.0.md)。
 
 ## 安装与启动
 
-用 [4.1.0 Release](https://github.com/YuanYeYouTao/Yuki/releases/tag/v4.1.0) 的 `install.sh`（Windows 为 `install.ps1`）安装：宿主只需 Docker 与 Compose，安装器配置角色和模型、选沙箱档位并启动全部服务，见 [README](../README.md#安装)。在原目录重新运行即升级；从 3.9 迁移见 [4.0 指南](upgrade-4.0.2.md)。
+用 [4.2.0 Release](https://github.com/YuanYeYouTao/Yuki/releases/tag/v4.2.0) 的 `install.sh`（Windows 为 `install.ps1`）安装：宿主只需 Docker 与 Compose，安装器配置角色和模型、选沙箱档位并启动全部服务，见[安装说明](install.md)。在原目录重新运行即升级；从 3.9 迁移见 [4.0 指南](upgrade-4.0.2.md)。
 
 源码开发先安装 Python 3.12、uv 和 C 编译器，Python 的 SQLite 须支持扩展加载；平台要求见 [README](../README.md#参与开发)。
 
@@ -125,7 +125,7 @@ compact 检查点、raw history、本轮资料、Prompt compiler、工具合同�
 
 ## 数据与升级
 
-4.1.0 发布时的 Alembic head 为 `0174`。检出源码的版本见[架构索引](architecture/README.md#版本与升级)。从 4.0.2 的 `0156` 升级共 18 步，涉及 QQ 官方 Bot、外部委派、模型计量、记忆、会话呈现与索引。使用本机连接器时请同时升级到设备协议 5，详见 [4.1 升级指南](upgrade-4.1.0.md)。
+4.2.0 发布时的 Alembic head 为 `0181`。检出源码的版本见[架构索引](architecture/README.md#版本与升级)。从 4.1.0 的 `0174` 升级共 7 步，设备协议仍为 5，详见 [4.2 升级指南](upgrade-4.2.0.md)。从 4.0.2 升级还要更新本机连接器和平台配置，见 [4.1 升级指南](upgrade-4.1.0.md)。
 
 历史 `0048` bridge 仍按数据库真实来源处理，不能通过手工 stamp 跳过。`0097` 退役 Genie 表前需保全原 Work、发送回执及被引用音频；这些材料不是可随意删除的缓存。
 
@@ -139,8 +139,7 @@ compact 检查点、raw history、本轮资料、Prompt compiler、工具合同�
 
 `0097` 与 `0102` 明确拒绝丢失事实的 downgrade，优先向前修补。换回旧镜像不会恢复已删事实；恢复历史
 快照也不能覆盖升级后新消息、文件和回执。不要手工 stamp revision 或只恢复主 DB。
-当前权限清退、旧执行核对、冷备、插件 API 更新及切换步骤见
-[4.1 升级指南](upgrade-4.1.0.md)。
+备份、切换和核对步骤见 [4.2 升级指南](upgrade-4.2.0.md)。
 
 ## 故障排查
 
@@ -185,4 +184,4 @@ historical 0048 bridge。pre-3.8 数据库不能通过关闭检查强行启动�
 
 ## 发布与版本
 
-当前版本见 [4.1.0 说明](releases/v4.1.0.md)。正式发布流程见 [版本化 Docker Release](operations/versioned-docker-release.md)：tag 流水线核对版本身份及 main 祖先关系，构建后验证镜像、部署包与 release smoke；PR 的 Quality 检查验证源码与测试。
+当前版本见 [4.2.0 说明](releases/v4.2.0.md)。正式发布流程见 [版本化 Docker Release](operations/versioned-docker-release.md)：tag 流水线核对版本身份及 main 祖先关系，构建后验证镜像、部署包与 release smoke；PR 的 Quality 检查验证源码与测试。

@@ -2,7 +2,7 @@
 # Install or upgrade a Yuki deployment with Docker Compose, including its sandbox.
 set -eu
 
-VERSION="4.1.0"
+VERSION="4.2.0"
 INSTALL_DIR=""
 PROFILE=""
 YES=false
