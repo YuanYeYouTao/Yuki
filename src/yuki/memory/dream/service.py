@@ -470,6 +470,16 @@ class DreamService:
             )
             assert stored is not None
             preview_id = stored[0]
+        # A memory the model invented says nothing about the others: only its action is dropped.
+        actions = tuple(a for a in output.actions if ref_map.keys() >= set(a.source_refs))
+        if len(actions) < len(output.actions):
+            logger.info(
+                "memory_dream_unknown_memory_dropped run_id=%s cluster_id=%d actions=%d",
+                run.public_id,
+                cluster.id,
+                len(output.actions) - len(actions),
+            )
+            output = output.model_copy(update={"actions": actions})
         operation_public_ids = tuple(str(uuid.uuid4()) for _ in output.actions)
         mutation_ids = tuple(str(uuid.uuid4()) for _ in output.actions)
         async with self._facts.repository.database.read_session() as reader:
@@ -559,7 +569,7 @@ class DreamService:
             await self._facts.schedule_embedding(fact_id)
         return calls, len(prepared), True
 
-    async def _commit_cluster_decision(  # noqa: C901
+    async def _commit_cluster_decision(
         self,
         *,
         run: DreamRun,
@@ -593,9 +603,7 @@ class DreamService:
                 raise RuntimeError("dream_cluster_stale")
             current_map[ref] = current
         for action_index, action in enumerate(output.actions, start=1):
-            sources = tuple(current_map[ref] for ref in action.source_refs if ref in current_map)
-            if len(sources) != len(action.source_refs):
-                raise ValueError("dream output referenced an unknown memory alias")
+            sources = tuple(current_map[ref] for ref in action.source_refs)
             if action.operation is DreamOperationType.RECOMPOSE:
                 referenced = {ref for item in action.outputs for ref in item.source_refs}
                 sources = tuple(current_map[ref] for ref in action.source_refs if ref in referenced)

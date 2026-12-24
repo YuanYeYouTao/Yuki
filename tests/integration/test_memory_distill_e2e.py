@@ -37,7 +37,12 @@ Failure cases, written before the implementation:
       or a chat turn still queues extraction work;
   D17 planning or building a request scans the whole fact table;
   D18 forgetting a person leaves their unread episodes, or what a paid output said about
-      them, behind.
+      them, behind;
+  D19 consolidation names a memory that was not in the request: the group's valid results
+      are lost, a second request is paid for, or the stored output fails again after every
+      restart;
+  D20 an unforeseen error in one group leaves it half open, so the night never ends, nothing
+      it wrote is published and no later night starts.
 
 Each case writes normalized JSON to ``test-results/memory-distill/<case>.json``;
 identical input gives byte-identical artifacts.
@@ -989,3 +994,109 @@ async def test_d18_forgetting_a_person_removes_queue_and_paid_output(scene):
     assert before == {"facts": 1, "paid_outputs": 1, "unread": 1} and unread
     assert after == {"facts": 0, "paid_outputs": 0, "unread": 0}
     _artifact(scene, "D18", {"before": before, "after": after})
+
+
+# ----------------------------------------------------------------------- D19 / D20
+TEAS = ["爱喝乌龙茶", "爱喝绿茶", "乌龙茶要热的"]
+RUNS = ["每天早上跑步", "坚持慢跑"]
+
+
+async def _two_groups(scene: DistillScene):
+    ids = {}
+    for content in (*TEAS, *RUNS):
+        event = await scene.event("private:A", "A", content)
+        ids[content] = await scene.fact(content, "A", content, evidence=(event,))
+    return ids, await _with_vectors(scene)
+
+
+def _with_invented_alias(request) -> str:
+    """Merges two of the three and keeps the last together with a memory that does not exist."""
+    rows = {row["content"]: row["ref"] for row in _refs(_payload(request))}
+    if TEAS[0] not in rows:
+        return _keep_all(request)
+    oolong, green, hot = (rows[content] for content in TEAS)
+    return json.dumps(
+        {
+            "actions": [
+                {"operation": "keep", "source_refs": [hot, "memory3_placeholder"]},
+                {"operation": "merge", "source_refs": [oolong, green], "anchor_ref": oolong},
+            ]
+        }
+    )
+
+
+async def test_d19_an_invented_alias_drops_only_its_own_action(scene, monkeypatch):
+    ids, dream = await _two_groups(scene)
+    scene.dream_responder = _with_invented_alias
+
+    # The process dies once the first output is stored, before anything is written.
+    async def killed(*_args: Any, **_kwargs: Any) -> Any:
+        raise asyncio.CancelledError
+
+    prepare_write = dream.service._facts.prepare_write
+    monkeypatch.setattr(dream.service._facts, "prepare_write", killed)
+    run = await dream.service.plan_incremental(scheduled_slot="d19-1")
+    with pytest.raises(asyncio.CancelledError):
+        await dream.worker._drain_active()
+    monkeypatch.setattr(dream.service._facts, "prepare_write", prepare_write)
+    await dream.repository.reset_processing_after_restart()
+    await dream.worker._drain_active()
+
+    finished = await dream.repository.get_run(run.public_id)
+    page = await dream.repository.run_page(run.public_id, page_size=50)
+    status = {fact["content"]: fact["status"] for fact in await _written(scene)}
+
+    assert finished.status.value == "completed"
+    assert finished.model_calls == len(scene.dream_requests) == 2
+    assert [(item.status.value, item.operation_count) for item in page.clusters] == [
+        ("completed", 1),
+        ("completed", 1),
+    ]
+    assert status == {
+        TEAS[0]: "active",
+        TEAS[1]: "superseded",
+        TEAS[2]: "active",
+        RUNS[0]: "active",
+        RUNS[1]: "active",
+    }
+    assert not await dream.repository.slot_unavailable("d19-2")
+    _artifact(scene, "D19", {"facts": status, "model_calls": 2, "groups": len(ids) - 3})
+
+
+async def test_d20_an_unforeseen_error_ends_with_its_own_group(scene, monkeypatch):
+    _ids, dream = await _two_groups(scene)
+    scene.dream_responder = _keep_all
+    prepare = dream.service._mutations.prepare_dream_evidence
+    failures = iter([KeyError("unforeseen")])
+
+    async def fails_once(*args: Any, **kwargs: Any) -> Any:
+        if (error := next(failures, None)) is not None:
+            raise error
+        return await prepare(*args, **kwargs)
+
+    monkeypatch.setattr(dream.service._mutations, "prepare_dream_evidence", fails_once)
+    first, page = await _night(scene, "d20-1", dream)
+    second, retried = await _night(scene, "d20-2", dream)
+
+    async with scene.database.read_session() as reader:
+        published = await reader.scalar(
+            text("SELECT published_at FROM memory_dream_runs WHERE public_id = :run"),
+            {"run": first.public_id},
+        )
+
+    assert first.status.value == "partial_failed" and published is not None
+    assert [(item.status.value, item.error_category) for item in page.clusters] == [
+        ("failed", "KeyError"),
+        ("completed", None),
+    ]
+    # Only the failed group is looked at again.
+    assert second.status.value == "completed"
+    assert [item.fact_ids for item in retried.clusters] == [page.clusters[0].fact_ids]
+    _artifact(
+        scene,
+        "D20",
+        {
+            "first_night": [item.status.value for item in page.clusters],
+            "second_night": [item.status.value for item in retried.clusters],
+        },
+    )
