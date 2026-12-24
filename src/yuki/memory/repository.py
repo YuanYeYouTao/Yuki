@@ -52,6 +52,7 @@ from yuki.memory.temporal_filter import strict_time_conditions
 from yuki.persistence.database import Database
 from yuki.persistence.models import (
     ChatEventModel,
+    MemoryDistillPendingModel,
     MemoryEvidenceModel,
     MemoryFactModel,
     MemoryFactRelationModel,
@@ -917,10 +918,29 @@ class MemoryFactRepository:
         )
         session.add(row)
         await session.flush()
+        if (
+            supersedes_id is None
+            and fact.kind is MemoryKind.EPISODE
+            and fact.visibility_type in {SelfMemoryVisibility.PRIVATE, SelfMemoryVisibility.GROUP}
+        ):
+            # Dream reads what happened in one conversation once, for lasting facts.
+            session.add(MemoryDistillPendingModel(fact_id=row.id))
         if "memory_evidence_counts" in session.info:
             session.info["memory_evidence_counts"][row.id] = 0
             session.info["memory_evidence_rows"][row.id] = ()
         return row
+
+    @staticmethod
+    async def carry_distill_pending(
+        old_fact_id: int, new_fact_id: int, *, session: AsyncSession
+    ) -> None:
+        """A corrected episode is still unread; its corrected text takes its place."""
+
+        await session.execute(
+            update(MemoryDistillPendingModel)
+            .where(MemoryDistillPendingModel.fact_id == old_fact_id)
+            .values(fact_id=new_fact_id)
+        )
 
     async def transition(
         self,

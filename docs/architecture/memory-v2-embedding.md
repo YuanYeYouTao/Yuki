@@ -4,7 +4,7 @@
 
 Embedding 是事实库的可选派生索引；`memory_facts`、真实证据和 canonical owner 仍是事实源。
 向量、profile 和任务可以重建，不引入第二套记忆所有权。
-没有 embedding 连接时，提取、自省、Dream、画像、常驻记忆与词法检索都照常运行，只少按意思匹配；Dream 改按文字分组，见 [Memory V2](memory-v2.md)。
+没有 embedding 连接时，自省、Dream、画像、常驻记忆与词法检索都照常运行，只少按意思匹配；Dream 改按文字分组，见 [Memory V2](memory-v2.md)。
 
 主 Agent 通过 `search_memory` 按需查询，不执行基于 embedding 的每轮自动预取；常驻记忆段是确定性渲染，不经过 embedding。
 授权 SQL 先筛选人物、群及可见 SELF，词法与向量候选在获准范围内全局排序并用 RRF 合并。

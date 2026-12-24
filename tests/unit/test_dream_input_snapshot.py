@@ -118,10 +118,10 @@ async def test_dream_rejects_hidden_input_even_when_readable_evidence_count_is_u
 
     monkeypatch.setattr(facts, "prepare_write", prepare_and_swap)
 
-    async def decide(payload, **_kwargs):
+    async def decide(_instruction, payload, _output_model, **_kwargs):
         nonlocal calls
         calls += 1
-        assert payload.memories[0].evidence[0].excerpt == original.excerpt
+        assert payload["memories"][0]["evidence"][0]["excerpt"] == original.excerpt
         if window == "model":
             await swap()
         return DreamOutput(
@@ -202,10 +202,10 @@ async def test_dream_saved_input_proof_reuses_preview_and_commits_actual_merge(
     )
     calls = 0
 
-    async def decide(payload, **_kwargs):
+    async def decide(_instruction, payload, _output_model, **_kwargs):
         nonlocal calls
         calls += 1
-        assert len(payload.memories) == 2
+        assert len(payload["memories"]) == 2
         return DreamOutput(
             actions=(
                 DreamAction(
@@ -214,12 +214,12 @@ async def test_dream_saved_input_proof_reuses_preview_and_commits_actual_merge(
                     anchor_ref="memory_1",
                 ),
             )
-        ), 1
+        )
 
     async def unexpected_decide(*_args, **_kwargs):
         raise AssertionError("a matching saved preview must not repeat the model")
 
-    monkeypatch.setattr(service, "_preview_decide", decide)
+    monkeypatch.setattr(service, "_run_model", decide)
     monkeypatch.setattr(service, "_decide", unexpected_decide)
     assert await dreams.start_run(run.public_id)
     cluster = await dreams.claim_next_cluster(run.public_id)

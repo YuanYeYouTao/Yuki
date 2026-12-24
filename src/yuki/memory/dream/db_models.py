@@ -56,6 +56,8 @@ class MemoryDreamRunModel(Base):
     rolled_back_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     published_state_event_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # NULL while a night still distils episodes; its consolidation is planned after that.
+    organize_planned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class MemoryDreamClusterModel(Base):
@@ -77,6 +79,7 @@ class MemoryDreamClusterModel(Base):
             "canonical_visibility_space_id IS NOT NULL))",
             name="ck_memory_dream_clusters_owner",
         ),
+        CheckConstraint("step IN ('distill','organize')", name="ck_memory_dream_clusters_step"),
         Index("ix_memory_dream_clusters_run_status", "run_id", "status", "id"),
         Index("ix_memory_dream_clusters_status_id", "status", "id"),
         Index(
@@ -135,6 +138,9 @@ class MemoryDreamClusterModel(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    step: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="organize", server_default="organize"
+    )
 
 
 class MemoryDreamOperationModel(Base):

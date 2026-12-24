@@ -1,8 +1,12 @@
-"""Drop the hourly fragment extraction and the history rebuild that was never used (#798).
+"""Distil facts from episodes nightly; drop the hourly extraction and the rebuild (#798).
 
 ``memory_jobs`` only queued events for the extraction; the events themselves stay in
 ``chat_events``, where self-reflection reads them. Stored overrides of the
 ``memory.rebuild_*`` settings go with the rebuild tables.
+
+``memory_distill_pending`` queues the episodes Dream still has to read for lasting facts.
+It starts empty, which is the starting point: episodes written before the upgrade are not
+read again. Existing Dream runs already planned their consolidation, so they are marked so.
 
 Frozen SQL only; this migration imports no runtime module. Downgrade recreates the
 dropped tables empty.
@@ -182,9 +186,23 @@ def upgrade() -> None:
     for table, _create, _indexes in reversed(_DROPPED):
         op.execute(f"DROP TABLE {table}")
     op.execute("DELETE FROM runtime_config_overrides WHERE config_key GLOB 'memory.rebuild_*'")
+    op.execute(
+        "CREATE TABLE memory_distill_pending (fact_id INTEGER NOT NULL, PRIMARY KEY (fact_id), "
+        "FOREIGN KEY(fact_id) REFERENCES memory_facts (id) ON DELETE CASCADE)"
+    )
+    op.execute("ALTER TABLE memory_dream_runs ADD COLUMN organize_planned_at DATETIME")
+    op.execute("UPDATE memory_dream_runs SET organize_planned_at = created_at")
+    op.execute(
+        "ALTER TABLE memory_dream_clusters ADD COLUMN step VARCHAR(16) DEFAULT 'organize' NOT NULL "
+        "CONSTRAINT ck_memory_dream_clusters_step CHECK (step IN ('distill','organize'))"
+    )
 
 
 def downgrade() -> None:
+    op.execute("DELETE FROM memory_dream_clusters WHERE step = 'distill'")
+    op.execute("ALTER TABLE memory_dream_clusters DROP COLUMN step")
+    op.execute("ALTER TABLE memory_dream_runs DROP COLUMN organize_planned_at")
+    op.execute("DROP TABLE memory_distill_pending")
     for _table, create, indexes in _DROPPED:
         op.execute(create)
         for statement in indexes:

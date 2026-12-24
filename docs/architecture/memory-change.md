@@ -13,8 +13,8 @@
 CREATE 不搜索同 key 的旧事实，不调用关系分类模型，不争议化、替换或淘汰已有事实。
 事实的 confidence、authority 和各条 evidence 的原始值保留，不经固定权重、权威等级或证据乘积重算。
 
-普通提取只创建 Person、PersonGroup、Group 事实；自省只以本批新证据创建 SELF 记忆和 Episode，
-模型输出不再携带旧 fact 操作或候选裁决。以下完整领域操作供命令、管理入口、Client API 与 Dream
+自省只以本批新证据创建 Episode，不写事实、偏好，也不携带旧 fact 操作或候选裁决。事实和偏好由 Main 当场写入，
+或由 Dream 每晚[从经历沉淀](memory-v2.md#从经历沉淀)：新的走 create，已有的走 correct。以下完整领域操作供命令、管理入口、Client API 与 Dream
 显式使用；收窄自省不删除共享操作、SELF 主体解析或原执行授权。
 
 Main 的[记忆工具](../../src/yuki/services/agent_tools.py)只暴露三项操作。`save_memory` 对应 create，
@@ -27,10 +27,10 @@ current_speaker、named_member、member_{id}、replied_message_author、candidat
 `self_<kind>`），只作检索标签。`save_memory(kind=episode)` 不带标题（`title` 为空，经历目录显示
 “（未命名经历）”，可由所有者 `yuki memory episodes set-title` 补写）；correct 与元数据新版本沿用原标题。
 `save_memory` 与 `edit_memory(action=correct)` 用可选的 `user_requested` 区分写入依据。
-仅当用户明确要求记住或纠正这一条时设为 true。省略或 false 表示 Yuki 自主整理，例如从用户发来的文件中提取资料。
+用户明确要求记住或纠正这一条，或当场定下长期规则、禁令、偏好要求时设为 true，不必说出“记住”二字。省略或 false 表示 Yuki 自主整理，例如从用户发来的文件中提取资料。
 写入依据不授予身份或权限，第三方、SELF、群和后台写入仍按真实来源判定。旧事实与旧回执不改写。
 写入后可立即查询，[常驻记忆](memory-v2.md#常驻记忆段)等到 Dream 发布。
-自动提取同样不让模型给 `category`，写入取 kind 的值。存量事实的 `category` 不改。
+Dream 沉淀的条目用同一规则生成标签。存量事实的 `category` 不改。
 restore、contest、merge、reassign、update_metadata、selector、
 expected_fact_state、valid_from／until、confidence、request_basis 不提供给模型。
 
@@ -60,7 +60,7 @@ checkpoint。新事实复制全部获准原证据，模型输入采样不裁剪�
 来源文本；展示姓名恢复不能改写历史来源后冒充原文。内部 event_id 和真实 tool receipt
 沿链传递，不用平台消息 ID 重建业务身份。
 
-已完成 target/owner/evidence 准备的变更直接构造有效事实，不再把同一资料转回提取 DTO 二次解析。
+已完成 target/owner/evidence 准备的变更直接构造有效事实，不再二次解析同一资料。
 已保存事实使用原 canonical owner，不按当前平台账号绑定重新归属；停用 Person、Space 或绑定不抹除既有事实的永久所有者。
 Dream 合成新事实保留原 owner 并取得新的事实 ID 与时间，不继承旧正文的审计时间；当前执行权限仍在实际调用处核验。
 SELF 的 kind、category 和 key 不设固定名称白名单。私聊资料传播到 global 仍执行已有隐私边界。
@@ -93,8 +93,7 @@ namespace 找到同一动作继续。事实变更及两类结果回执整体成�
 
 已保存的自省输出与来源仍匹配的 Dream preview 使用原 run、操作与回执收尾；
 每日或单 run 模型额度只在真实新 Provider 派发前检查。纯数据库收尾不会重买模型，
-也不因额度已满而拒绝原已付结果。普通提取 job 的完成写入排队后只核原 claim 并提交收尾，
-这不等于为未保存的提取输出新增了跨进程检查点。
+也不因额度已满而拒绝原已付结果。
 
 0102 只移除四个 single-active canonical key 索引。0101 的事实、历史表和回执原样升级；
 不清库，不为旧数据重新分配 owner，不恢复会破坏独立事实的唯一索引。

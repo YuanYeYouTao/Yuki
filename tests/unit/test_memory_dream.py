@@ -193,7 +193,7 @@ def _empty_dream_statistics() -> DreamPlanStatistics:
     )
 
 
-async def test_cluster_degree_updates_preserve_seed_ties_and_incremental_checkpoints():
+async def test_a_chain_of_similar_facts_is_split_into_its_closest_pairs():
     now = datetime(2026, 10, 12, tzinfo=UTC)
     vectors = ((1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0), (-1.0, 0.0))
     candidates = tuple(
@@ -232,8 +232,8 @@ async def test_cluster_degree_updates_preserve_seed_ties_and_incremental_checkpo
     assert tuple(tuple(item.fact.id for item in group) for group in clusters) == (
         (1, 2),
         (3, 4),
-        (5,),
     )
+    # 5 resembles 4, which is taken: it waits for the next plan instead of costing a request.
     assert not isolated
 
     async def checkpoints():
@@ -241,7 +241,7 @@ async def test_cluster_degree_updates_preserve_seed_ties_and_incremental_checkpo
 
     planner._repository = SimpleNamespace(checkpoint_map=checkpoints)
     changed_clusters, changed_isolated = await planner._clusters(loaded, incremental=True)
-    # Only the changed fact 5 seeds; it keeps its reviewed neighbour 4 (paired with 3 in full).
+    # Only pairs with the changed fact 5 count; it gets its reviewed neighbour 4.
     assert tuple(tuple(item.fact.id for item in group) for group in changed_clusters) == ((4, 5),)
     assert not changed_isolated
 

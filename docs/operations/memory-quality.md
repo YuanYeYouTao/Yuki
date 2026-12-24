@@ -4,7 +4,7 @@
 
 ```bash
 yuki memory audit --database-url <database-url>
-yuki memory stats --database-url <database-url> --hours 24   # 含按周的自动提取新增与当次任务口径条数、自省每 100 条消息经历数
+yuki memory stats --database-url <database-url> --hours 24   # 含按周的自动写入新增与当次任务口径条数、自省每 100 条消息经历数
 yuki memory hygiene scan --database-url <database-url>
 yuki memory hygiene apply <fingerprint> --database-url <database-url>
 yuki memory hygiene rebuild-fts <fingerprint> --database-url <database-url>
@@ -13,8 +13,8 @@ yuki memory hygiene rebuild-fts <fingerprint> --database-url <database-url>
 apply 和全量 FTS 重建是明确的维护动作；先查 scan，再核对原指纹和备份。不要通过清库、重置预算或重新调用模型掩盖已提交效果和历史缺链。
 
 自省和 Dream 的请求登记发生在实际 HTTP 派发前。payload 构造失败不产生请求计数，HTTP 重试逐次登记，累计请求账本不因重启重置。
-自省只从本批新事件和工具回执创建 SELF 资料，不加载全量旧事实或裁决 SELF 候选；
-Dream 沿既有正式记忆、证据和分区做整理。普通提取不再生产 SELF 候选，历史行和原检查点不自动清空、解隔离或重跑。
+自省只从本批新事件和工具回执写经历，不加载旧事实或裁决 SELF 候选；
+Dream 先从新经历沉淀事实和偏好，再沿既有正式记忆、证据和分区做整理。历史候选行和原检查点不自动清空、解隔离或重跑。
 额度只约束真实新派发：自省已有 ReflectionCheckpoint、Dream 已有来源指纹匹配的 ready preview 时，
 直接沿原 run 和原 mutation/operation 回执完成纯数据库收尾，满额不要求重新调用模型。
 未保存的输出不能由 usage 重建，来源失效或提交未决仍按真实事实处理。
@@ -29,11 +29,6 @@ Dream 模型以本簇的局部事实别名、正文、scope/visibility/kind、�
 
 维护只按事实的 valid_until 处理到期；不按来源、置信度、年龄或 scope 容量隐式遗忘。旧的归因、强化、Activation 和按相似度自动注入已退出。主 Agent 仍按[常驻记忆与经历目录](../architecture/memory-v2.md#常驻记忆段)装配资料。统计或健康检查不证明模型实际使用或自然聊天质量。
 
-普通提取任务按失败类别处理，不设次数阈值。传输、限流、鉴权等失败沿原 job 整批退避重排，保留累计 attempts 和错误。上游已回答但结果不可用（输出截断、结构不合法、安全或复述拦截）时，再买同一批只会得到同样结果：多条的批次在同次运行里对半拆开各自重提，单条以 `failed` 结束并记录类别（如 `StructuredTaskError:output_budget_exhausted`、`LLMInvalidResponseError`），不再自动重买；健康检查的 `failure_categories` 按类别计数（#764）。
-无事实结果正常完成；历史失败记录不因本次策略调整改写。
-完成阶段的可信 SQLite BUSY 只重备原数据库收尾，不重新执行刚完成的提取。
-普通提取未新增通用的跨进程模型输出检查点，不能把该收尾修复当作所有已付输出都可恢复。
-
 永久证据抽样删除服务及其新任务、配置和装配已退役；旧 compaction 表与历史回执继续可读。
 模型输入按预算抽取摘录不删除永久来源。显式隐私删除、失效事实的状态更新与未引用临时回执清理各沿原权限和引用规则处理。
 
@@ -47,7 +42,7 @@ Embedding 的可恢复失败按原任务重新领取，
 
 ## 常驻记忆核心集
 
-**模型调用与写入。** `resident select`、`episodes generate`、`episodes backfill-titles`、`profile generate` 和 `hygiene task-scoped scan` 均可能调用部署配置的真实模型。[CLI](../../src/yuki/cli.py) 使用共享数据库记录模型调用。生成计划与 `--dry-run` 不提交对应的记忆修改，仍可能产生费用。
+**模型调用与写入。** `resident select`、`episodes generate`、`episodes backfill-titles` 和 `profile generate` 均可能调用部署配置的真实模型。[CLI](../../src/yuki/cli.py) 使用共享数据库记录模型调用。生成计划与 `--dry-run` 不提交对应的记忆修改，仍可能产生费用。
 
 每轮 system 消息只自动携带已发布的常驻条目。新事实提交后可直接检索，Dream 收尾时再更新常驻段。
 迁移 `0181` 沿最后一次已完成或部分失败的 Dream 回填发布位置。未运行过 Dream 的库须等首次收尾，主请求才自动带入常驻记忆与经历目录；首次收尾在 Bot 启动后随即进行，不需要 embedding。
@@ -177,41 +172,35 @@ yuki memory profile status
   处理时不同或当前版本还没有话题）、各群名单行与每份画像的版本号、当前版本来源、锁定、上次尝试时间与签名是否最新。
   作废次数不入库，看 `memory_profile_rejected` 日志。
 
-## 提取收紧与当次任务指令清理
+## 每晚的沉淀与整理
 
-[实时提取](../../src/yuki/memory/event_extractor.py)使用 `memory-v2-extraction-v8` / schema 8，按批使用 `BATCH_EXTRACTION_INSTRUCTION`，要求当次任务指令
-不提取、同一批同义只出一条，提取输出不带 `category`，写入时 `category` 取 kind（fact / preference / episode），
-经历的 `title` 照常给出。合同不影响主 Agent
-提示词、恢复哈希与工具清单，存量事实的 `category` 不改。
+合同见[每晚的 Dream](../architecture/memory-v2.md#每晚的-dream)。一晚的请求上限是
+`MEMORY_DREAM_MAX_MODEL_CALLS_PER_RUN`（默认 24），沉淀和整理共用簇名额
+`MEMORY_DREAM_MAX_CLUSTERS_PER_RUN`（默认 24），常驻核心集、画像与经历比较另计。
 
-Dream 每次运行的簇上限 `MEMORY_DREAM_MAX_CLUSTERS_PER_RUN` 默认 24，与调用预算
-`MEMORY_DREAM_MAX_MODEL_CALLS_PER_RUN` 相同（每簇至少一次调用），P1 挑选步骤另计。积压看
-`DreamHealth.unreviewed_facts`：active / 争议、且没有 checkpoint 或 checkpoint 签名已变的事实数。
-需要更快消化时可临时调高这两个配置几天再改回。
+- `DreamHealth.undistilled_episodes`：还没沉淀过的经历数。连续几晚只增不减，说明会话数超过了名额，或同一会话一直失败。
+- `DreamHealth.unreviewed_facts`：active / 争议、且没有 checkpoint 或 checkpoint 签名已变的事实数。
+  需要更快消化时可临时调高上面两个配置几天再改回，请求也相应变多。
+- 日志 `memory_dream_distill_dropped` 只有运行、簇、序号与原因：`subject_did_not_say_it` 是引用里没有本人的话，
+  `memory_locked` 是想改锁定的条目，`unknown_evidence`、`unknown_memory` 是引用了不存在的别名。
+- 沉淀结果是普通的 Dream 操作，沿原有的运行与操作回滚命令撤销。
 
-存量清理用同一条提取规则分类，所有者审阅计划后才失效，可撤销；不按时间、重要度或使用次数选：
+升级到 `0182` 后的第一晚没有积压：只处理升级后写下的经历。
+
+## 按计划清理事实
+
+由计划文件指定要失效的事实，所有者审阅后执行，可撤销，不调用模型：
 
 ```bash
-yuki memory hygiene task-scoped scan --output plan.json [--limit N]
 yuki memory hygiene task-scoped show --plan plan.json [--content]   # --content 只在部署环境内使用
 yuki memory hygiene task-scoped apply --plan plan.json
 yuki memory hygiene task-scoped revert --plan plan.json
 ```
 
-- `scan` 不改事实。候选是 active、`source_type=automatic`、非经历、Person / PersonGroup / Group、
-  `authority` 不是 explicit 的事实，按 fact ID 升序每批 40 条交给 `memory_dream` 模型路由（CLI 进程内
-  装配，与 `resident select` 相同；结构化输出只引用 `item_N` 别名）。明确事实、SELF 事实与经历不进候选。
-  计划文件只有被判为当次任务指令的 fact ID、Dream `fact_signature` 与扫描时间，没有正文；日志只有 ID 与计数。
-  每批在读会话里读完再调模型，不持有写事务。
-- 所有者可直接删掉计划里不想失效的条目；`apply` 只认文件里的 ID。任一条已不 active 或签名变了，
-  整批拒绝（退出码 1，列出变化的 fact ID），需要重新 `scan`；全部一致时逐条以
+- 计划文件只有 fact ID、Dream `fact_signature` 与生成时间，没有正文；日志只有 ID 与计数。
+- `apply` 只认文件里的 ID。任一条已不 active 或签名变了，
+  整批拒绝（退出码 1，列出变化的 fact ID），需要重新生成计划；全部一致时逐条以
   `administrator_invalidated` 失效，每条一个短写事务，写时再核一次签名。预检后发生变化的条目列入 `skipped`，不回滚已处理项。执行后核对 `rejected`、`invalidated` 与 `skipped`，不能单凭退出码断定全部生效。
 - `revert` 只恢复计划里仍以 `administrator_invalidated` 失效的事实；用户撤回等其他原因失效的不动。
   单条也可用管理入口的 `restore_fact`。
 - 被清理的事实若在常驻核心集里，下一轮渲染自然不再出现。
-
-当前合同的离线重放（不写库，调用生产提取模型）：
-`python scripts/replay_extraction_tightening.py --source <sqlite-file> --events sets.json --self-name <角色名> --output replay.json`。
-源库只读打开并备份到临时文件，结果只有事件 ID、claim 条数、kind 与正则口径计数。
-
-当前合同见 [Memory](../architecture/memory-v2.md)与[来源审计](../architecture/memory-v2-quality.md)。

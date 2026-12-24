@@ -63,7 +63,7 @@ _SEGMENT_LINE = re.compile(
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _SELECTION_ALIAS = re.compile(r"\b(kept|new|pinned)_\d+\b")
 _DREAM_REF = re.compile(r"\bmemory_\d+\b")
-_ISO = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?([+-]\d{2}:?\d{2}|Z)?")
+_ISO = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?([+-]\d{2}:?\d{2}|Z)?")
 
 _RELATION = {
     MemoryAuthority.EXPLICIT: MemoryEvidenceRelation.EXPLICIT_COMMAND,
@@ -139,6 +139,8 @@ class ResidentScene:
         self.dream_responder: Callable[[Any], Any] | None = None
         self.selection_requests: list[Any] = []
         self.dream_requests: list[Any] = []
+        self.distill_responder: Callable[[Any], Any] | None = None
+        self.distill_requests: list[Any] = []
         self._sequence = 0
 
     # ------------------------------------------------------------------ setup
@@ -205,6 +207,11 @@ class ResidentScene:
     def _respond(self, request):
         """Route background model tasks to their scripts; everything else is Main."""
         text = request_text(request)
+        if '"new_episodes"' in text:
+            self.distill_requests.append(request)
+            if self.distill_responder is None:
+                return json.dumps({"memories": []})
+            return self.distill_responder(request)
         if _SELECTION_ALIAS.search(text) and self.selection_responder is not None:
             self.selection_requests.append(request)
             return self.selection_responder(request)

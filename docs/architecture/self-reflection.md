@@ -15,9 +15,9 @@ source 与 visibility 分别核验；原事件、工具回执及执行身份始�
 新事件按原 Person/Space 查找已有扫描状态。历史 `conversation_key_hash` 继续连接原 run 与
 未完成窗口，不能用今天重算的 hash 判断状态是否存在，也不为修复扫描而重写历史 hash 或回执。
 
-自省只根据本批新事件、实际工具回执、共享核心人格及必要衔接上下文创建新的 SELF 资料与经历。
+自省只根据本批新事件、实际工具回执、共享核心人格及必要衔接上下文写新的经历，不写事实、偏好或习惯。
 不加载已有 SELF facts、旧 Episode 或 pending candidate，也不承担旧事实维护。
-去重、合并、重组和冲突整理由 Dream 处理。Main 可按 fact ID 纠正或失效。恢复等操作查[变更合同](memory-change.md#创建与指定事实变更)及对应管理入口。
+长期的习惯、偏好和事实由 Dream 每晚[从这些经历沉淀](memory-v2.md#从经历沉淀)，去重、合并、重组和冲突整理也由 Dream 处理。Main 可按 fact ID 纠正或失效。恢复等操作查[变更合同](memory-change.md#创建与指定事实变更)及对应管理入口。
 
 ## 结构化生成
 
@@ -26,16 +26,18 @@ source 与 visibility 分别核验；原事件、工具回执及执行身份始�
 复用通用 Provider 格式转换和原有请求预算；见[模型供应商合同](model-providers.md)。
 
 返回值通过 Pydantic、引用、范围、所有权与 mutation 校验。源证据必须来自输入中提供的
-真实事件或工具回执；同一 proposal 选择的多个来源都会保存，不只使用第一条。
+真实事件或工具回执；同一条经历选择的多个来源都会保存，不只使用第一条。
 引用按该输入的实际事件渲染或证据正文核验，包含已持久化的语音转写；人物名片和 ID 展示不会改写原凭据。
 Provider 明确报告输出截断时返回
 `output_budget_exhausted`，不凭 token 数达到配置值推断失败，不自动加预算。
 类别名称、importance、confidence 与解释文案
 不再构成后台价值准入门槛，不要求 subject_basis、retention 或 source_style 分类。
 
-自省指令允许稳定且不含具体人物隐私的 SELF 内容使用 global。以私聊事件为来源时，[变更服务](../../src/yuki/memory/mutation/service.py)只允许 `self_preference`、`self_reflection`、`self_principle` 三种 category 进入 global。私聊的 `self_fact` 保留在原范围。[自省写入](../../src/yuki/memory/self_reflection/service.py)的 Episode 使用当前场景范围。
+[自省写入](../../src/yuki/memory/self_reflection/service.py)的 Episode 使用当前场景范围，不产生 global 内容。
 
-新输出只有待创建的 `proposals` 与按 `passages` 组织的 `episodes`，后端直接复用 CREATE。
+新输出只有按 `passages` 组织的 `episodes`，后端直接复用 CREATE。指令要求经历里写清是谁说了什么：
+长期要求、计划、近况、设备与关系都写进正文，并引用原消息，Dream 靠这些引用沉淀。
+`0182` 之前保存的检查点可能带 `proposals`：恢复时不再写入，其经历照常收尾，已提交的部分按原回执处理，不重新请求模型。
 每条 episode 在[输出结构](../../src/yuki/memory/self_reflection/models.py)中须有 `title` 字段，供[经历目录](memory-v2.md#经历目录)使用。标题一句、不超过 20 字、不写日期是生成指引，字段类型为字符串，没有长度校验。
 同一段活动只写一条 episode：一局游戏、一次讨论、一次排查、一次闲聊各算一条，中间的回合、插话和阶段不拆开；
 本批里互不相干的几段活动才分成几条，只是 `context_events` 里已开始活动的继续且没有新结果或转折时不另写。
@@ -44,16 +46,14 @@ Provider 明确报告输出截断时返回
 `yuki memory stats` 的 `self_reflection_by_week` 按周给出已完成聊天批次的每 100 条已处理消息经历数、
 一批写 3 条以上与一条未写的批次数，只记录、不设门槛；指令改动的漏记核查用
 `scripts/replay_self_reflection_one_episode.py` 在部署环境内离线重放（不写库）。
-模型不再选择 operation、旧 fact 引用或候选裁决；没有内容时两个列表均可为空，正常推进本批水位。
-`context_events` 仅帮助理解，不进入新事实的来源映射；每条新记录仍须引用本批实际展示的事件或工具回执。
-普通提取只生成 Person、PersonGroup、Group 新事实，已退出 SELF 候选生产与裁决链，
-不会把用户对 Yuki 的评价绕成长期待裁决队列，也不会由普通 Worker 直接写 SELF。
+模型不再选择 operation、旧 fact 引用或候选裁决；没有内容时列表可为空，正常推进本批水位。
+`context_events` 仅帮助理解，不进入来源映射；每条新记录仍须引用本批实际展示的事件或工具回执。
 
 ## 调度与恢复
 
 只在配置时段或人工 cycle 开始工作；失败批次不再由每五分钟轮询另造 retry cycle。
 前台会话活跃时等待持续静默，默认 300 秒；已有 quiet 配置沿主模型运行时生效。
-提取、Dream 等后台记忆调用不算前台：不抢占在途自省，也不重新开始静默计时；
+Dream 等后台记忆调用不算前台：不抢占在途自省，也不重新开始静默计时；
 它们占用非前台名额，在途期间自省不开始新请求。
 等待不持 reader/writer，worker 关闭会取消等待。Provider 被前台抢占后结束本 cycle，
 原 run、请求账本、付费检查点与逐项结果保留，后续合法 cycle 继续原批次。
@@ -81,7 +81,7 @@ mutation 的正常拒绝、重复与 no_change 是已处理终态；实际数据
 未预期代码错误保留失败记录。恢复不重复调用已完成模型，也不重复执行已提交操作。
 保存的 ReflectionCheckpoint 先按原引用与来源核验，再完成尚未提交的 mutation；
 每日额度只限制新的实际 HTTP 请求，额度耗尽不封住原检查点的纯数据库收尾。
-原输出未持久化时不能由请求计数还原，也不能将其他提取任务描述成已有相同的输出检查点。
+原输出未持久化时不能由请求计数还原。
 
 新 ReflectionCheckpoint 只保存输出、真实 event/tool 映射及完成计数，不重复保存输入 payload、
 衔接 context、旧事实或候选列表。历史原件不迁成新输出：原纯 CREATE 与不产生变更的 noop/defer 可沿原位置读取，
@@ -134,7 +134,7 @@ tool_receipt_id 非空索引；原 receipt、run 和证据仍是唯一事实来�
 
 可选 `<yuki-state>` 是主 SELF 的内部状态自报，在可见正文发送前剥离；不会生成
 聊天记录或充当其他人意图的证据。自省仍依实际事件、工具尝试和回执做判断，不能把
-自报、proposal 或模型说“做过了”当作操作成功证明。
+自报或模型说“做过了”当作操作成功证明。
 
 ## 管理与健康
 

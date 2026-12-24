@@ -41,8 +41,8 @@ ChatGPT 订阅路线只收文字、图片和文件，不要给它声明 `video_i
 主 Agent、插件、自动化、记忆、媒体与 Work 共用原执行层，不按消息内容自动选择模型。
 每个用途还可显式配置一条有序备用链，仅在执行器判定原请求未受理、且无私有续接状态时使用，见[显式备用链](#显式备用链)。
 部署向导可选择主模型供应商和协议；多个 Profile 可分别配置 endpoint、密钥环境变量和任务路由。
-任务路由只有 `chat_agent`、`memory_extraction`、`memory_self_reflection`、`memory_dream`、
-`plugin_agent_session`。已删除的 `conversation_compaction` 与无调用方的 `utility_structured`
+任务路由只有 `chat_agent`、`memory_self_reflection`、`memory_dream`、
+`plugin_agent_session`。已删除的 `conversation_compaction`、`memory_extraction` 与 `utility_structured`
 在旧 TOML 中的路由和备用链读取时跳过并警告，管理 API 下次保存即从文件移除。
 默认示例仍是 DeepSeek，不会自动覆盖部署中的 `.env`、模型路由或人格提示词。
 部署文件统一为 `webui-config/model_profiles.toml`，API Key sidecar 与它同目录；旧部署

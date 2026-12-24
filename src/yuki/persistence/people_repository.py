@@ -63,7 +63,10 @@ from yuki.identity.person_state import (
     set_canonical_person_enabled,
     set_canonical_space_flags,
 )
-from yuki.memory.dream.db_models import MemoryDreamClusterModel
+from yuki.memory.dream.db_models import (
+    MemoryDreamClusterModel,
+    MemoryDreamClusterPreviewModel,
+)
 from yuki.model_runtime.db_models import ModelInvocationModel
 from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.history_search import prepare_terms
@@ -1484,6 +1487,22 @@ class PeopleRepository:
             MemoryDreamClusterModel.canonical_visibility_person_id.in_(person_ids),
         )
         await session.execute(delete(MemoryDreamClusterModel).where(person_dream))
+        # A group's distilled output names each person it wrote about.
+        await session.execute(
+            delete(MemoryDreamClusterPreviewModel).where(
+                MemoryDreamClusterPreviewModel.cluster_id.in_(
+                    select(MemoryDreamClusterModel.id).where(
+                        MemoryDreamClusterModel.step == "distill"
+                    )
+                ),
+                or_(
+                    *(
+                        func.instr(MemoryDreamClusterPreviewModel.proposal_json, person_id) > 0
+                        for person_id in person_ids
+                    )
+                ),
+            )
+        )
         erased_receipts = select(MemoryToolReceiptModel.id).where(
             or_(
                 MemoryToolReceiptModel.canonical_person_id.in_(person_ids),

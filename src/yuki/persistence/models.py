@@ -1366,6 +1366,20 @@ class MemoryEmbeddingProfileModel(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class MemoryDistillPendingModel(Base):
+    """Episodes Dream has not yet read for lasting facts and preferences.
+
+    Only episodes written since 0182 are ever queued; a new version takes the place of
+    the one it corrects.
+    """
+
+    __tablename__ = "memory_distill_pending"
+
+    fact_id: Mapped[int] = mapped_column(
+        ForeignKey("memory_facts.id", ondelete="CASCADE"), primary_key=True, autoincrement=False
+    )
+
+
 class MemoryEmbeddingModel(Base):
     """Foreign-key owner of a profile-scoped Vec1 vector with this original id."""
 

@@ -229,13 +229,14 @@ async def test_connecting_embeddings_later_does_not_review_again(scene):
     """N6."""
     for name, text in (
         ("coffee", "喜欢喝冰美式"),
-        ("sport", "周三晚上打羽毛球"),
+        ("coffee-again", "下午常喝冰美式"),
         ("laptop", "电脑是二手的"),
     ):
         await scene.fact(name, "A", text)
     await _poll(scene.dream().worker)
     reviewed = len(scene.offered)
-    assert reviewed == 3
+    # Nothing resembles the laptop: it is reviewed without a request.
+    assert scene.offered == [["下午常喝冰美式", "喜欢喝冰美式"]]
     _repository, _service, with_vectors = await _scheduled_dream(scene, _OrthogonalEmbedding())
     _shanghai(7, 5, 30)
     await _poll(with_vectors)

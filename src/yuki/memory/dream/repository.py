@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from sqlalchemy import Table, delete, func, or_, select, update
+from pydantic import BaseModel
+from sqlalchemy import Select, Table, delete, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,12 +36,12 @@ from yuki.memory.dream.models import (
     DreamOperationStatus,
     DreamOperationSummary,
     DreamOperationType,
-    DreamOutput,
     DreamPlanStatistics,
     DreamRun,
     DreamRunMode,
     DreamRunPage,
     DreamRunStatus,
+    DreamStep,
 )
 from yuki.memory.dream.planning import (
     DreamClusterSpec,
@@ -58,6 +59,7 @@ from yuki.memory.repository import MemoryFactRepository
 from yuki.persistence.database import Database
 from yuki.persistence.models import (
     ChatEventModel,
+    MemoryDistillPendingModel,
     MemoryEmbeddingModel,
     MemoryEpisodeIndexModel,
     MemoryEvidenceModel,
@@ -423,7 +425,7 @@ class DreamRepository:
             clusters, tuple(rows), person_roots=await self.person_roots(tuple(rows))
         )
 
-    async def create_run(  # noqa: C901, PLR0912
+    async def create_run(
         self,
         *,
         mode: DreamRunMode,
@@ -432,8 +434,12 @@ class DreamRepository:
         snapshot_max_fact_id: int,
         actor_user_id: str | None,
         scheduled_slot: str | None,
+        organize_planned: bool = True,
+        reviewed: tuple[tuple[int, str], ...] = (),
         session: AsyncSession | None = None,
     ) -> DreamRun:
+        """Create one run and its clusters. ``organize_planned=False`` leaves a night's
+        consolidation to :meth:`plan_organize`; ``reviewed`` facts need no cluster."""
         if clusters and not isinstance(clusters[0], PreparedDreamCluster):
             if session is not None:
                 raise ValueError("Dream plan must be prepared before opening a writer")
@@ -441,89 +447,17 @@ class DreamRepository:
         else:
             prepared = cast(tuple[PreparedDreamCluster, ...], clusters)
 
-        sources: dict[int, PreparedDreamFact] = {}
-        for cluster in prepared:
-            if (
-                tuple(fact.id for fact in cluster.facts) != cluster.spec[4]
-                or any(optional_dream_owner_from_facts((fact,)) is None for fact in cluster.facts)
-                or any(fact.kind != cluster.spec[3] for fact in cluster.facts)
-            ):
-                raise ValueError("incomplete_dream_owner")
-            for fact in cluster.facts:
-                if sources.setdefault(fact.id, fact) != fact:
-                    raise ValueError("dream_plan_source_changed")
-        identities = tuple(sorted(sources))
+        sources = self._plan_sources(prepared)
         statistics_json = statistics.model_dump_json()
         prepared_statistics = DreamPlanStatistics.model_validate_json(statistics_json)
-        encoded_fact_ids = tuple(json.dumps(cluster.spec[4]) for cluster in prepared)
         now = datetime.now(UTC)
-        public_id = str(uuid.uuid4())
-        prepared_values = []
-        for cluster, fact_ids_json in zip(prepared, encoded_fact_ids, strict=True):
-            key, partition, bot, kind, _fact_ids, fingerprint = cluster.spec
-            subject_person, subject_space, visibility_person, visibility_space = cluster.owner
-            prepared_values.append(
-                dict(
-                    cluster_key=key,
-                    partition_key=partition,
-                    bot_user_id=bot,
-                    canonical_subject_person_id=subject_person,
-                    canonical_subject_space_id=subject_space,
-                    canonical_visibility_person_id=visibility_person,
-                    canonical_visibility_space_id=visibility_space,
-                    kind=kind,
-                    status=DreamClusterStatus.PENDING.value,
-                    fact_ids_json=fact_ids_json,
-                    fingerprint=fingerprint,
-                    attempts=0,
-                    model_calls=0,
-                    operation_count=0,
-                    error_category=None,
-                    created_at=now,
-                    updated_at=now,
-                    completed_at=None,
-                )
-            )
+        values = self._cluster_values(prepared, now=now)
         async with optional_session(self.database, session, write=True) as active:
-            current = {}
-            for offset in range(0, len(identities), 512):
-                rows = (
-                    await active.execute(self._plan_source_query(identities[offset : offset + 512]))
-                ).all()
-                current.update({row.id: PreparedDreamFact.from_fact(row) for row in rows})
-            if current != sources:
-                raise ValueError("dream_plan_source_changed")
-            ownership = []
-            for cluster in prepared:
-                for fact in cluster.facts:
-                    if (fact.canonical_subject_space_id, fact.canonical_visibility_space_id) != (
-                        cluster.owner[1],
-                        cluster.owner[3],
-                    ):
-                        raise ValueError("incomplete_dream_owner")
-                    for left, right in (
-                        (fact.canonical_subject_person_id, cluster.owner[0]),
-                        (fact.canonical_visibility_person_id, cluster.owner[2]),
-                    ):
-                        if left is None or right is None:
-                            if left != right:
-                                raise ValueError("incomplete_dream_owner")
-                        elif left != right:
-                            ownership.append((left, right))
-            if ownership:
-                roots = await current_person_ids(
-                    active, (value for pair in ownership for value in pair)
-                )
-                if any(
-                    left not in roots or roots[left] != roots.get(right)
-                    for left, right in ownership
-                ):
-                    raise ValueError("dream_plan_source_changed")
-
+            await self._check_plan_sources(prepared, sources, session=active)
             # Keep a failed bulk INSERT out of the caller's surrounding transaction.
             async with active.begin_nested():
                 row = MemoryDreamRunModel(
-                    public_id=public_id,
+                    public_id=str(uuid.uuid4()),
                     mode=mode.value,
                     status=DreamRunStatus.PLANNED.value
                     if mode is DreamRunMode.FULL
@@ -543,16 +477,249 @@ class DreamRepository:
                     completed_at=None,
                     cancelled_at=None,
                     rolled_back_at=None,
+                    organize_planned_at=now if organize_planned else None,
                 )
                 active.add(row)
                 await active.flush()
-                values = [{**value, "run_id": row.id} for value in prepared_values]
-                for offset in range(0, len(values), 256):
-                    await active.execute(
-                        insert(cast(Table, MemoryDreamClusterModel.__table__)),
-                        values[offset : offset + 256],
-                    )
+                await self._insert_clusters(row.id, values, session=active)
+                await self._review(reviewed, now=now, session=active)
                 return self._run(row, statistics=prepared_statistics)
+
+    async def plan_organize(
+        self,
+        public_id: str,
+        *,
+        statistics: DreamPlanStatistics,
+        clusters: tuple[PreparedDreamCluster, ...],
+        reviewed: tuple[tuple[int, str], ...],
+        snapshot_max_fact_id: int,
+    ) -> bool:
+        """Add the consolidation of a night whose episodes are done, once."""
+
+        sources = self._plan_sources(clusters)
+        now = datetime.now(UTC)
+        values = self._cluster_values(clusters, now=now)
+        async with self.database.immediate_session() as session:
+            run = await session.scalar(
+                select(MemoryDreamRunModel).where(
+                    MemoryDreamRunModel.public_id == public_id,
+                    MemoryDreamRunModel.status == DreamRunStatus.RUNNING.value,
+                    MemoryDreamRunModel.organize_planned_at.is_(None),
+                )
+            )
+            if run is None:
+                return False
+            await self._check_plan_sources(clusters, sources, session=session)
+            spent = DreamPlanStatistics.model_validate_json(run.statistics_json)
+            run.statistics_json = statistics.model_copy(
+                update={
+                    "budget_deferred_clusters": spent.budget_deferred_clusters,
+                    "distill_clusters": spent.distill_clusters,
+                    "estimated_model_calls": (
+                        statistics.estimated_model_calls + spent.distill_clusters
+                    ),
+                }
+            ).model_dump_json()
+            run.snapshot_max_fact_id = snapshot_max_fact_id
+            run.snapshot_created_at = run.organize_planned_at = run.updated_at = now
+            await session.flush()
+            await self._insert_clusters(run.id, values, session=session)
+            await self._review(reviewed, now=now, session=session)
+        return True
+
+    @staticmethod
+    def _plan_sources(prepared: tuple[PreparedDreamCluster, ...]) -> dict[int, PreparedDreamFact]:
+        sources: dict[int, PreparedDreamFact] = {}
+        for cluster in prepared:
+            if (
+                tuple(fact.id for fact in cluster.facts) != cluster.spec[4]
+                or any(optional_dream_owner_from_facts((fact,)) is None for fact in cluster.facts)
+                or any(fact.kind != cluster.spec[3] for fact in cluster.facts)
+            ):
+                raise ValueError("incomplete_dream_owner")
+            for fact in cluster.facts:
+                if sources.setdefault(fact.id, fact) != fact:
+                    raise ValueError("dream_plan_source_changed")
+        return sources
+
+    async def _check_plan_sources(  # noqa: C901
+        self,
+        prepared: tuple[PreparedDreamCluster, ...],
+        sources: dict[int, PreparedDreamFact],
+        *,
+        session: AsyncSession,
+    ) -> None:
+        identities = tuple(sorted(sources))
+        current = {}
+        for offset in range(0, len(identities), 512):
+            rows = (
+                await session.execute(self._plan_source_query(identities[offset : offset + 512]))
+            ).all()
+            current.update({row.id: PreparedDreamFact.from_fact(row) for row in rows})
+        if current != sources:
+            raise ValueError("dream_plan_source_changed")
+        ownership = []
+        for cluster in prepared:
+            for fact in cluster.facts:
+                if (fact.canonical_subject_space_id, fact.canonical_visibility_space_id) != (
+                    cluster.owner[1],
+                    cluster.owner[3],
+                ):
+                    raise ValueError("incomplete_dream_owner")
+                for left, right in (
+                    (fact.canonical_subject_person_id, cluster.owner[0]),
+                    (fact.canonical_visibility_person_id, cluster.owner[2]),
+                ):
+                    if left is None or right is None:
+                        if left != right:
+                            raise ValueError("incomplete_dream_owner")
+                    elif left != right:
+                        ownership.append((left, right))
+        if ownership:
+            roots = await current_person_ids(
+                session, (value for pair in ownership for value in pair)
+            )
+            if any(
+                left not in roots or roots[left] != roots.get(right) for left, right in ownership
+            ):
+                raise ValueError("dream_plan_source_changed")
+
+    @staticmethod
+    def _cluster_values(
+        prepared: tuple[PreparedDreamCluster, ...], *, now: datetime
+    ) -> list[dict[str, Any]]:
+        values = []
+        for cluster in prepared:
+            key, partition, bot, kind, fact_ids, fingerprint = cluster.spec
+            subject_person, subject_space, visibility_person, visibility_space = cluster.owner
+            values.append(
+                dict(
+                    step=cluster.step.value,
+                    cluster_key=key,
+                    partition_key=partition,
+                    bot_user_id=bot,
+                    canonical_subject_person_id=subject_person,
+                    canonical_subject_space_id=subject_space,
+                    canonical_visibility_person_id=visibility_person,
+                    canonical_visibility_space_id=visibility_space,
+                    kind=kind,
+                    status=DreamClusterStatus.PENDING.value,
+                    fact_ids_json=json.dumps(fact_ids),
+                    fingerprint=fingerprint,
+                    attempts=0,
+                    model_calls=0,
+                    operation_count=0,
+                    error_category=None,
+                    created_at=now,
+                    updated_at=now,
+                    completed_at=None,
+                )
+            )
+        return values
+
+    @staticmethod
+    async def _insert_clusters(
+        run_id: int, values: list[dict[str, Any]], *, session: AsyncSession
+    ) -> None:
+        rows = [{**value, "run_id": run_id} for value in values]
+        for offset in range(0, len(rows), 256):
+            await session.execute(
+                insert(cast(Table, MemoryDreamClusterModel.__table__)),
+                rows[offset : offset + 256],
+            )
+
+    async def _review(
+        self, facts: tuple[tuple[int, str], ...], *, now: datetime, session: AsyncSession
+    ) -> None:
+        await self._upsert_checkpoints(
+            tuple((identity, signature, None) for identity, signature in facts),
+            checked_at=now,
+            session=session,
+        )
+
+    # ------------------------------------------------------- episodes still to distil
+    async def pending_episodes(self) -> tuple[tuple[MemoryFact, ...], ...]:
+        """Undistilled episodes per conversation, the conversation that waited longest first."""
+
+        async with self.database.read_session() as session:
+            facts = await self.pending_facts(None, session=session)
+            roots = await current_person_ids(
+                session,
+                (
+                    fact.canonical_visibility_person_id
+                    for fact in facts
+                    if fact.canonical_visibility_person_id is not None
+                ),
+            )
+        conversations: dict[tuple[str | None, str | None], list[MemoryFact]] = {}
+        for fact in facts:
+            person = fact.canonical_visibility_person_id
+            conversations.setdefault(
+                (roots[person] if person else None, fact.canonical_visibility_space_id), []
+            ).append(fact)
+        return tuple(tuple(items) for items in conversations.values())
+
+    async def pending_facts(
+        self, fact_ids: tuple[int, ...] | None, *, session: AsyncSession
+    ) -> tuple[MemoryFact, ...]:
+        """Queued episodes nobody retracted, oldest first; all of them without ``fact_ids``."""
+
+        statement = self._pending_ids()
+        if fact_ids is not None:
+            statement = statement.where(MemoryDistillPendingModel.fact_id.in_(fact_ids))
+        ids = tuple(await session.scalars(statement))
+        facts = await self._facts.get_facts(ids, session=session)
+        return tuple(sorted(facts, key=lambda fact: fact.id))
+
+    @staticmethod
+    def _pending_ids() -> Select[tuple[int]]:
+        return (
+            select(MemoryDistillPendingModel.fact_id)
+            .join(MemoryFactModel, MemoryFactModel.id == MemoryDistillPendingModel.fact_id)
+            .where(
+                MemoryFactModel.status != MemoryStatus.INVALIDATED.value,
+                MemoryFactModel.review_state != "quarantined",
+            )
+        )
+
+    @staticmethod
+    async def close_pending(fact_ids: tuple[int, ...], *, session: AsyncSession) -> None:
+        """Take read episodes off the queue; one that changed meanwhile stops the write."""
+
+        result = await session.execute(
+            delete(MemoryDistillPendingModel).where(MemoryDistillPendingModel.fact_id.in_(fact_ids))
+        )
+        if cast(CursorResult[Any], result).rowcount != len(fact_ids):
+            raise RuntimeError("dream_cluster_stale")
+
+    async def load_vectors(
+        self,
+        fact_ids: tuple[int, ...],
+        *,
+        profile_id: int | None,
+        dimensions: int,
+        session: AsyncSession,
+    ) -> dict[int, EmbeddingVector]:
+        """The stored vectors of these facts; empty without an embedding connection."""
+
+        found: dict[int, EmbeddingVector] = {}
+        if profile_id is None:
+            return found
+        vectors = vector_table(profile_id)
+        for offset in range(0, len(fact_ids), 512):
+            rows = await session.execute(
+                select(MemoryEmbeddingModel.fact_id, vectors.c.vector)
+                .join(vectors, vectors.c.rowid == MemoryEmbeddingModel.id)
+                .where(
+                    MemoryEmbeddingModel.profile_id == profile_id,
+                    MemoryEmbeddingModel.fact_id.in_(fact_ids[offset : offset + 512]),
+                )
+            )
+            for fact_id, blob in rows:
+                found[int(fact_id)] = self._codec.decode_normalized(
+                    bytes(blob), dimensions=dimensions
+                )
+        return found
 
     async def checkpoint_fact(
         self,
@@ -1181,7 +1348,7 @@ class DreamRepository:
         *,
         cluster_id: int,
         source_fingerprint: str,
-        proposal: DreamOutput,
+        proposal: BaseModel,
         model_calls: int,
         source_characters: int,
         output_characters: int,
@@ -1217,13 +1384,14 @@ class DreamRepository:
             )
         return public_id
 
-    async def ready_preview(
+    async def ready_preview[Proposal: BaseModel](
         self,
+        proposal_type: type[Proposal],
         *,
         cluster_id: int,
         source_fingerprint: str,
         public_id: str | None = None,
-    ) -> tuple[int, str, DreamOutput] | None:
+    ) -> tuple[int, str, Proposal] | None:
         """Return the exact ready proposal, marking incompatible snapshots stale."""
 
         async with self.database.read_session() as reader:
@@ -1259,7 +1427,7 @@ class DreamRepository:
             ):
                 stale.append(row.id)
                 continue
-            selected = row.id, row.public_id, DreamOutput.model_validate_json(row.proposal_json)
+            selected = row.id, row.public_id, proposal_type.model_validate_json(row.proposal_json)
             break
         if stale:
             async with self.database.immediate_session() as writer:
@@ -1370,6 +1538,12 @@ class DreamRepository:
                 .limit(1)
             )
             unreviewed = await self._unreviewed_facts(session)
+            undistilled = int(
+                await session.scalar(
+                    select(func.count()).select_from(self._pending_ids().subquery())
+                )
+                or 0
+            )
         return DreamHealth(
             enabled=enabled,
             running=active is not None,
@@ -1396,6 +1570,7 @@ class DreamRepository:
                 compaction_latest.error_category if compaction_latest is not None else None
             ),
             unreviewed_facts=unreviewed,
+            undistilled_episodes=undistilled,
         )
 
     async def committed_operation_ids(self, run_public_id: str) -> tuple[str, ...]:
@@ -1469,6 +1644,7 @@ class DreamRepository:
             statistics=statistics
             if statistics is not None
             else DreamPlanStatistics.model_validate_json(row.statistics_json),
+            organize_planned=row.organize_planned_at is not None,
             model_calls=row.model_calls,
             completed_clusters=row.completed_clusters,
             failed_clusters=row.failed_clusters,
@@ -1490,6 +1666,7 @@ class DreamRepository:
             partition_key=row.partition_key,
             bot_user_id=row.bot_user_id,
             kind=row.kind,
+            step=DreamStep(row.step),
             status=DreamClusterStatus(row.status),
             fact_ids=tuple(int(item) for item in json.loads(row.fact_ids_json)),
             fingerprint=row.fingerprint,

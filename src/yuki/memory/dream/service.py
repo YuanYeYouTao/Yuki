@@ -12,11 +12,14 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
+from yuki.memory.dream.distill import DISTILL_INSTRUCTION, EpisodeDistiller
 from yuki.memory.dream.models import (
+    DistillOutput,
     DreamAction,
     DreamCluster,
     DreamClusterPreview,
@@ -28,6 +31,8 @@ from yuki.memory.dream.models import (
     DreamPlanStatistics,
     DreamRun,
     DreamRunMode,
+    DreamStep,
+    PaidDistillation,
 )
 from yuki.memory.dream.planning import PreparedDreamCluster, prepare_clusters_from_facts
 from yuki.memory.dream.repository import (
@@ -70,7 +75,8 @@ _INSTRUCTION = """\
 不是追求记忆条数越少越好，也不是把输入改写成完整聊天日志。
 
 先比较全部输入，再为需要处理的来源选择操作：
-- merge：一条只是另一条的重复、缩写、子集或近义改写，没有值得单独保留的新内容。
+- merge：一条只是另一条的重复、缩写、子集或近义改写，没有值得单独保留的新内容。只有 anchor
+  那条的正文留下，所以 anchor 取正文更完整的一条，一样完整时取记录更早的。
 - synthesize：多条确属同一个稳定事实、偏好或经历的互补表达，输出合成后的 content。
 - recompose：材料中有多个能够独立回忆和召回的中心事实或事件，或碎片需要重新分组；可以拆分
   混合记忆、合并碎片或重新分组，通过 outputs 给出最终记忆。memory_N 是来源容器，同一条若含
@@ -79,6 +85,7 @@ _INSTRUCTION = """\
 - contest：evidence 冲突且暂时无法判断。
 - resolve：已有争议且证据足以确定可信锚点。
 后来重提、回忆或复述一件已有记忆的经历，是那条原记忆的重复：merge 到原条，anchor 取记录更早的那条。
+重提时说出了原条没有的内容，就改用 synthesize 写全，时间仍算原来那次。
 同一天、同一群、相同参与者或前后相邻，都不能单独证明属于同一件事。Dream 不必修改每个候选，
 也不必覆盖全部输入；未处理的来源保持原样，留给后续整理。
 
@@ -104,6 +111,7 @@ class PreparedDreamPlan:
     statistics: DreamPlanStatistics
     clusters: tuple[PreparedDreamCluster, ...]
     snapshot_max_fact_id: int
+    reviewed: tuple[tuple[int, str], ...] = ()
 
 
 async def _load_candidates(
@@ -170,6 +178,21 @@ async def plan_full_core(
     )
 
 
+def _closest_pairs(
+    neighbors: dict[int, dict[int, float]], changed: set[int]
+) -> list[tuple[float, int, int]]:
+    """Every similar pair with a changed fact in it once, the closest first."""
+    return sorted(
+        (
+            (similarity, left, right)
+            for left, adjacent in neighbors.items()
+            for right, similarity in adjacent.items()
+            if left < right and not changed.isdisjoint((left, right))
+        ),
+        key=lambda pair: (-pair[0], pair[1], pair[2]),
+    )
+
+
 class DreamService:
     def __init__(
         self,
@@ -190,6 +213,13 @@ class DreamService:
         self._structured = StructuredTaskRunner(models)
         self._concurrency = concurrency
         self._codec = Float32VectorCodec()
+        self._distiller = EpisodeDistiller(
+            settings=settings,
+            repository=repository,
+            facts=facts,
+            mutations=mutations,
+            embeddings=embeddings,
+        )
 
     async def rollback_operation(self, public_id: str) -> bool:
         mutation_id = str(uuid.uuid4())
@@ -234,36 +264,113 @@ class DreamService:
         )
 
     async def plan_incremental(self, *, scheduled_slot: str) -> DreamRun:
+        """Plan one night: its new episodes first, or its consolidation when there are none."""
+
+        limit = self._settings.memory_dream_max_clusters_per_run
+        pending = await self._repository.pending_episodes()
+        if not pending:
+            plan = await self._organize_plan(limit)
+            return await self._repository.create_run(
+                mode=DreamRunMode.INCREMENTAL,
+                statistics=plan.statistics,
+                clusters=plan.clusters,
+                reviewed=plan.reviewed,
+                snapshot_max_fact_id=plan.snapshot_max_fact_id,
+                actor_user_id=None,
+                scheduled_slot=scheduled_slot,
+            )
+        episodes = tuple(fact for facts in pending[:limit] for fact in facts)
+        return await self._repository.create_run(
+            mode=DreamRunMode.INCREMENTAL,
+            statistics=DreamPlanStatistics(
+                eligible_facts=0,
+                ready_facts=0,
+                missing_embeddings=0,
+                ambiguous_bot_facts=0,
+                partitions=0,
+                candidate_clusters=0,
+                isolated_facts=0,
+                estimated_model_calls=len(pending[:limit]),
+                distill_clusters=len(pending[:limit]),
+            ),
+            clusters=prepare_clusters_from_facts(
+                tuple(self._distill_cluster(facts) for facts in pending[:limit]),
+                episodes,
+                person_roots=await self._repository.person_roots(episodes),
+                step=DreamStep.DISTILL,
+            ),
+            snapshot_max_fact_id=max(fact.id for fact in episodes),
+            actor_user_id=None,
+            scheduled_slot=scheduled_slot,
+            organize_planned=False,
+        )
+
+    async def plan_organize(self, run: DreamRun) -> bool:
+        """Add the consolidation to a night that is done with its episodes; False if it has it."""
+
+        if run.organize_planned:
+            return False
+        if self._embeddings.jobs is not None and self._embeddings.worker is not None:
+            # What the episodes just added takes part as soon as it has a vector.
+            await self._embeddings.jobs.reconcile()
+            while await self._embeddings.worker.process_once():
+                pass
+        plan = await self._organize_plan(
+            self._settings.memory_dream_max_clusters_per_run - run.statistics.distill_clusters
+        )
+        return await self._repository.plan_organize(
+            run.public_id,
+            statistics=plan.statistics,
+            clusters=plan.clusters,
+            reviewed=plan.reviewed,
+            snapshot_max_fact_id=plan.snapshot_max_fact_id,
+        )
+
+    async def _organize_plan(self, limit: int) -> PreparedDreamPlan:
+        """The most similar new or changed facts, those already tried without effect last."""
+
         loaded = await _load_candidates(self._repository, self._embeddings)
         clusters, isolated = await self._clusters(loaded, incremental=True)
         attempted = await self._repository.attempted_fingerprints()
-        unique = {self._candidate_cluster_fingerprint(items): items for items in clusters}
-        clusters = tuple(
-            unique[key]
-            for key in sorted(
-                unique,
-                key=lambda key: (
-                    key in attempted,
-                    attempted[key].isoformat() if key in attempted else "",
-                    tuple(item.fact.id for item in unique[key]),
-                ),
-            )
-        )
-        clusters = clusters[: self._settings.memory_dream_max_clusters_per_run]
-        statistics = self._statistics(loaded, clusters=clusters, isolated=isolated)
-        return await self._repository.create_run(
-            mode=DreamRunMode.INCREMENTAL,
-            statistics=statistics,
-            clusters=prepare_clusters_from_facts(
+
+        def last_tried(items: tuple[DreamCandidate, ...]) -> str:
+            tried = attempted.get(self._candidate_cluster_fingerprint(items))
+            return tried.isoformat() if tried is not None else ""
+
+        clusters = tuple(sorted(clusters, key=last_tried))[:limit]
+        facts = tuple(item.fact for group in clusters for item in group)
+        return PreparedDreamPlan(
+            self._statistics(loaded, clusters=clusters, isolated=isolated),
+            prepare_clusters_from_facts(
                 self._stored_clusters(clusters),
-                tuple(item.fact for group in clusters for item in group),
-                person_roots=await self._repository.person_roots(
-                    tuple(item.fact for group in clusters for item in group)
-                ),
+                facts,
+                person_roots=await self._repository.person_roots(facts),
             ),
-            snapshot_max_fact_id=max((item.fact.id for item in loaded.candidates), default=0),
-            actor_user_id=None,
-            scheduled_slot=scheduled_slot,
+            max((item.fact.id for item in loaded.candidates), default=0),
+            tuple((item.fact.id, item.signature) for item in isolated),
+        )
+
+    @staticmethod
+    def _distill_cluster(
+        episodes: tuple[MemoryFact, ...],
+    ) -> tuple[str, str, str, str, tuple[int, ...], str]:
+        """The stored form of one conversation's unread episodes."""
+
+        conversation = (
+            episodes[0].canonical_visibility_person_id or episodes[0].canonical_visibility_space_id
+        )
+        partition = hashlib.sha256(f"distill:{conversation}".encode()).hexdigest()
+        fingerprint = hashlib.sha256(
+            f"distill:{':'.join(fact_signature(fact) for fact in episodes)}".encode()
+        ).hexdigest()
+        key = hashlib.sha256(f"{partition}:{fingerprint}".encode()).hexdigest()
+        return (
+            key,
+            partition,
+            "self",
+            "episode",
+            tuple(fact.id for fact in episodes),
+            fingerprint,
         )
 
     async def preview_cluster(self, run_public_id: str, cluster_id: int) -> DreamClusterPreview:
@@ -273,6 +380,8 @@ class DreamService:
         cluster = await self._repository.cluster_for_run(run_public_id, cluster_id)
         if run is None or cluster is None:
             raise ValueError("没有找到该 Dream 候选簇")
+        if cluster.step is DreamStep.DISTILL:
+            raise ValueError("沉淀经历的簇没有预览")
         facts = await self._repository.cluster_facts(cluster)
         current_fingerprint = self._cluster_fingerprint(facts) if facts else ""
         if current_fingerprint != cluster.fingerprint:
@@ -280,9 +389,17 @@ class DreamService:
         if len(facts) != len(cluster.fact_ids) or current_fingerprint != cluster.fingerprint:
             raise RuntimeError("Dream 候选簇快照已经变化，请重新 plan")
         payload, _ref_map, input_fingerprint = await self._input(facts)
-        output, calls = await self._preview_decide(
-            payload,
-            self_memory=facts[0].scope_type.value == "self",
+        calls = 0
+
+        async def count() -> None:
+            nonlocal calls
+            calls += 1
+
+        output = await self._run_model(
+            self._instruction(self_memory=facts[0].scope_type.value == "self"),
+            self._structured_input(payload),
+            DreamOutput,
+            before_dispatch=count,
         )
         source_characters = sum(len(fact.content) for fact in facts)
         output_characters = self._output_characters(output)
@@ -312,6 +429,8 @@ class DreamService:
     ) -> tuple[int, int, bool]:
         """Return actual model calls, operation count, and whether the snapshot stayed valid."""
 
+        if cluster.step is DreamStep.DISTILL:
+            return await self._distill(run, cluster)
         facts = await self._repository.cluster_facts(cluster)
         current_fingerprint = self._cluster_fingerprint(facts) if facts else ""
         if len(facts) != len(cluster.fact_ids) or current_fingerprint != cluster.fingerprint:
@@ -319,6 +438,7 @@ class DreamService:
             return 0, 0, False
         payload, ref_map, input_fingerprint = await self._input(facts)
         ready_preview = await self._repository.ready_preview(
+            DreamOutput,
             cluster_id=cluster.id,
             source_fingerprint=input_fingerprint,
         )
@@ -328,8 +448,9 @@ class DreamService:
             calls = 0
         else:
             output, calls = await self._decide(
-                payload,
-                self_memory=facts[0].scope_type.value == "self",
+                self._instruction(self_memory=facts[0].scope_type.value == "self"),
+                self._structured_input(payload),
+                DreamOutput,
                 run=run,
                 cluster=cluster,
             )
@@ -342,6 +463,7 @@ class DreamService:
                 output_characters=self._output_characters(output),
             )
             stored = await self._repository.ready_preview(
+                DreamOutput,
                 cluster_id=cluster.id,
                 source_fingerprint=input_fingerprint,
                 public_id=preview_public_id,
@@ -396,6 +518,46 @@ class DreamService:
         for fact_id in embedding_ids:
             await self._facts.schedule_embedding(fact_id)
         return calls, operation_count, True
+
+    async def _distill(self, run: DreamRun, cluster: DreamCluster) -> tuple[int, int, bool]:
+        """Read one conversation's episodes; a paid output is stored before it is written."""
+
+        calls = 0
+        ready = await self._repository.ready_preview(
+            PaidDistillation, cluster_id=cluster.id, source_fingerprint=cluster.fingerprint
+        )
+        if ready is None:
+            payload, refs = await self._distiller.input(cluster)
+            if payload is None:
+                async with self._repository.database.immediate_session() as writer:
+                    await self._repository.close_pending(refs.episode_ids, session=writer)
+                return 0, 0, True
+            output, calls = await self._decide(
+                DISTILL_INSTRUCTION, payload, DistillOutput, run=run, cluster=cluster
+            )
+            public_id = await self._repository.save_preview(
+                cluster_id=cluster.id,
+                source_fingerprint=cluster.fingerprint,
+                proposal=PaidDistillation(output=output, refs=refs),
+                model_calls=calls,
+                source_characters=sum(len(row["content"]) for row in payload["new_episodes"]),
+                output_characters=sum(len(item.content) for item in output.memories),
+            )
+            ready = await self._repository.ready_preview(
+                PaidDistillation,
+                cluster_id=cluster.id,
+                source_fingerprint=cluster.fingerprint,
+                public_id=public_id,
+            )
+            assert ready is not None
+        preview_id, _public_id, paid = ready
+        prepared = await self._distiller.prepare(run, cluster, paid)
+        if prepared is None:
+            await self._repository.stale_previews(cluster.id)
+            return calls, 0, False
+        for fact_id in await self._distiller.commit(cluster, paid, prepared, preview_id=preview_id):
+            await self._facts.schedule_embedding(fact_id)
+        return calls, len(prepared), True
 
     async def _commit_cluster_decision(  # noqa: C901
         self,
@@ -550,71 +712,59 @@ class DreamService:
                     neighbors[right.fact.id][left.fact.id] = similarity
         return neighbors
 
-    def _cluster_candidates(  # noqa: C901
+    def _cluster_candidates(
         self,
         loaded: DreamCandidateLoad,
         *,
         checkpoints: dict[int, str],
         incremental: bool,
     ) -> tuple[tuple[tuple[DreamCandidate, ...], ...], tuple[DreamCandidate, ...]]:
-        changed = {
-            item.fact.id
-            for item in loaded.candidates
-            if not incremental or checkpoints.get(item.fact.id) != item.signature
-        }
+        """Groups of similar facts with something new in them, the most similar first.
+
+        Also returns the new facts nothing resembles: there is nothing to consolidate. A new
+        fact whose neighbours all went into closer groups waits for the next plan.
+        """
         partitions: dict[tuple[object, ...], list[DreamCandidate]] = defaultdict(list)
         for candidate in loaded.candidates:
             partitions[candidate.partition_identity].append(candidate)
-        clusters: list[tuple[DreamCandidate, ...]] = []
-        clustered_ids: set[int] = set()
+        clusters: list[tuple[float, tuple[DreamCandidate, ...]]] = []
+        isolated: list[DreamCandidate] = []
         for partition in sorted(partitions, key=repr):
             rows = sorted(partitions[partition], key=lambda item: item.fact.id)
-            pending = changed.intersection(item.fact.id for item in rows)
-            if not pending:
+            changed = {
+                item.fact.id
+                for item in rows
+                if not incremental or checkpoints.get(item.fact.id) != item.signature
+            }
+            if not changed:
                 continue
             by_id = {item.fact.id: item for item in rows}
             neighbors = self._neighbors(rows)
-            degrees = {identity: len(adjacent) for identity, adjacent in neighbors.items()}
-            remaining = set(by_id)
-            while pending:
-                seed = max(
-                    pending,
-                    key=lambda fact_id: (degrees[fact_id], -fact_id),
-                )
-                if degrees[seed] == 0:
-                    for identity in sorted(pending):
-                        clusters.append((by_id[identity],))
-                        clustered_ids.add(identity)
-                    break
-                group = [seed]
-                remaining.remove(seed)
-                candidates = sorted(
-                    remaining.intersection(neighbors[seed]),
-                    key=lambda fact_id: (
-                        -neighbors[seed][fact_id],
-                        fact_id,
-                    ),
-                )
-                for candidate_id in candidates:
-                    if len(group) >= self._settings.memory_dream_max_cluster_size:
-                        break
-                    if all(member in neighbors[candidate_id] for member in group):
-                        group.append(candidate_id)
-                        remaining.remove(candidate_id)
-                pending.difference_update(group)
-                for removed_id in group:
-                    for fact_id in remaining.intersection(neighbors[removed_id]):
-                        degrees[fact_id] -= 1
-                ids = tuple(sorted(group))
-                clusters.append(tuple(by_id[fact_id] for fact_id in ids))
-                clustered_ids.update(ids)
-        isolated = tuple(
-            item
-            for item in loaded.candidates
-            if item.fact.id in changed and item.fact.id not in clustered_ids
-        )
-        clusters.sort(key=lambda items: tuple(item.fact.id for item in items))
-        return tuple(clusters), isolated
+            isolated.extend(by_id[item] for item in sorted(changed) if not neighbors[item])
+            free = set(by_id)
+            for similarity, left, right in _closest_pairs(neighbors, changed):
+                if not free.issuperset((left, right)):
+                    continue
+                group = self._complete_link(left, right, neighbors, free)
+                free.difference_update(group)
+                clusters.append((similarity, tuple(by_id[identity] for identity in group)))
+        clusters.sort(key=lambda item: (-item[0], tuple(row.fact.id for row in item[1])))
+        return tuple(items for _, items in clusters), tuple(isolated)
+
+    def _complete_link(
+        self, left: int, right: int, neighbors: dict[int, dict[int, float]], free: set[int]
+    ) -> tuple[int, ...]:
+        """The pair and the free facts closest to it that resemble every member, by ID."""
+        group = [left, right]
+        for identity in sorted(
+            free.intersection(neighbors[left], neighbors[right]),
+            key=lambda fact_id: (-neighbors[left][fact_id] - neighbors[right][fact_id], fact_id),
+        ):
+            if len(group) >= self._settings.memory_dream_max_cluster_size:
+                break
+            if all(member in neighbors[identity] for member in group):
+                group.append(identity)
+        return tuple(sorted(group))
 
     def _stored_clusters(
         self,
@@ -813,15 +963,15 @@ class DreamService:
         middle = ordered[1:-1]
         return (ordered[0], *middle[-(limit - 2) :], ordered[-1])
 
-    async def _decide(
+    async def _decide[Output: BaseModel](
         self,
-        payload: DreamInput,
+        instruction: str,
+        payload: dict[str, Any],
+        output_model: type[Output],
         *,
-        self_memory: bool,
         run: DreamRun,
         cluster: DreamCluster,
-    ) -> tuple[DreamOutput, int]:
-        instruction = self._instruction(self_memory=self_memory, payload=payload)
+    ) -> tuple[Output, int]:
         calls = 0
 
         async def reserve() -> None:
@@ -830,26 +980,10 @@ class DreamService:
                 raise DreamBudgetExhausted("memory_dream_model_call_budget_exhausted")
             calls += 1
 
-        result = await self._run_model(instruction, payload, before_dispatch=reserve)
+        result = await self._run_model(instruction, payload, output_model, before_dispatch=reserve)
         return result, calls
 
-    async def _preview_decide(
-        self,
-        payload: DreamInput,
-        *,
-        self_memory: bool,
-    ) -> tuple[DreamOutput, int]:
-        instruction = self._instruction(self_memory=self_memory, payload=payload)
-        calls = 0
-
-        async def count() -> None:
-            nonlocal calls
-            calls += 1
-
-        result = await self._run_model(instruction, payload, before_dispatch=count)
-        return result, calls
-
-    def _instruction(self, *, self_memory: bool, payload: DreamInput) -> str:
+    def _instruction(self, *, self_memory: bool) -> str:
         instruction = _INSTRUCTION
         if self_memory:
             instruction += (
@@ -883,13 +1017,14 @@ class DreamService:
             maximum=self._settings.memory_dream_max_model_calls_per_run,
         )
 
-    async def _run_model(
+    async def _run_model[Output: BaseModel](
         self,
         instruction: str,
-        payload: DreamInput,
+        payload: dict[str, Any],
+        output_model: type[Output],
         *,
         before_dispatch: Callable[[], Awaitable[None]],
-    ) -> DreamOutput:
+    ) -> Output:
         token = before_provider_request.set(before_dispatch)
         try:
             return await self._concurrency.run_llm(
@@ -897,8 +1032,8 @@ class DreamService:
                 lambda: self._structured.run(
                     task=ModelTask.MEMORY_DREAM,
                     instruction=instruction,
-                    structured_input=self._structured_input(payload),
-                    output_model=DreamOutput,
+                    structured_input=payload,
+                    output_model=output_model,
                     temperature=0.1,
                     max_output_tokens=self._settings.memory_dream_max_output_tokens,
                     validation_retries=1,
@@ -933,6 +1068,9 @@ class DreamService:
         )
         if explicit:
             return explicit[0]
-        if action.operation is DreamOperationType.RESOLVE and action.anchor_ref is not None:
+        if (
+            action.operation in {DreamOperationType.MERGE, DreamOperationType.RESOLVE}
+            and action.anchor_ref is not None
+        ):
             return ref_map[action.anchor_ref]
         return self._mutations.select_dream_anchor(sources)

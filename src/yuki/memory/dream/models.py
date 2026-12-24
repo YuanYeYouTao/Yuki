@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -24,6 +25,13 @@ class DreamRunStatus(StrEnum):
     CANCELLED = "cancelled"
     ROLLING_BACK = "rolling_back"
     ROLLED_BACK = "rolled_back"
+
+
+class DreamStep(StrEnum):
+    """What one request of a night does with its cluster."""
+
+    DISTILL = "distill"  # read one conversation's new episodes for lasting facts
+    ORGANIZE = "organize"  # consolidate similar facts of one owner
 
 
 class DreamClusterStatus(StrEnum):
@@ -160,6 +168,46 @@ class DreamOutput(_DreamModel):
         return self
 
 
+class DistilledMemory(_DreamModel):
+    model_config = ConfigDict(extra="ignore", frozen=True)
+    subject: str = Field(description="person_N、group 或 self。")
+    kind: Literal["fact", "preference"]
+    content: str = Field(min_length=1)
+    evidence: tuple[str, ...] = Field(default=(), description="直接说明这件事的 event_N。")
+    updates: str | None = Field(default=None, description="要更新的 memory_N；新写一条时省略。")
+    this_group_only: bool = False
+    importance: int = Field(default=3, ge=1, le=5)
+
+
+class DistillOutput(_DreamModel):
+    model_config = ConfigDict(extra="ignore", frozen=True)
+    memories: tuple[DistilledMemory, ...] = ()
+
+
+class DistillTarget(_DreamModel):
+    """One remembered fact as the request showed it."""
+
+    fact_id: int
+    signature: str
+    subject: str
+
+
+class DistillRefs(_DreamModel):
+    """The episodes of one request and what its aliases mean."""
+
+    episode_ids: tuple[int, ...]
+    events: dict[str, int] = Field(default_factory=dict)
+    people: dict[str, str] = Field(default_factory=dict)
+    memories: dict[str, DistillTarget] = Field(default_factory=dict)
+
+
+class PaidDistillation(_DreamModel):
+    """One paid output, stored with its aliases so that a restart can still write it."""
+
+    output: DistillOutput
+    refs: DistillRefs
+
+
 class DreamPlanStatistics(_DreamModel):
     eligible_facts: int = Field(ge=0)
     ready_facts: int = Field(ge=0)
@@ -170,6 +218,7 @@ class DreamPlanStatistics(_DreamModel):
     isolated_facts: int = Field(ge=0)
     estimated_model_calls: int = Field(ge=0)
     budget_deferred_clusters: int = Field(default=0, ge=0)
+    distill_clusters: int = Field(default=0, ge=0)
 
 
 class DreamRun(_DreamModel):
@@ -180,6 +229,7 @@ class DreamRun(_DreamModel):
     snapshot_max_fact_id: int = Field(ge=0)
     snapshot_created_at: datetime
     statistics: DreamPlanStatistics
+    organize_planned: bool = True
     model_calls: int = Field(ge=0)
     completed_clusters: int = Field(ge=0)
     failed_clusters: int = Field(ge=0)
@@ -213,6 +263,7 @@ class DreamCluster(_DreamModel):
     partition_key: str
     bot_user_id: str
     kind: str
+    step: DreamStep = DreamStep.ORGANIZE
     status: DreamClusterStatus
     fact_ids: tuple[int, ...] = Field(min_length=1)
     fingerprint: str
@@ -278,6 +329,11 @@ class DreamHealth(_DreamModel):
             "Active or contested facts without a Dream checkpoint, or whose checkpoint "
             "signature changed (the incremental plan's definition of changed)."
         ),
+    )
+    undistilled_episodes: int = Field(
+        default=0,
+        ge=0,
+        description="Episodes not yet read for lasting facts and preferences.",
     )
 
     resident_pending_owners: int = Field(

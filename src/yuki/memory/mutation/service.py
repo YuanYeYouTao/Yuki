@@ -137,7 +137,7 @@ class PreparedDreamRollback:
     operation: MemoryDreamOperationModel
     cluster: MemoryDreamClusterModel
     sources: tuple[MemoryDreamOperationSourceModel, ...]
-    current_sources: dict[int, MemoryFact]
+    current_facts: dict[int, MemoryFact]
     output_ids: tuple[int, ...]
     affected_ids: tuple[int, ...]
     added_evidence: tuple[int, ...]
@@ -766,14 +766,14 @@ class MemoryMutationService:
                 )
             ).all()
         )
-        if not source_rows or any(row.after_signature is None for row in source_rows):
+        if any(row.after_signature is None for row in source_rows):
             raise RuntimeError("Dream operation is missing its committed source signatures")
-        current_sources: dict[int, MemoryFact] = {}
+        current_facts: dict[int, MemoryFact] = {}
         for source in source_rows:
             current = await self._facts.repository.get_fact(source.fact_id, session=session)
             if current is None or fact_signature(current) != source.after_signature:
                 raise RuntimeError("Dream source changed after this operation")
-            current_sources[source.fact_id] = current
+            current_facts[source.fact_id] = current
         result_rows = tuple(
             (
                 await session.scalars(
@@ -795,6 +795,7 @@ class MemoryMutationService:
             output = await self._facts.repository.get_fact(fact_id, session=session)
             if output is None or signature is None or fact_signature(output) != signature:
                 raise RuntimeError("Dream result changed after this operation")
+            current_facts[fact_id] = output
 
         affected_ids = tuple(
             dict.fromkeys(
@@ -901,7 +902,7 @@ class MemoryMutationService:
             operation,
             cluster,
             source_rows,
-            current_sources,
+            current_facts,
             output_ids,
             affected_ids,
             added_evidence,
@@ -925,11 +926,8 @@ class MemoryMutationService:
     ) -> tuple[int, ...]:
         """Commit one prepared rollback after checking current owners and dependency absence."""
         operation, cluster, source_rows = prepared.operation, prepared.cluster, prepared.sources
-        current_sources, output_ids, affected_ids = (
-            prepared.current_sources,
-            prepared.output_ids,
-            prepared.affected_ids,
-        )
+        output_ids, affected_ids = prepared.output_ids, prepared.affected_ids
+        subject = prepared.current_facts[affected_ids[0]]
         added_evidence, added_relations = prepared.added_evidence, prepared.added_relations
         remaining_evidence = prepared.remaining_evidence
         for model, rows in (
@@ -1012,10 +1010,7 @@ class MemoryMutationService:
             target_fingerprint=hashlib.sha256(cluster.partition_key.encode()).hexdigest(),
             dream_operation_id=operation.id,
             conversation_key=f"memory-dream-rollback:{cluster.bot_user_id}:{public_id}",
-            current_group_id=(
-                current_sources[source_rows[0].fact_id].group_id
-                or current_sources[source_rows[0].fact_id].visibility_group_id
-            ),
+            current_group_id=subject.group_id or subject.visibility_group_id,
             bot_user_id=cluster.bot_user_id,
             requested_operation=MemoryMutationOperation.RESTORE,
             created_at=datetime.now(UTC),
@@ -1098,7 +1093,8 @@ class MemoryMutationService:
             receipt.id,
             applied_operation=MemoryMutationAppliedOperation.RESTORE,
             old_fact_id=output_ids[0] if output_ids else None,
-            new_fact_id=source_rows[0].fact_id,
+            # An operation without sources only wrote a new fact; nothing is restored.
+            new_fact_id=source_rows[0].fact_id if source_rows else None,
             outcome=MemoryMutationOutcome.COMMITTED,
             reason_code="memory_dream_rollback",
             session=session,
@@ -1459,10 +1455,14 @@ class MemoryMutationService:
         context: MemoryMutationContext,
         *,
         target: ResolvedSubject | None = None,
+        additional_evidence: tuple[MemoryEvidenceCreate, ...] = (),
     ) -> PreparedMemoryMutation:
-        """Resolve the actual source and complete evidence before a supplied writer."""
+        """Resolve the actual source and complete evidence before a supplied writer.
+
+        ``additional_evidence`` is what the caller itself validated against live events.
+        """
         prepared = await self._prepare(request, context, target_override=target)
-        return await self._prepare_commit(prepared)
+        return await self._prepare_commit(prepared, additional_evidence=additional_evidence)
 
     async def apply_mutation(
         self,
@@ -1885,11 +1885,13 @@ class MemoryMutationService:
 
     @staticmethod
     def _trusted_self_reflection(context: MemoryMutationContext) -> bool:
-        return bool(
-            context.turn_origin == "memory_self_reflection"
-            and context.decision_actor_type is MemoryDecisionActorType.REFLECTION
-            and context.decision_actor_id == "yuki_self_reflection"
-        )
+        return context.decision_actor_type is MemoryDecisionActorType.REFLECTION and (
+            context.turn_origin,
+            context.decision_actor_id,
+        ) in {
+            ("memory_self_reflection", "yuki_self_reflection"),
+            ("memory_dream", "memory_dream"),
+        }
 
     async def _evidence_matches_conversation(  # noqa: C901
         self,
@@ -1941,15 +1943,9 @@ class MemoryMutationService:
             return await self._prepare_self_origin(request, context, target_override)
         if context.initiative_run_id is not None:
             raise MemoryMutationRejected("ambiguous_mutation_source")
-        trusted_self_reflection = (
-            context.turn_origin == "memory_self_reflection"
-            and context.decision_actor_type is MemoryDecisionActorType.REFLECTION
-            and context.decision_actor_id == "yuki_self_reflection"
-            and event.direction in {"inbound", "outbound"}
-            and (
-                (event.direction == "inbound" and event.author_is_human())
-                or (event.direction == "outbound" and event.author_is_yuki())
-            )
+        trusted_self_reflection = self._trusted_self_reflection(context) and (
+            (event.direction == "inbound" and event.author_is_human())
+            or (event.direction == "outbound" and event.author_is_yuki())
         )
         if (
             (not trusted_self_reflection and event.direction != "inbound")

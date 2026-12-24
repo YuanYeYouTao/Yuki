@@ -667,6 +667,7 @@ class MemoryFactService:
             supersedes_id=current.id,
             session=session,
         )
+        await self._repository.carry_distill_pending(current.id, created.id, session=session)
         await self._repository.copy_prepared_evidence(created.id, copied, session=session)
         await self._repository.record_created(
             created.id,
@@ -754,6 +755,7 @@ class MemoryFactService:
             recorded_at=confirmed_at,
             session=session,
         )
+        await self._repository.carry_distill_pending(current.id, created.id, session=session)
         await self._repository.add_evidence(created.id, evidence, session=session)
         if copied is not None:
             await self._repository.copy_prepared_evidence(created.id, copied, session=session)

@@ -187,9 +187,9 @@ async def test_x08_dream_merges_automatic_synonyms_into_the_explicit_anchor(scen
 
 # ------------------------------------------------------------------ X9 / X13 Dream
 class _OrthogonalEmbedding:
-    """Fake embedding with one-hot vectors: every fact is its own singleton cluster."""
+    """Fake embedding with one-hot vectors: each ``alike`` consecutive facts resemble each other."""
 
-    def __new__(cls):
+    def __new__(cls, *, alike: int = 1):
         from yuki.memory.embedding.fake import FakeEmbeddingProvider
         from yuki.memory.embedding.models import EmbeddingVector
 
@@ -199,7 +199,7 @@ class _OrthogonalEmbedding:
                 self._slots: dict[str, int] = {}
 
             def _vector(self, text: str) -> EmbeddingVector:
-                slot = self._slots.setdefault(text, len(self._slots))
+                slot = self._slots.setdefault(text, len(self._slots)) // alike
                 values = tuple(1.0 if index == slot else 0.0 for index in range(256))
                 return EmbeddingVector(values=values, dimensions=256)
 
@@ -281,9 +281,9 @@ async def _pending_facts(scene: ResidentScene, count: int) -> list[int]:
 
 
 async def test_x09_one_run_plans_twenty_clusters(scene):
-    """Case 9: 20 pending singleton clusters, default settings -> all 20 in one run."""
-    await _pending_facts(scene, 20)
-    repository, service, worker = await _scheduled_dream(scene, _OrthogonalEmbedding())
+    """Case 9: 20 pending pairs of similar facts, default settings -> all 20 in one run."""
+    await _pending_facts(scene, 40)
+    repository, service, worker = await _scheduled_dream(scene, _OrthogonalEmbedding(alike=2))
     scene.dream_responder = _keep_all
     scene.selection_responder = lambda request: json.dumps({"selected": []})
     run = await service.plan_incremental(scheduled_slot="x9")
@@ -313,9 +313,9 @@ async def test_x09_one_run_plans_twenty_clusters(scene):
 
 
 async def test_x13_backlog_is_visible_and_falls_by_the_reviewed_count(scene):
-    """Case 13: 30 unreviewed facts; one run reviews 24 of them."""
-    await _pending_facts(scene, 30)
-    repository, service, worker = await _scheduled_dream(scene, _OrthogonalEmbedding())
+    """Case 13: 30 unreviewed pairs; one run reviews 24 of them."""
+    await _pending_facts(scene, 60)
+    repository, service, worker = await _scheduled_dream(scene, _OrthogonalEmbedding(alike=2))
     scene.dream_responder = _keep_all
     scene.selection_responder = lambda request: json.dumps({"selected": []})
     before = (await worker.health()).unreviewed_facts
@@ -325,9 +325,9 @@ async def test_x13_backlog_is_visible_and_falls_by_the_reviewed_count(scene):
     finished = await repository.get_run(run.public_id)
     after = (await worker.health()).unreviewed_facts
 
-    reviewed = finished.completed_clusters
-    assert before == 30
-    assert reviewed == 24
+    reviewed = 2 * finished.completed_clusters
+    assert before == 60
+    assert reviewed == 48
     assert after == before - reviewed
     _artifact(
         scene,
@@ -378,7 +378,7 @@ async def test_x17_new_synonym_reaches_dream_with_its_reviewed_original(scene):
       F2 incremental mode emits a cluster with no changed fact (a wasted Dream call);
       F3 full-mode clusters differ from before the fix;
       F4 a fact appears in two clusters of one run, or a changed fact appears in none;
-      F5 a changed fact with no neighbour no longer gets its singleton cluster;
+      F5 a changed fact with no neighbour costs a request, or is never settled;
       F6 an unchanged fact adjacent to no changed fact enters a cluster;
       F7 complete-link or the max cluster size is violated, or a cluster crosses
          partitions;
