@@ -40,7 +40,7 @@ from yuki.execution_trace.tool_disposition import record_tool_disposition
 from yuki.llm.base import (
     LLMError,
 )
-from yuki.llm.request_media import request_media
+from yuki.llm.request_media import request_image_limit, request_media
 from yuki.model_runtime.executor import ModelExecutor
 from yuki.model_runtime.models import ModelCapability, ModelTask
 from yuki.runtime.activation_outcome import ActivationOutcome, record_model_requests
@@ -412,21 +412,21 @@ class AgentRunner:
                 raise LLMError("tool_media_source_validator_unavailable")
             await validator(images, runtime)
 
-    @staticmethod
-    def _media_limits(runtime: AgentRuntime, tools: AgentToolBackend | None) -> tuple[int, int]:
-        return runtime.runtime_config.vision.max_frames_per_turn, getattr(
-            tools, "media_max_bytes", 16_777_216
-        )
+    def _media_limits(
+        self, runtime: AgentRuntime, tools: AgentToolBackend | None
+    ) -> tuple[int, int]:
+        return request_image_limit(
+            self._models.protocol(self._task), runtime.runtime_config.vision.max_frames_per_turn
+        ), getattr(tools, "media_max_bytes", 16_777_216)
 
-    @classmethod
     def _check_request_media_budget(
-        cls,
+        self,
         carried: tuple[str, ...],
         runtime: AgentRuntime,
         tools: AgentToolBackend | None,
     ) -> None:
         """Images left after replacing old observations; only other images can exceed."""
-        frames, limit = cls._media_limits(runtime, tools)
+        frames, limit = self._media_limits(runtime, tools)
         if len(carried) > frames or sum(len(url) for url in carried) > limit:
             raise WorkCapacityError("media_request_budget_exceeded")
 

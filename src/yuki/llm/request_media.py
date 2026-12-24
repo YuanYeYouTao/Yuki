@@ -14,6 +14,13 @@ from typing import Any
 
 from yuki.domain.messages import ChatImage, ChatMessage, ChatRequest
 
+# Claude refuses a request of more than 20 images when any side exceeds 3,000 px,
+# and prepared images may be larger than that.
+_PROTOCOL_MAX_IMAGES = {"anthropic_messages": 20}
+
+# One tool observation: its call ID and pixels.
+type ObservationKey = tuple[str | None, tuple[str, ...]]
+
 TOOL_MEDIA_OBSERVATION = "[Host 工具媒体观察：call_id="
 MEDIA_NOT_CARRIED = (
     "[Host：这条观察的图像未随本次请求发送（较新的图像已用满本次请求的图像帧数或字节上限）；"
@@ -41,6 +48,11 @@ class MediaSourceUnavailable(Exception):
         self.failures = dict(failures)
         # Set when an already admitted request (an HTTP retry) failed the check.
         self.after_admission = False
+
+
+def request_image_limit(protocol: str, configured: int) -> int:
+    """The configured frame limit, or the protocol's own where that is lower."""
+    return min(configured, _PROTOCOL_MAX_IMAGES.get(protocol, configured))
 
 
 def tool_media_observation(call_id: str, images: tuple[ChatImage, ...]) -> ChatMessage:
@@ -95,10 +107,17 @@ class _Group:
     index: int
     images: tuple[str, ...]
     call_id: str | None
+    # Appended after the model's last response: no request has carried it yet.
+    new: bool
 
     @property
     def observation(self) -> bool:
         return self.call_id is not None
+
+    @property
+    def key(self) -> ObservationKey:
+        """This observation: a service may use one call ID again for another image."""
+        return self.call_id, self.images
 
 
 def _parts_key(protocol: str) -> str:
@@ -161,12 +180,17 @@ def _text_part(protocol: str, text: str) -> dict[str, Any]:
 
 
 def _groups(request: ChatRequest) -> list[_Group]:
+    answered = max(
+        (index for index, message in enumerate(request.messages) if message.role == "assistant"),
+        default=-1,
+    )
     groups = [
         _Group(
             "messages",
             index,
             tuple(image.data_url for image in message.images),
             _message_call_id(message),
+            new=request.continuation is None and index > answered,
         )
         for index, message in enumerate(request.messages)
         if message.images
@@ -189,6 +213,7 @@ def _groups(request: ChatRequest) -> list[_Group]:
                         index,
                         images,
                         observation_call_id(first) if first is not None else None,
+                        new=False,
                     )
                 )
     groups.extend(
@@ -197,6 +222,7 @@ def _groups(request: ChatRequest) -> list[_Group]:
             index,
             tuple(image.data_url for image in item.images),
             _message_call_id(item),
+            new=True,
         )
         for index, item in enumerate(request.continuation_items)
         if isinstance(item, ChatMessage) and item.images
@@ -243,41 +269,66 @@ def request_media(request: ChatRequest) -> tuple[RequestImage, ...]:
     )
 
 
+def _excess(carried: list[_Group], room: int, byte_room: int) -> list[_Group]:
+    """What to cut when the carried observations exceed the room: down to half of it.
+
+    Each cut rewrites the request from that point on and the provider cache starts
+    over there, so the requests after one only grow until the room is full again.
+    Observations the model has not seen yet are kept as far as the whole room.
+    """
+    if (
+        sum(len(group.images) for group in carried) <= room
+        and sum(len(url) for group in carried for url in group.images) <= byte_room
+    ):
+        return []
+    excess = []
+    frames = size = 0
+    for group in reversed(carried):
+        frames += len(group.images)
+        size += sum(len(url) for url in group.images)
+        share = 1 if group.new else 2
+        if frames * share > room or size * share > byte_room:
+            excess.append(group)
+    return excess
+
+
 def carry_request_media(
     request: ChatRequest,
     *,
     max_frames: int,
     max_bytes: int,
+    replaced: set[ObservationKey],
     withheld: Mapping[str, str] | None = None,
 ) -> ChatRequest:
-    """Replace the oldest tool media observations beyond the existing frame/byte limits.
+    """Replace the oldest tool media observations once they exceed the frame/byte limits.
 
     Other images are always carried; if they alone exceed the limits the
-    admission check still refuses the request. Observations are kept newest
-    first until one no longer fits; it and every older one become text.
+    admission check still refuses the request.
+
+    ``replaced`` holds the observations cut so far in this activation; this adds
+    to it, and a dialect that rebuilds requests from original pixels repeats them.
     ``withheld`` maps observation call IDs whose source failed validation to
     the reason; those become text first and use none of the limits.
     """
     withheld = withheld or {}
     groups = _groups(request)
-    frames = sum(len(group.images) for group in groups if not group.observation)
-    size = sum(len(url) for group in groups if not group.observation for url in group.images)
-    notes: dict[tuple[str, int], str] = {
-        (group.area, group.index): media_source_withheld(withheld[group.call_id])
-        for group in groups
-        if group.call_id is not None and group.call_id in withheld
-    }
-    full = False
-    for group in reversed([group for group in groups if group.observation]):
-        if (group.area, group.index) in notes:
+    fixed = [url for group in groups if not group.observation for url in group.images]
+    room = max_frames - len(fixed)
+    byte_room = max_bytes - sum(len(url) for url in fixed)
+    notes: dict[tuple[str, int], str] = {}
+    carried: list[_Group] = []
+    for group in groups:
+        if group.call_id is None:
             continue
-        weight = sum(len(url) for url in group.images)
-        if not full and frames + len(group.images) <= max_frames and size + weight <= max_bytes:
-            frames += len(group.images)
-            size += weight
-        else:
-            full = True
+        if group.call_id in withheld:
+            notes[(group.area, group.index)] = media_source_withheld(withheld[group.call_id])
+        elif group.key in replaced:
             notes[(group.area, group.index)] = MEDIA_NOT_CARRIED
+        else:
+            carried.append(group)
+    for group in _excess(carried, room, byte_room):
+        notes[(group.area, group.index)] = MEDIA_NOT_CARRIED
+        replaced.add(group.key)
     if not notes:
         return request
 

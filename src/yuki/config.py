@@ -317,7 +317,7 @@ class Settings(BaseSettings):
     vision_thinking_enabled: bool = True
     vision_thinking_budget: int = 6144
     vision_max_images_per_turn: int = 5
-    vision_max_frames_per_turn: int = 16
+    vision_max_frames_per_turn: int = 32
     vision_gif_max_frames: int = 8
     vision_video_max_duration_seconds: int = 600
     vision_video_sample_interval_seconds: int = 5

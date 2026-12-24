@@ -2,9 +2,26 @@
 
 Failure cases were listed before the implementation in
 docs/operations/computer-browser-sandbox-20261109.md (M1, M2, M4, M5, M7–M15).
-Each dialect runs 30 tool rounds; every round's result carries a new
+Each dialect runs 50 tool rounds; every round's result carries a new
 ``source="tool"`` image (archived by the real result budgeter into the real
 private artifact store), then one ``read_result`` of the oldest image.
+
+Failure cases of replacing in batches, listed before that change:
+
+- W1: past the limit every new image replaces one more old observation, so no
+  request extends the previous one and the provider cache restarts each time.
+- W2: a dialect without a continuation rebuilds its request from original
+  pixels, and a replaced observation comes back or the cut moves every round.
+- W3: assembling one request several times (capacity, retry) replaces twice.
+- W4: images of the round just finished are replaced before the model saw them,
+  although they fit the limit.
+- W5: one round alone exceeds the limit; the newest that fit must still go out.
+- W6: the byte limit still replaces one observation at a time.
+- W7: inbound images leave little room, and the new screenshot is lost.
+- W8: Claude refuses a request with more than 20 images when one has a side
+  over 3,000 px, and the raised limit runs into it.
+- W9: a service repeats one call ID in every round, and a new image is taken
+  for the one replaced earlier under that ID.
 
 Artifacts: ``test-results/computer-browser/media/<dialect>.json`` — every
 request body (base64 shortened to hash+length), the replacement texts and the
@@ -65,8 +82,9 @@ from yuki.workspace.store import WorkspaceError
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "test-results" / "computer-browser" / "media"
-ROUNDS = 30
-FRAMES = 16  # vision.max_frames_per_turn default; the existing limit, not a new one
+ROUNDS = 50
+FRAMES = 32  # vision.max_frames_per_turn default
+CLAUDE_FRAMES = 20
 MEDIA_BYTES = 16_777_216
 _BASE64 = re.compile(r"^[A-Za-z0-9+/=]{200,}$")
 
@@ -119,6 +137,36 @@ def screenshot(index: int) -> ChatImage:
 
 
 INBOUND = ChatImage(screenshot(999).data_url, source="current")
+
+
+def frames_limit(dialect: str) -> int:
+    return CLAUDE_FRAMES if dialect == "anthropic_messages" else FRAMES
+
+
+def wire_messages(body: dict) -> list[str]:
+    """What the provider's prefix cache compares; Claude's cache marks are not content."""
+
+    def content(value):
+        if isinstance(value, dict):
+            return {k: content(v) for k, v in value.items() if k != "cache_control"}
+        return [content(item) for item in value] if isinstance(value, list) else value
+
+    items = next(body[key] for key in ("messages", "contents", "input") if key in body)
+    return [json.dumps(content(item), ensure_ascii=False, sort_keys=True) for item in items]
+
+
+def extends(earlier: dict, later: dict) -> bool:
+    before = wire_messages(earlier)
+    return wire_messages(later)[: len(before)] == before
+
+
+def carried_after(limit: int, sent: int) -> tuple[int, int]:
+    """First carried observation and replacements so far, with one image per round."""
+    first, cuts = 1, 0
+    for newest in range(1, sent + 1):
+        if newest - first + 1 > limit:
+            first, cuts = newest - max(limit // 2, 1) + 1, cuts + 1
+    return first, cuts
 
 
 def wire_images(dialect: str, body: dict) -> list[str]:
@@ -483,9 +531,10 @@ async def test_thirty_screenshots_replace_oldest_observations(database, tmp_path
         finally:
             await models.close()
 
-    # M5: no admission rejection at image 17; the loop finishes.
+    # M5: no admission rejection past the limit; the loop finishes.
     assert result.text == "done"
     assert len(bodies) == ROUNDS + 2
+    limit = frames_limit(dialect)
     shots = [backend.originals[f"shot-{n}"].data_url for n in range(1, ROUNDS + 1)]
     report = []
     replaced_by_request: list[set[str]] = []
@@ -498,7 +547,7 @@ async def test_thirty_screenshots_replace_oldest_observations(database, tmp_path
             assert images[-1] == shots[number - 2]
         # M12: the inbound image is never replaced.
         assert images.count(INBOUND.data_url) == 1
-        assert len(images) <= FRAMES
+        assert len(images) <= limit
         assert sum(len(url) for url in images) <= MEDIA_BYTES
         carried_shots = [shots.index(url) + 1 for url in images if url in shots]
         replaced = set()
@@ -510,10 +559,10 @@ async def test_thirty_screenshots_replace_oldest_observations(database, tmp_path
                 assert f"media_artifact_handle={backend.handles[call_id]}；" in observation
         replaced_by_request.append(replaced)
         sent_shots = number - 1 if number <= ROUNDS + 1 else ROUNDS
-        expected_replaced = max(0, sent_shots - (FRAMES - 1))
+        first, cuts = carried_after(limit - 1, sent_shots)
         if number <= ROUNDS + 1:
-            assert replaced == {f"shot-{n}" for n in range(1, expected_replaced + 1)}
-            assert carried_shots == list(range(expected_replaced + 1, sent_shots + 1))
+            assert replaced == {f"shot-{n}" for n in range(1, first)}
+            assert carried_shots == list(range(first, sent_shots + 1))
         report.append(
             {
                 "request": number,
@@ -530,8 +579,15 @@ async def test_thirty_screenshots_replace_oldest_observations(database, tmp_path
                 assert wire == wire_of_replaced[call_id], (dialect, number, call_id)
             else:
                 wire_of_replaced[call_id] = wire
-    for earlier, later in itertools.pairwise(replaced_by_request):
+    rewritten = []
+    for number, (earlier, later) in enumerate(itertools.pairwise(replaced_by_request), start=2):
         assert earlier <= later
+        # W1/W2: only a request that replaces something rewrites the previous one.
+        if earlier == later:
+            assert extends(bodies[number - 2], bodies[number - 1]), (dialect, number)
+        else:
+            rewritten.append(number)
+    assert len(rewritten) == cuts <= ROUNDS // (limit // 2)
     # M2/M5: read_result returns the replaced image under its original handle,
     # it is not archived again, and the re-read reaches the next request.
     assert backend.reread == [
@@ -543,7 +599,7 @@ async def test_thirty_screenshots_replace_oldest_observations(database, tmp_path
     ]
     assert wire_images(dialect, bodies[-1])[-1] == shots[0]
     # M10: only carried images are source-validated (inbound images have no tool source).
-    assert backend.validated and max(backend.validated) <= FRAMES - 1
+    assert backend.validated and max(backend.validated) <= limit - 1
     replacement_texts = sorted(
         {
             text
@@ -556,7 +612,8 @@ async def test_thirty_screenshots_replace_oldest_observations(database, tmp_path
         f"{dialect}.json",
         {
             "dialect": dialect,
-            "frames_limit": FRAMES,
+            "frames_limit": limit,
+            "requests_rewriting_the_prefix": rewritten,
             "bytes_limit": MEDIA_BYTES,
             "requests": report,
             "replacement_texts": replacement_texts,
@@ -716,9 +773,9 @@ async def _run(env, backend, dialect, script, messages):
 async def test_identical_pixels_keep_only_the_carried_sources(database, tmp_path, dialect, fixed):
     """Trim the oldest tool observation, never a fixed input with the same pixels."""
     env = await loop_env(database, tmp_path)
-    env.config = replace(env.config, vision=replace(env.config.vision, max_frames_per_turn=2))
+    env.config = replace(env.config, vision=replace(env.config.vision, max_frames_per_turn=4))
     backend = ScreenshotBackend(env)
-    paths = ["shots/a.png", "shots/b.png", "shots/c.png"]
+    paths = [f"shots/{name}.png" for name in ("abcd" if fixed else "abcde")]
     initial = ()
     if fixed:
         initial = (
@@ -741,9 +798,12 @@ async def test_identical_pixels_keep_only_the_carried_sources(database, tmp_path
         env, backend, dialect, script, (ChatMessage("user", "read", images=initial),)
     )
     assert result.text == "done"
+    # The fifth image drops the older half: two tool images, or one beside the fixed input.
     assert wire_images(dialect, bodies[-1]) == [screenshot(500).data_url] * 2
     assert MEDIA_NOT_CARRIED in _observation_wire(bodies[-1], "view-1")
-    wanted = [["fixed.png", path] for path in paths[1:]] if fixed else [paths[:2], paths[1:]]
+    wanted = (
+        [["fixed.png", *paths[:3]], ["fixed.png", paths[3]]] if fixed else [paths[:4], paths[3:]]
+    )
     assert backend.validated_paths[-2:] == wanted
     _write(f"same_pixels_{dialect}_{fixed}.json", {"source_checks": backend.validated_paths})
 
@@ -754,7 +814,7 @@ async def test_workspace_observation_and_oversized_result(database, tmp_path, di
     a single result that cannot fit beside the inbound image is unread, effect kept."""
     env = await loop_env(database, tmp_path)
     backend = ScreenshotBackend(env)
-    shots = 16
+    shots = FRAMES - 1  # with the file, one more than fits beside the inbound image
 
     def script(index):
         if index == 1:
@@ -784,7 +844,7 @@ async def test_workspace_observation_and_oversized_result(database, tmp_path, di
     assert backend.validated_paths[-1] == []
     assert any("shots/a.png" in paths for paths in backend.validated_paths)
     images = wire_images(dialect, last)
-    assert len(images) == FRAMES and images.count(INBOUND.data_url) == 1
+    assert len(images) == 1 + (FRAMES - 1) // 2 and images.count(INBOUND.data_url) == 1
     burst = next(
         json.loads(text) for text in texts if text.startswith("{") and '"burst-click"' in text
     )
@@ -818,3 +878,132 @@ async def test_inbound_images_alone_over_limit_are_refused(database, tmp_path):
             lambda index: final_text("chat_completions"),
             (ChatMessage("user", "看这些图", images=inbound),),
         )
+
+
+def parallel_shots(dialect: str, steps: range, index: int) -> dict:
+    """One response asking for several screenshots at once."""
+    one = tool_call(dialect, "unused", "computer", {}, index)
+    calls = [tool_call(dialect, f"shot-{n}", "computer", {"step": n}, index) for n in steps]
+    if dialect.startswith("chat"):
+        one["choices"][0]["message"]["tool_calls"] = [
+            call["choices"][0]["message"]["tool_calls"][0] for call in calls
+        ]
+    elif dialect == "anthropic_messages":
+        one["content"] = [call["content"][0] for call in calls]
+    elif dialect == "gemini":
+        one["candidates"][0]["content"]["parts"] = [
+            call["candidates"][0]["content"]["parts"][0] for call in calls
+        ]
+    else:
+        one["output"] = [{**call["output"][0], "id": f"fc-{n}"} for n, call in enumerate(calls)]
+    return one
+
+
+def carried_steps(dialect: str, backend: ScreenshotBackend, body: dict) -> list[int]:
+    steps = {image.data_url: int(key.split("-")[1]) for key, image in backend.originals.items()}
+    return [steps[url] for url in wire_images(dialect, body) if url in steps]
+
+
+@pytest.mark.parametrize("dialect", list(DIALECTS))
+async def test_a_round_of_new_images_is_seen_before_it_is_replaced(database, tmp_path, dialect):
+    """W4/W5: only what the model has already seen makes room, unless the round cannot fit."""
+    env = await loop_env(database, tmp_path)
+    env.config = replace(env.config, vision=replace(env.config.vision, max_frames_per_turn=8))
+    backend = ScreenshotBackend(env)
+    rounds = [range(1, 5), range(5, 11), range(11, 13), range(13, 23)]
+
+    def script(index):
+        if index <= len(rounds):
+            return parallel_shots(dialect, rounds[index - 1], index)
+        return final_text(dialect)
+
+    result, bodies = await _run(env, backend, dialect, script, (ChatMessage("user", "看图"),))
+    assert result.text == "done"
+    carried = [carried_steps(dialect, backend, body) for body in bodies]
+    assert carried == [
+        [],
+        [1, 2, 3, 4],
+        [5, 6, 7, 8, 9, 10],  # all six new ones, although half of the limit is four
+        [5, 6, 7, 8, 9, 10, 11, 12],  # still fits: the previous request is only extended
+        [15, 16, 17, 18, 19, 20, 21, 22],  # ten new ones: the newest that fit
+    ]
+    assert extends(bodies[2], bodies[3])
+    _write(f"parallel_rounds_{dialect}.json", {"carried_steps": carried})
+
+
+@pytest.mark.parametrize("dialect", ["chat_completions", "responses"])
+async def test_byte_limit_replaces_in_batches(database, tmp_path, dialect):
+    """W6: the byte limit cuts as far as the frame limit does."""
+    env = await loop_env(database, tmp_path)
+    backend = ScreenshotBackend(env)
+    largest = max(len(screenshot(n).data_url) for n in range(1, 13))
+    backend.media_max_bytes = largest * 6
+
+    def script(index):
+        if index <= 12:
+            return tool_call(dialect, f"shot-{index}", "computer", {"step": index}, index)
+        return final_text(dialect)
+
+    result, bodies = await _run(env, backend, dialect, script, (ChatMessage("user", "看图"),))
+    assert result.text == "done"
+    sizes = [sum(len(url) for url in wire_images(dialect, body)) for body in bodies]
+    assert max(sizes) <= backend.media_max_bytes
+    rewritten = [
+        number
+        for number, (earlier, later) in enumerate(itertools.pairwise(bodies), start=2)
+        if not extends(earlier, later)
+    ]
+    assert 1 <= len(rewritten) <= 3
+    assert all(sizes[number - 1] <= backend.media_max_bytes / 2 for number in rewritten)
+    _write(f"byte_limit_{dialect}.json", {"image_bytes": sizes, "rewritten": rewritten})
+
+
+async def test_inbound_images_leave_room_for_the_new_screenshot(database, tmp_path):
+    """W7: with one place left beside the inbound images, it goes to the newest screenshot."""
+    env = await loop_env(database, tmp_path)
+    env.config = replace(env.config, vision=replace(env.config.vision, max_frames_per_turn=4))
+    backend = ScreenshotBackend(env)
+    inbound = tuple(ChatImage(screenshot(700 + n).data_url, source="current") for n in range(3))
+
+    def script(index):
+        if index <= 3:
+            return tool_call("responses", f"shot-{index}", "computer", {"step": index}, index)
+        return final_text("responses")
+
+    result, bodies = await _run(
+        env, backend, "responses", script, (ChatMessage("user", "对照这些图", images=inbound),)
+    )
+    assert result.text == "done"
+    assert [carried_steps("responses", backend, body) for body in bodies] == [[], [1], [2], [3]]
+    assert all(len(wire_images("responses", body)) <= 4 for body in bodies)
+
+
+async def test_a_repeated_call_id_does_not_hide_a_new_image(database, tmp_path):
+    """W9: what was replaced is one observation, not every later one under its call ID."""
+    env = await loop_env(database, tmp_path)
+    env.config = replace(env.config, vision=replace(env.config.vision, max_frames_per_turn=4))
+    backend = ScreenshotBackend(env)
+    dialect = "chat_completions"
+
+    def script(index):
+        if index <= 10:
+            return tool_call(dialect, "call_0", "computer", {"step": index}, index)
+        return final_text(dialect)
+
+    result, bodies = await _run(env, backend, dialect, script, (ChatMessage("user", "看图"),))
+    assert result.text == "done"
+    steps = {screenshot(n).data_url: n for n in range(1, 11)}
+    carried = [[steps[url] for url in wire_images(dialect, body)] for body in bodies]
+    assert carried == [
+        [],
+        [1],
+        [1, 2],
+        [1, 2, 3],
+        [1, 2, 3, 4],
+        [4, 5],
+        [4, 5, 6],
+        [4, 5, 6, 7],
+        [7, 8],
+        [7, 8, 9],
+        [7, 8, 9, 10],
+    ]

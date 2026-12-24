@@ -114,10 +114,15 @@ Host 观察：`[Host 工具媒体观察：call_id=…；media_artifact_handle=�
 `media_read: false`／`media_error`，已发生的效果保留。来源处已定尺寸的截图不由 Host 缩放或重压缩。
 
 **每次请求携带的图像**：组装每个主请求（及其压缩摘要请求）时，`llm/request_media.py` 的
-`carry_request_media` 按现有上限（`vision.max_frames_per_turn` 帧、后端 `media_max_bytes` 字节）
-从最新的工具媒体观察往前保留，第一条放不下的及更早的全部改为文字：保留原观察文字（含 call_id
+`carry_request_media` 按上限（`vision.max_frames_per_turn` 帧，默认 32；后端 `media_max_bytes`
+字节）决定携带哪些工具媒体观察。没超限就全部照带，请求只在末尾增长；帧数或字节任一超限时，
+从最旧的开始一次放到余量（上限减去入站图像）的一半以内，之后又只增长，直到再次用满。每次替换都会让
+Provider 前缀缓存从最旧一处改动重新开始，所以不逐张替换。最近一次模型回答之后新取得的图像
+模型还没看过，只受完整上限约束，不为凑到一半而放掉。被替换的观察保留原文字（含 call_id
 与句柄或路径），去掉像素，追加一句“这条观察的图像未随本次请求发送……用 read_result 重读或用
-view_file 重看”。不新增阈值，不调用付费压缩。入站图像（current／reply）从不替换，它们单独超限时
+view_file 重看”；本次激活记住放掉了哪些（call_id 加像素），从原始像素重建请求的方言也不会
+让它们回来。Claude 在一次请求超过 20 张图时拒绝单边大于 3000 像素的图，因此
+`anthropic_messages` 最多 20 张。不调用付费压缩。入站图像（current／reply）从不替换，它们单独超限时
 请求准入仍报 `media_request_budget_exceeded`。请求准入 `_check_request_media_budget` 统计替换后
 实际发送的全部图像（含续写载荷中的）；只复核实际携带的图像来源，被替换的旧工作区图不再复核。
 派发时 `_budget_tool_media` 只要求新结果的图像与不可替换的入站图合计不超限，否则该结果
