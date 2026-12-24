@@ -658,7 +658,7 @@ async def test_u1_missing_environment_file_mounts_snapshot_then_rebuild_once(tmp
         assert all(path in taken["note"] for path in ADDED)
         # Rebuilt from that snapshot with every current mount; HOME untouched.
         assert docker.container["Id"] != old and docker.container["image"] == taken["image"]
-        assert set(docker.container["mounts"]) >= set(persistent.ENVIRONMENT_FILES)
+        assert set(docker.container["mounts"]) >= set(persistent.ENVIRONMENT_MOUNTS)
         assert docker.container["rootfs"]["/usr/bin/installed-by-her"] == "binary"
         assert (manager.home / "notes.txt").read_text() == "hers"
         assert manager.environment_status()["recreated_from"]["snapshot_id"] == taken["id"]
@@ -702,7 +702,7 @@ async def test_u3_a_failed_rebuild_is_recovered_from_that_snapshot(tmp_path):
         # The worker's recovery: no container, so it is created from checkpoint_image.
         await manager.recover()
         assert docker.container["image"] == taken["image"]
-        assert set(docker.container["mounts"]) >= set(persistent.ENVIRONMENT_FILES)
+        assert set(docker.container["mounts"]) >= set(persistent.ENVIRONMENT_MOUNTS)
         assert len(snapshots_of(manager)) == 1
     finally:
         await manager.close()
@@ -769,3 +769,130 @@ def test_u7_the_headed_profile_installs_dbus():
     from yuki.sandbox.environment_programs import wanted
 
     assert "dbus" in wanted("headed")
+
+
+# /workspace as a real directory. Failure cases, written before the code:
+# - W1 a container of an older release has /workspace as a symlink and no mount there: it is
+#   rebuilt once from its own snapshot, whose image still carries the symlink, so the mount
+#   lands on the symlink's target and `find /workspace` keeps finding nothing;
+# - W2 a workspace file, installed software or a run's receipt is lost on that way;
+# - W3 the Manager ends after removing the symlink and before the restart: the next start
+#   finds neither the symlink nor the mount and must still finish;
+# - W4 restoring a snapshot taken by an older release brings the symlink back;
+# - W5 the snapshot for the rebuild fails: the old container keeps its symlink, which is
+#   then the only way to the files;
+# - W6 on a fresh volume the mounted subdirectory does not exist when Docker creates the
+#   container, which refuses it;
+# - W7 every Manager start restarts an environment that is already right.
+
+
+async def linked_environment(tmp_path):
+    """A container an older release created: /workspace is a symlink into HOME."""
+    docker = FakeDocker(running=False)
+    docker.images["base"]["rootfs"]["/workspace"] = "link"
+    docker.mounts.remove("/workspace")
+    docker.create("base")
+    docker.start()
+    manager = manager_at(tmp_path, docker)
+    manager.set_setting("execd_token", "token")
+    (manager.home / "workspace").mkdir()
+    (manager.home / "workspace" / "report.txt").write_text("hers")
+    docker.write_rootfs("/usr/bin/installed-by-her", "binary")
+    return manager, docker
+
+
+def restarts(docker):
+    return sum(call[:2] == ("docker", "restart") for call in docker.calls)
+
+
+async def test_w1_w2_w7_an_older_environment_gets_a_real_workspace_directory_once(tmp_path):
+    manager, docker = await linked_environment(tmp_path)
+    old = docker.container["Id"]
+    try:
+        await manager.recover()
+        (taken,) = snapshots_of(manager)
+        assert taken["state"] == "ready" and "/workspace" in taken["note"]
+        assert docker.container["Id"] != old and docker.container["image"] == taken["image"]
+        assert docker.container["workspace_mounted"] and restarts(docker) == 1
+        assert docker.container["rootfs"] == {"/usr/bin/installed-by-her": "binary"}
+        assert (manager.home / "workspace" / "report.txt").read_text() == "hers"
+        # The generation is the one after that restart, before anything ran in it.
+        assert manager.container_id == (
+            docker.container["Id"] + ":" + docker.container["StartedAt"]
+        )
+        assert manager.ready
+        assert "environment_files" not in manager.environment_status()["recreate_required"]
+        await manager.recover()
+        assert restarts(docker) == 1 and len(snapshots_of(manager)) == 1
+    finally:
+        await manager.close()
+
+
+async def test_w3_a_manager_that_ended_before_the_restart_finishes_it(tmp_path):
+    manager, docker = await linked_environment(tmp_path)
+    docker.crash = ("docker", "restart")
+    with pytest.raises(Crash):
+        await manager.recover()
+    assert "/workspace" not in docker.container["rootfs"]
+    assert not docker.container["workspace_mounted"]
+    await manager.close()
+    docker.crash = None
+    again = manager_at(tmp_path, docker)
+    try:
+        await again.recover()
+        assert docker.container["workspace_mounted"] and again.ready
+        assert len(snapshots_of(again)) == 1
+    finally:
+        await again.close()
+
+
+async def test_w4_restoring_an_older_snapshot_replaces_its_symlink(tmp_path):
+    manager, docker = await started(tmp_path)
+    try:
+        (manager.home / "workspace" / "report.txt").write_text("hers")
+        taken = await snapshot(manager)
+        docker.images[manager.snapshots._snapshot(id=taken["id"])["image"]]["rootfs"][
+            "/workspace"
+        ] = "link"
+        await restore(manager, taken["id"])
+        assert docker.container["workspace_mounted"]
+        assert "/workspace" not in docker.container["rootfs"]
+        assert (manager.home / "workspace" / "report.txt").read_text() == "hers"
+    finally:
+        await manager.close()
+
+
+async def test_w5_a_failed_rebuild_snapshot_keeps_the_symlink(tmp_path):
+    manager, docker = await linked_environment(tmp_path)
+    old = docker.container["Id"]
+    docker.fail[("docker", "commit")] = (1, b"no space left on device")
+    try:
+        await manager.recover()
+        assert manager.ready and docker.container["Id"] == old
+        assert docker.container["rootfs"]["/workspace"] == "link" and not restarts(docker)
+    finally:
+        await manager.close()
+
+
+async def test_w6_a_fresh_volume_has_the_mounted_directory_before_the_container(tmp_path):
+    docker = FakeDocker(running=False)
+    manager = manager_at(tmp_path, docker)
+    answer, present = docker.command, []
+
+    async def command(*args, **options):
+        if args[:2] == ("docker", "create"):
+            present.append((manager.home / "workspace").is_dir())
+        return await answer(*args, **options)
+
+    manager.command = command
+    try:
+        await manager.recover()
+        (create,) = [call for call in docker.calls if call[:2] == ("docker", "create")]
+        assert (
+            "type=volume,src=yuki-sandbox-home,dst=/workspace,"
+            "volume-subpath=workspace,volume-nocopy" in create
+        )
+        assert present == [True] and docker.container["workspace_mounted"]
+        assert not restarts(docker) and manager.ready
+    finally:
+        await manager.close()

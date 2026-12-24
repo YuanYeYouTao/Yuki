@@ -26,7 +26,7 @@ from yuki.capabilities import (
 from yuki.capabilities.catalog import DescriptorRegistrySnapshot
 from yuki.capabilities.exposure import NO_LONGER_AUTHORIZED
 from yuki.capabilities.invocation import Invocation
-from yuki.capabilities.results import effective_result_character_budget
+from yuki.capabilities.results import NEW_INPUT_REFUSAL, effective_result_character_budget
 from yuki.capabilities.runtime import TurnCapabilityRuntime
 from yuki.capabilities.validation import UNDECLARED_TOOL
 from yuki.client_api.errors import ClientError
@@ -244,7 +244,7 @@ class MainAgentBackend(AgentToolBackend):
                         ok=False,
                         data={"executed": False},
                         error_code="new_input_before_execution",
-                        public_message="新要求已到达，此调用未执行，请按新要求继续。",
+                        public_message=NEW_INPUT_REFUSAL,
                         retryable=True,
                         mutation_committed=False,
                     )
@@ -801,7 +801,7 @@ def _refused_result(
             "unknown_capability": f"没有名为 {name} 的工具；只调用当前声明的工具。",
             "capability_not_allowed": "当前执行不能调用这个工具。",
             "invalid_json": "参数不是有效的 JSON 对象。",
-            "new_input_before_execution": "执行前收到了新的输入，调用没有执行；按新输入处理。",
+            "new_input_before_execution": NEW_INPUT_REFUSAL,
             "plugin_tool_contract_changed": "插件工具已更新，需重启后才能调用。",
             "main_agent_contract_unavailable": "工具清单尚未就绪。",
         }.get(error_code, "调用没有执行。"),

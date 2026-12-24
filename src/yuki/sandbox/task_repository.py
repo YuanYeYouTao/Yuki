@@ -24,7 +24,7 @@ def canonical_json(value: Any, *, limit: int) -> str:
 
 
 def _terminal_progress(arguments: dict[str, Any], *, owned_work: bool) -> str:
-    """Only new Manager terminals may outlive a completion. A retry reuses its stored choice."""
+    """Only new terminals may outlive a completion. A retry reuses its stored choice."""
     command = arguments.get("arguments", {})
     policy = command.get("on_finish", "keep" if command.get("tty") is True else "wait")
     if policy == "close" and not owned_work:
@@ -110,7 +110,7 @@ class SandboxTaskRepository:
             created_at=now,
             updated_at=now,
         )
-        if arguments.get("tool") == "terminal_exec" and "terminal_target" not in source:
+        if arguments.get("tool") == "terminal_exec":
             row.progress_json = _terminal_progress(arguments, owned_work=owned_work)
         try:
             async with self.database.immediate_session() as session:

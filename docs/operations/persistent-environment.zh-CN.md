@@ -2,7 +2,7 @@
 
 [English](persistent-environment.md)
 
-Yuki 全局共用一个 Linux 环境、`/home/yuki` 和 `/workspace`，不按人物或群划分，普通持久文件不自动过期。`short_state` 仍是独立、有期限的短提示；目录、文件和完整执行日志不自动载入上下文。Bot 的 `./workspace:/app/workspace` 是 artifact/short_state 库；终端文件在 Docker 卷 `yuki-sandbox-home` 的 `workspace/`，环境内为 `/workspace`。工作文件在发送时冻结为不可变交付快照，入站附件从共享缓存直接复制到普通工作区。
+Yuki 全局共用一个 Linux 环境、`/home/yuki` 和 `/workspace`，不按人物或群划分，普通持久文件不自动过期。`short_state` 仍是独立、有期限的短提示；目录、文件和完整执行日志不自动载入上下文。Bot 的 `./workspace:/app/workspace` 是 artifact/short_state 库；终端文件在 Docker 卷 `yuki-sandbox-home` 的 `workspace/`，环境内为 `/workspace`，也就是 `/home/yuki/workspace`，文件工具两种写法都接受。工作文件在发送时冻结为不可变交付快照，入站附件从共享缓存直接复制到普通工作区。
 
 所有会话的临时媒体共用 `/inputs/media-cache`，它是 Bot 原缓存目录的同一份只读挂载，不在 2 GiB HOME 中再复制一份。Bot 仍是唯一写入和到期清理 owner；媒体到期后由原清理器删除，普通工作文件、已收藏表情和不可变 artifact 不随它清理。Main 可直接用终端读取、复制到 `/workspace` 或表情目录自由编辑，也可用`workspace_inspect` 选读或 `send(path="/inputs/media-cache/...")` 发送；Host 复用原安全 FD 桥，不跟随模型写的链接访问宿主文件。临时媒体的全局共享由用户明确授权，不再声称终端读取受当前 Conversation 限制。
 
@@ -22,13 +22,15 @@ Compose 服务 `manager` 管理常驻容器 `yuki-environment`，标签为 `io.y
 | `read_command(id, cursor?, wait_seconds?)` | 读取进度、状态与退出码。续读原样传回 `next_cursor`。`wait_seconds` 只改变观察等待时间 |
 | `control_command(id, action, text?)` | `input` 原样写入 `text`，回车需带换行。`interrupt` 发送中断，`cancel` 停止命令，`close` 关闭终端。已写文件保留 |
 
-在有归属的 Work 内，`run_command` 的 `on_finish` 由 Bot 处理，适用于 Yuki 自己的环境。它不改变 Manager 协议或本人电脑的执行方式。
+在有归属的 Work 内，`run_command` 的 `on_finish` 由 Bot 处理，Yuki 自己的环境和本人电脑（`device`）含义相同。它不进入 Manager 或 Connector 协议。
 
 | 选择 | Work 决定完成后 | 适用情形 |
 | --- | --- | --- |
 | `wait` | 等到进程真实退出 | 普通命令默认。需要退出结果的交互式构建也选它 |
 | `keep` | 继续运行，按原 id 读取或控制 | `tty=true` 默认。保留会占用运行资源，用完可手动关闭 |
 | `close` | 所属 Work 完成落库后，按原 id 请求关闭 | 临时交互会话。没有所属 Work 时无法约定随任务关闭 |
+
+本人电脑离线时，`close` 等它重新连上后再关闭原命令。本人电脑只有管道终端，`tty=true` 仍返回 `tty_unsupported`。
 
 明确调用 `wait(for=[{"run": id}])` 仍等这个执行。需要继续输入的交互程序应先提交输入。Work 已完成不代表进程已成功。重启不改变原选择，旧执行不自动关闭。若排队时已经确认取消，Manager 收回准备中的 PTY，不再连接或执行原命令。
 
@@ -137,9 +139,17 @@ sh install.sh --dir ~/yuki --yes --profile lite --answers model.json   # 无交�
 
 Manager 只补装安装记录中尚未提供的软件包。环境内的补装脚本串行执行，每批成功后原子替换安装记录。Manager 重启时，仍在运行的上一批会先写完记录，下一批再按缺项安装。已自行卸载的 Chromium 保持卸载。桌面能力不以 Chromium 为前提，浏览器操作按实际可执行文件报告可用性。
 
+### `/workspace` 与 `/tmp`
+
+`/workspace` 是真实目录：HOME 卷的 `workspace/` 以子路径再挂载一次，`find /workspace` 这类不跟随符号链接的命令也能列出文件。它和 `/home/yuki/workspace` 是同一份文件的两个挂载点，两边之间 `mv` 会变成复制后删除，不能互建硬链接。`/inputs` 与 `/work` 仍是指向 HOME 的符号链接。
+
+旧镜像和旧快照的 rootFS 里 `/workspace` 是符号链接，运行时启动容器时会把挂载落到链接的目标上。Manager 在容器启动后、派发任何命令之前检查挂载点，不在 `/workspace` 就删掉链接并重启一次容器，还原旧快照同样如此。文件都在 HOME 卷里，不受影响。
+
+`/tmp` 是 tmpfs，可以执行其中的脚本和程序，容器重建后清空。
+
 ### 代码文件
 
-环境内 Yuki 自己的程序（Supervisor、表情索引、桌面服务、浏览器驱动、`yuki-computer` 等，见 `persistent.ENVIRONMENT_FILES`）不在环境镜像里。Manager 每次启动把本版本的文件写入 `yuki-sandbox-code` 卷，环境把每个文件只读挂到原路径。原地改写保持 inode，运行中的环境与旧 rootFS 检查点都随 Bot 升级拿到当前代码，不需要重建。每个文件单独挂载，而 Docker 只在创建容器时设置挂载：**升级到改变了环境文件列表的版本时，Manager 启动会发现现有容器缺少新文件的挂载，自动拍一份快照（actor `{"system":"environment_files"}`，备注列出缺的路径），再以这份快照镜像按当前定义重建一次容器**。rootFS 来自刚拍的快照，HOME 原样不动；正在运行的命令会被中断，按还原的语义记 `environment_restored`（附 `snapshot_id`），不重放。快照失败时不重建，旧容器照常运行，`environment_status.recreate_required` 报告 `environment_files`，下次 Manager 启动再试；重建失败时沿用从 `checkpoint_image` 重建的恢复。本人正持有控制权或 Yuki 有动作在执行时暂缓，交还或动作结束后的下一轮收敛。
+环境内 Yuki 自己的程序（Supervisor、表情索引、桌面服务、浏览器驱动、`yuki-computer` 等，见 `persistent.ENVIRONMENT_FILES`）不在环境镜像里。Manager 每次启动把本版本的文件写入 `yuki-sandbox-code` 卷，环境把每个文件只读挂到原路径。原地改写保持 inode，运行中的环境与旧 rootFS 检查点都随 Bot 升级拿到当前代码，不需要重建。每个文件单独挂载，而 Docker 只在创建容器时设置挂载：**升级到改变了挂载列表（`persistent.ENVIRONMENT_MOUNTS`，含 `/workspace`）的版本时，Manager 启动会发现现有容器缺少新的挂载，自动拍一份快照（actor `{"system":"environment_files"}`，备注列出缺的路径），再以这份快照镜像按当前定义重建一次容器**。rootFS 来自刚拍的快照，HOME 原样不动；正在运行的命令会被中断，按还原的语义记 `environment_restored`（附 `snapshot_id`），不重放。快照失败时不重建，旧容器照常运行，`environment_status.recreate_required` 报告 `environment_files`，下次 Manager 启动再试；重建失败时沿用从 `checkpoint_image` 重建的恢复。本人正持有控制权或 Yuki 有动作在执行时暂缓，交还或动作结束后的下一轮收敛。
 
 ### 状态与恢复
 
@@ -159,7 +169,7 @@ execd token 与执行回执在 `yuki-sandbox-state` 的 `jobs.sqlite3`。状态�
 
 - `scripts/sandbox_compose_e2e.py`（CI `sandbox-compose`）：用真实安装器装 `lite`，经 Bot 的用户调用 Manager，验证终端、离线提取中文 PDF 文本、公网可达而宿主与私网不可达、`lite` 浏览器不可用、重启 Manager 保留环境与原执行、`down -v` 保留数据，再换到 `headless` 在原环境上安装浏览器并打开页面。产物 `test-results/sandbox-compose/steps.json`。
 - 同一脚本最后一段在 CI 宿主的 bridge 网关上起一个 CONNECT 代理，验证未配置时被丢弃、配置后经快照还原生效、检测与终端／包管理／后台服务／浏览器经代理、宿主其他端口仍被丢弃、各段失败的 `stage` 与停用后重新关闭；状态和检测结果不含凭据。产物 `proxy.json` 与 `proxy-log.txt`。
-- 同一 CI 作业（runc 与 runsc 两路）由 `scripts/sandbox_snapshot_e2e.py` 在 `lite`、`headless` 与第三阶段 `desktop` 各自验证 `rc.local` 自启动、快照、还原、同键重试、轮换、容器丢失后重建、每日检查、Chromium 资料随 HOME 还原、闲置休眠与唤醒、会话自启随电脑还原；产物 `snapshots-<档位>.json` 与 `desktop/` 截图。
+- 同一 CI 作业（runc 与 runsc 两路）由 `scripts/sandbox_snapshot_e2e.py` 在 `lite`、`headless` 与第三阶段 `desktop` 各自验证 `rc.local` 自启动、快照、还原、同键重试、轮换、容器丢失后重建、每日检查、Chromium 资料随 HOME 还原、闲置休眠与唤醒、会话自启随电脑还原；还验证 `/workspace` 在首次启动、还原旧快照和升级旧容器后都是真实目录，两种路径读写同一份文件，`/tmp` 里的脚本与编译产物可执行，被升级中断的命令有回执；产物 `snapshots-<档位>.json` 与 `desktop/` 截图。
 - `tests/unit/test_environment_snapshots.py`、`tests/unit/test_computer_lifecycle.py`：任务书 §11 的快照、还原、恢复与生命周期决定（Docker 由模拟引擎应答）。
 - `tests/unit/test_sandbox_profiles.py`：状态卷丢失、项目归属、运行时检查、换档安装与失败、即时限额与需重建项。
 - `tests/unit/test_terminal_environment.py`：Manager SQLite、旧 APT 不重放、原 rootFS 选择、卷挂载、防火墙规则与后端选择，执行目录或 `spec.json` 被换成链接时 Manager 不写穿，以及隔离原生 Supervisor 的 PTY、输入、文件、后台和显式超时。

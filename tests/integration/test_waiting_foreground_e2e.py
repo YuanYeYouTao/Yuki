@@ -29,6 +29,7 @@ from tests.integration import test_work_foreground_e2e as foreground
 from tests.support.client_identity import client_identity_service
 from tests.unit.test_history_dispatch_ownership import retry_due_now
 
+from yuki.capabilities.results import NEW_INPUT_REFUSAL
 from yuki.client_api.prompts import cancel_scoped
 from yuki.domain.messages import ChatResponse, ModelResponseStatus, ProviderContinuation
 from yuki.llm.base import LLMUnavailableError
@@ -299,6 +300,7 @@ async def test_cold_batch(database, tmp_path, case, evidence):
         if late:
             rejected = scene._tool_results(provider.entered[3])["timer-3"]
             assert rejected["error"] == "new_input_before_execution"
+            assert rejected["message"] == NEW_INPUT_REFUSAL
         assert owner["state"] == "waiting_external"
         assert await WorkWaitRepository(repo).deliver_due(timer["created"] + 9) == 1
         assert await WorkWaitRepository(repo).deliver_due(timer["created"] + 9) == 0

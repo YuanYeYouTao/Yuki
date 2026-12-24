@@ -247,7 +247,7 @@ async def test_creation_only_limits_are_reported_not_applied(tmp_path, monkeypat
     manager.set_setting("resource_tmp_mib", "512")
     manager.set_setting("resource_shm_mib", "256")
     manager.observed_container = {
-        "tmpfs": "rw,nosuid,nodev,size=128m,mode=1777",
+        "tmpfs": "rw,nosuid,nodev,exec,size=128m,mode=1777",
         "shm_bytes": 256 * 1024 * 1024,
     }
     monkeypatch.setattr(PersistentManager, "available_memory", staticmethod(lambda: 0))
@@ -571,7 +571,7 @@ def proxied_manager(tmp_path, monkeypatch, proxy=PROXY):
         testing=True,
     )
     manager.observed_container = {
-        "tmpfs": "rw,nosuid,nodev,size=512m,mode=1777",
+        "tmpfs": "rw,nosuid,nodev,exec,size=512m,mode=1777",
         "shm_bytes": 0,
     }
     manager.set_setting("resource_tmp_mib", "512")

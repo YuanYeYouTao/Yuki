@@ -60,6 +60,7 @@ from yuki.automation.repository import AutomationRepository
 from yuki.automation.service import AutomationService
 from yuki.automation.tools import AutomationToolService
 from yuki.automation.worker import AutomationWorker
+from yuki.capabilities.results import NEW_INPUT_REFUSAL
 from yuki.domain.conversations import ScopeType
 from yuki.domain.messages import (
     ChatMessage,
@@ -671,6 +672,7 @@ async def test_interjection_joins_admitted_execution_without_second_main(databas
     assert "放到 Documents 目录" in _plain(provider.requests[2])
     assert refused["error"] == "new_input_before_execution"
     assert refused["executed"] is False
+    assert refused["message"] == NEW_INPUT_REFUSAL
     assert len(_private_sends(env)) == 1
     RESULTS["interjection_joins_admitted_execution"] = {
         "first_reason": result.reason,

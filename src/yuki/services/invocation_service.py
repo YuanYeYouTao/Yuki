@@ -82,7 +82,7 @@ class InvocationService:
         from sqlalchemy import select
 
         from yuki.capabilities.media import MediaResultText
-        from yuki.capabilities.results import ToolExecutionResult
+        from yuki.capabilities.results import NEW_INPUT_REFUSAL, ToolExecutionResult
         from yuki.execution_trace.db_models import ExecutionTraceStateModel
         from yuki.runtime.effect_outcomes import (
             ResultCapture,
@@ -114,7 +114,7 @@ class InvocationService:
                 raise WorkConflict("invocation_owner_conflict")
             await control.repository.validate_invocation(key, invocation.durable_metadata())
 
-        def refuse(error_code: str, detail: str = "") -> str:
+        def refuse(error_code: str, detail: str) -> str:
             outcome = ToolExecutionResult(
                 ok=False,
                 provider_id="core",
@@ -183,7 +183,7 @@ class InvocationService:
             # Competing turns are checked after pairing the whole batch.
             if arrival.withdrawn and control.accepted is None:
                 control.ending = "foreground_yield"
-            result = refuse("new_input_before_execution")
+            result = refuse("new_input_before_execution", NEW_INPUT_REFUSAL)
             refusal = {
                 "tool": call.function.name,
                 "side_effecting": side_effecting,

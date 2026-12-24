@@ -16,6 +16,8 @@ if TYPE_CHECKING:
     from yuki.admin.models import RuntimeConfigSnapshot
 
 _NO_PREVIEW = object()
+# ``new_input_before_execution``, wherever a call is stopped by it.
+NEW_INPUT_REFUSAL = "有新消息到了，这次没有执行；先处理新消息，仍然需要时再调用。"
 
 
 def effective_result_character_budget(snapshot: RuntimeConfigSnapshot | None) -> int | None:

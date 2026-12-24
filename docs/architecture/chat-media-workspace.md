@@ -98,7 +98,7 @@ SQLite writer。没有 `image_input` 时如实报告未读，不暗中调用 Qwe
 
 `view_file` 按文件内容识别格式，不看扩展名：可读 JPEG（手机常见的 MPO 只取主图）、PNG、
 WebP、GIF；其他格式或损坏文件返回 `unsupported_format`／`corrupt_image`，说明识别出的格式并
-提示可先用 `run_command` 转成 PNG。路径不在 `/workspace` 下（例如 `/tmp`）返回
+提示可先用 `run_command` 转成 PNG。`/home/yuki/workspace` 与 `/workspace` 是同一目录；路径不在其下（例如 `/tmp`）返回
 `path_outside_workspace` 并说明可读位置；路径错误、附件超过 24 小时、来源暂时不可达和
 复制未确认分别报告。
 

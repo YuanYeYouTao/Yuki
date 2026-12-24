@@ -303,7 +303,7 @@ target/binding，省略 target 仍是当前源会话；明确指定其他人的�
 本次决定，finish 对应 complete。等待决定与原绑定同事务保存，根任务的单项消息观察和指定问题均记为
 need_input，其他组合记为 wait。状态含义见[等待条件与唤醒](#等待条件与唤醒)。普通结束、
 wait 与交接只登记决定，同一份原响应中仍获准的调用按原顺序收拢；不要求模型把控制放在最后，也不因普通结束提案裁剪工具。原批次和配对保存后，本次 activation 沿共同出口结束，不再请求后续模型。结算 writer 仅复核真实新授权输入、模型还没看过的子项结果及必须等待的所属执行，等待期间保留结束决定（`waiting_external/work_owned_execution_pending`）；任一所属运行在 `sandbox_task_runs` 结束、或所属工作者离开 running（结束、等待或暂停）的同一 writer 把这样的祖先重新排队结算，不依赖结束是否另有通知；真正提交 completed 时才把 result 原子转存为 `sync_result`。结束决定早于还没看过的子项结果，因此提交 completed 前若有这样的结果，就撤回决定，带着结果再请求模型一轮，看过后仍结束则照常提交。只有子项自己交回的 completed、failed 或 cancelled 算结果；等待、暂停、父项自己的取消和命令完成通知都不算，已由另一个 Work 续接的子项归续接方。caller 与子任务通知只读已提交行。fail/cancel 的 `text` 和 note 是可选资料，不作为结束审批。
-Yuki 环境命令在首次登记时确定 Work 完成是否依赖进程退出。普通命令默认等退出，`tty=true` 默认保留交互终端。`run_command(on_finish=wait|keep|close)` 可显式选择。keep 和 close 在原运行的 `progress_json.terminal_on_finish` 留下选择，所属 Work 与祖先收尾时不再等这项退出。close 由原命令对账在所属 Work 已提交 completed 后执行，keep 仍能按原 ID 读写。终端仍归原 Work，显式 `wait`、未决定完成时的交接、本人电脑、原生委派与无标记旧执行沿原规则。晚到的真实终态只更新原调用步骤，不改已交付结果或重开 Work。
+命令在首次登记时确定 Work 完成是否依赖进程退出，Yuki 环境和本人电脑相同。普通命令默认等退出，`tty=true` 默认保留交互终端。`run_command(on_finish=wait|keep|close)` 可显式选择。keep 和 close 在原运行的 `progress_json.terminal_on_finish` 留下选择，所属 Work 与祖先收尾时不再等这项退出。close 由原命令对账在所属 Work 已提交 completed 后执行，keep 仍能按原 ID 读写。终端仍归原 Work，显式 `wait`、未决定完成时的交接、原生委派与无标记旧执行沿原规则。选择只留在 Bot，不发给 Manager 或 Connector；本人电脑离线时，close 在它重新连上后送达。晚到的真实终态只更新原调用步骤，不改已交付结果或重开 Work。
 
 合法无工具 final（包括空正文）按[插话归属](#直接请求与插话归属)确定结束范围。属于原请求时沿用 finish 的结算路径。正文供内部结果，QQ 仍须显式发送。旧 unknown、暂停子目标、产物标签与其他辅助通知不否决业务完成，查询仍保存实际失败和未知事实。
 原 wait 绑定仍 active 时，普通结算保留其 accepted_control；无新业务或匹配信号的辅助

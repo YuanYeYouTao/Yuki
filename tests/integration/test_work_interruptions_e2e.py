@@ -6,6 +6,8 @@ Race the second send at model return and at Social preparation, including a
 multipart answer and a standalone sticker. A stale plan must never be created.
 An accepted sticker intent must remain queued, and committed text must finish
 exactly once, even across the same interruption.
+A call stopped by the new message used to read only "工具执行失败" on one of its three
+paths, as if the tool had failed; every path must say a new message came and it did not run.
 No network or real characters are involved. Compare actual sends, read receipts
 and the watchdog's recovery decision under test-results/work-input-review/.
 """
@@ -19,6 +21,7 @@ from tests.conftest import MemorySender
 from tests.integration import test_execution_continuity_e2e as scene
 from tests.integration import test_watchdog_capacity_incident_e2e as notices
 
+from yuki.capabilities.results import NEW_INPUT_REFUSAL
 from yuki.runtime.work_schema_v1 import work
 from yuki.social.db_models import SocialEmojiIntentModel
 
@@ -60,6 +63,7 @@ async def test_local_read_and_mutation_with_mailbox_interrupt(database, tmp_path
     record("read", roots=len(roots), read=list(read), write=write.get("error"))
     assert "events" in read
     assert write["error"] == "new_input_before_execution" and write["executed"] is False
+    assert write["message"] == NEW_INPUT_REFUSAL
     assert len(roots) == 1
     for n in (2, 3):
         assert f"Change {n}" in scene._plain(provider.entered[n])

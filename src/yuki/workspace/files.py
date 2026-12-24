@@ -17,6 +17,9 @@ from uuid import uuid4
 
 from yuki.workspace.store import WorkspaceError
 
+# The same directory by its two names inside the environment: its mount and HOME's own path.
+ROOTS = ("/workspace", "/home/yuki/workspace")
+
 
 class FileWorkspace:
     def __init__(self, root: Path) -> None:
@@ -40,12 +43,11 @@ class FileWorkspace:
     def parts(path: str) -> tuple[str, ...]:
         if not isinstance(path, str) or len(path) > 4096 or "\x00" in path or "\\" in path:
             raise WorkspaceError("invalid_workspace_path")
-        if path == "/workspace":
-            path = ""
-        elif path.startswith("/workspace/"):
-            path = path[len("/workspace/") :]
-        elif path.startswith("/"):
-            raise WorkspaceError("path_outside_workspace")
+        if path.startswith("/"):
+            root = next((name for name in ROOTS if f"{path}/".startswith(f"{name}/")), None)
+            if root is None:
+                raise WorkspaceError("path_outside_workspace")
+            path = path[len(root) :].lstrip("/")
         parts = PurePosixPath(path).parts
         if ".." in parts or any(len(p.encode()) > 255 for p in parts):
             raise WorkspaceError("path_outside_workspace")

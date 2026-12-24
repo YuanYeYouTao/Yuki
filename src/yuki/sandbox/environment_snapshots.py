@@ -714,7 +714,7 @@ class EnvironmentSnapshots:
     async def rebuild_for_files(self, missing: list[str]) -> bool:
         """Snapshot the computer, then remove its container so ``recover`` rebuilds it.
 
-        For a container that lacks mounts of environment files this release defines. The
+        For a container that lacks mounts this release defines (``ENVIRONMENT_MOUNTS``). The
         rootFS comes back from this snapshot (checkpoint_image), HOME stays as it is, and
         dispatched runs end as a restore ends them. True when the container was removed.
         A failed snapshot keeps the old container until the next Manager start; the person
@@ -733,7 +733,7 @@ class EnvironmentSnapshots:
                     identity,
                     f"environment-files:{identity}",
                     json.dumps({"system": "environment_files"}),
-                    "环境文件变化，升级后自动重建：" + "、".join(missing),
+                    "环境挂载变化，升级后自动重建：" + "、".join(missing),
                     time.time(),
                 ),
             )
