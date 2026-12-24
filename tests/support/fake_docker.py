@@ -92,10 +92,10 @@ class FakeDocker:
     def __init__(
         self, *, name: str = "yuki-environment", project: str = "", running: bool = True
     ) -> None:
-        from yuki.sandbox.persistent import ENVIRONMENT_FILES
+        from yuki.sandbox.persistent import ENVIRONMENT_MOUNTS
 
         # Mount destinations of a container created now, as the Manager defines them.
-        self.mounts = list(ENVIRONMENT_FILES)
+        self.mounts = list(ENVIRONMENT_MOUNTS)
         self.name, self.project = name, project
         self.images: dict[str, dict] = {"base": {"labels": {}, "rootfs": {}}}
         self.container: dict | None = None
@@ -122,11 +122,19 @@ class FakeDocker:
             "changed": time.time(),
             # Docker sets mounts only when a container is created.
             "mounts": list(self.mounts if mounts is None else mounts),
+            "workspace_mounted": False,
         }
 
     def start(self) -> None:
         assert self.container is not None
-        self.container.update(Running=True, StartedAt=f"{time.time():.6f}")
+        self.container.update(
+            Running=True,
+            StartedAt=f"{time.time():.6f}",
+            # A runtime resolves a mount point inside the rootFS at every start: over the
+            # symlink of older images the mount lands on its target, not on /workspace.
+            workspace_mounted="/workspace" in self.container["mounts"]
+            and self.container["rootfs"].get("/workspace") != "link",
+        )
 
     def write_rootfs(self, path: str, text: str | None) -> None:
         assert self.container is not None and not self.container["Paused"]
@@ -198,10 +206,17 @@ class FakeDocker:
             missing = f"[]\nerror: no such object: {args[-1]}".encode()
             return (0, json.dumps([found]).encode()) if found else (1, missing)
         if args[1] == "exec":
+            from yuki.sandbox.persistent import WORKSPACE_MOUNTPOINT
+
             if container is None or not container["Running"] or container["Paused"]:
                 return 1, b"container is not running or is paused"
             if args[3] == "sync":
                 return 0, b""
+            if args[-1] == WORKSPACE_MOUNTPOINT:
+                if container["workspace_mounted"]:
+                    return 1, b""
+                container["rootfs"].pop("/workspace", None)
+                return 0, b"removed\n"
             # The rootFS scan prints the first entry changed after the given time.
             return 0, b"/etc\n" if container["changed"] > float(args[-1]) else b""
         if args[1] in {"pause", "unpause"}:
@@ -260,7 +275,7 @@ class FakeDocker:
             ]
             self.create(args[-1], mounts)
             return 0, b""
-        if args[1] == "start":
+        if args[1] in {"start", "restart"}:
             assert container is not None
             self.start()
             return 0, b""

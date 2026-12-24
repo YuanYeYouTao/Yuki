@@ -152,11 +152,8 @@ class SandboxClient:
         source: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Call one Manager RPC ``name``; model tools arrive via MODEL_TOOL_RPC_METHODS."""
-        if name == "terminal_exec" and "on_finish" in args:
-            if "device_id" in args:
-                return {"error": "on_finish_requires_yuki_environment", "retryable": False}
-            if args["on_finish"] == "close" and self.tasks is None:
-                return {"error": "close_on_finish_requires_work", "retryable": False}
+        if name == "terminal_exec" and args.get("on_finish") == "close" and self.tasks is None:
+            return {"error": "close_on_finish_requires_work", "retryable": False}
         if self.local_devices is not None:
             if name in {"terminal_exec", "environment_status"} and "device_id" in args:
                 return await self.local_devices.execute(

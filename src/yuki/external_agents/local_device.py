@@ -224,7 +224,13 @@ class LocalDeviceService:
                 {"request_id": row.request_id, "run_id": row.run_id, "result": completion}
             )
             return
-        encoded = json.dumps(result, ensure_ascii=False, sort_keys=True)
+        # A later status replaces the earlier one, never the choice made at the start.
+        chosen = {
+            key: value
+            for key, value in json.loads(row.progress_json).items()
+            if key == "terminal_on_finish"
+        }
+        encoded = json.dumps({**result, **chosen}, ensure_ascii=False, sort_keys=True)
         if row.status == "completed" or row.progress_json == encoded:
             return
         async with self.database.immediate_session() as writer:
@@ -309,7 +315,12 @@ class LocalDeviceService:
                     "action": "exec",
                     "id": request_id,
                     "run_id": run_id,
-                    "arguments": {key: value for key, value in args.items() if key != "device_id"},
+                    # on_finish is the Host's: it settles the Work and sends the close.
+                    "arguments": {
+                        key: value
+                        for key, value in args.items()
+                        if key not in {"device_id", "on_finish"}
+                    },
                 }
             )
         else:
@@ -472,7 +483,7 @@ class LocalDeviceService:
             **target,
             "status": receipt.get("status", "unknown"),
             "pending": receipt.get("pending", row.status == "waiting"),
-            "uncertain": receipt.get("uncertain", not bool(receipt)),
+            "uncertain": receipt.get("uncertain", "status" not in receipt),
             **{key: receipt[key] for key in ("exit_code", "error") if key in receipt},
             "created_at": row.created_at.isoformat(),
             "updated_at": row.updated_at.isoformat(),

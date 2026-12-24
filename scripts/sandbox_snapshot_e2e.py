@@ -6,7 +6,9 @@ Manager and environment (task book docs/history/2026-11/Yuki自己的电脑任�
 ``snapshots-<profile>.json``: every request, receipt, ``docker image ls`` of snapshot
 images, the snapshot volume, sizes and pause seconds.
 
-- lite: A1–A5 (``/etc/rc.local``), S1, S6, S7, S9, S13, S14, S21, R11.
+- fresh: the first start on new volumes; ``/workspace`` and ``/tmp`` (cases below).
+- lite: A1–A5 (``/etc/rc.local``), S1, S6, S7, S9, S13, S14, S21, R11, then the upgrade of a
+  snapshot and a container an older release made.
 - headless: Chromium profile and cookies restored with HOME, S15, S16, S22 (restore to a
   snapshot from ``lite``), R6, R10.
 - desktop: her session's autostart restored with the computer (screenshots), an open
@@ -139,6 +141,168 @@ class Computer:
                 return value
             time.sleep(3)
         raise Failure(message)
+
+
+# /workspace as a real directory and /tmp that runs programs. Failure cases, written first:
+# - `find /workspace` lists nothing, because /workspace is a symlink;
+# - /workspace and /home/yuki/workspace hold different files, or a file tool takes only one;
+# - a script or a compiled program in /tmp gets "Permission denied" (noexec);
+# - the first start on new volumes fails: the mounted subdirectory is not there yet;
+# - a snapshot from an older release brings the symlink back, or its files are gone;
+# - a container from an older release keeps the symlink and noexec, loses workspace files or
+#   installed software, or leaves a run it interrupted without a result.
+PATHS = r"""
+set -e
+test -d /workspace && test ! -L /workspace
+cd /workspace && pwd -P
+mkdir -p paths
+echo through-mount > /workspace/paths/one.txt
+echo and-home >> /home/yuki/workspace/paths/one.txt
+cat /workspace/paths/one.txt
+find /workspace -path '/workspace/paths/*' -name one.txt
+printf '#!/bin/sh\necho script-ran\n' > /tmp/probe.sh
+chmod +x /tmp/probe.sh && /tmp/probe.sh
+printf '#include <stdio.h>\nint main(void){puts("binary-ran");}\n' > /tmp/probe.c
+cc /tmp/probe.c -o /tmp/probe && /tmp/probe
+rm /tmp/probe /tmp/probe.c /tmp/probe.sh
+"""
+
+
+def workspace_and_tmp(stage: Computer, name: str) -> None:
+    lines = stage.shell(PATHS).split()
+    expect(
+        lines
+        == [
+            "/workspace",
+            "through-mount",
+            "and-home",
+            "/workspace/paths/one.txt",
+            "script-ran",
+            "binary-ran",
+        ],
+        f"{name}: {lines}",
+    )
+    # A file tool with HOME's own path, for the source and the destination.
+    copied = stage.deployment.manager(
+        "workspace_copy",
+        {
+            "path": "/home/yuki/workspace/paths/one.txt",
+            "destination": "/home/yuki/workspace/paths/copy.txt",
+            "source_key": "path:/home/yuki/workspace/paths/one.txt",
+        },
+    )
+    expect(not copied.get("error"), f"{name} copy: {copied}")
+    same = stage.shell("cmp /workspace/paths/one.txt /workspace/paths/copy.txt && echo same")
+    expect(same.strip() == "same", f"{name} copy: {same}")
+    stage.record(
+        name,
+        output=lines,
+        copy=copied,
+        mounts=stage.shell(
+            "grep -E ' /(workspace|tmp|home/yuki) ' /proc/self/mountinfo"
+        ).splitlines(),
+    )
+
+
+def older_release(stage: Computer) -> None:
+    """A snapshot and then a container as releases with the /workspace symlink made them."""
+    deployment = stage.deployment
+    stage.shell(
+        "echo kept > /workspace/older.txt && printf '#!/bin/sh\necho older-tool\n' "
+        "> /usr/local/bin/older-tool && chmod +x /usr/local/bin/older-tool"
+    )
+    taken = stage.snapshot("older release")
+    legacy = "yuki-e2e-older-release"
+    deployment.run(
+        "docker",
+        "build",
+        "-t",
+        legacy,
+        "-",
+        stdin=f"FROM {taken['image']}\nWORKDIR /\n"
+        "RUN rmdir /workspace && ln -s /home/yuki/workspace /workspace\nWORKDIR /workspace\n",
+    )
+    kept = "cat /workspace/older.txt; older-tool; find /workspace -name older.txt"
+    expected = ["kept", "older-tool", "/workspace/older.txt"]
+
+    # Restoring it: the mount alone would land on the symlink's target.
+    deployment.run("docker", "tag", legacy, taken["image"])
+    stage.restore(taken["id"])
+    restored = stage.shell(kept).split()
+    expect(restored == expected, f"older snapshot: {restored}")
+    workspace_and_tmp(stage, "older_snapshot_restored")
+
+    # Its container: no /workspace mount, noexec /tmp, found by the upgraded Manager.
+    long = deployment.manager("terminal_exec", {"command": "echo started && exec sleep 600"})
+    stage.wait(
+        lambda: (
+            "started"
+            in deployment.manager("terminal_read", {"run_id": long["run_id"]}).get("output", "")
+        ),
+        60,
+        f"the command to interrupt never started: {long}",
+    )
+    deployment.compose("stop", "manager")
+    current = stage.container()
+    host = current["HostConfig"]
+    host["Mounts"] = [mount for mount in host["Mounts"] if mount["Target"] != "/workspace"]
+    host["Tmpfs"] = {"/tmp": host["Tmpfs"]["/tmp"].replace(",exec", "")}
+    deployment.run("docker", "rm", "-f", "yuki-environment")
+    created = json.loads(
+        deployment.run(
+            "curl",
+            "-sS",
+            "--unix-socket",
+            "/var/run/docker.sock",
+            "-H",
+            "Content-Type: application/json",
+            "-d",
+            "@-",
+            "http://localhost/containers/create?name=yuki-environment",
+            stdin=json.dumps({**current["Config"], "Image": legacy, "HostConfig": host}),
+        )
+    )
+    expect("Id" in created, f"older container: {created}")
+    deployment.run("docker", "start", "yuki-environment")
+    before = deployment.run(
+        "docker",
+        "exec",
+        "yuki-environment",
+        "sh",
+        "-c",
+        "readlink /workspace; find /workspace -name older.txt; cat /workspace/older.txt",
+    ).split()
+    expect(before == ["/home/yuki/workspace", "kept"], f"not an older container: {before}")
+    deployment.compose("start", "manager")
+    status = deployment.wait_ready()
+    rebuilt = max(status["snapshots"], key=lambda item: item["point_at"] or 0)
+    expect(
+        "/workspace" in rebuilt["note"]
+        and status["recreated_from"]["snapshot_id"] == rebuilt["id"]
+        and "environment_files" not in status["recreate_required"]
+        and "tmp_mib" not in status["recreate_required"],
+        f"the older container was not rebuilt from its own snapshot: {status}",
+    )
+    after = stage.shell(kept).split()
+    expect(after == expected, f"older container: {after}")
+    interrupted = deployment.manager("terminal_read", {"run_id": long["run_id"]})
+    expect(
+        interrupted["status"] == "failed" and interrupted.get("error") == "environment_restored",
+        f"the interrupted command: {interrupted}",
+    )
+    workspace_and_tmp(stage, "older_container_rebuilt")
+    generation = status["generation"]
+    deployment.compose("restart", "manager")
+    again = deployment.wait_ready()
+    expect(again["generation"] == generation, "the next Manager start rebuilt it again")
+    stage.record(
+        "older_release_converged",
+        before=before,
+        after=after,
+        snapshot=rebuilt,
+        interrupted=interrupted,
+        generation=generation,
+    )
 
 
 def autostart(stage: Computer) -> None:
@@ -351,6 +515,7 @@ def lite(deployment: Deployment) -> dict[str, Any]:
     )
     stage.settings(YUKI_SANDBOX_SNAPSHOT_INTERVAL_HOURS="0")
     stage.record("daily_only_after_change", unchanged=len(unchanged), daily=daily)
+    older_release(stage)
     # The newest snapshot of this profile, for S22 after the move to headless.
     newest = max(
         (item for item in deployment.status()["snapshots"] if item["state"] == "ready"),

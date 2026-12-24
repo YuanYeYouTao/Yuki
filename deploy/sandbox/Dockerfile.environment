@@ -17,7 +17,7 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
-    && ln -s /home/yuki/workspace /workspace \
+    && mkdir -p /home/yuki/workspace /workspace \
     && ln -s /home/yuki/work /work && ln -s /home/yuki/inputs /inputs
 RUN pip install --no-cache-dir Pillow openpyxl pypdf
 COPY --from=execd /execd /opt/opensandbox/execd

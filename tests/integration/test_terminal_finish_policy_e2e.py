@@ -271,18 +271,6 @@ async def test_policy_is_local_to_host_and_part_of_the_original_intent(case, man
     assert not manager.controls
 
 
-async def test_local_device_cannot_be_sent_a_manager_close_policy(case, manager):
-    result = await manager.client.execute(
-        "terminal_exec",
-        {"command": "synthetic", "device_id": "local", "on_finish": "close"},
-        request_id="wrong-target",
-        source=case.control.source.as_json(),
-    )
-    manager.trace.append({"error": result.get("error")})
-    assert result.get("error") and not manager.submissions
-    assert await case.tasks.get("wrong-target") is None
-
-
 async def test_without_work_only_explicit_close_needs_a_completion_owner(case, manager):
     source = {**case.source.as_json(), "conversation_id": case.control.lease.conversation_id}
     token = current_work_control.set(None)

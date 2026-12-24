@@ -118,7 +118,7 @@ async def test_new_environment_mounts_same_cache_read_only_without_recreating_ol
                 "RW": False,
             },
             # Created by this release: every environment file is mounted.
-            *({"Destination": path} for path in persistent.ENVIRONMENT_FILES),
+            *({"Destination": path} for path in persistent.ENVIRONMENT_MOUNTS),
         ],
     }
     owner.set_setting("checkpoint_image", "private-complete-rootfs")
@@ -144,11 +144,12 @@ async def test_new_environment_mounts_same_cache_read_only_without_recreating_ol
             "shared": True,
         }
         # A changed configuration does not interrupt unrelated tools or replace an old container.
-        current["Mounts"] = [{"Destination": path} for path in persistent.ENVIRONMENT_FILES]
+        current["Mounts"] = [{"Destination": path} for path in persistent.ENVIRONMENT_MOUNTS]
         owner.inspect_container = AsyncMock(return_value=current)
         owner.command.reset_mock()
         await owner.recover()
-        owner.command.assert_not_awaited()
+        # Only the look at the workspace mount point.
+        assert [call.args[1] for call in owner.command.await_args_list] == ["exec"]
         assert owner.ready and not owner.media_cache_shared
         assert owner.container_id == "preserved-rootfs:original-start"
     finally:

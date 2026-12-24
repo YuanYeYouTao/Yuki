@@ -49,6 +49,7 @@ from tests.support.client_identity import client_identity_service
 from tests.support.runtime_execution import make_work_resumer
 from tests.support.service_dependencies import social_service, workspace_service
 
+from yuki.capabilities.results import NEW_INPUT_REFUSAL
 from yuki.client_api.works import ClientWorks
 from yuki.identity.routing import PresenceRouter
 from yuki.persistence.database import Database
@@ -349,6 +350,7 @@ async def test_foreground_final(database, tmp_path, kind):
         "outbound": _outbound(env),
     }
     assert stale["error"] == "new_input_before_execution" and stale["executed"] is False
+    assert stale["message"] == NEW_INPUT_REFUSAL
     assert _outbound(env) == int(kind == "aside")
     assert before["state"] == ("completed" if kind == "correction" else "queued")
     assert after["state"] == "completed"

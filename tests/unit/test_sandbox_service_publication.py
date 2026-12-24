@@ -57,7 +57,7 @@ async def test_service_publication_rolls_back_before_commit_and_recovers_origina
                 "State": {"Running": True, "StartedAt": "original-start"},
                 "HostConfig": {"RestartPolicy": {"Name": "no"}},
                 "NetworkSettings": {"Networks": {"egress": {"IPAddress": "172.30.0.2"}}},
-                "Mounts": [{"Destination": path} for path in persistent.ENVIRONMENT_FILES],
+                "Mounts": [{"Destination": path} for path in persistent.ENVIRONMENT_MOUNTS],
             }
         )
         manager.command = AsyncMock(return_value=(0, b""))
@@ -67,7 +67,8 @@ async def test_service_publication_rolls_back_before_commit_and_recovers_origina
         # Recover the original queued run without starting a native process.
         await manager.recover()
         assert manager.queue.get_nowait() == identity
-        manager.command.assert_not_awaited()
+        # Only the look at the workspace mount point.
+        assert [call.args[1] for call in manager.command.await_args_list] == ["exec"]
         await manager.restore_services()
         assert [row[0] for row in manager.db.execute("SELECT id FROM jobs")] == [identity]
         assert [row[0] for row in manager.db.execute("SELECT id FROM environment_jobs")] == [

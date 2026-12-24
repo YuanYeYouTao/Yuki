@@ -613,6 +613,10 @@ def main() -> int:
     deployment.record(
         "install_lite", stdout=installed.stdout, stderr=installed.stderr, status=status
     )
+    # The first container on new volumes, before anything recreates it.
+    sandbox_snapshot_e2e.workspace_and_tmp(
+        sandbox_snapshot_e2e.Computer(deployment, "fresh"), "first_start"
+    )
     # Task book §9.3: without any snapshot the first daily one is taken once ready.
     first = deployment.wait_snapshot()
     deployment.record("first_daily_snapshot", snapshot=first)

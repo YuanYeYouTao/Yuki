@@ -148,6 +148,32 @@ _COMMAND_DETAILS = {
     "read_command": "这次读取没有结果，不代表原命令失败",
     "get_environment": "这次查询没有结果",
 }
+# Why a command that is over ended, by the original run's own error code.
+_COMMAND_ENDS = {
+    "timeout": "超过 timeout_seconds 设的时限，被停止",
+    "cancelled": "被取消",
+    "cancelled_before_launch": "启动前被取消，没有执行",
+    "environment_restored": "环境还原或重建，运行中断",
+    "environment_recreated": "环境重启或重建，运行中断",
+    "environment_stopped": "环境停止，运行中断",
+}
+
+
+def _command_detail(name: str, result: dict[str, Any]) -> str:
+    """The original run's own ending when the result is one; otherwise only this call's."""
+    error = str(result["error"])
+    if error in _COMMAND_DETAILS:
+        return _COMMAND_DETAILS[error]
+    # ``error_details`` is a computer refusing this call, not how the run ended.
+    if (
+        result.get("status") in {"succeeded", "failed", "cancelled"}
+        and not result.get("pending")
+        and "error_details" not in result
+    ):
+        if result.get("executed") is False:
+            return "命令没有执行"
+        return "命令已经结束：" + _COMMAND_ENDS.get(error, error)
+    return _COMMAND_DETAILS[name]
 
 
 @dataclass(frozen=True, slots=True)
@@ -750,7 +776,7 @@ class AgentToolService:
                             error=error,
                             detail="结果未知，不要重新提交；按 id 或 operation_id 查询原执行。"
                             if uncertain
-                            else _COMMAND_DETAILS.get(error) or _COMMAND_DETAILS[name],
+                            else _command_detail(name, execution_result),
                             uncertain=uncertain,
                         )
                         return replace(failed, view=shown)

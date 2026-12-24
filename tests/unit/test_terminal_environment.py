@@ -335,7 +335,14 @@ async def test_recovery_preserves_installed_image_and_uses_admin_execd(
         assert command[-1] == "saved-rootfs:original-installations"
         # Docker volumes by name, never Manager-container paths.
         assert "type=volume,src=yuki-sandbox-home,dst=/home/yuki" in command
+        assert (
+            "type=volume,src=yuki-sandbox-home,dst=/workspace,"
+            "volume-subpath=workspace,volume-nocopy" in command
+        )
         assert "type=volume,src=yuki-sandbox-runtime,dst=/var/lib/yuki-runtime" in command
+        # What she downloads or builds in /tmp runs there.
+        (tmpfs,) = [arg for arg in command if arg.startswith("/tmp:")]
+        assert "exec" in tmpfs.split(":")[1].split(",")
         assert "io.yuki.sandbox.project=" in command
         resolver_mounts = [arg for arg in command if "dst=/etc/resolv.conf" in arg]
         assert resolver_mounts == (
@@ -403,16 +410,17 @@ async def test_recovery_observes_legacy_package_intent_without_new_dispatch(
             "State": {"Running": True, "StartedAt": "old-start"},
             "HostConfig": {"RestartPolicy": {"Name": "no"}},
             "NetworkSettings": {"Networks": {"egress": {"IPAddress": "172.30.0.2"}}},
-            "Mounts": [{"Destination": path} for path in persistent.ENVIRONMENT_FILES],
+            "Mounts": [{"Destination": path} for path in persistent.ENVIRONMENT_MOUNTS],
         }
     )
-    manager.command = AsyncMock()
+    manager.command = AsyncMock(return_value=(1, b""))
     monkeypatch.setattr(
         persistent, "Execd", lambda *_: SimpleNamespace(request=AsyncMock(return_value={}))
     )
     try:
         await manager.recover()
-        manager.command.assert_not_awaited()
+        # Only the look at the workspace mount point; nothing is dispatched.
+        assert [call.args[1] for call in manager.command.await_args_list] == ["exec"]
         assert manager.queue.empty()
         result = manager.get(identity)
         if native == "not_started":

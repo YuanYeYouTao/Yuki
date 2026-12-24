@@ -72,6 +72,16 @@ ENVIRONMENT_FILES = {
     "/opt/yuki-runtime/yuki_accessibility.py": "src/yuki/sandbox/yuki_accessibility.py",
     "/usr/local/bin/yuki-computer": "deploy/sandbox/yuki-computer.sh",
 }
+# Every mount a container needs from this release; one that lacks any of them is rebuilt.
+# /workspace is HOME's workspace/ mounted a second time, so it is a real directory: tools
+# such as `find /workspace` do not descend through a symlink.
+ENVIRONMENT_MOUNTS = ("/workspace", *ENVIRONMENT_FILES)
+# RootFSes of older images and snapshots have a symlink at /workspace. A runtime resolves it
+# at start, and the mount lands on its target instead. Without the symlink the next start
+# creates the directory and mounts there.
+WORKSPACE_MOUNTPOINT = (
+    "! grep -q ' /workspace ' /proc/self/mountinfo && rm -f /workspace && echo removed"
+)
 MIB = 1024 * 1024
 SEGMENT = 4 * 1024 * 1024
 LOG_BUDGET = 128 * 1024 * 1024
@@ -474,7 +484,7 @@ class PersistentManager:
     ) -> str:
         value = f"type=volume,src={self.volumes[volume]},dst={destination}"
         if subpath:
-            # One file of a volume: never copy the image's file there. A snapshot image
+            # One entry of a volume: never copy the image's content there. A snapshot image
             # has content at these paths (such as /etc/resolv.conf), and an engine that
             # tries the copy fails to create the container.
             value += f",volume-subpath={subpath},volume-nocopy"
@@ -705,17 +715,33 @@ class PersistentManager:
             current = await self.inspect_container() or current
         return current
 
+    @staticmethod
+    def tmpfs_options(limits: dict[str, Any]) -> str:
+        """/tmp as Docker mounts it; ``exec`` because Docker's own default is noexec."""
+        return f"rw,nosuid,nodev,exec,size={limits['tmp_mib']}m,mode=1777"
+
     def recreate_required(self) -> list[str]:
         """What Docker only sets at creation, where the container differs from this release."""
         limits, observed = self.resource_limits(), self.observed_container
         differs = ["environment_files"] if self.environment_files_missing else []
-        if observed.get("tmpfs") != (f"rw,nosuid,nodev,size={limits['tmp_mib']}m,mode=1777"):
+        if observed.get("tmpfs") != self.tmpfs_options(limits):
             differs.append("tmp_mib")
         if "shm_mib" in limits and observed.get("shm_bytes") != int(limits["shm_mib"]) * MIB:
             differs.append("shm_mib")
         if self.environment_proxy is not None and self.environment_proxy != self.proxy:
             differs.append("proxy")
         return differs
+
+    async def start_container(self, verb: str) -> dict[str, Any]:
+        code, output = await self.command("docker", verb, self.name, deadline_seconds=120)
+        if code:
+            LOGGER.warning(
+                "environment_start_failed detail=%s", output.decode(errors="replace")[-1024:]
+            )
+            raise RuntimeError("environment_start_failed")
+        current = await self.inspect_container()
+        assert current is not None
+        return current
 
     async def recover(self) -> None:  # noqa: C901, PLR0912
         self.ready = False
@@ -786,9 +812,11 @@ class PersistentManager:
                 "--log-opt",
                 "max-file=2",
                 "--tmpfs",
-                f"/tmp:rw,nosuid,nodev,size={limits['tmp_mib']}m,mode=1777",
+                f"/tmp:{self.tmpfs_options(limits)}",
                 "--mount",
                 self.mount("home", "/home/yuki"),
+                "--mount",
+                self.mount("home", "/workspace", subpath="workspace"),
                 "--mount",
                 self.mount("runtime", "/var/lib/yuki-runtime"),
                 "--env",
@@ -845,14 +873,15 @@ class PersistentManager:
         if current.get("HostConfig", {}).get("RestartPolicy", {}).get("Name") != "no":
             await self.command("docker", "update", "--restart=no", self.name)
         if not current["State"]["Running"]:
-            code, output = await self.command("docker", "start", self.name)
-            if code:
-                LOGGER.warning(
-                    "environment_start_failed detail=%s", output.decode(errors="replace")[-1024:]
-                )
-                raise RuntimeError("environment_start_failed")
-            current = await self.inspect_container()
-            assert current is not None
+            current = await self.start_container("start")
+        mounts = {mount.get("Destination") for mount in current.get("Mounts", ())}
+        if "/workspace" in mounts:
+            _, output = await self.command(
+                "docker", "exec", "-w", "/", self.name, "sh", "-c", WORKSPACE_MOUNTPOINT
+            )
+            if output.strip() == b"removed":
+                # Nothing runs in it yet: it was created or restored just now.
+                current = await self.start_container("restart")
         if not self.testing:
             current = await self.apply_limits(current)
         config = current.get("HostConfig", {})
@@ -870,12 +899,10 @@ class PersistentManager:
         self.observe_proxy(current)
         self.container_id = current["Id"] + ":" + current["State"]["StartedAt"]
         # Docker sets mounts only when a container is created: one created by an older
-        # release lacks the environment files added since. It converges the one way a
-        # container is ever rebuilt, a snapshot and a rebuild from it (Computer Use U1).
+        # release lacks the mounts added since. It converges the one way a container is
+        # ever rebuilt, a snapshot and a rebuild from it (Computer Use U1).
         self.environment_files_missing = [
-            destination
-            for destination in ENVIRONMENT_FILES
-            if destination not in {mount.get("Destination") for mount in current.get("Mounts", ())}
+            destination for destination in ENVIRONMENT_MOUNTS if destination not in mounts
         ]
         if self.environment_files_missing and await self.snapshots.rebuild_for_files(
             self.environment_files_missing
