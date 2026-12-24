@@ -5,7 +5,7 @@
 Copy the whole block below into an AI assistant that can run commands on your computer (such as Claude Code or Codex), after filling in the three choices on its second line. It checks, installs and verifies step by step, and stops whenever something needs you (typing a secret, granting administrator rights).
 
 ```text
-Please install Yuki 4.1.0 (https://github.com/YuanYeYouTao/Yuki) for me.
+Please install Yuki 4.2.0 (https://github.com/YuanYeYouTao/Yuki) for me.
 My situation: install it on [this computer / a Linux server I'm logged into over SSH]; my model service is [e.g. DeepSeek, an OpenAI-compatible service, or Ollama on this computer]; Yuki's computer should be [lite: terminal only / headless: plus a browser / desktop: plus a desktop — recommend from memory if unsure].
 
 Work in this order. Before each step tell me what you will run and why, then run it. If something fails, show me the relevant log and stop; do not work around it on your own:
@@ -13,7 +13,7 @@ Work in this order. Before each step tell me what you will run and why, then run
 1. Check the machine: OS and architecture, free memory and disk, whether `docker info` works with Linux containers, and whether `docker compose version` works.
 2. If Docker is missing: tell me how to install it for my system (macOS: Docker Desktop, OrbStack or Colima; Windows: Docker Desktop with WSL 2; Linux: Docker Engine). I do any step that needs an administrator password or a graphical installer; wait until I'm done.
 3. Choose an installation directory (default: yuki/ under the current directory) and download the installer:
-   curl -fsSLO https://github.com/YuanYeYouTao/Yuki/releases/download/v4.1.0/install.sh
+   curl -fsSLO https://github.com/YuanYeYouTao/Yuki/releases/download/v4.2.0/install.sh
    Then run `sh install.sh --dir <directory>` interactively in the terminal. It asks for Yuki's name, my name, the model connection and the size:
    - I type the API key into the terminal myself. Never ask me to paste it into the chat, and never put it in command arguments or shell history.
    - If it must run unattended, create a model.json only I can read (chmod 600), let me fill in the key, run
@@ -36,5 +36,5 @@ Notes:
 ## Afterwards
 
 - Personality: edit `character/SOUL.md` in the installation directory.
-- QQ, Telegram, Feishu: see the [README](../README.en.md#after-installing).
+- QQ, Telegram, Feishu: see [Install and upgrade](install.en.md#after-installing).
 - Upgrading later: run the installer again in the same directory.

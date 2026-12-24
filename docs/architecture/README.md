@@ -53,4 +53,4 @@
 
 数据库版本查[迁移链](../../migrations/versions/)，Plugin API 查[SDK 定义](../../src/yuki_plugin_sdk/api.py)，个人 API 查[客户端协议](../../src/yuki/client_api/version.py)。工具声明查[工具清单](tool-kernel.md#声明与目录)。
 
-4.1 发行范围见 [4.1.0 发布说明与全部 PR](../releases/v4.1.0.md) 和 [升级指南](../upgrade-4.1.0.md)，上一版见 [4.0.2 发布说明](../releases/v4.0.2.md) 与 [4.0.2 升级指南](../upgrade-4.0.2.md)。两套完整评测见 [benchmark 报告](../benchmarks/2026-10-20-yuki-flash-1017/README.md)，前一发行见 [3.9.0 发布说明](../releases/v3.9.0.md) 与[升级指南](../upgrade-3.9.0.md)。
+4.2 发行范围见 [4.2.0 发布说明与全部 PR](../releases/v4.2.0.md) 和 [升级指南](../upgrade-4.2.0.md)，上一版见 [4.1.0 发布说明](../releases/v4.1.0.md) 与 [4.1.0 升级指南](../upgrade-4.1.0.md)。两套完整评测见 [benchmark 报告](../benchmarks/2026-10-20-yuki-flash-1017/README.md)，更早的发行见 [4.0.2](../releases/v4.0.2.md) 与 [3.9.0](../releases/v3.9.0.md)。

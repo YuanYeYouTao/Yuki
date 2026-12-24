@@ -1,0 +1,83 @@
+# 安装与升级
+
+[English](install.en.md) · [返回首页](../README.md)
+
+## 安装方式
+
+先选一种方式：
+
+| 我想… | 怎么装 |
+| --- | --- |
+| 在自己电脑上用，最简单 | 装 Docker，再用 [Yuki Desktop](https://github.com/Institute-of-Agent-Life/Yuki-Desktop) 的「在本机部署 Yuki」 |
+| 放在服务器上 24 小时在线，接 QQ、飞书或 Telegram | 在服务器上运行安装器，再用它给出的绑定码连接 Yuki Desktop |
+
+不熟悉命令行，也可以[让 AI 帮你装](#让-ai-帮你安装)。
+
+### 方式一：在自己电脑上
+
+1. 安装 Docker：macOS 用 [Docker Desktop](https://docs.docker.com/desktop/)、[OrbStack](https://orbstack.dev/) 或 [Colima](https://github.com/abiosoft/colima)；Windows 用 Docker Desktop（WSL 2）；Linux 用 Docker Engine。
+2. 下载并打开 [Yuki Desktop](https://github.com/Institute-of-Agent-Life/Yuki-Desktop)，选「在本机部署 Yuki」。
+3. 选一个存放数据的目录，填 Yuki 的名字、你的名字和模型服务（可从「服務預設」里选），再选「Yuki 的電腦」的大小，点「開始部署」。
+
+部署完成后桌面端会自动连上，直接开始对话。
+
+### 方式二：在服务器上
+
+服务器只需要 Docker 和 Compose 插件（Linux 容器，amd64 或 arm64）。
+
+```sh
+curl -fsSLO https://github.com/YuanYeYouTao/Yuki/releases/download/v4.2.0/install.sh
+sh install.sh
+```
+
+Windows 用 PowerShell：
+
+```powershell
+Invoke-WebRequest https://github.com/YuanYeYouTao/Yuki/releases/download/v4.2.0/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+安装器会依次问你：Yuki 的名字、你的名字、模型连接（以及要接哪些聊天平台，QQ 默认不装）、Yuki 的电脑要多大。然后它启动全部服务，等环境就绪，最后显示：
+
+```text
+Connect Yuki Desktop (https://github.com/Institute-of-Agent-Life/Yuki-Desktop):
+  Pairing code: XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+  No public address (CLIENT_PUBLIC_URL) is set, ...
+  One-time, valid for 24 hours; a new one: sh deploy/pair.sh
+```
+
+服务器在 `.env` 配置了其他电脑可达的地址 `CLIENT_PUBLIC_URL` 时，这里给出完整的 `yuki://pair?server=…&code=…` 链接，在装有 Yuki Desktop 的电脑上打开或粘贴即可连上。没有公共地址时只给出配对码：在 Yuki Desktop 用「部署到我的服务器 / 通过 SSH 连接」连到这台服务器，并使用这个码。连上后你就是这个 Yuki 的管理员。配对码一次性、24 小时内有效，过期了在部署目录运行 `sh deploy/pair.sh` 再取一个。
+
+Yuki 只在服务器本机的 `127.0.0.1:8080` 上监听，不暴露到公网。从自己的电脑连接服务器，推荐用 [Tailscale](operations/tailscale-connection.zh-CN.md)；有域名也可以配 [HTTPS](operations/desktop-local-deployment.zh-CN.md)。
+
+### Yuki 的电脑选多大
+
+| 大小 | 内容 | 内存约 |
+| --- | --- | --- |
+| `lite` | 终端和文件 | 512 MiB |
+| `headless` | 再加一个无头浏览器 | 1 GiB |
+| `desktop` | 再加一个可观看、可接管的桌面 | 3 GiB |
+
+安装器按机器内存给出推荐，你可以改选。之后要换，改部署目录 `.env` 里的 `YUKI_SANDBOX_PROFILE`，再执行 `docker compose up -d`；换大会在原环境里补装软件，已有文件都保留。Docker 已注册 gVisor（`runsc`，带 `--overlay2=none`）时用它隔离，否则用默认的 `runc`。
+
+无人值守安装（适合脚本或 AI 代为执行）：
+
+```sh
+sh install.sh --yes --profile lite --owner-name "你的名字" --answers model.json
+```
+
+`model.json` 写模型连接：`{"protocol": "chat_completions", "base_url": "...", "api_key": "...", "model": "..."}`，`protocol` 取 `chat_completions`、`responses`、`anthropic_messages` 或 `gemini`。装完删除这个文件。
+
+### 让 AI 帮你安装
+
+把[安装提示词](install-with-ai.md)整段复制给能操作终端的 AI 助手（如 Claude Code、Codex），它会检查环境、带你装 Docker、运行安装器并核对结果。密钥由你自己在终端里输入，不要贴进对话。
+
+### 装好之后
+
+- **人格**：编辑部署目录里的 `character/SOUL.md`。
+- **聊天平台**：Telegram 见[接入说明](operations/telegram.zh-CN.md)，飞书和 Lark 见[接入说明](operations/feishu.zh-CN.md)，凭据在 Yuki Desktop「设置 → 平台」中填写。QQ 不默认安装；需要时自备 [SnowLuma](deployment/snowluma.md) 镜像，在部署目录运行 `sh deploy/snowluma.sh <镜像>`，再在 Desktop 的电脑窗口扫码登录。
+- **连接你自己的电脑**：在 Yuki Desktop 的「設定 → 這台電腦」里连接，见[本机连接器](operations/local-agent-connector.zh-CN.md)。
+
+## 升级
+
+从 4.1.0 升级前，请先备份并阅读 [4.2 升级指南](upgrade-4.2.0.md)，再用 4.2.0 安装器升级原目录。从 4.0.2 升级还要处理平台配置和设备协议，请先看 [4.1 升级指南](upgrade-4.1.0.md)。3.9.0 及更早的部署先按 [4.0 升级指南](upgrade-4.0.2.md)处理旧数据和宿主 Manager。
