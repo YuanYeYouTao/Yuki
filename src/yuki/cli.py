@@ -84,10 +84,8 @@ from yuki.memory.quality.hygiene import MemoryProvenanceHygiene
 from yuki.memory.quality.task_scoped import (
     TaskScopedHygiene,
     TaskScopedPlan,
-    TaskScopedScanRejected,
     automatic_fact_weekly_stats,
 )
-from yuki.memory.repository import MemoryJobRepository
 from yuki.memory.resident import (
     ResidentMemory,
     ResidentOwner,
@@ -265,7 +263,7 @@ def _add_memory_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentP
     commands = memory.add_subparsers(dest="memory_command", required=True)
     audit = commands.add_parser("audit", help="只读、无内容的生产数据库检查")
     audit.add_argument("--database-url", required=True)
-    stats = commands.add_parser("stats", help="只读、无正文的提取与召回统计")
+    stats = commands.add_parser("stats", help="只读、无正文的写入与召回统计")
     stats.add_argument("--database-url", required=True)
     stats.add_argument("--hours", type=float, default=24)
     hygiene = commands.add_parser("hygiene", help="指纹保护的显式来源治理")
@@ -289,15 +287,9 @@ def _add_task_scoped_parser(
 ) -> None:
     task_scoped = commands.add_parser(
         "task-scoped",
-        help="存量当次任务指令：scan 只读出计划（只有 ID 与签名），所有者审阅后 apply，可 revert",
+        help="按计划文件（只有 fact ID 与签名）成批失效事实：show 查看，apply 执行，可 revert",
     )
     task_commands = task_scoped.add_subparsers(dest="task_scoped_command", required=True)
-    scan = task_commands.add_parser(
-        "scan", help="用 memory_dream 模型路由按提取规则分类，写出计划文件；不写库"
-    )
-    scan.add_argument("--output", type=Path, required=True)
-    scan.add_argument("--limit", type=int, help="最多分类这么多条候选（按 fact ID 升序）")
-    scan.add_argument("--database-url", help="默认使用当前配置的数据库")
     for name, text in (
         ("show", "列出计划里的 fact ID、主人与 kind"),
         ("apply", "全部事实仍 active 且签名一致才逐条失效（administrator_invalidated）"),
@@ -638,11 +630,6 @@ async def _memory_command(settings: Settings, args: argparse.Namespace) -> int:
             stats_report = {
                 "generated_at": datetime.now(UTC).isoformat(),
                 "window_hours": float(args.hours),
-                "extraction_queue": await MemoryJobRepository(database).batch_health(
-                    trigger_count=settings.memory_batch_trigger_count,
-                    max_characters=settings.memory_batch_max_characters,
-                    max_wait_seconds=settings.memory_batch_max_wait_seconds,
-                ),
                 "automatic_facts_by_week": await automatic_fact_weekly_stats(
                     database, since=datetime.now(UTC) - timedelta(hours=float(args.hours))
                 ),
@@ -691,27 +678,15 @@ async def _task_scoped_command(settings: Settings, args: argparse.Namespace) -> 
     try:
         payload: dict[str, object]
         code = 0
-        if action == "scan":
-            try:
-                async with _cli_models(settings, database) as (_active, models):
-                    plan = await hygiene.scan(
-                        models=models, concurrency=ConcurrencyManager(), limit=args.limit
-                    )
-            except (StructuredTaskError, TaskScopedScanRejected) as exc:
-                print(json.dumps({"error": repr(exc)}, ensure_ascii=False))
-                return 1
-            plan.write(Path(args.output))
-            payload = {"output": str(args.output), "planned": len(plan.facts)}
+        plan = TaskScopedPlan.read(Path(args.plan))
+        if action == "show":
+            payload = {"facts": await hygiene.show(plan, content=bool(args.content))}
+        elif action == "apply":
+            applied = await hygiene.apply(plan)
+            payload = applied.payload()
+            code = int(bool(applied.rejected))
         else:
-            plan = TaskScopedPlan.read(Path(args.plan))
-            if action == "show":
-                payload = {"facts": await hygiene.show(plan, content=bool(args.content))}
-            elif action == "apply":
-                applied = await hygiene.apply(plan)
-                payload = applied.payload()
-                code = int(bool(applied.rejected))
-            else:
-                payload = (await hygiene.revert(plan)).payload()
+            payload = (await hygiene.revert(plan)).payload()
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return code
     finally:

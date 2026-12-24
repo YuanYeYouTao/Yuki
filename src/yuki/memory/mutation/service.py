@@ -29,7 +29,6 @@ from yuki.identity.authority import person_is_superuser
 from yuki.identity.person_identity import (
     current_person_ids,
     person_enabled_condition,
-    person_family_condition,
     same_person_id,
 )
 from yuki.memory.claim_processor import (
@@ -66,13 +65,11 @@ from yuki.memory.enums import (
     MemoryTemporalMode,
     SelfMemoryVisibility,
 )
-from yuki.memory.job_claims import fence_memory_job_claim
 from yuki.memory.models import (
     MemoryEvidenceCreate,
     MemoryFact,
     MemoryFactCreate,
     MemoryFactQuery,
-    MemoryJob,
     MemoryResolutionPlan,
 )
 from yuki.memory.mutation.models import (
@@ -93,7 +90,6 @@ from yuki.memory.mutation.repository import MemoryMutationReceiptRepository
 from yuki.memory.partition import (
     MemoryFactCanonicalOwners,
     MemoryPartitionResolutionError,
-    resolve_canonical_memory_partition_for_event,
 )
 from yuki.memory.repository import PreparedMemoryEvidence
 from yuki.memory.self_origin import resolve_self_origin
@@ -111,7 +107,6 @@ from yuki.memory.validation import (
 )
 from yuki.persistence.models import (
     ChatEventModel,
-    MembershipModel,
     MemoryEvidenceModel,
     MemoryFactModel,
     MemoryFactRelationModel,
@@ -1933,172 +1928,6 @@ class MemoryMutationService:
                 return False
         return True
 
-    async def mutate_validated_claim(  # noqa: C901
-        self,
-        claim: ValidatedMemoryClaim,
-        processing_context: MemoryProcessingContext,
-        *,
-        conversation_key: str,
-        job: MemoryJob,
-    ) -> MemoryMutationResult:
-        """Commit one Worker claim through the same receipt and transaction boundary."""
-
-        event = processing_context.event
-        operation = self._claim_requested_operation(claim.operation)
-        if (
-            event is None
-            or event.direction != "inbound"
-            or not event.author_is_human()
-            or not await self._validated_claim_matches_event(claim, event)
-        ):
-            return self._rejected(operation, "untrusted_trigger_event")
-        if job.event_id != event.id:
-            raise ValueError("memory job claim does not own the source event")
-        try:
-            async with self._facts.repository.database.read_session() as identity_session:
-                target_owners = await self._facts.requested_target_owners(
-                    claim.fact,
-                    session=identity_session,
-                )
-                actor_person_id = event.author_person_id
-                if actor_person_id and not await identity_session.scalar(
-                    select(person_enabled_condition(actor_person_id))
-                ):
-                    raise MemoryMutationRejected("memory_resolution_snapshot_changed")
-                source_snapshot = await self._mutation_source_snapshot(
-                    event, (claim.evidence,), session=identity_session
-                )
-        except MemoryPartitionResolutionError:
-            return self._rejected(operation, "canonical_identity_unavailable")
-        target_payload = _canonical_target_payload(
-            claim.fact.scope_type,
-            claim.fact.visibility_type,
-            target_owners,
-        )
-        common = {
-            "event_id": event.id,
-            "target": target_payload,
-            "memory_key": normalize_memory_text(claim.fact.memory_key),
-            "content": normalize_memory_text(
-                claim.fact.content,
-            ).casefold(),
-        }
-        claim_fingerprint = _fingerprint(
-            {
-                **common,
-                "claim": claim.fact.model_dump(
-                    mode="json", exclude={"title"} if claim.fact.title is None else None
-                ),
-                "evidence": claim.evidence.model_dump(mode="json"),
-            }
-        )
-        idempotency_key = _fingerprint({"automatic_claim": claim_fingerprint})
-        target_fingerprint = _fingerprint(target_payload)
-        existing = await self._receipts.find(
-            idempotency_key=idempotency_key,
-        )
-        if existing is not None:
-            return MemoryMutationResult.from_receipt(
-                existing,
-                deduplicated=True,
-                requested_operation=operation,
-            )
-        claim_resolution = self._processor.resolve(claim, processing_context)
-        mutation_id = str(uuid.uuid4())
-        evidence_preparation = await self._facts.prepare_write((), targets=(claim.fact,))
-
-        async def apply(session: AsyncSession) -> MemoryMutationResult:
-            duplicate = await self._receipts.find(
-                idempotency_key=idempotency_key,
-                session=session,
-            )
-            if duplicate is not None:
-                return MemoryMutationResult.from_receipt(
-                    duplicate,
-                    deduplicated=True,
-                    requested_operation=operation,
-                )
-            try:
-                current_owners = await self._facts.requested_target_owners(
-                    claim.fact, session=session
-                )
-                current_actor = event.author_person_id
-                if current_actor and not await session.scalar(
-                    select(person_enabled_condition(current_actor))
-                ):
-                    raise MemoryMutationRejected("memory_resolution_snapshot_changed")
-            except MemoryPartitionResolutionError:
-                raise MemoryMutationRejected("memory_resolution_snapshot_changed") from None
-            if (
-                not await _same_target_owners(session, current_owners, target_owners)
-                or current_actor != actor_person_id
-                or not await self._mutation_sources_current(source_snapshot, session=session)
-            ):
-                raise MemoryMutationRejected("memory_resolution_snapshot_changed")
-            if not await self._validated_claim_matches_event(claim, event, session=session):
-                raise MemoryMutationRejected("memory_resolution_snapshot_changed")
-            await fence_memory_job_claim(session, job)
-            reserved = await self._receipts.reserve(
-                mutation_id=mutation_id,
-                idempotency_key=idempotency_key,
-                claim_fingerprint=claim_fingerprint,
-                target_fingerprint=target_fingerprint,
-                trigger_event_id=event.id,
-                conversation_key=conversation_key,
-                current_group_id=event.group_id,
-                turn_origin=event.origin,
-                delegation_mode="automatic_extraction",
-                trigger_actor_user_id=event.sender_user_id,
-                decision_actor_type=MemoryDecisionActorType.WORKER,
-                decision_actor_id="memory_worker",
-                executed_by_bot_user_id=event.bot_user_id,
-                requested_operation=operation,
-                created_at=datetime.now(UTC),
-                session=session,
-            )
-            processed = await self._processor.apply_resolution(
-                claim_resolution,
-                session=session,
-            )
-            applied = self._claim_applied(
-                action=processed.action,
-                fact_id=processed.fact_id,
-                reason_code=processed.reason_code,
-            )
-            receipt = await self._receipts.finalize(
-                reserved.id,
-                applied_operation=applied.operation,
-                old_fact_id=applied.old_fact_id,
-                new_fact_id=applied.new_fact_id,
-                outcome=applied.outcome,
-                reason_code=applied.reason_code,
-                session=session,
-            )
-            return MemoryMutationResult.from_receipt(receipt, deduplicated=False)
-
-        try:
-            async with self._facts.repository.write_session(evidence_preparation) as writer:
-                result = await apply(writer)
-        except BaseException as exc:
-            # Unknown commit acknowledgements are resolved by the original receipt.
-            # Cancellation still propagates after verification; never replay the work.
-            try:
-                duplicate = await self._receipts.find(
-                    idempotency_key=idempotency_key,
-                )
-            except BaseException as verification_error:
-                raise exc from verification_error
-            if isinstance(exc, asyncio.CancelledError) or duplicate is None:
-                raise
-            return MemoryMutationResult.from_receipt(
-                duplicate,
-                deduplicated=True,
-                requested_operation=operation,
-            )
-        if not result.deduplicated:
-            await self._schedule_embedding_after_commit(result.new_fact_id)
-        return result
-
     async def _prepare(  # noqa: C901, PLR0912
         self,
         request: MemoryMutationRequest,
@@ -2932,14 +2761,14 @@ class MemoryMutationService:
         }
         normalized = aliases.get(normalized, normalized)
         if normalized == "mentioned_user":
-            available = tuple(
-                item
-                for item in subject_context.available_subjects
-                if item.subject_ref.startswith("member_")
+            mentioned = tuple(
+                ref.removesuffix(":person_group")
+                for ref, _target in subject_context.resolved_subjects
+                if ref.startswith("member_")
             )
-            if len(available) != 1:
+            if len(mentioned) != 1:
                 raise MemoryMutationRejected("mentioned_user_is_ambiguous")
-            return available[0].subject_ref
+            return mentioned[0]
         return normalized
 
     @staticmethod
@@ -3129,68 +2958,6 @@ class MemoryMutationService:
             outcome = MemoryMutationOutcome.NO_CHANGE
             new_fact_id = None
         return _AppliedMutation(applied, outcome, old_fact_id, new_fact_id, reason_code)
-
-    @staticmethod
-    def _claim_requested_operation(
-        operation: MemoryClaimOperation,
-    ) -> MemoryMutationOperation:
-        if operation is MemoryClaimOperation.CORRECT:
-            return MemoryMutationOperation.CORRECT
-        if operation is MemoryClaimOperation.RETRACT:
-            return MemoryMutationOperation.INVALIDATE
-        return MemoryMutationOperation.CREATE
-
-    async def _validated_claim_matches_event(
-        self,
-        claim: ValidatedMemoryClaim,
-        event: EventRecord,
-        *,
-        session: AsyncSession | None = None,
-    ) -> bool:
-        if (
-            claim.evidence.event_id != event.id
-            or claim.evidence.source_speaker_user_id != event.sender_user_id
-        ):
-            return False
-        if session is None:
-            async with self._facts.repository.database.read_session() as owned:
-                return await self._validated_claim_matches_event(claim, event, session=owned)
-        try:
-            owners = await self._facts.requested_target_owners(claim.fact, session=session)
-            source = await resolve_canonical_memory_partition_for_event(session, event)
-        except MemoryPartitionResolutionError:
-            return False
-        if claim.fact.scope_type is MemoryScopeType.PERSON:
-            return bool(
-                owners.subject_person_id
-                and event.author_person_id
-                and await same_person_id(session, owners.subject_person_id, event.author_person_id)
-            )
-        if owners.subject_space_id is None or owners.subject_space_id != source.space_id:
-            return False
-        if claim.fact.scope_type is MemoryScopeType.GROUP:
-            return True
-        if claim.fact.scope_type is not MemoryScopeType.PERSON_GROUP:
-            return False
-        if (
-            owners.subject_person_id
-            and event.author_person_id
-            and await same_person_id(session, owners.subject_person_id, event.author_person_id)
-        ):
-            return True
-        # Named-member aliases, mentions and replies all resolve to actual members
-        # of the source Space before a claim reaches this private boundary.
-        return (
-            await session.scalar(
-                select(MembershipModel.canonical_person_id).where(
-                    person_family_condition(
-                        MembershipModel.canonical_person_id, owners.subject_person_id
-                    ),
-                    MembershipModel.canonical_space_id == source.space_id,
-                )
-            )
-            is not None
-        )
 
     @staticmethod
     def _direct_result(

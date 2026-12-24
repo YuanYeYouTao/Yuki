@@ -13,10 +13,7 @@ from yuki.memory.enums import (
     MemoryEvidenceRelation,
     MemoryFactRelationType,
     MemoryInvalidationReason,
-    MemoryJobStatus,
     MemoryKind,
-    MemoryProcessingSource,
-    MemoryRebuildJobOutcome,
     MemoryRecallPurpose,
     MemoryResolutionAction,
     MemoryRetrievalMode,
@@ -31,7 +28,6 @@ from yuki.memory.enums import (
     MemoryTemporalIntentMode,
     SelfMemoryVisibility,
 )
-from yuki.persistence.repository_records import EventRecord
 from yuki.time.formatting import stored_utc
 
 
@@ -267,23 +263,6 @@ class MemoryFactQuery(_MemoryModel):
             source_type=MemorySourceType.AUTOMATIC,
         )
         return self
-
-
-class MemoryJob(_MemoryModel):
-    batch_trigger: str | None = None
-    id: int = Field(gt=0)
-    event_id: int = Field(gt=0)
-    conversation_key: str
-    status: MemoryJobStatus
-    attempts: int = Field(ge=0)
-    next_attempt_at: datetime
-    created_at: datetime
-    updated_at: datetime
-    error_category: str | None = None
-    processing_source: MemoryProcessingSource = MemoryProcessingSource.LIVE
-    outcome: MemoryRebuildJobOutcome | None = None
-    completed_at: datetime | None = None
-    event: EventRecord
 
 
 class MemoryEntityTarget(_MemoryModel):

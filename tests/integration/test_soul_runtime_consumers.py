@@ -117,7 +117,7 @@ async def test_renamed_character_on_the_shipped_soul_knows_its_project(database,
 
 async def test_new_reflection_uses_the_same_identity_and_soul_as_main(database, tmp_path):
     service, _mutations, _repository, provider, batch, _source = await reflection_case(
-        database, {"proposals": [], "episodes": []}
+        database, {"episodes": []}
     )
     settings = service._settings
     activate(

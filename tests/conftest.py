@@ -29,10 +29,9 @@ from yuki.domain.messages import OutboundMessage, OutboundSendReceipt
 from yuki.llm.base import LLMProvider
 from yuki.llm.fake import FakeLLMProvider
 from yuki.media.resolver import MediaResolver
-from yuki.memory.repository import MemoryFactRepository, MemoryJobRepository
+from yuki.memory.repository import MemoryFactRepository
 from yuki.memory.runtime.partition_lookup import DatabaseMemoryPartitionLookup
 from yuki.memory.service import MemoryFactService
-from yuki.memory.worker import MemoryWorker
 from yuki.persistence.database import Database
 from yuki.persistence.repositories import (
     EventLedgerRepository,
@@ -427,14 +426,6 @@ def build_harness(
         ),
         concurrency=concurrency,
         people=profiles,
-        memory_worker=MemoryWorker(
-            settings=settings,
-            jobs=MemoryJobRepository(database),
-            facts=memories,
-            ledger=ledger,
-            model_executor=models,
-            concurrency=concurrency,
-        ),
         autonomous_groups=_ImmediateOrdinaryInput(),
         runtime_config=runtime_config,
         asr_service=ASRService(

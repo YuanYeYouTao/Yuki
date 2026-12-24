@@ -21,7 +21,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.conversations import ScopeType
 from yuki.event_prompt import ChatEventPromptRenderer
-from yuki.memory.extraction import source_event_fingerprint
+from yuki.memory.claims import source_event_fingerprint
 from yuki.memory.partition import (
     MemoryPartitionResolutionError,
     format_canonical_memory_partition,
@@ -1017,12 +1017,12 @@ class SelfReflectionRepository:
         self,
         batch: SelfReflectionBatch,
         *,
-        proposals: int,
+        results: int,
         committed: int,
     ) -> None:
         await self._finish_runs(
             run_id=batch.run_id,
-            completion=(proposals, committed),
+            completion=(results, committed),
             initiative_run_id=batch.initiative_run_id,
         )
 
@@ -1166,9 +1166,7 @@ class SelfReflectionRepository:
                         change.update(
                             status="failed",
                             committed_count=max(run.committed_count, committed),
-                            proposal_count=(
-                                len(output.get("proposals", [])) + len(output.get("episodes", []))
-                            )
+                            proposal_count=len(output.get("episodes", []))
                             if run.checkpoint_json
                             else run.proposal_count,
                             error_category=error_category[:64],

@@ -149,12 +149,6 @@ class Settings(BaseSettings):
     observe_enabled_groups: bool = True
     recent_history_tool_limit: int = 20
     local_context_event_limit: int = 2_048
-    memory_batch_seconds: float = 30.0
-    memory_batch_trigger_count: int = Field(default=12, gt=0)
-    memory_batch_max_events: int = Field(default=12, gt=0)
-    memory_batch_max_characters: int = Field(default=8000, gt=0)
-    memory_batch_max_wait_seconds: float = Field(default=3600.0, ge=0)
-    memory_batch_max_output_tokens: int = Field(default=4096, gt=0)
     memory_retrieval_enabled: bool = True
     self_memory_enabled: bool = True
     memory_self_reflection_enabled: bool = True

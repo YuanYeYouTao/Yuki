@@ -1346,65 +1346,6 @@ class MemorySelfReflectionResultModel(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
-class MemoryJobModel(Base):
-    """A restart-safe Memory V2 job for exactly one inbound event."""
-
-    __tablename__ = "memory_jobs"
-    __table_args__ = (
-        UniqueConstraint("event_id", name="uq_memory_jobs_event"),
-        CheckConstraint(
-            "(canonical_person_id IS NOT NULL AND canonical_space_id IS NULL) OR "
-            "(canonical_person_id IS NULL AND canonical_space_id IS NOT NULL)",
-            name="ck_memory_jobs_owner",
-        ),
-        CheckConstraint(
-            "status IN ('pending', 'processing', 'done', 'failed')",
-            name="ck_memory_jobs_status",
-        ),
-        CheckConstraint(
-            "processing_source IN ('live', 'rebuild')",
-            name="ck_memory_jobs_processing_source",
-        ),
-        CheckConstraint(
-            "outcome IS NULL OR outcome IN "
-            "('claims_applied', 'candidates_staged', 'no_claims', 'all_rejected', "
-            "'already_processed')",
-            name="ck_memory_jobs_outcome",
-        ),
-        Index("ix_memory_jobs_status_next", "status", "next_attempt_at"),
-        Index("ix_memory_jobs_conversation", "conversation_key", "id"),
-        Index("ix_memory_jobs_canonical_person_id", "canonical_person_id"),
-        Index("ix_memory_jobs_canonical_space_id", "canonical_space_id"),
-    )
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    event_id: Mapped[int] = mapped_column(
-        ForeignKey("chat_events.id", ondelete="CASCADE"), nullable=False
-    )
-    conversation_key: Mapped[str] = mapped_column(String(255), nullable=False)
-    canonical_person_id: Mapped[str | None] = mapped_column(
-        String(36),
-        ForeignKey("persons.id", onupdate="RESTRICT", ondelete="RESTRICT"),
-        nullable=True,
-    )
-    canonical_space_id: Mapped[str | None] = mapped_column(
-        String(36),
-        ForeignKey("spaces.id", onupdate="RESTRICT", ondelete="RESTRICT"),
-        nullable=True,
-    )
-    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
-    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    error_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    processing_source: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="live", server_default="live"
-    )
-    outcome: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-
-
 class MemoryEmbeddingProfileModel(Base):
     """Immutable, non-secret identity for one embedding representation."""
 

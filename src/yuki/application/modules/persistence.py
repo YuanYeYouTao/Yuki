@@ -14,7 +14,7 @@ from yuki.memory.context import MemoryContextService
 from yuki.memory.fts import SQLiteMemoryFTSIndex
 from yuki.memory.metrics import MemoryLifecycleMetrics
 from yuki.memory.query import MemoryQueryBuilder
-from yuki.memory.repository import MemoryFactRepository, MemoryJobRepository
+from yuki.memory.repository import MemoryFactRepository
 from yuki.memory.retrieval import MemoryRetriever
 from yuki.memory.service import MemoryFactService
 from yuki.memory.targets import MemoryTargetResolver
@@ -43,7 +43,6 @@ class PersistenceBundle:
     memories: MemoryFactService
     memory_context: MemoryContextService
     memory_index: SQLiteMemoryFTSIndex
-    memory_jobs: MemoryJobRepository
     memory_audit: MemoryAuditService
     memory_metrics: MemoryLifecycleMetrics
     web_sources: WebSearchSourceRepository
@@ -97,7 +96,6 @@ class PersistenceModule:
             memories=memories,
             memory_context=memory_context,
             memory_index=memory_index,
-            memory_jobs=MemoryJobRepository(database),
             memory_audit=MemoryAuditService(memory_repository, metrics=memory_metrics),
             memory_metrics=memory_metrics,
             web_sources=WebSearchSourceRepository(database),

@@ -155,18 +155,16 @@ async def test_app_only_self_reflection_claim_and_write_do_not_require_qq_bindin
     provider = FakeLLMProvider(
         lambda _: json.dumps(
             {
-                "proposals": [
+                "episodes": [
                     {
-                        "operation": "create",
-                        "category": "self_preference",
-                        "kind": "preference",
-                        "memory_key": "self:verify",
-                        "content": "我喜欢认真核对事实",
+                        "title": "聊到核对事实",
+                        "passages": [
+                            {
+                                "evidence_refs": ["event_1"],
+                                "content": "对方说我很喜欢认真核对事实。",
+                            }
+                        ],
                         "importance": 3,
-                        "confidence": 0.8,
-                        "reason": "current feedback",
-                        "evidence_refs": ["event_1"],
-                        "visibility": "current_scope",
                     }
                 ]
             }

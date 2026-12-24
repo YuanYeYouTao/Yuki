@@ -12,10 +12,8 @@ from yuki.identity.db_models import PresenceModel
 from yuki.identity.ownership_interval import historical_person_ids
 from yuki.identity.person_identity import current_person_ids, person_family_ids
 from yuki.memory.enums import MemoryScopeType, SelfMemoryVisibility
-from yuki.memory.extraction import AvailableSubject, ExtractionScope, MemoryClaim
 from yuki.persistence.database import Database
 from yuki.persistence.models import ChatEventModel
-from yuki.persistence.people_repository import PeopleRepository
 from yuki.persistence.repository_records import EventRecord
 
 
@@ -37,10 +35,7 @@ class ResolvedSubject:
 class SubjectResolutionContext:
     """One event's model aliases and their backend-owned resolutions."""
 
-    available_subjects: tuple[AvailableSubject, ...]
     resolved_subjects: tuple[tuple[str, ResolvedSubject], ...]
-    platform: str | None = None
-    space_id: str | None = None
     speaker_person_ids: tuple[str, ...] = ()
 
     def resolve(self, subject_ref: str) -> ResolvedSubject | None:
@@ -52,22 +47,6 @@ class SubjectResolver:
 
     @staticmethod
     def context(event: EventRecord) -> SubjectResolutionContext:
-        scopes: list[ExtractionScope] = [MemoryScopeType.PERSON]
-        if event.scope_type is ScopeType.GROUP:
-            scopes.append(MemoryScopeType.PERSON_GROUP)
-        available = [
-            AvailableSubject(
-                subject_ref="speaker",
-                display_label=(
-                    f"{event.sender_group_card or event.sender_nickname or '当前发言者'}"
-                    f"（Person {event.author_person_id}）"
-                    if event.author_person_id
-                    else "当前发言者"
-                ),
-                allowed_scopes=tuple(scopes),
-                relation_to_speaker="self",
-            ),
-        ]
         resolved: list[tuple[str, ResolvedSubject]] = [
             (
                 "speaker:person",
@@ -91,42 +70,15 @@ class SubjectResolver:
                     ),
                 )
             )
-            available.append(
-                AvailableSubject(
-                    subject_ref="group",
-                    display_label="当前 Space",
-                    allowed_scopes=(MemoryScopeType.GROUP,),
-                    relation_to_speaker="current_group",
-                )
-            )
-            available.append(
-                AvailableSubject(
-                    subject_ref="named_member",
-                    display_label="模型明确给出的当前群成员姓名",
-                    allowed_scopes=(MemoryScopeType.PERSON_GROUP,),
-                    relation_to_speaker="current_group_name_requires_resolution",
-                )
-            )
             resolved.append(
                 ("group:group", ResolvedSubject(MemoryScopeType.GROUP, None, event.group_id))
             )
-            seen = {"", event.author_person_id}
-            for member in event.mentioned_person_ids:
-                if member in seen:
+            for member in dict.fromkeys(event.mentioned_person_ids):
+                if member in {"", event.author_person_id}:
                     continue
-                seen.add(member)
-                subject_ref = f"member_{member}"
-                available.append(
-                    AvailableSubject(
-                        subject_ref=subject_ref,
-                        display_label=f"Person {member}",
-                        allowed_scopes=(MemoryScopeType.PERSON_GROUP,),
-                        relation_to_speaker="mentioned_member",
-                    )
-                )
                 resolved.append(
                     (
-                        f"{subject_ref}:person_group",
+                        f"member_{member}:person_group",
                         ResolvedSubject(
                             MemoryScopeType.PERSON_GROUP,
                             None,
@@ -137,14 +89,6 @@ class SubjectResolver:
                 )
             reply_author = event.reply_sender_user_id or ""
             if reply_author or event.reply_to_event_id is not None:
-                available.append(
-                    AvailableSubject(
-                        subject_ref="reply_author",
-                        display_label="回复消息的发言者",
-                        allowed_scopes=(MemoryScopeType.PERSON_GROUP,),
-                        relation_to_speaker="reply_author",
-                    )
-                )
                 resolved.append(
                     (
                         "reply_author:person_group",
@@ -156,14 +100,9 @@ class SubjectResolver:
                     )
                 )
         return SubjectResolutionContext(
-            tuple(available),
             tuple(resolved),
             speaker_person_ids=(event.author_person_id,) if event.author_person_id else (),
         )
-
-    @staticmethod
-    def available(event: EventRecord) -> tuple[AvailableSubject, ...]:
-        return SubjectResolver.context(event).available_subjects
 
     @staticmethod
     def resolve(
@@ -180,16 +119,10 @@ class SubjectResolver:
 
 
 class SubjectContextBuilder:
-    """Resolve only names explicitly declared by the extraction model."""
+    """Resolve one event's aliases to the people and Space it really came from."""
 
-    def __init__(
-        self,
-        people: PeopleRepository | None = None,
-        *,
-        database: Database | None = None,
-    ) -> None:
-        self._people = people
-        self._database = database or (people.database if people is not None else None)
+    def __init__(self, *, database: Database | None = None) -> None:
+        self._database = database
 
     async def resolve_target(self, event: EventRecord, target: ResolvedSubject) -> ResolvedSubject:
         """Keep the event's owner and resolve transport selectors at its real ingress."""
@@ -297,11 +230,6 @@ class SubjectContextBuilder:
                 reply_person_id = reply.author_person_id if reply is not None else None
             context = replace(
                 context,
-                available_subjects=tuple(
-                    item
-                    for item in context.available_subjects
-                    if item.subject_ref != "reply_author" or reply_person_id is not None
-                ),
                 resolved_subjects=tuple(
                     (ref, replace(target, canonical_subject_person_id=reply_person_id))
                     if ref == "reply_author:person_group"
@@ -310,7 +238,7 @@ class SubjectContextBuilder:
                     if ref != "reply_author:person_group" or reply_person_id is not None
                 ),
             )
-        context = replace(
+        return replace(
             context,
             resolved_subjects=tuple(
                 [
@@ -318,162 +246,4 @@ class SubjectContextBuilder:
                     for ref, target in context.resolved_subjects
                 ]
             ),
-        )
-        subjects = dict(context.resolved_subjects)
-        context = replace(
-            context,
-            available_subjects=tuple(
-                item.model_copy(
-                    update={
-                        "display_label": (
-                            f"Space {target.canonical_subject_space_id}"
-                            if target.scope_type is MemoryScopeType.GROUP
-                            else f"Person {target.canonical_subject_person_id}"
-                        )
-                    }
-                )
-                if item.subject_ref in {"group", "reply_author"}
-                and (
-                    target := next(
-                        (
-                            subjects.get(f"{item.subject_ref}:{scope.value}")
-                            for scope in item.allowed_scopes
-                        ),
-                        None,
-                    )
-                )
-                is not None
-                else item
-                for item in context.available_subjects
-            ),
-        )
-        if self._people is None:
-            return context
-        user_ids = tuple(
-            dict.fromkeys(
-                value.subject_user_id for value in subjects.values() if value.subject_user_id
-            )
-        )
-        async with self._people.database.read_session() as session:
-            presence = (
-                await session.get(PresenceModel, event.ingress_presence_id)
-                if event.ingress_presence_id
-                else None
-            )
-            conversation = (
-                await session.get(CanonicalConversationModel, event.canonical_conversation_id)
-                if event.canonical_conversation_id
-                else None
-            )
-        context = replace(
-            context,
-            platform=presence.platform if presence is not None else None,
-            space_id=conversation.space_id if conversation is not None else None,
-        )
-        if context.platform is None:
-            return context
-        person_ids = {
-            target.subject_user_id: target.canonical_subject_person_id
-            for target in subjects.values()
-            if target.subject_user_id and target.canonical_subject_person_id
-        }
-        profiles = await self._people.get_many(
-            user_ids,
-            group_id=event.group_id,
-            person_ids=person_ids,
-            platform=context.platform,
-            space_id=context.space_id,
-        )
-        available = []
-        for item in context.available_subjects:
-            target = next(
-                (
-                    subjects.get(f"{item.subject_ref}:{scope.value}")
-                    for scope in item.allowed_scopes
-                ),
-                None,
-            )
-            if target is not None and target.subject_user_id is not None:
-                profile = profiles.get(target.subject_user_id)
-                name = (
-                    event.sender_group_card or event.sender_nickname
-                    if target.subject_user_id == event.sender_user_id
-                    else profile.group_card or profile.nickname
-                    if profile
-                    else ""
-                )
-                label = (
-                    f"{name}（Person {target.canonical_subject_person_id}）"
-                    if name
-                    else f"Person {target.canonical_subject_person_id}"
-                )
-                item = item.model_copy(update={"display_label": label})
-            available.append(item)
-        return replace(context, available_subjects=tuple(available))
-
-    async def resolve_claim_names(
-        self,
-        event: EventRecord,
-        claims: tuple[MemoryClaim, ...],
-        context: SubjectResolutionContext,
-    ) -> tuple[tuple[MemoryClaim, ...], SubjectResolutionContext]:
-        if self._people is None or event.scope_type is not ScopeType.GROUP or not event.group_id:
-            return claims, context
-        available = list(context.available_subjects)
-        resolved = list(context.resolved_subjects)
-        refs_by_user: dict[str, str] = {}
-        updated: list[MemoryClaim] = []
-        names = tuple(
-            dict.fromkeys(
-                (claim.subject_name or "").strip()
-                for claim in claims
-                if claim.subject_ref == "named_member" and (claim.subject_name or "").strip()
-            )
-        )
-        if context.platform is None:
-            return claims, context
-        matches = await self._people.find_group_members_by_normalized_names(
-            names,
-            event.group_id,
-            platform=context.platform,
-            space_id=context.space_id,
-        )
-        for claim in claims:
-            name = (claim.subject_name or "").strip()
-            if claim.subject_ref != "named_member" or not name:
-                updated.append(claim)
-                continue
-            exact = matches[name]
-            if len(exact) != 1:
-                updated.append(claim)
-                continue
-            match = exact[0]
-            ref = refs_by_user.get(match.user_id)
-            if ref is None:
-                ref = f"named_{len(refs_by_user) + 1}"
-                refs_by_user[match.user_id] = ref
-                available.append(
-                    AvailableSubject(
-                        subject_ref=ref,
-                        display_label=f"{match.display_name}（Person {match.person_id}）",
-                        allowed_scopes=(MemoryScopeType.PERSON_GROUP,),
-                        relation_to_speaker="unique_group_name",
-                    )
-                )
-                resolved.append(
-                    (
-                        f"{ref}:person_group",
-                        ResolvedSubject(
-                            MemoryScopeType.PERSON_GROUP,
-                            match.user_id,
-                            event.group_id,
-                            canonical_subject_person_id=match.person_id,
-                            canonical_subject_space_id=context.space_id,
-                        ),
-                    )
-                )
-            updated.append(claim.model_copy(update={"subject_ref": ref}))
-        resolved = [(ref, await self.resolve_target(event, target)) for ref, target in resolved]
-        return tuple(updated), replace(
-            context, available_subjects=tuple(available), resolved_subjects=tuple(resolved)
         )

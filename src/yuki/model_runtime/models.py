@@ -20,7 +20,6 @@ class ModelTask(StrEnum):
     """Stable business purpose attached to every main-model invocation."""
 
     CHAT_AGENT = "chat_agent"
-    MEMORY_EXTRACTION = "memory_extraction"
     MEMORY_SELF_REFLECTION = "memory_self_reflection"
     MEMORY_DREAM = "memory_dream"
     PLUGIN_AGENT_SESSION = "plugin_agent_session"

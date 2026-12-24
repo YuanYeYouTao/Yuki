@@ -61,7 +61,7 @@ async def test_scan_keeps_legacy_owner_cursor_and_retries_original_gap(database,
     (retry,) = await repository.claim_due(scheduled_slot="retry", **claim, self_name="Yuki")
     assert retry.run_id == original.run_id
     assert [event.id for event in retry.events] == [first.id]
-    await repository.complete(retry, proposals=0, committed=0)
+    await repository.complete(retry, results=0, committed=0)
     async with database.read_session() as reader:
         state = (await reader.scalars(select(State))).one()
         assert state.id == identity and state.conversation_key_hash == legacy_hash

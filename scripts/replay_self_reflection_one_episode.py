@@ -179,14 +179,13 @@ async def _generate(
     """Mirror the request of ``SelfReflectionService.reflect`` with one arm's contract."""
 
     def validate(output: SelfReflectionOutput) -> None:
-        for kind, items in (("proposals", output.proposals), ("episodes", output.episodes)):
-            for index, item in enumerate(items):
-                if any(ref not in allowed for ref in item.evidence_refs):
-                    raise StructuredTaskError(
-                        "self-reflection referenced unavailable evidence",
-                        reason_code="unknown_reference",
-                        detail=f"{kind}.{index}",
-                    )
+        for index, item in enumerate(output.episodes):
+            if any(ref not in allowed for ref in item.evidence_refs):
+                raise StructuredTaskError(
+                    "self-reflection referenced unavailable evidence",
+                    reason_code="unknown_reference",
+                    detail=f"episodes.{index}",
+                )
 
     try:
         # Same request at the runner's background priority: the reflection's own
@@ -212,7 +211,6 @@ async def _generate(
         return {"error": exc.reason_code}
     return {
         "count": len(generated.episodes),
-        "proposals": len(generated.proposals),
         "episodes": [
             {
                 "title": episode.title,

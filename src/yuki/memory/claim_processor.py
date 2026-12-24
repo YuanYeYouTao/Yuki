@@ -8,13 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.config import Settings
 from yuki.domain.memory_config import MemoryConfigScope
+from yuki.memory.claims import MemoryClaim
 from yuki.memory.enums import (
-    MemoryConflictState,
-    MemoryInvalidationReason,
     MemoryResolutionAction,
-    MemoryStatus,
 )
-from yuki.memory.extraction import MemoryClaim
 from yuki.memory.models import MemoryResolutionPlan
 from yuki.memory.service import MemoryFactService
 from yuki.memory.subjects import SubjectResolutionContext
@@ -30,7 +27,6 @@ from yuki.persistence.repository_records import EventRecord
 class MemoryProcessingContext:
     event: EventRecord | None
     config_scope: MemoryConfigScope | None = None
-    force_expired_invalidated: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,32 +127,6 @@ class MemoryClaimProcessor:
             )
         if validated is None:
             return MemoryClaimProcessResult(None, MemoryResolutionAction.NOOP, "claim_rejected")
-        if context.force_expired_invalidated:
-            expired = validated.fact.model_copy(
-                update={
-                    "status": MemoryStatus.INVALIDATED,
-                    "conflict_state": MemoryConflictState.CLEAR,
-                    "invalidated_reason": MemoryInvalidationReason.EXPIRED,
-                }
-            )
-            historical = ValidatedMemoryClaim(
-                operation=validated.operation,
-                fact=expired,
-                evidence=validated.evidence,
-                subject_is_speaker=validated.subject_is_speaker,
-                occurred_at=validated.occurred_at,
-            )
-            return ResolvedMemoryClaim(
-                claim=historical,
-                plan=MemoryResolutionPlan(
-                    action=MemoryResolutionAction.CREATE,
-                    new_fact_status=MemoryStatus.INVALIDATED,
-                    new_conflict_state=MemoryConflictState.CLEAR,
-                    reason_code="historical_expired",
-                ),
-                action=MemoryResolutionAction.INVALIDATE,
-                reason_code="historical_expired",
-            )
         return ResolvedMemoryClaim(
             claim=validated,
             plan=MemoryResolutionPlan(

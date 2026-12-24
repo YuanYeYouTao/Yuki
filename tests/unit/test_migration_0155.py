@@ -12,7 +12,7 @@ from sqlalchemy.engine import Engine
 from tests.unit.test_canonical_ingress import _admit_private
 
 from yuki.conversation.canonical_db_models import CanonicalEventReceiptModel
-from yuki.memory.extraction import source_event_fingerprint
+from yuki.memory.claims import source_event_fingerprint
 from yuki.persistence.metadata import Base
 from yuki.persistence.models import ChatEventModel
 from yuki.persistence.repository_helpers import _event_record

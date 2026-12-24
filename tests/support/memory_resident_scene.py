@@ -137,7 +137,6 @@ class ResidentScene:
         self.responder: Callable[[Any], Any] = lambda request: "NO_REPLY"
         self.selection_responder: Callable[[Any], Any] | None = None
         self.dream_responder: Callable[[Any], Any] | None = None
-        self.extraction_responder: Callable[[Any], Any] | None = None
         self.selection_requests: list[Any] = []
         self.dream_requests: list[Any] = []
         self._sequence = 0
@@ -206,8 +205,6 @@ class ResidentScene:
     def _respond(self, request):
         """Route background model tasks to their scripts; everything else is Main."""
         text = request_text(request)
-        if self.extraction_responder is not None and _is_extraction(request):
-            return self.extraction_responder(request)
         if _SELECTION_ALIAS.search(text) and self.selection_responder is not None:
             self.selection_requests.append(request)
             return self.selection_responder(request)
@@ -563,38 +560,6 @@ class ResidentScene:
         assert len(replies) == len(calls), replies
         return replies, turn
 
-    # ------------------------------------------------------------- extraction
-    async def extract(self, event_key: str, claims: list[dict[str, Any]]) -> int:
-        """Run the real batch extraction worker on one fixture event."""
-        from yuki.memory.extraction import BatchMemoryClaim, BatchMemoryExtractionOutput
-
-        def respond(request):
-            payload = json.loads(request.messages[-1].content)
-            return BatchMemoryExtractionOutput(
-                claims=tuple(
-                    BatchMemoryClaim.model_validate(
-                        {
-                            "source_event_id": next(
-                                item["source_event_id"]
-                                for item in payload["events"]
-                                if claim["evidence_quote"] in item["content"]
-                            ),
-                            "claim": claim,
-                        }
-                    )
-                    for claim in claims
-                )
-            ).model_dump_json()
-
-        event = self.records[event_key]
-        worker = self.harness.processor._memory_worker
-        self.extraction_responder = respond
-        try:
-            await worker.enqueue(event.id, event.scope.key)
-            return await worker.process_once()
-        finally:
-            self.extraction_responder = None
-
     async def fact_ids_after(self, fact_id: int) -> list[int]:
         async with self.database.read_session() as reader:
             return list(
@@ -880,14 +845,6 @@ def turn_record(turn: Turn, contract: str) -> dict[str, Any]:
 
 def request_text(request) -> str:
     return "\n".join(str(message.content or "") for message in request.messages)
-
-
-def _is_extraction(request) -> bool:
-    try:
-        payload = json.loads(request.messages[-1].content or "")
-    except ValueError:
-        return False
-    return isinstance(payload, dict) and "events" in payload
 
 
 def tool_result(request, call_id: str) -> Any:

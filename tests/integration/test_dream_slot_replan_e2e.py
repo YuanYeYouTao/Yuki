@@ -41,7 +41,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import event, select
-from tests.integration.test_memory_extraction_tightening_e2e import (
+from tests.integration.test_memory_stock_cleanup_e2e import (
     _keep_all,
     _OrthogonalEmbedding,
     _pending_facts,

@@ -167,13 +167,12 @@ class ModelProfileCatalog(BaseModel):
 
 _DEFAULT_REQUIREMENTS: dict[ModelTask, frozenset[ModelCapability]] = {
     ModelTask.CHAT_AGENT: frozenset({ModelCapability.TOOLS}),
-    ModelTask.MEMORY_EXTRACTION: frozenset(),
     ModelTask.MEMORY_SELF_REFLECTION: frozenset(),
     ModelTask.MEMORY_DREAM: frozenset(),
     ModelTask.PLUGIN_AGENT_SESSION: frozenset({ModelCapability.TOOLS}),
 }
 # Deleted tasks that deployed TOML files may still route or chain.
-_RETIRED_ROUTES = frozenset({"conversation_compaction", "utility_structured"})
+_RETIRED_ROUTES = frozenset({"conversation_compaction", "memory_extraction", "utility_structured"})
 
 
 def load_model_profile_catalog(

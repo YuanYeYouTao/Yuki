@@ -1,54 +1,36 @@
-"""E2E: memory layering P3, extraction tightening (#682).
+"""E2E: the owner-reviewed clean-up of stock facts and the Dream backlog (#682).
 
-Design history: docs/history/2026-11/Yuki-记忆分层P3提取收紧任务书-2026-11-22.md §8
-(cases 1-16 = X1-X16); every §9 question follows its 【推荐】 option.
+Design history: docs/history/2026-11/Yuki-记忆分层P3提取收紧任务书-2026-11-22.md §8. Its
+extraction cases X1-X7 left with the hourly extraction, and the model scan that drew up
+plans (X10, X14) with the extraction rule it classified by; the other numbers are kept.
 
-Real SQLite, the real batch extraction worker (``MemoryWorker.process_once``) and the
-real write path, the real Rebuild state machine, the real Dream service, repository and
-worker loop body, real Main turns, the real ``yuki`` CLI (child process) for
-``show/apply/revert`` and the real scan entry. The model is the only stand-in: the
-extraction, Dream and scan doubles return fixed structured output. A double cannot
-prove that a real model follows the v8 instruction (that is the offline replay of
-§11.2); these cases prove the instruction and schema sent, what gets written, and the
-deterministic clean-up and Dream behaviour.
+Real SQLite and the real write path, the real Dream service, repository and worker loop
+body, real Main turns and the real ``yuki`` CLI (child process) for
+``show/apply/revert``. The model is the only stand-in: the Dream double returns fixed
+structured output.
 
-v8 is the only extraction contract (no runtime switch, owner decision 2026-11-22), so
-the task book's switch cases X2 (switch off is byte-identical to v7), X6 (flip during a
-batch) and X7 (the switch never touches Main) have nothing left to prove and are gone.
-
-Each case writes normalized JSON (instruction / schema digests and versions, written
-facts with ID, kind, category and status, plan files, Dream clusters and operations;
-person/space/conversation IDs replaced by fixture labels, times stripped) to
-``test-results/memory-extraction-tightening/<X-case>.json``; identical input gives
-byte-identical artifacts.
+Each case writes normalized JSON (written facts with ID, kind, category and status,
+planned IDs, Dream clusters and operations; person/space/conversation IDs replaced by fixture
+labels, times stripped) to ``test-results/memory-stock-cleanup/<X-case>.json``;
+identical input gives byte-identical artifacts.
 
 Failure cases, written before the implementation:
-  X1  extraction still sends the old instruction or versions (or the double's single
-      long-term claim is not the only fact written);
-  X3  one batch writes two facts for one meaning (the v8 "one claim per meaning" line
-      is missing);
-  X4  a free category is still written, or the output schema still has ``category``
-      (an extra ``category`` from the model is not ignored);
-  X5  Rebuild and live extraction send different v8 paragraphs, or Rebuild does not
-      record the v8 versions;
   X8  two automatic synonyms of an explicit fact still coexist after a Dream merge to it
       (or the explicit anchor changes);
   X9  the per-run cluster cap is still 12 (20 pending clusters are not all planned, the
       run pays more than 24 calls, or the P1 selection step is counted in them);
-  X10 the clean-up plan contains an explicit fact, a SELF fact or an episode;
   X11 ``apply`` invalidates anything when a planned fact changed or was retracted;
   X12 the clean-up cannot be reverted, or ``revert`` restores a fact that was later
       invalidated for another reason;
   X13 the Dream backlog is invisible (``DreamHealth.unreviewed_facts`` missing or not
       falling by the reviewed count);
-  X14 the scan waits for the model inside a write transaction, or blocks other writers;
-  X15 the plan file, the CLI output, the stats output or the logs carry fact text;
+  X15 the CLI output, the stats output or the logs carry fact text;
   X16 a cleaned fact still renders in the resident segment, or an unplanned fact
       (the evaluation-set basis analogue) changes state.
 
-X17 is the #682 follow-up beyond the task book (production: Dream merges 0 while
-extraction keeps creating facts):
-  X17 a newly extracted synonym of an already reviewed fact reaches the scheduled
+X17 is the #682 follow-up beyond the task book (production: Dream merges 0 while new
+facts keep arriving):
+  X17 a new synonym of an already reviewed fact reaches the scheduled
       incremental Dream run without that fact (the reviewed fact is grouped with its
       other reviewed neighbour and the group is dropped), so the duplicate stays active;
       or the run pays more Dream calls than before, changes the older fact, or touches
@@ -57,9 +39,6 @@ extraction keeps creating facts):
 
 from __future__ import annotations
 
-import argparse
-import asyncio
-import contextlib
 import hashlib
 import json
 import logging
@@ -76,7 +55,6 @@ from tests.support.memory_resident_scene import (
     build_selection,
     normalize,
     run_cli,
-    tool_call,
 )
 from tests.support.model_executor import HttpBoundaryModelExecutor
 
@@ -87,39 +65,19 @@ from yuki.memory.enums import (
     MemoryKind,
     MemorySourceType,
 )
-from yuki.model_runtime.models import ModelTask, StructuredOutputMode
 from yuki.persistence.models import (
     MemoryFactModel,
     MemoryFactRelationModel,
     MemoryFactStateEventModel,
 )
 
-RESULTS = Path(__file__).resolve().parents[2] / "test-results" / "memory-extraction-tightening"
+RESULTS = Path(__file__).resolve().parents[2] / "test-results" / "memory-stock-cleanup"
 EXPLICIT = {"source_type": MemorySourceType.EXPLICIT, "authority": MemoryAuthority.EXPLICIT}
-
-# §4.1, verbatim. The v8 instruction keeps every old sentence and adds these.
-V8_SENTENCES = (
-    "只为当前这件事给出的要求、决定或安排——指向某个 PR、issue、分支、文件、任务书、"
-    "当次交付物或当次会话——是当次任务指令，不提取；它们留在会话历史与任务记录里。",
-    "对方表明以后都适用、或描述的是一般做事方式的，才作为长期偏好提取。",
-    "同一批里同一个意思只输出一条 claim。",
-)
 
 
 @pytest.fixture
 async def scene(database, tmp_path):
-    scene = await ResidentScene(database, tmp_path).build(
-        memory_batch_trigger_count=1,
-        memory_batch_max_wait_seconds=0,
-    )
-    # Extraction requests carry their output schema as the function-tool parameters
-    # (a production structured mode), so the schema actually sent can be compared.
-    models = scene.harness.processor._memory_worker.extractor._models
-    plain = models.structured_output_mode
-    models.structured_output_mode = lambda task: (
-        StructuredOutputMode.FUNCTION_TOOL if task is ModelTask.MEMORY_EXTRACTION else plain(task)
-    )
-    return scene
+    return await ResidentScene(database, tmp_path).build()
 
 
 # ---------------------------------------------------------------------- helpers
@@ -127,81 +85,11 @@ def _sha(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def _schema(request) -> dict[str, Any]:
-    (tool,) = request.tools
-    assert tool.name == "emit_result"
-    return dict(tool.parameters)
-
-
-def _emit(payload: dict[str, Any]):
-    """The structured result as the one ``emit_result`` call of a function-tool reply."""
-    return tool_call("emit_result", payload, f"emit-{_sha(json.dumps(payload))[:12]}")
-
-
-def _schema_sha(request) -> str:
-    return _sha(json.dumps(_schema(request), ensure_ascii=False, sort_keys=True))
-
-
-def _instruction(request) -> str:
-    return str(request.messages[0].content or "")
-
-
-def _claim_properties(schema: dict[str, Any]) -> dict[str, Any]:
-    """The claim object of the output schema, wherever pydantic placed it."""
-    for definition in schema.get("$defs", {}).values():
-        if "evidence_quote" in definition.get("properties", {}):
-            return definition
-    raise AssertionError("no claim definition in the output schema")
-
-
 def _artifact(scene: ResidentScene, case: str, payload: dict[str, Any]) -> Path:
     RESULTS.mkdir(parents=True, exist_ok=True)
     path = RESULTS / f"{case}.json"
     path.write_text(normalize(payload, scene.labels()) + "\n", encoding="utf-8")
     return path
-
-
-def _batch_reply(request, claims: list[dict[str, Any]]):
-    """Raw structured output: claims anchored to the event whose text holds the quote."""
-    payload = json.loads(request.messages[-1].content)
-    return _emit(
-        {
-            "claims": [
-                {
-                    "source_event_id": next(
-                        item["source_event_id"]
-                        for item in payload["events"]
-                        if claim["evidence_quote"] in item["content"]
-                    ),
-                    "claim": claim,
-                }
-                for claim in claims
-            ]
-        }
-    )
-
-
-async def _extract(
-    scene: ResidentScene, event_keys: list[str], claims: list[dict[str, Any]]
-) -> tuple[list[Any], list[int]]:
-    """One real live batch over ``event_keys``; returns its requests and new fact IDs."""
-    requests: list[Any] = []
-
-    def respond(request):
-        requests.append(request)
-        return _batch_reply(request, claims)
-
-    worker = scene.harness.processor._memory_worker
-    before = max(await scene.fact_ids_after(0), default=0)
-    scene.extraction_responder = respond
-    try:
-        for key in event_keys:
-            event = scene.records[key]
-            await worker.enqueue(event.id, event.scope.key)
-        assert await worker.process_once() == len(event_keys)
-    finally:
-        scene.extraction_responder = None
-    return requests, await scene.fact_ids_after(before)
 
 
 async def _facts(scene: ResidentScene, fact_ids: list[int]) -> list[dict[str, Any]]:
@@ -224,125 +112,6 @@ async def _facts(scene: ResidentScene, fact_ids: list[int]) -> list[dict[str, An
         }
         for row in rows
     ]
-
-
-def _claim(content: str, quote: str, *, kind: str = "preference", **extra: Any) -> dict[str, Any]:
-    return {
-        "subject_ref": "speaker",
-        "scope_type": "person",
-        "kind": kind,
-        "memory_key": f"habit:{_sha(content)[:8]}",
-        "content": content,
-        "evidence_quote": quote,
-        "importance": 4,
-        "confidence": 0.9,
-        "source_type": "automatic",
-        **extra,
-    }
-
-
-MIXED = "这次 PR #12 先别合，等我看完任务书再说；另外以后汇报都先写结论再写过程"
-LONG_TERM_QUOTE = "以后汇报都先写结论再写过程"
-
-
-# --------------------------------------------------------------------------- X1
-async def test_x01_extraction_sends_v8_and_writes_only_the_long_term_claim(scene):
-    """Case 1: v8 instruction and versions; the double's one long-term claim is all."""
-    from yuki.memory.event_extractor import BATCH_EXTRACTION_INSTRUCTION
-    from yuki.memory.extraction import EXTRACTION_PROMPT_VERSION, EXTRACTION_SCHEMA_VERSION
-
-    await scene.event("private:A", "A", MIXED, key="mixed")
-    requests, written = await _extract(
-        scene, ["mixed"], [_claim("汇报先写结论再写过程", LONG_TERM_QUOTE)]
-    )
-
-    (request,) = requests
-    assert _instruction(request) == BATCH_EXTRACTION_INSTRUCTION.strip()
-    assert all(sentence in _instruction(request) for sentence in V8_SENTENCES)
-    assert (EXTRACTION_PROMPT_VERSION, EXTRACTION_SCHEMA_VERSION) == (
-        "memory-v2-extraction-v8",
-        "8",
-    )
-    facts = await _facts(scene, written)
-    assert [(row["kind"], row["category"]) for row in facts] == [("preference", "preference")]
-    _artifact(
-        scene,
-        "X1",
-        {
-            "instruction_sha256": _sha(_instruction(request)),
-            "schema_sha256": _schema_sha(request),
-            "prompt_version": EXTRACTION_PROMPT_VERSION,
-            "facts": facts,
-        },
-    )
-
-
-# --------------------------------------------------------------------------- X3
-async def test_x03_one_meaning_in_one_batch_is_one_fact(scene):
-    """Case 3: two synonymous events in one batch; the v8 double answers once."""
-    await scene.event("private:A", "A", "以后回我消息先说结论", key="s1")
-    await scene.event("private:A", "A", "记得先给结论再展开讲", key="s2")
-    requests, written = await _extract(
-        scene, ["s1", "s2"], [_claim("回复先给结论再展开", "以后回我消息先说结论")]
-    )
-
-    (request,) = requests
-    events = json.loads(request.messages[-1].content)["events"]
-    assert len(events) == 2
-    assert "同一批里同一个意思只输出一条 claim。" in _instruction(request)
-    facts = await _facts(scene, written)
-    assert len(facts) == 1
-    _artifact(
-        scene,
-        "X3",
-        {
-            "batch_events": len(events),
-            "instruction_sha256": _sha(_instruction(request)),
-            "facts": facts,
-        },
-    )
-
-
-# --------------------------------------------------------------------------- X4
-async def test_x04_category_comes_from_kind(scene):
-    """Case 4: no category in the output schema; an extra one from the model is ignored."""
-    await scene.event(
-        "private:A", "A", "我在杭州上班；我喜欢喝乌龙茶；昨天我们一起看了烟火", key="three"
-    )
-    requests, written = await _extract(
-        scene,
-        ["three"],
-        [
-            _claim("在杭州上班", "我在杭州上班", kind="fact", category="自由类别一"),
-            _claim("喜欢喝乌龙茶", "我喜欢喝乌龙茶", kind="preference", category="自由类别二"),
-            _claim(
-                "和 Yuki 一起看了烟火",
-                "昨天我们一起看了烟火",
-                kind="episode",
-                category="自由类别三",
-            ),
-        ],
-    )
-
-    (request,) = requests
-    claim_schema = _claim_properties(_schema(request))
-    assert "category" not in claim_schema["properties"]
-    assert "category" not in claim_schema.get("required", [])
-    facts = await _facts(scene, written)
-    assert [(row["kind"], row["category"]) for row in facts] == [
-        ("fact", "fact"),
-        ("preference", "preference"),
-        ("episode", "episode"),
-    ]
-    _artifact(
-        scene,
-        "X4",
-        {
-            "claim_schema_properties": sorted(claim_schema["properties"]),
-            "schema_sha256": _schema_sha(request),
-            "facts": facts,
-        },
-    )
 
 
 # --------------------------------------------------------------------------- X8
@@ -637,18 +406,18 @@ async def test_x17_new_synonym_reaches_dream_with_its_reviewed_original(scene):
             len(scene.dream_requests) - requests,
         )
 
-    # Day 1: two related but different preferences are extracted and reviewed together.
-    await scene.event("private:A", "A", f"以后{REPLY}", key="reply")
-    await scene.event("private:A", "A", f"以后{REPORT}", key="report")
-    _, (older, report) = await _extract(
-        scene, ["reply", "report"], [_claim(REPLY, REPLY), _claim(REPORT, REPORT)]
-    )
+    # Day 1: two related but different preferences are reviewed together.
+    preference = {"kind": MemoryKind.PREFERENCE}
+    said = await scene.event("private:A", "A", f"以后{REPLY}", key="reply")
+    older = await scene.fact("reply", "A", REPLY, evidence=(said,), **preference)
+    said = await scene.event("private:A", "A", f"以后{REPORT}", key="report")
+    report = await scene.fact("report", "A", REPORT, evidence=(said,), **preference)
     scene.dream_responder = _keep_all
     first, first_page, first_calls = await scheduled("x17-day-1")
 
-    # Day 2: the same meaning as A arrives again through live extraction.
-    await scene.event("private:A", "A", f"{NEW_REPLY}，其他都好说", key="new")
-    _, (new,) = await _extract(scene, ["new"], [_claim(NEW_REPLY, NEW_REPLY)])
+    # Day 2: the same meaning as A arrives again.
+    said = await scene.event("private:A", "A", f"{NEW_REPLY}，其他都好说", key="new")
+    new = await scene.fact("new", "A", NEW_REPLY, evidence=(said,), **preference)
     contents = await scene.contents_of([older, report, new])
     assert contents == {older: REPLY, report: REPORT, new: NEW_REPLY}
     labels = {older: "A", report: "B", new: "N"}
@@ -736,44 +505,24 @@ async def test_x17_new_synonym_reaches_dream_with_its_reviewed_original(scene):
 
 
 # ----------------------------------------------------------------- clean-up helpers
-def _scan_reply(predicate):
-    """Alias-only scan output: every offered alias whose text satisfies ``predicate``."""
+async def _write_plan(scene: ResidentScene, fact_ids: list[int]) -> Path:
+    """The plan file an owner draws up: when, and each fact's ID and current signature."""
+    from yuki.memory.dream.repository import fact_signature
 
-    def respond(request):
-        payload = json.loads(request.messages[-1].content)
-        return json.dumps(
+    async with scene.database.read_session() as reader:
+        facts = await scene.chat._memories.repository.get_facts(tuple(fact_ids), session=reader)
+    path = scene.tmp_path / "plan.json"
+    path.write_text(
+        json.dumps(
             {
-                "task_scoped": [
-                    row["ref"] for row in _refs(payload) if predicate(str(row["content"]))
-                ]
-            },
-            ensure_ascii=False,
-        )
-
-    return respond
-
-
-def _scan_provider(responder):
-    from tests.integration.test_execution_continuity_e2e import ScriptedProvider
-
-    return ScriptedProvider(responder)
-
-
-async def _scan(scene: ResidentScene, responder, *, provider=None):
-    from tests.support.model_executor import InjectedModelExecutor
-
-    from yuki.concurrency import ConcurrencyManager
-    from yuki.memory.quality.task_scoped import TaskScopedHygiene
-
-    provider = provider or _scan_provider(responder)
-    return await TaskScopedHygiene(scene.database).scan(
-        models=InjectedModelExecutor(provider), concurrency=ConcurrencyManager()
+                "scanned_at": "2026-12-24T00:00:00Z",
+                "facts": [
+                    {"fact_id": item.id, "signature": fact_signature(item)} for item in facts
+                ],
+            }
+        ),
+        "utf-8",
     )
-
-
-async def _write_plan(scene: ResidentScene, plan, name: str = "plan.json") -> Path:
-    path = scene.tmp_path / name
-    plan.write(path)
     return path
 
 
@@ -827,34 +576,11 @@ async def _cleanup_fixture(scene: ResidentScene) -> dict[str, int]:
     return ids
 
 
-def _everything(_text: str) -> bool:
-    return True
-
-
-def _task_scoped(text: str) -> bool:
-    return text in TASK_TEXT
-
-
-# -------------------------------------------------------------------------- X10
-async def test_x10_plan_never_holds_explicit_self_or_episode(scene):
-    """Case 10: the double marks everything; candidates exclude the protected kinds."""
-    ids = await _cleanup_fixture(scene)
-    plan = await _scan(scene, _scan_reply(_everything))
-    path = await _write_plan(scene, plan)
-    planned = _plan_ids(path)
-
-    assert planned == sorted(
-        [ids["task_a"], ids["task_a2"], ids["task_b"], ids["long_a"], ids["group"]]
-    )
-    assert not {ids["explicit"], ids["episode"], ids["self"]} & set(planned)
-    _artifact(scene, "X10", {"planned": planned, "fixture": ids})
-
-
 # -------------------------------------------------------------------------- X11
 async def test_x11_apply_rejects_the_whole_plan_when_a_fact_changed(scene):
     """Case 11: one planned fact edited, another retracted -> nothing changes."""
     ids = await _cleanup_fixture(scene)
-    path = await _write_plan(scene, await _scan(scene, _scan_reply(_task_scoped)))
+    path = await _write_plan(scene, [ids["task_a"], ids["task_a2"], ids["task_b"]])
     await scene.set_fact(ids["task_a2"], content="把任务书第三节和第四节改完再交")
     assert await scene.chat._memories.invalidate_fact(
         ids["task_b"], reason=MemoryInvalidationReason.USER_RETRACTED, actor_user_id=QQ["B"]
@@ -877,7 +603,7 @@ async def test_x11_apply_rejects_the_whole_plan_when_a_fact_changed(scene):
 async def test_x12_revert_restores_only_administrator_invalidations(scene):
     """Case 12: apply, a user re-retracts one planned fact, revert restores the rest."""
     ids = await _cleanup_fixture(scene)
-    path = await _write_plan(scene, await _scan(scene, _scan_reply(_task_scoped)))
+    path = await _write_plan(scene, [ids["task_a"], ids["task_a2"], ids["task_b"]])
     applied = await _cli(scene, "apply", path)
     assert applied.returncode == 0, applied
     after_apply = await _facts(scene, [ids["task_a"], ids["task_a2"], ids["task_b"]])
@@ -910,123 +636,45 @@ async def test_x12_revert_restores_only_administrator_invalidations(scene):
     )
 
 
-# -------------------------------------------------------------------------- X14
-async def test_x14_scan_holds_no_write_transaction_while_waiting(scene):
-    """Case 14: the scan's model call is held open; another writer goes through."""
-    await _cleanup_fixture(scene)
-    provider = _scan_provider(_scan_reply(_task_scoped))
-    provider.arrived[1] = asyncio.Event()
-    provider.release[1] = asyncio.Event()
-    database = scene.database
-    original = database.immediate_session
-    scan_writers: list[str] = []
-
-    @contextlib.asynccontextmanager
-    async def counted():
-        task = asyncio.current_task()
-        if task is not None and task.get_name() == "x14-scan":
-            scan_writers.append("writer")
-        async with original() as session:
-            yield session
-
-    database.immediate_session = counted
-    try:
-        scan = asyncio.create_task(_scan(scene, None, provider=provider), name="x14-scan")
-        await provider.wait(1)
-        writer_free = not database._writer.locked()
-        c = await scene.event("private:C", "C", "我最近在学吉他")
-        written = await asyncio.wait_for(
-            scene.fact("during_scan", "C", "最近在学吉他", evidence=(c,)), 5
-        )
-        provider.release[1].set()
-        plan = await scan
-    finally:
-        database.immediate_session = original
-
-    assert writer_free
-    assert written > 0
-    assert scan_writers == []
-    assert len(plan.facts) == 3
-    _artifact(
-        scene,
-        "X14",
-        {
-            "writer_free_during_model_call": writer_free,
-            "scan_writer_admissions": 0,
-            "concurrent_write_completed": True,
-            "planned": len(plan.facts),
-        },
-    )
-
-
 # -------------------------------------------------------------------------- X15
-async def test_x15_no_fact_text_in_plan_cli_stats_or_logs(scene, caplog):
-    """Case 15: plan, scan/apply/show output, stats and logs carry IDs and counts only."""
-    from yuki.cli import _memory_command
+async def test_x15_no_fact_text_in_cli_stats_or_logs(scene, caplog):
+    """Case 15: show/apply/revert output, stats and logs carry IDs and counts only."""
+    from yuki.memory.quality.task_scoped import TaskScopedHygiene, TaskScopedPlan
 
     caplog.set_level(logging.DEBUG)
     ids = await _cleanup_fixture(scene)
     texts = sorted(set(scene.contents.values()), key=len)
-    path = scene.tmp_path / "cli-plan.json"
-    provider = _scan_provider(_scan_reply(_task_scoped))
-
-    @contextlib.asynccontextmanager
-    async def scripted_models(settings, database):
-        from tests.support.model_executor import InjectedModelExecutor
-
-        yield settings, InjectedModelExecutor(provider)
-
-    import yuki.cli as cli
-
-    original = cli._cli_models
-    cli._cli_models = scripted_models
-    try:
-        code = await _memory_command(
-            scene.settings,
-            argparse.Namespace(
-                memory_command="hygiene",
-                hygiene_command="task-scoped",
-                task_scoped_command="scan",
-                output=path,
-                limit=None,
-                database_url=scene.database.url,
-            ),
-        )
-    finally:
-        cli._cli_models = original
-    assert code == 0
-    plan_text = path.read_text("utf-8")
-    plan = json.loads(plan_text)
+    # The CLI logs in its own process; the same steps here put their records in reach.
+    plan = TaskScopedPlan.read(await _write_plan(scene, [ids["long_a"]]))
+    await TaskScopedHygiene(scene.database).apply(plan)
+    await TaskScopedHygiene(scene.database).revert(plan)
+    path = await _write_plan(scene, [ids["task_a"], ids["task_a2"], ids["task_b"]])
     show = await _cli(scene, "show", path)
     applied = await _cli(scene, "apply", path)
+    reverted = await _cli(scene, "revert", path)
     stats = await run_cli(scene.database.url, "memory", "stats", "--hours", "1")
     # Yuki's own log records (third-party driver debug output is not Yuki's logging).
     logs = "\n".join(
         record.getMessage() for record in caplog.records if record.name.startswith("yuki")
     )
 
-    assert set(plan) == {"scanned_at", "facts"}
-    assert all(set(item) == {"fact_id", "signature"} for item in plan["facts"])
-    assert [item["fact_id"] for item in plan["facts"]] == sorted(
-        [ids["task_a"], ids["task_a2"], ids["task_b"]]
-    )
-    assert show.returncode == 0 and applied.returncode == 0, (show, applied)
+    assert [item.returncode for item in (show, applied, reverted)] == [0, 0, 0]
+    assert "memory_task_scoped_applied" in logs and "memory_task_scoped_reverted" in logs
     assert stats.returncode == 0, stats
     stats_payload = json.loads(stats.stdout)
     weekly = stats_payload["automatic_facts_by_week"]
     assert sum(row["count"] for row in weekly) >= 5
     assert sum(row["task_scoped_pattern"] for row in weekly) >= 3
-    for surface in (plan_text, show.stdout, applied.stdout, stats.stdout, logs):
+    for surface in (show.stdout, applied.stdout, reverted.stdout, stats.stdout, logs):
         assert not [text for text in texts if text in surface]
     _artifact(
         scene,
         "X15",
         {
-            "plan_keys": sorted(plan),
-            "plan_entry_keys": sorted({key for item in plan["facts"] for key in item}),
-            "planned": [item["fact_id"] for item in plan["facts"]],
+            "planned": _plan_ids(path),
             "show": json.loads(show.stdout),
             "apply": json.loads(applied.stdout),
+            "revert": json.loads(reverted.stdout),
             "stats_weekly": [
                 {key: value for key, value in row.items() if key != "week"} for row in weekly
             ],
@@ -1043,7 +691,7 @@ async def test_x16_cleaned_fact_leaves_the_resident_segment_and_basis_stays(scen
     await scene.write_set("G", [task, basis], source="dream")
     await scene.dream_run()
     before = await scene.turn("B", "清理之前", group="G")
-    path = await _write_plan(scene, await _scan(scene, _scan_reply(lambda t: "PR #40" in t)))
+    path = await _write_plan(scene, [task])
     applied = await _cli(scene, "apply", path)
     after = await scene.turn("B", "清理之后", group="G")
 

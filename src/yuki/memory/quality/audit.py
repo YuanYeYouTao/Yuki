@@ -10,11 +10,7 @@ from sqlalchemy import literal_column, text
 from sqlalchemy.exc import DatabaseError
 
 from yuki.identity.person_identity import person_root_id
-from yuki.memory.eligibility import (
-    sql_current_audio_evidence_predicate,
-    sql_fact_tool_evidence_predicate,
-    sql_human_evidence_predicate,
-)
+from yuki.memory.eligibility import sql_fact_tool_evidence_predicate
 from yuki.memory.quality.event_evidence import audit_event_evidence
 from yuki.memory.quality.models import ProductionAuditIssue, ProductionAuditReport
 from yuki.persistence.database import Database
@@ -26,10 +22,7 @@ _SAMPLE_LIMIT: Final = 20
 class MemoryProductionQualityAudit:
     """Report bounded row IDs and counts, never fact or event content."""
 
-    def __init__(
-        self,
-        database: Database,
-    ) -> None:
+    def __init__(self, database: Database) -> None:
         self._database = database
 
     async def run(self) -> ProductionAuditReport:
@@ -408,17 +401,6 @@ class MemoryProductionQualityAudit:
                 _query(
                     "memory_embedding_jobs j",
                     "j.status='failed'",
-                    id_expression="j.id",
-                ),
-            ),
-            (
-                "memory_job_source_invalid",
-                "error",
-                _query(
-                    "memory_jobs j JOIN chat_events c ON c.id=j.event_id",
-                    "c.direction!='inbound' OR (trim(c.content)='' AND "
-                    f"NOT ({sql_current_audio_evidence_predicate('c')})) "
-                    f"OR NOT ({sql_human_evidence_predicate('c')})",
                     id_expression="j.id",
                 ),
             ),

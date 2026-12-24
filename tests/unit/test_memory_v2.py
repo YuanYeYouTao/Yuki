@@ -1,34 +1,27 @@
-"""Identity, lifecycle, queue, and context contracts for Memory V2."""
+"""Identity, lifecycle, and context contracts for Memory V2."""
 
 from __future__ import annotations
 
-import asyncio
 from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy.exc import IntegrityError
-from tests.conftest import make_settings
 from tests.support.event_seed import seed_event
-from tests.support.model_executor import InjectedModelExecutor
 
-from yuki.concurrency import ConcurrencyManager
 from yuki.domain.conversations import ScopeType
-from yuki.domain.messages import ChatRequest, ChatResponse
-from yuki.llm.base import LLMProvider
+from yuki.memory.claims import (
+    MemoryClaim,
+)
 from yuki.memory.enums import (
     MemoryEvidenceRelation,
     MemoryKind,
     MemoryScopeType,
     MemorySourceType,
 )
-from yuki.memory.extraction import (
-    ExtractedMemoryClaim,
-)
 from yuki.memory.models import MemoryEvidenceCreate, MemoryFactCreate
-from yuki.memory.repository import MemoryFactRepository, MemoryJobRepository
+from yuki.memory.repository import MemoryFactRepository
 from yuki.memory.service import MemoryFactService
 from yuki.memory.validation import MemoryClaimValidator
-from yuki.memory.worker import MemoryWorker
 from yuki.persistence.database import Database
 from yuki.persistence.repositories import EventLedgerRepository
 from yuki.persistence.repository_records import EventRecord
@@ -57,7 +50,7 @@ def _event(
     )
 
 
-def _claim(**overrides: object) -> ExtractedMemoryClaim:
+def _claim(**overrides: object) -> MemoryClaim:
     values: dict[str, object] = {
         "subject_ref": "speaker",
         "scope_type": "person",
@@ -71,7 +64,7 @@ def _claim(**overrides: object) -> ExtractedMemoryClaim:
         "source_type": "automatic",
     }
     values.update(overrides)
-    return ExtractedMemoryClaim.model_validate(values)
+    return MemoryClaim.model_validate(values)
 
 
 def test_validator_owns_event_and_speaker_identity() -> None:
@@ -179,55 +172,3 @@ async def test_fact_and_evidence_write_rolls_back_as_one_transaction(database: D
             ),
         )
     assert not await service.list_person("1001")
-
-
-@pytest.mark.asyncio
-async def test_jobs_accept_only_real_inbound_non_bot_events(database: Database) -> None:
-    ledger = EventLedgerRepository(database)
-    inbound = await _append_event(ledger, message_id="job-inbound")
-    outbound = await _append_event(
-        ledger,
-        message_id="job-outbound",
-        user_id="8000",
-        group_id="2001",
-        direction="outbound",
-        sender_is_bot=True,
-    )
-    bot_inbound = await _append_event(
-        ledger,
-        message_id="job-bot",
-        user_id="7000",
-        group_id="2001",
-        sender_is_bot=True,
-    )
-    blank = await _append_event(ledger, message_id="job-blank", content="   ")
-    jobs = MemoryJobRepository(database)
-
-    assert await jobs.enqueue(inbound.id, "private:1001")
-    assert not await jobs.enqueue(inbound.id, "private:1001")
-    assert not await jobs.enqueue(outbound.id, "private:1001")
-    assert not await jobs.enqueue(bot_inbound.id, "private:7000")
-    assert not await jobs.enqueue(blank.id, "private:1001")
-
-
-class _CancelledProvider(LLMProvider):
-    async def complete(self, request: ChatRequest) -> ChatResponse:
-        raise asyncio.CancelledError
-
-
-@pytest.mark.asyncio
-async def test_worker_propagates_cancellation(database: Database) -> None:
-    ledger = EventLedgerRepository(database)
-    event = await _append_event(ledger, message_id="worker-cancel")
-    jobs = MemoryJobRepository(database)
-    assert await jobs.enqueue(event.id, "private:1001")
-    worker = MemoryWorker(
-        settings=make_settings(database.url, memory_batch_max_wait_seconds=0),
-        jobs=jobs,
-        facts=MemoryFactService(MemoryFactRepository(database)),
-        ledger=ledger,
-        model_executor=InjectedModelExecutor(_CancelledProvider()),
-        concurrency=ConcurrencyManager(),
-    )
-    with pytest.raises(asyncio.CancelledError):
-        await worker.process_once()

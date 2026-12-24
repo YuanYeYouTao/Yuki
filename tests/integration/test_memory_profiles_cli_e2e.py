@@ -7,10 +7,10 @@ member lists), §7.4 (entry check), §8.3/§8.4 (one call, validation and versio
 
 Every command except ``generate`` runs the real ``yuki`` CLI in a child process against
 the scene's real SQLite database. ``generate`` runs in process because its one model
-call per profile is the only scripted part (the model runtime is swapped like the
-task-scoped scan case X15); the plan file it writes is then applied through the child
-process CLI. Dream's write of a profile is the data-layer call the selection step makes
-(``ProfileStore.commit(..., require_unlocked=True)``). Each case writes normalized JSON
+call per profile is the only scripted part (the model runtime is swapped); the plan file
+it writes is then applied through the child process CLI. Dream's write of a profile is
+the data-layer call the selection step makes (``ProfileStore.commit(...,
+require_unlocked=True)``). Each case writes normalized JSON
 (CLI outputs, plan file, the three P4 tables; person and space IDs replaced by fixture
 labels, times stripped) to ``test-results/memory-profiles/cli-<case>.json``; identical
 input gives byte-identical artifacts. All fixture text is invented.

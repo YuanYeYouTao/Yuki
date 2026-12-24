@@ -368,9 +368,8 @@ async def test_local_commit_ack_loss_reads_original_social_receipt(app_env, data
     network.assert_not_called()
 
 
-async def test_app_source_recovers_original_platform_and_memory_owner(app_env, database):
+async def test_app_source_recovers_original_platform(app_env, database):
     from yuki.persistence.event_repository import EventLedgerRepository
-    from yuki.persistence.models import MemoryJobModel
     from yuki.services.execution_sources import recover_source
 
     env = app_env
@@ -384,10 +383,6 @@ async def test_app_source_recovers_original_platform_and_memory_owner(app_env, d
     await drain(env)
     async with database.read_session() as session:
         event = await session.get(ChatEventModel, response.json()["data"]["event_id"])
-        job = await session.scalar(
-            select(MemoryJobModel).where(MemoryJobModel.event_id == event.id)
-        )
-        assert job is not None and job.canonical_person_id == person
         source = message_source(
             generation=1,
             trigger_event_id=event.id,

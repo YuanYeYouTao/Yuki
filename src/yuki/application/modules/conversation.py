@@ -1,4 +1,4 @@
-"""Conversation, context, and memory-worker application module."""
+"""Conversation, context, and memory application module."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.features import AdmissionFeatureBuilder
 from yuki.external_agents.service import ExternalAgentService
+from yuki.memory.claim_processor import MemoryClaimProcessor
 from yuki.memory.dream.repository import DreamRepository
 from yuki.memory.dream.service import DreamService
 from yuki.memory.dream.worker import DreamWorker
@@ -28,7 +29,6 @@ from yuki.memory.runtime.partition_lookup import DatabaseMemoryPartitionLookup
 from yuki.memory.self_reflection.repository import SelfReflectionRepository
 from yuki.memory.self_reflection.service import SelfReflectionService
 from yuki.memory.self_reflection.worker import SelfReflectionWorker
-from yuki.memory.worker import MemoryWorker
 from yuki.sandbox.client import SandboxClient
 from yuki.services.agent_tools import AgentToolService, ToolRuntime
 from yuki.services.chat import ChatService, ToolReceiptRecorder
@@ -52,7 +52,6 @@ class ConversationBundle:
     agent_tools: AgentToolService
     chat: ChatService
     memory_mutations: MemoryMutationService
-    memory_worker: MemoryWorker
     memory_maintenance_worker: MemoryMaintenanceWorker
     memory_self_reflection_worker: SelfReflectionWorker
     memory_dream_worker: DreamWorker
@@ -118,16 +117,12 @@ class ConversationModule:
             per_user=settings.per_user_requests_per_minute,
             per_group=settings.per_group_requests_per_minute,
         )
-        memory_worker = MemoryWorker(
+        memory_mutations = MemoryMutationService(
             settings=settings,
-            jobs=persistence.memory_jobs,
             facts=persistence.memories,
+            processor=MemoryClaimProcessor(settings=settings, facts=persistence.memories),
             ledger=persistence.ledger,
-            people=persistence.people,
-            model_executor=models,
-            concurrency=self._concurrency,
         )
-        memory_mutations = memory_worker.mutations
         agent_tools = AgentToolService(
             settings=settings,
             ledger=persistence.ledger,
@@ -211,7 +206,6 @@ class ConversationModule:
             agent_tools,
             chat,
             memory_mutations,
-            memory_worker,
             memory_maintenance_worker,
             memory_self_reflection_worker,
             memory_dream_worker,
@@ -219,11 +213,6 @@ class ConversationModule:
 
     @staticmethod
     def register_workers(bundle: ConversationBundle, lifecycle: LifecycleRegistry) -> None:
-        lifecycle.register(
-            "memory_worker",
-            start=bundle.memory_worker.start,
-            close=bundle.memory_worker.close,
-        )
         lifecycle.register(
             "memory_maintenance_worker",
             start=bundle.memory_maintenance_worker.start,

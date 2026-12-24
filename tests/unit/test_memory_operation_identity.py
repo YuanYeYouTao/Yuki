@@ -11,14 +11,12 @@ from sqlalchemy import func, select
 from tests.unit.test_memory_mutation import _context, _event, _service
 
 from yuki.domain.audio import AudioTranscript, serialize_transcripts
-from yuki.memory.claim_processor import MemoryProcessingContext
+from yuki.memory.claims import MemoryClaim
 from yuki.memory.enums import MemoryStatus
-from yuki.memory.extraction import MemoryClaim
 from yuki.memory.mutation.models import MemoryMutationRequest, MemoryMutationResult
 from yuki.memory.mutation.repository import MemoryMutationReceiptRepository
 from yuki.memory.quality.audit import MemoryProductionQualityAudit
 from yuki.memory.quality.hygiene import MemoryProvenanceHygiene
-from yuki.memory.repository import MemoryJobRepository
 from yuki.memory.subjects import SubjectContextBuilder
 from yuki.persistence.models import MemoryMutationReceiptModel
 
@@ -183,9 +181,6 @@ async def test_current_voice_is_manual_and_automatic_evidence_while_reply_voice_
         replace(_context(event), operation_id="voice:quoted-other"),
     )
     assert not rejected.ok and rejected.reason_code == "evidence_quote_not_in_current_event"
-    jobs = MemoryJobRepository(database)
-    assert await jobs.enqueue(event.id, event.scope.key)
-    (job,) = await jobs.claim()
     claim = processor.validate(
         MemoryClaim(
             subject_ref="speaker",
@@ -199,18 +194,9 @@ async def test_current_voice_is_manual_and_automatic_evidence_while_reply_voice_
         subject_context=await SubjectContextBuilder(database=database).build(event),
     )
     assert claim is not None
-    applied = await mutations.mutate_validated_claim(
-        claim, MemoryProcessingContext(event=event), conversation_key=event.scope.key, job=job
-    )
-    assert applied.ok
-    repeated = await mutations.mutate_validated_claim(
-        claim, MemoryProcessingContext(event=event), conversation_key=event.scope.key, job=job
-    )
-    assert repeated.deduplicated and repeated.mutation_id == applied.mutation_id
     audit = await MemoryProductionQualityAudit(database).run()
     assert not any(
-        issue.issue_code
-        in {"memory_job_source_invalid", "evidence_source_invalid", "evidence_excerpt_missing"}
+        issue.issue_code in {"evidence_source_invalid", "evidence_excerpt_missing"}
         for issue in audit.issues
         if issue.count
     )

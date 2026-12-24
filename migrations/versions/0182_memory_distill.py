@@ -1,7 +1,8 @@
-"""Drop the history rebuild that was never used (#798).
+"""Drop the hourly fragment extraction and the history rebuild that was never used (#798).
 
-``memory_rebuild_items`` and ``_proposals`` go with the code, and so do stored overrides
-of the ``memory.rebuild_*`` settings.
+``memory_jobs`` only queued events for the extraction; the events themselves stay in
+``chat_events``, where self-reflection reads them. Stored overrides of the
+``memory.rebuild_*`` settings go with the rebuild tables.
 
 Frozen SQL only; this migration imports no runtime module. Downgrade recreates the
 dropped tables empty.
@@ -15,6 +16,85 @@ branch_labels = None
 depends_on = None
 
 _DROPPED = (
+    (
+        "memory_rebuild_runs",
+        """CREATE TABLE "memory_rebuild_runs" (
+	original_selection_json TEXT,
+	original_selection_hash VARCHAR(64),
+	id INTEGER NOT NULL,
+	public_id VARCHAR(36) NOT NULL,
+	status VARCHAR(24) NOT NULL,
+	selection_json TEXT NOT NULL,
+	selection_hash VARCHAR(64) NOT NULL,
+	snapshot_max_event_id INTEGER NOT NULL,
+	snapshot_created_at DATETIME NOT NULL,
+	scan_checkpoint_occurred_at DATETIME,
+	scan_checkpoint_event_id INTEGER,
+	commit_checkpoint_event_id INTEGER,
+	commit_checkpoint_claim_index INTEGER,
+	created_by_user_id VARCHAR(64),
+	extraction_fingerprint VARCHAR(64) NOT NULL,
+	plan_statistics_json TEXT NOT NULL,
+	extraction_requests INTEGER NOT NULL,
+	consolidation_requests INTEGER NOT NULL,
+	input_tokens INTEGER NOT NULL,
+	output_tokens INTEGER NOT NULL,
+	latency_milliseconds INTEGER NOT NULL,
+	error_category VARCHAR(64),
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL,
+	started_at DATETIME,
+	review_ready_at DATETIME,
+	commit_started_at DATETIME,
+	completed_at DATETIME,
+	cancelled_at DATETIME,
+	PRIMARY KEY (id),
+	CONSTRAINT uq_memory_rebuild_runs_public_id UNIQUE (public_id),
+	CONSTRAINT ck_memory_rebuild_snapshot CHECK (snapshot_max_event_id >= 0),
+	CONSTRAINT ck_memory_rebuild_usage_nonnegative CHECK (extraction_requests >= 0 AND consolidation_requests >= 0 AND input_tokens >= 0 AND output_tokens >= 0 AND latency_milliseconds >= 0),
+	CONSTRAINT ck_memory_rebuild_run_status CHECK (status IN ('planned','extracting','extraction_paused','review','committing','commit_paused','completed','cancelled','failed'))
+)""",
+        (
+            "CREATE INDEX ix_memory_rebuild_runs_created_by ON memory_rebuild_runs (created_by_user_id)",
+            "CREATE INDEX ix_memory_rebuild_runs_status_created ON memory_rebuild_runs (status, created_at)",
+        ),
+    ),
+    (
+        "memory_jobs",
+        """CREATE TABLE memory_jobs (
+	id INTEGER NOT NULL,
+	event_id INTEGER NOT NULL,
+	conversation_key VARCHAR(255) NOT NULL,
+	canonical_person_id VARCHAR(36),
+	canonical_space_id VARCHAR(36),
+	status VARCHAR(16) NOT NULL,
+	attempts INTEGER NOT NULL,
+	next_attempt_at DATETIME NOT NULL,
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL,
+	error_category VARCHAR(64),
+	processing_source VARCHAR(16) DEFAULT 'live' NOT NULL,
+	rebuild_run_id INTEGER,
+	outcome VARCHAR(32),
+	completed_at DATETIME,
+	PRIMARY KEY (id),
+	CONSTRAINT uq_memory_jobs_event UNIQUE (event_id),
+	CONSTRAINT ck_memory_jobs_owner CHECK ((canonical_person_id IS NOT NULL AND canonical_space_id IS NULL) OR (canonical_person_id IS NULL AND canonical_space_id IS NOT NULL)),
+	CONSTRAINT ck_memory_jobs_status CHECK (status IN ('pending', 'processing', 'done', 'failed')),
+	CONSTRAINT ck_memory_jobs_processing_source CHECK (processing_source IN ('live', 'rebuild')),
+	CONSTRAINT ck_memory_jobs_outcome CHECK (outcome IS NULL OR outcome IN ('claims_applied', 'candidates_staged', 'no_claims', 'all_rejected', 'already_processed')),
+	FOREIGN KEY(event_id) REFERENCES chat_events (id) ON DELETE CASCADE,
+	FOREIGN KEY(canonical_person_id) REFERENCES persons (id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+	FOREIGN KEY(canonical_space_id) REFERENCES spaces (id) ON DELETE RESTRICT ON UPDATE RESTRICT,
+	FOREIGN KEY(rebuild_run_id) REFERENCES memory_rebuild_runs (id) ON DELETE SET NULL
+)""",
+        (
+            "CREATE INDEX ix_memory_jobs_canonical_person_id ON memory_jobs (canonical_person_id)",
+            "CREATE INDEX ix_memory_jobs_canonical_space_id ON memory_jobs (canonical_space_id)",
+            "CREATE INDEX ix_memory_jobs_conversation ON memory_jobs (conversation_key, id)",
+            "CREATE INDEX ix_memory_jobs_status_next ON memory_jobs (status, next_attempt_at)",
+        ),
+    ),
     (
         "memory_rebuild_items",
         """CREATE TABLE memory_rebuild_items (

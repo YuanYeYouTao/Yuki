@@ -125,26 +125,6 @@ class MemoryResolutionAction(StrEnum):
     NOOP = "noop"
 
 
-class MemoryJobStatus(StrEnum):
-    PENDING = "pending"
-    PROCESSING = "processing"
-    DONE = "done"
-    FAILED = "failed"
-
-
-class MemoryProcessingSource(StrEnum):
-    LIVE = "live"
-    REBUILD = "rebuild"
-
-
-class MemoryRebuildJobOutcome(StrEnum):
-    CLAIMS_APPLIED = "claims_applied"
-    CANDIDATES_STAGED = "candidates_staged"
-    NO_CLAIMS = "no_claims"
-    ALL_REJECTED = "all_rejected"
-    ALREADY_PROCESSED = "already_processed"
-
-
 class MemoryContextMode(StrEnum):
     """Amount of long-term memory needed for one reply."""
 

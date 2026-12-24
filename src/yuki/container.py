@@ -620,7 +620,6 @@ class ApplicationContainer:
             ),
             canonical_uow=self.canonical_uow,
             people=self.people,
-            memory_worker=conversation.memory_worker,
             autonomous_groups=self.autonomous_groups,
             runtime_config=self.runtime_config,
             command_service=self.command_service,

@@ -80,7 +80,7 @@ async def test_forget_clears_only_related_group_checkpoint_and_preserves_paid_fa
         )
         space_id = conversation.space_id
     raw = {
-        "output": {"proposals": [], "episodes": []},
+        "output": {"episodes": []},
         "event_map": {},
         "tool_map": {},
         "fact_map": {},

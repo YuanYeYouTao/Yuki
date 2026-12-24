@@ -90,9 +90,7 @@ async def checkpoint_source(database, *, tool=False):
                 )
             }
     raw = _CHECKPOINT.dump_json(
-        ReflectionCheckpoint(
-            {"proposals": [], "episodes": []}, {} if tool else {"event_1": source}, tool_map
-        )
+        ReflectionCheckpoint({"episodes": []}, {} if tool else {"event_1": source}, tool_map)
     ).decode()
     return SelfReflectionRepository(database), source, run_id, raw
 
@@ -245,7 +243,7 @@ async def test_empty_output_finishes_without_snapshotting_unreferenced_forgotten
             )
             return await super().complete(request)
 
-    provider = ErasingProvider(lambda _: '{"proposals":[],"episodes":[]}')
+    provider = ErasingProvider(lambda _: '{"episodes":[]}')
     reflection = SelfReflectionService(
         settings=make_settings(database.url, self_memory_enabled=True),
         repository=repository,
@@ -257,5 +255,5 @@ async def test_empty_output_finishes_without_snapshotting_unreferenced_forgotten
     checkpoint = _CHECKPOINT.validate_json(raw)
     assert not checkpoint.event_map and not checkpoint.tool_map
     assert source.content not in raw and "payload" not in raw
-    await repository.complete(batch, proposals=0, committed=0)
+    await repository.complete(batch, results=0, committed=0)
     assert len(provider.requests) == 1

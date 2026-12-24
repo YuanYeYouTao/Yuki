@@ -24,6 +24,7 @@ from yuki.identity.canonical_repository import find_space_binding
 from yuki.identity.db_models import CanonicalSpaceModel
 from yuki.memory.audit import MemoryAuditService
 from yuki.memory.claim_processor import MemoryClaimProcessor, MemoryProcessingContext
+from yuki.memory.claims import MemoryClaim
 from yuki.memory.embedding.fake import FakeEmbeddingProvider
 from yuki.memory.embedding.jobs import MemoryEmbeddingJobRepository
 from yuki.memory.embedding.models import EmbeddingProviderProfile
@@ -42,7 +43,6 @@ from yuki.memory.enums import (
     MemoryStatus,
     SelfMemoryVisibility,
 )
-from yuki.memory.extraction import MemoryClaim
 from yuki.memory.models import (
     MemoryEvidenceCreate,
     MemoryFactCreate,
@@ -63,7 +63,7 @@ from yuki.memory.mutation.models import (
 from yuki.memory.mutation.service import MemoryMutationService
 from yuki.memory.quality.audit import MemoryProductionQualityAudit
 from yuki.memory.quality.hygiene import MemoryProvenanceHygiene
-from yuki.memory.repository import MemoryFactRepository, MemoryJobRepository
+from yuki.memory.repository import MemoryFactRepository
 from yuki.memory.self_reflection.repository import SelfReflectionRepository
 from yuki.memory.service import MemoryFactService
 from yuki.memory.subjects import ResolvedSubject
@@ -768,7 +768,7 @@ async def test_bot_event_cannot_become_user_memory_evidence(database: Database) 
 async def test_agent_tool_and_worker_keep_independent_operation_receipts(
     database: Database, has_event_id: bool
 ) -> None:
-    service, facts, ledger, processor = _service(database)
+    service, facts, ledger, _processor = _service(database)
     event = await _event(
         ledger,
         message_id="agent-worker-dedupe",
@@ -823,40 +823,7 @@ async def test_agent_tool_and_worker_keep_independent_operation_receipts(
         return
     assert "ok" not in response
     assert response["outcome"] == "committed"
-
-    claim = MemoryClaim(
-        operation=MemoryClaimOperation.ASSERT,
-        subject_ref="speaker",
-        scope_type=MemoryScopeType.PERSON,
-        kind=MemoryKind.FACT,
-        memory_key="location:home",
-        category="location",
-        content="现在住在上海",
-        evidence_quote=event.content,
-        importance=3,
-        confidence=0.96,
-        source_type=MemorySourceType.EXPLICIT,
-    )
-    validated = processor.validate(claim, event)
-    assert validated is not None
-    jobs = MemoryJobRepository(database)
-    assert await jobs.enqueue(event.id, "private:1001")
-    (job,) = await jobs.claim()
-    worker_result = await service.mutate_validated_claim(
-        validated,
-        MemoryProcessingContext(event=event),
-        conversation_key="private:1001",
-        job=job,
-    )
-
-    assert worker_result.ok
-    assert not worker_result.deduplicated
-    assert worker_result.new_fact_id != response["fact_id"]
-    assert len(await facts.list_person("1001", limit=20)) == 2
-    replay = await service.mutate_validated_claim(
-        validated, MemoryProcessingContext(event=event), conversation_key="private:1001", job=job
-    )
-    assert replay.deduplicated and replay.mutation_id == worker_result.mutation_id
+    assert len(await facts.list_person("1001", limit=20)) == 1
 
 
 @pytest.mark.asyncio

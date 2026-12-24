@@ -6,7 +6,7 @@ artifact names); owner decisions in docs/history/2026-11/Yuki-记忆分层架构
 §8.0 (Q3 a: explicit facts + selection; Q15 a: no health/sex/finance picks).
 
 Real SQLite, real ``MemoryFactService`` writes with evidence on real chat events, the
-real batch extraction worker, real ``DreamService``/``DreamRepository`` and the Dream
+real ``DreamService``/``DreamRepository`` and the Dream
 worker loop body (``_drain_active``: clusters, then the selection step, then
 ``finalize_run``), and real Main turns for the resident segment. The scripted model is
 the only stand-in: Dream cluster replies address ``memory_N`` refs and selection
@@ -17,7 +17,7 @@ Person core sets were replaced by person profiles (layered memory P4 task book �
 every case below now runs on the group owner G, whose core set keeps the P1 rules.
 
 Failure cases, written before the implementation. The selection step:
-  F6   runs (or the segment changes) without a Dream run after extraction writes a fact;
+  F6   runs (or the segment changes) without a Dream run after a new fact is written;
   F12  lets Dream rewrite or absorb an explicit fact, or accepts a pick of ``pinned_N``;
   F14  changes the segment before it runs, keeps a one-off instruction, or accepts an
        alias that was not in its input;
@@ -55,9 +55,7 @@ GROUP_CORE = "[本群]"
 
 @pytest.fixture
 async def scene(database, tmp_path):
-    return await ResidentScene(database, tmp_path).build(
-        memory_batch_trigger_count=1, memory_batch_max_wait_seconds=0
-    )
+    return await ResidentScene(database, tmp_path).build()
 
 
 def _offered(scene: ResidentScene, request) -> dict[str, int]:
@@ -93,42 +91,23 @@ def _row(table: list[dict], owner: str) -> dict | None:
 
 
 # --------------------------------------------------------------------------- F6
-async def test_f06_extraction_alone_changes_nothing_resident(scene):
-    """Case 6: an automatic importance-5 fact written by extraction waits for Dream."""
+async def test_f06_new_fact_alone_changes_nothing_resident(scene):
+    """Case 6: an automatic importance-5 fact written between Dreams waits for the next one."""
     a1 = await scene.event("private:A", "A", "记住：汇报要区分本地修改和提交", key="a1")
     g1 = await scene.event("space:G", "B", "本群用 Python 写工具", key="g1")
     rule = await scene.fact("rule", "A", "汇报要区分本地修改和提交", evidence=(a1,), **EXPLICIT)
     core = await scene.fact("core", "G", "本群用 Python 写工具", evidence=(g1,))
     await scene.write_set("G", [core], source="dream")
     await scene.dream_run()
-    before_turn = await scene.turn("A", "提取之前")
-    before_group = await scene.turn("B", "群里提取之前", group="G")
+    before_turn = await scene.turn("A", "写入之前")
+    before_group = await scene.turn("B", "群里写入之前", group="G")
     before_table = await scene.table()
-    newest = max(scene.contents)
 
-    await scene.event("private:A", "A", "我下个月要搬去上海住", key="a2")
-    processed = await scene.extract(
-        "a2",
-        [
-            {
-                "subject_ref": "speaker",
-                "scope_type": "person",
-                "kind": "fact",
-                "memory_key": "residence:plan",
-                "category": "residence",
-                "content": "下个月搬去上海住",
-                "evidence_quote": "我下个月要搬去上海住",
-                "importance": 5,
-                "confidence": 0.9,
-                "source_type": "automatic",
-            }
-        ],
-    )
-    written = await scene.fact_ids_after(newest)
-    after_turn = await scene.turn("A", "提取之后")
-    after_group = await scene.turn("B", "群里提取之后", group="G")
+    a2 = await scene.event("private:A", "A", "我下个月要搬去上海住", key="a2")
+    written = await scene.fact("moving", "A", "下个月搬去上海住", evidence=(a2,), importance=5)
+    after_turn = await scene.turn("A", "写入之后")
+    after_group = await scene.turn("B", "群里写入之后", group="G")
 
-    assert processed >= 1 and written, "the real extraction path must write the new fact"
     assert after_turn.segment == before_turn.segment
     assert sections(after_turn.segment) == {PRIVATE_EXPLICIT: [rule]}
     assert after_group.segment == before_group.segment
@@ -140,7 +119,7 @@ async def test_f06_extraction_alone_changes_nothing_resident(scene):
         "F06",
         {
             "facts": scene.facts,
-            "extracted_fact_ids": written,
+            "written_fact_id": written,
             "before": turn_record(before_turn, contract),
             "after": turn_record(after_turn, contract),
             "table": await scene.table(),

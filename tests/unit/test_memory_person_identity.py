@@ -678,7 +678,7 @@ async def test_reflection_keeps_each_original_person_stream_after_merge(database
             self_name="Yuki",
         )
         observed[batch.state.canonical_person_id] = {event.id for event in batch.events}
-        await repository.complete(batch, proposals=0, committed=0)
+        await repository.complete(batch, results=0, committed=0)
     assert observed == sources
     assert (
         await repository.claim_due(
