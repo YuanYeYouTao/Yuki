@@ -404,9 +404,12 @@ async def test_memory_work_does_not_restart_the_reflection_quiet_interval(databa
     try:
         await _chat(executor)
         chat_ended = time.monotonic()
+        quiet_from = executor._last_foreground_activity
         tasks.append(asyncio.create_task(_dream(scene)))
         tasks.append(asyncio.create_task(workers.reflection.process_once(SCHEDULED)))
         await upstream.arrived("reflection-1")
+        # Read the clock itself: the total wait also grows when the machine is slow.
+        restarted = executor._last_foreground_activity != quiet_from
         waited = upstream.arrival_time["reflection-1"] - chat_ended
         assert await asyncio.wait_for(asyncio.gather(*tasks), 10) == ["completed", 1]
     finally:
@@ -416,7 +419,7 @@ async def test_memory_work_does_not_restart_the_reflection_quiet_interval(databa
         await executor.close()
     facts = await _facts(database, workers, upstream)
     facts["reflection_waited_the_quiet_interval_after_chat"] = waited >= quiet * 0.9
-    facts["quiet_interval_restarted_by_dream"] = waited >= quiet + dream_seconds / 2
+    facts["quiet_interval_restarted_by_dream"] = restarted
     RESULTS["P3_quiet_interval"] = facts
     assert facts["upstream"].index("done:dream-1") < facts["upstream"].index(
         "arrive:reflection-1"
