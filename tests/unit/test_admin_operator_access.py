@@ -91,6 +91,24 @@ def test_server_config_cannot_grant_unreviewed_or_intrinsic_dangerous_capabiliti
         ControlOperatorAccess(database, path)
 
 
+@pytest.mark.parametrize(
+    "retired",
+    ["control.automation.mutate", "control.memory.rebuild"],
+)
+async def test_policy_written_before_a_grant_was_retired_still_starts(
+    database, tmp_path, monkeypatch, retired
+):
+    """Failure: the Bot refuses to start after an upgrade because of a name it dropped."""
+    secret = "retired-grant-operator-" + "r" * 32
+    monkeypatch.setenv("YUKI_TEST_OPERATOR_TOKEN", secret)
+    path, identity = operator_file(tmp_path, capabilities=("control.plugin.read", retired))
+    principal = await ControlOperatorAccess(database, path).authenticate(
+        secret, source=PrincipalSource.CLI
+    )
+    assert principal.principal_id.text == identity
+    assert principal.allows("control.plugin.read")
+
+
 @pytest.mark.asyncio
 async def test_shipped_operator_template_loads_only_current_explicit_grants(database, monkeypatch):
     path, declarations = _shipped_operator_template()
