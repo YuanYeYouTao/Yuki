@@ -469,6 +469,7 @@ Work 对超时和不可用类错误核对失败诊断中的 `physical_request_co
 [冷恢复](../../src/yuki/runtime/work_journal.py)按原派发的 `metadata.input_ids` 区分
 已送入请求的 `staged` 输入与后到交办。已送入的输入按原 ID 结算，仍是可读取的工作材料。
 单独的旧输入、唤醒或完成通知不能重买丢失的响应（`work_response_not_persisted`）。
+Yuki 自己取消的请求不在此列，见[主运行时](main-agent-runtime.md)的换链说明。
 有新业务输入时沿新链继续，包含下一次接管已暂存、尚未派发的新交办。
 若派发日志缺少输入 ID 或协议对象损坏导致读不到派发证据，单凭暂存状态不能判定送达或授权重购。
 读取失败仍报 `work_journal_corrupt`。无新交办而失败时，

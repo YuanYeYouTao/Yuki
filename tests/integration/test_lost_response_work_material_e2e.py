@@ -2,8 +2,8 @@
 
 ``main-agent-runtime.md``: the latest private compact checkpoint stays with the
 original Work and enters a new chain with the Work material. A request that was
-dispatched but whose response never persisted (journal ``dispatched``, e.g. the
-bot restarted mid-request) is never bought again. With a pending business input
+dispatched but whose response never persisted (journal ``dispatched``: the process was
+killed mid-request) is never bought again. With a pending business input
 the Work continues on a new chain (``lost_response``); that chain dropped
 ``progress.task_material``, so the execution checkpoint the Work had paid for was
 gone and the model saw only the goal, the inputs and the receipts.
@@ -49,6 +49,10 @@ L13 an older journal without input IDs lets staged mail buy the lost response or
 L14 a hard stop leaves a running orphan. Resolving its interruption without reading
     dispatch evidence cancels the original input rather than retaining it as material.
 
+L16 a graceful shutdown (``shutdown*``) that Yuki performs herself is treated like a kill:
+    the Work fails or loses its chain instead of asking again from the same boundary, the
+    checkpoint, the search observation or a staged or later instruction is lost or doubled.
+
 L15 a missing protocol metadata file after dispatch leaves staged mail requeueing
     the same unreadable journal indefinitely. Do not consume unverified input.
 
@@ -57,9 +61,9 @@ diagnostic writer and SQLite are real; only model replies are scripted at the HT
 boundary. No paid call. Sequence: a user turn accepts a Work that delivers a long
 part, runs one private execution compact and waits 1 h (the R2 shape of
 ``test_execution_compact_retrigger_e2e``); the wait is delivered and WorkScheduler
-starts the wake; its Main request reaches the provider and the process shuts down
-(activation cancelled) before the response is persisted; the journal stays
-``dispatched``. A new WorkScheduler then recovers the Work.
+starts the wake; its Main request reaches the provider and the process is killed before
+the response is persisted; the journal stays ``dispatched`` and the Work ``running``. A
+new WorkScheduler then recovers the Work. ``shutdown*`` cancels the activation instead.
 
 Artifact: ``test-results/lost-response-work-material-e2e.json`` (per scenario:
 requests with phase, kind, chain order, continuation, carried task material and
@@ -125,6 +129,9 @@ SCENARIOS = [
     "staged_unknown",
     "staged_missing",
     "staged_late_before_dispatch",
+    "shutdown",
+    "shutdown_staged",
+    "shutdown_input",
 ]
 
 
@@ -276,7 +283,7 @@ async def _run(database, tmp_path, scenario: str) -> dict[str, Any]:
 
             state["phase"] = "wake"
             assert await WorkWaitRepository(repository).deliver_due(now=time.time() + 3660) == 1
-            if scenario.startswith("staged"):
+            if "staged" in scenario:
                 old_id = await repository.enqueue(
                     original["conversation_id"],
                     original["generation"],
@@ -291,7 +298,7 @@ async def _run(database, tmp_path, scenario: str) -> dict[str, Any]:
                 {waiter, *started}, timeout=60, return_when="FIRST_COMPLETED"
             )
             assert waiter in done, [task for task in started if task.done()]
-            if scenario.startswith("staged"):
+            if "staged" in scenario:
                 async with database.read_session() as reader:
                     assert (
                         await reader.scalar(select(inputs.c.state).where(inputs.c.id == old_id))
@@ -313,6 +320,8 @@ async def _run(database, tmp_path, scenario: str) -> dict[str, Any]:
                 "staged_unknown",
                 "staged_missing",
                 "staged_orphan",
+                "shutdown",
+                "shutdown_staged",
             }:
                 # The user writes again while the paid request is in flight.
                 input_id = await repository.enqueue(
@@ -328,15 +337,16 @@ async def _run(database, tmp_path, scenario: str) -> dict[str, Any]:
             for task in started:
                 task.cancel()
             await asyncio.gather(*started, return_exceptions=True)
-            if scenario == "staged_orphan":
-                # Restore the interrupted owner state. A killed process cannot
-                # publish the graceful cancellation recorded by task.cancel().
+            if not scenario.startswith("shutdown"):
+                # A killed process cannot publish that graceful cancellation: put back
+                # what it leaves, the running owner and its dispatched record.
                 async with database.immediate_session() as writer:
                     await writer.execute(
                         update(work)
                         .where(work.c.id == original["id"])
                         .values(state="running", reason=None)
                     )
+                    await writer.execute(update(journal).values(phase="dispatched"))
             lost_chain = wire.sent[-1]["request"].request_chain_id
             shutdown_phase, shutdown_progress = await _journal(database)
             facts["after_shutdown"] = {
@@ -346,7 +356,7 @@ async def _run(database, tmp_path, scenario: str) -> dict[str, Any]:
                     key: (await repository.get(original["id"]))[key] for key in ("state", "reason")
                 },
             }
-            assert shutdown_phase == "dispatched"
+            assert shutdown_phase == ("paired" if scenario.startswith("shutdown") else "dispatched")
 
             await database.engine.dispose()  # restart: no pooled state survives
             if scenario == "staged_late_before_dispatch":
@@ -503,7 +513,7 @@ async def test_lost_response_recovery_keeps_the_work_checkpoint(
     # L2: meters equal the requests actually sent (the lost one counts once).
     assert final["model_requests"] == len(requests), (final, len(requests))
 
-    if scenario.startswith("staged"):
+    if "staged" in scenario:
         assert lost[0]["old_input_mentions"] == 1, lost
     if scenario in {
         "no_input",
@@ -539,13 +549,17 @@ async def test_lost_response_recovery_keeps_the_work_checkpoint(
     assert not first["continuation"] and first["tool_call_messages"] == 0, first
     assert all(r["lost_reply_mentions"] == 0 for r in recovered), recovered
     assert final["state"] == "waiting_external", final
-    # L3: the late input is presented exactly once and consumed.
-    assert first["late_input_mentions"] == 1, first
-    if scenario in {"staged_new", "staged_late_before_dispatch"}:
+    # L3/L16: the late input is presented exactly once and consumed.
+    late = scenario not in {"shutdown", "shutdown_staged"}
+    assert first["late_input_mentions"] == int(late), first
+    if scenario in {"staged_new", "staged_late_before_dispatch", "shutdown_staged"}:
         assert first["old_input_mentions"] == 1, first
         assert set(facts["input_states"]) == {"consumed"}
     assert all(r["late_input_mentions"] <= 1 for r in recovered), recovered
     assert facts["input_states"][-1] == "consumed", facts["input_states"]
+    if scenario.startswith("shutdown"):
+        # L16: the same Work asks once more from its own boundary.
+        assert len(lost) + len(mains) == 2 and final["failure_code"] is None, (mains, final)
 
     # The recovered activation opens one chain after the lost one (a public
     # compact of the new composition, when taken, links onward from it).
@@ -562,8 +576,12 @@ async def test_lost_response_recovery_keeps_the_work_checkpoint(
     # L1/L5: the Work's own checkpoint enters the new chain and stays in its journal.
     assert first["task_material"] == original, first
     assert final["task_material"] == original, final
-    # L8: the search observation is presented once on the new chain and kept.
-    assert first["search_observations"] == 1, first
+    # L8: the search observation is presented once on the new chain and kept. An ordinary
+    # resume (L16) shows what the cut request showed; the journal keeps the observation.
+    shown = lost[0]["search_observations"] if scenario.startswith("shutdown") else 1
+    assert first["search_observations"] == shown, first
     assert final["portable_search"] == [SOURCE], final
     # L4: the chain change is recorded from the lost chain to the recovered one.
-    assert final["chain_links"][0] == {**opened, "reason": "lost_response"}, final
+    reason = "business_resume" if scenario.startswith("shutdown") else "lost_response"
+    link = final["chain_links"][-1 if scenario.startswith("shutdown") else 0]
+    assert link == {**opened, "reason": reason}, final

@@ -453,7 +453,11 @@ Work 只增加本次实际交给模型的事件依赖。未获历史授权的插
 其他换链原因包括[恢复合同](../../src/yuki/services/agent_runner.py)变化（上下文布局、INVARIANT 技术规则、
 固定工具声明与 manifest revision、web 设置、Profile revision）、根 Work 来源修订变化且无法再证明原依赖、
 公共或执行压缩；已派发的响应未持久化（journal 停在 `dispatched`）且有待处理的业务输入（`lost_response`，
-原请求不重购；没有新输入时仍报 `work_response_not_persisted`）。新链保原 Work ID、预算和回执，
+原请求不重购；没有新输入时仍报 `work_response_not_persisted`）。这条只管进程被强杀和供应商结果未知。
+Yuki 自己取消的请求（被新消息打断、正常停机）在 `recover_failure` 的同一事务里把 `dispatched` 收回
+`paired`，原 Work 从同一边界重新请求一次，已发生的两次请求都计入预算；被取消的是整理请求时，
+恢复到它保存的原文。插件后台回合的首次运行可被新消息打断，恢复后的运行不再打断，
+新消息最多等它的一次请求。本人停止的 Work 已是终态，不会回来。新链保原 Work ID、预算和回执，
 `chain_links` 记录 from／to／reason；合同变化与 `lost_response` 的新链带入原 Work 的私有执行检查点
 （`task_material`）与跨链搜索观察，来源守卫失败时二者都不带入。合同或来源变化时，
 旧链未配对的调用按原 effect key 只读对账，不重发。来源守卫与隐私清退仍按原依赖和隐私代次使旧来源失效，

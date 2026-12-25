@@ -188,6 +188,8 @@ class ExternalAgentService:
 
         self.local_devices = LocalDeviceService(self)
         self._retiring: dict[str, asyncio.Task[None]] = {}
+        # Retirements with nothing to send as of this commit generation.
+        self._retired: tuple[int, set[str]] = (0, set())
         self._dispatches: dict[str, asyncio.Task[None]] = {}
         self._queries: dict[str, asyncio.Task[None]] = {}
         # #645: one settlement pass per device at a time; a request during a pass
@@ -321,6 +323,8 @@ class ExternalAgentService:
         }
         if device_capabilities is not None:
             connection.device_capabilities = device_capabilities
+        # These facts live in memory only; readers of the generation see them as a change.
+        self.database.commit_hints.publish()
         reported |= {local_id: connection.owners[local_id] for local_id in appeared}
         if reported:
             # After the memory above: a wait registered with the earlier owners commits
@@ -2013,6 +2017,14 @@ class ExternalAgentService:
                 raise ValueError("external_agent_cleanup_unconfirmed")
         return result
 
+    async def _retire(self, identity: str, unchanged: set[str]) -> None:
+        try:
+            controls = await self.cleanup_tasks([identity], f"external-retire:{identity}")
+        except RetirementSuperseded:
+            return
+        if not controls:
+            unchanged.add(identity)
+
     async def reconcile(self) -> None:
         """Called by existing maintenance, not a second native-job scheduler."""
         for identity, task in tuple(self._retiring.items()):
@@ -2023,8 +2035,13 @@ class ExternalAgentService:
         devices = tuple(connection.device_id for connection in self.connections.active())
         if not devices:
             return
+        # Read before the scan, so a commit during it is looked at again next time.
+        generation = self.database.commit_hints.generation
+        if self._retired[0] != generation:
+            self._retired = (generation, set())
+        unchanged = self._retired[1]
         online = func.json_each(json.dumps(devices)).table_valued("value")
-        retiring = func.json_each(json.dumps(tuple(self._retiring))).table_valued("value")
+        skipped = func.json_each(json.dumps((*self._retiring, *unchanged))).table_valued("value")
         query = (
             select(AgentOperationModel.id)
             .join(work, work.c.id == AgentOperationModel.work_id)
@@ -2040,7 +2057,7 @@ class ExternalAgentService:
             .where(
                 AgentOperationModel.run_id.is_not(None),
                 AgentOperationModel.detached_at.is_(None),
-                AgentOperationModel.id.not_in(select(retiring.c.value)),
+                AgentOperationModel.id.not_in(select(skipped.c.value)),
                 AgentInstanceModel.device_id.in_(select(online.c.value)),
                 SandboxTaskRunModel.status == "waiting",
                 or_(
@@ -2050,12 +2067,6 @@ class ExternalAgentService:
                 ),
             )
         )
-
-        async def retire(identity: str) -> None:
-            try:
-                await self.cleanup_tasks([identity], f"external-retire:{identity}")
-            except RetirementSuperseded:
-                return
 
         after: str | None = None
         while True:
@@ -2070,5 +2081,6 @@ class ExternalAgentService:
             for identity in identities:
                 if identity not in self._retiring:
                     self._retiring[identity] = asyncio.create_task(
-                        retire(identity), name=f"external-agent-retire:{identity}"
+                        self._retire(identity, unchanged),
+                        name=f"external-agent-retire:{identity}",
                     )

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, nullcontext
 from typing import Any, cast
 
 from sqlalchemy import select
@@ -333,7 +333,10 @@ class PluginBackgroundTurnWorker:
             if control.current is None or control.current["id"] != work_item["id"]:
                 raise WorkConflict("work_schedule_target_changed")
         try:
-            async with self._turns.track(token, "generation"):
+            # A newer message may cut the first run. The Work it left behind resumes like
+            # any other: the message then waits at most for one request.
+            stage = nullcontext() if bound is not None else self._turns.track(token, "generation")
+            async with stage:
                 result = await self._chat.generate_main_agent_wakeup(
                     event=event,
                     trigger=ExternalEventTurnTrigger(

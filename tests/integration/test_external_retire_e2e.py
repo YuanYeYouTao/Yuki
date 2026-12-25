@@ -7,6 +7,11 @@ control IDs and receipts, including an unanswered write, with no new server stat
 
 Review: a newer pre-write refusal cannot hide a previous unanswered write. Native
 completion can also overtake the scan before registration or before sending.
+
+Idle cost (production: five delegations cancelled weeks ago, about 30 statements a second):
+- a refused retirement with nothing new is worked out again on every scan;
+- after skipping it, a later owner declaration, event or receipt on the same connection
+  is missed, or a second waiting delegation is not looked at.
 """
 
 import asyncio
@@ -15,7 +20,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 from tests.integration.test_delegation_owner_e2e import OwnerDevice
 from tests.integration.test_external_agent_bridge import (
     NativeComputer,
@@ -261,3 +266,46 @@ async def test_retirement_keeps_the_original_outcome(bridge, case, monkeypatch):
         await peer.close()
         OUTPUT.mkdir(parents=True, exist_ok=True)
         (OUTPUT / f"{case}.json").write_text(json.dumps(trace, indent=2), encoding="utf-8")
+
+
+async def test_a_refused_retirement_costs_nothing_until_something_changes(bridge):
+    peer = await OwnerDevice(bridge).start()
+    trace, statements = [], []
+
+    def record(_connection, _cursor, statement, *_):
+        statements.append(statement)
+
+    engine = bridge.database.engine.sync_engine
+    try:
+        instance, session = await directory(bridge)
+        async with accepted_work(bridge) as control:
+            _child, op = await _delegate(bridge, control, instance, session)
+            parent = control.current["id"]
+        peer.fail["cancel"] = {"code": "instance_unavailable", "executed": False}
+        peer.owners.clear()
+        await peer.declare()
+        async with bridge.database.immediate_session() as writer:
+            await manage_work(writer, parent, control.current["revision"], "cancel")
+        assert await _scan(bridge, op, "refused", trace) == (1, 1, "waiting")
+        assert await _scan(bridge, op, "same", trace) == (1, 1, "waiting")
+
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            for _ in range(5):
+                await bridge.service.reconcile()
+                await asyncio.gather(*bridge.service._retiring.values())
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        scans = [item for item in statements if not item.startswith("BEGIN")]
+        OUTPUT.mkdir(parents=True, exist_ok=True)
+        (OUTPUT / "idle-cost.json").write_text(
+            json.dumps({"scans": 5, "reads": len(scans)}, indent=2), encoding="utf-8"
+        )
+        assert len(scans) == 5, scans
+
+        # The original owner comes back on the same connection: one new cancel.
+        peer.owners[peer.native_session] = op.id
+        await peer.declare()
+        assert await _scan(bridge, op, "owner", trace) == (2, 2, "waiting")
+    finally:
+        await peer.close()

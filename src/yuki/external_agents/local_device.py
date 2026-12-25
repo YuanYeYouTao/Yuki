@@ -34,6 +34,8 @@ if TYPE_CHECKING:
 FIRST_RESULT_SECONDS = 4.5
 # What the exec answer itself established; the first read reports later facts only.
 ADMISSION = ("run_id", "request_id", "admitted", "shell", "cwd")
+# The connected computer's own answers that it has no such process, now or later.
+GONE = ("run_not_found", "process_owner_lost")
 
 
 def terminal_target(row: SandboxTaskRunModel) -> dict[str, Any] | None:
@@ -452,6 +454,19 @@ class LocalDeviceService:
                 }
         if result.get("status") == "unknown":
             result = {**result, "pending": True, "uncertain": True}
+        gone = next((r for r in (result.get("error"), result.get("reason")) if r in GONE), None)
+        if gone and command["action"] in {"cancel", "close"} and row.status == "waiting":
+            # Nothing is left to stop and no event will follow: this answer ends the run.
+            result = {
+                **result,
+                "pending": False,
+                "completion": {
+                    "run_id": row.run_id,
+                    "status": "cancelled",
+                    "pending": False,
+                    "error": gone,
+                },
+            }
         if name in {"terminal_exec", "get_code_run_by_request"} or isinstance(
             result.get("completion"), dict
         ):
