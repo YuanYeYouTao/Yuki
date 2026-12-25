@@ -143,7 +143,9 @@ async def model_http(admin, request):
             ]
         }
 
-    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error")
+    # Both sides drop an idle connection after 5 s by default; a test that pauses that long
+    # would reuse a connection the server is just closing. Let the client expire it first.
+    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error", timeout_keep_alive=60)
     with config.bind_socket() as listener:
         server = uvicorn.Server(config)
         serving = asyncio.create_task(server.serve(sockets=[listener]))
