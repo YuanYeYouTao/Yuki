@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- 手写过管理员权限表的部署可以直接升级：表里还写着已经删除的 `control.memory.rebuild` 时，Bot 照常启动，这一项不再有任何作用。新部署的向导和示例本来就没有写它。
+- A deployment with a hand-written operator policy can upgrade as it is: when the policy still names the removed `control.memory.rebuild`, the Bot starts and the entry has no effect. The setup wizard and the example never wrote it.
 - Dream 不会再因为一组出错而整个停住。模型偶尔会引用一条并不存在的记忆，此前这会让那一组永远停在“处理中”，当晚的运行结束不了，之后每晚也都不再开始，重启也会再错一次。现在只丢掉那一条结果，同组其他结果照常写入；其他意外错误也只影响自己那一组。
 - One failing group no longer stops Dream. The model sometimes names a memory that does not exist; that left the group in progress for good, so the night never finished, no later night started, and a restart failed the same way. Now only that one result is dropped and the rest of the group is written, and any other unforeseen error ends with its own group.
 - 长期记忆改由每晚的 Dream 从完整的经历里沉淀，不再每小时从聊天碎片里提取。此前提取时看不到已经记住了什么，记下的大多是原文里本来就有的短句。现在白天只写经历；晚上每个有新经历的会话问一次模型，对照已有记忆，只留下平时相处就该知道的东西（身份和关系、长期要求、稳定的喜好、长期计划、常用设备），拿不准就不写，情况变了就更新原来那条。写某个人的事必须有这个人自己说的话，私聊里得出的不会自动出现在群里。明确要求记住的、主人锁定的不会被改，每一条都能回滚。自省不再写事实和偏好。当场定下的长期规则、禁令和偏好会当作明确要求记住，不必说“记住”。没有 embedding 也完整可用。

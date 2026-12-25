@@ -38,6 +38,8 @@ CONTROL_CAPABILITY_IDS: Final[frozenset[str]] = frozenset(
         "control.memory.maintenance",
         "control.memory.metadata.read",
         "control.memory.mutate",
+        # Retired with the memory rebuild; like the automation names above, only read.
+        "control.memory.rebuild",
         "control.operation.cancel",
         "control.operation.read",
         "control.operation.retry",
