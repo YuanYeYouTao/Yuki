@@ -317,7 +317,7 @@ namespace 与原参数语义判断，切换未收紧也未放宽权限。
 
 公开 device／agent／session／execution_id／operation_id 均为内部 ID；native ID 仅是适配器引用，不用于重建人物归属。确认丢失保持原关联，不以 resume、fork 或新 prompt 冒充恢复；原生能力缺失照实返回，不隐式取消重启。回答、纠偏和管理操作记录本次真实 actor 与独立稳定调用键。执行处核当前 Person、设备和[实例授权](client-api.md#授权他人使用我的-agent)。共享目录中的 agent 为授权 ID，不能据此操作机主设备。operator、平台超管和聊天 token 不自动获得电脑控制权。
 
-- `view_file`、`send(file)` 与 `copy_file` 共用原设备文件桥：`device` 一律指源电脑，`copy_file` 的目标电脑为 `to_device`（来源三选一：path（可带 `device`）、artifact_id、event_id+attachment；任一来源都可写入 Yuki 环境或本人电脑）；view_file 是私有观察，send 内部 publish 才冻结不可变交付。普通文件操作及apt/pip/npm使用环境内管理员终端，不再提供environment_packages包装。
+- `view_file`、`send(file)` 与 `copy_file` 共用原设备文件桥：`device` 一律指源电脑，`copy_file` 的目标电脑为 `to_device`（来源三选一：path（可带 `device`）、artifact_id、event_id+attachment；任一来源都可写入 Yuki 环境、本人电脑或[别人授权收文件的电脑](client-api.md#让别人往我的电脑放文件)）；view_file 是私有观察，send 内部 publish 才冻结不可变交付。普通文件操作及apt/pip/npm使用环境内管理员终端，不再提供environment_packages包装。
 - `get_schedules(id?, history?, limit?, cursor?)` 提供全局安全摘要（列出全部状态）与获准的完整定义/发生历史；get/history 按真实 owner/超管授权。`manage_schedule(action=create/update/pause/resume/cancel/run_now, id?, goal?, trigger?, name?, max_runs?)` 沿原 owner、版本、创建键与调度回执；name 与 max_runs 缺省保留、null 清除，创建回执带 `confirmation=persisted` 与真实 `id`。
 - `read_chat` 读取真实获准的原账本集合；无筛选默认当前入口，有筛选默认全部获准入口，around 按内部事件 ID 定位原会话。时间用 since/until（带时区，until 不含），邻文用 context；内部目标解析与共享读取内核统一，入口授权认各自真实来源。
 - `search_memory(fact_id=…)` 保原 scope 与观察事实；`message_task` 保原父子 ID、ask/reply_to、运行中补充，`manage_task(action=resume, text=…)` 恢复子任务时可附新要求。

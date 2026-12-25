@@ -19,6 +19,7 @@ from sqlalchemy import func, select, update
 
 from yuki.client_api.db_models import ClientDeviceModel
 from yuki.client_api.errors import ClientError
+from yuki.external_agents.computer_sharing import RECEIVE_FILES, ComputerGrants
 from yuki.external_agents.transport import DeviceOffline
 from yuki.identity.credentials import require_person
 from yuki.identity.person_identity import person_family_condition, same_person_id
@@ -32,6 +33,8 @@ if TYPE_CHECKING:
 
 
 FIRST_RESULT_SECONDS = 4.5
+# File commands to the computer of someone who lets this Person put files on it.
+_RECEIVING = frozenset({"receive", "received"})
 # What the exec answer itself established; the first read reports later facts only.
 ADMISSION = ("run_id", "request_id", "admitted", "shell", "cwd")
 # The connected computer's own answers that it has no such process, now or later.
@@ -58,6 +61,16 @@ class LocalDeviceService:
     async def connection(self, device_id: str, actor: str) -> DeviceConnection:
         await self.authorize(device_id, actor)
         return self.agents.connections.get(device_id)
+
+    async def receiver(self, grant_id: str, actor: str) -> DeviceConnection:
+        """The computer of someone who lets this Person put files on it."""
+        grants = ComputerGrants(self.agents)
+        connection = self.agents.connections.get(
+            await grants.device(grant_id, actor, RECEIVE_FILES)
+        )
+        if not connection.device_capabilities.get(RECEIVE_FILES):
+            raise WorkspaceError("connector_outdated")
+        return connection
 
     @staticmethod
     def actor(source: dict[str, Any] | None) -> str:
@@ -86,6 +99,7 @@ class LocalDeviceService:
                 "shell",
                 "tty",
                 "interrupt_supported",
+                RECEIVE_FILES,
                 "computer",
             )
             if key in result
@@ -639,8 +653,16 @@ class LocalDeviceService:
         *,
         identity: str,
     ) -> dict[str, Any]:
+        """One file command on the person's own computer.
+
+        Receiving goes to the computer a grant names, and is all a grant can send.
+        """
         try:
-            connection = await self.connection(device_id, actor)
+            connection = await (
+                self.receiver(device_id, actor)
+                if action in _RECEIVING
+                else self.connection(device_id, actor)
+            )
             result = await connection.request(
                 {
                     "type": "command",
@@ -651,6 +673,9 @@ class LocalDeviceService:
                 }
             )
         except (DeviceOffline, OSError):
+            if action in _RECEIVING:
+                # Copying again is safe: nothing that arrived there is ever replaced.
+                raise WorkspaceError("device_offline") from None
             if action not in {"write", "get"}:
                 raise WorkspaceError("device_file_read_unavailable") from None
             return {
@@ -666,7 +691,7 @@ class LocalDeviceService:
             error = result["error"]
             raise WorkspaceError(str(error.get("code") if isinstance(error, dict) else error))
         if result.get("status") == "unknown":
-            if action not in {"write", "get"}:
+            if action not in {"write", "get", *_RECEIVING}:
                 raise WorkspaceError("device_file_read_unavailable")
             return {**result, "pending": True, "uncertain": True}
         return result
@@ -775,6 +800,12 @@ class LocalDeviceService:
                     raise WorkspaceError("file_changed_during_transfer")
                 yield local, metadata
 
+    async def _destination(self, computer: str, destination: str) -> tuple[bool, str]:
+        """Someone else's computer takes only a file name and chooses the folder itself."""
+        if not await ComputerGrants(self.agents).exists(computer):
+            return False, destination
+        return True, destination.replace("\\", "/").rsplit("/", 1)[-1]
+
     async def upload(
         self,
         device_id: str,
@@ -787,6 +818,7 @@ class LocalDeviceService:
         request_id: str,
     ) -> dict[str, Any]:
         """Write one source of known size and hash; the Connector checks the whole file."""
+        granted, destination = await self._destination(device_id, destination)
         offset = 0
         while True:
             wanted = min(65536, size - offset)
@@ -797,7 +829,7 @@ class LocalDeviceService:
             result = await self.file_request(
                 device_id,
                 actor,
-                "write",
+                "receive" if granted else "write",
                 {
                     "path": destination,
                     "transfer_id": request_id,
@@ -823,11 +855,15 @@ class LocalDeviceService:
         *,
         request_id: str,
     ) -> dict[str, Any] | None:
+        granted, destination = await self._destination(device_id, destination)
         result = await self.file_request(
             device_id,
             actor,
-            "get",
+            "received" if granted else "get",
             {"transfer_id": request_id, "path": destination},
             identity=f"{request_id}:get:{uuid4()}",
         )
-        return None if result.get("status") == "not_found" else result
+        # A part of a received file goes on in its own folder; a part of an ordinary copy
+        # may stand in for a file the person has there, so it is reported instead.
+        unfinished = granted and result.get("uncertain")
+        return None if unfinished or result.get("status") == "not_found" else result

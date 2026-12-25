@@ -16,6 +16,7 @@ from typing import Any
 
 from sqlalchemy import func, select, true, update
 
+from yuki.external_agents.computer_sharing import ComputerGrants
 from yuki.external_agents.db_models import AgentEventModel, AgentOperationModel
 from yuki.external_agents.delegation import (
     DelegationConflict,
@@ -783,6 +784,7 @@ async def browse(control: Any, agents: dict[str, Any], args: dict[str, Any]) -> 
     if "device" not in agents:
         # Instances others granted to the actor: a reference and what it allows, no device.
         catalog["shared"] = await AgentShares(service).catalog(actor)
+        catalog["shared_computers"] = await ComputerGrants(service).catalog(actor)
     return agent_view(catalog)
 
 

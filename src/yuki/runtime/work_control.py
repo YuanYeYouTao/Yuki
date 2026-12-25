@@ -320,6 +320,7 @@ def work_control_tools() -> tuple[ChatTool, ...]:
                 "（devices[].id 即其他工具的 device；online 只表示连接器在线）、可委派的 Agent 实例"
                 "（含声明的能力；实例不是会话，不代表有打开的会话）和各电脑正在运行的委派，"
                 "给 agent 列出它的会话，给 session 查状态，history=true 向支持的执行者请求历史。"
+                "shared 和 shared_computers 是别人授权给本人的 Agent 与可放文件的电脑。"
                 "查 ACP 委派进展用子项 id。发言、预览和空闲状态都不证明完成，"
                 "核对结果与交付回执。"
             ),

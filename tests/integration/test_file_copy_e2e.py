@@ -155,7 +155,7 @@ async def cached_attachment(bridge, cache: Path, data: bytes):
             await media.close()
 
 
-def direct_tools(bridge, workspace):
+def direct_tools(bridge, workspace, person=None, user_id="10001"):
     settings = make_settings(bridge.database.url)
     tools = AgentToolService(
         settings=settings,
@@ -170,10 +170,10 @@ def direct_tools(bridge, workspace):
             "file-copy-trigger",
             "message:private:normal",
             ScopeType.PRIVATE,
-            SenderIdentity("10001"),
+            SenderIdentity(user_id),
             "copy the file",
             bot_user_id="80001",
-            person_id=bridge.env.person,
+            person_id=person or bridge.env.person,
         ),
         execution_id="file-copy-execution",
         conversation_id="file-copy-conversation",
@@ -192,7 +192,12 @@ def direct_tools(bridge, workspace):
             result = await tools.execute(TOOL, encoded, runtime)
         finally:
             current_invocation.reset(token)
-        return {"error": result.error_code, "uncertain": result.uncertain, **(result.data or {})}
+        return {
+            "error": result.error_code,
+            "message": result.public_message,
+            "uncertain": result.uncertain,
+            **(result.data or {}),
+        }
 
     return call
 

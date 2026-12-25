@@ -62,7 +62,7 @@ F20 Revocation: an input registered before revocation is written; new input is
     The card reveals late task descriptions or counts activity withheld on the timeline.
 F21 Cost: the grantee's catalog, the session's latest input scope or a grant's
     operations and live records are found by a table scan.
-F22 Contract: Client API revision is not 19; the publish body still has ``scope`` or
+F22 Contract: Client API revision is not 20; the publish body still has ``scope`` or
     ``space_binding_id``; ``shared[]`` still has ``scope`` or ``allowed`` lacks
     ``resume``, or exposes the owner's device; the overview has no candidate list.
 L6  Observation of the owner's sessions stays refused on a grant; takeover is the
@@ -275,7 +275,7 @@ EXPECTED: dict[str, Any] = {
         "grant_approvals": {"index": "ix_external_agent_operations_grant", "scan": False},
     },
     "F22": {
-        "api_revision": 19,
+        "api_revision": 20,
         "publish_body_fields": ["grantee_person_id", "instance_id", "label", "request_id"],
         "overview_keys": ["candidates", "instances", "published", "received"],
         "candidates": ["B", "C", "M"],

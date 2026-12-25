@@ -24,6 +24,16 @@ WORKSPACE_ERROR_DETAILS = {
     "attachment_expired": "附件原件已过 24 小时保存期被清理，无法再读取",
     "sandbox_unavailable": "Yuki 的环境暂时连不上，本次没有读写文件",
     "device_file_read_unavailable": "本人电脑当前离线或没有回应，本次没有读取文件",
+    "device_not_found": "没有这台可用的电脑，本次没有读写文件；用 get_tasks(agents={}) "
+    "查看本人的电脑和别人授权收文件的电脑（shared_computers，只能作为 to_device）",
+    "device_offline": "这台电脑不在线，没有确认传完；等它上线后重新复制一次即可，"
+    "不会覆盖已收到的文件",
+    "full_access_disabled": "这台电脑的主人关掉了 Yuki 的访问，本次没有读写文件",
+    "computer_access_revoked": "电脑主人已撤销收文件的授权，本次没有传完，不要重试",
+    "computer_access_device_revoked": "授权的电脑已移除或换了主人，本次没有传",
+    "connector_outdated": "这台电脑的连接器版本过旧，还不能收别人的文件，本次没有传；"
+    "请电脑主人在 Yuki 桌面端「設定 › 這台電腦」更新连接器",
+    "invalid_file_name": "destination 要有一个普通文件名",
 }
 
 
@@ -86,12 +96,17 @@ def workspace_tools() -> tuple[ChatTool, ...]:
             "copy_file",
             "把一个文件按字节复制到 destination，内容不经过你的上下文。来源三选一："
             "path（可带 device 表示源在本人电脑）、artifact_id，或 event_id 加 attachment；"
-            "to_device 是目标本人电脑，省略写入 Yuki 环境。成功返回 size 与 sha256；"
+            "to_device 是目标电脑，省略写入 Yuki 环境；别人授权收文件的电脑只收进它固定的"
+            "文件夹，destination 只取文件名，实际位置以返回的 path 为准。成功返回 size 与 sha256；"
             "结果未知时不要重复复制，按提示核对。整理表情库前先读 /workspace/stickers/AGENT.md。",
             {
                 **source,
                 "destination": {"type": "string"},
-                "to_device": {"type": "string", "description": "目标本人电脑的设备 ID"},
+                "to_device": {
+                    "type": "string",
+                    "description": "目标电脑：本人电脑的设备 ID，或 get_tasks 的 agents "
+                    "目录里 shared_computers 的 device",
+                },
             },
             ("destination",),
             namespace="workspace.write",

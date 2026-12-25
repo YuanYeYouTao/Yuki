@@ -66,7 +66,12 @@ def subagent_tools() -> tuple[ChatTool, ...]:
                     "goal": {"type": "string", "minLength": 1},
                     "context": string,
                     "acceptance": string,
-                    "files": strings,
+                    "files": {
+                        **strings,
+                        "description": "相关文件的路径。别的电脑上的编码 Agent 读不到你的 "
+                        "/workspace 和 /inputs：先用 copy_file 的 to_device 把文件放到它所在的"
+                        "电脑，再写返回的 path",
+                    },
                     "executor": {
                         "type": "object",
                         "properties": {
