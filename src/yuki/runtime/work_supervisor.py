@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from yuki.runtime.work_control import WorkControl
 
 from yuki.runtime.work_control import ACCEPTED_ENDINGS
-from yuki.runtime.work_schema_v1 import inputs
+from yuki.runtime.work_schema_v1 import inputs, journal
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +78,15 @@ async def recover_failure(control: WorkControl, exc: BaseException) -> Activatio
                     inputs.c.id.in_(exc.dispatched_input_ids),
                 )
                 .values(state="consumed")
+            )
+        if failure.code == "activation_cancelled":
+            # Yuki herself cut this request (a newer message, a restart), so its answer
+            # will never be read. Leave the same boundary as a request never sent: the
+            # Work resumes there and asks again. An unknown outcome stays dispatched.
+            await session.execute(
+                update(journal)
+                .where(journal.c.work_id == identity, journal.c.phase == "dispatched")
+                .values(phase="paired")
             )
         deferred = control.deferred_failure
         if deferred is not None:

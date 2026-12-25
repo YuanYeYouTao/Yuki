@@ -296,12 +296,18 @@ class WorkSession:
             # The original chain is read to settle its calls and receipts. Unsettled
             # calls, Provider pause replay and child Works continue on it; a paired
             # root Work moves onto the current public composition below.
-            self.transcript = decode_transcript(value["transcript"])
             metadata = value.get("metadata", {})
+            transcript, progress = value["transcript"], metadata.get("progress", {})
+            unanswered = progress.get("context_compaction")
+            if unanswered is not None and "response" not in unanswered:
+                # The compaction request itself was cut: continue from the input it kept.
+                original = await self._before_compaction(unanswered)
+                transcript, progress = original["transcript"], original["metadata"]["progress"]
+            self.transcript = decode_transcript(transcript)
             self.handoff_work_id = metadata.get("handoff_work_id")
             self.progress = {
                 key: value
-                for key, value in metadata.get("progress", {}).items()
+                for key, value in progress.items()
                 if key not in {"compaction_staging", "compaction_request_tokens"}
             }
             if metadata.get("source_guard"):
@@ -890,6 +896,11 @@ class WorkSession:
                 "inputs": encode_transcript(TurnTranscript(sequence.layout_current_inputs)),
             }
 
+    async def _before_compaction(self, state: dict[str, Any]) -> dict[str, Any]:
+        """The checkpoint this compaction was prepared from."""
+        manifest = await self.journal.objects.get(state["previous_protocol_ref"])
+        return await self.journal.objects.hydrate(manifest)
+
     async def finish_context_compaction(self) -> TurnTranscript:
         """Publish an already durable response; never dispatch another model."""
         state = self.progress["context_compaction"]
@@ -932,8 +943,7 @@ class WorkSession:
             )
             self.progress.pop("context_compaction", None)
         else:
-            manifest = await self.journal.objects.get(state["previous_protocol_ref"])
-            hydrated = await self.journal.objects.hydrate(manifest)
+            hydrated = await self._before_compaction(state)
             self.transcript = decode_transcript(hydrated["transcript"])
             state["phase"] = "paired"
         try:
