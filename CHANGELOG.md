@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- ChatGPT 订阅的额度用完时会切到备用模型。OpenAI 有时在已经开始的回复流里报额度用完，并把它标成“无效请求”，此前 Yuki 当成请求写错而直接报错，配了备用模型也不回话。现在先认错误码；流里报“暂时查不到用量”时也会切换。已经有输出或用量的请求仍然不切换。额度恢复后，下一次对话自动用回订阅。无需迁移和改配置。
+- Yuki goes on with the fallback model when the ChatGPT plan is used up. OpenAI sometimes reports this inside a stream that has already begun and labels it an invalid request; Yuki took that for a defect of its own and stayed silent although a fallback was set. The error code now comes first, and "usage unavailable" inside a stream switches as well. A request that already produced output or usage still does not switch. Once the plan is available again, the next conversation returns to it. No migration or configuration change.
 - 手写过管理员权限表的部署可以直接升级：表里还写着已经删除的 `control.memory.rebuild` 时，Bot 照常启动，这一项不再有任何作用。新部署的向导和示例本来就没有写它。
 - A deployment with a hand-written operator policy can upgrade as it is: when the policy still names the removed `control.memory.rebuild`, the Bot starts and the entry has no effect. The setup wizard and the example never wrote it.
 - Dream 不会再因为一组出错而整个停住。模型偶尔会引用一条并不存在的记忆，此前这会让那一组永远停在“处理中”，当晚的运行结束不了，之后每晚也都不再开始，重启也会再错一次。现在只丢掉那一条结果，同组其他结果照常写入；其他意外错误也只影响自己那一组。

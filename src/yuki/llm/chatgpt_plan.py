@@ -14,12 +14,14 @@ import httpx
 from yuki.domain.messages import ChatMessage, ChatRequest
 from yuki.llm.base import (
     LLMAuthenticationError,
+    LLMError,
     LLMInvalidRequestError,
     LLMInvalidResponseError,
     LLMQuotaExhaustedError,
     LLMRateLimitError,
     LLMUnavailableError,
     ProviderModel,
+    RetryableProviderError,
 )
 from yuki.llm.http_errors import QUOTA_CODES, provider_error_details
 from yuki.llm.json_http import _PreparedHTTP
@@ -41,6 +43,12 @@ _SEPARATE_LINES = 8
 _BEARER = "Bearer "
 _LINE = re.compile(r"\r\n|\n|\r")
 _TERMINAL = frozenset({"response.completed", "response.incomplete", "response.failed"})
+# What a refusal inside a stream means, as the same code does before one.
+_REFUSALS: dict[object, type[LLMError]] = {
+    **dict.fromkeys(QUOTA_CODES, LLMQuotaExhaustedError),
+    "rate_limit_exceeded": LLMRateLimitError,
+    "subscription_sharing_usage_unavailable": RetryableProviderError,
+}
 
 
 def _events(content: bytes) -> Iterator[dict[str, Any]]:
@@ -196,15 +204,13 @@ class ChatGPTPlanProvider(OpenAIResponsesProvider):
         if failure is None and ended:
             return
         details = provider_error_details(response, failure)
-        code = details.get("code")
-        if not started and details.get("type") == "invalid_request_error":
-            raise LLMInvalidRequestError(
-                "provider refused the request in its stream", diagnostics=details
-            )
-        if started or failure is None or code not in {*QUOTA_CODES, "rate_limit_exceeded"}:
+        category = _REFUSALS.get(details.get("code"))
+        if category is None and details.get("type") == "invalid_request_error":
+            # Only without a known code: OpenAI gives an exhausted plan this type as well.
+            category = LLMInvalidRequestError
+        if started or category is None:
             # Output was produced, or the outcome is unknown: never bought twice.
             raise LLMUnavailableError("provider stream did not complete", diagnostics=details)
-        category = LLMQuotaExhaustedError if code in QUOTA_CODES else LLMRateLimitError
         raise category("provider refused the request in its stream", diagnostics=details)
 
     def _decode(self, response: httpx.Response) -> Any:
