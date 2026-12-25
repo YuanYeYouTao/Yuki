@@ -2093,6 +2093,28 @@ class WorkControl:
             return
         if runtime.current_group_id is not None and not getattr(self.source, "direct", False):
             return
+        await self._admit_dispatch(tools, runtime, calls)
+
+    async def admit_subtask(
+        self, tools: Any, runtime: Any, args: dict[str, Any], calls: tuple[ToolCall, ...]
+    ) -> bool:
+        """Host admission before a first delegation, as before a first business tool.
+
+        Nothing is registered for a delegation that is refused itself, nor while it may
+        belong to another open task here: the call then says which, and nobody guesses.
+        """
+        from yuki.runtime.other_works import other_works
+        from yuki.runtime.subagent_tools import needs_owner
+
+        try:
+            if not await needs_owner(self, args) or await other_works(self, resumable=True):
+                return False
+        except (ValueError, WorkConflict, ClientError):
+            return False
+        await self._admit_dispatch(tools, runtime, calls)
+        return True
+
+    async def _admit_dispatch(self, tools: Any, runtime: Any, calls: tuple[ToolCall, ...]) -> None:
         protect = getattr(tools, "protect_dispatch", None)
         if callable(protect):
             await protect(runtime)

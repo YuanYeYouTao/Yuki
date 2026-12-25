@@ -528,6 +528,7 @@ async def test_question_does_not_resume_an_independently_suspended_parent(databa
 async def test_new_child_still_requires_an_actual_work_owner(database, tmp_path):
     probe = await case(database, tmp_path, [])
     probe.control.current = None
+    probe.control.deployment = WorkDeployment(subagents_enabled=True)
     with pytest.raises(ValueError, match="subtask_requires_current_task"):
         await start_subtask(probe.control, {"goal": "no owner"}, "start")
     async with database.read_session() as reader:

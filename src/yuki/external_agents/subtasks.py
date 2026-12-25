@@ -33,6 +33,7 @@ from yuki.external_agents.sharing import (
     narrowed_scope,
     session_scope,
 )
+from yuki.runtime.other_works import owner_required
 from yuki.runtime.work_repository import TERMINAL, move_work
 from yuki.runtime.work_schema_v1 import work
 from yuki.runtime.work_source import parse_work_source
@@ -90,8 +91,10 @@ def _input_options(executor: dict[str, Any]) -> dict[str, Any]:
     return {k: executor[k] for k in ("scope", "model", "model_scope") if k in executor}
 
 
-async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[str, Any]:  # noqa: C901, PLR0912
-    """Register a delegation (or observation) record, then dispatch its native action."""
+async def prepare_external(  # noqa: C901, PLR0912
+    control: Any, args: dict[str, Any]
+) -> tuple[dict[str, Any], str | None, dict[str, Any]]:
+    """The executor, native session and arguments of a start; refusals come before any write."""
     relationship = args.get("relationship", "delegate")
     executor_arg = args.get("executor")
     if not isinstance(executor_arg, dict):
@@ -103,8 +106,6 @@ async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[s
         raise ExternalAgentArgumentError(
             "session_required", "observe 与 takeover 需要 session：用 agents 目录列出的会话 ID。"
         )
-    if relationship != "observe" and control.current is None:
-        raise ValueError("subtask_requires_current_task")
     service = _service(control)
     actor = _actor(control)
     instance, grant = await _agent(service, executor_arg["agent"], actor)
@@ -148,6 +149,18 @@ async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[s
         executor["forked_from" if args.get("fork") else "session_id"] = session_id
     if relationship == "observe" and args.get("notify_turn_end"):
         executor["notify_turn_end"] = True
+    return executor, session_id, args
+
+
+async def start_external(  # noqa: C901
+    control: Any, args: dict[str, Any], key: str
+) -> dict[str, Any]:
+    """Register a delegation (or observation) record, then dispatch its native action."""
+    executor, session_id, args = await prepare_external(control, args)
+    relationship = executor["relationship"]
+    if relationship != "observe" and control.current is None:
+        raise await owner_required(control)
+    service = _service(control)
     brief = {name: args[name] for name in _BRIEF if name in args}
     if control.current is not None and relationship != "observe":
         async with control.repository.database.read_session() as reader:
@@ -172,7 +185,7 @@ async def start_external(control: Any, args: dict[str, Any], key: str) -> dict[s
         )
     except DelegationConflict as conflict:
         raise _conflict(conflict.owner) from conflict
-    native: dict[str, Any] = {"instance_id": instance.id}
+    native: dict[str, Any] = {"instance_id": executor["instance_id"]}
     if session_id is not None:
         native["session_id"] = session_id
     if relationship == "observe":

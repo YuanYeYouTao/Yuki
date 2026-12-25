@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.domain.messages import ChatTool
+from yuki.runtime.other_works import owner_required
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_schema import (
     PUBLISHED_REVISION,
@@ -130,13 +131,29 @@ def subagent_tools() -> tuple[ChatTool, ...]:
     )
 
 
+def _external(args: dict[str, Any]) -> bool:
+    return "executor" in args or args.get("relationship", "delegate") != "delegate"
+
+
+async def needs_owner(control: Any, args: dict[str, Any]) -> bool:
+    """Whether this start only lacks the Work it hangs on; its own refusals are raised."""
+    if _external(args):
+        from yuki.external_agents.subtasks import prepare_external
+
+        executor, _, _ = await prepare_external(control, args)
+        return bool(executor["relationship"] != "observe")
+    if not control.deployment.subagents_enabled:
+        raise ValueError("subagent_admission_disabled")
+    return True
+
+
 async def start_subtask(control: Any, args: dict[str, Any], key: str) -> dict[str, Any]:
-    if "executor" in args or args.get("relationship", "delegate") != "delegate":
+    if _external(args):
         from yuki.external_agents.subtasks import start_external
 
         return await start_external(control, args, key)
-    if control.current is None:
-        raise ValueError("subtask_requires_current_task")
+    if control.current is None and await needs_owner(control, args):
+        raise await owner_required(control)
     brief = {
         name: args[name] for name in ("goal", "context", "acceptance", "files") if name in args
     }
