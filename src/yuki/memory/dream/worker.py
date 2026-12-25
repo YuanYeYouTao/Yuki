@@ -189,9 +189,7 @@ class DreamWorker:
                     run,
                     cluster,
                 )
-            except asyncio.CancelledError:
-                raise
-            except (OSError, RuntimeError, ValueError, StructuredTaskError) as exc:
+            except Exception as exc:  # noqa: BLE001 - a group left open blocks every later night
                 await self._finish_cluster_failure(
                     cluster.id,
                     status=(

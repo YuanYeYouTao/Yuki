@@ -71,7 +71,6 @@ from yuki.memory.models import (
 )
 from yuki.memory.mutation.service import DreamRecomposePlan, MemoryMutationService
 from yuki.memory.partition import (
-    MemoryPartitionResolutionError,
     resolve_active_space_id,
     resolve_fact_canonical_owners,
 )
@@ -461,14 +460,15 @@ async def test_dream_worker_recovers_disabled_owner_same_run_and_preserves_actua
         service=service,
         **_resident_wiring(database, settings),
     )
-    with pytest.raises(MemoryPartitionResolutionError) as error:
-        await failed_worker._drain_active()
-    assert error.value.reason == "missing_owner" and len(provider.requests) == 1
+    await failed_worker._drain_active()
+    assert len(provider.requests) == 1
     before = await dreams.run_page(run.public_id)
     before_run = await dreams.get_run(run.public_id)
     cluster_id = before.clusters[0].id
     assert before_run.model_calls == 1 and before.clusters[0].model_calls == 1
-    assert before.clusters[0].status.value == "processing" and not before.operations
+    assert before_run.status.value == "partial_failed" and not before.operations
+    assert before.clusters[0].status.value == "failed"
+    assert before.clusters[0].error_category == "MemoryPartitionResolutionError"
     async with database.read_session() as reader:
         ready = await reader.scalar(
             select(func.count())
@@ -498,6 +498,7 @@ async def test_dream_worker_recovers_disabled_owner_same_run_and_preserves_actua
     monkeypatch.setattr(dreams, "finalize_run", finalize_and_signal)
     try:
         await worker.start()
+        await worker.retry(run.public_id)
         await asyncio.wait_for(completed.wait(), timeout=5)
         page = await dreams.run_page(run.public_id)
         current_run = await dreams.get_run(run.public_id)

@@ -170,7 +170,7 @@ async def test_original_committed_receipt_is_not_overwritten_as_zero_failure(dat
 async def test_process_commit_acknowledgement_loss_preserves_actual_operations(
     database, monkeypatch, category
 ):
-    facts, dreams, _, _run, worker, calls = await _case(database, monkeypatch)
+    facts, _dreams, _, _run, worker, calls = await _case(database, monkeypatch)
     original = facts.repository.write_session
     native = sqlite3.OperationalError("commit acknowledgement lost")
     native.sqlite_errorcode = 5
@@ -187,19 +187,9 @@ async def test_process_commit_acknowledgement_loss_preserves_actual_operations(
         raise failure
 
     monkeypatch.setattr(facts.repository, "write_session", lost_confirmation)
-    if category == "OperationalError":
-        with pytest.raises(OperationalError) as caught:
-            await worker._drain_active()
-        assert caught.value is failure
-    else:
-        await worker._drain_active()
-    async with database.read_session() as reader:
-        assert await reader.scalar(select(func.count()).select_from(MemoryDreamOperationModel)) == 2
-    assert len(calls) == 1
-    if category == "OperationalError":
-        assert await dreams.reset_processing_after_restart() == 1
     await worker._drain_active()
     async with database.read_session() as reader:
+        assert await reader.scalar(select(func.count()).select_from(MemoryDreamOperationModel)) == 2
         cluster = await reader.scalar(select(MemoryDreamClusterModel))
         assert (cluster.status, cluster.model_calls, cluster.operation_count) == ("completed", 1, 2)
     assert len(calls) == 1
