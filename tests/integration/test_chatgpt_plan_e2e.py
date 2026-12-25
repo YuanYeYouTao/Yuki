@@ -58,7 +58,12 @@ D4  400 ``subscription_sharing_unsupported_capability`` switches and hides the d
 D5  the plan runs out between two tool rounds of a root Work: the Work fails, repeats an
     executed tool, resets its budget, or sends the plan's private state to the fallback;
 D6  the same in a child Work, or in a root Work without a fallback, is requeued without
-    end instead of failing as today.
+    end instead of failing as today;
+D7  the exhausted plan arrives inside an HTTP 200 stream as an ``error`` whose ``type`` is
+    ``invalid_request_error`` (production, 2026-12-25): the type is read before the code, so
+    it counts as a defect of the request and Yuki stays silent although a fallback is set;
+D8  ``subscription_sharing_usage_unavailable`` inside the stream, with no output and no
+    usage, counts as an unknown outcome and does not switch as its HTTP 503 does.
 
 Weekly limit
 E1  a new chain is sent although the week's recorded usage reached the limit, or the skip
@@ -336,6 +341,14 @@ def _answer(
 
 def _failed(code: str, *items: dict[str, Any], usage: Any = None) -> list[dict[str, Any]]:
     return _answer(*items, status="failed", usage=usage, error={"code": code, "message": "x"})
+
+
+def _refused(code: str, param: str | None = None) -> list[dict[str, Any]]:
+    error = {"type": "invalid_request_error", "code": code, "param": param, "message": "x"}
+    return [
+        {"type": "response.created", "response": {"id": "resp_1", "status": "in_progress"}},
+        {"type": "error", "error": error},
+    ]
 
 
 def _sse(events: list[dict[str, Any]], *, eol: str = "\n") -> bytes:
@@ -1138,22 +1151,14 @@ SWITCHES = {
         "subscription_sharing_workplace_individual_usage_limit_exceeded",
     ),
     "limit_in_stream": _failed(LIMIT),
+    "limit_in_stream_as_invalid_request": _refused(LIMIT),
     "not_eligible": (403, "subscription_sharing_user_not_eligible"),
     "usage_unavailable": (503, "subscription_sharing_usage_unavailable"),
+    "usage_unavailable_in_stream": _failed("subscription_sharing_usage_unavailable"),
 }
 NO_SWITCHES = {
     "unsupported": (400, "subscription_sharing_unsupported_capability"),
-    "refused_in_stream": [
-        {"type": "response.created", "response": {"id": "resp_1", "status": "in_progress"}},
-        {
-            "type": "error",
-            "error": {
-                "type": "invalid_request_error",
-                "code": "validation_error",
-                "param": "input",
-            },
-        },
-    ],
+    "refused_in_stream": _refused("validation_error", "input"),
     "limit_after_output": _failed(LIMIT, _message("half")),
     "limit_after_usage": _failed(LIMIT, usage=_usage()),
 }
@@ -1163,7 +1168,7 @@ NO_SWITCHES = {
 async def test_new_chain_switches_only_when_nothing_was_bought(
     database, monkeypatch, tmp_path, case
 ):
-    """D1, D2, D4, H4: a refusal continues at the fallback; a defect or paid output does not."""
+    """D1, D2, D4, D7, D8, H4: a refusal continues at the fallback; a defect does not."""
     backup = _Upstream(CHAT_ONLY_RESPONSES)
     answer = {**SWITCHES, **NO_SWITCHES}[case]
     async with _openai(monkeypatch, answer) as server, backup as backup_url:

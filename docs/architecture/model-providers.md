@@ -313,6 +313,8 @@ chat_agent = ["backup"]
   来源仍由 `citations` 提供。所有 OpenAI Responses 连接都这样处理。
 - 额度用完（`subscription_sharing_usage_limit_exceeded` 等）归为 `LLMQuotaExhaustedError`。它也可能在流里到达：
   还没有任何输出和用量时按未受理处理，可以切换；已有输出或用量就不切换，避免买两次。
+  流里的错误先认 `code`，再看 `type`：额度用完时 OpenAI 给的 `type` 也是 `invalid_request_error`。
+  `subscription_sharing_usage_unavailable` 在流里与 HTTP 503 同样处理。
 
 ### 订阅路线的缓存顺序
 
