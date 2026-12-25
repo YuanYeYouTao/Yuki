@@ -165,3 +165,52 @@ async def test_upload_lookup_uses_the_original_requested_path_not_its_normalized
     )
     assert receipt["status"] == "succeeded" and receipt["sha256"] == result["sha256"]
     await files.close()
+
+
+def receive_chunk(transfer, name, content, offset, chunk, *, final):
+    return {**write_chunk(transfer, name, content, offset, chunk, final=final), "action": "receive"}
+
+
+async def test_received_files_only_land_in_this_computers_own_folder(
+    transfers, tmp_path, monkeypatch
+):
+    """What the server sends as a name never chooses the place.
+
+    Failure cases: a separator, ``..``, an empty or absolute name writes anywhere; a second
+    file of the same name replaces the first; a repeated transfer writes again or loses its
+    receipt; an ordinary lookup returns a received file or the other way round.
+    """
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "home")
+    (tmp_path / "home").mkdir()
+    files, _ = transfers
+    content = b"x" * CHUNK_BYTES + "最后一段".encode()
+
+    async def receive(transfer, name="报告 1.zip"):
+        await files.execute(
+            receive_chunk(transfer, name, content, 0, content[:CHUNK_BYTES], final=False)
+        )
+        return await files.execute(
+            receive_chunk(transfer, name, content, CHUNK_BYTES, content[CHUNK_BYTES:], final=True)
+        )
+
+    first, second = await receive("one"), await receive("two")
+    folder = tmp_path / "home" / "Yuki-Received"
+    arrived = sorted(path for path in folder.rglob("*") if path.is_file())
+    assert sorted([first["path"], second["path"]]) == [str(path) for path in arrived]
+    assert all(path.read_bytes() == content and path.name == "报告 1.zip" for path in arrived)
+    assert all(path.parent.parent == folder for path in arrived)
+
+    assert (await receive("one"))["path"] == first["path"]
+    receipt = await files.execute(command("received", {"transfer_id": "one", "path": "报告 1.zip"}))
+    assert receipt["status"] == "succeeded" and receipt["path"] == first["path"]
+    with pytest.raises(DriverError, match="another path"):
+        await files.execute(command("get", {"transfer_id": "one", "path": "报告 1.zip"}))
+    assert sorted(path for path in folder.rglob("*") if path.is_file()) == arrived
+
+    for name in ("", ".", "..", "../up", "/abs", "a/b", "a\\b", "nul\0"):
+        with pytest.raises(DriverError) as refused:
+            await receive(f"bad:{name!r}", name)
+        assert refused.value.code == "invalid_file_name"
+    everything = [path for path in (tmp_path / "home").rglob("*") if path.is_file()]
+    assert sorted(everything) == arrived
+    await files.close()

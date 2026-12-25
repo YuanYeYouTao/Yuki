@@ -16,6 +16,8 @@ from .drivers import DriverError
 from .journal import Journal
 
 CHUNK_BYTES = 65536
+# Where files from people this computer's owner lets send them arrive, under the home folder.
+RECEIVED_FOLDER = "Yuki-Received"
 
 
 def file_version(stat: os.stat_result) -> str:
@@ -74,7 +76,7 @@ class FileTransfers:
 
     async def execute(self, command: dict[str, Any]) -> dict[str, Any]:
         action, args = command["action"], command.get("arguments", {})
-        if action == "get":
+        if action in {"get", "received"}:
             row = self.journal.db.execute(
                 "SELECT command FROM operations WHERE id=?", (args["transfer_id"],)
             ).fetchone()
@@ -84,7 +86,7 @@ class FileTransfers:
                 original = json.loads(row[0])
                 if (
                     original.get("resource") != "file"
-                    or original["action"] != "upload"
+                    or original["action"] != ("upload" if action == "get" else "receive")
                     or original["arguments"]["path"] != args["path"]
                 ):
                     raise DriverError(
@@ -117,12 +119,14 @@ class FileTransfers:
                     await asyncio.to_thread(capture.unlink, missing_ok=True)
                 return {"transfer_id": transfer_id, "released": True}
             return await asyncio.to_thread(self._read_locked, source, args)
-        if action == "write":
+        if action in {"write", "receive"}:
             transfer_id = args["transfer_id"]
+            place = self._received if action == "receive" else self._chosen
+            destination = place(transfer_id, args["path"])
             original = {
                 "id": transfer_id,
                 "resource": "file",
-                "action": "upload",
+                "action": "upload" if action == "write" else "receive",
                 "arguments": {"path": args["path"], "size": args["size"], "sha256": args["sha256"]},
             }
             self.journal.begin(original)
@@ -130,7 +134,9 @@ class FileTransfers:
                 completed = self.journal.operation(transfer_id)
                 if completed.get("status") == "succeeded":
                     return completed
-                result = await asyncio.to_thread(self._write, command)
+                if action == "receive":
+                    await asyncio.to_thread(self._receiving_folder, destination.parent)
+                result = await asyncio.to_thread(self._write, command, destination)
                 if result.get("status") == "succeeded":
                     self.journal.complete(transfer_id, {"result": result})
                 else:
@@ -183,9 +189,29 @@ class FileTransfers:
         source.observed_version = current
 
     @staticmethod
-    def _write(command: dict[str, Any]) -> dict[str, Any]:
+    def _chosen(_transfer_id: str, path: str) -> Path:
+        return Path(path).expanduser()
+
+    @staticmethod
+    def _received(transfer_id: str, name: str) -> Path:
+        """Another person's file: this computer chooses the place, they only name it.
+
+        One folder per transfer, so a repeated name never replaces what arrived before.
+        """
+        separators = "/\\\0" if os.name != "nt" else "/\\\0:"
+        if name in {"", ".", ".."} or any(mark in name for mark in separators):
+            raise DriverError("invalid_file_name", "Only a plain file name can be received")
+        folder = hashlib.sha256(transfer_id.encode()).hexdigest()[:12]
+        return Path.home() / RECEIVED_FOLDER / folder / name
+
+    @staticmethod
+    def _receiving_folder(folder: Path) -> None:
+        for path in (folder.parent, folder):
+            path.mkdir(mode=0o700, exist_ok=True)
+
+    @staticmethod
+    def _write(command: dict[str, Any], destination: Path) -> dict[str, Any]:
         args = command["arguments"]
-        destination = Path(args["path"]).expanduser()
         transfer_id = args["transfer_id"]
         # The stable transfer name belongs to this original write, not to the user file.
         suffix = hashlib.sha256(transfer_id.encode()).hexdigest()
