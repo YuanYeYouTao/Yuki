@@ -511,6 +511,37 @@ class AgentShareOverview(PublicProjection):
     candidates: list[AgentSharePerson]
 
 
+# ---- computers opened to other Persons (Client API 20) -------------------------------
+
+
+class ComputerAccessBase(PublicProjection):
+    id: str
+    label: str
+    # What the grantee may do there; one grant opens one ability.
+    access: Literal["receive_files"]
+    state: Literal["active", "revoked", "device_revoked"]
+    created_at: str
+    revoked_at: str | None
+
+
+class PublishedComputerAccess(ComputerAccessBase):
+    device: ShareableDevice
+    grantee: AgentSharePerson
+
+
+class ReceivedComputerAccess(ComputerAccessBase):
+    provider: str | None
+
+
+class ComputerAccessOverview(PublicProjection):
+    published: list[PublishedComputerAccess]
+    received: list[ReceivedComputerAccess]
+    # My own paired computers; any of them can be opened.
+    computers: list[ShareableDevice]
+    # The same picker as for agents: people seen in the same groups as me.
+    candidates: list[AgentSharePerson]
+
+
 class AgentShareStopReceipt(PublicProjection):
     """A native cancel was requested; what happened is the original run's receipt."""
 

@@ -10,7 +10,7 @@ import json
 import time
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import RowMapping, and_, case, func, literal_column, or_, select
+from sqlalchemy import RowMapping, and_, case, func, literal, literal_column, or_, select
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.execution_trace.db_models import ExecutionTraceStateModel
@@ -45,11 +45,25 @@ _RESUMED_BY_ID = {"waiting_external", "waiting_user", "suspended"}
 _ORIGINS = {"self_initiative": "自主唤醒", "scheduled_automation": "定时任务"}
 
 
-async def other_works(control: WorkControl) -> list[str]:
-    """Newest first: ``ID｜source｜state or wait｜what it is doing｜可续接``."""
+async def other_works(control: WorkControl, *, resumable: bool = False) -> list[str]:
+    """Newest first: ``ID｜source｜state or wait｜what it is doing｜可续接``.
+
+    ``resumable`` leaves only the Works this activation could hand its message to or wake.
+    """
     lease, source = control.lease, control.source
     private = WorkQueries._private(lease)
     own = and_(*WorkQueries.own_scope(source))
+    # A root that this person's message can be handed to.
+    takes_message = and_(
+        literal(source.origin == TurnOrigin.USER_MESSAGE),
+        user_request_root(),
+        func.json_type(work.c.source_json, "$.trigger_event_id") == "integer",
+        same_person_condition(source_scope_column("actor_person_id"), source.actor_person_id),
+        _checkpoint("move_id").is_(None),
+        _checkpoint("archived").is_(None),
+        or_(private, own),
+    )
+    can_resume = or_(takes_message, and_(own, work.c.state.in_(_RESUMED_BY_ID)))
     query = (
         select(
             work.c.id,
@@ -71,18 +85,7 @@ async def other_works(control: WorkControl) -> list[str]:
             waits.c.mode,
             waits.c.conditions_json,
             waits.c.deadline,
-            own.label("own"),
-            # A root that this person's message can be handed to.
-            and_(
-                user_request_root(),
-                func.json_type(work.c.source_json, "$.trigger_event_id") == "integer",
-                same_person_condition(
-                    source_scope_column("actor_person_id"), source.actor_person_id
-                ),
-                _checkpoint("move_id").is_(None),
-                _checkpoint("archived").is_(None),
-                or_(private, own),
-            ).label("takes_message"),
+            can_resume.label("resumable"),
         )
         .select_from(work)
         .outerjoin(
@@ -126,9 +129,10 @@ async def other_works(control: WorkControl) -> list[str]:
     if isinstance(source, PluginInvocationWorkSource):
         # The answer returns to the plugin that called, not to this Conversation.
         query = query.where(own)
+    if resumable:
+        query = query.where(can_resume)
     async with control.repository.database.read_session() as reader:
         rows = (await reader.execute(query)).mappings().all()
-    has_message = source.origin == TurnOrigin.USER_MESSAGE
     now = time.time()
     lines = [
         "｜".join(
@@ -138,16 +142,35 @@ async def other_works(control: WorkControl) -> list[str]:
                 _origin(row),
                 _state(row, now),
                 _doing(row),
-                "可续接"
-                if (has_message and row["takes_message"])
-                or (row["own"] and row["state"] in _RESUMED_BY_ID)
-                else "",
+                "可续接" if row["resumable"] else "",
             )
             if part
         )
         for row in rows[:LIMIT]
     ]
     return [*lines, "还有更多，用 get_tasks 查看"] if len(rows) > LIMIT else lines
+
+
+class SubtaskOwnerRequired(ValueError):
+    def __init__(self, detail: str | None) -> None:
+        super().__init__("subtask_requires_current_task")
+        self.detail = detail
+
+
+async def owner_required(control: WorkControl) -> SubtaskOwnerRequired:
+    """Why a subtask has no Work to hang on, naming the ones it may belong to."""
+    if control.handoff_work_id is not None:
+        return SubtaskOwnerRequired(
+            f"这条要求已交给任务 {control.handoff_work_id}，由它继续并在它里面委派。本次未派发。"
+        )
+    if not (others := await other_works(control, resumable=True)):
+        return SubtaskOwnerRequired(None)
+    return SubtaskOwnerRequired(
+        "本会话还有未结束的任务，先说明这次委派属于哪一个，本次未派发：\n"
+        + "\n".join(others)
+        + "\n属于其中一个就用 manage_task(action=resume, id=该任务, event_id=这条消息) 交给它；"
+        "是新的目标就用 manage_task(action=start, goal=具体目标) 登记后再委派，可以同批调用。"
+    )
 
 
 def _source(key: str) -> Any:

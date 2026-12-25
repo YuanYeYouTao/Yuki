@@ -3,9 +3,9 @@
 个人入口使用原 Bot HTTP 服务的 `/client/v1`。operator 与个人设备使用不同凭据，
 聊天设备凭据解析当前 Person，保留原设备与 App 入口。角色资料与头像写入、SOUL 原文读写／重载、服务器电脑详细环境／画面／文件／控制和 SELF 安排目录要求该设备原 Person 当前为超管；公开名称／头像、本人安排和基础电脑可用性仍可读取。Person 私有资料、安排创建者、Work、Native 设备与实际电脑租约仍认原归属。超管的聊天设备 token 可访问原 `/admin/v1`，按 Person 当前能力授权；它不变成 operator 凭据，也不继承 operator 单独声明的能力。公开服务沿部署提供 HTTPS。
 
-`GET /meta` 公开当前角色名称、`api_revision`、`connector_protocol`、`server_revision` 和能力声明。当前个人 API 为 [revision 19](../../src/yuki/client_api/version.py)，`connector_protocol` 公布最高支持协议，`GET /agents/v1/devices` 同时公布最低协议。镜像构建记录完整提交，未标记的部署和源码运行返回 `server_revision=null`。相同 `server_version` 不能证明是同一构建，也不授予部署权限。请求模型与方法见[路由](../../src/yuki/client_api/http.py)。
+`GET /meta` 公开当前角色名称、`api_revision`、`connector_protocol`、`server_revision` 和能力声明。当前个人 API 为 [revision 20](../../src/yuki/client_api/version.py)，`connector_protocol` 公布最高支持协议，`GET /agents/v1/devices` 同时公布最低协议。镜像构建记录完整提交，未标记的部署和源码运行返回 `server_revision=null`。相同 `server_version` 不能证明是同一构建，也不授予部署权限。请求模型与方法见[路由](../../src/yuki/client_api/http.py)。
 
-[按人共享 Agent](#授权他人使用我的-agent)自 revision 18 引入，revision 19 的授权按实例和 Person 确定，`candidates` 替代旧 `groups`，授权不再包含 `scope`、`environment`、`group` 或 `environment_changed` 状态。
+[按人共享 Agent](#授权他人使用我的-agent)自 revision 18 引入，revision 19 的授权按实例和 Person 确定，`candidates` 替代旧 `groups`，授权不再包含 `scope`、`environment`、`group` 或 `environment_changed` 状态。revision 20 增加[让别人往我的电脑放文件](#让别人往我的电脑放文件)。
 
 ## 本机 Agent 设备
 
@@ -400,3 +400,15 @@ ACP 只把已确认属于该请求的出站作为 live 输出。取消按原事�
 - `POST /agent-shares/{id}/revoke`（`stop` 可选）：立即停止被授权人的新输入；已登记未写出的输入不再派发，回执记 `executed: false`；本授权下的待审批请求以 deny 回答；每个仍在进行的委派向其父 Work 发一次 `external_agent_share_ended` 通知。`stop: true` 或 `POST /agent-shares/{id}/stop` 只是对原操作发原生 cancel，是否停止以原操作回执为准。撤销后到达的结果按原操作结算，正文不转交父 Work，时间线也不再显示撤销后的原生事件（`share_revoked_at`）。撤销后到达的提问只告知父 Work 一次（`withheld: share_revoked`），不转原文、不进入 `waiting_user`；撤销前已在等回答的记录回到 `waiting_external`（`reason=share_revoked`），已撤销记录的 `pending[]` 只留 `resource_owner` 项。多条待审批各用自己的 deny 请求 ID。
 - `GET /agent-shares/requests` 只列机主资源上的待审批（`kind=permission`）：授权名、被授权人名称、`tool`、`request`、`options`、`received_at`，不含委派 brief 或被授权人 Work 的其他内容。`POST /agent-shares/requests/{permission_id}/answer` 与个人委派直答共用一次消费的 respond 回执，先答者生效。业务提问（`kind=question`）仍交给发起委派的被授权人 Work。服务器不向机主推送待审批：Desktop 只在授权页打开时随 SSE `refresh` 重读；被授权人一侧的卡片 `status_line` 写明在等机主审批。
 - 被授权人在 `get_tasks(agents={})` 的 `shared[]` 里看到授权：`agent`（授权 ID）、`shared_name`、`driver`、`provider`、`online`、`state` 与 `allowed: ["delegate", "resume"]`，不含设备。授权 ID 可用作 `start_subtask` 的 `executor.agent`，也可用作 `get_tasks(agents={agent: 授权 ID})` 列出、读取实例上的会话。
+
+## 让别人往我的电脑放文件
+
+电脑访问是[单独的授权](../../src/yuki/external_agents/computer_sharing.py)，存于 `client_device_grants`，与 [Agent 授权](#授权他人使用我的-agent)互不派生：给了一种不等于给了另一种，撤销一种也不动另一种。`access` 说明开放的能力，目前只有 `receive_files`。
+
+- `GET /computer-access` 返回 `published`（本人发出，含 `device{id, label}` 与 `grantee{person_id, name}`）、`received`（他人给本人，含 `provider`，不含设备）、`computers`（本人未移除的连接器设备）和 `candidates`（与 Agent 授权同一份人选）。每项授权含 `id`、`label`、`access`、`state`、`created_at`、`revoked_at`。
+- `POST /computer-access`：`{request_id, device_id, grantee_person_id, label, access}`。设备须是本人的连接器设备，被授权人须已存在且启用，否则返回 `not_found`；已合并的 Person 记为其合并目标，不能授权给自己。同一 `request_id` 重放返回原授权，换设备或换人返回 `idempotency_conflict`；同一台电脑给同一人的同一能力已在生效时返回原授权。
+- `POST /computer-access/{id}/revoke`：立即生效。正在传的文件停在下一段，已收到的文件不删。
+- 状态在每次使用、每一段文件前重读：`active`、`revoked` 或 `device_revoked`（设备移除或换了主人）。
+- 被授权人在 `get_tasks(agents={})` 的 `shared_computers[]` 里看到 `device`（授权 ID）、`shared_name`、`provider`、`allowed`、`state`、`online`，以及同一台电脑上授权给自己的 `agents`。机主的设备 ID 不外露。授权 ID 只能作为 `copy_file` 的 `to_device`；读取、命令和画面都认作没有这台电脑。
+
+连接器自己决定存放位置：主目录下的 `Yuki-Received/<每次传输一个子文件夹>/<文件名>`，同名文件不互相覆盖，对方只能给文件名。机主在本机关掉「完整访问」后，任何人都放不进来。需要连接器 0.10.12，旧连接器返回 `connector_outdated`，不写任何文件。

@@ -33,6 +33,7 @@ from yuki.domain.messages import (
     NativeToolDefinition,
     NativeToolEvent,
     ResponseCitation,
+    ToolCall,
 )
 from yuki.execution_trace.tool_disposition import observed_execution
 from yuki.llm.base import (
@@ -1602,9 +1603,28 @@ class TurnExecution:
                     continue
                 if isinstance(args, dict) and args.get("action") in {"start", "resume"}:
                     return
+            if call.function.name == "start_subtask" and await self._admit_subtask(call, calls):
+                return
             if call.function.name != "send" and call.function.name not in WORK_CONTROL_NAMES:
                 await control.admit_business_segment(self.tools, self.runtime, calls)
                 return
+
+    async def _admit_subtask(self, call: ToolCall, calls: tuple[ToolCall, ...]) -> bool:
+        control, contract = self.runtime.work_control, self.runner.main_contract
+        name = call.function.name
+        assert control is not None
+        if (
+            contract is None
+            or self.tools is None
+            or not self.tools.work_control_allowed(name)
+            or all(name != tool.name for tool in self.state.definitions)
+            or not contract.schema_view.validate(name, call.function.arguments).ok
+        ):
+            # The call is refused at its own boundary.
+            return False
+        return await control.admit_subtask(
+            self.tools, self.runtime, json.loads(call.function.arguments), calls
+        )
 
     async def execute_tools(self, request_index: int, response: ChatResponse) -> ToolBatchOutcome:
 

@@ -814,6 +814,13 @@ class AgentToolService:
                             ),
                             uncertain=bool(workspace_result.get("uncertain")),
                         )
+                    except ClientError:
+                        # Neither the person's own computer nor one opened to them: refused
+                        # before the file, or the part of it, was sent.
+                        return self._result(
+                            error="device_not_found",
+                            detail=WORKSPACE_ERROR_DETAILS["device_not_found"],
+                        )
                     except (WorkspaceError, ValueError, OSError) as exc:
                         from yuki.persistence.database import write_failure_phase
 

@@ -169,13 +169,39 @@ def _wider(key: str, value: Any) -> ExternalAgentArgumentError:
     )
 
 
-def _iso(value: datetime | None) -> str | None:
+def iso(value: datetime | None) -> str | None:
     return value.replace(tzinfo=UTC).isoformat() if value is not None else None
 
 
-async def _name(session: AsyncSession, person_id: str) -> str | None:
+async def person_name(session: AsyncSession, person_id: str) -> str | None:
     person = await session.get(CanonicalPersonModel, person_id)
     return person.display_name if person is not None else None
+
+
+async def candidates(session: AsyncSession, person: str) -> list[dict[str, Any]]:
+    """People observed in the same groups as the person: a picker, not a rule.
+
+    Any existing, enabled Person can be granted; these are only the ones the
+    Desktop can name without the owner typing an ID.
+    """
+    spaces = select(MembershipModel.canonical_space_id).where(
+        person_family_condition(MembershipModel.canonical_person_id, person)
+    )
+    return [
+        {"person_id": person_id, "name": name}
+        for person_id, name in await session.execute(
+            select(CanonicalPersonModel.id, CanonicalPersonModel.display_name)
+            .join(MembershipModel, MembershipModel.canonical_person_id == CanonicalPersonModel.id)
+            .where(
+                MembershipModel.canonical_space_id.in_(spaces),
+                CanonicalPersonModel.merged_into_person_id.is_(None),
+                CanonicalPersonModel.enabled.is_(True),
+                ~person_family_condition(CanonicalPersonModel.id, person),
+            )
+            .distinct()
+            .order_by(CanonicalPersonModel.id)
+        )
+    ]
 
 
 class AgentShares:
@@ -204,7 +230,7 @@ class AgentShares:
                     {
                         "agent": grant.id,
                         "shared_name": grant.label,
-                        "provider": await _name(session, grant.owner_person_id),
+                        "provider": await person_name(session, grant.owner_person_id),
                         "driver": json.loads(instance.catalog_json).get("driver"),
                         "allowed": ["delegate", "resume"],
                         "state": state,
@@ -252,7 +278,7 @@ class AgentShares:
                 "published": [await self._owner_view(session, grant) for grant in published],
                 "received": [await self._grantee_view(session, grant) for grant in received],
                 "instances": await self._publishable(session, person),
-                "candidates": await self._candidates(session, person),
+                "candidates": await candidates(session, person),
             }
 
     async def _common(self, session: AsyncSession, grant: AgentGrantModel) -> dict[str, Any]:
@@ -263,8 +289,8 @@ class AgentShares:
             "label": grant.label,
             "driver": json.loads(instance.catalog_json).get("driver"),
             "state": await grant_state(session, grant),
-            "created_at": _iso(grant.created_at),
-            "revoked_at": _iso(grant.revoked_at),
+            "created_at": iso(grant.created_at),
+            "revoked_at": iso(grant.revoked_at),
         }
 
     async def _owner_view(self, session: AsyncSession, grant: AgentGrantModel) -> dict[str, Any]:
@@ -283,14 +309,14 @@ class AgentShares:
             "instance_id": grant.instance_id,
             "grantee": {
                 "person_id": grant.grantee_person_id,
-                "name": await _name(session, grant.grantee_person_id),
+                "name": await person_name(session, grant.grantee_person_id),
             },
             # Facts of the owner's own resource: operation receipts, never the brief.
             "operations": [
                 {
                     "operation_id": run.id,
                     "action": run.action,
-                    "created_at": _iso(run.created_at),
+                    "created_at": iso(run.created_at),
                     "pending": json.loads(run.result_json or "{}").get("pending"),
                     "status": json.loads(run.result_json or "{}").get("status"),
                     "executed": json.loads(run.result_json or "{}").get("executed"),
@@ -303,7 +329,7 @@ class AgentShares:
     async def _grantee_view(self, session: AsyncSession, grant: AgentGrantModel) -> dict[str, Any]:
         return {
             **await self._common(session, grant),
-            "provider": await _name(session, grant.owner_person_id),
+            "provider": await person_name(session, grant.owner_person_id),
         }
 
     async def _publishable(self, session: AsyncSession, person: str) -> list[dict[str, Any]]:
@@ -332,34 +358,6 @@ class AgentShares:
                 }
             )
         return result
-
-    async def _candidates(self, session: AsyncSession, person: str) -> list[dict[str, Any]]:
-        """People observed in the same groups as the person: a picker, not a rule.
-
-        Any existing, enabled Person can be granted; these are only the ones the
-        Desktop can name without the owner typing an ID.
-        """
-        spaces = select(MembershipModel.canonical_space_id).where(
-            person_family_condition(MembershipModel.canonical_person_id, person)
-        )
-        return [
-            {"person_id": person_id, "name": name}
-            for person_id, name in await session.execute(
-                select(CanonicalPersonModel.id, CanonicalPersonModel.display_name)
-                .join(
-                    MembershipModel,
-                    MembershipModel.canonical_person_id == CanonicalPersonModel.id,
-                )
-                .where(
-                    MembershipModel.canonical_space_id.in_(spaces),
-                    CanonicalPersonModel.merged_into_person_id.is_(None),
-                    CanonicalPersonModel.enabled.is_(True),
-                    ~person_family_condition(CanonicalPersonModel.id, person),
-                )
-                .distinct()
-                .order_by(CanonicalPersonModel.id)
-            )
-        ]
 
     # ---- publication and revocation ---------------------------------------------------
 
@@ -609,7 +607,7 @@ class AgentShares:
                             "permission_id": request["permission_id"],
                             "grant_id": grant.id,
                             "grant_label": grant.label,
-                            "grantee": await _name(session, grant.grantee_person_id),
+                            "grantee": await person_name(session, grant.grantee_person_id),
                             "operation_id": request["operation_id"],
                             "tool": payload.get("tool"),
                             "request": payload.get("native_request"),

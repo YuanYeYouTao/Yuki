@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, String
+from sqlalchemy import DateTime, ForeignKey, Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from yuki.persistence.models import Base
@@ -23,6 +23,28 @@ class ClientDeviceModel(Base):
     label: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ClientDeviceGrantModel(Base):
+    """One ability of a paired computer that its owner opened to one other Person."""
+
+    __tablename__ = "client_device_grants"
+    __table_args__ = (
+        Index("ix_client_device_grants_device", "device_id"),
+        Index("ix_client_device_grants_owner", "owner_person_id"),
+        Index("ix_client_device_grants_grantee", "grantee_person_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    device_id: Mapped[str] = mapped_column(ForeignKey("client_devices.id", ondelete="CASCADE"))
+    owner_person_id: Mapped[str] = mapped_column(ForeignKey("persons.id", ondelete="CASCADE"))
+    grantee_person_id: Mapped[str] = mapped_column(ForeignKey("persons.id", ondelete="CASCADE"))
+    access: Mapped[str] = mapped_column(String(32))
+    label: Mapped[str] = mapped_column(Text)
+    request_id: Mapped[str] = mapped_column(String(256), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoke_request_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
 
 
 class ClientLinkCodeModel(Base):

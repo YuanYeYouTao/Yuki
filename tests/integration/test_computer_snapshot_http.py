@@ -87,7 +87,7 @@ async def test_snapshot_restore_and_idle_sleep_over_client_api(backend):
     client, headers = backend
     record = {}
     meta = (await client.get("client/v1/meta")).json()["data"]
-    assert meta["api_revision"] == 19 and "computer_snapshots" in meta["capabilities"]
+    assert meta["api_revision"] == 20 and "computer_snapshots" in meta["capabilities"]
     assert meta["server_revision"] is None and meta["connector_protocol"] == 5
     view = (await client.get("client/v1/computer", headers=headers)).json()["data"]
     assert view["snapshots"] == [] and view["snapshot_keep"] == 3
@@ -216,7 +216,7 @@ async def test_installed_build_identity(backend, expected, request):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(observed, indent=2) + "\n", encoding="utf-8")
     assert observed == {
-        "api_revision": 19,
+        "api_revision": 20,
         "server_version": __version__,
         "connector_protocol": CONNECTOR_PROTOCOL,
         "server_revision": expected,

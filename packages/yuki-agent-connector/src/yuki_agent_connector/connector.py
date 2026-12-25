@@ -265,6 +265,7 @@ class Connector:
             "shell": computer["shell"],
             "tty": False,
             "interrupt_supported": computer["interrupt_supported"],
+            "receive_files": True,
             **({"computer": screen} if screen is not None else {}),
         }
 
@@ -276,6 +277,7 @@ class Connector:
             screen = await asyncio.to_thread(self.desk.facts)
             return {
                 "full_access": self.config.full_access is True,
+                "receive_files": True,
                 **computer_status(),
                 **({"computer": screen} if screen is not None else {}),
                 # Candidate pages before a first browser action, with the Work that

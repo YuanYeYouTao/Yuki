@@ -117,7 +117,7 @@ SDK `vision.analyze_current_media` 是另一个明确授予 `VISION_ANALYZE` 的
 Bot 与 sandbox Manager 的媒体读取实现须配套更新。来源、文件版本、GIF、采帧与
 原生请求配对可离线核验；实际 Provider 图片能力、端到端速度和 QQ 自然流量分别验收。
 
-`copy_file` 按同一真实内部来源显式复制原件，来源三选一：`event_id` + `attachment`（聊天附件）、`path`（Yuki 环境中的文件；带 `device` 时是该本人电脑上的文件）或 `artifact_id`（已发布或已发送的不可变文件）；目标 `destination` 在全局持久工作区，或 `to_device` 指定的本人电脑（见下文“本机设备文件”）。成功返回 `{destination, size, sha256}`，未确认返回 `status: "unknown"` 与核对说明。也可直接用终端从共享缓存 `cp` 到自己的目录。临时原件仍按原时间清理，持久副本自由编辑。保存与原生表情收藏共用 Manager 私有流式复制：直接从只读缓存复制到最终文件，同次读取核源哈希、原子覆盖目标，不产生永久中转 artifact；`path` 来源写入环境同样走这条复制，`source_key` 为 `path:<path>`。`artifact_id` 与本人电脑文件写入 Yuki 环境走 Manager 私有流式写入 `workspace_write`（见下文“本机设备文件”）。普通目标覆盖不要求目标 CAS。保存先读原 request 回执；成功后源过期、目标被用户改写或删除，都不会重拷。未知写入保持原未知事实。共享 Agent 文件范围不增加插件 SDK 的批准权限，插件 handle 仍沿自身合同。
+`copy_file` 按同一真实内部来源显式复制原件，来源三选一：`event_id` + `attachment`（聊天附件）、`path`（Yuki 环境中的文件；带 `device` 时是该本人电脑上的文件）或 `artifact_id`（已发布或已发送的不可变文件）；目标 `destination` 在全局持久工作区，或 `to_device` 指定的电脑（见下文“本机设备文件”）。成功返回 `{destination, size, sha256}`，未确认返回 `status: "unknown"` 与核对说明。也可直接用终端从共享缓存 `cp` 到自己的目录。临时原件仍按原时间清理，持久副本自由编辑。保存与原生表情收藏共用 Manager 私有流式复制：直接从只读缓存复制到最终文件，同次读取核源哈希、原子覆盖目标，不产生永久中转 artifact；`path` 来源写入环境同样走这条复制，`source_key` 为 `path:<path>`。`artifact_id` 与本人电脑文件写入 Yuki 环境走 Manager 私有流式写入 `workspace_write`（见下文“本机设备文件”）。普通目标覆盖不要求目标 CAS。保存先读原 request 回执；成功后源过期、目标被用户改写或删除，都不会重拷。未知写入保持原未知事实。共享 Agent 文件范围不增加插件 SDK 的批准权限，插件 handle 仍沿自身合同。
 
 `send(file={path})` 用原 Conversation、执行与 call ID 派生稳定发布子键，Manager 先查发布回执再接触可变路径。发布后中断、原件删除或改写，恢复仍用原冻结版本；已完成、部分完成或未知派发不自动重发。实际 artifact、文件名、版本沿原 Social 计划和回执交给 Work、Client 与效果汇总，原模型参数和指纹不被覆写。分段结果按原计划逐项报告，不以第一步的位置猜测文件成功。历史领域 action 与原回执保持，不注册成可执行工具。
 
@@ -185,7 +185,7 @@ Genie 出站 record 构造已退出；历史 record、真实转写和已接受�
 
 ## 本机设备文件
 
-`view_file`、`send(file)` 与 `copy_file` 的 `device` 一律表示**源**文件所属电脑；`copy_file` 的目标电脑另用 `to_device`，来源可以是附件、环境 `path`、`artifact_id`，或带 `device` 的本人电脑 `path`；四种来源都可写入 Yuki 环境或任一本人电脑。不传继续使用 Yuki 自己的环境。本机读取保所选原文件句柄/版本、内容 hash 和内部传输 ID，64KiB 分片只穿过同一 WSS，不写入模型文本。媒体读取沿原尺寸预算，发送成果不借此限定普通文件大小。模型参数在工具边界翻成服务层 `WorkspaceService.copy_file` 的参数。
+`view_file`、`send(file)` 与 `copy_file` 的 `device` 一律表示**源**文件所属电脑；`copy_file` 的目标电脑另用 `to_device`，来源可以是附件、环境 `path`、`artifact_id`，或带 `device` 的本人电脑 `path`；四种来源都可写入 Yuki 环境或任一本人电脑。`to_device` 也可以是别人授权收文件的电脑（授权 ID），这时 `destination` 只取文件名，位置由那台电脑决定，以返回的 `path` 为准，见[让别人往我的电脑放文件](client-api.md#让别人往我的电脑放文件)。不传继续使用 Yuki 自己的环境。本机读取保所选原文件句柄/版本、内容 hash 和内部传输 ID，64KiB 分片只穿过同一 WSS，不写入模型文本。媒体读取沿原尺寸预算，发送成果不借此限定普通文件大小。模型参数在工具边界翻成服务层 `WorkspaceService.copy_file` 的参数。
 
 写入本人电脑时，`transfer_id` 就是原调用的 invocation key。先查 Connector 的原传输回执：成功原样返回、不读源；从未记录才读源；其余一律保持未知，不重传。读源时各类来源在上传前都已知 size 与 sha256：`path` 经 Manager `files_read` 流（Manager 先取快照再发头部，Bot 不落临时文件，按头部 size 读满，短读报 `source_stream_incomplete`；Manager 未回头部即断开报 `source_file_unavailable`）；`artifact_id` 按 ID 打开不可变 blob（可变旧 artifact 报 `artifact_not_immutable`，与 `send(artifact_id)` 同一条件）；附件沿原事件与序号读取缓存原件。Connector 末片核整文件 sha256 后才替换目标。未确认的写入返回 `status: unknown`，附源 sha256 并说明目标目录可能残留 `.yuki-transfer-*.part`。此处经 Manager `files_read` 读取的环境 `path` 只接受 `/workspace` 下的普通文件，符号链接与硬链接被 Manager 拒绝。带 `device` 的 `path` 经同一设备文件桥读取：先 stat 拿到所选版本的 size 与 sha256，再按 64 KiB 原分片读取，Bot 不落临时文件、不另算整文件哈希，结束后 release；源在途中改变时 Connector 报 `file_changed`。
 

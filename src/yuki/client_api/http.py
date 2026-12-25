@@ -65,6 +65,7 @@ from yuki.client_api.responses import (
     AgentShareRequests,
     AgentShareRevocation,
     AgentShareStop,
+    ComputerAccessOverview,
     DelegationPage,
     Events,
     Home,
@@ -75,6 +76,7 @@ from yuki.client_api.responses import (
     NativeAnswerReceipt,
     PairReceipt,
     PublishedAgentShare,
+    PublishedComputerAccess,
     RequestReceipt,
     UploadReceipt,
     Work,
@@ -83,7 +85,7 @@ from yuki.client_api.responses import (
 )
 from yuki.client_api.routes import ClientProactiveRoute
 from yuki.client_api.sessions import ClientSessions
-from yuki.client_api.shares import ClientShares
+from yuki.client_api.shares import ClientComputerAccess, ClientShares
 from yuki.client_api.version import CLIENT_API_REVISION, SERVER_REVISION
 from yuki.client_api.views import ClientViews
 from yuki.client_api.works import ClientWorks
@@ -169,6 +171,17 @@ class SharePublishBody(BaseModel):
     instance_id: UUID
     grantee_person_id: UUID4
     label: str = Field(min_length=1, max_length=128)
+
+
+class ComputerAccessBody(BaseModel):
+    """Open one ability of one of my computers to one Person."""
+
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID4
+    device_id: UUID4
+    grantee_person_id: UUID4
+    label: str = Field(min_length=1, max_length=128)
+    access: Literal["receive_files"]
 
 
 class ShareRevokeBody(BaseModel):
@@ -662,6 +675,23 @@ def attach_client_api(app: FastAPI, resolve: Callable[[], ClientApi]) -> None:  
                 actor, str(permission_id), str(body.request_id), body.option_id, body.response
             )
         }
+
+    def computer_access() -> ClientComputerAccess:
+        return ClientComputerAccess(works())
+
+    @router.get("/computer-access", response_model=Envelope[ComputerAccessOverview])
+    async def computer_access_overview(actor: Actor) -> Any:
+        return {"data": await computer_access().overview(actor)}
+
+    @router.post("/computer-access", response_model=Envelope[PublishedComputerAccess])
+    async def computer_access_publish(body: ComputerAccessBody, actor: Actor) -> Any:
+        return {"data": await computer_access().publish(actor, body)}
+
+    @router.post(
+        "/computer-access/{identity}/revoke", response_model=Envelope[PublishedComputerAccess]
+    )
+    async def computer_access_revoke(identity: UUID4, body: PersonalRequest, actor: Actor) -> Any:
+        return {"data": await computer_access().revoke(actor, str(identity), str(body.request_id))}
 
     @router.get("/delegations", response_model=Envelope[DelegationPage])
     async def delegations_page(actor: Actor, group: Literal["active", "ended"] = "active") -> Any:

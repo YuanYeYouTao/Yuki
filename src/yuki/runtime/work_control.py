@@ -320,6 +320,7 @@ def work_control_tools() -> tuple[ChatTool, ...]:
                 "（devices[].id 即其他工具的 device；online 只表示连接器在线）、可委派的 Agent 实例"
                 "（含声明的能力；实例不是会话，不代表有打开的会话）和各电脑正在运行的委派，"
                 "给 agent 列出它的会话，给 session 查状态，history=true 向支持的执行者请求历史。"
+                "shared 和 shared_computers 是别人授权给本人的 Agent 与可放文件的电脑。"
                 "查 ACP 委派进展用子项 id。发言、预览和空闲状态都不证明完成，"
                 "核对结果与交付回执。"
             ),
@@ -2093,6 +2094,28 @@ class WorkControl:
             return
         if runtime.current_group_id is not None and not getattr(self.source, "direct", False):
             return
+        await self._admit_dispatch(tools, runtime, calls)
+
+    async def admit_subtask(
+        self, tools: Any, runtime: Any, args: dict[str, Any], calls: tuple[ToolCall, ...]
+    ) -> bool:
+        """Host admission before a first delegation, as before a first business tool.
+
+        Nothing is registered for a delegation that is refused itself, nor while it may
+        belong to another open task here: the call then says which, and nobody guesses.
+        """
+        from yuki.runtime.other_works import other_works
+        from yuki.runtime.subagent_tools import needs_owner
+
+        try:
+            if not await needs_owner(self, args) or await other_works(self, resumable=True):
+                return False
+        except (ValueError, WorkConflict, ClientError):
+            return False
+        await self._admit_dispatch(tools, runtime, calls)
+        return True
+
+    async def _admit_dispatch(self, tools: Any, runtime: Any, calls: tuple[ToolCall, ...]) -> None:
         protect = getattr(tools, "protect_dispatch", None)
         if callable(protect):
             await protect(runtime)
