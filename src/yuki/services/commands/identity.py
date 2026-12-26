@@ -166,6 +166,11 @@ class IdentityAdminCommands:
             "以及人物资料、账号绑定、群成员关系、偏好和任务。"
         )
 
+    @staticmethod
+    def _account(caller: Caller, row: dict[str, Any], reference: str) -> str:
+        shown = reference if caller.actor.space_id else row["external_account_id"]
+        return f"{row['platform']} 账号 {shown}"
+
     async def binding_impact(self, caller: Caller, action: str, rest: str) -> str:
         del action
         first, _, value = rest.partition(" ")
@@ -173,7 +178,7 @@ class IdentityAdminCommands:
         target = identifier(PersonId, value.strip(), " Person ID ")
         row = await self.queries.binding(caller.person, binding)
         return (
-            f"{row['platform']} 账号 {row['external_account_id']} 从 "
+            f"{self._account(caller, row, binding)} 从 "
             f"{await self._named(caller, row['current_person_id'])} 转给 "
             f"{await self._named(caller, target)}；以后这个账号的消息都算后者的，"
             "历史仍归原来的人。"
@@ -186,7 +191,7 @@ class IdentityAdminCommands:
         target = identifier(PersonId, value.strip(), " Person ID ")
         row = await self.queries.presence(caller.person, presence)
         return (
-            f"Yuki 不再使用 {row['platform']} 账号 {row['external_account_id']}，"
+            f"Yuki 不再使用 {self._account(caller, row, presence)}，"
             f"它改归 {await self._named(caller, target)}。"
         )
 

@@ -4,6 +4,7 @@
 - A cancel discards completed effects or can be repeated as a new change.
 - A control receipt without executable input is replayed as if it were a job.
 - A stale attempt claims success after the domain declined the transition.
+- Undo of retry or cancel leaves the wrong live state or restarts completed work.
 Reproduce with pytest -q tests/integration/test_yuki_operation_e2e.py.
 """
 
@@ -67,6 +68,13 @@ async def test_operation_tracks_real_dream_run(database, tmp_path):
         await scene.say("继续失败的整理", [f"operation retry {key}"])
         assert (await repo.get_run(run.public_id)).status.value == "running"
         assert "管理员" in await scene.admin(f"operation cancel {key}", user=MEMBER)
+        retry = (await scene.admin("changes operation")).split()[0]
+        assert "cancelled" in await scene.admin(f"undo {retry}")
+        assert (await repo.get_run(run.public_id)).status.value == "cancelled"
+        cancel = (await scene.admin("changes operation")).split()[0]
+        assert cancel != retry
+        await scene.admin(f"undo {cancel}")
+        assert (await repo.get_run(run.public_id)).status.value == "running"
         assert "cancelled" in await scene.admin(f"operation cancel {key}")
         assert "不能取消" in await scene.admin(f"operation cancel {key}")
         assert len(await repo.list_runs()) == 1
@@ -74,7 +82,7 @@ async def test_operation_tracks_real_dream_run(database, tmp_path):
         assert states == ["completed", "pending"]
         assert "回执" in await scene.admin(f"operation retry {run.public_id}")
         evidence = {"runs": 1, "cluster_states": states, "state": "cancelled"}
-        _save(evidence)
+        _save({**evidence, "undo": ["cancelled", "running"]})
 
 
 def _save(evidence):

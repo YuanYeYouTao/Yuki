@@ -9,26 +9,30 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import aliased
 
 from yuki.admin.authority.command_types import CommandOperation
 from yuki.admin.operations.base import chat_request_id
 from yuki.admin.operations.models import ChatRoute
 from yuki.client_api.db_models import ClientDeviceGrantModel as FileGrant
+from yuki.client_api.routes import route_view
 from yuki.conversation.canonical_db_models import ControlCommandReceiptModel as Receipt
 from yuki.external_agents.db_models import AgentGrantModel as AgentGrant
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.identity.person_identity import person_family_condition
+from yuki.memory.dream.repository import DreamRepository
 from yuki.memory.mutation.service import _fingerprint
+from yuki.memory.profiles import ProfileStore
 from yuki.persistence.models import AdminOperationEventModel as Audit
 from yuki.persistence.models import ChatEventModel as Event
 from yuki.persistence.models import MemoryFactModel as Fact
 from yuki.persistence.models import MemoryMutationReceiptModel as Mutation
+from yuki.persistence.unit_of_work import state_revision
 from yuki.services.commands.confirmation import CAPABILITY
 from yuki.services.commands.family import CommandRefused, UsageProblem
 from yuki.services.commands.ops_facts import page_number
-from yuki.services.commands.results import PAGE, Caller, others_refused
+from yuki.services.commands.results import PAGE, Caller, others_refused, render_result
 from yuki.tool_results.redaction import redact_sensitive_text
 
 if TYPE_CHECKING:
@@ -41,6 +45,13 @@ _NAMES = {
     "config": "配置",
     "group": "群",
     "person": "人物",
+    "character": "角色",
+    "route": "主动联系",
+    "binding": "账号绑定",
+    "presence": "机器人账号",
+    "device": "设备",
+    "platform": "平台",
+    "operation": "操作",
     "memory": "记忆",
     "preference": "偏好",
     "automation": "定时任务",
@@ -54,6 +65,43 @@ _NAMES = {
     "share": "Agent 授权",
     "computer": "文件授权",
 }
+
+
+# Personal receipts target a Person, and model/platform edits target a config file.
+# Project their original operations before applying the page limit.
+_DOMAIN = case(
+    {
+        "client.character_update": "character",
+        "client.character_soul": "character",
+        "client.character_avatar": "character",
+        "client.proactive_route": "route",
+        "client.binding_link": "binding",
+        "identity.binding.transfer": "binding",
+        CommandOperation.PRESENCE_TRANSFER: "presence",
+        "client.revoke": "device",
+        "client.delete": "device",
+        "client.link_code": "device",
+        "client.pair": "device",
+        "connector.pair": "device",
+        "client.acp_session_new": "session",
+        "client.automation": "automation",
+        "client.memory_correction": "memory",
+        "memory.profile": "memory",
+        "client.work_move": "work",
+        "client.work_cancel": "work",
+        CommandOperation.CONFIG_FILE_SAVE: case(
+            {"platforms": "platform", "model_profiles": "model"},
+            value=Audit.target_id,
+            else_=Audit.target_type,
+        ),
+    },
+    value=Audit.operation,
+    else_=case(
+        (Audit.target_type == "identity_binding", "binding"),
+        (Audit.operation.startswith("client.computer."), "computer"),
+        else_=Audit.target_type,
+    ),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,24 +127,56 @@ def _value(value: Any) -> str:
     return "无记录" if value is None else str(value)
 
 
-def _audit(row: Audit, name: str | None) -> Change:
+_PROFILE_FIELDS = {"audience", "previous", "was_locked", "version", "locked"}
+
+
+def _profile(version: int, locked: bool) -> str:
+    return f"v{version}（{'锁定' if locked else '解锁'}）"
+
+
+def _new_binding(before: dict[str, Any], state: dict[str, Any]) -> bool | None:
+    # Only a newly attached binding advanced the owner's revision in this operation.
+    if "revision" not in before or "owner_revision" not in state:
+        return None
+    return bool(state["owner_revision"] > before["revision"])
+
+
+def _audit(row: Audit, name: str | None, domain: str) -> Change:
     state = json.loads(row.after_json)
     change = state.get("change") if isinstance(state, dict) else None
-    if isinstance(change, dict) and "before" in change:
+    if isinstance(change, dict) and {"before", "after"} <= change.keys():
         target = change.get("key", row.target_id)
         before, after = change["before"], change["after"]
-    elif isinstance(change, dict) and "from" in change:
+    elif isinstance(change, dict) and {"from", "to"} <= change.keys():
         target = change.get("name", change.get("what", row.target_id))
         before, after = change["from"], change["to"]
+    elif row.operation == "identity.binding.transfer":
+        target = f"转给 {row.target_id}"
+        before, after = state.get("old_binding_id"), state.get("binding_id")
+    elif row.operation == "memory.profile" and _PROFILE_FIELDS <= state.keys():
+        target = f"{state['audience']} 画像 {row.target_id}"
+        before = _profile(state["previous"], state["was_locked"])
+        after = _profile(state["version"], state["locked"])
     else:
         target = f"{row.operation} {row.target_id}"
         before, after = json.loads(row.before_json), state
+        if (
+            row.operation == CommandOperation.PERSON_DISABLE
+            and "enabled" in before
+            and "enabled" in state
+        ):
+            before = "启用" if before["enabled"] else "停用"
+            after = "启用" if state["enabled"] else "停用"
+        elif row.operation == CommandOperation.BINDING_ATTACH:
+            added = _new_binding(before, state)
+            after = state.get("person_id")
+            before = None if added is None else ("未绑定" if added else after)
     text = f"{target} {_value(before)} → {_value(after)}"
     return Change(
         str(row.id),
         row.created_at,
         name or row.actor_principal_id or "来源未记录",
-        row.target_type,
+        domain,
         text,
         row,
     )
@@ -184,12 +264,17 @@ class ChangeCommands:
         if number and not number.isdecimal():
             async with self.db.read_session() as reader:
                 return await _grant_history(reader, personal, domain, number, limit)
+        actor = case(
+            (Audit.actor_principal_kind == "device", Audit.actor_user_id),
+            else_=Audit.actor_principal_id,
+        )
         audit = (
-            select(Audit, CanonicalPersonModel.display_name)
-            .outerjoin(CanonicalPersonModel, CanonicalPersonModel.id == Audit.actor_principal_id)
+            select(Audit, CanonicalPersonModel.display_name, _DOMAIN)
+            .outerjoin(CanonicalPersonModel, CanonicalPersonModel.id == actor)
             .where(
                 Audit.success.is_(True),
                 Audit.capability.not_in((CAPABILITY, "runtime_config")),
+                Audit.operation.not_in(("client.message", "client.upload", "client.work_input")),
                 func.json_extract(Audit.after_json, "$.changed").is_not(False),
             )
         )
@@ -206,10 +291,10 @@ class ChangeCommands:
             )
         )
         if personal:
-            audit = audit.where(person_family_condition(Audit.actor_principal_id, user))
+            audit = audit.where(person_family_condition(actor, user))
             memory = memory.where(person_family_condition(Event.author_person_id, user))
         if domain:
-            audit = audit.where(Audit.target_type == domain)
+            audit = audit.where(_DOMAIN == domain)
             kind = func.coalesce(new.kind, old.kind)
             memory = memory.where(
                 kind == "preference" if domain == "preference" else kind != "preference"
@@ -223,7 +308,7 @@ class ChangeCommands:
                 records.extend(await _grant_history(reader, personal, domain, number, limit))
             if not number.startswith("0"):
                 rows = await reader.execute(audit.order_by(Audit.id.desc()).limit(limit))
-                records.extend(_audit(row, name) for row, name in rows)
+                records.extend(_audit(row, name, family) for row, name, family in rows)
             # Memory has its own receipts, with a separate numbering space. Keep the
             # leading zero in the command so a memory ID cannot select a control audit.
             if domain in {"", "memory", "preference"} and (not number or number.startswith("0")):
@@ -277,8 +362,11 @@ class ChangeCommands:
                 if old.status != "succeeded":
                     raise CommandRefused("not_done", f"原请求状态为 {old.status}，没有重复执行。")
                 state = json.loads(old.effective_state_json or "{}").get("change", {})
-                key = state.get("key", old.result_resource_id)
-                before, after = _value(state.get("before")), _value(state.get("after"))
+                if "before" not in state and "from" not in state:
+                    return number, "原请求已有成功回执，没有重复执行。"
+                key = state.get("key", state.get("what", old.result_resource_id))
+                before = _value(state.get("before", state.get("from")))
+                after = _value(state.get("after", state.get("to")))
                 return number, f"已撤回 {key}：{before} → {after}。没有重复执行。"
             prior = await reader.scalar(
                 select(Audit).where(
@@ -332,48 +420,124 @@ class ChangeCommands:
         )
         return self.commands.models._changed(caller, restored, ())
 
+    async def _profile_inverse(self, caller: Caller, row: Audit, state: dict[str, Any]) -> str:
+        audience = state["audience"]
+        profile = await ProfileStore(self.db).load(row.target_id, audience)
+        if not profile or (profile.current_version, profile.locked) != (
+            state["version"],
+            state["locked"],
+        ):
+            raise CommandRefused("version_conflict", "画像已经更新，没有覆盖。")
+        scope = "" if row.target_id == caller.actor.person_id else f"user {row.target_id} "
+        suffix = f"{scope}{audience}"
+        if state["previous"] != state["version"]:
+            restore = f"memory profile rollback {suffix} {state['previous']}"
+            if not state["was_locked"]:
+                raise CommandRefused(
+                    "not_reversible",
+                    "回滚会锁定画像，不能一步恢复原来的解锁状态。请私聊依次执行 "
+                    f"{caller.prefix}{restore} 和 {caller.prefix}memory profile unlock {suffix}。",
+                )
+            return restore
+        if state["was_locked"] == state["locked"]:
+            raise CommandRefused("not_reversible", "画像版本和锁定状态没有改变，无需撤回。")
+        action = "lock" if state["was_locked"] else "unlock"
+        return f"memory profile {action} {suffix}"
+
+    async def _identity_inverse(self, caller: Caller, row: Audit, state: dict[str, Any]) -> str:
+        before = json.loads(row.before_json)
+        if row.operation == CommandOperation.PERSON_DISABLE:
+            if not before.get("enabled") or state.get("enabled") is not False:
+                raise CommandRefused("not_reversible", "没有从启用转为停用的记录，不能撤回。")
+            person = await self.commands.queries.person(caller.person, row.target_id)
+            if person["id"] != row.target_id or person["revision"] != state.get("revision"):
+                raise CommandRefused("version_conflict", "人物归属或状态已变化，没有覆盖。")
+            return f"person enable {row.target_id}"
+        if not _new_binding(before, state):
+            raise CommandRefused("not_reversible", "没有新增绑定的记录，不能解除已有绑定。")
+        binding = await self.commands.queries.binding(caller.person, row.target_id)
+        if binding["current_person_id"] != state.get("person_id") or binding[
+            "revision"
+        ] != state.get("revision"):
+            raise CommandRefused("version_conflict", "账号归属或状态已变化，没有覆盖。")
+        return f"binding unbind {row.target_id}"
+
+    async def _inverse(self, caller: Caller, row: Audit, state: dict[str, Any]) -> str:
+        if row.operation == "memory.profile" and _PROFILE_FIELDS <= state.keys():
+            return await self._profile_inverse(caller, row, state)
+        if row.operation == "client.proactive_route":
+            previous = (state.get("change") or {}).get("from")
+            if not previous or previous == state.get("binding_id"):
+                raise CommandRefused("not_reversible", "没有可恢复的原联系账号，不能撤回。")
+            async with self.db.read_session() as reader:
+                route = await route_view(reader, row.target_id)
+            if route["revision"] != state.get("revision"):
+                raise CommandRefused("version_conflict", "主动联系账号已更新，没有覆盖。")
+            return f"route set {previous} {row.target_id}"
+        if row.operation in {CommandOperation.PERSON_DISABLE, CommandOperation.BINDING_ATTACH}:
+            return await self._identity_inverse(caller, row, state)
+        if row.operation == CommandOperation.DREAM_OPERATION:
+            run = await DreamRepository(self.db).get_run(row.target_id.removeprefix("dream:"))
+            if not run or state_revision(run.updated_at) != state.get("revision"):
+                raise CommandRefused("version_conflict", "这项整理任务的状态已经变化。")
+        if row.operation in {CommandOperation.DREAM_OPERATION, CommandOperation.SKILL_MUTATE}:
+            return str((state.get("change") or {}).get("undo") or "")
+        if row.capability == "automation" and row.operation in {"pause", "resume"}:
+            action = {
+                ("pause", "active", "paused"): "resume",
+                ("resume", "paused", "active"): "pause",
+            }.get((row.operation, json.loads(row.before_json), state.get("status", "")))
+            return f"automation {action} {row.target_id}" if action else ""
+        return ""
+
     async def _undo_control(self, caller: Caller, row: Audit) -> str:
         state = json.loads(row.after_json)
-        if row.operation == CommandOperation.CONFIG_MUTATE:
+        change = state.get("change") or {} if isinstance(state, dict) else {}
+        if row.operation == CommandOperation.CONFIG_MUTATE and "change_id" in change:
             return str(
                 await self.commands.answer(
                     f"config rollback {state['change']['change_id']}", caller
                 )
             )
-        if row.operation == CommandOperation.MODEL_ROUTE:
+        if row.operation == CommandOperation.MODEL_ROUTE and "before" in change:
             return await self._undo_route(caller, row, state)
-        if row.operation == CommandOperation.SKILL_MUTATE:
-            reverse = state["change"]["undo"]
-        elif row.capability == "automation":
-            before = json.loads(row.before_json)
-            action = (
-                {
-                    ("pause", "active", "paused"): "resume",
-                    ("resume", "paused", "active"): "pause",
-                }.get((row.operation, before, state.get("status")))
-                if row.operation in {"pause", "resume"}
-                else None
-            )
-            reverse = f"automation {action} {row.target_id}" if action else ""
-        else:
-            reverse = ""
+        reverse = await self._inverse(caller, row, state) if isinstance(state, dict) else ""
         if not reverse:
-            raise CommandRefused("not_reversible", f"第 {row.id} 项没有可用的原始回滚，不能撤回。")
-        async with self.db.read_session() as reader:
-            newer = await reader.scalar(
-                select(Audit.id)
-                .where(
-                    Audit.target_type == row.target_type,
-                    Audit.target_id == row.target_id,
-                    Audit.success.is_(True),
-                    Audit.id > row.id,
-                    func.json_extract(Audit.after_json, "$.changed").is_not(False),
-                )
-                .limit(1)
+            reason = {
+                CommandOperation.PERSON_CREATE: "删除人物需本人另行确认",
+                CommandOperation.PERSON_SUPERUSER: "管理员授权需另行确认，不能按现状推断原资格",
+                "identity.person.merge": "人物已经合并，历史归属不能拆分",
+                "identity.person.forget": "人物资料已经删除",
+                "identity.binding.transfer": "转回账号需要重新确认归属",
+                CommandOperation.PRESENCE_TRANSFER: "转移前的机器人账号归属已结束",
+                "client.revoke": "已撤销的设备需要重新配对",
+            }.get(row.operation, "原回执没有可恢复的原值或反向操作")
+            raise CommandRefused("not_reversible", f"第 {row.id} 项{reason}，不能撤回。")
+        # Skills, task pauses and profile locks may change without a new content version.
+        if (
+            row.operation in {CommandOperation.SKILL_MUTATE, "memory.profile"}
+            or row.capability == "automation"
+        ):
+            await self._check_history(row, state)
+        return render_result(await self.commands.answer(reverse, caller))
+
+    async def _check_history(self, row: Audit, state: dict[str, Any]) -> None:
+        query = select(Audit.id).where(
+            Audit.target_type == row.target_type,
+            Audit.target_id == row.target_id,
+            Audit.success.is_(True),
+            Audit.id > row.id,
+            func.json_extract(Audit.after_json, "$.changed").is_not(False),
+        )
+        if row.operation == "memory.profile":
+            query = query.where(
+                Audit.operation == row.operation,
+                func.json_extract(Audit.after_json, "$.audience") == state["audience"],
             )
+        async with self.db.read_session() as reader:
+            newer = await reader.scalar(query.limit(1))
         if newer:
             raise CommandRefused("version_conflict", "这项后来又改过，没有覆盖。")
-        return str(await self.commands.answer(reverse, caller))
 
     async def _undo_grant(self, caller: Caller, item: Change, grant: AgentGrant | FileGrant) -> str:
         if item.number[1] == "+":
