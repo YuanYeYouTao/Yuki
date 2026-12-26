@@ -609,6 +609,7 @@ class AgentRepository:
             "native_reference": native,
             "pending": result.get("pending", True),
             "status": result.get("status", "unknown"),
+            "answered": bool(result),
             "uncertain": not bool(result) or result.get("status") == "unknown",
             "admitted": result.get("admitted") is True,
             "ownership": "observe" if operation.action == "watch" else "execute",

@@ -323,7 +323,7 @@ Work.state 的写入由 `runtime/work_repository.py` 的 `move_work` 构造（�
 清理与 sync_result 转存、failed/cancelled 撤销所属执行、子 Work 结束后通知父 Work。其他 writer
 不持该租约，按各自的事实写入，不套用这组规则：
 
-- 管理：`manage_work`、子树撤权 `stop_owned_execution`，以及插件后台 Job 结束时关闭原 Work。
+- 管理：`manage_work`、子树撤权 `stop_owned_execution`，以及插件后台 Job 结束时关闭原 Work。撤权只跟随取消和明确的 fail；运行时异常造成的失败见[自身故障不收回委派](persistent-subagents.md#自身故障不收回委派)。
 - 唤醒：辅助通知（`deliver_notices`）与外部执行回调共用 `wake_unwaited`，把没有 active wait 的
   `waiting_external` Work 入队。等待兑现、原生请求、输入准备与丢弃、`resettle_deferred`、
   父子业务消息和显式 resume 各有入口。
@@ -439,7 +439,7 @@ SDK 先沿原 durable 来源取得实际 Work 租约，再准备上下文和请�
 - 私有材料按有效期分块：`work_current_material` 带 `work_id`、原要求和说明；`work_checkpoint.task_material` 紧随其后；笔记放在已结算回执之后的 `work_judgment.context_note`。原始请求已在公共历史里时，`original_request` 为空。笔记按当前读取权限投影为 `context_note` 或 null。可见时 `context_note.saved_at` 取该版实际写入时间，精确到秒，`task_material.execution_checkpoint_input_prepared_at` 取私有整理输入的准备时间。没有时间来源的旧数据不补值。二者反映当时的判断，实际回执和后续更正仍独立可见。引用可定位关联对象，原文或当时版本可能已不可取。
 - 本项和后代的最近 32 条执行回执与全部未决回执在同一 SQLite 读快照中取并集，按 `effect_key` 去重，总数可超过 32。每条回执带该行的 `created`（登记执行的时间）和 `updated`（最后一次更新的时间），与 `saved_at` 同一格式，只取 effects 行的实际值，不用窗口排名或模型首见次序代替。已结算项分在一个或多个 `work_receipts` 块中，排列先后不表示时间：沿用上次仍逐项相同的前缀，其余按 `updated`、`effect_key` 从新到旧排列，`updated` 最新的两条放在其后，较早的在前。各块合起来恰为当前已结算窗口，不增不减。窗口之外的详情仍按 `get_tasks`、`run_id` 和权限另查。
 - 稳定部分之后保留必要媒体与 `work_unobserved_tool_round`。允许沿用原观察时，后者带最近尚未观察的工具调用和配对结果。原参数可能包含写入失败的笔记，写入是否成功看回执。同一轮在重组后仍可能未读。
-- `work_live` 按需携带全部未决 `execution_evidence`、还没看过的前台插话、前台转交的 `handover` 和 `unfinished_subtask_ids`。未结束子项按创建顺序列出整棵子树的 ID，没有时省略，状态可用 `get_tasks` 查询。启动子项的回执不强设未决，外部委派沿真实 `dispatch.pending`。运行现场 `runtime_context` 随后给出当前时间、活动 Work ID 和当前目标，消息 Work 的唤醒末尾再带 `reply_hint`。
+- `work_live` 按需携带全部未决 `execution_evidence`、还没看过的前台插话、前台转交的 `handover` 和 `subtasks`。`subtasks` 先按创建顺序列出整棵子树中未结束的子项，再列最近结束的五个，没有时省略。每行有 `id`、装配时的 `state`、目标开头 80 字，委派另有可直接用于 `executor.agent` 的 `agent`（被授权人看到的是授权 ID）和名称 `agent_label`。更早结束的和最新进展用 `get_tasks` 查询。见[子任务事实用例](../../tests/integration/test_subtask_facts_e2e.py)。启动子项的回执不强设未决，外部委派沿真实 `dispatch.pending`。运行现场 `runtime_context` 随后给出当前时间、活动 Work ID 和当前目标，消息 Work 的唤醒末尾再带 `reply_hint`。
 
 旧 opaque、签名、思考、创建时聊天和更早各轮工具往返不搬入新链，当前 journal 按差额释放引用。
 `chain_links` 记 `business_resume`。同一激活后续请求的观察边界不再重复补入已装配的新聊天。
@@ -632,7 +632,7 @@ SubagentScheduler 同样启动以恢复原子任务；新子任务接纳关闭�
 | 查询 | 返回及续读 |
 |---|---|
 | `get_tasks(id=...)` | `card` 保留执行者、待决请求、模型与用量。`latest_activity` 是最近可见事件的时间、类型和出处。`recent_messages` 默认最近三条公开发言。有在途片段时另列 `latest_preview`。更多发言用 `more_messages` 的参数原样调用。已发布本轮结果时另有 `result`。 |
-| `get_tasks(id=..., view="messages")` | 仅按发言向前翻，`recent_messages` 与顶层 `next_cursor`。最新活动仍按查询时的事实给出。 |
+| `get_tasks(id=..., view="messages")` | 仅按发言向前翻，`recent_messages` 与顶层 `next_cursor`。Agent 没有逐条上报发言的一轮（如 ACP），以终态正文作为这轮的发言；上报过的不重复列出。最新活动仍按查询时的事实给出。 |
 | `get_tasks(id=..., view="timeline")` | 含卡片和 `timeline`，保留操作、未分类原文、原生请求、工具活动与用量。更早事件用 `timeline.next_cursor`。旧调用仅带委派 ID 和数字 cursor 时沿用时间线。 |
 | `get_tasks(parent=..., status="all")` | 同页列直属子项，包括终态。每项独立核权，显示获准的最近一条发言、预览、活动与已有的结果引用。省略 status 只列 active。普通全局目录不带进展正文。 |
 

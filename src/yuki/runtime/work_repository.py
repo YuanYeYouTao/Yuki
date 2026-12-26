@@ -967,7 +967,9 @@ class WorkRepository:
         if row["state"] in {"failed", "cancelled"} and not business_arrived:
             from yuki.runtime.work_management import stop_owned_execution
 
-            await stop_owned_execution(session, identity, reason)
+            # Yuki's own failure is nobody's decision to stop what runs elsewhere.
+            decided = row["state"] == "cancelled" or decision.get("action") == "fail"
+            await stop_owned_execution(session, identity, reason, handed_out=decided)
         if recovery_detail is not None:
             detail = {**recovery_detail, "work_id": identity}
             if exit_reason is not None:

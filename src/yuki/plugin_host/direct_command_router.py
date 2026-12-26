@@ -54,7 +54,8 @@ class DirectCommandRouter:
     def match(self, text: str) -> DirectCommandMatch | None:
         stripped = text.strip()
         for prefix, plugin_id, command_name in self._bindings:
-            if stripped.startswith(prefix):
+            # A repeated prefix is text of its own, such as Markdown's ** or a # heading's ##.
+            if stripped.startswith(prefix) and not stripped.startswith(prefix * 2):
                 active, reason = self._status(plugin_id, command_name)
                 return DirectCommandMatch(
                     prefix=prefix,

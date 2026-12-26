@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import func, literal, literal_column, select, update
+from sqlalchemy import ColumnElement, false, func, literal, literal_column, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.conversation.autonomy_db_models import InitiativeRunModel
@@ -129,13 +129,28 @@ async def pause_workers(session: AsyncSession, identity: str, *, include_self: b
     )
 
 
-async def stop_owned_execution(session: AsyncSession, identity: str, reason: str | None) -> None:
+async def stop_owned_execution(
+    session: AsyncSession, identity: str, reason: str | None, *, handed_out: bool = True
+) -> None:
     """Withdraw the selected subtree's authority, preserving original effect receipts.
 
     The caller publishes the selected Work's final state in its original writer.
     Revocation does not claim any external process has stopped or rolled back.
+    Without ``handed_out`` the delegations on other computers go on, and what subtasks
+    already reported stays unread, for the Work to continue with once it is resumed.
     """
     tree = await descendant_work_ids(session, identity, include_self=True)
+    kept: ColumnElement[bool] = false()
+    if not handed_out:
+        delegations = set(
+            await session.scalars(
+                select(children.c.work_id).where(
+                    children.c.work_id.in_(tree), children.c.executor_json.is_not(None)
+                )
+            )
+        )
+        tree = [item for item in tree if item not in delegations]
+        kept = (inputs.c.work_id == identity) & (inputs.c.kind == "subagent")
     now = time.time()
     await session.execute(
         move_work(
@@ -154,7 +169,7 @@ async def stop_owned_execution(session: AsyncSession, identity: str, reason: str
     )
     await session.execute(
         update(inputs)
-        .where(inputs.c.work_id.in_(tree), inputs.c.state.in_(("pending", "staged")))
+        .where(inputs.c.work_id.in_(tree), inputs.c.state.in_(("pending", "staged")), ~kept)
         .values(state="cancelled")
     )
     await session.execute(

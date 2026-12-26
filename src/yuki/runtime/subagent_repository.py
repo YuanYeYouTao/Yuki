@@ -502,6 +502,53 @@ class SubagentRepository:
                 ).mappings()
             ]
 
+    async def overview(self, parent_id: str) -> builtins.list[dict[str, Any]]:
+        """What a woken Work needs to go on with its subtasks without looking them up:
+        every unfinished one in creation order, then those that ended last. ``agent`` is
+        the reference its owner can delegate with.
+        """
+        from yuki.external_agents.db_models import AgentGrantModel, AgentInstanceModel
+        from yuki.external_agents.delegation import delegation_state
+
+        grant = func.json_extract(children.c.executor_json, "$.grant_id")
+        instance = func.json_extract(children.c.executor_json, "$.instance_id")
+        label = func.json_extract(AgentInstanceModel.catalog_json, "$.label")
+        query = (
+            select(
+                work.c.id,
+                work.c.state,
+                work.c.reason,
+                work.c.updated,
+                func.substr(work.c.goal, 1, 80).label("goal"),
+                func.coalesce(grant, instance).label("agent"),
+                func.coalesce(AgentGrantModel.label, label).label("agent_label"),
+            )
+            .join(children, children.c.work_id == work.c.id)
+            .outerjoin(AgentInstanceModel, AgentInstanceModel.id == instance)
+            .outerjoin(AgentGrantModel, AgentGrantModel.id == grant)
+            .where(work.c.id.in_(descendants(parent_id)))
+            .order_by(work.c.created, children.c.source_key)
+        )
+        async with self.database.read_session() as session:
+            rows = list((await session.execute(query)).mappings())
+        going = [row for row in rows if row["state"] not in TERMINAL]
+        ended = sorted(
+            (row for row in rows if row["state"] in TERMINAL),
+            key=lambda row: row["updated"],
+            reverse=True,
+        )
+        return [
+            {
+                "id": row["id"],
+                "state": row["state"]
+                if row["agent"] is None
+                else delegation_state(row["state"], row["reason"]),
+                "goal": row["goal"],
+                **{key: row[key] for key in ("agent", "agent_label") if row[key] is not None},
+            }
+            for row in (*going, *ended[:5])
+        ]
+
     async def message(
         self,
         lease: WorkLease,
