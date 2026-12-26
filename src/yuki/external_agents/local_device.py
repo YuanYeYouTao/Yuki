@@ -91,20 +91,23 @@ class LocalDeviceService:
                 "arguments": {},
             }
         )
-        connection.device_capabilities = {
-            key: result[key]
-            for key in (
-                "full_access",
-                "platform",
-                "shell",
-                "tty",
-                "interrupt_supported",
-                RECEIVE_FILES,
-                FETCH_FILES,
-                "computer",
-            )
-            if key in result
-        }
+        # Status replaces its own fields. The connector version comes from hello/catalog.
+        capabilities = connection.device_capabilities.copy()
+        for key in (
+            "full_access",
+            "platform",
+            "shell",
+            "tty",
+            "interrupt_supported",
+            RECEIVE_FILES,
+            FETCH_FILES,
+            "computer",
+        ):
+            if key in result:
+                capabilities[key] = result[key]
+            else:
+                capabilities.pop(key, None)
+        connection.device_capabilities = capabilities
         return {"device_id": device_id, **result}
 
     async def screen_action(  # noqa: C901

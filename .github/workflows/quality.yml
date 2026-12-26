@@ -382,7 +382,7 @@ jobs:
           ENV UV_PROJECT_ENVIRONMENT=/opt/yuki-tests UV_PYTHON_INSTALL_DIR=/opt/yuki-python
           WORKDIR /opt/yuki-source
           COPY pyproject.toml uv.lock README.md LICENSE ./
-          COPY hatch_build.py ./
+          COPY hatch_build.py CHANGELOG.md ./
           COPY scripts/build_vec1.py ./scripts/
           COPY vendor/sqlite-vec1 ./vendor/sqlite-vec1
           COPY src ./src

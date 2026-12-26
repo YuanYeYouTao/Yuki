@@ -15,7 +15,11 @@ def main() -> None:
     source = {path.name: path.read_bytes() for path in Path("src", PAGES).glob("*.md")}
     with tempfile.TemporaryDirectory(prefix="yuki-handbook-wheel-") as temporary:
         with zipfile.ZipFile(wheel) as archive:
-            names = [name for name in archive.namelist() if name.startswith("yuki/handbook/")]
+            names = [
+                entry.filename
+                for entry in archive.infolist()
+                if not entry.is_dir() and entry.filename.startswith("yuki/handbook/")
+            ]
             shipped = {
                 name.removeprefix(PAGES): archive.read(name)
                 for name in names

@@ -225,7 +225,7 @@ def _executor(database, upstream: _Upstream, *, quiet: float = 0.0) -> TaskModel
     }
     catalog = ModelProfileCatalog(
         profiles=profiles,
-        routes={task: ModelRoute(task=task, profile_id=MODEL[task]) for task in ModelTask},
+        routes={task: ModelRoute(task=task, profile_id=model) for task, model in MODEL.items()},
     )
     return TaskModelExecutor(
         router=ModelRouter(catalog),
