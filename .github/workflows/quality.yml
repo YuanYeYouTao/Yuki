@@ -204,9 +204,9 @@ jobs:
       - name: Memory stock clean-up and Dream backlog E2E artifacts (X8-X17)
         if: matrix.suite == 'integration'
         run: test "$(ls test-results/memory-stock-cleanup/X*.json | wc -l)" -eq 8
-      - name: Memory distilled from episodes E2E artifacts (D1-D20)
+      - name: Memory distilled from episodes E2E artifacts (D1-D24)
         if: matrix.suite == 'integration'
-        run: test "$(ls test-results/memory-distill/D*.json | wc -l)" -eq 20
+        run: test "$(ls test-results/memory-distill/D*.json | wc -l)" -eq 24
       - name: Self-reflection one-episode E2E artifacts (P2.1 §8, §14.1)
         if: matrix.suite == 'integration'
         run: test "$(ls test-results/self-reflection-one-episode/*.json | wc -l)" -eq 2
