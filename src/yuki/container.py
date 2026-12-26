@@ -591,7 +591,9 @@ class ApplicationContainer:
             plugin_commands=plugins.commands,
             model_invocations=self.model_invocations,
             external_agents=self.external_agents,
+            chat_tools=self.chat.main_contract.definitions,
         )
+        self.chat.set_management_tools(self.command_service.management)
         self.canonical_ingress = CanonicalIngressResolver(
             self.database,
             self.gateway_registry,

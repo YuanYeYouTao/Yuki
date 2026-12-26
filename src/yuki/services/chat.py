@@ -104,6 +104,7 @@ from yuki.services.main_agent_backend import (
     MainAgentBackend,
 )
 from yuki.services.main_agent_turns import MainAgentTurnService
+from yuki.services.management_tool import ManagementTool
 from yuki.services.plugin_events import (
     LifecycleEventPublisher,
     publish_notification,
@@ -255,6 +256,7 @@ class ChatService:
         self._runtime_config = runtime_config
         self._automation_tools: AutomationToolProvider | None = None
         self._plugin_tools: PluginToolProvider | None = None
+        self._management_tools: ManagementTool | None = None
         self._tool_artifacts = tool_artifacts
         self._tool_receipts = tool_receipts
         self._memory_context = memory_context
@@ -317,6 +319,11 @@ class ChatService:
 
         self._plugin_tools = service
 
+    def set_management_tools(self, service: ManagementTool) -> None:
+        """Attach Yuki's own management commands as one tool."""
+
+        self._management_tools = service
+
     def _build_tool_registry(self, runtime: ToolRuntime) -> ToolProviderRegistry:  # noqa: C901
         """Adapt every domain service once; execution later uses bindings only."""
 
@@ -339,6 +346,16 @@ class ChatService:
                 execute=core_execute,
             )
         )
+        if self._management_tools is not None:
+            registry.register(
+                InProcessToolProvider(
+                    provider_id="management",
+                    source=CapabilityTrustSource.CORE,
+                    definitions=self._management_tools.definitions,
+                    execute=self._management_tools.execute,
+                    reads=self._management_tools.reads,
+                )
+            )
         if self._tool_artifacts is not None:
             artifacts = self._tool_artifacts
 
