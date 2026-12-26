@@ -97,6 +97,17 @@ def resolution_key(payload: dict[str, Any]) -> str | None:
     return None
 
 
+def _asks_or_resolves() -> ColumnElement[bool]:
+    """In SQL, the only events a list of open requests is made of: a request, or a fact
+    with a :func:`resolution_key`. Everything else is progress, whole files included."""
+    stored = AgentEventModel.payload_json
+    return or_(
+        AgentEventModel.kind.in_(_REQUESTS),
+        func.json_extract(stored, "$.payload.permission_resolved").is_not(None),
+        func.json_extract(stored, "$.payload.native_method") == "serverRequest/resolved",
+    )
+
+
 class Delegations:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -1393,7 +1404,7 @@ async def pending_requests(
                 AgentOperationModel,
             )
             .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
-            .where(AgentOperationModel.work_id == work_id)
+            .where(AgentOperationModel.work_id == work_id, _asks_or_resolves())
             .order_by(AgentEventModel.id)
         )
     )
@@ -1556,6 +1567,7 @@ async def _unowned_waits(
                     AgentEventModel.instance_id == instance_id,
                     AgentEventModel.native_session_id == native_session,
                     AgentEventModel.operation_id.is_(None),
+                    _asks_or_resolves(),
                 )
                 .order_by(AgentEventModel.id)
             )
