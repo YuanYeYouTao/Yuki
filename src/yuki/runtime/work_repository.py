@@ -17,10 +17,12 @@ from uuid import uuid4
 
 from sqlalchemy import (
     ColumnElement,
+    String,
     TextClause,
     Update,
     and_,
     case,
+    cast,
     column,
     delete,
     false,
@@ -60,6 +62,9 @@ from yuki.runtime.work_wait_schema import waits
 from yuki.time.formatting import view_moment
 
 TERMINAL = frozenset({"completed", "failed", "cancelled"})
+LOST_RESPONSE_RESUMED = (
+    "收到明确的恢复要求。上一次模型请求中断，没有拿到回复，也没有重发。从已有材料接着完成原目标。"
+)
 
 # Owner rows referencing runtime_work (RESTRICT). A lightweight column view keeps
 # core Work storage free of plugin ORM imports while honoring reference order.
@@ -135,6 +140,41 @@ async def deliver_notices(session: AsyncSession, notices: Sequence[dict[str, Any
         )
     )
     await wake_unwaited(session, delivered)
+
+
+async def continue_lost_response(session: AsyncSession, identity: str) -> None:
+    """Make an explicit resume the new instruction that a lost response waits for.
+
+    A Work whose last request has no stored response goes on only for a new instruction
+    (``WorkJournal._load``), so nothing is bought again by itself. The caller queues the
+    Work in this writer; any other journal goes on from what it stored and gets nothing.
+    """
+    await session.execute(
+        insert(inputs).from_select(
+            [
+                "conversation_id",
+                "generation",
+                "source_key",
+                "work_id",
+                "kind",
+                "payload_json",
+                "ready",
+                "created",
+            ],
+            select(
+                work.c.conversation_id,
+                work.c.generation,
+                literal("lost-response-resume:") + work.c.id + ":" + cast(work.c.revision, String),
+                work.c.id,
+                literal("message"),
+                literal(encode_json({"text": LOST_RESPONSE_RESUMED})),
+                literal(True),
+                literal(time.time()),
+            )
+            .join(journal, journal.c.work_id == work.c.id)
+            .where(work.c.id == identity, journal.c.phase == "dispatched"),
+        )
+    )
 
 
 async def wake_unwaited(
