@@ -101,9 +101,9 @@ async def test_expiry_extension_and_two_hop_conflicts_follow_current_batch_rows(
     async with database.read_session() as session:
         events = tuple(
             await session.scalars(
-                select(MemoryFactStateEventModel).where(
-                    MemoryFactStateEventModel.action.in_(("expired", "conflict_cleared"))
-                )
+                select(MemoryFactStateEventModel)
+                .where(MemoryFactStateEventModel.action.in_(("expired", "conflict_cleared")))
+                .order_by(MemoryFactStateEventModel.id)
             )
         )
     assert [(item.fact_id, item.action) for item in events] == [
