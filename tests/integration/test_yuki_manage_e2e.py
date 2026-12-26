@@ -54,15 +54,17 @@ import hashlib
 import json
 import logging
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select
 from tests.support.manage_scene import GROUP, MEMBER, OWNER, ManageScene
 
 from yuki.capabilities.invocation import ToolInvocationContext, current_invocation
-from yuki.conversation.canonical_db_models import CanonicalConversationModel
+from yuki.conversation.autonomy_db_models import InitiativeRunModel
 from yuki.conversation.scope import ConversationTurnSnapshot
 from yuki.domain.conversations import ConversationScope, ScopeType
 from yuki.domain.tool_actor import ToolActor
@@ -402,10 +404,25 @@ async def test_a_self_turn_reads_but_changes_nothing(scene):
     app = scene.app
     before = await _value(scene, LIMIT)
     scope = ConversationScope.private("8000", str(OWNER), presence_id=scene.presence, platform="qq")
-    async with scene.database.read_session() as session:
-        conversation = await session.scalar(
-            select(CanonicalConversationModel).where(
-                CanonicalConversationModel.person_id == scene.owner
+    conversation = await app.conversation_scopes.get(scope)
+    run, now = str(uuid4()), datetime.now(UTC)
+    async with scene.database.immediate_session() as session:
+        session.add(
+            InitiativeRunModel(
+                id=run,
+                proposal_id=run,
+                conversation_id=conversation.id,
+                generation=conversation.generation,
+                owner="semantic",
+                controller_epoch=1,
+                presence_id=scene.presence,
+                payload_hash="0" * 64,
+                sources_json="[]",
+                support_refs_json="[]",
+                trigger_kind="intrinsic",
+                state="running",
+                created_at=now,
+                updated_at=now,
             )
         )
     actor = ToolActor(
@@ -418,12 +435,12 @@ async def test_a_self_turn_reads_but_changes_nothing(scene):
         conversation_id=conversation.id,
         presence_id=scene.presence,
         principal_kind="self",
-        initiative_run_id="run",
+        initiative_run_id=run,
     )
     scene.batches = [[f"config set {LIMIT} 1", "help"]]
     since = len(scene.chats)
     async with app.turn_coordinator.background_turn(
-        scope.key, origin=TurnOrigin.SELF_INITIATIVE
+        conversation.runtime_scope_key, origin=TurnOrigin.SELF_INITIATIVE
     ) as token:
         await app.chat.generate_origin_turn(
             content="自主工作",
@@ -432,19 +449,19 @@ async def test_a_self_turn_reads_but_changes_nothing(scene):
             turn_token=token,
             turn_snapshot=ConversationTurnSnapshot(
                 conversation.id,
-                scope.key,
+                conversation.runtime_scope_key,
                 conversation.generation,
                 None,
                 token.version,
-                initiative_run_id="run",
+                initiative_run_id=run,
             ),
             source_runtime=ToolRuntime(
                 inbound=None,
                 actor_context=actor,
                 origin=actor.origin,
                 execution_id="self-run",
-                initiative_run_id="run",
-                conversation_key=scope.key,
+                initiative_run_id=run,
+                conversation_key=conversation.runtime_scope_key,
                 conversation_id=conversation.id,
                 scope_type=ScopeType.PRIVATE,
                 external_target_id=str(OWNER),

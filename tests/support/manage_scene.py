@@ -82,7 +82,8 @@ class ManageScene:
     names: tuple[str, ...] = ("main",)
     extra: str = ""
     overrides: dict[str, Any] = field(default_factory=dict)
-    batches: list[list[str]] = field(default_factory=list)
+    # One model response each: a ``yuki`` command line, or another tool with its arguments.
+    batches: list[list[Any]] = field(default_factory=list)
     # A model name -> its answer; a model without one follows the scripted commands.
     models: dict[str, Callable[[dict[str, Any]], Answer]] = field(default_factory=dict)
     probes: list[dict[str, Any]] = field(default_factory=list)
@@ -154,7 +155,10 @@ class ManageScene:
         if self.batches:
             commands = self.batches.pop(0)
             return tool_calls(
-                *(("yuki", {"command": command}) for command in commands),
+                *(
+                    ("yuki", {"command": call}) if isinstance(call, str) else call
+                    for call in commands
+                ),
                 prefix=f"batch{next(self._batches)}",
             )
         return chat_answer("好了")
@@ -192,7 +196,7 @@ class ManageScene:
             )
         return raw
 
-    async def say(self, text: str, *batches: list[str], **event: Any) -> list[dict[str, Any]]:
+    async def say(self, text: str, *batches: list[Any], **event: Any) -> list[dict[str, Any]]:
         """One real message; every batch is one model response calling ``yuki``."""
         self.batches = [list(batch) for batch in batches]
         before = len(self.chats)

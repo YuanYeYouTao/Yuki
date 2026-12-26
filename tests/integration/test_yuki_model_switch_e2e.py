@@ -218,12 +218,14 @@ async def test_a_main_model_that_disappeared_is_answered_by_the_fallback(
 ):
     await scene.say("换成 second", ["model use second"])
     scene.models["second-model"] = lambda _body: refusal(status, message)
-    before, sent = len(scene.chats), len(scene.bot.calls)
+    before = len(scene.chats)
     await scene.say("你好")
     assert [body["model"] for body in scene.chats[before:]] == ["second-model", "main-model"]
-    assert scene.sent(sent) == ["好了"]
+    assert scene.transcript[-1]["handled"] == "chat"
     facts = await model_fallback_facts(scene.app.models, scene.app.model_invocations)
-    assert any("second" in str(fact) or "main" in str(fact) for fact in facts), facts
+    # The watchdog tells the owner from this fact, naming the profile that answers instead.
+    assert facts["model_fallback:chat_agent"]["state"] == "main"
+    assert facts["model_fallback:chat_agent"]["healthy"] is False
     RESULTS[f"S6_{case}"] = {"answered_by": "main"}
 
 
