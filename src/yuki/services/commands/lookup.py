@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from functools import cache
 from importlib import import_module
+from math import log
 from typing import Any, Literal, Protocol, cast
 
 from yuki.admin.config_registry import ConfigRegistry
@@ -234,31 +235,28 @@ def clip(text: str, room: int) -> str:
 
 
 def rank(wanted: frozenset[str], entries: Sequence[Entry]) -> list[Entry]:
-    """Names and keywords before summaries before body; a rarer piece counts for more."""
-    holding = {
-        piece: sum(
-            piece in item.names or piece in item.summary_pieces or piece in item.body
-            for item in entries
-        )
+    """Rare shared pieces weigh most, and once more in a name or keyword.
+
+    Equal entries are ordered by their summaries, then features before architecture.
+    """
+    found = [item.names | item.summary_pieces | item.body for item in entries]
+    weight = {
+        piece: log(len(entries) / holding)
         for piece in sorted(wanted)
+        if (holding := sum(piece in pieces for pieces in found))
     }
 
-    def weight(found: frozenset[str]) -> float:
-        return sum(1 / holding[piece] for piece in sorted(wanted & found))
+    def total(pieces: frozenset[str]) -> float:
+        return sum(value for piece, value in weight.items() if piece in pieces)
 
     order = tuple(_KINDS)
-    scored = [
-        (
-            weight(item.names),
-            weight(item.summary_pieces),
-            weight(item.body),
-            item,
-        )
-        for item in entries
+    hits = [
+        (-(total(everything) + total(item.names)), -total(item.summary_pieces), item)
+        for item, everything in zip(entries, found, strict=True)
+        if wanted & everything
     ]
-    hits = [row for row in scored if any(row[:3])]
-    hits.sort(key=lambda row: (-row[0], -row[1], -row[2], order.index(row[3].kind), row[3].name))
-    return [row[3] for row in hits]
+    hits.sort(key=lambda row: (row[0], row[1], order.index(row[2].kind), row[2].name))
+    return [row[2] for row in hits]
 
 
 def section(item: Entry, wanted: frozenset[str]) -> str:

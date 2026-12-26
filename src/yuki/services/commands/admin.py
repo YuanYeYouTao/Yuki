@@ -12,6 +12,7 @@ from yuki.admin.config_files import ConfigFileError
 from yuki.admin.models import AdminActor
 from yuki.client_api.errors import ClientError
 from yuki.identity.db_models import CanonicalSpaceModel
+from yuki.identity.errors import CanonicalIdentityError
 from yuki.services.commands.catalog import (
     WHO_MAY,
     CommandRefused,
@@ -157,6 +158,8 @@ class AdminChatCommands:
                 str(details.get("error") or exc.problem.code.value),
                 str(details.get("reason") or PROBLEM_TEXT.get(exc.problem.code, "没有完成。")),
             ) from exc
+        except CanonicalIdentityError as exc:
+            raise CommandRefused("not_found", PROBLEM_TEXT[ProblemCode.NOT_FOUND]) from exc
         except (ClientError, ConfigFileError) as exc:
             code = exc.code if isinstance(exc, ClientError) else exc.category
             known = {item.value: text for item, text in PROBLEM_TEXT.items()}
