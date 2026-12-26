@@ -20,6 +20,43 @@ def save(result, name="notice"):
     output.write_text(json.dumps(result, indent=2))
 
 
+async def test_delayed_fallback_receipt_wakes_watchdog_only_after_commit(
+    database, tmp_path, monkeypatch
+):
+    """An early wake sees the previous head. A blocked writer must not block the reply."""
+    from yuki.model_runtime.health import model_fallback_facts
+
+    async with ManageScene(database, tmp_path, names=("main", "second")) as scene:
+        await scene.admin("model use second")
+        scene.models["second-model"] = lambda _: refusal(404, "Model not found")
+        store = scene.app.model_invocations
+        prepare = store._prepare_write
+        arrived, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed(frozen, *args, **kwargs):
+            row = dict(frozen)
+            if row["success"] and row["profile_id"] == "main" and row["route_head_id"] == "second":
+                arrived.set()
+                await release.wait()
+            return await prepare(frozen, *args, **kwargs)
+
+        monkeypatch.setattr(store, "_prepare_write", delayed)
+        wake = scene.app.watchdog.check_requested
+        try:
+            async with asyncio.timeout(6):
+                await scene.say("你好")
+                assert scene.transcript[-1]["handled"] == "chat"
+                await arrived.wait()
+                assert not wake.is_set()
+        finally:
+            release.set()
+        async with asyncio.timeout(6):
+            await wake.wait()
+        facts = await model_fallback_facts(scene.app.models, store)
+        assert facts["model_fallback:chat_agent"]["state"] == "main"
+        save({"replied_before_commit": True, "at_wake": facts}, "delayed")
+
+
 async def test_missing_head_wakes_owner_notice(database, tmp_path):
     async with ManageScene(
         database,

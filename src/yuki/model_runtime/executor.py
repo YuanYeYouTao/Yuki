@@ -691,6 +691,10 @@ class TaskModelExecutor:
                     normalized,
                     attempts,
                     route_head_id=route.profile_id,
+                    notify_fallback=(
+                        task == ModelTask.CHAT_AGENT
+                        and isinstance(failure, (LLMModelUnavailableError, LLMAuthenticationError))
+                    ),
                     chained=len(route.chain) > 1,
                     priority=priority,
                     canonical_conversation_id=canonical_conversation_id,
@@ -729,12 +733,6 @@ class TaskModelExecutor:
                     )
                 continue
             hops.append({"profile_id": profile.id, "outcome": "success"})
-            if (
-                task == ModelTask.CHAT_AGENT
-                and isinstance(failure, (LLMModelUnavailableError, LLMAuthenticationError))
-                and self.fallback_event is not None
-            ):
-                self.fallback_event.set()
             return response
         assert failure is not None
         if continuations and len(route.chain) > 1 and isinstance(failure, LLMError):
@@ -813,6 +811,7 @@ class TaskModelExecutor:
         attempts: ProviderAttemptCounter,
         *,
         route_head_id: str,
+        notify_fallback: bool,
         chained: bool,
         priority: ModelExecutionPriority,
         canonical_conversation_id: str | None,
@@ -982,6 +981,10 @@ class TaskModelExecutor:
                 request_kind=request_kind,
                 request_chain_id=normalized.request_chain_id,
                 route_head_id=route_head_id,
+                # The watchdog reads this row. Wake it only after the success is visible.
+                on_commit=(
+                    self.fallback_event.set if notify_fallback and self.fallback_event else None
+                ),
             )
         return response
 

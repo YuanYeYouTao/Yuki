@@ -34,6 +34,7 @@ class DiagnosticWrite:
     database: Database
     statement: Executable
     failed: Callable[[], None] | None = None
+    committed: Callable[[], None] | None = None
 
     async def execute(self, session: AsyncSession) -> bool:
         # Cached literal INSERTs retain their first payload after the original
@@ -147,6 +148,8 @@ class DiagnosticWriter:
             # Publish after transaction exit, never from rowcount alone.
             if accepted:
                 self.committed += 1
+                if prepared.committed:
+                    prepared.committed()
             else:
                 if prepared.failed:
                     prepared.failed()

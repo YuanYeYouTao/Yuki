@@ -238,6 +238,8 @@ async def test_a_main_model_that_disappeared_is_answered_by_the_fallback(
     await scene.say("你好")
     assert [body["model"] for body in scene.chats[before:]] == ["second-model", "main-model"]
     assert scene.transcript[-1]["handled"] == "chat"
+    # The watchdog reads persisted calls. Wait for the asynchronous diagnostic batch.
+    await scene.app.model_invocations.writer.drain()
     facts = await model_fallback_facts(scene.app.models, scene.app.model_invocations)
     # The watchdog tells the owner from this fact, naming the profile that answers instead.
     assert facts["model_fallback:chat_agent"]["state"] == "main"

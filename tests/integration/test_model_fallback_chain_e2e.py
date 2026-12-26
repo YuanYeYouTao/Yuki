@@ -1352,7 +1352,12 @@ async def test_watchdog_fact_follows_latest_success(database):
         _catalog(_profile("head", head_url), _profile("other", head_url)),
         ModelClientPool(injected_profiles={}),
     )
-    await _record_success(invocations, "fallback")
+    # Legacy rows have no chain head. A known receipt from the old chain still
+    # identifies a fallback when only the tail of the chain was edited.
+    await _record_success(invocations, "fallback", head=None)
+    legacy = await model_fallback_facts(executor, invocations)
+    assert legacy[chat]["healthy"] is None
+    await _record_success(invocations, "fallback", head="head")
     reloaded = await model_fallback_facts(executor, invocations)
     assert reloaded[chat] == {"healthy": False, "state": "fallback", "durable": True}
     assert len(head_success_rows) == 3
@@ -1438,10 +1443,13 @@ async def test_a_zero_request_last_hop_keeps_the_dispatched_error(database):
     }
 
 
-async def _record_success(invocations: ModelInvocationRepository, profile_id: str) -> None:
+async def _record_success(
+    invocations: ModelInvocationRepository, profile_id: str, *, head: str | None
+) -> None:
     await invocations.record(
         task=ModelTask.CHAT_AGENT,
         profile_id=profile_id,
+        route_head_id=head,
         provider="openai",
         model=f"model-{profile_id}",
         success=True,

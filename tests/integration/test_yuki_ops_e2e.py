@@ -641,9 +641,17 @@ async def test_a_replaced_turn_is_not_a_failure(scene):
     RESULTS["T5_replaced"] = _shape(_text(shown)).splitlines()
 
 
-@pytest.mark.parametrize("scene", [True], indirect=True)
-async def test_trace_of_a_work_that_waited_and_of_a_running_one(scene):
+@pytest.fixture
+async def running_scheduler(scene):
     await scene.app.work_scheduler.start()
+    try:
+        yield
+    finally:
+        await scene.app.work_scheduler.close()
+
+
+@pytest.mark.parametrize("scene", [True], indirect=True)
+async def test_trace_of_a_work_that_waited_and_of_a_running_one(scene, running_scheduler):
     scene.models["main-model"] = _steps(
         scene,
         [("manage_task", {"action": "start", "goal": "两秒后提醒"})],
