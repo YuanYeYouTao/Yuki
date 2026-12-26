@@ -42,7 +42,15 @@ Failure cases, written before the implementation:
       are lost, a second request is paid for, or the stored output fails again after every
       restart;
   D20 an unforeseen error in one group leaves it half open, so the night never ends, nothing
-      it wrote is published and no later night starts.
+      it wrote is published and no later night starts;
+  D21 a busy conversation gets one request a night, so what did not fit waits although the
+      night has requests left, and the queue grows for ever; or the next request of the same
+      night does not see what the one before it wrote;
+  D22 reading on takes the night past its limit, or a busy conversation is read to the end
+      before another one is read at all;
+  D23 a conversation whose request fails is asked again all night, or keeps the night open;
+  D24 a restart between two requests of one conversation loses the rest or repeats what was
+      read.
 
 Each case writes normalized JSON to ``test-results/memory-distill/<case>.json``;
 identical input gives byte-identical artifacts.
@@ -718,7 +726,7 @@ async def test_d9_conversations_beyond_the_budget_wait_for_the_next_night(databa
     _artifact(scene, "D9", {"requests": contents, "waiting_after_first_night": len(waiting)})
 
 
-async def test_d10_request_size_is_bounded_and_the_rest_waits(database, tmp_path):
+async def test_d10_request_size_is_bounded_and_the_rest_gets_another(database, tmp_path):
     maximum = 4000
     scene = await _build(database, tmp_path, memory_dream_max_input_characters=maximum)
     for index in range(30):
@@ -731,19 +739,15 @@ async def test_d10_request_size_is_bounded_and_the_rest_waits(database, tmp_path
         for index in range(4)
     ]
     scene.distill_responder = lambda request: NOTHING
-    pending = []
-    for night in range(6):
-        await _night(scene, f"d10-{night}")
-        pending.append(await _pending(scene))
-        if not pending[-1]:
-            break
+    run, _page = await _night(scene, "d10")
     payloads = [_payload(request) for request in scene.distill_requests]
     sizes = [len(json.dumps(payload, ensure_ascii=False)) for payload in payloads]
     sent = [item["content"] for payload in payloads for item in payload["new_episodes"]]
 
     assert max(sizes) <= maximum
     assert sent == [f"第 {index} 段经历。" for index in range(4)]
-    assert pending[0] == episodes[len(payloads[0]["new_episodes"]) :] and pending[-1] == []
+    assert len(payloads) > 1 and run.statistics.distill_clusters == len(payloads)
+    assert len(episodes) == 4 and await _pending(scene) == []
     assert all(0 < len(payload["memories"]) < 30 for payload in payloads)
     _artifact(
         scene,
@@ -755,6 +759,146 @@ async def test_d10_request_size_is_bounded_and_the_rest_waits(database, tmp_path
             "memories": [len(payload["memories"]) for payload in payloads],
         },
     )
+
+
+# ----------------------------------------------------------------- D21 / D22 / D23 / D24
+ONE_AT_A_TIME = {"memory_dream_max_input_characters": 2000}
+
+
+async def _busy(scene: DistillScene, who: str, count: int) -> list[int]:
+    """Episodes of one private chat; ``ONE_AT_A_TIME`` leaves room for one in a request."""
+    ids = []
+    for index in range(count):
+        said = [f"{who} 说的第 {index} 件事 {part} " + "很多" * 300 for part in range(4)]
+        events = [await scene.event(f"private:{who}", who, line) for line in said]
+        ids.append(
+            await scene.episode(
+                f"episode-{events[0]}",
+                "self",
+                f"{who}{index}",
+                visibility=f"private:{who}",
+                evidence=tuple(events),
+            )
+        )
+    return ids
+
+
+def _read(scene: DistillScene) -> list[list[str]]:
+    return [
+        [item["content"] for item in _payload(request)["new_episodes"]]
+        for request in scene.distill_requests
+    ]
+
+
+async def test_d21_a_busy_conversation_is_read_to_the_end_in_one_night(database, tmp_path):
+    scene = await _build(database, tmp_path, **ONE_AT_A_TIME)
+    await _busy(scene, "A", 4)
+    await _group_episode(scene, "G", [("B", "这里是 G 群")], "G 群的经历。")
+
+    def respond(request) -> str:
+        payload = _payload(request)
+        if payload["conversation"] == "private" and not payload["memories"]:
+            return _writes(_preference("第 0 件事 0", SHORT))(request)
+        return NOTHING
+
+    scene.distill_responder = respond
+    run, page = await _night(scene, "d21")
+    known = [[row["content"] for row in _payload(r)["memories"]] for r in scene.distill_requests]
+    again, _page = await _night(scene, "d21-next")
+
+    assert _read(scene) == [["A0"], ["G 群的经历。"], ["A1"], ["A2"], ["A3"]]
+    assert known == [[], [], [SHORT], [SHORT], [SHORT]]
+    reading = [item.status.value for item in page.clusters if item.step == "distill"]
+    assert reading == ["completed"] * 5 and await _pending(scene) == []
+    assert run.statistics.distill_clusters == 5 and run.organize_planned
+    assert [f["content"] for f in await _written(scene)] == [SHORT]
+    assert again.statistics.distill_clusters == 0
+    _artifact(
+        scene,
+        "D21",
+        {
+            "requests": _read(scene)[:5],
+            "memories_shown": known,
+            "reading": reading,
+        },
+    )
+
+
+async def test_d22_reading_on_stays_within_the_nights_limit(database, tmp_path):
+    scene = await _build(
+        database,
+        tmp_path,
+        **ONE_AT_A_TIME,
+        memory_dream_max_clusters_per_run=3,
+        memory_dream_max_model_calls_per_run=3,
+    )
+    busy = await _busy(scene, "A", 4)
+    await _group_episode(scene, "G", [("B", "这里是 G 群")], "G 群的经历。")
+    scene.distill_responder = lambda request: NOTHING
+    first, _page = await _night(scene, "d22-1")
+    waiting = await _pending(scene)
+    second, _page = await _night(scene, "d22-2")
+
+    assert first.model_calls == 3 and waiting == busy[2:]
+    assert second.model_calls == 2 and await _pending(scene) == []
+    assert _read(scene) == [["A0"], ["G 群的经历。"], ["A1"], ["A2"], ["A3"]]
+    _artifact(scene, "D22", {"limit": 3, "requests": _read(scene), "waiting": len(waiting)})
+
+
+async def test_d23_a_failing_conversation_is_asked_once_a_night(database, tmp_path):
+    scene = await _build(database, tmp_path, **ONE_AT_A_TIME)
+    failing = await _busy(scene, "A", 2)
+    await _busy(scene, "B", 3)
+    asked = []
+
+    def respond(request) -> str:
+        (episode,) = _payload(request)["new_episodes"]
+        asked.append(episode["content"])
+        if episode["content"].startswith("A"):
+            raise RuntimeError("provider unavailable")
+        return NOTHING
+
+    scene.distill_responder = respond
+    run, page = await _night(scene, "d23")
+
+    assert asked == ["A0", "B0", "B1", "B2"]
+    assert await _pending(scene) == failing and run.status.value == "partial_failed"
+    _artifact(
+        scene, "D23", {"asked": asked, "clusters": [item.status.value for item in page.clusters]}
+    )
+
+
+async def test_d24_a_restart_between_two_requests_goes_on_where_it_was(
+    database, tmp_path, monkeypatch
+):
+    scene = await _build(database, tmp_path, **ONE_AT_A_TIME)
+    await _busy(scene, "A", 3)
+    scene.distill_responder, scene.dream_responder = lambda request: NOTHING, _keep_all
+    dream = scene.dream()
+    claim = dream.repository.claim_next_cluster
+    claims = 0
+
+    async def dies_before_the_second(public_id: str):
+        nonlocal claims
+        claims += 1
+        if claims == 2:
+            raise asyncio.CancelledError
+        return await claim(public_id)
+
+    monkeypatch.setattr(dream.repository, "claim_next_cluster", dies_before_the_second)
+    run = await dream.service.plan_incremental(scheduled_slot="d24")
+    with pytest.raises(asyncio.CancelledError):
+        await dream.worker._drain_active()
+    before = _read(scene)
+    await dream.repository.reset_processing_after_restart()
+    await dream.worker._drain_active()
+    finished = await dream.repository.get_run(run.public_id)
+
+    assert before == [["A0"]] and _read(scene) == [["A0"], ["A1"], ["A2"]]
+    assert finished.status.value == "completed"
+    assert finished.statistics.distill_clusters == 3
+    assert await _pending(scene) == []
+    _artifact(scene, "D24", {"before_restart": before, "requests": _read(scene)})
 
 
 async def test_d11_episodes_without_a_persons_words_close_without_a_request(scene):

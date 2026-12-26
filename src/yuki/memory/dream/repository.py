@@ -485,6 +485,55 @@ class DreamRepository:
                 await self._review(reviewed, now=now, session=active)
                 return self._run(row, statistics=prepared_statistics)
 
+    async def cluster_keys(self, public_id: str) -> frozenset[str]:
+        async with self.database.read_session() as session:
+            return frozenset(
+                await session.scalars(
+                    select(MemoryDreamClusterModel.cluster_key)
+                    .join(MemoryDreamRunModel)
+                    .where(MemoryDreamRunModel.public_id == public_id)
+                )
+            )
+
+    async def add_distill_clusters(
+        self, public_id: str, clusters: tuple[PreparedDreamCluster, ...]
+    ) -> bool:
+        """Add further requests about new episodes to a night that has not consolidated yet."""
+
+        sources = self._plan_sources(clusters)
+        now = datetime.now(UTC)
+        values = self._cluster_values(clusters, now=now)
+        async with self.database.immediate_session() as session:
+            run = await self._unorganized_run(public_id, session=session)
+            if run is None:
+                return False
+            await self._check_plan_sources(clusters, sources, session=session)
+            planned = DreamPlanStatistics.model_validate_json(run.statistics_json)
+            run.statistics_json = planned.model_copy(
+                update={
+                    "distill_clusters": planned.distill_clusters + len(clusters),
+                    "estimated_model_calls": planned.estimated_model_calls + len(clusters),
+                }
+            ).model_dump_json()
+            run.snapshot_max_fact_id = max(run.snapshot_max_fact_id, *sources)
+            run.updated_at = now
+            await session.flush()
+            await self._insert_clusters(run.id, values, session=session)
+        return True
+
+    @staticmethod
+    async def _unorganized_run(
+        public_id: str, *, session: AsyncSession
+    ) -> MemoryDreamRunModel | None:
+        run: MemoryDreamRunModel | None = await session.scalar(
+            select(MemoryDreamRunModel).where(
+                MemoryDreamRunModel.public_id == public_id,
+                MemoryDreamRunModel.status == DreamRunStatus.RUNNING.value,
+                MemoryDreamRunModel.organize_planned_at.is_(None),
+            )
+        )
+        return run
+
     async def plan_organize(
         self,
         public_id: str,
@@ -500,13 +549,7 @@ class DreamRepository:
         now = datetime.now(UTC)
         values = self._cluster_values(clusters, now=now)
         async with self.database.immediate_session() as session:
-            run = await session.scalar(
-                select(MemoryDreamRunModel).where(
-                    MemoryDreamRunModel.public_id == public_id,
-                    MemoryDreamRunModel.status == DreamRunStatus.RUNNING.value,
-                    MemoryDreamRunModel.organize_planned_at.is_(None),
-                )
-            )
+            run = await self._unorganized_run(public_id, session=session)
             if run is None:
                 return False
             await self._check_plan_sources(clusters, sources, session=session)

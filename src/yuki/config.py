@@ -186,8 +186,8 @@ class Settings(BaseSettings):
     memory_dream_schedule_hour: int = Field(default=5, ge=0, le=23)
     memory_dream_timezone: str = "Asia/Shanghai"
     memory_dream_poll_seconds: float = Field(default=60.0, gt=0)
-    memory_dream_max_clusters_per_run: int = Field(default=24, gt=0)
-    memory_dream_max_model_calls_per_run: int = Field(default=24, gt=0)
+    memory_dream_max_clusters_per_run: int = Field(default=48, gt=0)
+    memory_dream_max_model_calls_per_run: int = Field(default=48, gt=0)
     memory_dream_similarity_threshold: float = Field(default=0.70, ge=-1, le=1)
     memory_dream_max_cluster_size: int = Field(default=6, gt=0)
     memory_dream_max_input_characters: int = Field(default=24_000, gt=0)

@@ -175,10 +175,10 @@ yuki memory profile status
 ## 每晚的沉淀与整理
 
 合同见[每晚的 Dream](../architecture/memory-v2.md#每晚的-dream)。一晚的请求上限是
-`MEMORY_DREAM_MAX_MODEL_CALLS_PER_RUN`（默认 24），沉淀和整理共用簇名额
-`MEMORY_DREAM_MAX_CLUSTERS_PER_RUN`（默认 24），常驻核心集、画像与经历比较另计。
+`MEMORY_DREAM_MAX_MODEL_CALLS_PER_RUN`（默认 48），沉淀和整理共用簇名额
+`MEMORY_DREAM_MAX_CLUSTERS_PER_RUN`（默认 48），常驻核心集、画像与经历比较另计。
 
-- `DreamHealth.undistilled_episodes`：还没沉淀过的经历数。连续几晚只增不减，说明会话数超过了名额，或同一会话一直失败。
+- `DreamHealth.undistilled_episodes`：还没沉淀过的经历数。连续几晚只增不减，说明新经历超过了当晚上限，或同一会话一直失败。
 - `DreamHealth.unreviewed_facts`：active / 争议、且没有 checkpoint 或 checkpoint 签名已变的事实数。
   需要更快消化时可临时调高上面两个配置几天再改回，请求也相应变多。
 - 日志 `memory_dream_distill_dropped` 只有运行、簇、序号与原因：`subject_did_not_say_it` 是引用里没有本人的话，

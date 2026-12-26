@@ -305,6 +305,34 @@ class DreamService:
             organize_planned=False,
         )
 
+    async def plan_leftover_episodes(self, run: DreamRun) -> bool:
+        """One more request for each conversation with unread episodes; False if none is due.
+
+        A conversation whose episodes are still those of an earlier request of this night
+        failed there; it waits for the next night.
+        """
+
+        if run.organize_planned:
+            return False
+        tried = await self._repository.cluster_keys(run.public_id)
+        leftover = tuple(
+            (cluster, facts)
+            for facts in await self._repository.pending_episodes()
+            if (cluster := self._distill_cluster(facts))[0] not in tried
+        )[: self._settings.memory_dream_max_clusters_per_run - run.statistics.distill_clusters]
+        if not leftover:
+            return False
+        episodes = tuple(fact for _cluster, facts in leftover for fact in facts)
+        return await self._repository.add_distill_clusters(
+            run.public_id,
+            prepare_clusters_from_facts(
+                tuple(cluster for cluster, _facts in leftover),
+                episodes,
+                person_roots=await self._repository.person_roots(episodes),
+                step=DreamStep.DISTILL,
+            ),
+        )
+
     async def plan_organize(self, run: DreamRun) -> bool:
         """Add the consolidation to a night that is done with its episodes; False if it has it."""
 
@@ -354,7 +382,7 @@ class DreamService:
     def _distill_cluster(
         episodes: tuple[MemoryFact, ...],
     ) -> tuple[str, str, str, str, tuple[int, ...], str]:
-        """The stored form of one conversation's unread episodes."""
+        """The stored form of one conversation's unread episodes; the same ones, the same key."""
 
         conversation = (
             episodes[0].canonical_visibility_person_id or episodes[0].canonical_visibility_space_id

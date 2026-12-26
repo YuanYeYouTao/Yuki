@@ -280,9 +280,9 @@ async def _pending_facts(scene: ResidentScene, count: int) -> list[int]:
     return ids
 
 
-async def test_x09_one_run_plans_twenty_clusters(scene):
-    """Case 9: 20 pending pairs of similar facts, default settings -> all 20 in one run."""
-    await _pending_facts(scene, 40)
+async def test_x09_one_run_plans_forty_clusters(scene):
+    """Case 9: 40 pending pairs of similar facts, default settings -> all 40 in one run."""
+    await _pending_facts(scene, 80)
     repository, service, worker = await _scheduled_dream(scene, _OrthogonalEmbedding(alike=2))
     scene.dream_responder = _keep_all
     scene.selection_responder = lambda request: json.dumps({"selected": []})
@@ -291,11 +291,11 @@ async def test_x09_one_run_plans_twenty_clusters(scene):
     await worker._drain_active()
     finished = await repository.get_run(run.public_id)
 
-    assert scene.settings.memory_dream_max_clusters_per_run == 24
-    assert scene.settings.memory_dream_max_model_calls_per_run == 24
-    assert finished.statistics.candidate_clusters >= 20
-    assert finished.completed_clusters == 20
-    assert len(scene.dream_requests) == finished.model_calls == 20 <= 24
+    assert scene.settings.memory_dream_max_clusters_per_run == 48
+    assert scene.settings.memory_dream_max_model_calls_per_run == 48
+    assert finished.statistics.candidate_clusters >= 40
+    assert finished.completed_clusters == 40
+    assert len(scene.dream_requests) == finished.model_calls == 40 <= 48
     # The pending facts are person facts: persons have no core set any more (P4 §4.4),
     # so the group core-set selection step has no due owner and makes no call.
     assert len(scene.selection_requests) == 0
@@ -313,8 +313,8 @@ async def test_x09_one_run_plans_twenty_clusters(scene):
 
 
 async def test_x13_backlog_is_visible_and_falls_by_the_reviewed_count(scene):
-    """Case 13: 30 unreviewed pairs; one run reviews 24 of them."""
-    await _pending_facts(scene, 60)
+    """Case 13: 60 unreviewed pairs; one run reviews 48 of them."""
+    await _pending_facts(scene, 120)
     repository, service, worker = await _scheduled_dream(scene, _OrthogonalEmbedding(alike=2))
     scene.dream_responder = _keep_all
     scene.selection_responder = lambda request: json.dumps({"selected": []})
@@ -326,8 +326,8 @@ async def test_x13_backlog_is_visible_and_falls_by_the_reviewed_count(scene):
     after = (await worker.health()).unreviewed_facts
 
     reviewed = 2 * finished.completed_clusters
-    assert before == 60
-    assert reviewed == 48
+    assert before == 120
+    assert reviewed == 96
     assert after == before - reviewed
     _artifact(
         scene,
