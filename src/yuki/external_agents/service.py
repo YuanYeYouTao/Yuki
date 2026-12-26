@@ -32,6 +32,7 @@ from yuki.external_agents.repository import (
     CatalogSuperseded,
     RetirementSuperseded,
     encode,
+    original_use,
     session_observation,
 )
 from yuki.external_agents.sharing import NEW_INPUT, GrantUse
@@ -1488,6 +1489,7 @@ class ExternalAgentService:
             session_id=target.session_id,
             native_execution_id=None,
             lease=None,
+            use=original_use(target),
         )
         # Target first, then this receipt: see `_settle` for the restart argument.
         await self._detached(target)
@@ -1810,6 +1812,7 @@ class ExternalAgentService:
                 session_id=session_id,
                 native_execution_id=execution if isinstance(execution, str) else None,
                 lease=None,
+                use=original_use(release),
             )
         except ExternalAgentArgumentError as exc:
             # A previous holder or a different event may have already
@@ -1981,6 +1984,7 @@ class ExternalAgentService:
                 session_id=row.session_id,
                 native_execution_id=None,
                 lease=None,
+                use=original_use(row),
             )
             if created:
                 self._background(
