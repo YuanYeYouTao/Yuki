@@ -34,6 +34,10 @@ S15 loss of authority while checking the new model is ignored when saving.
 S16 selecting a search connection edits the chat model, loses the old choice or sends
     a request; an unknown destination is saved; changing the model of an existing embedding
     connection discloses or changes the endpoint or is called effective before restart.
+S17 a waiting Work wakes on the new route, loses its original fallback or repeats an
+    earlier tool after a switch and restart, or ordinary chat inherits the old route.
+S18 a removed or edited profile is resurrected from a checkpoint or the change of
+    route goes unexplained when the previous provider contract is gone.
 
 Reproduce: ``uv run pytest -q tests/integration/test_yuki_model_switch_e2e.py``.
 """
@@ -42,14 +46,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 import tomllib
 from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 from tests.support.manage_scene import MEMBER, ManageScene, chat_answer, refusal
 
 from yuki.model_runtime.health import model_fallback_facts
+from yuki.runtime.work_schema_v1 import work
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "test-results" / "yuki-model-switch-e2e.json"
@@ -404,3 +411,59 @@ async def test_search_and_embedding_use_their_existing_connections(database, tmp
         assert "127.0.0.1" not in str([selected, current, edited, live])
         assert not scene.probes
         RESULTS["S16_search_vector"] = {"search": selected["change"], "embedding": edited["change"]}
+
+
+@pytest.mark.parametrize("case", ["hot", "restart", "missing", "edited"])
+async def test_waiting_work_keeps_its_model_order(database, tmp_path, case, caplog):
+    """A different chat switches the head and clears the fallbacks before the timer fires."""
+    async with ManageScene(
+        database,
+        tmp_path,
+        names=("main", "second", "third"),
+        overrides={"runtime_work_enabled": True},
+    ) as scene:
+        await scene.admin("model fallback third")
+        assert _routing(scene) == ("main", ["third"])
+        await scene.say(
+            "先确认收到，一小时后再继续",
+            [("manage_task", {"action": "start", "goal": "定时提醒"})],
+            [("send", {"text": "收到"})],
+            [("wait", {"for": [{"seconds": 3600}]})],
+            user=MEMBER,
+        )
+        async with database.read_session() as reader:
+            original = (await reader.execute(select(work))).one()
+        assert original.state == "waiting_external"
+        assert sum("收到" in str(args.get("message")) for _, args in scene.bot.calls) == 1
+        await scene.admin("model use second")
+        await scene.admin("model fallback none")
+        assert _routing(scene) == ("second", [])
+        if case != "hot":
+            await scene.close()
+            document = scene.profiles.read_text()
+            if case == "missing":
+                scene.profiles.write_text(document.replace("[profiles.third]", "[profiles.other]"))
+            elif case == "edited":
+                scene.profiles.write_text(document.replace("main-model", "another-model"))
+            await scene.start()
+        await scene.say("在吗")
+        assert scene.chats[-1]["model"] == "second-model"
+        before = len(scene.chats)
+        posted = len(scene.bot.calls)
+        scene.models["main-model"] = lambda _: refusal(404, "The model does not exist")
+        scene.batches = [[("manage_task", {"action": "finish"})]]
+        assert await scene.app.work_scheduler._waits.deliver_due(time.time() + 7200) == 1
+        await scene.app.work_scheduler.drain_once()
+        order = [req["model"] for req in scene.chats[before:]]
+        if case in {"missing", "edited"}:
+            assert order == ["second-model"]
+            assert "work_model_route_changed" in caplog.text and case in caplog.text
+        else:
+            assert order == ["main-model", "third-model"]
+        assert not any("收到" in str(args.get("message")) for _, args in scene.bot.calls[posted:])
+        async with database.read_session() as reader:
+            final = (await reader.execute(select(work).where(work.c.id == original.id))).one()
+        assert final.state == "completed" and final.model_requests > original.model_requests
+        await scene.say("接下来呢")
+        assert scene.chats[-1]["model"] == "second-model"
+        RESULTS[f"S17_S18_{case}"] = {"work": order, "new_chat": "second-model"}

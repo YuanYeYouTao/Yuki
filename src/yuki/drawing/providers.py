@@ -7,6 +7,7 @@ unknown: several vendors bill a finished picture even when nobody received it.
 from __future__ import annotations
 
 import base64
+import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -116,6 +117,7 @@ class Drawing:
     tokens: dict[str, int]
     # The vendor named pictures it could not draw beside the ones it did.
     missing: int = 0
+    reported_cost: float | None = None
 
 
 def request_model(connection: ImageConnection, *, editing: bool) -> str:
@@ -328,6 +330,11 @@ async def request_drawing(
         raise DrawFailure("no_image") from exc
     if not pictures:
         raise DrawFailure("no_image")
+    usage = payload.get("usageMetadata" if gemini else "usage")
+    cost = usage.get("cost") if isinstance(usage, dict) else None
     return Drawing(
-        tuple(pictures), _tokens(payload.get("usageMetadata" if gemini else "usage")), missing
+        tuple(pictures),
+        _tokens(usage),
+        missing,
+        cost if cost is not None and type(cost) in {float, int} and math.isfinite(cost) else None,
     )

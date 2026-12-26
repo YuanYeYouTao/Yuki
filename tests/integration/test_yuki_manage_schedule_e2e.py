@@ -12,7 +12,12 @@ T2  the creator lost the superuser role before the run and the change is still m
 T3  a member's automation makes a global change;
 T4  an automation of SELF, or a subtask of a person's automation, changes something;
 T5  an irreversible command runs, or asks for confirmation, from an automation;
-T6  the same occurrence delivered again repeats a change that was undone meanwhile.
+T6  the same occurrence delivered again repeats a change that was undone meanwhile;
+T7  scheduling a cancellation, an agent stop or a device revocation actually applies it;
+T8  running those commands on a real message now needs an extra confirmation;
+T9  an automatic one-shot effect, a write needing message evidence, or a skill change gets
+    through to the handler or asks for confirmation; a scheduled read is blocked;
+T10 an undo reaches a message-only inverse, or a reversible configuration undo stops working.
 
 Reproduce: ``uv run pytest -q tests/integration/test_yuki_manage_schedule_e2e.py``.
 """
@@ -180,3 +185,136 @@ async def test_a_members_schedule_changes_nothing_global(scene):
     assert refused["error"] == "superuser_required" and str(before) in opened["output"]
     assert await _value(scene) == before
     RESULTS["T3_member"] = {"error": refused["error"]}
+
+
+async def test_automatic_cancellation_stop_and_revocation_require_the_person(scene):
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from sqlalchemy import select
+
+    from yuki.client_api.db_models import ClientDeviceModel
+    from yuki.external_agents.db_models import AgentInstanceModel
+    from yuki.persistence.models import ChatEventModel
+    from yuki.runtime.work_schema_v1 import work
+    from yuki.runtime.work_source import MessageWorkSource
+
+    device, instance, identity = (str(uuid4()) for _ in range(3))
+    now = datetime.now(UTC)
+    async with scene.database.immediate_session() as writer:
+        writer.add(
+            ClientDeviceModel(
+                id=device,
+                person_id=scene.owner,
+                token_hash="x" * 64,
+                purpose="connector",
+                label="配对电脑",
+                created_at=now,
+            )
+        )
+        await writer.flush()
+        writer.add(
+            AgentInstanceModel(
+                id=instance,
+                device_id=device,
+                local_id="local",
+                catalog_json=json.dumps(
+                    {"label": "本地助手", "driver": "codex", "status": "ready"}
+                ),
+            )
+        )
+    (share,) = await scene.say("分享", [f"share grant {instance} {scene.member} 编程"])
+    event = (await scene.rows(ChatEventModel))[0]
+    source = MessageWorkSource.of(event, generation=1, is_superuser=True)
+    async with scene.database.immediate_session() as writer:
+        await writer.execute(
+            work.insert().values(
+                id=identity,
+                conversation_id=event.canonical_conversation_id,
+                generation=1,
+                source_key=f"fixture:{identity}",
+                source_json=source.with_work(identity).encode(),
+                goal="整理文档",
+                state="suspended",
+                created=now.timestamp(),
+                updated=now.timestamp(),
+            )
+        )
+
+    async def state():
+        async with scene.database.read_session() as reader:
+            task = await reader.scalar(select(work.c.state).where(work.c.id == identity))
+            return task, (await reader.get(ClientDeviceModel, device)).revoked_at is not None
+
+    commands = [f"work cancel {identity}", f"share stop {share['id']}", f"device revoke {device}"]
+    await _scheduled(scene, "稍后停止工作和撤销配对")
+    refused = await _run(scene, *commands)
+    assert len(refused) == 3 and all(
+        item.get("error") == "own_message_required" for item in refused
+    ), refused
+    assert await state() == ("suspended", False)
+    assert not [row for row in await scene.audits() if row.capability == "confirmation"]
+    cancelled, stopped = await scene.say("现在停止", commands[:2])
+    assert cancelled["success"] and stopped["stopped"] == []
+    assert "revoked" in await scene.admin(commands[-1])
+    assert await state() == ("cancelled", True)
+    RESULTS["T7_T8"] = {
+        "worker": [item["error"] for item in refused],
+        "person": {"work": "cancelled", "device": "revoked", "stop": stopped["stopped"]},
+    }
+
+
+async def test_automatic_effects_use_the_same_source_rule_across_domains(scene, recorded):
+    calls, again = recorded
+    await _scheduled(scene, "一会儿看看状态")
+    (opened,) = await _run(scene, "status")
+    assert "版本" in opened["output"]
+    runtime = calls[-1][1]
+    commands = [
+        "work resume unknown",
+        "plugin retry 7",
+        "person create 示例",
+        "operation retry dream:unknown",
+        "operation cancel dream:unknown",
+        "memory add 记住一条",
+        "preference set language english",
+        "memory merge 1 2",
+        "memory embedding purge-old",
+        "memory self-reflection run",
+        "memory dream cancel unknown",
+        "secret delete TEST_TOKEN",
+        "skill edit 周报 1\n内容",
+        "skill delete 周报",
+        "session new",
+        "session compact",
+        "session stop",
+        "automation cancel 2",
+        "automation run 2",
+        "delegation stop unknown",
+        "environment snapshot",
+        "environment restore unknown",
+    ]
+    results = {}
+    for index, command in enumerate(commands):
+        result = await again(command, runtime, str(index))
+        assert result.error_code == "own_message_required", (command, result.error_code)
+        results[command.splitlines()[0].split(" unknown")[0]] = result.error_code
+    assert not [row for row in await scene.audits() if row.capability == "confirmation"]
+    detail = await scene.admin("help work cancel")
+    assert "本人" in detail and "定时" in detail and "确认后" not in detail
+    RESULTS["T9"] = {"forbidden": results, "read": True, "help": detail}
+
+
+async def test_scheduled_undo_checks_the_origin_of_the_inverse(scene):
+    before = await _value(scene)
+    await scene.say("改下阈值并记住我喜欢喝茶", [f"config set {KEY} 7", "memory add 我喜欢喝茶"])
+    (items,) = await scene.say("改过什么", ["changes"])
+    rows = items["output"].splitlines()
+    config = next(line.split()[0] for line in rows if KEY in line)
+    memory = next(line.split()[0] for line in rows if "喜欢喝茶" in line)
+    await _scheduled(scene, "把刚才的修改撤回")
+    blocked, undone = await _run(scene, f"undo {memory}", f"undo {config}")
+    assert blocked.get("error") == "own_message_required"
+    assert KEY in undone["output"] and await _value(scene) == before
+    assert "喜欢喝茶" in await scene.admin("memory list")
+    RESULTS["T10"] = {"memory": blocked["error"], "config": "restored"}

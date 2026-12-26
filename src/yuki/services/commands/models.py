@@ -371,7 +371,7 @@ class ModelCommands:
         if not after["fallbacks"]:
             lines.append("现在没有兜底，主模型出错时无法回答。用 model fallback 加一个。")
         lines.append(
-            "新对话立即生效，正在进行的任务继续用原来的模型。"
+            "新对话立即生效，正在进行的任务沿用原模型和备用顺序，除非原模型配置已删除或变更。"
             if result.effective_state["status"] == "applied"
             else "已保存，需要重启 Bot 后生效。"
         )

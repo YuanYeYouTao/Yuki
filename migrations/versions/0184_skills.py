@@ -1,4 +1,4 @@
-"""Skills: how a kind of work is done, every version of it, and the published directory (#958)."""
+"""Skills and the published directory (#958), memory write-time index (#955), reported drawing cost (#956)."""
 
 import sqlalchemy as sa
 from alembic import op
@@ -10,6 +10,13 @@ depends_on = None
 
 
 def upgrade() -> None:
+    op.add_column("model_invocations", sa.Column("route_head_id", sa.String(64), nullable=True))
+    op.add_column("model_invocations", sa.Column("reported_cost", sa.Float(), nullable=True))
+    op.create_index(
+        "ix_memory_fact_state_events_written",
+        "memory_fact_state_events",
+        ["action", "created_at", "fact_id"],
+    )
     op.create_table(
         "skills",
         sa.Column("id", sa.Integer, primary_key=True, autoincrement=True),
@@ -81,6 +88,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.drop_column("model_invocations", "route_head_id")
+    op.drop_column("model_invocations", "reported_cost")
+    op.drop_index("ix_memory_fact_state_events_written", table_name="memory_fact_state_events")
     op.drop_table("skill_installs")
     op.drop_table("skill_directories")
     op.drop_table("skill_versions")

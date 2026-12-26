@@ -116,6 +116,11 @@ class AdminChatCommands:
     def admit(parsed: Parsed, caller: Caller) -> None:
         """Who may use the command is declared once, in the catalog; domains check again."""
         command, name = parsed.command, written(parsed.family, parsed.command, "")
+        if command.requires_message and caller.actor.trigger_event_id is None:
+            raise CommandRefused(
+                "own_message_required",
+                f"“{name}”只限{WHO_MAY[command.who]}，需本人当轮发消息要求，定时任务不能执行。",
+            )
         if command.who != "everyone" and caller.principal is None:
             raise CommandRefused(
                 "own_message_required",

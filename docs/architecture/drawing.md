@@ -2,6 +2,8 @@
 
 `draw` 用供应商的图片接口画一张图，或照参考图改图。声明在 [drawing/tools.py](../../src/yuki/drawing/tools.py)，不随配置变化；所有能和 Yuki 说话的人都可以用，没有次数限制。GIF 和 SVG 不在范围内。
 
+配置[百炼工作空间](https://help.aliyun.com/zh/model-studio/qwen-image-generation-and-editing-api-reference)时，沿用该工作空间的兼容接口地址。已有密钥不会为了画图被发到另一个域名。用量报告分供应商累加对方返回的 `usage.cost`，例如 [OpenRouter 的 credits](https://openrouter.ai/docs/cookbook/administration/usage-accounting)。没返回的费用标为未知，不按模型名称推算金额。
+
 ## 用哪个连接
 
 [image_routes.py](../../src/yuki/model_runtime/image_routes.py) 每次调用时按当前模型配置决定：

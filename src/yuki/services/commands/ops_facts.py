@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import shutil
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
@@ -41,9 +42,17 @@ class Totals:
     paired: int = 0
     cached: int = 0
     unknown: int = 0
+    drawing_cost: dict[str, Decimal] = field(default_factory=dict)
+    unpriced: int = 0
 
     def include(self, call: Call, moved: bool) -> None:
         self.calls += 1
+        if call.task == ModelTask.IMAGE_GENERATION and call.physical_request_count:
+            if call.reported_cost is None:
+                self.unpriced += 1
+            else:
+                before = self.drawing_cost.get(call.provider, Decimal(0))
+                self.drawing_cost[call.provider] = before + Decimal(str(call.reported_cost))
         self.failed += not call.success
         self.moved += moved
         self.prompt += call.prompt_tokens or 0
@@ -59,6 +68,11 @@ class Totals:
             f"请求 {self.calls} 次，失败 {self.failed} 次，转到备用 {self.moved} 次，"
             f"输入 {self.prompt}，输出 {self.output}，缓存命中 {cache}"
             + (f"，{self.unknown} 次用量不全" if self.unknown else "")
+            + "".join(
+                f"，{provider} 画图费用 {value:f}（供应商计费单位）"
+                for provider, value in self.drawing_cost.items()
+            )
+            + (f"，画图 {self.unpriced} 次未报费用" if self.unpriced else "")
         )
 
 

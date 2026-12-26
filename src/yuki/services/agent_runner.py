@@ -52,6 +52,7 @@ from yuki.runtime.effect_outcomes import (
 from yuki.runtime.execution_receipts import ExecutionReceipts, current_receipts
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_control import READ_ONLY_CONTROLS, WORK_CONTROL_NAMES, WorkControl
+from yuki.runtime.work_journal import WorkJournal
 from yuki.runtime.work_repository import WorkCapacityError
 from yuki.runtime.work_source import WorkSource
 from yuki.services.context_boundary import ContextBoundaryReader
@@ -242,6 +243,11 @@ class AgentRunner:
         self._native_tools = NativeToolBinder()
         self.main_contract = main_contract
 
+    async def pin_models(self, control: WorkControl | None) -> AbstractContextManager[None]:
+        if control is not None and control.model_route is None:
+            control.model_route = await WorkJournal.model_route(control)
+        return self._models.pin(task=self._task, control=control)
+
     def work_contract(
         self,
         runtime: RuntimeConfigSnapshot,
@@ -311,7 +317,7 @@ class AgentRunner:
     ) -> AgentRunResult:
         with (
             web_model_task(self._task),
-            self._models.pin(),
+            await self.pin_models(runtime.work_control),
             tools.pin_web_provider() if tools is not None else nullcontext(),
         ):
             async with trace_span(

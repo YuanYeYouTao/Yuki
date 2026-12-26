@@ -17,8 +17,8 @@ K4  (6)(8) the reply to a new skill does not name the similar ones already there
     second skill gets the same name (also in other letter case, also a retired one);
 K5  (7) an edit made from an old version overwrites a newer one;
 K6  an edit loses the old text, or a rollback removes a version instead of adding one;
-K7  a line longer than the limit is cut silently, or a line break in "when to use" makes
-    a second line in the directory;
+K7  a valid Agent Skills description is rejected, a longer one is cut silently, or a line
+    break in "when to use" makes a second line in the directory;
 K8  (12) a password or token reaches the store, the audit, a receipt or the log;
 K9  the same call delivered twice makes two versions;
 K10 a change does not say from, to, when it takes effect and how to undo it;
@@ -66,6 +66,8 @@ K32 Dream's existing callers (no keyword arguments) stop publishing skills.
 K33 An independent body limit refuses an otherwise valid SKILL.md, or the preview is shortened.
 K34 The fixed yuki tool changes with skill count or omits review, privacy or learning criteria.
     Compare actual loopback request structures, measure 0/10/30 skills and emit both sections.
+K35 An abbreviated tool response leaves the owner without the complete SKILL.md at the
+    gateway, the review misses its source or confirmation, or export rewrites the body.
 
 Reproduce: ``uv run pytest -q tests/integration/test_skills_e2e.py``.
 """
@@ -74,6 +76,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -82,7 +85,8 @@ import httpx
 import pytest
 import yaml
 from sqlalchemy import func, select
-from tests.support.manage_scene import MEMBER, ManageScene
+from tests.support.manage_scene import MEMBER, OWNER, ManageScene, tool_calls
+from tests.support.one_api_vendor import chat_answer
 from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.support.person_merge import merge_persons
 
@@ -258,23 +262,26 @@ async def test_a_similar_skill_is_named_and_a_name_is_used_once(scene):
     RESULTS["K4_similar"] = {"saved": alike["output"], "same_name": same["message"]}
 
 
-async def test_the_line_of_a_skill_has_a_fixed_length(scene):
-    long, broken, empty, blank = await scene.say(
+async def test_the_skill_description_matches_the_file_format(scene):
+    purpose = "很" * 1024
+    valid, long, broken, empty, blank = await scene.say(
         "记下",
         [
-            f"skill new 长的 {'很' * 61}\n正文",
+            f"skill new 详细 {purpose}\n正文",
+            f"skill new 超标 {purpose}多\n正文",
             "skill new 两 段名字 用法\n正文",
             "skill new 没正文 要用的时候",
             "skill new 没用法\n正文",
         ],
     )
-    assert "61" in long["message"] and "60" in long["message"]  # K7: told, not cut
+    assert purpose in valid["output"]
+    assert "1025" in long["message"] and "1024" in long["message"]
     assert "两" in broken["output"] and "「段名字 用法」" in broken["output"]
     assert await texts(scene, "两") == [(1, "段名字 用法", "正文")]
     assert empty["ok"] is False and "用法：skill new" in empty["message"]
     assert blank["ok"] is False
-    assert await _count(scene) == 1
-    RESULTS["K7_line_limit"] = {"too_long": long["message"]}
+    assert await _count(scene) == 2
+    RESULTS["K7_description"] = {"accepted": len(purpose), "too_long": long["message"]}
 
 
 async def _count(scene: ManageScene) -> int:
@@ -862,10 +869,10 @@ async def test_install_does_not_truncate_or_admit_a_secret_or_malformed_file(sce
         public_file["document"] = document
         (denied,) = await scene.say("安装", [command])
         assert not denied["ok"] and "not-for-the-model" not in str(denied)
-    long = "很" * 64
+    long = "很" * 1025
     public_file["document"] = REMOTE.replace("写每周总结时", long)
     (too_long,) = await scene.say("安装", [command])
-    assert not too_long["ok"] and long in too_long["message"]
+    assert not too_long["ok"] and "1024" in too_long["message"]
     assert not await _count(scene)
     (first,) = await scene.say("写短一点", [command + " 每周总结"])
     assert "每周总结" in first["affects"]
@@ -878,6 +885,22 @@ async def test_install_does_not_truncate_or_admit_a_secret_or_malformed_file(sce
     assert await _count(scene) == 1
     assert "替换旧版" not in str(await texts(scene, "weekly"))
     RESULTS["K28_description"] = {"saved": "每周总结", "duplicates": 0}
+
+
+async def test_full_description_survives_install_publication_and_export(scene, public_file):
+    first, last = "周报" * 200, "整理日历" * 155 + "时使用"
+    purpose = f"{first} {last}"
+    assert len(purpose) == 1024
+    public_file["document"] = REMOTE.replace(">\n  写每周总结时", f"|-\n  {first}\n  {last}")
+    (preview,) = await scene.say("装上这个", [f"skill install {GITHUB}"])
+    assert purpose in preview["affects"]
+    await scene.say(f"确认 {preview['confirm']}")
+    await dream(scene, "night-1")
+    lines = directory(await system(scene))
+    assert f"- weekly「{purpose}」" in lines and "本周日历" not in "".join(lines)
+    (exported,) = await scene.say("把技能发给我", ["skill export weekly"])
+    assert yaml.safe_load(exported["output"].split("---\n", 2)[1])["description"] == purpose
+    RESULTS["K28_full_description"] = {"characters": len(purpose), "directory_lines": 1}
 
 
 async def test_delete_is_bound_to_the_reviewed_version(scene):
@@ -938,3 +961,78 @@ async def test_a_full_markdown_document_can_be_reviewed_and_exported(scene, publ
         "body_characters": len(body),
         "body_sha256": hashlib.sha256(body.encode()).hexdigest(),
     }
+
+
+async def test_owner_receives_review_and_export_as_files(database, tmp_path, public_file):
+    """Check bytes handed to QQ, including what never fit into the model's tool result."""
+    document = (
+        REMOTE.replace("# 每周总结", "    保留首行的代码缩进\n\n# 每周总结")
+        + "    每周的详细说明。\n" * 500
+        + "全文到这里结束。\n\n"
+    )
+    public_file["document"] = document
+    overrides = {
+        "social_gateway_transfer_directory": "/transfer",
+        "tooling_result_token_budget": 800,
+    }
+    async with ManageScene(database, tmp_path, overrides=overrides) as app:
+        received, captions = [], []
+        call_api = app.bot.call_api
+
+        async def receive(action, **params):
+            if action == "send_private_msg":
+                for part in params["message"]:
+                    if part["type"] == "file":
+                        data = part["data"]
+                        path = tmp_path / "transfer" / Path(data["file"]).name
+                        received.append((params["user_id"], data["name"], path.read_bytes()))
+                    if part["type"] == "text" and params["user_id"] == OWNER:
+                        captions.append(part["data"]["text"])
+            return await call_api(action, **params)
+
+        app.bot.call_api = receive
+
+        async def request(command):
+            # The model only passes the returned send arguments on. It never copies Markdown.
+            calls = 0
+
+            def model(body):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    return tool_calls(("yuki", {"command": command}), prefix=f"ask-{command}")
+                if calls == 2:
+                    result = json.loads(body["messages"][-1]["content"])
+                    send = result.get("data", result).get("action", {}).get("send")
+                    if send:
+                        return tool_calls(("send", send), prefix=f"send-{command}")
+                return chat_answer("好了")
+
+            app.models["main-model"] = model
+            replies = await app.say(command)
+            assert replies[0]["truncated"]
+            assert len(replies) == 2 and replies[1]["status"] == "succeeded", replies
+
+        await request(f"skill install {GITHUB}")
+        assert received == [(OWNER, "SKILL.md", document.encode())]
+        assert not await _count(app)
+        notice = "\n".join(captions)
+        match = re.search(r"确认 (\d+)", notice)
+        assert GITHUB in notice and match is not None
+        public_file["document"] = REMOTE.replace("本周", "已变更")
+        await app.say(match[0])
+        await request("skill export weekly")
+        assert len(received) == 2 and received[1][:2] == (OWNER, "SKILL.md")
+        _, header, body = received[1][2].decode().split("---\n", 2)
+        assert yaml.safe_load(header) == {"name": "weekly", "description": "写每周总结时"}
+        assert body == document.split("---\n", 2)[-1]
+        assert public_file["requests"] == [RAW]
+        RESULTS["K35_private_delivery"] = {
+            "source": GITHUB,
+            "preview_and_export_truncated_for_model": True,
+            "private_files": [
+                {"name": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+                for _, name, data in received
+            ],
+            "same_body": True,
+        }

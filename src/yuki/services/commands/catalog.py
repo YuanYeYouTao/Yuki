@@ -15,7 +15,8 @@ Adding a family:
 3. ``who`` is ``everyone`` only for reads that hold nobody's private data; ``self`` when it
    concerns the asking person (the handler refuses other people's data to a non-superuser
    with ``others_refused()``); otherwise ``superuser``. ``changes`` marks a write,
-   ``private`` a result for private chats only.
+   ``private`` a result for private chats only. Mark a one-off effect or a write
+   requiring this message as evidence ``message_only``: a schedule cannot request it.
 4. A change goes through ``prepare_chat_command`` or an existing idempotent operation keyed
    by ``caller.actor.call_id``, and answers with from, to, effect and undo (``changed()``).
 5. ``irreversible`` needs ``impact=`` in ``attach``: a text saying what would be affected.
@@ -152,7 +153,7 @@ PLUGIN = Family(
     (
         Command("list", "已发现的插件和状态", who="everyone"),
         Command("show", "一个插件的状态、权限和诊断", "<插件 ID>", "douyin", who="everyone"),
-        Command("discover", "重新扫描插件目录", changes=True),
+        Command("discover", "重新扫描插件目录", changes=True, message_only=True),
         Command("observe", "插件提供的运行记录", "<插件 ID> [游标]", "douyin", private=True),
         Command(
             "outbox", "未发出的通知和状态未知的通知", "<插件 ID> [游标]", "douyin", private=True
@@ -164,6 +165,7 @@ PLUGIN = Family(
             "12",
             changes=True,
             private=True,
+            message_only=True,
         ),
         Command(
             "approve",
@@ -203,8 +205,8 @@ WORK = Family(
             private=True,
         ),
         Command("show", "一个任务的详情", "<任务 ID>", _RUN, who="self", private=True),
-        Command("cancel", "取消任意任务", "<任务 ID>", _RUN, changes=True),
-        Command("resume", "恢复暂停的任务", "<任务 ID>", _RUN, changes=True),
+        Command("cancel", "取消任意任务", "<任务 ID>", _RUN, changes=True, message_only=True),
+        Command("resume", "恢复暂停的任务", "<任务 ID>", _RUN, changes=True, message_only=True),
     ),
     ("任务", "取消", "恢复"),
 )
@@ -248,7 +250,7 @@ PERSON = Family(
             who="self",
             private=True,
         ),
-        Command("create", "新建人物", "[名称]", "新朋友", changes=True),
+        Command("create", "新建人物", "[名称]", "新朋友", changes=True, message_only=True),
         Command("rename", "改名", "<Person ID> <新名称>", f"{_UUID} 小明", changes=True),
         Command("enable", "启用", "<Person ID>", _UUID, changes=True),
         Command("disable", "停用，停用后不再回应这个人", "<Person ID>", _UUID, changes=True),
@@ -363,14 +365,41 @@ MEMORY = Family(
             who="self",
             private=True,
         ),
-        Command("add", "记下一条", "<内容>", "喜欢喝茶", _OWN_MEMORY, "self", True),
-        Command("update", "改写内容", "<记忆 ID> <内容>", "12 喜欢喝咖啡", "", "self", True),
         Command(
-            "correct", "改正，保留原条历史", "<记忆 ID> <内容>", "12 住在海边", "", "self", True
+            "add", "记下一条", "<内容>", "喜欢喝茶", _OWN_MEMORY, "self", True, message_only=True
         ),
-        Command("invalidate", "作废，仍可恢复", "<记忆 ID> [原因]", "12", "", "self", True),
-        Command("restore", "恢复作废的", "<记忆 ID>", "12", "", "self", True),
-        Command("delete", "删除一条", "<记忆 ID>", "12", "", "self", True),
+        Command(
+            "update",
+            "改写内容",
+            "<记忆 ID> <内容>",
+            "12 喜欢喝咖啡",
+            "",
+            "self",
+            True,
+            message_only=True,
+        ),
+        Command(
+            "correct",
+            "改正，保留原条历史",
+            "<记忆 ID> <内容>",
+            "12 住在海边",
+            "",
+            "self",
+            True,
+            message_only=True,
+        ),
+        Command(
+            "invalidate",
+            "作废，仍可恢复",
+            "<记忆 ID> [原因]",
+            "12",
+            "",
+            "self",
+            True,
+            message_only=True,
+        ),
+        Command("restore", "恢复作废的", "<记忆 ID>", "12", "", "self", True, message_only=True),
+        Command("delete", "删除一条", "<记忆 ID>", "12", "", "self", True, message_only=True),
         Command("show", "一条的内容和状态", "<记忆 ID>", "12", "", "self", False, True),
         Command("explain", "为什么记下", "<记忆 ID>", "12", "", "self", False, True),
         Command("evidence", "依据哪些消息", "<记忆 ID>", "12", "", "self", False, True),
@@ -385,8 +414,17 @@ MEMORY = Family(
             f"person {_UUID} 喝茶",
             private=True,
         ),
-        Command("merge", "合并两条", "<来源 ID> <目标 ID>", "12 13", changes=True),
-        Command("resolve", "解决矛盾，保留第一条", "<保留 ID> <作废 ID…>", "12 13", changes=True),
+        Command(
+            "merge", "合并两条", "<来源 ID> <目标 ID>", "12 13", changes=True, message_only=True
+        ),
+        Command(
+            "resolve",
+            "解决矛盾，保留第一条",
+            "<保留 ID> <作废 ID…>",
+            "12 13",
+            changes=True,
+            message_only=True,
+        ),
         Command(
             "profile show",
             "查看人物画像",
@@ -464,21 +502,28 @@ MEMORY = Family(
         ),
         Command("doctor", "一致性检查", who="everyone"),
         Command("index status", "全文索引是否完整", who="everyone"),
-        Command("index rebuild", "重建全文索引", changes=True),
+        Command("index rebuild", "重建全文索引", changes=True, message_only=True),
         Command("embedding status", "向量覆盖和排队", who="everyone"),
         Command("embedding doctor", "向量服务试连"),
-        Command("embedding retry", "重试失败的", changes=True),
-        Command("embedding rebuild", "全部重新排队，会产生费用", changes=True),
-        Command("embedding purge-old", "清理旧向量", changes=True),
+        Command("embedding retry", "重试失败的", changes=True, message_only=True),
+        Command("embedding rebuild", "全部重新排队，会产生费用", changes=True, message_only=True),
+        Command("embedding purge-old", "清理旧向量", changes=True, message_only=True),
         Command("maintenance status", "维护是否在运行", who="everyone"),
-        Command("maintenance run", "立即维护一次", changes=True),
+        Command("maintenance run", "立即维护一次", changes=True, message_only=True),
         Command("self-reflection status", "上次结果", "[运行编号] [页码]", ""),
-        Command("self-reflection run", "立即整理一次，会产生费用", changes=True),
-        Command("self-reflection retry", "重试失败的批次", "<批次>", "12", changes=True),
+        Command("self-reflection run", "立即整理一次，会产生费用", changes=True, message_only=True),
+        Command(
+            "self-reflection retry",
+            "重试失败的批次",
+            "<批次>",
+            "12",
+            changes=True,
+            message_only=True,
+        ),
         Command("dream list", "所有整理任务"),
         Command("dream status", "一次任务的进度", "<任务 ID>", _RUN),
         Command("dream show", "处理了哪些记忆", "<任务 ID> [页码]", _RUN),
-        Command("dream plan", "只做计划，不写记忆", changes=True),
+        Command("dream plan", "只做计划，不写记忆", changes=True, message_only=True),
         Command(
             "dream preview",
             "预览一组的改写，会产生费用",
@@ -486,17 +531,21 @@ MEMORY = Family(
             f"{_RUN} 1",
             changes=True,
             private=True,
+            message_only=True,
         ),
-        Command("dream start", "开始，会产生费用", "<任务 ID>", _RUN, changes=True),
-        Command("dream cancel", "取消", "<任务 ID>", _RUN, changes=True),
-        Command("dream resume", "继续", "<任务 ID>", _RUN, changes=True),
-        Command("dream retry", "重试失败的组", "<任务 ID>", _RUN, changes=True),
+        Command(
+            "dream start", "开始，会产生费用", "<任务 ID>", _RUN, changes=True, message_only=True
+        ),
+        Command("dream cancel", "取消", "<任务 ID>", _RUN, changes=True, message_only=True),
+        Command("dream resume", "继续", "<任务 ID>", _RUN, changes=True, message_only=True),
+        Command("dream retry", "重试失败的组", "<任务 ID>", _RUN, changes=True, message_only=True),
         Command(
             "dream rollback",
             "撤回一次任务或一步",
             "<run|operation> <ID>",
             f"run {_RUN}",
             changes=True,
+            message_only=True,
         ),
     ),
     ("记忆", "忘记", "记错", "梦"),
@@ -515,8 +564,19 @@ PREFERENCE = Family(
     "交互偏好：怎么称呼、怎么说话",
     (
         Command("list", "自己的偏好", "[user <Person ID>]", "", _OWN_MEMORY, "self", False, True),
-        Command("set", "设置一项", "<键> <值>", "language 中文", _OWN_MEMORY, "self", True),
-        Command("delete", "删除一项", "<键>", "language", _OWN_MEMORY, "self", True),
+        Command(
+            "set",
+            "设置一项",
+            "<键> <值>",
+            "language 中文",
+            _OWN_MEMORY,
+            "self",
+            True,
+            message_only=True,
+        ),
+        Command(
+            "delete", "删除一项", "<键>", "language", _OWN_MEMORY, "self", True, message_only=True
+        ),
     ),
     ("偏好", "称呼", "语气"),
 )
@@ -554,6 +614,7 @@ OPERATION = Family(
             f"dream:{_RUN}",
             "操作编号见 operation show。普通管理回执没有可重放的任务。",
             changes=True,
+            message_only=True,
         ),
         Command(
             "cancel",
@@ -562,6 +623,7 @@ OPERATION = Family(
             f"dream:{_RUN}",
             "已完成的组保持原结果。",
             changes=True,
+            message_only=True,
         ),
     ),
     ("回执",),
@@ -573,7 +635,14 @@ SECRET = Family(
     (
         Command("list", "只列名称和最近使用时间", who="self", private=True),
         Command(
-            "delete", "删除本人密钥", "<名称>", "DEMO_TOKEN", who="self", private=True, changes=True
+            "delete",
+            "删除本人密钥",
+            "<名称>",
+            "DEMO_TOKEN",
+            who="self",
+            private=True,
+            changes=True,
+            message_only=True,
         ),
     ),
     ("密钥", "令牌", "环境变量"),
@@ -740,6 +809,8 @@ def command_help(owner: Family, command: Command) -> str:
         lines.append("结果含私人内容，只在私聊里返回。")
     if command.irreversible:
         lines.append("不能撤回：第一次只说明影响，本人在下一条消息里确认后才执行。")
+    elif command.message_only:
+        lines.append("需本人当轮发消息要求，定时任务不能执行。")
     return "\n".join(lines)
 
 

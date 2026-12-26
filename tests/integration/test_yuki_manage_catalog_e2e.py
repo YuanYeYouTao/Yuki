@@ -23,11 +23,13 @@ import json
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from tests.support.manage_scene import MEMBER, ManageScene
 
 from yuki.admin.config_registry import CATEGORY_NAMES
 from yuki.services.commands.catalog import FAMILIES, help_text, parse, written
+from yuki.web.page_extractor import DirectPageExtractor
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "test-results" / "yuki-manage-catalog-e2e.json"
@@ -101,8 +103,26 @@ async def test_registrations_and_handlers_match(scene):
         assert parsed.command is command, command.name
 
 
-async def test_every_example_runs(scene):
+async def test_every_example_runs(scene, monkeypatch):
     """Refusals name the missing object; none is a usage error or a raw exception."""
+    # Keep the model on loopback. Neither the release nor the sample SKILL.md needs a live host.
+    send = httpx.AsyncClient.send
+
+    async def public(*args):
+        return ["93.184.216.34"]
+
+    async def local(client, request, **kwargs):
+        if request.url.host == "127.0.0.1":
+            return await send(client, request, **kwargs)
+        if request.url.host == "api.github.com":
+            return httpx.Response(200, json={"tag_name": "v0.0.1"}, request=request)
+        assert request.extensions["original_url"] == "https://example.org/weekly/SKILL.md"
+        return httpx.Response(
+            200, text="---\nname: weekly\ndescription: 每周总结\n---\n整理日历。", request=request
+        )
+
+    monkeypatch.setattr(DirectPageExtractor, "_resolve_host", public)
+    monkeypatch.setattr(httpx.AsyncClient, "send", local)
     answers = {}
     for owner, command in COMMANDS:
         line = written(owner, command, command.example)

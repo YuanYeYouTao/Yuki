@@ -626,6 +626,7 @@ class ApplicationContainer:
             self.skill_directory,
             settings.memory_dream_timezone,
             settings.web,
+            store,
         )
         commands.attach(SKILL, skills.run, impact=skills.impact, entries=skills.entries)
         self.canonical_ingress = CanonicalIngressResolver(
@@ -744,6 +745,7 @@ class ApplicationContainer:
         self._cleanup_task: asyncio.Task[None] | None = None
         self._cleanup_last_error: str | None = None
         self.watchdog = self._build_watchdog()
+        self.models.fallback_event = self.watchdog.check_requested
         self._register_lifecycle()
 
     async def _promote_semantic_event(

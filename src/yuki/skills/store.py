@@ -17,10 +17,9 @@ from yuki.identity.person_identity import person_family_condition, person_root_i
 from yuki.persistence.database import Database
 from yuki.skills.db_models import SkillModel, SkillVersionModel
 
-# One directory line is at most these two together, so no skill ever changes another line.
-# The name limit is the one of the open SKILL.md format.
+# The name and description fields of the Agent Skills format.
 MAX_NAME = 64
-MAX_PURPOSE = 60
+MAX_PURPOSE = 1024
 _NAME = re.compile(rf"[\w-]{{1,{MAX_NAME}}}")
 
 

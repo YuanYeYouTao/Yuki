@@ -46,8 +46,8 @@ _MODEL_CODES = frozenset({"model_not_found", "1211"})
 
 
 def _names_missing_model(status: int, body: object) -> bool:
-    if status != 400 or not isinstance(body, dict):
-        return status == 404
+    if status not in {400, 404} or not isinstance(body, dict):
+        return False
     error = body.get("error")
     code, message = (
         (error.get("code"), error.get("message"))

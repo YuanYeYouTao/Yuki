@@ -515,6 +515,8 @@ class WorkControl:
     deferred_failure: WorkRecoveryDeferred | None = None
     # Exact recovery chosen by context preparation; the next session restore takes it.
     protocol_recovery_preparation: ProtocolRecoveryPreparation | None = None
+    # The journal binds only profile IDs and the revision of their provider contract.
+    model_route: dict[str, Any] | None = None
     tools_started: int = 0
     handoff_work_id: str | None = None
     admission_calls: tuple[ToolCall, ...] = ()

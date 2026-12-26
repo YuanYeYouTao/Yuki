@@ -905,6 +905,7 @@ class MemoryFactStateEventModel(Base):
             name="ck_memory_fact_state_events_action",
         ),
         Index("ix_memory_fact_state_events_fact_created", "fact_id", "created_at"),
+        Index("ix_memory_fact_state_events_written", "action", "created_at", "fact_id"),
         Index("ix_memory_fact_state_events_source_event", "source_event_id"),
         {"sqlite_autoincrement": True},
     )

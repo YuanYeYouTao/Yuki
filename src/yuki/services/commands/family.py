@@ -30,6 +30,13 @@ class Command:
     private: bool = False
     # Runs only after the person confirms in a later message of their own.
     irreversible: bool = False
+    # A one-off action, or a write for which the current message is the evidence.
+    # A direct request suffices; unlike irreversible, this alone never asks twice.
+    message_only: bool = False
+
+    @property
+    def requires_message(self) -> bool:
+        return self.message_only or self.irreversible
 
 
 @dataclass(frozen=True, slots=True)

@@ -50,9 +50,12 @@ ChatGPT 订阅路线只收文字、图片和文件，不要给它声明 `video_i
 `config/model_profiles.toml` 的迁移步骤见[运维说明](../operations/model-profile-path-migration.md)。
 指定的模型文件缺失会阻止启动；配置必须是完整 v3 TOML。环境变量仍可由
 `base_url_env/model_env/api_key_env` 显式引用，不再提供无 TOML 路由回退。
-管理 API 热应用成功后，新任务使用新配置；已经开始的模型请求固定原连接，
-持久 Work 的下次激活因 Profile revision 变化显式开启新链，保留原 Work ID、预算和执行证据，
-不重跑已完成的工具效果。
+热应用成功后，新任务使用新配置，已经开始的模型请求固定原连接。Work 的 journal 在协议清单
+里保存本次主模型与备用 Profile 的名称顺序和原合同修订摘要，不保存连接参数或密钥。仅切换
+主模型或重排备用时，等待后唤醒和重启恢复仍沿原顺序，连接和额度取当前配置。旧日志没有保存
+顺序时使用当前路由。原 Profile 缺失或协议合同已改变时，日志 `work_model_route_changed` 标明
+`missing` 或 `edited`，按[恢复合同](#私有状态与恢复)处理，保留原 Work ID、预算和执行证据，
+不重跑已完成的工具效果。必须精确恢复的 Provider 暂停仍等待原合同恢复。
 Gemini、Claude 原生协议的连接品牌名只作展示；修订按实际原生参数预设计算，改名不改变
 原请求合同或续接归属。endpoint、model、密钥引用、headers、显式 wire 等真实配置变化仍
 参与修订；Chat 的供应商参数预设影响实际请求，继续参与修订。
@@ -523,7 +526,7 @@ revision 与没有备用链时相同。Admin 快照回传 `fallbacks`，Desktop 
 空链在保存时不写 `[fallbacks]` 段；本功能之前的代码会拒绝含该段的文件，回滚代码前须先删掉该段。
 `[oauth_accounts]` 与 Profile 的 `oauth_account`、`credit_rates` 同理。
 看门狗对配了链的用途读最近一次成功调用：落在备用上时报告 `component:model_fallback:<task>:<profile>`，
-链首再次成功即清除，不设时间窗。
+主聊天明确报模型不存在或鉴权失败后由备用接手，立即唤醒原看门狗检查，仍按现有通知间隔和回执处理。每次调用记录当时的链首，其他链首的成功不能证明当前主模型出现故障。链首再次成功即清除，不设时间窗。
 
 ## 用量与 HTTP 请求口径
 

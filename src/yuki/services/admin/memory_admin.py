@@ -6,6 +6,7 @@ import json
 import time
 from dataclasses import dataclass
 from datetime import date, datetime
+from functools import partial
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -280,9 +281,11 @@ class MemoryAdminService:
                 )
             elif not await self._is_superuser(actor, session=session):
                 raise PermissionError("只有超级管理员能查看所有人的记忆。")
-            rows = await session.execute(
-                written_memories(zone=zone, limit=limit, person_id=target, day=day, before=before)
-            )
+            page = partial(written_memories, zone=zone, person_id=target, before=before)
+            rows = list(await session.execute(page(day=day, limit=limit)))
+            # Only a short, unfiltered page needs to look for legacy facts without a date.
+            if day is None and len(rows) < limit:
+                rows.extend(await session.execute(page(undated=True, limit=limit - len(rows))))
             return [
                 (fact, stored_utc(at).astimezone(zone) if at else None, reason, person, space)
                 for fact, at, reason, person, space in rows

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from tempfile import TemporaryFile
 from urllib.parse import urlsplit
+from uuid import NAMESPACE_URL, uuid5
 
 import yaml
 
@@ -16,6 +18,7 @@ from yuki.vision.models import MediaReference
 from yuki.web.base import WebSearchError, normalize_public_url
 from yuki.web.bridge_state import BridgeState
 from yuki.web.page_extractor import DirectPageExtractor
+from yuki.workspace.store import WorkspaceStore
 
 # A GitHub folder or a file in the web UI. A raw URL needs no rewriting.
 _GITHUB = re.compile(r"/([^/]+/[^/]+)(?:/(tree|blob)/(.+))?")
@@ -89,7 +92,8 @@ async def download(url: str, settings: WebSettings) -> Package:
     if not parts or not parts[2].strip():
         raise ValueError("SKILL.md 应包含由 --- 分隔的 YAML 和 Markdown 正文。")
     name, purpose = _header(parts[1])
-    return Package(source, text, name, purpose, parts[2].strip())
+    # Export supplies one final newline. Markdown indentation and blank lines are content.
+    return Package(source, text, name, purpose, parts[2].removesuffix("\n"))
 
 
 def export(name: str, purpose: str, body: str) -> str:
@@ -100,3 +104,13 @@ def export(name: str, purpose: str, body: str) -> str:
         {"name": name, "description": purpose}, allow_unicode=True, sort_keys=False
     )
     return f"---\n{header}---\n{body}\n"
+
+
+def snapshot(store: WorkspaceStore, source: str, text: str) -> str:
+    """Freeze the exact UTF-8 file for send, without a writable sandbox copy."""
+    identity = str(uuid5(NAMESPACE_URL, source))
+    with TemporaryFile() as stream:
+        stream.write(text.encode())
+        stream.flush()
+        store.snapshot(stream.fileno(), "SKILL.md", artifact_id=identity, source_key=source)
+    return identity

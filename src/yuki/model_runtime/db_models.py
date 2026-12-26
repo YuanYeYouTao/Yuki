@@ -40,6 +40,9 @@ class ModelInvocationModel(Base):
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     model: Mapped[str] = mapped_column(String(256), nullable=False)
     success: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # The head in force for this request, including a Work pinned across a hot reload.
+    route_head_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reported_cost: Mapped[float | None] = mapped_column(Float, nullable=True)
     prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     total_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)

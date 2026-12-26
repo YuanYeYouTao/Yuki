@@ -81,7 +81,7 @@ class InjectedModelExecutor:
     def search_mode(self, task: ModelTask) -> ModelSearchMode | None:
         return None
 
-    def pin(self) -> AbstractContextManager[None]:
+    def pin(self, **_options: object) -> AbstractContextManager[None]:
         return nullcontext()
 
     def foreground_activity(self) -> AbstractAsyncContextManager[None]:

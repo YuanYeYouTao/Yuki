@@ -768,3 +768,65 @@ async def test_auxiliary_key_only_draws_at_its_own_provider(database, tmp_path, 
     save(f"auxiliary-{role}", {"outcomes": facts})
     assert facts == ["no_image_model", "no_image_model", ["blue"]]
     assert len(image_requests(vendor)) == 1
+
+
+async def test_drawing_billing_is_only_the_amount_reported(database, tmp_path, monkeypatch):
+    """D21. Credits are lost, charged twice, or displayed as zero when unreported."""
+    answers = iter((drawn(picture(BLUE), usage={"cost": 0.012345}), drawn(picture(BLUE))))
+    with OneApiVendor({"/images/generations": lambda _body: next(answers)}) as vendor:
+        async with drawing_scene(
+            database, tmp_path, monkeypatch, {"main": profile(vendor.base_url, "openrouter")}
+        ) as scene:
+            for call in ("one", "one", "two"):
+                assert (await scene.draw({"prompt": "海"}, call))["seen"] == ["blue"]
+            summary = await scene.app.management_facts.usage("today")
+        assert len(image_requests(vendor)) == 2
+    save("reported-cost", {"usage": summary})
+    assert "0.012345" in summary and "1 次未报费用" in summary
+
+
+async def test_empty_api_key_does_not_preempt_other_vendors(database, tmp_path, monkeypatch):
+    """D22. Auto-detection tries a keyless connection before a usable one."""
+    with OneApiVendor({"/images/generations": lambda _body: drawn(picture(BLUE))}) as vendor:
+        async with drawing_scene(
+            database,
+            tmp_path,
+            monkeypatch,
+            {
+                "main": profile(vendor.base_url, "openai", api_key_env=""),
+                "other": profile(vendor.base_url, "xai"),
+            },
+        ) as scene:
+            outcome = await scene.draw({"prompt": "天空"})
+        (request,) = image_requests(vendor)
+    save("configured-only", {"model": request["body"]["model"]})
+    assert outcome["seen"] == ["blue"] and request["body"]["model"].startswith("grok-")
+
+
+async def test_workspace_endpoint_keeps_the_configured_host(database, tmp_path, monkeypatch):
+    """D23. A custom Qwen workspace endpoint is skipped or rewritten to the public host."""
+    import httpx
+
+    workspace = "fixture.cn-beijing.maas.aliyuncs.com"
+    addresses = []
+    send = httpx.AsyncClient.send
+    with OneApiVendor({"/images/generations": lambda _body: drawn(picture(BLUE))}) as vendor:
+
+        async def loopback(client, request, **kwargs):
+            if request.url.host == workspace:
+                addresses.append(str(request.url))
+                request.url = httpx.URL(vendor.base_url + "/images/generations")
+            return await send(client, request, **kwargs)
+
+        monkeypatch.setattr(httpx.AsyncClient, "send", loopback)
+        base = f"https://{workspace}/compatible-mode/v1"
+        async with drawing_scene(
+            database,
+            tmp_path,
+            monkeypatch,
+            {"main": profile(base, "openai_compatible")},
+            started=False,
+        ) as scene:
+            result = await scene.draw({"prompt": "天空"})
+    save("qwen-workspace", {"addresses": addresses})
+    assert result.get("seen") == ["blue"] and addresses == [base + "/images/generations"]

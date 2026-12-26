@@ -37,11 +37,6 @@ def request_id(caller: Caller) -> str:
     return actor.call_id or stable_call_id("admin", actor.trigger_event_id)
 
 
-def own_message(caller: Caller) -> None:
-    if caller.actor.trigger_event_id is None:
-        raise CommandRefused("own_message_required", "这项操作不能撤回，需本人发消息要求。")
-
-
 def schedule_actor(caller: Caller) -> ToolActor:
     actor = caller.actor
     return ToolActor(
@@ -159,8 +154,6 @@ class RuntimeCommands:
             if len(runs) > PAGE:
                 lines.append(f"下一页：{caller.prefix}automation history {number} {page + 1}")
             return "\n".join(lines) or "没有执行记录。"
-        if action in {"run", "cancel"}:
-            own_message(caller)
         changed = await service.transition_status(
             number,
             "run_now" if action == "run" else action,
@@ -240,7 +233,6 @@ class RuntimeCommands:
             return "\n".join(lines) or "没有正在执行的委派。"
         if not argument:
             raise UsageProblem()
-        own_message(caller)
         key = request_id(caller)
         async with self.app.database.immediate_session() as writer:
             if not await person_is_superuser(writer, person):
@@ -325,7 +317,6 @@ class RuntimeCommands:
 
     async def environment(self, caller: Caller, action: str, argument: str) -> str:
         if action in {"snapshot", "restore"}:
-            own_message(caller)
             args = {
                 "actor": {"person_id": caller.person.principal_id.text},
                 "snapshot_id" if action == "restore" else "note": argument,

@@ -36,9 +36,18 @@ class ImageRoute:
     fallback: bool
 
 
+def _qwen_workspace(address: str) -> bool:
+    url = urlsplit(address)
+    return (url.hostname or "").endswith(".maas.aliyuncs.com") and url.path.rstrip(
+        "/"
+    ) == "/compatible-mode/v1"
+
+
 def _vendor(profile: ModelProfile) -> ProviderPreset | None:
     """The address decides before the name: setup stores every vendor as a custom one."""
     address = profile.base_url.rstrip("/")
+    if _qwen_workspace(address):
+        return next(item for item in PROVIDER_PRESETS if item.provider == "qwen")
     return next(
         (item for item in PROVIDER_PRESETS if address and item.default_base_url == address), None
     ) or next(
@@ -49,7 +58,11 @@ def _vendor(profile: ModelProfile) -> ProviderPreset | None:
 def _connection(
     profile: ModelProfile, pool: ModelClientPool, *, routed: bool
 ) -> ImageConnection | None:
-    if profile.oauth_account or not pool.configured(profile):
+    if (
+        profile.oauth_account
+        or (not routed and not pool.api_key_for(profile))
+        or not pool.configured(profile)
+    ):
         return None  # OpenAI refuses pictures for a ChatGPT plan account.
     vendor = _vendor(profile)
     defaults = vendor.image_defaults if vendor is not None else None
@@ -93,11 +106,16 @@ def _auxiliary_profiles(catalog: ModelProfileCatalog) -> list[ModelProfile]:
             if not drawing or not drawing.model or not address:
                 continue
             embedding = vendor.embedding_defaults
-            if address != vendor.default_base_url and not (
-                name == "embedding"
-                and embedding
-                and address == embedding.base_url
-                and urlsplit(address).netloc == urlsplit(vendor.default_base_url).netloc
+            workspace = vendor.provider == "qwen" and _qwen_workspace(address)
+            if (
+                not workspace
+                and address != vendor.default_base_url
+                and not (
+                    name == "embedding"
+                    and embedding
+                    and address == embedding.base_url
+                    and urlsplit(address).netloc == urlsplit(vendor.default_base_url).netloc
+                )
             ):
                 continue
             profiles.append(
@@ -105,7 +123,7 @@ def _auxiliary_profiles(catalog: ModelProfileCatalog) -> list[ModelProfile]:
                     id=f"image.{name}",
                     provider=vendor.provider,
                     protocol=ModelProtocol(vendor.protocol),
-                    base_url=vendor.default_base_url,
+                    base_url=address if workspace else vendor.default_base_url,
                     api_key_env=connection.api_key_env,
                     model=drawing.model,
                     timeout_seconds=IMAGE_TIMEOUT_SECONDS,

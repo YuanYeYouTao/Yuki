@@ -57,6 +57,8 @@ class Confirmable:
 
     description: str
     line: str
+    document: str = ""
+    artifact_id: str = ""
 
 
 class Confirmations:
@@ -112,13 +114,22 @@ class Confirmations:
             return row.id
 
 
-def asked_view(line: str, affects: str, number: int) -> dict[str, object]:
-    return {
+def asked_view(impact: Confirmable, number: int) -> dict[str, object]:
+    view: dict[str, object] = {
         "status": "confirmation_required",
-        "command": line,
-        "affects": affects,
+        "command": impact.line,
+        "affects": "\n\n".join(filter(None, (impact.description, impact.document))),
         "undo": "不能撤回",
         "confirm": str(number),
         "next": f"还没有执行。把影响告诉对方，请对方单独回复“确认 {number}”；"
         "收到后由 Bot 直接执行并答复，不用再调用。",
     }
+    if impact.artifact_id:
+        # The first field in a paged result still delivers the full original via send.
+        view["action"] = {
+            "send": {
+                "file": {"artifact_id": impact.artifact_id},
+                "text": f"{impact.description}\n核对附件全文后，如同意请单独回复“确认 {number}”。",
+            }
+        }
+    return view

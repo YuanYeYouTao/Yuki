@@ -36,7 +36,8 @@ A18 a refusal does not say who may use the command;
 A19 “今天记了什么” is answered by the date of the source message instead of the date the
     memory was written, omits time, kind, subject or origin, shows a replaced memory, reads
     other people's without ``all``, or shows ``all`` in a group; the page is unbounded or
-    its query scans the whole table;
+    its query scans the whole table, or pagination loses tied writes, older writes with
+    larger fact IDs or legacy facts with no creation record;
 
 Confirmation of irreversible commands:
 
@@ -372,10 +373,9 @@ async def test_memory_list_answers_what_was_written_today(scene):
         ],
     )
     lines = everything["output"].splitlines()
-    assert ["猫" in line for line in lines[:3]] == [False, True, False]
-    assert "以前住在山里" in lines[0], lines  # Ordered by when it was written into the store.
-    assert f"{today:%m-%d}" in lines[1] and "[事实]" in lines[1] and "Dream" in lines[1]
-    assert "按要求记下" in lines[2] and "跑步" not in everything["output"]
+    assert "猫" in lines[0] and "以前住在山里" in lines[2], lines
+    assert f"{today:%m-%d}" in lines[0] and "[事实]" in lines[0] and "Dream" in lines[0]
+    assert "按要求记下" in lines[1] and "跑步" not in everything["output"]
     assert "猫" in one_day["output"] and "山里" not in one_day["output"]
     assert "山里" in older["output"] and "猫" not in older["output"]
     assert "跑步" in everyone["output"] and "test-1001" in everyone["output"]
@@ -386,7 +386,62 @@ async def test_memory_list_answers_what_was_written_today(scene):
     )
     assert grouped["error"] == "private_chat_required"
     assert foreign["error"] == "superuser_required"
-    RESULTS["A19_written_today"] = {"line": lines[1].split(". ", 1)[1].split(" ", 2)[2]}
+    RESULTS["A19_written_today"] = {"line": lines[0].split(". ", 1)[1].split(" ", 2)[2]}
+
+
+async def test_memory_list_follows_write_time_across_pages(scene):
+    """The next page can include a larger fact ID, and undated facts come last."""
+    written = datetime(2026, 12, 24, 10, tzinfo=UTC)
+    async with scene.database.immediate_session() as session:
+        await session.execute(
+            insert(MemoryFactModel),
+            [
+                {
+                    "id": number,
+                    "scope_type": "person",
+                    "kind": "fact",
+                    "memory_key": f"page-{number}",
+                    "category": "life",
+                    "content": f"记录 {number}",
+                    "normalized_content": f"记录 {number}",
+                    "source_type": "automatic",
+                    "authority": "self_report",
+                    "canonical_subject_person_id": scene.member if number == 42 else scene.owner,
+                    "created_at": written,
+                    "updated_at": written,
+                    "last_confirmed_at": written,
+                }
+                for number in range(1, 43)
+            ],
+        )
+        await session.execute(
+            insert(MemoryFactStateEventModel),
+            [
+                {
+                    "fact_id": number,
+                    "action": "created",
+                    "reason_code": "memory_dream_distill",
+                    "created_at": written if number <= 21 else written - timedelta(days=1),
+                }
+                for number in range(1, 23)
+            ],
+        )
+    pages = []
+    for command in ("memory list", "memory list 2026-12-24"):
+        (page,) = await scene.say("查看记忆", [command])
+        entries = []
+        while True:
+            body, more, command = page["output"].partition("下一页：")
+            entries.extend(body.splitlines())
+            if not more:
+                break
+            assert len(entries) <= 41
+            (page,) = await scene.say("下一页", [command])
+        pages.append([int(line.partition(".")[0]) for line in entries])
+        assert sum("写入时间未知" in line for line in entries) == (19 if len(pages) == 1 else 0)
+    dated = list(range(21, 0, -1))
+    assert pages == [[*dated, 22, *range(41, 22, -1)], dated]
+    RESULTS["A19_pages"] = {"all_dates": len(pages[0]), "same_time": len(pages[1])}
 
 
 async def test_memory_list_reads_one_page_through_indexes(scene):
@@ -437,8 +492,10 @@ async def test_memory_list_reads_one_page_through_indexes(scene):
             plans[name] = [row[3] for row in plan]
     for name, steps in plans.items():
         scans = [step for step in steps if step.startswith("SCAN") and "memory_facts" in step]
-        # Without a person the page walks the primary key downwards and stops when full.
-        assert scans == [] or (name == "all" and "TEMP B-TREE" not in " ".join(steps)), plans
+        assert not scans, plans
+        if name == "all":
+            assert "TEMP B-TREE" not in " ".join(steps), plans
+            assert any("SEARCH memory_fact_state_events" in step for step in steps), plans
     (first, second) = await scene.say("记忆", ["memory list", "memory list before 100"])
     assert first["output"].count("第 ") == 20 and "memory list before" in first["output"]
     assert second["output"].count("第 ") == 20

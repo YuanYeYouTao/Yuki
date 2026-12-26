@@ -1246,6 +1246,7 @@ class WorkSession:
                         publication=publication,
                         source_guard=self.source_guard,
                         source_actor_person_id=self.control.source.actor_person_id,
+                        model_route=self.control.model_route,
                         metadata={
                             **pending_metadata,
                             "sequence": self.sequence,

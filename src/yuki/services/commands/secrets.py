@@ -48,8 +48,6 @@ class SecretCommands:
                 lines = [f"{key}  最近使用 {when}" for key, when in names.items()]
                 return "\n".join(lines) or "没有密钥。"
             if action == "delete" and argument:
-                if caller.actor.trigger_event_id is None:
-                    raise CommandRefused("own_message_required", "删除密钥需要本人发消息。")
                 if await self.store.remove(person, argument):
                     return "密钥已删除，后续命令不能再用。需要时请重新设置。"
                 return "没有这个名称的密钥。"

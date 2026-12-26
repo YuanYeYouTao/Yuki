@@ -37,6 +37,7 @@ SKILL = Family(
             "主人教的对所有人通用；别人教的先只在对方私聊里列出，等主人批准。",
             who="self",
             changes=True,
+            message_only=True,
         ),
         Command(
             "edit",
@@ -46,6 +47,7 @@ SKILL = Family(
             "只改“什么时候用”就不写正文，只改正文就不写“什么时候用”。旧版一直保留。",
             who="self",
             changes=True,
+            message_only=True,
         ),
         Command("history", "每一版的时间和用途", "<名称>", "写周报", who="everyone"),
         Command(
@@ -55,16 +57,36 @@ SKILL = Family(
             "写周报 1",
             who="self",
             changes=True,
+            message_only=True,
         ),
-        Command("retire", "退役：不再列出，仍能搜到和读", "<名称>", "写周报", "", "self", True),
-        Command("restore", "让退役的回到目录", "<名称>", "写周报", "", "self", True),
-        Command("pin", "固定在目录里；off 取消", "<名称> [off]", "写周报", changes=True),
+        Command(
+            "retire",
+            "退役：不再列出，仍能搜到和读",
+            "<名称>",
+            "写周报",
+            "",
+            "self",
+            True,
+            message_only=True,
+        ),
+        Command(
+            "restore", "让退役的回到目录", "<名称>", "写周报", "", "self", True, message_only=True
+        ),
+        Command(
+            "pin",
+            "固定在目录里；off 取消",
+            "<名称> [off]",
+            "写周报",
+            changes=True,
+            message_only=True,
+        ),
         Command(
             "approve",
             "让别人教的对所有人通用；off 改回只给教的人用",
             "<名称> [off]",
             "写周报",
             changes=True,
+            message_only=True,
         ),
         Command(
             "install",

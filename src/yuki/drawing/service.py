@@ -255,6 +255,7 @@ class DrawingService:
                         connection,
                         model=model,
                         tokens=drawing.tokens if drawing is not None else {},
+                        reported_cost=drawing.reported_cost if drawing is not None else None,
                         latency_seconds=time.perf_counter() - started,
                         error_category=failure.category if failure is not None else None,
                         sent=failure is None or failure.code != "provider_unreachable",

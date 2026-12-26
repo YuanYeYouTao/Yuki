@@ -42,7 +42,8 @@ MANAGEMENT_TOOL = ChatTool(
         "help <领域> 看命令，help <领域> <命令> 看参数和例子；manual 看你有哪些功能和自己的架构。"
         "被问到你能做什么、现在怎么样时先查再答。\n"
         "技能是你记下的做事方法：对方要求记下、你被纠正后新做法成功、同一类事第二次做时，"
-        "用 skill new 记；有相近的就改旧的。不写密钥或私聊内容。安装前向对方展示来源和全文。\n"
+        "用 skill new 记；有相近的就改旧的。不写密钥或私聊内容。安装前向对方展示来源和全文。"
+        "预览和导出用结果里的 action.send 参数调用 send 发送文件。\n"
         "修改只按对方本人发来的消息执行，做完把“从什么改到什么、是否生效、怎么撤回”告诉对方。"
         "结果要求确认时，把影响和确认方法告诉对方就行，对方回复后由 Bot 执行。"
     ),
@@ -155,13 +156,9 @@ class ManagementTool:
 
     async def ask(self, parsed: Parsed, caller: Caller) -> dict[str, object]:
         """Ask once per original event and reviewed command, for either entry point."""
-        if caller.actor.trigger_event_id is None:
-            raise CommandRefused(
-                "own_message_required", "不能撤回的操作不在定时任务里执行，要本人自己发消息要求。"
-            )
         impact = await self.commands.impact(parsed, caller)
         number = await self._confirmations.ask(caller.actor, impact.line)
-        return asked_view(impact.line, impact.description, number)
+        return asked_view(impact, number)
 
     async def requested(self, message: InboundMessage) -> tuple[int, str] | None:
         """The irreversible command this very message agrees to, before any model reads it."""

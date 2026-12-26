@@ -34,6 +34,7 @@ SHARE = Family(
             _RESOURCE,
             changes=True,
             private=True,
+            message_only=True,
         ),
     ),
     ("授权", "分享", "借用 Agent"),
@@ -62,7 +63,15 @@ DEVICE = Family(
         Command(
             "list", "查看我的设备，管理员可指定人物", "[Person ID]", "", who="self", private=True
         ),
-        Command("revoke", "撤销这台设备的配对", "<设备 ID>", _RESOURCE, changes=True, private=True),
+        Command(
+            "revoke",
+            "撤销这台设备的配对",
+            "<设备 ID>",
+            _RESOURCE,
+            changes=True,
+            private=True,
+            message_only=True,
+        ),
     ),
     ("连接器", "设备", "撤销配对"),
 )

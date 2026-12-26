@@ -42,4 +42,5 @@ keywords: 技能, 教你, 学会, 记成技能, 以后都这样做, 做法, 流�
 - 用 `yuki("skill history 周报")` 看版本，`yuki("skill rollback 周报 1")` 把第一版的内容另存为最新版。
 - 用 `yuki("skill retire 周报")` 退役，`yuki("skill restore 周报")` 恢复，`yuki("skill pin 周报")` 置顶，`yuki("skill delete 周报")` 删除全部版本。
 - 私聊里用 `yuki("skill list pending")` 看待批准的技能，`yuki("skill approve 周报")` 让大家都能用。
-- 用 `yuki("skill install <公开链接>")` 预览 SKILL.md 或 GitHub 目录，确认后安装刚才看到的那份。只装文本，不装脚本或附件。用 `yuki("skill export 周报")` 导出 SKILL.md 正文和用途。
+- 用 `yuki("skill install <公开链接>")` 预览 SKILL.md 或 GitHub 目录。核对文件全文和来源后，单独回复“确认 编号”安装刚才看到的那份。只装文本，不装脚本或附件。
+- 用 `yuki("skill export 周报")` 导出含名称、用途和正文的 SKILL.md。预览和导出时用结果里的 `action.send` 参数调用 `send` 发送完整文件。

@@ -428,8 +428,6 @@ class ChangeCommands:
             return f"preference delete {other}{target.memory_key}"
 
     async def _undo_memory(self, caller: Caller, row: Mutation) -> str:
-        if caller.actor.trigger_event_id is None:
-            raise CommandRefused("own_message_required", "撤回记忆或偏好需要本人发消息。")
         fact_id = row.new_fact_id or row.old_fact_id
         if not fact_id or row.applied_operation not in {
             "create",

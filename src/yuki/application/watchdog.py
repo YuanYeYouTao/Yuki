@@ -125,6 +125,7 @@ class Watchdog:
         self._components = components
         self._device_online = device_online
         self._clock = clock
+        self.check_requested = asyncio.Event()
         self._first_seen: dict[str, float] = {}
         self._absent_since: dict[tuple[str, str], float] = {}
         self._present: set[str] = set()
@@ -175,7 +176,11 @@ class Watchdog:
             except Exception as exc:  # noqa: BLE001
                 self._last_error = type(exc).__name__
                 logger.warning("watchdog_check_failed category=%s", self._last_error)
-            await asyncio.sleep(interval)
+            try:
+                await asyncio.wait_for(self.check_requested.wait(), timeout=interval)
+            except TimeoutError:
+                pass
+            self.check_requested.clear()
 
     def status(self) -> dict[str, object]:
         """In-memory facts only (public ``/healthz``: no IDs, no queries)."""

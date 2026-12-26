@@ -77,6 +77,8 @@ class ModelInvocationRepository:
         cached_prompt_tokens: int | None,
         latency_seconds: float,
         error_category: str | None,
+        reported_cost: float | None = None,
+        route_head_id: str | None = None,
         cache_creation_input_tokens: int | None = None,
         cache_creation_5m_input_tokens: int | None = None,
         cache_creation_1h_input_tokens: int | None = None,
@@ -98,6 +100,8 @@ class ModelInvocationRepository:
             provider=provider,
             model=model,
             success=success,
+            reported_cost=reported_cost,
+            route_head_id=route_head_id,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
@@ -312,10 +316,10 @@ class ModelInvocationRepository:
             {key: combined(groups) for key, groups in by_profile.items()},
         )
 
-    async def latest_success_profile(self, task: ModelTask) -> str | None:
+    async def latest_success_profile(self, task: ModelTask, head: str) -> str | None:
         """The task's latest successful profile, via ``ix_model_invocations_task_created``."""
         statement = (
-            select(ModelInvocationModel.profile_id)
+            select(ModelInvocationModel.profile_id, ModelInvocationModel.route_head_id)
             .where(
                 ModelInvocationModel.task == task.value,
                 ModelInvocationModel.success.is_(True),
@@ -324,8 +328,8 @@ class ModelInvocationRepository:
             .limit(1)
         )
         async with self._database.read_session() as session:
-            profile_id: str | None = await session.scalar(statement)
-        return profile_id
+            latest = (await session.execute(statement)).first()
+        return latest.profile_id if latest and latest.route_head_id == head else None
 
     async def token_usage_since(
         self, profile_ids: Sequence[str], since: datetime

@@ -17,7 +17,7 @@ from contextlib import (
 )
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from yuki.domain.messages import (
     ChatMessage,
@@ -69,6 +69,9 @@ from yuki.model_runtime.request_accounting import (
 )
 from yuki.model_runtime.routes import ModelRouter
 from yuki.runtime.work_activation import current_work_control
+
+if TYPE_CHECKING:
+    from yuki.runtime.work_control import WorkControl
 
 logger = logging.getLogger(__name__)
 
@@ -260,7 +263,9 @@ class ModelExecutor(Protocol):
 
     def search_mode(self, task: ModelTask) -> ModelSearchMode | None: ...
 
-    def pin(self) -> AbstractContextManager[None]: ...
+    def pin(
+        self, *, task: ModelTask = ModelTask.CHAT_AGENT, control: WorkControl | None = None
+    ) -> AbstractContextManager[None]: ...
 
     def foreground_activity(self) -> AbstractAsyncContextManager[None]: ...
 
@@ -301,6 +306,7 @@ class TaskModelExecutor:
         self._foreground_turns_active = 0
         self._last_foreground_activity = time.monotonic()
         self._invocations = invocations
+        self.fallback_event: asyncio.Event | None = None
         self.traces = traces
         self._invocation_record_failures = 0
         self._max_concurrency = max_concurrency
@@ -370,13 +376,50 @@ class TaskModelExecutor:
         pinned = self._pinned_runtime.get()
         return (pinned.router, pinned.pool) if pinned is not None else self._active_runtime
 
+    def _work_router(
+        self, router: ModelRouter, task: ModelTask, control: WorkControl
+    ) -> ModelRouter:
+        """Keep the original order only while the same profile contracts still exist."""
+        catalog = router.catalog
+        route = catalog.routes[task]
+        saved = control.model_route
+        if saved:
+            chain = tuple(saved["chain"])
+            missing = [name for name in chain if name not in catalog.profiles]
+            if not missing:
+                selected = router
+                if route.chain != chain:
+                    original = route.model_copy(
+                        update={"profile_id": chain[0], "fallback_profile_ids": chain[1:]}
+                    )
+                    routes = {**catalog.routes, task: original}
+                    selected = ModelRouter(catalog.model_copy(update={"routes": routes}))
+                if self._profile_revision(selected, task) == saved["revision"]:
+                    return selected
+            logger.warning(
+                "work_model_route_changed reason=%s original=%s active=%s",
+                "missing" if missing else "edited",
+                chain,
+                route.chain,
+            )
+        control.model_route = {
+            "chain": route.chain,
+            "revision": self._profile_revision(router, task),
+        }
+        return router
+
     @contextmanager
-    def pin(self) -> Iterator[None]:
+    def pin(
+        self, *, task: ModelTask = ModelTask.CHAT_AGENT, control: WorkControl | None = None
+    ) -> Iterator[None]:
         """Keep one Agent activation on one provider catalog across its requests."""
-        if self._pinned_runtime.get() is not None:
+        router, pool = self._runtime()
+        if control is not None:
+            router = self._work_router(router, task, control)
+        pinned = self._pinned_runtime.get()
+        if pinned is not None and pinned.router is router:
             yield
             return
-        router, pool = self._active_runtime
         lease = _PinnedModelRuntime(router, pool)
         pool_id = id(pool)
         self._pool_lease_counts[pool_id] = self._pool_lease_counts.get(pool_id, 0) + 1
@@ -647,6 +690,7 @@ class TaskModelExecutor:
                     pool,
                     normalized,
                     attempts,
+                    route_head_id=route.profile_id,
                     chained=len(route.chain) > 1,
                     priority=priority,
                     canonical_conversation_id=canonical_conversation_id,
@@ -685,6 +729,12 @@ class TaskModelExecutor:
                     )
                 continue
             hops.append({"profile_id": profile.id, "outcome": "success"})
+            if (
+                task == ModelTask.CHAT_AGENT
+                and isinstance(failure, (LLMModelUnavailableError, LLMAuthenticationError))
+                and self.fallback_event is not None
+            ):
+                self.fallback_event.set()
             return response
         assert failure is not None
         if continuations and len(route.chain) > 1 and isinstance(failure, LLMError):
@@ -762,6 +812,7 @@ class TaskModelExecutor:
         normalized: ChatRequest,
         attempts: ProviderAttemptCounter,
         *,
+        route_head_id: str,
         chained: bool,
         priority: ModelExecutionPriority,
         canonical_conversation_id: str | None,
@@ -864,6 +915,7 @@ class TaskModelExecutor:
                     canonical_conversation_id=canonical_conversation_id,
                     request_kind=request_kind,
                     request_chain_id=normalized.request_chain_id,
+                    route_head_id=route_head_id,
                 )
             raise
         finally:
@@ -929,6 +981,7 @@ class TaskModelExecutor:
                 canonical_conversation_id=canonical_conversation_id,
                 request_kind=request_kind,
                 request_chain_id=normalized.request_chain_id,
+                route_head_id=route_head_id,
             )
         return response
 
@@ -952,6 +1005,7 @@ class TaskModelExecutor:
         *,
         model: str,
         tokens: dict[str, int],
+        reported_cost: float | None,
         latency_seconds: float,
         error_category: str | None,
         sent: bool,
@@ -964,6 +1018,7 @@ class TaskModelExecutor:
             provider=connection.profile.provider,
             model=model,
             success=error_category is None,
+            reported_cost=reported_cost,
             prompt_tokens=tokens.get("prompt_tokens"),
             completion_tokens=tokens.get("completion_tokens"),
             total_tokens=tokens.get("total_tokens"),
@@ -1129,14 +1184,18 @@ class TaskModelExecutor:
         return route.profile_id
 
     def profile_revision(self, task: ModelTask) -> str:
+        return self._profile_revision(self._runtime()[0], task)
+
+    @staticmethod
+    def _profile_revision(router: ModelRouter, task: ModelTask) -> str:
         """Fingerprint routing/serialization settings without exposing configuration.
 
         Covers the whole chain: a changed fallback must not receive a persisted
         continuation of its previous configuration. An empty chain keeps the original
         fingerprint, so enabling nothing splits no existing Work chain.
         """
-        router = self._runtime()[0]
-        route, profile = router.route(task)
+        route = router.catalog.routes[task]
+        profile = router.catalog.profiles[route.profile_id]
         serialized_route = route.model_dump(mode="json", exclude={"fallback_profile_ids"})
         serialized_route["required_capabilities"] = sorted(
             item.value for item in route.required_capabilities
