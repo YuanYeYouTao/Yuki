@@ -8,11 +8,11 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from yuki.admin.authority.command_types import CommandOperation
+from yuki.admin.authority.command_types import CommandOperation, ControlCommandError
 from yuki.admin.authority.commands import ControlCommand, ControlResult
 from yuki.admin.authority.json_types import JsonValue
 from yuki.admin.authority.principal import ControlPrincipal
-from yuki.admin.authority.problems import ProblemCode
+from yuki.admin.authority.problems import Problem, ProblemCode
 from yuki.admin.config_service import ConfigRollbackPreparationChanged, RuntimeConfigService
 from yuki.admin.control_resolution import audit_ref_from_actor
 from yuki.admin.models import AdminActor, ConfigChangeResult
@@ -107,7 +107,7 @@ class ConfigOperations:
                     if result.error_category == "version_conflict"
                     else ProblemCode.VALIDATION_ERROR
                 )
-                raise fail(code)
+                raise ControlCommandError(Problem(code, {"reason": result.detail}))
             rev = result.version or result.change_id or 1
             change: dict[str, JsonValue] = {
                 "key": result.key,
@@ -117,6 +117,8 @@ class ConfigOperations:
                 "version": result.version,
                 "apply_mode": result.apply_mode.value if result.apply_mode else None,
                 "pending_restart": result.pending_restart,
+                "before": result.before,
+                "after": result.after,
             }
             state: dict[str, JsonValue] = {
                 "resource": target,

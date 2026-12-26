@@ -422,7 +422,6 @@ class MemoryAdminService:
         return result
 
     async def index_status(self, actor: AdminActor) -> MemoryIndexHealth:
-        await self._require_superuser(actor)
         return await self._memory_index.health()
 
     async def rebuild_index(self, actor: AdminActor) -> MemoryIndexHealth:
@@ -443,7 +442,6 @@ class MemoryAdminService:
         return health
 
     async def embedding_status(self, actor: AdminActor) -> MemoryEmbeddingHealth:
-        await self._require_superuser(actor)
         if self._memory_embeddings is None:
             raise RuntimeError("memory embedding runtime is unavailable")
         return await self._memory_embeddings.health()
@@ -643,14 +641,12 @@ class MemoryAdminService:
         )
 
     async def consistency_health(self, actor: AdminActor) -> MemoryConsistencyHealth:
-        await self._require_superuser(actor)
         return await self._fact_audit.health()
 
     async def maintenance_status(
         self,
         actor: AdminActor,
     ) -> tuple[bool, MemoryConsistencyHealth]:
-        await self._require_superuser(actor)
         health = await self._fact_audit.health()
         return bool(self._maintenance and self._maintenance.running), health
 
@@ -684,7 +680,6 @@ class MemoryAdminService:
         return await self._self_reflection.control.get(run_id)
 
     async def self_reflection_health(self, actor: AdminActor) -> dict[str, Any] | None:
-        await self._require_superuser(actor)
         if self._self_reflection is None:
             return None
         return (await self._self_reflection.health()).model_dump(mode="json")
@@ -816,6 +811,8 @@ class MemoryAdminService:
             decision_actor_type = MemoryDecisionActorType(actor.decision_actor_type)
         except ValueError:
             decision_actor_type = MemoryDecisionActorType.ADMIN
+        call_id = actor.call_id if isinstance(actor, AdminActor) else None
+        operation_key = f"memory-admin:event:{event.id}" + (f":call:{call_id}" if call_id else "")
         quote_source = event.evidence_content
         preferred_quote = " ".join((new_content or "").split()).strip()
         evidence_quote = (
@@ -825,7 +822,7 @@ class MemoryAdminService:
         )
         effective_key = memory_key
         if operation is MemoryMutationOperation.CREATE and not effective_key:
-            effective_key = f"explicit:{event.id}"
+            effective_key = f"explicit:{event.id}" + (f":{call_id}" if call_id else "")
         request = MemoryMutationRequest(
             operation=operation,
             request_basis=request_basis,
@@ -879,7 +876,7 @@ class MemoryAdminService:
                 operation_id=(
                     actor.operation_id
                     if isinstance(actor, MemoryPreferenceTrigger) and actor.operation_id is not None
-                    else f"memory-admin:event:{event.id}"
+                    else operation_key
                 ),
                 legacy_operation_id=(
                     f"memory-admin:event:{event.id}"

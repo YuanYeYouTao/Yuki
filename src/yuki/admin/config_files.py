@@ -209,6 +209,17 @@ class ConfigFileService:
         async with self._lock:
             return await self._read_snapshot()
 
+    async def saved_catalog(self) -> ModelProfileCatalog:
+        """The validated file as saved, which a running process may not have loaded."""
+        async with self._lock:
+            content = await asyncio.to_thread(_read, self._settings.model_profiles_file.absolute())
+            try:
+                if content is None:
+                    raise ConfigFileError("validation_error")
+                return self._catalog_from(content.decode("utf-8"))
+            except ValueError:
+                raise ConfigFileError("validation_error") from None
+
     async def model_connection(self, profile_id: str) -> tuple[ModelProfile, dict[str, str]]:
         """Read saved connection material for a one-shot check without changing the bundle."""
         async with self._lock:

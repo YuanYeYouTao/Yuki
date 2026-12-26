@@ -23,6 +23,30 @@ from yuki.settings_domains import DomainSettings
 # override passes both, exactly as the same value in the environment does.
 _DECLARATIONS: tuple[type[BaseModel], ...] = (Settings, *DomainSettings.__subclasses__())
 
+# What each category is about, for the one-line directory of ``config list``.
+CATEGORY_NAMES = {
+    "agent": "工具结果长度",
+    "app": "服务地址和端口",
+    "asr": "语音识别",
+    "automation": "定时任务",
+    "context": "上下文和压缩",
+    "conversation": "主动说话和接话",
+    "database": "数据库",
+    "diagnostics": "执行记录保留",
+    "global": "模型并发",
+    "groups": "启动默认群",
+    "memory": "记忆",
+    "plugins": "插件系统",
+    "rate_limit": "频率限制",
+    "reply": "回复节奏和条数",
+    "secret": "密钥（只显示是否已填）",
+    "storage": "协议存储容量",
+    "tooling": "工具并发和结果",
+    "vision": "看图",
+    "watchdog": "看门狗",
+    "web": "搜索和网页",
+}
+
 
 def _registered_specs() -> tuple[ConfigSpec, ...]:
     """Return every explicitly reviewed configuration declaration."""

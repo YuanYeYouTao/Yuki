@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from yuki.admin.config_files import ConfigFileService
-from yuki.domain.messages import ChatMessage, ChatRequest
+from yuki.domain.messages import ChatMessage, ChatRequest, ChatTool
 from yuki.llm.base import (
     LLMAuthenticationError,
     LLMConfigurationError,
@@ -19,6 +19,7 @@ from yuki.llm.base import (
     LLMUnsupportedFeatureError,
     ProviderModel,
 )
+from yuki.model_runtime.executor import profile_request
 from yuki.model_runtime.models import ModelProfile, ModelProtocol
 from yuki.model_runtime.pool import ModelClientPool
 from yuki.model_runtime.provider_presets import chatgpt_plan_profiles
@@ -144,6 +145,26 @@ async def test_connection(files: ConfigFileService, source: ModelTestInput) -> M
     except LLMError as exc:
         return ModelTestResult(
             ok=False, latency_seconds=perf_counter() - started, error_category=error_category(exc)
+        )
+    finally:
+        await pool.close()
+
+
+async def check_chat_profile(
+    files: ConfigFileService, profile_id: str, tools: tuple[ChatTool, ...]
+) -> None:
+    """One real request shaped like a chat turn of a saved profile, tools included.
+
+    The short check above cannot see a model that refuses tool declarations.
+    """
+    profile, secrets = await files.model_connection(profile_id)
+    pool = ModelClientPool(secret_overrides=secrets, accounts=files.oauth_accounts)
+    try:
+        await pool.get(profile.model_copy(update={"max_retries": 0})).complete(
+            profile_request(
+                ChatRequest(messages=(ChatMessage(role="user", content="Reply OK."),), tools=tools),
+                profile,
+            )
         )
     finally:
         await pool.close()

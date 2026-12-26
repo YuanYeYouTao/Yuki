@@ -1,216 +1,331 @@
-"""IdentityAdminCommands chat parsing over shared application operations."""
+"""Person, account and Presence commands over shared application operations."""
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
-from yuki.admin.authority.principal import ControlPrincipal
+from yuki.admin.authority.commands import ControlCommand
 from yuki.domain.identity import IdentityBindingId, PersonId, PresenceId
-from yuki.domain.messages import InboundMessage
-from yuki.services.commands.help import ADMIN_ACTIONS, admin_usage
+from yuki.services.commands.catalog import UsageProblem
+from yuki.services.commands.results import (
+    PAGE,
+    Caller,
+    changed,
+    identifier,
+    others_refused,
+    result_view,
+)
 
 if TYPE_CHECKING:
     from yuki.admin.operations import AdminOperations
     from yuki.admin.queries import AdminQueries
+
+IRREVERSIBLE = "不能撤回"
+STATE = {True: "启用", False: "停用"}
 
 
 class IdentityAdminCommands:
     def __init__(self, operations: AdminOperations, queries: AdminQueries) -> None:
         self.operations, self.queries = operations, queries
 
-    async def person(  # noqa: C901, PLR0912
-        self, principal: ControlPrincipal, message: InboundMessage, argument: str
-    ) -> Any:
-        queries = self.queries
-        action, _, rest = argument.strip().partition(" ")
-        action, rest = action.casefold(), rest.strip()
-        if action and action not in ADMIN_ACTIONS["person"]:
-            raise ValueError(admin_usage("person"))
-        if action in {"", "list"}:
-            return await queries.persons(principal, after=rest)
-        if action == "show":
-            return await queries.person(principal, PersonId.parse(rest).text)
-        identity, _, value = rest.partition(" ")
-        if action != "create":
-            identity = PersonId.parse(identity).text
-        payload: dict[str, Any] = {}
-        if action == "create":
-            identity = "yuki"
-            payload = {"display_name": rest} if rest else {}
-        elif action == "rename":
-            payload = {"display_name": value}
-        elif action == "merge":
-            payload = {"to_person": PersonId.parse(value).text}
-        elif action not in {"enable", "disable", "grant", "revoke", "forget"}:
-            raise ValueError(
-                "人物操作：list|show|create|enable|disable|grant|revoke|rename|merge|forget"
-            )
+    async def _prepare(
+        self,
+        caller: Caller,
+        payload: dict[str, Any],
+        read: Callable[[], Awaitable[dict[str, Any]]] | None,
+        *,
+        field: str = "revision",
+    ) -> tuple[ControlCommand, dict[str, Any]]:
+        """The command and the state it changes; a replay reads neither again."""
+        before: dict[str, Any] = {}
 
         async def revision() -> int:
-            if action in {"create", "rename", "merge", "forget"}:
+            if read is None:
                 return 0
-            row = await queries.person(principal, identity)
-            return int(row["source_revision" if action == "enable" else "revision"])
+            before.update(await read())
+            return int(before[field])
 
-        if action in {"grant", "revoke"}:
-            payload = {"is_superuser": action == "grant"}
-        if message.source_event_id is None:
-            raise ValueError("管理修改缺少原内部事件。")
         command = await self.operations.executor.prepare_chat_command(
-            principal,
-            message.source_event_id,
-            payload=payload,
-            revision=revision,
+            caller.person, caller.actor, payload=payload, revision=revision
         )
+        return command, before
+
+    async def person(self, caller: Caller, action: str, rest: str) -> Any:
+        queries, identity_ops = self.queries, self.operations.identity
+        if action == "list":
+            return await queries.persons(caller.person, after=rest, limit=PAGE)
+        if action == "show":
+            own = caller.person.principal_id.text
+            wanted = identifier(PersonId, rest, " Person ID ") if rest else own
+            return await queries.person(caller.person, wanted)
         if action == "create":
-            return await self.operations.identity.create_person(principal, command)
+            command, _ = await self._prepare(caller, {"display_name": rest} if rest else {}, None)
+            return result_view(
+                await identity_ops.create_person(caller.person, command),
+                changed("人物", "无", rest or "未命名", undo="person forget <resource_id>"),
+            )
+        first, _, value = rest.partition(" ")
+        person = identifier(PersonId, first, " Person ID ")
+        prefix = caller.prefix
+
+        async def read() -> dict[str, Any]:
+            return await queries.person(caller.person, person)
+
         if action in {"enable", "disable"}:
-            return await self.operations.identity.person_state(
-                principal, identity, command, enabled=action == "enable"
+            enabled = action == "enable"
+            command, before = await self._prepare(
+                caller, {}, read, field="source_revision" if enabled else "revision"
+            )
+            back = "disable" if enabled else "enable"
+            return result_view(
+                await identity_ops.person_state(caller.person, person, command, enabled=enabled),
+                changed(
+                    "人物状态",
+                    STATE.get(before.get("source_enabled", not enabled)),
+                    STATE[enabled],
+                    undo=f"{prefix}person {back} {person}",
+                ),
             )
         if action in {"grant", "revoke"}:
-            return await self.operations.identity.person_state(
-                principal, identity, command, is_superuser=action == "grant"
+            grant = action == "grant"
+            command, before = await self._prepare(caller, {"is_superuser": grant}, read)
+            back = "revoke" if grant else "grant"
+            return result_view(
+                await identity_ops.person_state(caller.person, person, command, is_superuser=grant),
+                changed(
+                    "管理员资格",
+                    "有" if before.get("is_superuser", not grant) else "无",
+                    "有" if grant else "无",
+                    undo=f"{prefix}person {back} {person}",
+                ),
             )
-        if action in {"rename", "merge"}:
-            return await self.operations.identity.change_person(
-                principal, identity, command.request_id.text, **payload
+        if action == "rename":
+            if not value.strip():
+                raise UsageProblem("缺少新名称。")
+            command, before = await self._prepare(caller, {"display_name": value.strip()}, read)
+            old = before["display_name"]
+            result = await identity_ops.change_person(
+                caller.person, person, command.request_id.text, display_name=value.strip()
             )
-        if action == "forget":
-            return await self.operations.identity.forget_person(
-                principal, identity, command.request_id.text
+            return result_view(
+                result,
+                changed("名称", old, value.strip(), undo=f"{prefix}person rename {person} {old}"),
             )
-        raise ValueError("人物配对使用私聊 /ai link 或 operator CLI。")
+        if action == "merge":
+            target = identifier(PersonId, value.strip(), "目标 Person ID ")
+            command, _ = await self._prepare(caller, {"to_person": target}, None)
+            result = await identity_ops.change_person(
+                caller.person, person, command.request_id.text, to_person=target
+            )
+            return result_view(result, changed("人物归属", person, target, undo=IRREVERSIBLE))
+        command, _ = await self._prepare(caller, {}, None)
+        result = await identity_ops.forget_person(caller.person, person, command.request_id.text)
+        return result_view(result, changed("人物数据", "保留", "已删除", undo=IRREVERSIBLE))
 
-    async def binding(  # noqa: C901
-        self, principal: ControlPrincipal, message: InboundMessage, argument: str
-    ) -> Any:
-        queries = self.queries
-        action, _, rest = argument.strip().partition(" ")
-        action, rest = action.casefold(), rest.strip()
-        if action and action not in ADMIN_ACTIONS["binding"]:
-            raise ValueError(admin_usage("binding"))
-        if action in {"", "list"}:
-            person, _, after = rest.partition(" ")
+    async def _named(self, caller: Caller, person: str) -> str:
+        row = await self.queries.person(caller.person, person)
+        accounts = [
+            f"{item['platform']} {item['external_account_id']}"
+            for item in row["bindings"]
+            if item["status"] != "ended"
+        ]
+        return (
+            f"{row['display_name'] or '未命名'}（{row['id']}，账号："
+            f"{'、'.join(accounts) or '无'}{'，超级管理员' if row['is_superuser'] else ''}）"
+        )
+
+    async def person_impact(self, caller: Caller, action: str, rest: str) -> str:
+        first, _, value = rest.partition(" ")
+        person = identifier(PersonId, first, " Person ID ")
+        who = await self._named(caller, person)
+        if action == "grant":
+            return f"{who} 会得到超级管理员资格，可以修改全部设置、查看和删除别人的数据。"
+        if action == "merge":
+            target = identifier(PersonId, value.strip(), "目标 Person ID ")
+            into = await self._named(caller, target)
+            return f"{who} 并入 {into}：账号、记忆、任务和权限都归后者，两人的历史不能再分开。"
+        counts = await self.queries.person_data(caller.person, person)
+        return (
+            f"{who} 的数据会全部删除：聊天消息 {counts['messages']} 条、"
+            f"记忆 {counts['memories']} 条，"
+            "以及人物资料、账号绑定、群成员关系、偏好和任务。"
+        )
+
+    async def binding_impact(self, caller: Caller, action: str, rest: str) -> str:
+        del action
+        first, _, value = rest.partition(" ")
+        binding = identifier(IdentityBindingId, first, " Binding ID ")
+        target = identifier(PersonId, value.strip(), " Person ID ")
+        row = await self.queries.binding(caller.person, binding)
+        return (
+            f"{row['platform']} 账号 {row['external_account_id']} 从 "
+            f"{await self._named(caller, row['current_person_id'])} 转给 "
+            f"{await self._named(caller, target)}；以后这个账号的消息都算后者的，"
+            "历史仍归原来的人。"
+        )
+
+    async def presence_impact(self, caller: Caller, action: str, rest: str) -> str:
+        del action
+        first, _, value = rest.partition(" ")
+        presence = identifier(PresenceId, first, " Presence ID ")
+        target = identifier(PersonId, value.strip(), " Person ID ")
+        row = await self.queries.presence(caller.person, presence)
+        return (
+            f"Yuki 不再使用 {row['platform']} 账号 {row['external_account_id']}，"
+            f"它改归 {await self._named(caller, target)}。"
+        )
+
+    async def binding(self, caller: Caller, action: str, rest: str) -> Any:
+        queries, identity_ops = self.queries, self.operations.identity
+        own = caller.person.principal_id.text
+        words = rest.split(maxsplit=3)
+        if action == "list":
+            wanted = words[0] if words else "all"
+            after = words[1] if len(words) > 1 else ""
+            if not caller.superuser:
+                if wanted not in {"all", own}:
+                    raise others_refused()
+                wanted = own
             return await queries.bindings(
-                principal,
-                person_id=None if person in {"", "all"} else PersonId.parse(person).text,
+                caller.person,
+                person_id=None if wanted == "all" else identifier(PersonId, wanted, " Person ID "),
                 after=after,
+                limit=PAGE,
             )
-        if action == "show":
-            return await queries.binding(principal, rest)
-        values = rest.split(maxsplit=3)
-        if not values:
-            raise ValueError(
-                "请指定 Binding ID；attach 使用 <Person ID> <platform> <account> [名称]。"
-            )
-        identity = (PersonId if action == "attach" else IdentityBindingId).parse(values[0]).text
-        payload: dict[str, Any] = {}
-        if action == "attach" and len(values) >= 3:
-            payload = {
-                "platform": values[1],
-                "external_account_id": values[2],
-                "display_name": values[3] if len(values) > 3 else "",
-            }
-        elif action == "transfer" and len(values) == 2:
-            payload = {"to_person": PersonId.parse(values[1]).text}
-        elif action not in {"enable", "disable", "unbind"}:
-            raise ValueError(
-                "账号操作：list [Person ID|all] [cursor]|show|attach|enable|disable|unbind|transfer"
-            )
-
-        async def revision() -> int:
-            if action == "transfer":
-                return 0
-            row = (
-                await queries.person(principal, identity)
-                if action == "attach"
-                else await queries.binding(principal, identity)
-            )
-            return int(row["revision"])
-
-        if message.source_event_id is None:
-            raise ValueError("管理修改缺少原内部事件。")
-        command = await self.operations.executor.prepare_chat_command(
-            principal,
-            message.source_event_id,
-            payload=payload,
-            revision=revision,
-        )
         if action == "attach":
-            return await self.operations.identity.attach_binding(principal, identity, command)
-        if action in {"enable", "disable"}:
-            return await self.operations.identity.binding_state(
-                principal, identity, command, enabled=action == "enable"
+            person = identifier(PersonId, words[0] if words else "", " Person ID ")
+            if len(words) < 3:
+                raise UsageProblem("缺少平台或账号。")
+            command, _ = await self._prepare(
+                caller,
+                {
+                    "platform": words[1],
+                    "external_account_id": words[2],
+                    "display_name": words[3] if len(words) > 3 else "",
+                },
+                lambda: queries.person(caller.person, person),
             )
-        if action == "unbind":
-            return await self.operations.identity.unbind_assignment(
-                principal, identity, command, kind="person"
+            return result_view(
+                await identity_ops.attach_binding(caller.person, person, command),
+                changed(
+                    f"{words[1]} 账号绑定",
+                    "无",
+                    person,
+                    undo=f"{caller.prefix}binding unbind <resource_id>",
+                ),
             )
-        return await self.operations.identity.transfer_binding(
-            principal, identity, payload["to_person"], command.request_id.text
-        )
-
-    async def presence(  # noqa: C901, PLR0912
-        self, principal: ControlPrincipal, message: InboundMessage, argument: str
-    ) -> Any:
-        queries = self.queries
-        action, _, identity = argument.strip().partition(" ")
-        action, identity = action.casefold(), identity.strip()
-        if action and action not in ADMIN_ACTIONS["presence"]:
-            raise ValueError(admin_usage("presence"))
-        if action in {"", "list"}:
-            return await queries.presences(principal, after=identity)
+        binding = identifier(IdentityBindingId, words[0] if words else "", " Binding ID ")
         if action == "show":
-            return await queries.presence(principal, identity)
-        values = identity.split()
-        fields: dict[str, Any]
-        if action == "register":
-            if len(values) not in {2, 4}:
-                raise ValueError("register <platform> <account> [Assignment ID revision]")
-            fields = {
-                "platform": values[0],
-                "external_account_id": values[1],
-                "display_name": "",
-                "expected_assignment_id": IdentityBindingId.parse(values[2]).text
-                if len(values) == 4
-                else None,
-            }
-        elif action == "transfer":
-            if len(values) != 2:
-                raise ValueError("transfer <Presence ID> <Person ID>")
-            identity = PresenceId.parse(values[0]).text
-            fields = {"to_person": PersonId.parse(values[1]).text}
-        elif action == "unregister":
-            fields = {}
-        else:
-            fields = (
-                {"enabled": action == "enable"}
-                if action in {"enable", "disable"}
-                else {"ingest_eligible": action == "ingest-enable"}
-            )
+            return await queries.binding(caller.person, binding)
 
-        async def revision() -> int:
-            if action == "register":
-                return int(values[3]) if len(values) == 4 else 0
-            return int((await queries.presence(principal, identity))["revision"])
+        async def read() -> dict[str, Any]:
+            return await queries.binding(caller.person, binding)
 
-        if message.source_event_id is None:
-            raise ValueError("管理修改缺少原内部事件。")
-        command = await self.operations.executor.prepare_chat_command(
-            principal,
-            message.source_event_id,
-            payload=fields,
-            revision=revision,
-        )
-        if action == "register":
-            return await self.operations.identity.register_presence(principal, command)
-        if action == "unregister":
-            return await self.operations.identity.unbind_assignment(
-                principal, identity, command, kind="yuki"
-            )
         if action == "transfer":
-            return await self.operations.identity.transfer_presence(
-                principal, identity, str(fields["to_person"]), command
+            target = identifier(PersonId, words[1] if len(words) > 1 else "", " Person ID ")
+            command, _ = await self._prepare(caller, {"to_person": target}, None)
+            result = await identity_ops.transfer_binding(
+                caller.person, binding, target, command.request_id.text
             )
-        return await self.operations.identity.presence_state(principal, identity, command, **fields)
+            return result_view(result, changed("账号归属", binding, target, undo=IRREVERSIBLE))
+        command, before = await self._prepare(caller, {}, read)
+        if action == "unbind":
+            return result_view(
+                await identity_ops.unbind_assignment(
+                    caller.person, binding, command, kind="person"
+                ),
+                changed(
+                    "账号绑定",
+                    before.get("current_person_id"),
+                    "已解除",
+                    undo=f"{caller.prefix}binding attach <Person ID> <平台> <账号>",
+                ),
+            )
+        enabled = action == "enable"
+        return result_view(
+            await identity_ops.binding_state(caller.person, binding, command, enabled=enabled),
+            changed(
+                "绑定状态",
+                before.get("status"),
+                STATE[enabled],
+                undo=f"{caller.prefix}binding {'disable' if enabled else 'enable'} {binding}",
+            ),
+        )
+
+    async def presence(self, caller: Caller, action: str, rest: str) -> Any:
+        queries, identity_ops = self.queries, self.operations.identity
+        if action == "list":
+            return await queries.presences(caller.person, after=rest, limit=PAGE)
+        words = rest.split()
+        if action == "register":
+            if len(words) not in {2, 4} or (len(words) == 4 and not words[3].isdigit()):
+                raise UsageProblem()
+            assignment = (
+                identifier(IdentityBindingId, words[2], " Assignment ID ")
+                if len(words) == 4
+                else None
+            )
+
+            async def assigned() -> dict[str, Any]:
+                return {"revision": int(words[3]) if len(words) == 4 else 0}
+
+            command, _ = await self._prepare(
+                caller,
+                {
+                    "platform": words[0],
+                    "external_account_id": words[1],
+                    "display_name": "",
+                    "expected_assignment_id": assignment,
+                },
+                assigned,
+            )
+            return result_view(
+                await identity_ops.register_presence(caller.person, command),
+                changed(
+                    f"{words[0]} 账号",
+                    "未登记",
+                    "已登记",
+                    undo=f"{caller.prefix}presence unregister <resource_id>",
+                ),
+            )
+        presence = identifier(PresenceId, words[0] if words else "", " Presence ID ")
+        if action == "show":
+            return await queries.presence(caller.person, presence)
+
+        async def read() -> dict[str, Any]:
+            return await queries.presence(caller.person, presence)
+
+        if action == "transfer":
+            target = identifier(PersonId, words[1] if len(words) > 1 else "", " Person ID ")
+            command, _ = await self._prepare(caller, {"to_person": target}, read)
+            return result_view(
+                await identity_ops.transfer_presence(caller.person, presence, target, command),
+                changed("账号归属", presence, target, undo=IRREVERSIBLE),
+            )
+        if action == "unregister":
+            command, _ = await self._prepare(caller, {}, read)
+            return result_view(
+                await identity_ops.unbind_assignment(caller.person, presence, command, kind="yuki"),
+                changed(
+                    "账号登记",
+                    "已登记",
+                    "已结束",
+                    undo=f"{caller.prefix}presence register <平台> <账号>",
+                ),
+            )
+        ingest = action.startswith("ingest-")
+        enabled = action.endswith("enable")
+        fields = {"ingest_eligible" if ingest else "enabled": enabled}
+        command, before = await self._prepare(caller, dict(fields), read)
+        back = ("ingest-" if ingest else "") + ("disable" if enabled else "enable")
+        previous = before.get("ingest_eligible" if ingest else "enabled", not enabled)
+        return result_view(
+            await identity_ops.presence_state(caller.person, presence, command, **fields),
+            changed(
+                "接收消息" if ingest else "账号状态",
+                STATE[bool(previous)],
+                STATE[enabled],
+                undo=f"{caller.prefix}presence {back} {presence}",
+            ),
+        )

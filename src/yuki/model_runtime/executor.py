@@ -37,6 +37,7 @@ from yuki.llm.base import (
     LLMAuthenticationError,
     LLMConfigurationError,
     LLMError,
+    LLMModelUnavailableError,
     LLMProvider,
     LLMQuotaExhaustedError,
     LLMRateLimitError,
@@ -78,6 +79,7 @@ _NOT_ACCEPTED_FAILURES = (
     LLMRateLimitError,
     LLMQuotaExhaustedError,
     LLMAuthenticationError,
+    LLMModelUnavailableError,
     LLMConfigurationError,
 )
 
@@ -120,7 +122,7 @@ def _effective_capabilities(profile: ModelProfile) -> frozenset[ModelCapability]
     return profile.capabilities
 
 
-def _profile_request(request: ChatRequest, profile: ModelProfile) -> ChatRequest:
+def profile_request(request: ChatRequest, profile: ModelProfile) -> ChatRequest:
     """Apply the same provider fields to capacity planning and actual dispatch."""
     return replace(
         request,
@@ -609,7 +611,7 @@ class TaskModelExecutor:
                 and prepared_capacity.request is request
                 and prepared_capacity.profile is profile
             )
-            normalized = request if reused else _profile_request(source, profile)
+            normalized = request if reused else profile_request(source, profile)
             if refusal is None:
                 refusal = self._capacity_refusal(
                     profile,
@@ -1129,11 +1131,11 @@ class TaskModelExecutor:
 
     def capacity_request(self, task: ModelTask, request: ChatRequest) -> ChatRequest:
         _route, profile = self._runtime()[0].route(task)
-        return _profile_request(request, profile)
+        return profile_request(request, profile)
 
     def prepare_capacity(self, task: ModelTask, request: ChatRequest) -> PreparedModelInput:
         _route, profile = self._runtime()[0].route(task)
-        normalized = _profile_request(request, profile)
+        normalized = profile_request(request, profile)
         return PreparedModelInput(
             normalized, estimate_request_tokens(normalized), profile, source=request
         )

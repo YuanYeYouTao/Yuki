@@ -1,81 +1,98 @@
-"""PluginAdminCommands chat parsing over shared application operations."""
+"""Plugin commands over shared application operations."""
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any
 
-from yuki.admin.authority.principal import ControlPrincipal
-from yuki.domain.messages import InboundMessage
-from yuki.services.commands.help import ADMIN_ACTIONS, admin_usage
+from yuki.admin.queries import plugin_view
+from yuki.services.commands.catalog import UsageProblem
+from yuki.services.commands.results import Caller, changed, result_view
 
 if TYPE_CHECKING:
     from yuki.admin.operations import AdminOperations
     from yuki.admin.queries import AdminQueries
-
-import json
 
 
 class PluginAdminCommands:
     def __init__(self, operations: AdminOperations, queries: AdminQueries) -> None:
         self.operations, self.queries = operations, queries
 
-    async def execute(  # noqa: C901
-        self, principal: ControlPrincipal, message: InboundMessage, argument: str
-    ) -> Any:
+    async def run(self, caller: Caller, action: str, argument: str) -> Any:  # noqa: C901
         queries = self.queries
-        action, _, rest = argument.strip().partition(" ")
-        action = action.casefold()
-        if action and action not in ADMIN_ACTIONS["plugin"]:
-            raise ValueError(admin_usage("plugin"))
-        identity, _, value = rest.strip().partition(" ")
-        if action in {"", "list"}:
-            return await queries.plugins_list(principal)
-        if action in {"show", "permissions", "doctor"}:
-            return await queries.plugin(principal, identity)
+        if action == "list":
+            return {"plugins": [plugin_view(row) for row in await queries.plugins.list()]}
+        plugin, _, value = argument.partition(" ")
+        value = value.strip()
+        if action != "discover" and not plugin:
+            raise UsageProblem("缺少插件 ID。")
+        if action == "show":
+            return await queries.plugin_state(plugin)
+        principal = caller.person
         if action == "configuration":
-            return await queries.plugin_config(principal, identity, "global", None)
+            return await queries.plugin_config(principal, plugin, "global", None)
+        before: dict[str, Any] = {}
         if action == "configure":
-            spec = {"scope_type": "global", "owner_id": None, "values": json.loads(value)}
+            try:
+                values = json.loads(value)
+            except ValueError:
+                raise UsageProblem("新配置要写成 JSON。") from None
+            spec = {"scope_type": "global", "owner_id": None, "values": values}
 
             async def config_revision() -> int:
-                return int(
-                    (await queries.plugin_config(principal, identity, "global", None))["revision"]
-                )
+                before.update(await queries.plugin_config(principal, plugin, "global", None))
+                return int(before["revision"])
 
-            if message.source_event_id is None:
-                raise ValueError("管理修改缺少原内部事件。")
             command = await self.operations.executor.prepare_chat_command(
                 principal,
-                message.source_event_id,
-                payload={"resource_id": identity, "action": "save", "spec": spec},
+                caller.actor,
+                payload={"resource_id": plugin, "action": "save", "spec": spec},
                 revision=config_revision,
             )
-            return await self.operations.plugin.configure_plugin(principal, identity, command, spec)
-        if action not in {"discover", "approve", "enable", "disable"}:
-            raise ValueError(
-                "插件操作：list|show|permissions|discover|approve|enable|disable|doctor|configuration|configure"
+            return result_view(
+                await self.operations.plugin.configure_plugin(principal, plugin, command, spec),
+                changed(
+                    f"{plugin} 的配置",
+                    before.get("values"),
+                    values,
+                    undo=f"{caller.prefix}plugin configure {plugin} <原来的 JSON>",
+                ),
             )
-        target = "yuki" if action == "discover" else identity
         permissions = value.split() if action == "approve" else []
+        if action == "approve" and not permissions:
+            raise UsageProblem("缺少要批准的权限。")
+        target = "yuki" if action == "discover" else plugin
         payload: dict[str, Any] = {"resource_id": target, "action": action}
         if action == "approve":
             payload["spec"] = {"permissions": permissions}
 
         async def revision() -> int:
-            return (
-                0
-                if action == "discover"
-                else int((await queries.plugin(principal, identity))["revision"])
-            )
+            if action == "discover":
+                return 0
+            before.update(await queries.plugin(principal, plugin))
+            return int(before["revision"])
 
-        if message.source_event_id is None:
-            raise ValueError("管理修改缺少原内部事件。")
         command = await self.operations.executor.prepare_chat_command(
-            principal,
-            message.source_event_id,
-            payload=payload,
-            revision=revision,
+            principal, caller.actor, payload=payload, revision=revision
         )
-        return await self.operations.plugin.plugin_action(
+        result = await self.operations.plugin.plugin_action(
             principal, target, action, command, permissions
         )
+        if action == "discover":
+            return result_view(result)
+        if action == "approve":
+            change = changed(
+                f"{plugin} 的权限",
+                before.get("approved_permissions"),
+                permissions,
+                undo=f"{caller.prefix}plugin approve {plugin} <原来的权限>",
+            )
+        else:
+            back = "disable" if action == "enable" else "enable"
+            change = changed(
+                plugin,
+                before.get("status"),
+                "启用" if action == "enable" else "停用",
+                undo=f"{caller.prefix}plugin {back} {plugin}",
+            )
+        return result_view(result, change)

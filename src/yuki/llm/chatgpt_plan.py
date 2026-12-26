@@ -17,6 +17,7 @@ from yuki.llm.base import (
     LLMError,
     LLMInvalidRequestError,
     LLMInvalidResponseError,
+    LLMModelUnavailableError,
     LLMQuotaExhaustedError,
     LLMRateLimitError,
     LLMUnavailableError,
@@ -47,6 +48,7 @@ _TERMINAL = frozenset({"response.completed", "response.incomplete", "response.fa
 _REFUSALS: dict[object, type[LLMError]] = {
     **dict.fromkeys(QUOTA_CODES, LLMQuotaExhaustedError),
     "rate_limit_exceeded": LLMRateLimitError,
+    "model_not_found": LLMModelUnavailableError,
     "subscription_sharing_usage_unavailable": RetryableProviderError,
 }
 

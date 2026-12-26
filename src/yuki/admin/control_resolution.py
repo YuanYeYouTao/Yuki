@@ -233,6 +233,7 @@ def audit_ref_from_actor(actor: AdminActor) -> ControlAuditRef:
         bot_user_id=actor.bot_user_id,
         decision_actor_type=actor.decision_actor_type,
         decision_actor_id=actor.decision_actor_id,
+        call_id=actor.call_id,
     )
 
 

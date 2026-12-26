@@ -42,6 +42,10 @@ class LLMQuotaExhaustedError(LLMError):
     """The account's quota or credit is exhausted; the same request fails until billing changes."""
 
 
+class LLMModelUnavailableError(LLMError):
+    """The provider does not have this model, or this key may not use it."""
+
+
 class LLMInvalidRequestError(LLMError):
     """The provider rejected a request shape or parameter."""
 
