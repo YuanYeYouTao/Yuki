@@ -311,7 +311,7 @@ wait 与交接只登记决定，同一份原响应中仍获准的调用按原顺
 wait ID 的 delivered/expired 及尚待处理的原 signal，将 Work 续回 queued，避免用旧等待
 覆盖已经到达的信号。合法新输入仍可退休原决定；显式新 wait 在同一事务中取消原 active
 绑定并登记新绑定，保旧取消事实，同 call key 不续期，已兑现的旧 wait 不复活。
-主任务需要本人补充时，先用 `send` 交付问题，再用 `wait` 的 `question_event_id` 指定已送达问题的内部事件 ID。
+主任务需要本人补充或别人答复时，先用 `send` 交付问题，再用 `wait` 的 `question_event_id` 指定已送达问题的内部事件 ID。
 `wait(for=[{"message": true}])` 用于观察会话下一条消息。子任务用 `message_task(ask=true, text=问题)` 通过父子通信提问并等待父任务回答（状态 waiting_parent），无需再单独提问。
 恢复先读 accepted_control，配齐原调用后由同一 writer 收尾，没有未读的子项结果就不再购买模型确认完成；没有持久响应的丢进程请求不自动重购，明确的恢复要求才沿新链继续。真实输入和目标修改沿原边界接续。
 已有 Work 的控制调用使用原 InvocationService 的 T1/T2/T3 保存调用与回执，不扣业务工具预算。原响应中明确未派发的尾部沿原调用键接续；已派发未知调用、旧未执行终结回执不因升级取得重派资格。合同变更在合法新链应用，旧已付请求、公共历史和固定前缀原件保持不变。
@@ -704,7 +704,7 @@ Executor 不在同一物理 attempt 前重复调用它。原 Work source guard �
 
 | 路径 | 何时发生 | 查证 |
 | --- | --- | --- |
-| 原问题的答复 | 引用已送达的问题，核同人、入口、代次和问题归属。普通消息观察不抢走答复 | [work_replies.py](../../src/yuki/runtime/work_replies.py) |
+| 原问题的答复 | 任务本人在同一入口引用已送达的问题，核同人、入口、代次和问题归属。普通消息观察不抢走答复。别人答复只作[证据](#问了谁就等谁) | [work_replies.py](../../src/yuki/runtime/work_replies.py) |
 | 活动 Main 暂接 | 私聊或群内直接请求未由等待接手，当前会话有已接纳 Work 的活动控制器，双方归同一人。接入时 `disposition=open` | [ChatService.stage_work_input](../../src/yuki/services/chat.py) |
 | 宿主登记执行 | 启用 Work 的真人私聊或群内直接委托，未有归属的首段业务调用派发前，同事务保存根、已用计量与原响应 | [TurnExecution.admit_execution](../../src/yuki/services/turn_execution.py) 与 [WorkControl](../../src/yuki/runtime/work_control.py) 的 `admission=host_execution` |
 | 未决请求接管 | 原处理者已结束，或一轮中途坏掉时留下仍有效的 `open` 输入，调度器重新核权后入队 | [repair_foreground](../../src/yuki/runtime/foreground.py) 的 `source_key=foreground:<input_id>`、`foreground_input_id` |
@@ -839,7 +839,7 @@ work_id 或 usage 不授予恢复、控制或预算权。查询不重计旧累�
 | --- | --- |
 | `{"run": id}` | 核过归属的子任务、委派或命令。终态或未知状态按实际信号交付，未知不算成功。父 Work 已读过本轮结果且执行者声明 `followup` 时，委派记录等下一份结果 |
 | `{"message": true}` | 观察本会话登记水位之后的来信。直接请求仍可另行接纳，[唤醒信号](#直接请求唤醒观察者)写明由谁处理 |
-| `{"question_event_id": id}` | 本人对该已送达问题的答复，消息、插件通知或本人日程开的工作都可以等。id 是出站内部事件号，按[答复回执](../../src/yuki/runtime/work_replies.py)定位原 Work |
+| `{"question_event_id": id}` | 被问的人对该已送达问题的答复，消息、插件通知或本人日程开的工作都可以等。id 是出站内部事件号，按[答复回执](../../src/yuki/runtime/work_replies.py)定位原 Work，见[问了谁就等谁](#问了谁就等谁) |
 | `{"seconds": n}` 或 `{"at": 带时区时间}` | 有限秒数或带时区的绝对时刻 |
 | `{"plugin_event": {plugin_id, event_type, source?}}` | 获准插件在同一会话发布的匹配事件 |
 
@@ -853,6 +853,20 @@ work_id 或 usage 不授予恢复、控制或预算权。查询不重计旧累�
 | `handling` | 由它建立的根 Work，或把它当插话看过的 Work，各带 `work_id`、当前 `state`、非空的 `goal`。私聊里、或读取范围允许时附最近 8 条回执 `recent_steps`。还没有 Work 时写“由它自己的对话处理，尚未登记任务” |
 
 这些事实只属于这次唤醒，之后不刷新，也不进工作材料，处理方的进度变化不改变可复用的前缀。后端不加互斥、不替 Main 决定归谁，它可能正是等这句话的一方。见[唤醒事实用例](../../tests/integration/test_work_wake_facts_e2e.py)。
+
+#### 问了谁就等谁
+
+问题发到私聊，被问的就是那段私聊的本人；发到群里，是问题里 @ 到的人；都没点名时是任务本人。Work 本人在同一入口引用作答，仍按原路径成为它的输入。其他情况下答复只是证据：条件记下 `matched.kind=answer` 和那条消息的事件 ID，Work 立即醒来，信号的 `answers` 给出原话，`matched.from` 给出是谁说的。那条消息照常有自己的回合，不会变成这项 Work 的输入，也不给说话的人控制它的权限。
+
+| 情形 | 处理 |
+| --- | --- |
+| 问题和答复在另一个会话 | 只读被引用的那一条，来源由登记过它的等待证明（`cites_answer`） |
+| 答复先到，等待后登记 | 登记时按问题查已有的引用答复，从最早一条起立即交付；已交给过这项 Work 的不再交付 |
+| `all=true` 等几个人 | 各自命中，凑齐才唤醒 |
+| 被问的人没引用或引用错了 | 他的回合用 `manage_task(action=resume, id, event_id)` 交给原 Work，返回 `answered`；已经自动交付过的返回同一结果。没被问到的人仍是 `resume_work_not_authorized` |
+| 答复被撤回 | 信号写明原文不可读 |
+
+见[被问者作答用例](../../tests/integration/test_asked_person_answers_e2e.py)。
 
 根 Work 单独等 message 或单独等 question 都会呈现 `waiting_user`，查绑定才能区分。App/ACP 未引用来信按提问限制、当前入口和登记水位先筛选，再判唯一，准备完成后提交时重查。可暂交唯一合格的普通消息等待，仍作为插话，不能替代指定问题的引用。见[问题归属用例](../../tests/integration/test_work_receipt_wait_e2e.py)。
 直接引用只满足 all 中一部分时，回答证据和整句处置共用原输入与普通接纳。即使只剩计时器，整句仍能在发言入口接手。若 A 先获执行，由 A 处理。若已交接，A 在条件齐备后只读当前仍获准的回答证据，按原来源核权。证据本身不能再作为 A 发起 start 的交办事件。群旁观不带来独立接管。见[竞态与撤回](../../tests/integration/test_work_reply_partial_e2e.py)。

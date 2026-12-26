@@ -21,6 +21,7 @@ from yuki.conversation.canonical_db_models import (
     SpaceBindingIngestRouteModel,
 )
 from yuki.conversation.event_entry import event_entry_matches
+from yuki.gateway.local_clients import LOCAL_CLIENT_PLATFORMS
 from yuki.gateway.models import ConnectionSnapshot
 from yuki.gateway.registry import (
     ConnectionResolution,
@@ -501,6 +502,19 @@ class PresenceRouter:
             platform=candidate.platform,
             kind="binding",
             route_generation=0,
+        )
+
+    async def resolve_send_beside(self, person_id: str, presence_id: str) -> ResolvedSend | None:
+        """The person's one account on the chat platform this Presence speaks on, if any."""
+        found = [
+            item
+            for item in await self._person_candidates(person_id)
+            if item.presence_id == presence_id and item.platform not in LOCAL_CLIENT_PLATFORMS
+        ]
+        if len(found) != 1:
+            return None
+        return await self.resolve_send_for_binding(
+            person_id, found[0].binding_id, preferred_presence_id=presence_id
         )
 
     async def resolve_send_for_person(self, person_id: str) -> ResolvedSend:

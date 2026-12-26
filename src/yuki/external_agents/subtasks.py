@@ -25,6 +25,7 @@ from yuki.external_agents.delegation import (
     holds_session_wait,
     native_prompt,
     turns_out,
+    unconfirmed_stop,
     waiting_on_parent,
 )
 from yuki.external_agents.errors import ExternalAgentArgumentError
@@ -662,7 +663,13 @@ async def manage_external(  # noqa: C901, PLR0912
                     raise ValueError(exc.code) from exc
             await _settled_by_parent(writer, identity)
             state = "cancelled"
-    return {"id": identity, "status": state, "relationship": executor["relationship"]}
+        stop = await unconfirmed_stop(writer, identity) if state == "cancelled" else None
+    return {
+        "id": identity,
+        "status": state,
+        "relationship": executor["relationship"],
+        **({"stop": stop} if stop is not None else {}),
+    }
 
 
 async def _resumer(writer: Any, control: Any, identity: str) -> str | None:

@@ -838,6 +838,8 @@ class Delegations:
             status_line = (
                 f"{agent} 本轮{ended.get(state, state)}，之后收到 {after_result['events']} 条进展"
             )
+        if state == "cancelled" and await turns_out(reader, work_id):
+            status_line = f"{agent} 已要求停止，那台电脑还没确认停下"
         if executor["relationship"] == "observe":
             status_line = f"正在观察 {agent} 的会话"
         if isinstance(background, dict) and background["open"]:
@@ -1386,22 +1388,61 @@ async def owners_gone(
     ]
 
 
+def _turn_out(work_id: str, besides: str | None = None) -> Select[tuple[str]]:
+    return (
+        select(AgentOperationModel.id)
+        .where(
+            AgentOperationModel.work_id == work_id,
+            AgentOperationModel.id.is_distinct_from(besides),
+            AgentOperationModel.run_id.is_not(None),
+            AgentOperationModel.detached_at.is_(None),
+            func.coalesce(func.json_type(AgentOperationModel.result_json, "$.pending"), "true")
+            != "false",
+        )
+        .limit(1)
+    )
+
+
 async def turns_out(session: AsyncSession, work_id: str, besides: str | None = None) -> bool:
     """Whether a native run of this record can still bring its result."""
-    return bool(
-        await session.scalar(
-            select(AgentOperationModel.id)
-            .where(
-                AgentOperationModel.work_id == work_id,
-                AgentOperationModel.id.is_distinct_from(besides),
-                AgentOperationModel.run_id.is_not(None),
-                AgentOperationModel.detached_at.is_(None),
-                func.coalesce(func.json_type(AgentOperationModel.result_json, "$.pending"), "true")
-                != "false",
-            )
-            .limit(1)
+    return bool(await session.scalar(_turn_out(work_id, besides)))
+
+
+async def unconfirmed_stop(
+    reader: AsyncSession, work_id: str, *, until: datetime | None = None
+) -> dict[str, Any] | None:
+    """What a cancel cannot vouch for: a turn still out, and the step last seen running.
+
+    Only an ACP agent reports a step before it ends; the others leave ``running`` out.
+    """
+    operation = await reader.scalar(_turn_out(work_id))
+    if operation is None:
+        return None
+    until = until or await _share_revoked_at(reader, work_id)
+    native = func.json_extract(AgentEventModel.payload_json, "$.payload.native")
+    last = await reader.scalar(
+        select(native)
+        .where(
+            AgentEventModel.operation_id == operation,
+            func.json_extract(native, "$.sessionUpdate").in_(("tool_call", "tool_call_update")),
+            true() if until is None else AgentEventModel.created_at <= until,
         )
+        .order_by(AgentEventModel.id.desc())
+        .limit(1)
     )
+    step = json.loads(last) if last else {}
+    stop: dict[str, Any] = {
+        "confirmed": False,
+        "note": "停止指令随后发到那台电脑，已经开始的步骤可能照常做完。"
+        "先查实际结果，再告诉别人已经停下。",
+    }
+    if step and step.get("status") not in {"completed", "failed"}:
+        given = json.dumps(step.get("rawInput"), ensure_ascii=False)
+        stop["running"] = {
+            "title": step.get("title"),
+            "input": step.get("rawInput") if len(given) <= 600 else given[:600] + "…",
+        }
+    return stop
 
 
 def final_receipt(result: dict[str, Any]) -> bool:

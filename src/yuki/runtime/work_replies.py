@@ -18,6 +18,7 @@ from yuki.conversation.ordinary_admission import (
     identity_allowed_condition,
 )
 from yuki.domain.audio import transcript_context
+from yuki.domain.messages import mention_snapshots
 from yuki.identity.person_identity import same_person_condition, same_person_id
 from yuki.persistence.models import ChatEventModel as Event
 from yuki.runtime.foreground import is_closed, is_withdrawn, resolve_event
@@ -92,6 +93,70 @@ async def question_owner(reader: AsyncSession, event_id: int) -> Question | None
         return None
     receipt, conversation = receipts[0]
     return Question(owners[0], conversation, event_id, receipt.id)
+
+
+async def asked_persons(reader: AsyncSession, question: Question) -> list[str]:
+    """Whom it was put to: the private chat's person, those it mentions, else the Work's own."""
+    actor = func.json_extract(work.c.source_json, "$.actor_person_id")
+    segments, counterpart, own = (
+        await reader.execute(
+            select(Event.segments_json, Conversation.person_id, actor)
+            .join(Conversation, Conversation.id == Event.canonical_conversation_id)
+            .join(work, work.c.id == question.owner)
+            .where(Event.id == question.event_id)
+        )
+    ).one()
+    if counterpart is not None:
+        return [counterpart]
+    mentioned = [m["person_id"] for m in mention_snapshots(json.loads(segments)) if m["person_id"]]
+    return mentioned or ([own] if own else [])
+
+
+async def answering_persons(reader: AsyncSession, question: Question) -> list[str]:
+    """Those asked whose reply is only evidence: the Work's own person instructs it at home."""
+    home, own = (
+        await reader.execute(
+            select(
+                work.c.conversation_id,
+                func.json_extract(work.c.source_json, "$.actor_person_id"),
+            ).where(work.c.id == question.owner)
+        )
+    ).one()
+    move = await current_move(reader, question.owner)
+    entries = {home, move["conversation_id"] if move else None}
+    return [
+        person
+        for person in await asked_persons(reader, question)
+        if question.conversation not in entries
+        or own is None
+        or not await same_person_id(reader, person, own)
+    ]
+
+
+async def was_asked(reader: AsyncSession, question: Question, person: str | None) -> bool:
+    if person is None:
+        return False
+    for asked in await asked_persons(reader, question):
+        if await same_person_id(reader, person, asked):
+            return True
+    return False
+
+
+async def asked_answers(reader: AsyncSession, event_ids: Collection[int]) -> dict[int, Event]:
+    """Answers a wait cites, while their own chat still holds them."""
+    rows = await reader.scalars(
+        select(Event)
+        .join(Conversation, Conversation.id == Event.canonical_conversation_id)
+        .where(
+            Event.id.in_(event_ids),
+            Event.suppression_status == "keeper",
+            Event.id > Conversation.starts_after_event_id,
+            ~select(prompt_cancellations.c.event_id)
+            .where(prompt_cancellations.c.event_id == Event.id)
+            .exists(),
+        )
+    )
+    return {row.id: row for row in rows}
 
 
 @dataclass(frozen=True, slots=True)
@@ -647,18 +712,72 @@ async def forward_input(
             ):
                 raise WorkConflict("work_input_conflict")
             return _acknowledge(control, target, event_id, prior["id"], text)
-        plan = await prepare_reply(
-            reader, event_id, target=target, local=control if text is None else None
-        )
-        if (
-            plan is None
-            or plan.source_conversation != control.lease.conversation_id
-            or plan.source_generation != control.lease.generation
-            or not await same_person_id(reader, control.source.actor_person_id, plan.person)
-        ):
+        plan = await _own_instruction(reader, control, target, event_id, whole=text is None)
+    if plan is None:
+        answered = await _hand_answer(control, target, event_id)
+        if answered is None:
             raise ValueError("resume_work_not_authorized")
+        return answered
     result = await _transfer(control, plan, text, key, call_key, from_trigger=event_id == trigger)
     return _acknowledge(control, target, event_id, result, text)
+
+
+async def _own_instruction(
+    reader: AsyncSession, control: WorkControl, target: str, event_id: int, *, whole: bool
+) -> ReplyPlan | None:
+    """The speaker of this very turn instructs their own Work."""
+    plan = await prepare_reply(reader, event_id, target=target, local=control if whole else None)
+    actor = control.source.actor_person_id
+    if (
+        plan is None
+        or actor is None
+        or plan.source_conversation != control.lease.conversation_id
+        or plan.source_generation != control.lease.generation
+        or not await same_person_id(reader, actor, plan.person)
+    ):
+        return None
+    return plan
+
+
+async def _hand_answer(control: WorkControl, target: str, event_id: int) -> dict[str, Any] | None:
+    """Whom this Work asked said it, whatever they quoted: its open question gets the answer."""
+    from yuki.runtime.work_wait import WorkWaitRepository, wait_conditions
+
+    repo = control.repository
+    source, condition = wait_conditions(target)
+    asked = func.json_extract(condition, "$.question_event_id")
+    cited = func.json_extract(condition, "$.matched.event_id") == event_id
+    async with repo.database.read_session() as reader:
+        author = await reader.scalar(select(Event.author_person_id).where(Event.id == event_id))
+        rows = (
+            await reader.execute(
+                select(asked, cited)
+                .select_from(source)
+                .where(
+                    func.json_extract(condition, "$.kind") == "question",
+                    or_(
+                        cited & (func.json_extract(condition, "$.matched.kind") == "answer"),
+                        (waits.c.status == "active")
+                        & func.json_extract(condition, "$.matched").is_(None),
+                    ),
+                )
+            )
+        ).all()
+        answered = [question for question, already in rows if already]
+        waiting = [
+            question
+            for question, already in rows
+            if not already
+            and (owner := await question_owner(reader, question)) is not None
+            and await was_asked(reader, owner, author)
+        ]
+    if not answered:
+        async with repo.database.immediate_session() as writer:
+            await repo._assert_lease(writer, control.lease)
+            answered = await WorkWaitRepository(repo).answer(writer, target, event_id, waiting)
+    if not answered:
+        return None
+    return {"id": target, "status": "delivered", "event_id": event_id, "answered": answered}
 
 
 def _acknowledge(

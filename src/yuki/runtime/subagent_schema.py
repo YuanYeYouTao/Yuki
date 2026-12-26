@@ -61,9 +61,7 @@ def watermark(revision: object) -> dict[str, object]:
             (
                 (children.c.result_json != "{}")
                 & (children.c.notified_revision != revision)
-                & sa.func.json_extract(children.c.result_json, f"$.{PUBLISHED_REVISION}").is_(
-                    None
-                ),
+                & sa.func.json_extract(children.c.result_json, f"$.{PUBLISHED_REVISION}").is_(None),
                 sa.func.json_set(
                     children.c.result_json,
                     f"$.{PUBLISHED_REVISION}",

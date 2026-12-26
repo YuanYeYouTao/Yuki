@@ -409,7 +409,8 @@ def work_control_tools() -> tuple[ChatTool, ...]:
             result_cacheable=False,
             description=(
                 "暂停当前任务。for 可组合 run 等子任务或命令、message 观察本会话来信、"
-                "question_event_id 等本人引用指定的已送达问题作答，没引用不算、"
+                "question_event_id 等被问的人引用已送达的问题作答，没引用不算"
+                "（问题里 @ 的人或私聊对象，没点名就是本人）、"
                 "seconds 或 at 等时间、plugin_event 等插件事件。"
                 "默认任一命中即结束整组等待，all=true 等全部。"
                 "deadline 到期检查时条件仍未满足才超时唤醒，不会再提醒一次。"
@@ -905,6 +906,7 @@ class WorkControl:
                 if isinstance(signal, dict) and signal.get("kind") == "work_signal":
                     ids = []
                     questions = []
+                    replies = []
                     requests: list[int] = []
                     signal["conditions"] = [_condition_view(c) for c in signal["conditions"]]
                     for condition in signal["conditions"]:
@@ -919,6 +921,8 @@ class WorkControl:
                             if isinstance(event_id, int):
                                 if matched.get("kind") == "question":
                                     questions.append(event_id)
+                                elif matched.get("kind") == "answer":
+                                    replies.append(matched)
                                 elif event_id not in ids:
                                     ids.append(event_id)
 
@@ -955,6 +959,25 @@ class WorkControl:
                                 )
                                 if self.session is not None:
                                     self.session.event_ids.extend(answers)
+                        if replies:
+                            from yuki.runtime.work_replies import asked_answers
+
+                            said = await asked_answers(reader, [r["event_id"] for r in replies])
+                            for reply in replies:
+                                if (event := said.get(reply["event_id"])) is not None:
+                                    reply["from"] = event.sender_group_card or event.sender_nickname
+                            signal["answers"] = signal.get("answers", {}) | {
+                                reply["event_id"]: event.evidence_content
+                                if (event := said.get(reply["event_id"])) is not None
+                                else "原事件正文不可读"
+                                for reply in replies
+                            }
+                            signal["observation"] = (
+                                "answers 是被问到的人对你原问题的回答，据此继续你的工作。"
+                                "那条消息在它自己的对话里另行处理，不要重复答复。"
+                            )
+                            if self.session is not None:
+                                self.session.event_ids.extend(said)
                         scope = await reader.get(
                             CanonicalConversationModel, self.lease.conversation_id
                         )

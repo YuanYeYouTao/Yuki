@@ -9,16 +9,20 @@ from __future__ import annotations
 import json
 import math
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 from uuid import uuid4
 
 from sqlalchemy import (
+    ColumnElement,
+    FromClause,
     column,
+    false,
     func,
     literal,
+    or_,
     select,
     true,
     tuple_,
@@ -31,7 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.gateway.local_clients import LOCAL_CLIENT_PLATFORMS
 from yuki.identity.db_models import PresenceModel
-from yuki.identity.person_identity import same_person_id
+from yuki.identity.person_identity import same_person_condition, same_person_id
 from yuki.persistence.models import ChatEventModel
 from yuki.plugin_host.db_models import (
     PluginBackgroundTargetGrantModel,
@@ -120,6 +124,33 @@ def wait_principal(kind: str | None, person_id: str | None) -> tuple[str, str]:
     return kind, person_id if kind == "person" else "self"
 
 
+def wait_conditions(work_id: Any) -> tuple[FromClause, ColumnElement[Any]]:
+    """Every condition this Work registered in its own conversation, through the scope index."""
+    item = func.json_each(waits.c.conditions_json).table_valued("value")
+    scoped = waits.join(
+        work,
+        (work.c.id == waits.c.work_id)
+        & (work.c.conversation_id == waits.c.conversation_id)
+        & (work.c.generation == waits.c.generation)
+        & (work.c.id == work_id),
+    )
+    return scoped.join(item, true()), item.c.value
+
+
+def cites_answer(work_id: Any, event_id: Any) -> ColumnElement[bool]:
+    """A wait of this Work already took this event as an asked person's answer."""
+    source, condition = wait_conditions(work_id)
+    return (
+        select(waits.c.id)
+        .select_from(source)
+        .where(
+            func.json_extract(condition, "$.matched.kind") == "answer",
+            func.json_extract(condition, "$.matched.event_id") == event_id,
+        )
+        .exists()
+    )
+
+
 class WorkWaitRepository:
     def __init__(self, repository: WorkRepository) -> None:
         self.repository = repository
@@ -184,14 +215,16 @@ class WorkWaitRepository:
         deadline = _timestamp(deadline_at) if deadline_at is not None else None
         principal_kind, principal_id = wait_principal(source.principal_kind, source.actor_person_id)
         questions = [c["question_event_id"] for c in normalized if c["kind"] == "question"]
+        asked: dict[int, list[str]] = {}
         if questions:
-            from yuki.runtime.work_replies import question_owner
+            from yuki.runtime.work_replies import answering_persons, question_owner
 
             async with self.repository.database.read_session() as reader:
                 for event_id in questions:
                     owner = await question_owner(reader, event_id)
                     if owner is None or owner.owner != work_id:
                         raise ValueError("wait_question_unavailable")
+                    asked[event_id] = await answering_persons(reader, owner)
         async with self.repository.database.immediate_session() as session:
             await self.repository._assert_lease(session, lease)
             row = (
@@ -305,7 +338,35 @@ class WorkWaitRepository:
                     )
                     if reply is not None:
                         condition["matched"] = {"kind": "question", "event_id": reply, "at": now}
-            already_met = (all if mode == "all" else any)(
+                        continue
+                    # Or whoever was asked answered first, in whichever chat that was.
+                    question = condition["question_event_id"]
+                    reply = await session.scalar(
+                        select(func.min(ChatEventModel.id)).where(
+                            ChatEventModel.reply_to_event_id == question,
+                            ChatEventModel.direction == "inbound",
+                            ChatEventModel.suppression_status == "keeper",
+                            or_(
+                                false(),
+                                *(
+                                    same_person_condition(ChatEventModel.author_person_id, person)
+                                    for person in asked[question]
+                                ),
+                            ),
+                            ~select(inputs.c.id)
+                            .where(
+                                inputs.c.event_id == ChatEventModel.id,
+                                inputs.c.work_id == work_id,
+                            )
+                            .exists(),
+                            ~cites_answer(work_id, ChatEventModel.id),
+                        )
+                    )
+                    if reply is not None:
+                        condition["matched"] = {"kind": "answer", "event_id": reply, "at": now}
+            # An answer has no input of its own here: the wait still has to signal it.
+            answered = any((item["matched"] or {}).get("kind") == "answer" for item in normalized)
+            already_met = not answered and (all if mode == "all" else any)(
                 item["matched"] is not None for item in normalized
             )
             if mode == "all" and not already_met and questions:
@@ -347,23 +408,24 @@ class WorkWaitRepository:
                     func.json_extract(inputs.c.payload_json, "$.wake") == 1,
                 )
             )
+            binding = {
+                "id": identity,
+                "work_id": work_id,
+                "conversation_id": lease.conversation_id,
+                "generation": lease.generation,
+                "principal_kind": principal_kind,
+                "principal_id": principal_id,
+                "mode": mode,
+            }
             for pending_run in pending_runs:
                 await self.signal_external_action(
                     session,
                     work_id,
                     pending_run,
-                    prepared=PreparedWaitAction(
-                        {
-                            "id": identity,
-                            "work_id": work_id,
-                            "conversation_id": lease.conversation_id,
-                            "generation": lease.generation,
-                            "principal_kind": principal_kind,
-                            "principal_id": principal_id,
-                        },
-                        normalized,
-                    ),
+                    prepared=PreparedWaitAction(binding, normalized),
                 )
+            if answered:
+                await self._advance(session, binding, normalized, now)
             return {
                 "id": identity,
                 "work_id": work_id,
@@ -577,7 +639,7 @@ class WorkWaitRepository:
             c["matched"]["event_id"]
             for c in conditions
             if isinstance(c.get("matched"), dict)
-            and c["matched"].get("kind") not in {"question", "direct_request"}
+            and c["matched"].get("kind") not in {"question", "answer", "direct_request"}
             and isinstance(c["matched"].get("event_id"), int)
         ]
         entry = (
@@ -617,6 +679,55 @@ class WorkWaitRepository:
             )
         )
         return int(entry[0]) if entry else None
+
+    @classmethod
+    async def _advance(
+        cls,
+        session: AsyncSession,
+        binding: dict[str, Any],
+        conditions: list[dict[str, Any]],
+        now: float,
+        *,
+        source_event_id: int | None = None,
+    ) -> int | None:
+        """Keep the new matches, or signal the wait they complete."""
+        done = (any if binding["mode"] == "any" else all)(
+            c["matched"] is not None for c in conditions
+        )
+        if done:
+            return await cls._deliver(
+                session, binding, conditions, "signal", now, source_event_id=source_event_id
+            )
+        await session.execute(
+            update(waits)
+            .where(waits.c.id == binding["id"], waits.c.status == "active")
+            .values(conditions_json=encode_json(conditions), updated=now)
+        )
+        return None
+
+    async def answer(
+        self, session: AsyncSession, work_id: str, event_id: int, questions: Collection[int]
+    ) -> list[int]:
+        """Whoever was asked answered these questions. Their message keeps its own turn."""
+        row = (
+            (await session.execute(self._due_query().where(waits.c.work_id == work_id)))
+            .mappings()
+            .first()
+        )
+        conditions = json.loads(row["conditions_json"]) if row is not None else []
+        now = time.time()
+        answered = [
+            c
+            for c in conditions
+            if c["kind"] == "question"
+            and c["matched"] is None
+            and c["question_event_id"] in questions
+        ]
+        for condition in answered:
+            condition["matched"] = {"kind": "answer", "event_id": event_id, "at": now}
+        if row is not None and answered:
+            await self._advance(session, dict(row), conditions, now)
+        return [c["question_event_id"] for c in answered]
 
     async def _match_prepared_event(
         self,
@@ -749,30 +860,17 @@ class WorkWaitRepository:
             if not changed:
                 continue
             matched_any = True
-            done = (
-                any(c["matched"] is not None for c in conditions)
-                if binding["mode"] == "any"
-                else all(c["matched"] is not None for c in conditions)
-            )
-            if done:
-                delivered_input = (
-                    await self._deliver(
-                        session,
-                        dict(binding),
-                        conditions,
-                        "signal",
-                        now,
-                        source_event_id=event.id
-                        if kind == "conversation" and not direct_request
-                        else None,
-                    )
-                    or delivered_input
+            delivered_input = (
+                await self._advance(
+                    session,
+                    dict(binding),
+                    conditions,
+                    now,
+                    source_event_id=event.id
+                    if kind == "conversation" and not direct_request
+                    else None,
                 )
-                continue
-            await session.execute(
-                update(waits)
-                .where(waits.c.id == binding["id"], waits.c.status == "active")
-                .values(conditions_json=encode_json(conditions), updated=now)
+                or delivered_input
             )
         if delivered_input is not None and on_delivery is not None:
             await on_delivery(session, delivered_input)
@@ -788,7 +886,12 @@ class WorkWaitRepository:
         prepare_reply_media: Callable[[], Awaitable[str]] | None = None,
     ) -> WorkInputMatch | None:
         """An actual quoted send takes priority over broad observation waits."""
-        from yuki.runtime.work_replies import prepare_reply, publish_reply, question_owner
+        from yuki.runtime.work_replies import (
+            prepare_reply,
+            publish_reply,
+            question_owner,
+            was_asked,
+        )
 
         async with self.repository.database.read_session() as observer:
             source = (
@@ -796,6 +899,7 @@ class WorkWaitRepository:
                     select(
                         ChatEventModel.canonical_conversation_id,
                         ChatEventModel.reply_to_event_id,
+                        ChatEventModel.author_person_id,
                         PresenceModel.platform,
                         CanonicalConversationModel.kind,
                     )
@@ -825,9 +929,17 @@ class WorkWaitRepository:
                 if question or personal
                 else None
             )
-            if plan is None:
-                if source.kind == "private" and (personal or source.reply_to_event_id is not None):
-                    return None
+            asked = (
+                question
+                if plan is None
+                and question is not None
+                and await was_asked(observer, question, source.author_person_id)
+                else None
+            )
+            observed = plan is None and not (
+                source.kind == "private" and (personal or source.reply_to_event_id is not None)
+            )
+            if observed:
                 prepared = await self.prepare_event_waits(observer, conversation_id)
         if plan is not None:
             if prepare_source is not None and not await prepare_source():
@@ -849,6 +961,14 @@ class WorkWaitRepository:
                 if identity is not None and on_delivery:
                     await on_delivery(writer, identity)
             return WorkInputMatch(identity, "reply") if identity is not None else None
+        if asked is not None:
+            if prepare_source is not None and not await prepare_source():
+                return None
+            prepare_source = None
+            async with self.repository.database.immediate_session() as writer:
+                await self.answer(writer, asked.owner, event_id, {asked.event_id})
+        if not observed:
+            return None
         matched = await self._match_prepared_event(
             event_id=event_id,
             kind="conversation",

@@ -687,7 +687,8 @@ class SocialService:
             str(target.id), route["binding_id"], preferred_presence_id=route["presence_id"]
         )
 
-    async def route(self, target: SocialTarget) -> ResolvedSend:
+    async def route(self, target: SocialTarget, near: str | None = None) -> ResolvedSend:
+        """A person is written to on ``near``'s platform first, then on their default route."""
         # PresenceRouter may provision a missing route; explicit social operations must not.
         async with self.database.read_session() as session:
             model = PersonActiveRouteModel if target.kind == "person" else SpaceActiveRouteModel
@@ -697,6 +698,10 @@ class SocialService:
             )
             if route is None or route.paused:
                 raise SocialError("route_paused")
+        if target.kind == "person" and near is not None and near != route.presence_id:
+            beside = await self.router.resolve_send_beside(str(target.id), near)
+            if beside is not None:
+                return beside
         result = (
             await self.router.resolve_send_for_person(str(target.id))
             if target.kind == "person"
@@ -734,6 +739,12 @@ class SocialService:
                     and await same_person_id(session, source.person_id, str(target.id))
                 )
             )
+        presence_id = (
+            context.target_presence_id
+            or context.reply_presence_id
+            or context.presence_id
+            or (event.ingress_presence_id if event is not None else None)
+        )
         if (
             source is not None
             and same_entry
@@ -742,10 +753,7 @@ class SocialService:
             return await self.router.resolve_send_for_conversation(
                 source.id,
                 source_event_id=context.trigger_event_id or context.caused_by_event_id,
-                presence_id=context.target_presence_id
-                or context.reply_presence_id
-                or context.presence_id
-                or (event.ingress_presence_id if event is not None else None),
+                presence_id=presence_id,
             )
         if binding_id is not None:
             if target.kind != "person":
@@ -753,7 +761,7 @@ class SocialService:
             return await self.router.resolve_send_for_binding(
                 str(target.id), binding_id, preferred_presence_id=context.target_presence_id
             )
-        return await self.route(target)
+        return await self.route(target, near=presence_id)
 
     async def _validate_reply_route(
         self,
