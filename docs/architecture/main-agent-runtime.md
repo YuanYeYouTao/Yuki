@@ -313,7 +313,7 @@ wait ID 的 delivered/expired 及尚待处理的原 signal，将 Work 续回 que
 绑定并登记新绑定，保旧取消事实，同 call key 不续期，已兑现的旧 wait 不复活。
 主任务需要本人补充时，先用 `send` 交付问题，再用 `wait` 的 `question_event_id` 指定已送达问题的内部事件 ID。
 `wait(for=[{"message": true}])` 用于观察会话下一条消息。子任务用 `message_task(ask=true, text=问题)` 通过父子通信提问并等待父任务回答（状态 waiting_parent），无需再单独提问。
-恢复先读 accepted_control，配齐原调用后由同一 writer 收尾，没有未读的子项结果就不再购买模型确认完成；没有持久响应的丢进程请求不自动重购。真实输入和目标修改沿原边界接续。
+恢复先读 accepted_control，配齐原调用后由同一 writer 收尾，没有未读的子项结果就不再购买模型确认完成；没有持久响应的丢进程请求不自动重购，明确的恢复要求才沿新链继续。真实输入和目标修改沿原边界接续。
 已有 Work 的控制调用使用原 InvocationService 的 T1/T2/T3 保存调用与回执，不扣业务工具预算。原响应中明确未派发的尾部沿原调用键接续；已派发未知调用、旧未执行终结回执不因升级取得重派资格。合同变更在合法新链应用，旧已付请求、公共历史和固定前缀原件保持不变。
 
 Work.state 的写入由 `runtime/work_repository.py` 的 `move_work` 构造（例外见本节末），
@@ -357,9 +357,10 @@ Social 回执来源键保留旧键；较长的完整内部身份沿共同 SHA256
 
 ### Yuki 主动发起的私聊（看门狗）
 
-`TurnOrigin.PROACTIVE_PRIVATE` 是 Yuki 自己开口的私聊来源，第一个来源是只读看门狗
-（[任务书](../history/2026-11/Yuki-看门狗与主动私聊任务书-2026-11-20.md)）。`ProactivePrivateTurns`
-（`services/proactive_turns.py`）对一条 `proactive_turns` 回合：复核收件人仍是超管，只用该人物
+`TurnOrigin.PROACTIVE_PRIVATE` 是 Yuki 自己开口的私聊来源，由只读看门狗登记
+（[任务书](../history/2026-11/Yuki-看门狗与主动私聊任务书-2026-11-20.md)），分两种：`watchdog` 把全部问题告诉超管，
+`own_tasks` 把本人发起、因运行时异常停住的任务告诉本人。`ProactivePrivateTurns`
+（`services/proactive_turns.py`）对一条 `proactive_turns` 回合：复核收件人仍有资格（前者须是超管，后者须仍启用），只用该人物
 已设置的 `person_active_routes`（不自动建立路由；缺失、暂停或连接不可用时回合保持 pending、
 不调模型），经 `conversation_for_binding` 找到该入口的私聊会话，在会话空闲时
 （`background_turn` 取得令牌并持会话锁；忙则下次再试）调用共同的 `generate_origin_turn`。
@@ -372,7 +373,9 @@ Social 回执来源键保留旧键；较长的完整内部身份沿共同 SHA256
 只汇报：这个来源不绑定 WorkControl（`MainAgentTurnService.run` 对它不走持久调用接纳），
 所以 `get_tasks/manage_task/start_subtask/message_task/wait` 都返回 `work_control_unavailable`；
 Host 自动接纳只对 `user_message`。目录工具在 `MainAgentBackend.execute_call` 按实际参数的
-风险判断，除 `send` 外凡非只读调用一律 `report_only_source`、不执行；`send` 不能带 `target`（`permission_denied`），只发当前私聊，每次模型请求与发送前核回合仍在运行、会话人物仍属收件人人物族且收件人仍是超管。事实投影只含内部 ID、状态、原因／类别代码（自由文本记 `other`）、计数与时间，原生请求只给工具名。工具声明与系统提示不变。
+风险判断，除 `send` 外凡非只读调用一律 `report_only_source`、不执行；`send` 不能带 `target`（`permission_denied`），只发当前私聊，每次模型请求与发送前核回合仍在运行、会话人物仍属收件人人物族且收件人仍有资格。给超管的事实投影只含内部 ID、状态、原因／类别代码（自由文本记 `other`）、计数与时间，原生请求只给工具名。
+`own_tasks` 的资料 `stopped_tasks` 在回合开始时从原 Work 读取，只有本人任务的目标或原话、停下的时间、在哪个聊天里、能否接着做，不给编号、代码和其他问题；
+这一轮以 SELF 身份运行，读取范围不限于对方能看的内容，所以执行时只放行 `send`（`ToolRuntime.send_only`）。工具声明与系统提示不变。
 管理动作只在主人随后的普通轮里以主人自己的授权执行。本回合不建 Work、不写协议检查点，
 因此在协议存储满时仍能发出消息。失败回合由调用方在一个检查周期后重试一次；进程丢失时按
 Social 回执（`send_message` 等）结算：已成功发送算已告知，有发送记录但结果未知记 unknown、不重发，没有发送记录算失败；正常结束的回合同样按回执判断，没有成功发送（只写最终正文或发送被拒）不算已告知。路由解析只认路由设置的 Presence，失效时不改用同一 Binding 的其他 Presence。遗忘人物时一并删除其 `proactive_turns` 与 `watchdog_issues`。主动回合不写工具回执（Memory 证据只认触发事件、SELF initiative 或 SELF 定时执行三种来源，与没有触发事件的人物轮次相同）。
@@ -453,7 +456,10 @@ Work 只增加本次实际交给模型的事件依赖。未获历史授权的插
 其他换链原因包括[恢复合同](../../src/yuki/services/agent_runner.py)变化（上下文布局、INVARIANT 技术规则、
 固定工具声明与 manifest revision、web 设置、Profile revision）、根 Work 来源修订变化且无法再证明原依赖、
 公共或执行压缩；已派发的响应未持久化（journal 停在 `dispatched`）且有待处理的业务输入（`lost_response`，
-原请求不重购；没有新输入时仍报 `work_response_not_persisted`）。这条只管进程被强杀和供应商结果未知。
+原请求不重购；没有新输入时仍报 `work_response_not_persisted`）。明确的恢复就是新的业务输入：
+`manage_task(resume)` 不带原话、管理入口的恢复和父项不带要求地恢复子任务，都在排队的同一事务里给停在
+`dispatched` 的 Work 记一条“收到恢复要求”，任务沿新链只发一次新请求，预算不重置；重复恢复不再增加请求。
+没有人要求时不恢复、不重购。这条只管进程被强杀和供应商结果未知。
 Yuki 自己取消的请求（被新消息打断、正常停机）在 `recover_failure` 的同一事务里把 `dispatched` 收回
 `paired`，原 Work 从同一边界重新请求一次，已发生的两次请求都计入预算；被取消的是整理请求时，
 恢复到它保存的原文。插件后台回合的首次运行可被新消息打断，恢复后的运行不再打断，
@@ -613,7 +619,7 @@ SubagentScheduler 同样启动以恢复原子任务；新子任务接纳关闭�
 
 **外部 Agent 委派**（[第二阶段任务书](../history/2026-11/Yuki-外部Agent委派与协作第二阶段任务书-2026-11-18.md)）。没有单独的编码 Agent 工具：`start_subtask` 给 `executor={agent, device?, model?, model_scope?}` 时创建委派记录（[选型与用量](persistent-subagents.md#外部委派的选型与用量)），`relationship` 为 delegate（默认）、observe 或 takeover（仅在用户明确要求时）。没有当前 Work 时，`start_subtask` 与首次业务工具一样先自动登记当前执行，整批登记在同一个 Work 下，不要求模型先调用 `manage_task`；委派本身会被拒绝、是 observe，或同处另有可续接的 Work 时不登记，后一种返回 `subtask_requires_current_task` 并列出这些 Work，由模型选择 resume 或 start。委派记录是发起它的 Work 的子 Work，观察记录是原会话的根 Work；二者的执行者资料保存在 `runtime_subagents.executor_json`，两个调度器都不为它们启动 Main。委派时可固定 `scope`（`write_paths`、`network`、`commands`，`commands` 是整词前缀，连接器 0.9.9 起按 `&&`、`||`、`;` 分段逐段判断（另认 `cd` 到 `write_paths` 内的绝对目录），含管道、重定向、`$`、反引号、换行等的段只有 `"*"` 才算范围内，`commands` 含 `"*"` 即全部命令；判定不检查命令写哪些路径，见[连接器范围](../operations/local-agent-connector.zh-CN.md)），随记录保存、写进每次派发；改范围就是新委派。新会话委派省略 `scope` 时由 `start_subtask` 填入完全访问（`write_paths=["/"]`、`network=true`、`commands=["*"]`）并随记录保存，只在用户要求限制时由 Yuki 给更小的范围；observe 不带范围。连接器 0.9.2 起把完全范围映射到原生的完全访问模式：Claude `auto` 权限模式、Codex `dangerFullAccess`＋审批 `never`（回合后恢复线程原设置）、ACP 保留 Agent 自己的模式，见[委派原生完全访问任务书](../history/2026-11/Yuki-委派原生完全访问任务书-2026-11-20.md)。连接器没有声明 `scope` 能力时，带范围的委派在执行处返回 `connector_outdated`，不在无范围的情况下执行。同一原生会话同时只有一个委派拥有者，第二个返回 `conflict` 与现有拥有者（事实，不是上限；不设并发上限）。
 
-委派记录的状态由原生事实确定性结算：需父项处理的权限或提问 → `waiting_user`（父视角 `waiting_parent`）并以卡片唤醒父 Work；属于该委派的全部运行都结束 → completed／failed／cancelled，结果卡片经子任务结果通知交给父 Work；执行者消失（`status: unknown`、设备离线）只记原因并告诉父 Work 一次，不改判失败、不重派，设备重连后按真实终态结算。父 Work 读过记录当前结果（该结果在其发布修订上的 `worker-result` 通知已呈现或已消费），记录为 completed／failed（自启回合只重开这两种；已取消的记录按真实终态立即满足），执行者在当前连接上声明 `followup`（Claude 连接器 0.10.5 起），且该连接进程在握手或目录的 `owners` 中声明持有这条记录某个输入的原生 owner 时，再用普通等待（any，含默认单项）`wait(for=[{"run": id}])` 等的是下一份结果：条件记下该发布修订 `after_result`，只有更高修订发布的结果按其状态满足，回合结束帧、进展、后续回合开始、queue 回执和静默都不算。显式 `all` 不跟进下一份结果：登记时已结束的记录不论是否读过、有无 owner，都以其终态满足该条件，登记时在运行的原批次仍须收齐；已登记的等待按其登记时的条件继续。发布水位 `notified_revision` 在不发布结果时也会前移（派发前失败的 resume 恢复记录、父 Work 自己结束记录）：这两处在已有结果的 `result_json` 里只记一次被掩盖的原发布修订 `published_revision`（未发布的 `{}` 保持为空，重复前移不覆盖，新结果整体替换时自然消失；不在 `get_tasks` 结果中展示），结果的发布修订即它与 `notified_revision` 的 coalesce，按主键点查。谁持有 owner 只认连接器进程自己的声明（连接内存，不入库），不看输入行的会话、接纳回执或结果；原生拒绝或从未取用的输入、已重启或升级的连接器进程都不是持有者，这时按原终态立即满足。不再可能有结果时交付 `{status: unknown, reason}`：记录的输入已 detach（`released`）或会话已归其他记录（`session_taken_over`，与 `can_follow` 同一判据），这两种按存储事实判断，声明 `followup` 时即使无人持有也如此交付（detach 回执不是驱动事实，不带出目录，目录可能仍列已释放的 owner，也以存储事实为准）；持有者报告空闲 SDK owner 消失（`native_sdk_connection_lost`，只认这条原因，嵌套任务自己的 unknown 不算，当前连接仍持有该记录其他 owner 时迟到的这条也不算）；或实例在一条连接上首次可用时声明的 `owners` 不含该记录任何输入（`original_owner_not_attached`：进程重启、升级或替换连接；启动中暂不可用的实例不判断），或目录不再列出该实例（同一原因：配置删除实例后连接器停掉它的驱动，或只为仍在运行的操作暂留、已无法跟进；仍在运行的操作照常结算）。不再列出由 `register` 把实例标为未配置的那次写入得出，内存更新后进 writer 核对，该连接随即被替换时也照报；只报 `unavailable`（启动中、配置变更后重启或启动失败）不算删除，再次可用时按 `owners` 判断，一直不可用时等待保持，可取消或设时限。后两种在事实到达的 writer 里记在等待条件上，由下一个调度 tick 交付，已发布更高修订的结果时以结果为准。连接器在持有的 owner 变化时先发目录再发随后的事实，Bot 按同一连接的到达顺序处理。空闲时设备离线以一张设备离线卡告诉父 Work 一次（键与运行中记录相同，按连接计；送卡照旧撤销活动等待）；下一份结果已经发布、只待调度 tick 交付时不算空闲等待，不发卡，等待（含 `all` 的其他条件）照常。断线处理即使读到空集也进 writer 复核，首次可用的 owner 核对直接在 writer 中读，都与按旧连接读到持有、尚未提交的等待登记串行。尚未读到的新结果、未声明 `followup` 的执行者（Codex、ACP、旧连接器）、Yuki 子 Work 与命令仍按原终态立即满足。进展（文本、工具调用、计划、处置、已解决）只记原生事件，按需投影，不写 Work 输入、不唤醒、不打断时间或 `all` 等待。父 Work 只等消息（`waiting_user`）时，委派的请求也会唤醒它；挂起或终态的父 Work 保存卡片但不被复活。`message_task(id, text, mode?)` 向委派追加输入（默认 queue），`message_task(id, reply_to=permission_id, answer, text=理由)` 回答一个原生请求（先答者生效，回答者、选项、理由与原请求摘要写进时间线，批准只对该请求有效）；`manage_task(cancel)` 取消原生回合并结束关系，`resume` 带 text 在同一会话继续；重开已结束的记录时，续接出的运行属于发起 resume 的 Work，与原父 Work 是否还在推进、有没有等待无关：记录的父 Work 改为它（限同会话同代，与创建一致），结果通知、提问、离线提示与完成收拢都归它，原父 Work 不再收到这些通知，也不被它没有发起的运行挡住完成；还在运行的一轮不转移；派发前失败恢复原状态、原因、原父与发布水位（期间有他人登记的运行则不恢复），同一调用重放只读原回执、不重开（#709、#844），`release` 只结束拥有关系，声明 `release` 的连接器在回合边界关闭 Yuki 自己持有的原生进程，以便用户接回而不分叉。`get_tasks(id)` 默认读卡片和进展摘要，原始时间线用 `view="timeline"`；记录已结束（completed／failed）时，卡片 `status_line` 按执行者连接当前声明的 owner 写明 `wait(for=[{"run": id}])` 会等它自己交回的下一份结果，还是不会再有、按现有终态满足（与登记等待时同一判据，Client API 的卡片不带这句），结果通知不再要求模型判断「支持接续且仍有原生持有者」这类读不到的条件（#844）。用 `get_tasks(agents=…)` 在线只读查询设备、Agent、会话及执行者支持的原生历史。
+委派记录的状态由原生事实确定性结算：需父项处理的权限或提问 → `waiting_user`（父视角 `waiting_parent`）并以卡片唤醒父 Work；属于该委派的全部运行都结束 → completed／failed／cancelled，结果卡片经子任务结果通知交给父 Work；执行者消失（`status: unknown`、设备离线）只记原因并告诉父 Work 一次，不改判失败、不重派，设备重连后按真实终态结算。ACP Agent 的一轮例外：连接器从不重新接上断开的 ACP 回合，所以它报告 `native_prompt_result_unknown`、`native_acp_process_exited`、`native_acp_connection_lost`，或重启后报告 `original_owner_not_attached`，都是这一轮的最后事实。运行以 `unknown` 结束，记录保持未完成、不算失败也不重发，卡片写明“这一轮断了，结果未知”并叫醒父 Work 一次；之后等这条记录立即得到 `unknown`，不再空等，父 Work 也可以收尾。带 `text` 的 `manage_task(resume)` 在原会话接着做。升级前已经这样断开的记录，在设备下次连接时按已存回执结算。Agent 进程退出后，同一个连接器进程不会再启动它，重启连接器后才能接着做；接纳中的 `previous_acp_owner_not_attached` 和 SDK 执行者（Claude、Codex）仍等真实终态。父 Work 读过记录当前结果（该结果在其发布修订上的 `worker-result` 通知已呈现或已消费），记录为 completed／failed（自启回合只重开这两种；已取消的记录按真实终态立即满足），执行者在当前连接上声明 `followup`（Claude 连接器 0.10.5 起），且该连接进程在握手或目录的 `owners` 中声明持有这条记录某个输入的原生 owner 时，再用普通等待（any，含默认单项）`wait(for=[{"run": id}])` 等的是下一份结果：条件记下该发布修订 `after_result`，只有更高修订发布的结果按其状态满足，回合结束帧、进展、后续回合开始、queue 回执和静默都不算。显式 `all` 不跟进下一份结果：登记时已结束的记录不论是否读过、有无 owner，都以其终态满足该条件，登记时在运行的原批次仍须收齐；已登记的等待按其登记时的条件继续。发布水位 `notified_revision` 在不发布结果时也会前移（派发前失败的 resume 恢复记录、父 Work 自己结束记录）：这两处在已有结果的 `result_json` 里只记一次被掩盖的原发布修订 `published_revision`（未发布的 `{}` 保持为空，重复前移不覆盖，新结果整体替换时自然消失；不在 `get_tasks` 结果中展示），结果的发布修订即它与 `notified_revision` 的 coalesce，按主键点查。谁持有 owner 只认连接器进程自己的声明（连接内存，不入库），不看输入行的会话、接纳回执或结果；原生拒绝或从未取用的输入、已重启或升级的连接器进程都不是持有者，这时按原终态立即满足。不再可能有结果时交付 `{status: unknown, reason}`：记录的输入已 detach（`released`）或会话已归其他记录（`session_taken_over`，与 `can_follow` 同一判据），这两种按存储事实判断，声明 `followup` 时即使无人持有也如此交付（detach 回执不是驱动事实，不带出目录，目录可能仍列已释放的 owner，也以存储事实为准）；持有者报告空闲 SDK owner 消失（`native_sdk_connection_lost`，只认这条原因，嵌套任务自己的 unknown 不算，当前连接仍持有该记录其他 owner 时迟到的这条也不算）；或实例在一条连接上首次可用时声明的 `owners` 不含该记录任何输入（`original_owner_not_attached`：进程重启、升级或替换连接；启动中暂不可用的实例不判断），或目录不再列出该实例（同一原因：配置删除实例后连接器停掉它的驱动，或只为仍在运行的操作暂留、已无法跟进；仍在运行的操作照常结算）。不再列出由 `register` 把实例标为未配置的那次写入得出，内存更新后进 writer 核对，该连接随即被替换时也照报；只报 `unavailable`（启动中、配置变更后重启或启动失败）不算删除，再次可用时按 `owners` 判断，一直不可用时等待保持，可取消或设时限。后两种在事实到达的 writer 里记在等待条件上，由下一个调度 tick 交付，已发布更高修订的结果时以结果为准。连接器在持有的 owner 变化时先发目录再发随后的事实，Bot 按同一连接的到达顺序处理。空闲时设备离线以一张设备离线卡告诉父 Work 一次（键与运行中记录相同，按连接计；送卡照旧撤销活动等待）；下一份结果已经发布、只待调度 tick 交付时不算空闲等待，不发卡，等待（含 `all` 的其他条件）照常。断线处理即使读到空集也进 writer 复核，首次可用的 owner 核对直接在 writer 中读，都与按旧连接读到持有、尚未提交的等待登记串行。尚未读到的新结果、未声明 `followup` 的执行者（Codex、ACP、旧连接器）、Yuki 子 Work 与命令仍按原终态立即满足。进展（文本、工具调用、计划、处置、已解决）只记原生事件，按需投影，不写 Work 输入、不唤醒、不打断时间或 `all` 等待。父 Work 只等消息（`waiting_user`）时，委派的请求也会唤醒它；挂起或终态的父 Work 保存卡片但不被复活。`message_task(id, text, mode?)` 向委派追加输入（默认 queue），`message_task(id, reply_to=permission_id, answer, text=理由)` 回答一个原生请求（先答者生效，回答者、选项、理由与原请求摘要写进时间线，批准只对该请求有效）；`manage_task(cancel)` 取消原生回合并结束关系，`resume` 带 text 在同一会话继续；重开已结束的记录时，续接出的运行属于发起 resume 的 Work，与原父 Work 是否还在推进、有没有等待无关：记录的父 Work 改为它（限同会话同代，与创建一致），结果通知、提问、离线提示与完成收拢都归它，原父 Work 不再收到这些通知，也不被它没有发起的运行挡住完成；还在运行的一轮不转移；派发前失败恢复原状态、原因、原父与发布水位（期间有他人登记的运行则不恢复），同一调用重放只读原回执、不重开（#709、#844），`release` 只结束拥有关系，声明 `release` 的连接器在回合边界关闭 Yuki 自己持有的原生进程，以便用户接回而不分叉。`get_tasks(id)` 默认读卡片和进展摘要，原始时间线用 `view="timeline"`；记录已结束（completed／failed）时，卡片 `status_line` 按执行者连接当前声明的 owner 写明 `wait(for=[{"run": id}])` 会等它自己交回的下一份结果，还是不会再有、按现有终态满足（与登记等待时同一判据，Client API 的卡片不带这句），结果通知不再要求模型判断「支持接续且仍有原生持有者」这类读不到的条件（#844）。用 `get_tasks(agents=…)` 在线只读查询设备、Agent、会话及执行者支持的原生历史。
 
 能续接一条委派的 Work 就能 `wait(for=[{"run": id}])` 等它（同一人、同会话同代），不必是它的父 Work（#844）。能不能等只在登记时核对，到期只读运行状态，所以归属转移不影响已登记的等待。结果卡片、提问和离线提示只给当前父 Work；其他 Work 等到的是结束信号，正文用 `get_tasks(id)` 读。
 
@@ -713,7 +719,7 @@ Executor 不在同一物理 attempt 前重复调用它。原 Work source guard �
 
 | 调用 | 接纳的事实 |
 | --- | --- |
-| 只给 `id` | 唤醒原工作，`input_delivered=false`。已排队时只回报现状，不重复入队，也不交入本轮消息 |
+| 只给 `id` | 唤醒原工作，`input_delivered=false`。已排队时只回报现状，不重复入队，也不交入本轮消息。上次请求没拿到回复的，沿 `lost_response` 新链继续 |
 | 给 `id, event_id` | 本人同会话同代交回完整要求，可恢复 failed。取原事件正文和本人转写。返回 `input_id`、`event_id` |
 | 给 `id, event_id, text` | 已有的本人私聊定向补充，按来源与调用分别入账，可拆给不同目标。群聊不接受局部转交 |
 

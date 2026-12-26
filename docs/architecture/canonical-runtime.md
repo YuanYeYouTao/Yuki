@@ -178,7 +178,7 @@ revision 校验显式选择入口恢复；选择原 Binding 保持原默认平�
 Binding、Presence、Registry 当前连接代次与能力，无需再次远端查询自身群成员资格。
 此结果不授予写权限；账本首次写入仍执行原持久路由围栏。[路由器](../../src/yuki/identity/routing.py)在冷接入、恢复或发现群候选时按需核验实时成员资格，路由变更沿原 CAS。已选定 Presence 或已有有效主动路由的发送核当前连接和发送能力，不逐条探测自身是否在群。
 
-Yuki 主动发起私聊（`proactive_turns`，第一个来源为看门狗）只读取人物已设置的主动路由：
+Yuki 主动发起私聊（`proactive_turns`，由看门狗登记，收件人是超管或停住任务的发起人）只读取人物已设置的主动路由：
 `resolve_send_for_person` 之前先确认 `person_active_routes` 行存在且未暂停，不为此调用
 `cas_takeover_person` 建立路由；Binding＋Presence 经 `conversation_for_binding` 定位该入口已有的
 私聊 Conversation（主动路由的设置本身要求它存在）。原 Person ID 是回合的收件人，回合与 Social
