@@ -319,7 +319,7 @@ class Delegations:
             )
             return
         if final_receipt(state):
-            if await self._other_runs_pending(session, record["id"], operation.id):
+            if await turns_out(session, record["id"], besides=operation.id):
                 return
             if grant_id and await _share_ended(session, grant_id):
                 # Settled by the original operation; text the grantee was never given
@@ -538,25 +538,6 @@ class Delegations:
             .values(reason="native_executor", updated=time.time())
         )
 
-    @staticmethod
-    async def _other_runs_pending(session: AsyncSession, work_id: str, operation_id: str) -> bool:
-        return bool(
-            await session.scalar(
-                select(AgentOperationModel.id)
-                .where(
-                    AgentOperationModel.work_id == work_id,
-                    AgentOperationModel.id != operation_id,
-                    AgentOperationModel.run_id.is_not(None),
-                    AgentOperationModel.detached_at.is_(None),
-                    func.coalesce(
-                        func.json_type(AgentOperationModel.result_json, "$.pending"), "true"
-                    )
-                    != "false",
-                )
-                .limit(1)
-            )
-        )
-
     async def _tell_parent(
         self, session: AsyncSession, record: Any, source_key: str, card: str, *, wake: bool = True
     ) -> None:
@@ -734,7 +715,7 @@ class Delegations:
 
     # ---- projection ---------------------------------------------------------------
 
-    async def card(
+    async def card(  # noqa: C901
         self,
         reader: AsyncSession,
         work_id: str,
@@ -837,6 +818,11 @@ class Delegations:
             "waiting": f"{agent} 在等待回答",
             "unknown": f"{agent} 状态未知（{row['reason']}）",
         }.get(state, f"{agent} {ended.get(state, state)}")
+        if state == "unknown" and not await turns_out(reader, work_id):
+            status_line = (
+                f"{agent} 这一轮断了，结果未知（{row['reason']}）："
+                "没有重发，不会再有这一轮的结果，可以在原会话接着做"
+            )
         if after_result is not None and after_result["events"]:
             status_line = (
                 f"{agent} 本轮{ended.get(state, state)}，之后收到 {after_result['events']} 条进展"
@@ -1239,6 +1225,34 @@ async def waiting_on_parent(reader: AsyncSession, work_id: str) -> list[dict[str
 OWNER_LOST = "native_sdk_connection_lost"
 # A connected process states the owners it holds, and a record's is not among them.
 OWNER_NOT_ATTACHED = "original_owner_not_attached"
+# An ACP turn is the prompt call of the connector process that sent it. After one of these
+# facts no connector reports anything more of that turn. Not `previous_acp_owner_not_attached`:
+# reading back a turn that is still being admitted sends it too.
+_ACP_TURN_LOST = frozenset(
+    {
+        "native_prompt_result_unknown",
+        "native_acp_process_exited",
+        "native_acp_connection_lost",
+        OWNER_NOT_ATTACHED,
+    }
+)
+TURN_LOST_DETAIL = (
+    "这一轮断了，结果未知：不判失败，也没有重发，之后不会再有这一轮的结果，不要再等它。"
+    '先核对已有成果；要接着做就用 manage_task(action="resume", id=子项ID, text=接下来的要求) '
+    "在原会话继续，不再需要就 cancel。"
+)
+
+
+def turn_lost(driver: str | None, result: dict[str, Any]) -> bool:
+    """Whether this stored receipt says an ACP turn broke without a result.
+
+    SDK owners are not judged here: a real terminal still settles their records.
+    """
+    return (
+        driver == "acp"
+        and result.get("status") == "unknown"
+        and result.get("reason") in _ACP_TURN_LOST
+    )
 
 
 async def holds_owner(session: AsyncSession, record_id: str, held: frozenset[str]) -> bool:
@@ -1359,6 +1373,24 @@ async def owners_gone(
         for record, local_id, _ in await next_result_waits(session, device_id)
         if local_id in reported and not await holds_owner(session, record, reported[local_id])
     ]
+
+
+async def turns_out(session: AsyncSession, work_id: str, besides: str | None = None) -> bool:
+    """Whether a native run of this record can still bring its result."""
+    return bool(
+        await session.scalar(
+            select(AgentOperationModel.id)
+            .where(
+                AgentOperationModel.work_id == work_id,
+                AgentOperationModel.id.is_distinct_from(besides),
+                AgentOperationModel.run_id.is_not(None),
+                AgentOperationModel.detached_at.is_(None),
+                func.coalesce(func.json_type(AgentOperationModel.result_json, "$.pending"), "true")
+                != "false",
+            )
+            .limit(1)
+        )
+    )
 
 
 def final_receipt(result: dict[str, Any]) -> bool:

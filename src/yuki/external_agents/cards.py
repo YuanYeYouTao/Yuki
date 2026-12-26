@@ -69,6 +69,7 @@ def external_agent_card(
     session_id: str | None = None,
     execution_id: str | None = None,
     device_id: str | None = None,
+    detail: str | None = None,
     read: dict[str, Any] | None = None,
     budget: int = RESULT_BUDGET,
 ) -> str:
@@ -125,6 +126,7 @@ def external_agent_card(
             if payload.get("background_tasks")
             else None,
             "truncated": sorted(truncated) or None,
+            "detail": detail,
             "read": read,
         }
     )

@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import Select, and_, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,6 +34,7 @@ from yuki.external_agents.delegation import (
     FOLLOWED,
     OWNER_LOST,
     OWNER_NOT_ATTACHED,
+    TURN_LOST_DETAIL,
     Delegations,
     answer_taken,
     executor_of,
@@ -44,6 +45,7 @@ from yuki.external_agents.delegation import (
     owners_gone,
     release_answer,
     release_reference,
+    turn_lost,
 )
 from yuki.external_agents.errors import ExternalAgentArgumentError
 from yuki.external_agents.identity import ConnectorIdentityService
@@ -889,6 +891,8 @@ class AgentRepository:
             status = "failed"
         elif native_status == "detached":
             status = "succeeded"
+        elif native_status == "unknown":
+            status = "unknown"
         if status is None:
             return
         result = func.json_set(
@@ -948,6 +952,41 @@ class AgentRepository:
         )
         if row.work_id is not None:
             await WorkRepository.resettle_deferred(session, row.work_id)
+
+    async def _settle_lost_turn(
+        self, session: AsyncSession, operation: AgentOperationModel, driver: str | None
+    ) -> bool:
+        """End the run of an ACP turn that broke: its result stays unknown for good.
+
+        The record itself stays open with the reason; nothing is judged failed or sent
+        again. Read from the stored receipt, so an outdated fact decides nothing.
+        """
+        result = json.loads(operation.result_json or "{}")
+        if (
+            operation.action == "watch"
+            or result.get("pending") is False
+            or not turn_lost(driver, result)
+        ):
+            return False
+        result["pending"] = False
+        operation.result_json = encode(result)
+        await self._complete(session, operation, result, operation.result_json)
+        return True
+
+    async def _settle_stored_losses(
+        self, session: AsyncSession, running: Select[tuple[AgentOperationModel]]
+    ) -> None:
+        """Turns whose loss was stored before a run was settled together with it."""
+        stored = running.add_columns(AgentInstanceModel.catalog_json).where(
+            func.json_extract(AgentOperationModel.result_json, "$.status") == "unknown"
+        )
+        for operation, catalog in (await session.execute(stored)).all():
+            if await self._settle_lost_turn(session, operation, json.loads(catalog).get("driver")):
+                await session.execute(
+                    update(work)
+                    .where(work.c.id == operation.work_id, work.c.state == "waiting_external")
+                    .values(reason=json.loads(operation.result_json)["reason"])
+                )
 
     async def _followups(self, device_id: str, events: list[dict[str, Any]]) -> None:
         """Register the follow-up operation of a turn the native owner started itself.
@@ -1241,6 +1280,9 @@ class AgentRepository:
                         )
                     executor = await executor_of(session, operation.work_id)
                     if executor is not None:
+                        lost = await self._settle_lost_turn(
+                            session, operation, json.loads(instance.catalog_json).get("driver")
+                        )
                         await self._settle_record(
                             session,
                             operation,
@@ -1250,6 +1292,7 @@ class AgentRepository:
                             state,
                             wake=wake and pending_type != "false",
                             permission_id=str(added),
+                            detail=TURN_LOST_DETAIL if lost else None,
                         )
                         continue
                     if wake and state.get("pending") is not False and pending_type != "false":
@@ -1291,6 +1334,7 @@ class AgentRepository:
         *,
         wake: bool,
         permission_id: str,
+        detail: str | None,
     ) -> None:
         """A delegation or observation record: settle it; progress only stays on file."""
         observe = executor["relationship"] == "observe"
@@ -1310,6 +1354,7 @@ class AgentRepository:
                 execution_id=execution_key(operation.session_id, native_execution)
                 if operation.session_id and native_execution
                 else None,
+                detail=detail,
                 read={"get_tasks": {"id": operation.work_id}},
             )
 
@@ -1531,6 +1576,7 @@ class AgentRepository:
                 ):
                     if work_id is not None:
                         await self.delegations.device_online(writer, work_id)
+                await self._settle_stored_losses(writer, query)
             return
         waits = WorkWaitRepository(WorkRepository(self.database))
         event_id = f"transport:{connection_id}:device_offline"
