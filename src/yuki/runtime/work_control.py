@@ -1413,7 +1413,9 @@ class WorkControl:
                 native: dict[str, Any] = {"timeline": timeline}
                 shown = cursor or any(event.get("result") for event in timeline["events"])
             else:
-                pages = await progress(reader, accessible, limit=limit, cursor=cursor)
+                pages = await progress(
+                    reader, accessible, limit=limit, cursor=cursor, finals=mode == "messages"
+                )
                 native = pages[identity]
                 if mode == "messages":
                     return row, native

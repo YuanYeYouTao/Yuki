@@ -530,7 +530,11 @@ async def test_owner_changes_no_stable_byte_of_either_work(database, bridge):
             {
                 "owner": owner,
                 "stable": stable,
-                "unfinished": [s.name_of(i) for i in live.get("unfinished_subtask_ids", ())],
+                "unfinished": [
+                    s.name_of(i["id"])
+                    for i in live.get("subtasks", ())
+                    if i["state"] != "completed"
+                ],
             }
         )
 
@@ -614,7 +618,7 @@ async def test_earlier_parent_completes_while_the_resumed_round_runs(database, b
         assert await s.tick("p_time", time.time() + HOUR + 1) == 1
         assert await s.woken("p_time", P=[_done("p-done")]) == {"P": 1}
         _, live = _parts(s.requests("P")[-1])
-        assert "unfinished_subtask_ids" not in live
+        assert "subtasks" not in live  # The record is W's now.
         assert (await s.parent("P"))["state"] == "completed"
         await s.ends(second, "第二轮结果")
         assert await s.tick("second_round") == 1

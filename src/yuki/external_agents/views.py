@@ -10,6 +10,7 @@ _AGENT_INTERNAL = frozenset(
         "kind",
         "request_id",
         "admitted",
+        "answered",
         "native_reference",
         "ownership",
         "cursor_parameter",

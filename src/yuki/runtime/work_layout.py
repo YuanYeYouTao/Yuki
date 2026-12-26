@@ -62,7 +62,7 @@ class WakeLayout:
         dynamic = {
             k: fields.pop(k)
             for k in (
-                "unfinished_subtask_ids",
+                "subtasks",
                 "open_inputs",
                 "open_inputs_instruction",
                 "handover",

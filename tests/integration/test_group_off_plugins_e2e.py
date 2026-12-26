@@ -33,6 +33,9 @@ F12 a plugin notification (the scheduled/active publication path) to a closed Sp
     refused at publication; the open Space is accepted.
 F13 an existing OneBot receipt sent before the group closed is returned as the original
     receipt on replay, without a second platform call.
+F14 a message that opens with Markdown (``**bold**``, ``***``) is taken for the ``*`` command,
+    so the plugin answers with an argument error and Yuki never sees the message
+    (production 2026-12-25, two long messages); or ``*play`` no longer runs.
 
 Facts go to ``test-results/group-off-plugins-e2e.json``.
 """
@@ -89,6 +92,7 @@ CODE_UNDER_TEST = (
     "src/yuki/services/policies.py",
     "src/yuki/services/processor.py",
     "src/yuki/services/group_recovery.py",
+    "src/yuki/plugin_host/direct_command_router.py",
     "src/yuki/plugin_host/direct_delivery.py",
     "src/yuki/plugin_host/ownership.py",
 )
@@ -497,3 +501,15 @@ async def test_plugin_notification_to_closed_group_is_refused(database):
     RESULTS["scene_b_notification"] = facts
     assert facts["F12_closed"]["accepted"] is False, facts
     assert facts["F12_open"]["accepted"] is True, facts
+
+
+async def test_markdown_at_the_start_is_not_a_command(scene):
+    facts = {
+        text: await scene.say(text, chat=SUPERUSER)
+        for text in ("**重点**：先看日志", "***很重要***", "*养成", "* 养成")
+    }
+    RESULTS["scene_a_markdown"] = facts
+    for text, seen in facts.items():
+        command = not text.startswith("**")
+        assert seen["plugin_calls"] == (["养成"] if command else []), facts
+        assert bool(seen["model_requests"]) is not command, facts

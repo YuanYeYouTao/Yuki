@@ -2,6 +2,14 @@
 
 ## 未发布
 
+- Yuki 自己出故障，不再连累已经派出去的活。此前她重启时丢了一次模型回答，任务失败，正在你电脑上跑的委派会一起被取消，之后只能开新会话，前面的上下文全丢了。现在只有明确取消或判定失败才会停掉它们；故障期间委派照常跑，结果留着，你说一句“继续”就接着用原来的会话。
+- Yuki's own failure no longer takes down the work she handed out. When a restart lost a model answer, the task failed and the delegations still running on your computer were cancelled with it, so they had to start again in new sessions without their context. Now only a cancel or a deliberate "failed" stops them. Through a failure they keep running and their results are kept; say "continue" and she goes on in the same sessions.
+- 任务醒来就知道自己派了哪些活。现场直接列出未结束和最近结束的子任务，带状态和可以直接再派的 Agent，不用先查一遍列表；被分享 Agent 的人看到的是自己能用的编号，此前卡片上是机主的编号，拿去派活会提示找不到。
+- A task knows its subtasks when it wakes. The unfinished and the latest finished ones are listed with their state and the agent to delegate to, without a lookup first. A person whose agent was shared with them sees the ID they can use; the card used to show the owner's, which was refused.
+- 只在最后给出回答的 Agent（如 agy），现在能查到它说过什么，此前总是空的；派活成功后，电脑还没回执时显示“已提交”，不再写成“未知”。
+- What an agent that only answers at the end (such as agy) said can now be read; it used to come back empty. An accepted dispatch that the computer has not acknowledged yet is reported as submitted instead of unknown.
+- 以 `**加粗**` 开头的消息不再被当成绑定在 `*` 上的插件命令，`*命令` 照旧。以上均无需迁移和改配置，不增加模型请求。
+- A message that opens with `**bold**` is no longer taken for a plugin command bound to `*`; `*command` works as before. None of this needs a migration or configuration change or adds model requests.
 - 问了谁，谁的回答就算数。此前 Yuki 替一个人办事、在群里 @ 另一个人问能不能做时，对方引用问题答了“同意”也叫不醒这项任务，只能等到定时器，每次白等几分钟；对方引用错了消息，想转交还会被拒绝。现在被 @ 到的人或私聊里被问的人一引用作答，任务马上继续，看得到原话和是谁说的；答得比登记等待还早也不会漏。没被问到的人替别人答不算。回答的那条消息照常有自己的回复，回答的人也不会因此能控制这项任务。
 - Whoever Yuki asked can answer. When she worked for one person and asked somebody else in a group whether to go on, their quoted "yes" did not wake the task; it waited for its timer, minutes each time, and handing over an answer that quoted the wrong message was refused. Now a quoted answer from the person she mentioned, or asked in private, continues the task at once, with their words and their name, also when it came before the wait was registered. Nobody else can answer for them. The answering message still gets its own reply, and answering gives no control over the task.
 - 私信跟着派活的平台走。在 QQ 上交代的事，此前写给某个人的私信会走对方的默认平台，可能发到两个月没用过的 Telegram。现在先用任务所在的平台，对方在那里没有账号才用默认平台。明确指定的入口和已暂停的私信不变。

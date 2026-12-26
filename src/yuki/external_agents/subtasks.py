@@ -222,11 +222,20 @@ async def start_external(  # noqa: C901
         "relationship": relationship,
         **({"wait_for_result": {"for": [{"run": identity}]}} if relationship != "observe" else {}),
         "dispatch": {
-            key: result.get(key)
-            for key in ("status", "pending", "operation_id")
-            if result.get(key) is not None
+            key: value
+            for key, value in (
+                ("status", _receipt(result)),
+                ("pending", result.get("pending")),
+                ("operation_id", result.get("operation_id")),
+            )
+            if value is not None
         },
     }
+
+
+def _receipt(result: dict[str, Any]) -> Any:
+    """What the computer answered. Until it does, all that is known is that it was sent on."""
+    return "submitted" if result.get("answered") is False else result.get("status")
 
 
 async def _agent(service: Any, agent: str, actor: str) -> tuple[Any, Any]:
@@ -602,7 +611,7 @@ async def manage_external(  # noqa: C901, PLR0912
             if reopened:
                 await _unopen(database, prior, request_id, reopened_at)
             _dispatched(result)
-        return {"id": identity, "status": "running", "dispatch": result.get("status")}
+        return {"id": identity, "status": "running", "dispatch": _receipt(result)}
     if action == "release" and not observe:
         async with database.read_session() as reader:
             state = await reader.scalar(select(work.c.state).where(work.c.id == identity))

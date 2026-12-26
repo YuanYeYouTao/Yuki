@@ -875,7 +875,7 @@ class Delegations:
             "id": work_id,
             "executor": {
                 "device_id": executor.get("device_id"),
-                "agent": executor.get("instance_id"),
+                "agent": executor.get("grant_id") or executor.get("instance_id"),
                 "label": agent,
                 "session": session_id,
                 # What the instance last declared (queue, steer, …); the device decides.

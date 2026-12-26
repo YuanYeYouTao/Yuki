@@ -197,12 +197,12 @@ outcome.pending，以及全量回执中的 tool 名；不读装配结果，不�
 
 R7 未结束子项 ID（F11 回归：修复前 5 条假未决的启动回执碰巧提醒父项还有子任务；只修 F11 时 A8、A9
 的请求里没有任何子项迹象，父项可能直接 finish，迟到结果不会重开它）。重新装配的 Work 材料应从现有
-事实投影本 Work 未结束后代的 ID（unfinished_subtask_ids，空时不加），状态按需 get_tasks 查询；不加
+事实投影本 Work 的子任务（subtasks，空时不加）：全部未结束后代，以及最近结束的几个，各带状态；不加
 finish/wait 门槛、不存新状态、不把启动回执重新当未决。真值在每份快照时独立读取：全部 Work 行按
 parent_work_id 求本 Work 的后代，取 state 不是 completed/failed/cancelled 的 ID。真实 ID 只在内存中
 比对，产物只记条数、布尔值和信号类别。失败情形（两种协议）：
 * R7a 任一唤醒的字段与真值不等：缺 ID、多 ID（含已交回、B 根或本 Work 自身）、重复；字段是否
-      出现按 "unfinished_subtask_ids" in material 判，真值为空时出现即失败（null、空列表都算）。
+      出现按其中未结束的行判，真值为空时列出未结束的即失败；从没有过子任务时整个字段不出现。
 * R7b 顺序不稳定：列表不按子项创建顺序（CHILD_GOAL_1..5 的派生次序）排列。
 * R7c B 根隔离：B 的任一主请求含 A 的任一子项 ID。
 * R7d 情形未发生：A8、A9 的真值不是 5（全部未交回），A9–A14 的真值不是随交回 5,4,3,2,1,0 递减，
@@ -839,7 +839,7 @@ def _legacy_parts(layout, material, record):
     assert (
         not {
             "execution_evidence",
-            "unfinished_subtask_ids",
+            "subtasks",
             "task_material",
             "context_note",
         }
@@ -863,8 +863,8 @@ def _legacy_parts(layout, material, record):
     recent = sorted(by_key, key=lambda k: (record["times"][k][1], k), reverse=True)[:32]
     original = [*recent, *sorted(by_key.keys() - set(recent))]
     value["execution_evidence"] = [by_key[key] for key in original]
-    if "unfinished_subtask_ids" in live:
-        value["unfinished_subtask_ids"] = live["unfinished_subtask_ids"]
+    if "subtasks" in live:
+        value["subtasks"] = live["subtasks"]
     value["instruction"] = instruction
     (base,) = [m for n, m in parts if n == "material"]
     (runtime,) = [m for n, m in parts if n == "runtime_context"]
@@ -1186,7 +1186,7 @@ def _variant(name, cap, previous, state) -> list[tuple[str, ChatMessage]]:
     if name == "e_no_unfinished_ids":
         # R7g counterfactual: the same request without the unfinished subtask IDs only.
         (message,) = [m for n, m in parts if n == "material"]
-        value = {k: v for k, v in material.items() if k != "unfinished_subtask_ids"}
+        value = {k: v for k, v in material.items() if k != "subtasks"}
         return _replace_part(parts, "material", _material_message(message, value))
     if name == "a1":
         runtime = [p for p in parts if p[0] == "runtime_context"]
@@ -1409,7 +1409,7 @@ async def _analyse(story: Story, scenarios: dict[str, list[str]]) -> dict[str, A
             fork=c["fork"],
             settled_in_blocks=len(_items(actual, {"receipts"})),
             pending=len(live.get("execution_evidence", [])),
-            unfinished=len(live.get("unfinished_subtask_ids", [])),
+            unfinished=len(_unfinished(live)),
         )
         entry = {
             "label": c["label"],
@@ -1902,6 +1902,11 @@ def _review(story: Story, caps, transformed, serializer: Serializer) -> dict[str
     return out
 
 
+def _unfinished(live: dict[str, Any]) -> list[str]:
+    ended = {"completed", "failed", "cancelled"}
+    return [row["id"] for row in live.get("subtasks", ()) if row["state"] not in ended]
+
+
 def _r7(story: Story, caps) -> dict[str, Any]:
     """R7: unfinished subtask IDs in the material against the snapshot truth (counts only)."""
     order = {identity: index for index, identity in story.children.items()}
@@ -1911,11 +1916,9 @@ def _r7(story: Story, caps) -> dict[str, Any]:
             continue
         record = c["record"]
         truth = record["unfinished"]
-        # Presence is the key itself: an explicit null or [] with no truth still fails.
         live = _live(c["physical"])
-        present = "unfinished_subtask_ids" in live
-        listed = live.get("unfinished_subtask_ids")
-        valid = isinstance(listed, list) and bool(listed)
+        listed = _unfinished(live)
+        valid = present = bool(listed)
         tools = _tools(record)
         started = sum(tools[key] == "start_subtask" for key in record["pending"])
         rows[c["label"]] = {
@@ -2426,11 +2429,11 @@ async def test_identical_snapshot_replays_are_byte_identical(database, tmp_path,
         and units[1] != units[2]
     )
     # R7f: the replayed material names exactly the five subtasks (compared in memory only).
-    listed = _live(same["parts"]).get("unfinished_subtask_ids")
-    result["unfinished_subtask_ids_count"] = len(listed) if isinstance(listed, list) else None
-    run["scenarios"]["R7f_replay_unfinished_subtask_ids"] = isinstance(listed, list) and sorted(
-        listed
-    ) == sorted(story.children.values())
+    listed = _unfinished(_live(same["parts"]))
+    result["unfinished_subtask_ids_count"] = len(listed)
+    run["scenarios"]["R7f_replay_unfinished_subtask_ids"] = sorted(listed) == sorted(
+        story.children.values()
+    )
     assert run["scenarios"]["L0_identical_replay"], result
     assert run["scenarios"]["L0_only_clock_changes"], result
     assert run["scenarios"]["R7f_replay_unfinished_subtask_ids"], result

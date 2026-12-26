@@ -671,14 +671,9 @@ class WorkSession:
         needs_original = bool(
             original_request and original_request["event_id"] not in self.public_event_ids
         )
-        # The same fact the lifecycle reads: a late subtask result still belongs here.
-        # Only IDs are shown; their state is read on demand with get_tasks.
-        unfinished = [
-            row["work_id"]
-            for row in await SubagentRepository(self.control.repository).unfinished(
-                self.control.current["id"]
-            )
-        ]
+        subtasks = await SubagentRepository(self.control.repository).overview(
+            self.control.current["id"]
+        )
         window, pending = await self.execution_evidence()
         from yuki.runtime.foreground import handover
 
@@ -693,7 +688,7 @@ class WorkSession:
             "original_request": original_request if needs_original else None,
             "context_note": note,
             "execution_evidence": window,
-            **({"unfinished_subtask_ids": unfinished} if unfinished else {}),
+            **({"subtasks": subtasks} if subtasks else {}),
             "instruction": (
                 "继续原目标，按回执接续；原文按需回读。业务续跑只保留当前聊天、"
                 "这份工作材料和上一段尚未观察的回执，不恢复此前整段工具往返。"
