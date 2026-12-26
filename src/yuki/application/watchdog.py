@@ -5,7 +5,11 @@ in-memory health the loops already keep) and costs no model call. A problem is
 *present*, *healthy* or *undetermined*; only an observed healthy state counts as
 cleared, so a restart or a still-debouncing health never re-opens or drops a row.
 
-``watchdog_issues`` holds one row per superuser and open occurrence. A key that is
+Superusers are told every problem. The person whose message started a Work is told that a
+runtime failure stopped it, and nothing else, in words read from that Work when the turn
+starts.
+
+``watchdog_issues`` holds one row per recipient and open occurrence. A key that is
 clear for less than ``no_progress_seconds`` and comes back is the same occurrence
 (the absence clock lives in memory: losing it on restart only delays a deletion).
 New rows are batched per person into one ``proactive_turns`` row; the turn entry
@@ -28,19 +32,23 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, tuple_, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.automation.repository import failing_automations
+from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.external_agents.delegation import watch_records
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.runtime.proactive_schema import proactive_turns, watchdog_issues
 from yuki.runtime.protocol_store import failed_holders, usage_bytes
 from yuki.runtime.work_management import CLASSIFICATION_KEYS, resume_blocker
+from yuki.runtime.work_queries import PROMPT_GOAL_CHARACTERS, request_texts
 from yuki.runtime.work_repository import runtime_failed_works, suspended_works
+from yuki.runtime.work_schema_v1 import work
 from yuki.services.proactive_turns import (
     MAX_ATTEMPTS,
+    OWN_TASKS_KIND,
     ProactivePrivateTurns,
     ProactiveSource,
 )
@@ -54,6 +62,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 SOURCE_KIND = "watchdog"
+#: The same failure, told to the person who started the Work, is their own row.
+_OWN = "own_"
 #: Works suspended for these reasons are one storage occurrence, not one per Work.
 CAPACITY_REASONS = frozenset({"work_protocol_storage_capacity", "work_journal_capacity"})
 #: How many IDs one issue lists; the count is always exact.
@@ -72,6 +82,12 @@ CONTENT = (
     "建议怎么处理，用你自己的话说，并写出处理需要的内部 ID；这次只汇报，不执行任何管理操作，"
     "对方同意后会在普通对话里处理。"
 )
+OWN_TASKS_CONTENT = (
+    "对方交给你的事里，上面运行资料 stopped_tasks 列出的几件因为程序出错停下了，还没做完。"
+    "用 send 告诉对方是哪件事停了，用你自己的话说。can_continue 是 true 的，告诉对方想接着做，"
+    "就在 where 写的那个聊天里说“继续”；是 false 的，说明原来的接不上了，还需要就重新说一次。"
+    "只说这些：不讲内部编号和错误细节，不给排查或管理建议，这次也不替对方接着做。"
+)
 
 # A loop/component fact: {"running": bool | None, "errors": {field: category | None}}
 # and {"healthy": bool | None, "state": str, "durable": bool}.
@@ -83,6 +99,8 @@ class Observation:
     present: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Keys (or key prefixes) that must be neither opened nor cleared this time.
     undetermined: set[str] = field(default_factory=set)
+    # Present key -> the Person whose own Work it is.
+    started_by: dict[str, str] = field(default_factory=dict)
 
     def unknown(self, key: str) -> bool:
         return any(key.startswith(prefix) for prefix in self.undetermined)
@@ -123,6 +141,10 @@ class Watchdog:
         turns.register(
             SOURCE_KIND,
             ProactiveSource(content=CONTENT, material=self._material, on_claim=self._on_claim),
+        )
+        turns.register(
+            OWN_TASKS_KIND,
+            ProactiveSource(content=OWN_TASKS_CONTENT, material=self._own_material),
         )
 
     # ---- lifecycle -------------------------------------------------------------------
@@ -180,15 +202,19 @@ class Watchdog:
         now = self._clock()
         observation = await self.observe(now, snapshot)
         async with self.database.read_session() as reader:
-            superusers = set(
-                await reader.scalars(
-                    select(CanonicalPersonModel.id).where(
-                        CanonicalPersonModel.is_superuser.is_(True),
+            people = {
+                person_id: is_superuser
+                for person_id, is_superuser in await reader.execute(
+                    select(CanonicalPersonModel.id, CanonicalPersonModel.is_superuser).where(
+                        or_(
+                            CanonicalPersonModel.is_superuser.is_(True),
+                            CanonicalPersonModel.id.in_(set(observation.started_by.values())),
+                        ),
                         CanonicalPersonModel.enabled.is_(True),
                         CanonicalPersonModel.merged_into_person_id.is_(None),
                     )
                 )
-            )
+            }
             rows = [
                 dict(row)
                 for row in (
@@ -206,15 +232,16 @@ class Watchdog:
                 ).mappings()
             ]
             open_turns = {
-                row["person_id"]: dict(row)
+                (row["person_id"], row["source_kind"]): dict(row)
                 for row in (
                     await reader.execute(
                         select(
                             proactive_turns.c.id,
                             proactive_turns.c.person_id,
+                            proactive_turns.c.source_kind,
                             proactive_turns.c.state,
                         ).where(
-                            proactive_turns.c.source_kind == SOURCE_KIND,
+                            proactive_turns.c.source_kind.in_((SOURCE_KIND, OWN_TASKS_KIND)),
                             or_(
                                 proactive_turns.c.state.in_(("pending", "running")),
                                 and_(
@@ -226,7 +253,7 @@ class Watchdog:
                     )
                 ).mappings()
             }
-        plan = self._plan(now, pace.no_progress_seconds, observation, superusers, rows, open_turns)
+        plan = self._plan(now, pace.no_progress_seconds, observation, people, rows, open_turns)
         if plan.changed:
             async with self.database.immediate_session() as writer:
                 await self._apply(writer, plan, now)
@@ -277,16 +304,32 @@ class Watchdog:
         now: float,
         window: float,
         observation: Observation,
-        superusers: set[str],
+        people: Mapping[str, bool],
         rows: Sequence[Mapping[str, Any]],
-        open_turns: Mapping[str, Mapping[str, Any]],
+        open_turns: Mapping[tuple[str, str], Mapping[str, Any]],
     ) -> _Plan:
         plan = _Plan()
         existing = {(row["person_id"], row["issue_key"]): row for row in rows}
+        audience = {
+            (person_id, SOURCE_KIND): observation.present
+            for person_id, is_superuser in people.items()
+            if is_superuser
+        }
+        registered = {key for _, key in existing}
+        for key, person_id in observation.started_by.items():
+            # A superuser already hears it with everything else, and a failure registered
+            # before (by an earlier release, too) is no news.
+            if people.get(person_id) is False and (
+                key not in registered or (person_id, _OWN + key) in existing
+            ):
+                audience.setdefault((person_id, OWN_TASKS_KIND), {})[_OWN + key] = {
+                    name: observation.present[key][name] for name in ("work_id", "revision")
+                }
         for person_id, key in existing:
-            if person_id not in superusers:
+            kind = OWN_TASKS_KIND if key.startswith(_OWN) else SOURCE_KIND
+            if kind == SOURCE_KIND and not people.get(person_id):
                 plan.deletes.append((person_id, key))
-            elif key in observation.present:
+            elif key in audience.get((person_id, kind), ()):
                 self._absent_since.pop((person_id, key), None)
             elif observation.unknown(key):
                 continue
@@ -295,10 +338,10 @@ class Watchdog:
                 if now - since >= window:
                     plan.deletes.append((person_id, key))
                     self._absent_since.pop((person_id, key), None)
-        for person_id in superusers:
+        for (person_id, kind), present in audience.items():
             untold: list[str] = []
             fresh = False
-            for key, facts in observation.present.items():
+            for key, facts in present.items():
                 row = existing.get((person_id, key))
                 if row is None:
                     plan.inserts.append((person_id, key, facts))
@@ -312,10 +355,10 @@ class Watchdog:
                     untold.append(key)
             if not fresh:
                 continue
-            turn = open_turns.get(person_id)
+            turn = open_turns.get((person_id, kind))
             if turn is not None and turn["state"] != "pending":
                 continue  # running or awaiting its retry: the next batch takes these
-            plan.batches.append((person_id, turn["id"] if turn is not None else None, untold))
+            plan.batches.append((person_id, kind, turn["id"] if turn is not None else None, untold))
         return plan
 
     async def _apply(self, writer: AsyncSession, plan: _Plan, now: float) -> None:
@@ -339,10 +382,10 @@ class Watchdog:
                     watchdog_issues.c.person_id == person_id, watchdog_issues.c.issue_key == key
                 )
             )
-        for person_id, turn_id, keys in plan.batches:
+        for person_id, kind, turn_id, keys in plan.batches:
             target = watchdog_issues.c.person_id == person_id
             if turn_id is None:
-                turn_id = await ProactivePrivateTurns.enqueue(writer, person_id, SOURCE_KIND, now)
+                turn_id = await ProactivePrivateTurns.enqueue(writer, person_id, kind, now)
             else:
                 # Only a turn not yet claimed takes new rows; a claimed one keeps what
                 # it read, and these rows wait for the next batch.
@@ -402,6 +445,74 @@ class Watchdog:
             .values(turn_id=None)
         )
 
+    async def _own_material(self, turn_id: str) -> dict[str, Any] | None:
+        """What stopped, in the person's own words; a Work that went on is left out."""
+        now = self._clock()
+        async with self.database.read_session() as reader:
+            here = await reader.scalar(
+                select(proactive_turns.c.conversation_id).where(proactive_turns.c.id == turn_id)
+            )
+            told = [
+                json.loads(facts)
+                for facts in await reader.scalars(
+                    select(watchdog_issues.c.facts_json).where(watchdog_issues.c.turn_id == turn_id)
+                )
+            ]
+            rows = [
+                row
+                for row in (
+                    await reader.execute(
+                        select(
+                            work.c.id,
+                            work.c.state,
+                            work.c.goal,
+                            work.c.conversation_id,
+                            work.c.generation,
+                            work.c.model_requests,
+                            work.c.updated,
+                            *(
+                                func.json_extract(work.c.source_json, f"$.{key}").label(key)
+                                for key in CLASSIFICATION_KEYS
+                            ),
+                            CanonicalConversationModel.space_id,
+                        )
+                        .join(
+                            CanonicalConversationModel,
+                            CanonicalConversationModel.id == work.c.conversation_id,
+                        )
+                        .where(
+                            work.c.state == "failed",
+                            tuple_(work.c.id, work.c.revision).in_(
+                                [(item["work_id"], item["revision"]) for item in told]
+                            ),
+                        )
+                        .order_by(work.c.updated, work.c.id)
+                    )
+                ).mappings()
+            ]
+            said = await request_texts(
+                reader, [row["id"] for row in rows], characters=PROMPT_GOAL_CHARACTERS
+            )
+            tasks = [
+                {
+                    "task": row["goal"][:PROMPT_GOAL_CHARACTERS] or said.get(row["id"]),
+                    "stopped_at": _iso(row["updated"]),
+                    "where": (
+                        "这个私聊"
+                        if row["conversation_id"] == here
+                        else "原来的群聊"
+                        if row["space_id"]
+                        else "原来的私聊"
+                    ),
+                    "can_continue": await resume_blocker(
+                        reader, row, {key: row[key] for key in CLASSIFICATION_KEYS}, now
+                    )
+                    is None,
+                }
+                for row in rows
+            ]
+        return {"stopped_tasks": tasks} if tasks else None
+
     # ---- checks ------------------------------------------------------------------------
 
     async def observe(self, now: float, snapshot: RuntimeConfigSnapshot) -> Observation:
@@ -409,7 +520,7 @@ class Watchdog:
         checks: tuple[tuple[str, tuple[str, ...], Callable[..., Awaitable[None]]], ...] = (
             (
                 "works",
-                ("work_suspended:", "work_failed:", "protocol_storage_"),
+                ("work_suspended:", "work_failed:", f"{_OWN}work_failed:", "protocol_storage_"),
                 self._check_works,
             ),
             ("delegations", ("delegation_", "operation_unconfirmed:"), self._check_delegations),
@@ -459,7 +570,10 @@ class Watchdog:
                 for row in await runtime_failed_works(reader)
             ]
         for row in failed:
-            observation.present[f"work_failed:{row['id']}:{row['revision']}"] = {
+            key = f"work_failed:{row['id']}:{row['revision']}"
+            if row["started_by"] is not None:
+                observation.started_by[key] = row["started_by"]
+            observation.present[key] = {
                 "work_id": row["id"],
                 "revision": row["revision"],
                 "origin": _code(row["origin"]),
@@ -650,7 +764,8 @@ class Watchdog:
 class _Plan:
     inserts: list[tuple[str, str, dict[str, Any]]] = field(default_factory=list)
     deletes: list[tuple[str, str]] = field(default_factory=list)
-    batches: list[tuple[str, str | None, list[str]]] = field(default_factory=list)
+    # (person, turn kind, the open turn that takes them, keys)
+    batches: list[tuple[str, str, str | None, list[str]]] = field(default_factory=list)
 
     @property
     def changed(self) -> bool:

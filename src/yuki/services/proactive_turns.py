@@ -4,7 +4,9 @@ A source (first: the watchdog) registers a ``pending`` turn; this entry resolves
 Person's already-set active route to its private Conversation and runs one ordinary
 Main through ``generate_origin_turn`` as SELF, with the source's facts as this
 activation's runtime material. The turn only reports: no Work control is bound and
-the Main backend refuses every non-read call except ``send`` for this origin.
+the Main backend refuses every non-read call except ``send`` for this origin. A turn that
+tells a person about their own tasks may not read either: it runs as SELF, whose reads
+are not limited to what that person may see.
 
 The turn row is the receipt. A failed attempt is retried once by the caller's
 schedule; a turn lost with its process is settled from its Social receipts, and an
@@ -17,7 +19,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -33,7 +35,11 @@ from yuki.conversation.scope import ConversationTurnSnapshot
 from yuki.domain.conversations import ConversationScope, ScopeType
 from yuki.domain.tool_actor import ToolActor
 from yuki.identity.authority import person_is_superuser
-from yuki.identity.person_identity import current_person_id, same_person_id
+from yuki.identity.person_identity import (
+    current_person_enabled_condition,
+    current_person_id,
+    same_person_id,
+)
 from yuki.identity.routing import RouteSendError
 from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.origin import TurnOrigin
@@ -54,6 +60,8 @@ logger = logging.getLogger(__name__)
 
 #: A failed attempt is retried once; a second failure waits for the source's next batch.
 MAX_ATTEMPTS = 2
+#: Tells a person about their own stopped tasks; every other kind reports to superusers.
+OWN_TASKS_KIND = "own_tasks"
 #: The Social receipt actions a ``send`` records (single, split parent, file caption).
 _SEND_ACTIONS = ("send_message", "send_message_sequence", "send_file_caption")
 
@@ -66,7 +74,13 @@ class ProactiveSource:
     # The runtime material still worth saying for this turn, or None (nothing left).
     material: Callable[[str], Awaitable[dict[str, Any] | None]]
     # Runs in the start writer: fix what this turn covers (None: nothing; no history reads).
-    on_claim: Callable[[AsyncSession, str, dict[str, Any] | None], Awaitable[None]]
+    on_claim: Callable[[AsyncSession, str, dict[str, Any] | None], Awaitable[None]] | None = None
+
+
+async def _may_receive(session: AsyncSession, kind: str, person_id: str) -> bool:
+    if kind == OWN_TASKS_KIND:
+        return bool(await session.scalar(select(current_person_enabled_condition(person_id))))
+    return await person_is_superuser(session, person_id)
 
 
 async def validate_proactive_turn(
@@ -77,7 +91,7 @@ async def validate_proactive_turn(
     presence_id: str | None,
     session: AsyncSession | None = None,
 ) -> None:
-    """The running turn still owns this scene and its recipient is still a superuser."""
+    """The running turn still owns this scene and its recipient may still be told."""
     async with optional_session(database, session, write=False) as reader:
         row = (
             (await reader.execute(select(proactive_turns).where(proactive_turns.c.id == turn_id)))
@@ -98,7 +112,7 @@ async def validate_proactive_turn(
             or not await same_person_id(reader, conversation.person_id, row["person_id"])
         ):
             raise PermissionError("proactive_turn_changed")
-        if not await person_is_superuser(reader, row["person_id"]):
+        if not await _may_receive(reader, row["source_kind"], row["person_id"]):
             raise PermissionError("proactive_recipient_changed")
 
 
@@ -229,9 +243,14 @@ class ProactivePrivateTurns:
             )
             if row is None or row["state"] not in {"pending", "failed"}:
                 return "not_due"
-            if not await person_is_superuser(reader, row["person_id"]):
-                await self._settle(turn_id, "finished", "recipient_not_superuser", None)
-                return "recipient_not_superuser"
+            if not await _may_receive(reader, row["source_kind"], row["person_id"]):
+                reason = (
+                    "recipient_disabled"
+                    if row["source_kind"] == OWN_TASKS_KIND
+                    else "recipient_not_superuser"
+                )
+                await self._settle(turn_id, "finished", reason, None)
+                return reason
             person_id = await current_person_id(reader, row["person_id"])
             route = await reader.get(PersonActiveRouteModel, person_id)
         # Only an already-set route, resolved without provisioning one (§9-3).
@@ -280,7 +299,7 @@ class ProactivePrivateTurns:
                         return "cleared_before_start"
                     await self._start(turn_id, source, material)
                     result = await self._run(
-                        turn_id, source, material, identity, state, key, token, resolved
+                        row, source, material, identity, state, key, token, resolved
                     )
                 except TurnSupersededError:
                     return await self._fail(turn_id, conversation.id, "superseded")
@@ -309,7 +328,7 @@ class ProactivePrivateTurns:
 
     async def _run(
         self,
-        turn_id: str,
+        row: Mapping[Any, Any],
         source: ProactiveSource,
         material: dict[str, Any],
         identity: ConversationScope,
@@ -320,6 +339,7 @@ class ProactivePrivateTurns:
     ) -> Any:
         from yuki.services.agent_tools import ToolRuntime
 
+        turn_id = row["id"]
         snapshot = ConversationTurnSnapshot(
             state.id,
             key,
@@ -377,6 +397,7 @@ class ProactivePrivateTurns:
                 scope_type=ScopeType.PRIVATE,
                 external_target_id=resolved.external_target_id,
                 before_delivery=check_turn,
+                send_only=row["source_kind"] == OWN_TASKS_KIND,
                 activation_context=lambda: context,
             ),
         )
@@ -406,7 +427,8 @@ class ProactivePrivateTurns:
         """Fix what the turn covers; only a real activation counts an attempt."""
         now = self._clock()
         async with self.database.immediate_session() as writer:
-            await source.on_claim(writer, turn_id, material)
+            if source.on_claim is not None:
+                await source.on_claim(writer, turn_id, material)
             if material is None:
                 await writer.execute(
                     update(proactive_turns)

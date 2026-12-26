@@ -43,11 +43,12 @@ from yuki.conversation.canonical_db_models import (
     CanonicalConversationModel,
 )
 from yuki.domain.messages import ChatImage
+from yuki.identity.person_identity import person_root_id
 from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.effect_schema import UNRESOLVED_EFFECT, lifecycle_role_clause
 from yuki.runtime.subagent_schema import children, media, media_refs
-from yuki.runtime.work_query_schema import OPEN_WORK
+from yuki.runtime.work_query_schema import OPEN_WORK, source_scope_column, user_request_root
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_schema_v1 import (
     WORK_STATES,
@@ -2926,6 +2927,9 @@ async def runtime_failed_works(reader: AsyncSession, *, page: int = 256) -> list
     ``fail`` writes reason ``"failed"``, a decided fail that met an auxiliary error
     writes none, and a management ``fail`` leaves recovery untouched. Workers report to
     their parent; delegation records never run the loop and have no recovery row.
+
+    ``started_by`` is the current Person whose own message opened the Work, so only they
+    can say "continue" to it. SELF, plugin, scheduled and autonomous Works have none.
     """
     code = func.json_extract(recovery.c.failure_json, "$.code")
     found: list[dict[str, Any]] = []
@@ -2947,6 +2951,12 @@ async def runtime_failed_works(reader: AsyncSession, *, page: int = 256) -> list
                 ),
                 recovery.c.stage,
                 code.label("code"),
+                case(
+                    (
+                        user_request_root(),
+                        person_root_id(source_scope_column("actor_person_id")),
+                    )
+                ).label("started_by"),
             )
             .join(recovery, recovery.c.work_id == work.c.id)
             .where(

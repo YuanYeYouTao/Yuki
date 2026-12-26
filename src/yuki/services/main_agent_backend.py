@@ -258,7 +258,9 @@ class MainAgentBackend(AgentToolBackend):
             return _refused_result(
                 name, "tools_closed", detail="本轮只声明会话前缀工具 schema，不允许真实调用。"
             )
-        if self._runtime.origin is RuntimeTurnOrigin.PROACTIVE_PRIVATE and interruptible:
+        if self._runtime.origin is RuntimeTurnOrigin.PROACTIVE_PRIVATE and (
+            interruptible or (self._runtime.send_only and name != "send")
+        ):
             # A proactive private turn only reports: reads and send, nothing else.
             return _refused_result(
                 name,

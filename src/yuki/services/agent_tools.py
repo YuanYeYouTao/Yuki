@@ -189,6 +189,8 @@ class ToolRuntime:
     runtime_config: RuntimeConfigSnapshot | None = None
     origin: TurnOrigin = TurnOrigin.USER_MESSAGE
     tools_closed: bool = False
+    # Declared tools stay the same; only ``send`` runs.
+    send_only: bool = False
     read_scope: ConversationScope | None = None
     read_target_id: str | None = None
     turn_token: TurnToken | None = None
