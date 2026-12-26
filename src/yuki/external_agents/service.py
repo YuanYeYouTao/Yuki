@@ -317,6 +317,11 @@ class ExternalAgentService:
             for item in instances
             if item["id"] in connection.instances and isinstance(item.get("capabilities"), list)
         }
+        connection.models = {
+            item["id"]: [name for name in item["models"] if isinstance(name, str) and name]
+            for item in instances
+            if item["id"] in available and isinstance(item.get("models"), list)
+        }
         connection.owners = {
             item["id"]: frozenset(str(operation) for operation in item.get("owners", ()))
             for item in instances
@@ -570,17 +575,13 @@ class ExternalAgentService:
                 ).device_capabilities
             if instance is None:
                 continue
-            available = (
-                self.connections.online(device.id)
-                and instance.local_id in self.connections.get(device.id).instances
-            )
             instances.append(
                 {
                     **json.loads(instance.catalog_json),
                     "id": instance.id,
                     "local_id": instance.local_id,
                     "device_id": device.id,
-                    "online": available,
+                    **self.connections.availability(device.id, instance.local_id),
                 }
             )
         return {"devices": list(devices.values()), "instances": instances}

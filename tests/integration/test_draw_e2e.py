@@ -28,6 +28,11 @@ Failure cases, written before the code:
   D18 somebody who is no administrator is refused, or told no after a number of pictures;
   D19 the route cannot be read or saved with the existing model configuration, is not used until
       a restart, or cannot be taken out again.
+  D24 a refusal with reported cost or positive token counts (even just a breakdown)
+      is bought again on the spare,
+      or the failed call loses its actual usage, classification or unknown outcome;
+  D25 a switch is missing from usage or the watchdog, a separate call counts as a switch,
+      or the recovered head never clears the alert.
 
 Facts go to ``test-results/draw-e2e/<case>.json`` without IDs or timings.
 """
@@ -66,6 +71,7 @@ from tests.support.one_api_vendor import OneApiVendor, chat_answer
 
 from yuki.drawing import service as drawing_service
 from yuki.identity.db_models import CanonicalPersonModel
+from yuki.model_runtime.health import model_fallback_facts
 from yuki.runtime.work_schema_v1 import work
 from yuki.sandbox.db_models import SandboxTaskContinuationModel, SandboxTaskRunModel
 
@@ -316,6 +322,7 @@ ENDINGS = {
     "request": (failed(400, "invalid_value", "size is not supported"), "request_refused", False),
     "server": (failed(500, "server_error"), "provider_failed", False),
     "gateway_timeout": (failed(504, ""), "draw_outcome_unknown", False),
+    "gateway_conflict": (failed(504, "insufficient_quota"), "draw_outcome_unknown", False),
     "disconnected": (disconnect, "draw_outcome_unknown", False),
     "empty": ((200, {"data": []}), "no_image", False),
     "corrupt": (drawn(b"not a picture"), "invalid_image", False),
@@ -359,6 +366,105 @@ async def test_each_failure_is_explained_and_paid_at_most_once(
         assert routed["ok"] is False and routed["error"] == error, facts
         assert routed["message"] and routed["seen"] == [], facts  # D7
     assert facts["usage"][0][0] == "first-model", facts  # D16 + D17
+
+
+@pytest.mark.parametrize(
+    ("case", "status", "response", "error"),
+    [
+        ("rate", 429, {"error": {"code": "rate_limit_exceeded"}}, "rate_limited"),
+        ("tokens", 503, {"usage": {"input_tokens": 12}}, "provider_overloaded"),
+        ("gemini", 429, {"usageMetadata": {"promptTokenCount": 12}}, "rate_limited"),
+        ("thinking", 429, {"usageMetadata": {"thoughtsTokenCount": 7}}, "rate_limited"),
+        (
+            "detail",
+            503,
+            {"usage": {"input_tokens_details": {"image_tokens": 3}}},
+            "provider_overloaded",
+        ),
+        ("embedded", 200, {"data": [{"error": {"code": "1008"}}]}, "quota_exhausted"),
+        ("empty", 200, {"data": []}, "no_image"),
+        ("timeout", 504, {}, "draw_outcome_unknown"),
+    ],
+)
+async def test_failed_drawing_keeps_its_usage_without_buying_a_second_picture(
+    case, status, response, error, database, tmp_path, monkeypatch
+):
+    body = dict(response)
+    gemini = "usageMetadata" in body
+    if "usage" not in body and not gemini:
+        body["usage"] = {"cost": 0.012345}
+    path = ":generateContent" if gemini else "/images/generations"
+    with (
+        OneApiVendor({path: lambda _: (status, body)}) as first,
+        OneApiVendor({"/images/generations": lambda _: drawn(picture(GREEN))}) as spare,
+    ):
+        art = (
+            profile(first.origin + "/v1beta", "gemini", protocol="gemini")
+            if gemini
+            else profile(first.base_url)
+        )
+        profiles = {"art": art, "spare": profile(spare.base_url)}
+        async with drawing_scene(
+            database, tmp_path, monkeypatch, profiles, route=["art", "spare"]
+        ) as scene:
+            result = await scene.draw({"prompt": "只画一次"}, "once")
+            replay = await scene.draw({"prompt": "只画一次"}, "once")
+            summary = await scene.app.management_facts.usage("all")
+        asked = [len(image_requests(first)), len(image_requests(spare))]
+    rows = usage(database)
+    facts = {
+        "asked": asked,
+        "error": result.get("error"),
+        "replayed": result == replay,
+        "usage": rows,
+        "summary": summary.splitlines()[0],
+    }
+    save(f"failed-usage-{case}", facts)
+    assert asked == [1, 0] and facts["replayed"], facts
+    assert result["error"] == error and result["seen"] == [], facts
+    (row,) = rows
+    assert not row["success"] and row["error_category"] == (
+        f"HTTP{status}" if status != 200 else error
+    ), facts
+    assert row["total_tokens"] is None and row["unknown_usage_request_count"] == 1, facts
+    if "cost" in body.get("usage", {}):
+        assert "画图费用 0.012345" in summary and "未报费用" not in summary, facts
+    else:
+        assert "1 次未报费用" in summary, facts
+        assert row["prompt_tokens"] == (12 if case in {"tokens", "gemini"} else None), facts
+
+
+async def test_image_fallback_is_one_switch_and_the_next_call_uses_the_head(
+    database, tmp_path, monkeypatch
+):
+    answers = iter(
+        (
+            (429, {"error": {"code": "rate_limit_exceeded"}, "usage": {"total_tokens": 0}}),
+            drawn(picture(BLUE)),
+        )
+    )
+    states = []
+    with (
+        OneApiVendor({"/images/generations": lambda _: next(answers)}) as first,
+        OneApiVendor({"/images/generations": lambda _: drawn(picture(GREEN))}) as spare,
+    ):
+        profiles = {"art": profile(first.base_url), "spare": profile(spare.base_url)}
+        async with drawing_scene(
+            database, tmp_path, monkeypatch, profiles, route=["art", "spare"]
+        ) as scene:
+            app = scene.app
+            for call_id in ("fallback", "head"):
+                result = await scene.draw({"prompt": "画一张"}, call_id)
+                health = await model_fallback_facts(app.models, app.model_invocations)
+                fact = health["model_fallback:image_generation"]
+                states.append((result["seen"], fact["state"], fact["healthy"]))
+            summary = await app.management_facts.usage("all")
+        asked = [len(image_requests(first)), len(image_requests(spare))]
+    facts = {"asked": asked, "states": states, "summary": summary.splitlines()[0]}
+    save("fallback-usage", facts)
+    assert "转到备用 1 次" in facts["summary"], facts
+    assert states == [(["green"], "spare", False), (["blue"], "art", True)], facts
+    assert asked == [2, 1] and usage(database)[0]["total_tokens"] == 0, facts
 
 
 async def test_the_chat_key_alone_never_moves_on_to_another_provider(

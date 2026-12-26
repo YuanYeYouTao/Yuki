@@ -99,8 +99,22 @@ class DrawFailure(Exception):
         super().__init__(code)
         self.code = code
         self.detail = detail or DETAILS[code]
+        self.usage: dict[str, Any] = {}
+        self.reported_cost: float | None = None
         # What the usage record names: the HTTP status when there was one.
         self.category = category or code
+
+    @property
+    def tokens(self) -> dict[str, int]:
+        return _tokens(self.usage)
+
+    @property
+    def can_switch(self) -> bool:
+        return (
+            self.code in NOT_DRAWN
+            and not _positive_count(self.usage)
+            and not (self.reported_cost is not None and self.reported_cost > 0)
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,7 +224,9 @@ def _build(
 
 
 def _failure(status: int, error: dict[str, Any]) -> DrawFailure:
-    """Read one vendor error object. Its codes decide before its HTTP status."""
+    """A timeout cannot establish a refusal, even if the gateway includes an error code."""
+    if _STATUSES.get(status) == UNKNOWN:
+        return DrawFailure(UNKNOWN, category=f"HTTP{status}")
     metadata = error.get("metadata")
     metadata = metadata if isinstance(metadata, dict) else {}
     message = str(error.get("message") or "")
@@ -245,8 +261,16 @@ def _failure(status: int, error: dict[str, Any]) -> DrawFailure:
     return DrawFailure(name, detail, category=category)
 
 
-def _tokens(usage: Any) -> dict[str, int]:
-    usage = usage if isinstance(usage, dict) else {}
+def _positive_count(value: object) -> bool:
+    """Even a single reported breakdown counts, without inferring a total from it."""
+    if isinstance(value, dict):
+        return any(_positive_count(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_positive_count(item) for item in value)
+    return type(value) is int and value > 0
+
+
+def _tokens(usage: dict[str, Any]) -> dict[str, int]:
     names = {
         "prompt_tokens": ("input_tokens", "prompt_tokens", "promptTokenCount"),
         "completion_tokens": ("output_tokens", "completion_tokens", "candidatesTokenCount"),
@@ -298,6 +322,21 @@ def _image_pictures(payload: dict[str, Any]) -> tuple[list[Picture], int]:
     return pictures, len(errors)
 
 
+def _pictures(status: int, payload: dict[str, Any], gemini: bool) -> tuple[list[Picture], int]:
+    if status != 200:
+        error = payload.get("error")
+        if not isinstance(error, dict):  # xAI and SiliconFlow answer without a nested object
+            error = {**payload, "message": error or payload.get("message")}
+        raise _failure(status, error)
+    try:
+        pictures, missing = (_gemini_pictures if gemini else _image_pictures)(payload)
+    except (AttributeError, KeyError, TypeError) as exc:
+        raise DrawFailure("no_image") from exc
+    if not pictures:
+        raise DrawFailure("no_image")
+    return pictures, missing
+
+
 async def request_drawing(
     client: httpx.AsyncClient,
     connection: ImageConnection,
@@ -318,23 +357,17 @@ async def request_drawing(
     except ValueError:
         payload = {}
     payload = payload if isinstance(payload, dict) else {}
-    if response.status_code != 200:
-        error = payload.get("error")
-        if not isinstance(error, dict):  # xAI and SiliconFlow answer without a nested object
-            error = {**payload, "message": error or payload.get("message")}
-        raise _failure(response.status_code, error)
     gemini = connection.defaults.adapter == "gemini"
-    try:
-        pictures, missing = (_gemini_pictures if gemini else _image_pictures)(payload)
-    except (AttributeError, KeyError, TypeError) as exc:
-        raise DrawFailure("no_image") from exc
-    if not pictures:
-        raise DrawFailure("no_image")
     usage = payload.get("usageMetadata" if gemini else "usage")
-    cost = usage.get("cost") if isinstance(usage, dict) else None
-    return Drawing(
-        tuple(pictures),
-        _tokens(usage),
-        missing,
-        cost if cost is not None and type(cost) in {float, int} and math.isfinite(cost) else None,
+    usage = usage if isinstance(usage, dict) else {}
+    cost = usage.get("cost")
+    reported = (
+        cost if cost is not None and type(cost) in {float, int} and math.isfinite(cost) else None
     )
+    try:
+        pictures, missing = _pictures(response.status_code, payload, gemini)
+    except DrawFailure as exc:
+        # A rejection or an empty result can still carry the vendor's usage receipt.
+        exc.usage, exc.reported_cost = usage, reported
+        raise
+    return Drawing(tuple(pictures), _tokens(usage), missing, reported)

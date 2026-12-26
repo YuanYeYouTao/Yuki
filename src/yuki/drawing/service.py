@@ -21,7 +21,6 @@ from PIL import Image
 from yuki.capabilities.media import PreparedMediaData, result_images
 from yuki.domain.messages import ChatImage
 from yuki.drawing.providers import (
-    NOT_DRAWN,
     UNKNOWN,
     DrawFailure,
     Drawing,
@@ -192,7 +191,7 @@ class DrawingService:
         try:
             try:
                 drawing = await self._request(
-                    route, arguments, references, row.source_conversation_id
+                    route, arguments, references, row.source_conversation_id, run_id
                 )
                 result = await self._keep(run_id, drawing)
             except DrawFailure as exc:
@@ -211,6 +210,7 @@ class DrawingService:
         arguments: dict[str, Any],
         references: list[str],
         conversation_id: str,
+        run_id: str,
     ) -> Drawing:
         prompt = str(arguments["prompt"])
         if references:
@@ -224,8 +224,7 @@ class DrawingService:
         async with httpx.AsyncClient() as client:
             for index, connection in enumerate(route.connections):
                 started = time.perf_counter()
-                failure: DrawFailure | None = None
-                drawing: Drawing | None = None
+                outcome: Drawing | DrawFailure
                 model = request_model(connection, editing=bool(references))
                 async with trace_span(
                     "image_request",
@@ -239,7 +238,7 @@ class DrawingService:
                     conversation_id=conversation_id,
                 ) as span:
                     try:
-                        drawing = await request_drawing(
+                        outcome = await request_drawing(
                             client,
                             connection,
                             prompt,
@@ -247,26 +246,28 @@ class DrawingService:
                             arguments.get("aspect"),
                             arguments.get("format"),
                         )
-                        span.result = {"pictures": len(drawing.pictures)}
+                        span.result = {"pictures": len(outcome.pictures)}
                     except DrawFailure as exc:
-                        failure = exc
+                        outcome = exc
                         span.result = {"error": exc.code, "category": exc.category}
+                    failure = outcome if isinstance(outcome, DrawFailure) else None
                     await self.models.record_image_request(
                         connection,
                         model=model,
-                        tokens=drawing.tokens if drawing is not None else {},
-                        reported_cost=drawing.reported_cost if drawing is not None else None,
+                        request_chain_id=run_id,
+                        route_head_id=route.head_id,
+                        tokens=outcome.tokens,
+                        reported_cost=outcome.reported_cost,
                         latency_seconds=time.perf_counter() - started,
-                        error_category=failure.category if failure is not None else None,
+                        error_category=failure.category if failure else None,
                         sent=failure is None or failure.code != "provider_unreachable",
                         conversation_id=conversation_id,
                     )
-                if drawing is not None:
-                    return drawing
-                assert failure is not None
+                if isinstance(outcome, Drawing):
+                    return outcome
                 last = index == len(route.connections) - 1
-                if last or not route.fallback or failure.code not in NOT_DRAWN:
-                    raise failure
+                if last or route.head_id is None or not outcome.can_switch:
+                    raise outcome
         raise AssertionError("a route has at least one connection")
 
     async def _keep(self, run_id: str, drawing: Drawing) -> dict[str, Any]:
@@ -338,7 +339,7 @@ def _drawn_but(problem: str, url: str) -> str:
 
 
 def _nothing_draws(route: ImageRoute) -> str:
-    if route.fallback:
+    if route.head_id is not None:
         return "image_generation 指定的模型不能用来画图；需要部署者换成带 API key 的画图模型"
     return (
         "还没有能画图的 key，画不了图。请部署者加一个支持画图的供应商的 key，例如 OpenAI、"

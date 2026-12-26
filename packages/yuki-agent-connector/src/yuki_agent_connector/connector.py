@@ -513,7 +513,10 @@ class Connector:
         if driver is not None and "followup" in driver.capabilities:
             # `followup` comes with the operations whose native owner this very process
             # holds now. A restarted process holds none.
-            entry["owners"] = cast("ClaudeDriver", driver).owners()
+            claude = cast("ClaudeDriver", driver)
+            entry["owners"] = claude.owners()
+            if models := claude.models():
+                entry["models"] = models
         return entry
 
     def _catalog_frame(self) -> str:

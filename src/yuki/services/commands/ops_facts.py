@@ -288,7 +288,11 @@ class ManagementFacts:
                     and call.request_chain_id
                     and prev.request_chain_id == call.request_chain_id
                     and prev.task == call.task
-                    and prev.runtime_turn_id == call.runtime_turn_id
+                    # A drawing's chain is its one durable run, even across separate spans.
+                    and (
+                        call.task == ModelTask.IMAGE_GENERATION
+                        or prev.runtime_turn_id == call.runtime_turn_id
+                    )
                     and prev.profile_id != call.profile_id
                 )
                 day = call.created_at.replace(tzinfo=UTC).astimezone(self.zone).date()

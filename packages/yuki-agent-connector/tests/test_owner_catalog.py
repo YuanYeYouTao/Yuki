@@ -14,6 +14,10 @@ Failure cases written before the implementation:
   and terminal facts, so a parent registering a wait in between is told no owner
   exists. Required: on the wire, a catalog listing the owner precedes the event
   that reports its input was taken up.
+- M20: a cold or disconnected instance advertises models, a CLI without a catalog
+  advertises the requested or previously used model, or an active instance omits
+  model IDs. Reading a catalog must never send another request or disclose account,
+  project, description or other initialization fields.
 
 Real SDK and the deterministic native transport of ``test_claude_driver``; C2 also
 runs the real ``Connector`` against a local WebSocket peer. No paid model.
@@ -31,6 +35,7 @@ from typing import Any
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
 from test_claude_driver import NativeTransport, _result
+from test_claude_native_tasks import assistant
 from test_claude_phase2 import started, until
 from websockets.asyncio.server import serve
 
@@ -40,9 +45,13 @@ from yuki_agent_connector.drivers import DriverError
 from yuki_agent_connector.drivers import claude as module
 from yuki_agent_connector.journal import Journal
 
+ARTIFACT = Path(__file__).resolve().parents[1] / "test-results" / "claude-model-catalog.json"
+
 
 def _owners(connector: Connector) -> Any:
     (entry,) = connector.hello()["instances"]
+    # This CLI never returned a model catalog, even when a launch model was selected.
+    assert "models" not in entry
     return entry.get("owners")
 
 
@@ -63,7 +72,7 @@ async def test_hello_lists_only_the_owners_this_process_holds(
         assert "followup" in connector.hello()["instances"][0]["capabilities"]
         seen["before_input"] = _owners(connector)
         prompt = await driver.execute(
-            {"id": "owner", "action": "prompt", "arguments": {"prompt": "work"}}
+            {"id": "owner", "action": "prompt", "arguments": {"prompt": "work", "model": "opus"}}
         )
         session_id = prompt["session_id"]
         await until(
@@ -86,6 +95,7 @@ async def test_hello_lists_only_the_owners_this_process_holds(
             )
         assert refused.value.code == "conflict"
         seen["busy_input_refused"] = _owners(connector)
+        await transports[0].incoming.put(assistant(session_id, "hello"))
         await transports[0].incoming.put(_result(session_id, "done"))
         await until(events, lambda kind, value: kind == "work_finished")
         # Idle, still held for later turns the CLI starts by itself.
@@ -125,8 +135,22 @@ async def test_hello_lists_only_the_owners_this_process_holds(
 async def test_catalog_naming_a_new_owner_precedes_its_admission_on_the_wire(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    wire = NativeTransport(
+        server_info={
+            "models": [
+                {"value": "sonnet", "displayName": "private-label"},
+                {"value": "opus", "description": "private-description"},
+                {"value": "sonnet"},
+                {"displayName": "private-label-only"},
+                {"value": None},
+            ],
+            "account": {"email": "private-account"},
+            "cwd": "private-project",
+        }
+    )
+
     def factory(*, options: ClaudeAgentOptions) -> ClaudeSDKClient:
-        return ClaudeSDKClient(options=options, transport=NativeTransport())
+        return ClaudeSDKClient(options=options, transport=wire)
 
     monkeypatch.setattr(module, "ClaudeSDKClient", factory)
     profile = tmp_path / "profile"
@@ -142,6 +166,7 @@ async def test_catalog_naming_a_new_owner_precedes_its_admission_on_the_wire(
     journal = Journal(tmp_path / "journal.sqlite3", namespace="server/device")
     frames: list[dict[str, Any]] = []
     admitted = asyncio.Event()
+    lost = asyncio.Event()
 
     def available(message: dict[str, Any]) -> bool:
         return message["type"] in {"hello", "catalog"} and any(
@@ -159,6 +184,8 @@ async def test_catalog_naming_a_new_owner_precedes_its_admission_on_the_wire(
                     message["payload"].get("disposition") == "started_new_turn"
                 ):
                     admitted.set()
+            if admitted.is_set() and available(message) and not message["instances"][0]["owners"]:
+                lost.set()
             if not sent and available(message):
                 sent = True
                 await socket.send(
@@ -181,6 +208,9 @@ async def test_catalog_naming_a_new_owner_precedes_its_admission_on_the_wire(
         running = asyncio.create_task(connector.run())
         try:
             await asyncio.wait_for(admitted.wait(), 10)
+            live = connector.hello()["instances"][0]
+            await wire.incoming.put(None)
+            await asyncio.wait_for(lost.wait(), 10)
         finally:
             running.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -199,3 +229,15 @@ async def test_catalog_naming_a_new_owner_precedes_its_admission_on_the_wire(
     ]
     order = [item for item in order if item is not None]
     assert order[:2] == ["owner_listed", "admitted"], order
+    entries = [frame["instances"][0] for frame in frames if available(frame)]
+    assert "models" not in entries[0] and "models" not in entries[-1]
+    assert live["models"] == ["sonnet", "opus"]
+    assert live in entries and "private-" not in json.dumps(frames)
+    assert all('"models"' not in json.dumps(frame) for frame in frames if frame["type"] == "event")
+    requests = [
+        item["request"]["subtype"] if item["type"] == "control_request" else item["type"]
+        for item in wire.writes
+    ]
+    assert requests == ["initialize", "user"]
+    ARTIFACT.parent.mkdir(exist_ok=True)
+    ARTIFACT.write_text(json.dumps({"catalog": entries, "requests": requests}, indent=2))

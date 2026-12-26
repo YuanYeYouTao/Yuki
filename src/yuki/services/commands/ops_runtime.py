@@ -191,13 +191,7 @@ class RuntimeCommands:
             if row.get("id") in names:
                 extra = f"系统 {info.get('platform', '未知')}，连接器 {info.get('version', '未知')}"
             else:
-                models = row.get("models", ())
-                extra = "模型 " + (
-                    "、".join(
-                        str(m["id"] if isinstance(m, dict) and "id" in m else m) for m in models
-                    )
-                    or "未报告"
-                )
+                extra = "模型 " + ("、".join(row.get("models", ())) or "未报告")
             lines.append(f"{label} · {online} · {extra}")
         return "\n".join(lines) or "没有找到自己的电脑或获授权的 Agent。"
 

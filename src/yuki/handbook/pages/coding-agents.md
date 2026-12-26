@@ -20,7 +20,9 @@ keywords: codex, claude, claude code, antigravity, gemini cli, opencode, 编码 
 - “只准它改这个文件夹，不许联网。”
 - “现在哪些电脑和 Agent 在线？有哪些活还在跑？”
 
-在私聊里用 `/ai admin agent` 查看自己能用的电脑和 Agent，命令后面加名称可缩小范围。只有在线的电脑会报告操作系统和连接器版本。旧连接器没上报版本，或者编码工具没上报模型清单时，无法从在线状态推出这些信息。私聊里用 `yuki("delegation list")` 找到进行中的委派，`yuki("delegation stop <委派 ID>")` 请求停止。是否真的停下要看电脑回报，已有的文件改动会保留。
+在私聊里用 `/ai admin agent` 查看自己能用的电脑和 Agent，命令后面加名称可缩小范围。只有在线的电脑会报告操作系统和连接器版本。连接器可以转达 Claude Code 当前会话提供的可选模型，机主和该 Agent 的被授权人都能查。会话未建立、旧连接器没有上报或设备离线时，模型显示为“未报告”。
+
+私聊里用 `yuki("delegation list")` 找到进行中的委派，`yuki("delegation stop <委派 ID>")` 请求停止。是否真的停下要看电脑回报，已有的文件改动会保留。
 
 ## 谁能用
 

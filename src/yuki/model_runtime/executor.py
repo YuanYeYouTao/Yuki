@@ -1004,6 +1004,8 @@ class TaskModelExecutor:
         connection: ImageConnection,
         *,
         model: str,
+        request_chain_id: str,
+        route_head_id: str | None,
         tokens: dict[str, int],
         reported_cost: float | None,
         latency_seconds: float,
@@ -1014,6 +1016,8 @@ class TaskModelExecutor:
         """One physical drawing request, in the same usage records as every model call."""
         await self._record_invocation(
             task=ModelTask.IMAGE_GENERATION,
+            request_chain_id=request_chain_id,
+            route_head_id=route_head_id,
             profile_id=connection.profile.id,
             provider=connection.profile.provider,
             model=model,
@@ -1026,7 +1030,7 @@ class TaskModelExecutor:
             latency_seconds=latency_seconds,
             error_category=error_category,
             physical_request_count=int(sent),
-            unknown_usage_request_count=int(sent and not tokens),
+            unknown_usage_request_count=int(sent and "total_tokens" not in tokens),
             canonical_conversation_id=conversation_id,
         )
 

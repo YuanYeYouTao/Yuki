@@ -203,6 +203,11 @@ stored sessions are readable, but an independent active Claude TUI is not
 claimed attached. ACP negotiates native capabilities; its callbacks use the
 actual local session directory.
 
+For Claude, an instance in `hello` or `catalog` includes `models` when a live SDK
+connection supplied model IDs during initialization. Only the `value` strings are
+shared. An absent list means availability is unknown. Reading the catalog starts
+no session and sends no model request.
+
 Agent actions remain list/get/watch/prompt/steer/queue/respond/cancel/detach,
 plus scope/observe/release, advertised only where supported. Session watches
 follow actual turns; execution-scoped watches retain the original turn. Detach

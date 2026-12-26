@@ -33,7 +33,8 @@ class ImageRoute:
     """Usable connections in order. Only a chain the operator wrote may move on to the next."""
 
     connections: tuple[ImageConnection, ...]
-    fallback: bool
+    # Keep the configured head even when only a later connection can handle the request.
+    head_id: str | None
 
 
 def _qwen_workspace(address: str) -> bool:
@@ -145,4 +146,6 @@ def image_route(catalog: ModelProfileCatalog, pool: ModelClientPool) -> ImageRou
         profiles = sorted(catalog.profiles.values(), key=lambda profile: profile.id != main)
         profiles.extend(_auxiliary_profiles(catalog))
     found = (_connection(profile, pool, routed=route is not None) for profile in profiles)
-    return ImageRoute(tuple(item for item in found if item is not None), route is not None)
+    return ImageRoute(
+        tuple(item for item in found if item is not None), route.profile_id if route else None
+    )

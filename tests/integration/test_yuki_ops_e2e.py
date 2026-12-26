@@ -935,6 +935,8 @@ async def test_agent_uses_the_connector_hello_without_disclosing_the_device(
     """A connector can declare a list of actions without declaring model IDs.
 
     Neither model names nor a version may be guessed on an old or offline connection.
+    A live list must follow catalog changes, vanish on disconnect and only cross an
+    active grant without carrying the owner's device or instance name.
     A member with no grant must not learn the owner's computer label or native instance.
     """
     from yuki.client_api.db_models import ClientDeviceModel
@@ -978,12 +980,34 @@ async def test_agent_uses_the_connector_hello_without_disclosing_the_device(
         assert "测试" not in _text(empty)
         (only,) = await scene.say("找模型", ["agent codex"])
         assert "测试助手" in _text(only)
+        instance = (await service.catalog(scene.owner))["instances"][0]["id"]
+        offered = ["demo-small", "demo-large"]
+        live = {**hello["instances"][0], "models": offered}
+        await service.update_catalog(device, connection, [live])
+        (available,) = await scene.say("可选的模型", ["agent codex"])
+        assert "demo-small、demo-large" in _text(available)
+        (private,) = await scene.say("看模型", ["agent"], user=MEMBER)
+        assert "demo-" not in _text(private)
+        await scene.say("分享", [f"share grant {instance} {scene.member} 协助"])
+        (shared,) = await scene.say("可用的模型", ["agent"], user=MEMBER)
+        assert "demo-small、demo-large" in _text(shared)
+        assert "测试电脑" not in _text(shared) and "测试助手" not in _text(shared)
+        await service.update_catalog(device, connection, hello["instances"])
+        (gone,) = await scene.say("模型还有吗", ["agent codex"])
+        assert "模型 未报告" in _text(gone) and "demo-" not in _text(gone)
+        await service.update_catalog(device, connection, [live])
     finally:
         await service.disconnect(connection)
     (offline,) = await scene.say("还在线吗", ["agent"])
     assert "离线" in _text(offline) and version not in _text(offline)
+    assert "demo-" not in _text(offline)
+    (disconnected,) = await scene.say("还在线吗", ["agent"], user=MEMBER)
+    assert "离线" in _text(disconnected) and "demo-" not in _text(disconnected)
     RESULTS["O9_connector"] = {
         "reported": version,
+        "models": _text(available),
+        "shared": _text(shared),
+        "withdrawn": _text(gone),
         "other": _text(empty),
         "offline": _text(offline),
     }

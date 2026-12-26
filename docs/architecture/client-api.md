@@ -383,6 +383,8 @@ ACP 只把已确认属于该请求的出站作为 live 输出。取消按原事�
 
 ## 授权他人使用我的 Agent
 
+Agent 目录按当前连接的实例报告显示可选模型。仅在实例可用且上报清单时，机主与当前有效的被授权人可以看到 `models` 名称列表。更新目录时整体替换，断开后清除。清单不提供派发权限，不从历史用量推断。
+
 机主可将自己的 Connector 实例[授权给另一位 Person](../history/2026-12/Yuki-本机Agent按人共享重设计-2026-12-18.md)。授权关联实例和人物，不绑定群、会话或空间。被授权人可在私聊、群、App 或 ACP 的 Work 中委派工作，列出、读取和接续实例上的会话。委派记录、Work 与回执归被授权人，`executor.grant_id` 标明授权来源。设备、实例、设备工具、观察会话（`share_observe_owner_only`）及原生资源审批仍归机主。
 
 [执行范围](../../src/yuki/external_agents/subtasks.py)按每次委派确定。新建会话省略 `scope` 时为完全权限，可以显式收窄。接续时机主与被授权人省略 `scope` 都沿用该会话最近一次 Yuki 输入的范围，无记录时为完全权限。显式提供 `scope` 时机主可另定范围，被授权人只能保持或收窄，[超出原范围](../../src/yuki/external_agents/sharing.py)返回 `session_scope_exceeds`。

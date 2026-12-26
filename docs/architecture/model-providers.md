@@ -561,7 +561,8 @@ Main 容量准备通过 `PreparedModelInput` 显式交给 Executor。只有同�
 `ChatRequest`、请求正文或请求头，也不改变 compact 回执与输入摘要；`request_chain_id` 是该次
 请求已有的 `ChatRequest.request_chain_id`。compact 请求带被压缩的旧链，其后的 Main 带新链；
 Work 的 `runtime_work_journal.chain_id` 与进度里的 `chain_links` 记录同一换链，可据此把调用
-关联到 Work。记忆、SELF、Dream、搜索桥等其他任务两列为 NULL，由 `task` 区分；0161 之前的
+关联到 Work。[画图](drawing.md#用量)各跳的 `request_chain_id` 使用同一个画图运行 ID，`request_kind` 为空。
+记忆、SELF、Dream、搜索桥等其他任务两列为 NULL，由 `task` 区分。0161 之前的
 行同样为 NULL，表示未知，不回填。写入仍是原诊断 writer 的单行条件 INSERT，不读历史；
 `model_phases` 诊断带同样两项。管理用量的四维聚合不变。
 

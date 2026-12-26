@@ -9,7 +9,7 @@
 [image_routes.py](../../src/yuki/model_runtime/image_routes.py) 每次调用时按当前模型配置决定：
 
 - 没有 `image_generation` 路由：主聊天的连接排第一，其余模型档案按配置文件顺序，然后是已启用的看图、向量、语音连接。后面三种只认预设的服务地址，限同一域名。取第一个能画图的 key，用该供应商预设里的默认画图模型。它失败时不会自己换到另一个 key：那些 key 不是为画图配置的。
-- 有路由：按写的 Profile 和 `[fallbacks]` 顺序使用，模型、地址、超时都用 Profile 里的。只有能确定没有画的失败（额度、限流、过载、连不上、没有模型、没开通、没验证、key 不对）才换下一个；内容被拒、结果不明和其他错误不换。
+- 有路由：按写的 Profile 和 `[fallbacks]` 顺序使用，模型、地址、超时都用 Profile 里的。只有能确定没有画的失败（额度、限流、过载、连不上、没有模型、没开通、没验证、key 不对）才换下一个。只要已报告正用量或费用，就保留原回执并停止切换。内容被拒、结果不明和其他错误也不换。
 - ChatGPT 订阅登录不能画图，任何情况下都不会用它。
 - 都没有时返回 `no_image_model`，说明要加哪类 key，不发请求。
 
@@ -40,4 +40,6 @@
 
 ## 用量
 
-每次请求在 `model_invocations` 记一行，`task` 为 `image_generation`，有 Profile、供应商、模型、token 和错误类别，没有提示词。一次调用要一张图，所以成功的行数就是画图次数。`yuki model stats` 和用量接口直接包含它。
+每次请求在 `model_invocations` 记一行，`task` 为 `image_generation`，记录 Profile、供应商、模型、token、已报告费用和错误类别，不带提示词。即使服务商拒绝请求或没返回图片，仍保留它报告的用量和费用。没给总 token 数时，用量标为不全。
+
+同一次画图用原 `run_id` 作为 `request_chain_id` 串起各跳。显式路由还记录当时的 `route_head_id`，供看门狗核对最近成功的连接。`yuki model stats` 和用量接口包含画图请求。`/ai admin usage` 还显示转到备用的次数和供应商报告的画图费用。
