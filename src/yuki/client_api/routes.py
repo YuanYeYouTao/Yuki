@@ -24,6 +24,80 @@ async def route_view(session: AsyncSession, person_id: str) -> dict[str, Any]:
     }
 
 
+async def apply_route(
+    session: AsyncSession,
+    person_id: str,
+    expected_revision: int,
+    binding_id: str,
+) -> dict[str, Any]:
+    """Both the device and chat adapter select only the target's own active binding."""
+    binding = await session.scalar(
+        select(IdentityBindingModel).where(
+            IdentityBindingModel.id == binding_id,
+            person_family_condition(IdentityBindingModel.person_id, person_id),
+            IdentityBindingModel.status == "active",
+        )
+    )
+    if binding is None:
+        raise ClientError("not_found")
+    route = await session.get(PersonActiveRouteModel, person_id)
+    if (route.revision if route else 0) != expected_revision:
+        raise ClientError(
+            "version_conflict",
+            details={
+                "current": await route_view(session, person_id),
+            },
+        )
+    candidates = list(
+        await session.scalars(
+            select(PresenceModel.id)
+            .distinct()
+            .join(
+                CanonicalConversationModel,
+                CanonicalConversationModel.entry_presence_id == PresenceModel.id,
+            )
+            .where(
+                CanonicalConversationModel.identity_binding_id == binding.id,
+                PresenceModel.platform == binding.platform,
+                PresenceModel.enabled.is_(True),
+            )
+        )
+    )
+    if route and route.identity_binding_id == binding_id and route.presence_id in candidates:
+        presence_id = route.presence_id
+    elif len(candidates) == 1:
+        presence_id = candidates[0]
+    else:
+        raise ClientError(
+            "precondition_failed",
+            details={"reason": "route_ambiguous" if candidates else "route_unavailable"},
+        )
+    now = datetime.now(UTC)
+    if route is None:
+        route = PersonActiveRouteModel(
+            person_id=person_id,
+            identity_binding_id=binding_id,
+            presence_id=presence_id,
+            route_generation=1,
+            revision=1,
+            paused=False,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(route)
+    else:
+        route.identity_binding_id, route.presence_id, route.paused = (
+            binding_id,
+            presence_id,
+            False,
+        )
+        route.route_generation += 1
+        route.revision += 1
+        route.updated_at = now
+    await session.flush()
+    return await route_view(session, person_id)
+
+
 class ClientProactiveRoute:
     def __init__(self, identity: ClientIdentityService) -> None:
         self.identity = identity
@@ -60,75 +134,7 @@ class ClientProactiveRoute:
             )
             if old is not None:
                 return old
-            binding = await session.scalar(
-                select(IdentityBindingModel).where(
-                    IdentityBindingModel.id == binding_id,
-                    person_family_condition(IdentityBindingModel.person_id, current.person_id),
-                    IdentityBindingModel.status == "active",
-                )
-            )
-            if binding is None:
-                raise ClientError("not_found")
-            route = await session.get(PersonActiveRouteModel, current.person_id)
-            if (route.revision if route else 0) != expected_revision:
-                raise ClientError(
-                    "version_conflict",
-                    details={
-                        "current": await route_view(session, current.person_id),
-                    },
-                )
-            candidates = list(
-                await session.scalars(
-                    select(PresenceModel.id)
-                    .distinct()
-                    .join(
-                        CanonicalConversationModel,
-                        CanonicalConversationModel.entry_presence_id == PresenceModel.id,
-                    )
-                    .where(
-                        CanonicalConversationModel.identity_binding_id == binding.id,
-                        PresenceModel.platform == binding.platform,
-                        PresenceModel.enabled.is_(True),
-                    )
-                )
-            )
-            if (
-                route
-                and route.identity_binding_id == binding_id
-                and route.presence_id in candidates
-            ):
-                presence_id = route.presence_id
-            elif len(candidates) == 1:
-                presence_id = candidates[0]
-            else:
-                raise ClientError(
-                    "precondition_failed",
-                    details={"reason": "route_ambiguous" if candidates else "route_unavailable"},
-                )
-            now = datetime.now(UTC)
-            if route is None:
-                route = PersonActiveRouteModel(
-                    person_id=current.person_id,
-                    identity_binding_id=binding_id,
-                    presence_id=presence_id,
-                    route_generation=1,
-                    revision=1,
-                    paused=False,
-                    created_at=now,
-                    updated_at=now,
-                )
-                session.add(route)
-            else:
-                route.identity_binding_id, route.presence_id, route.paused = (
-                    binding_id,
-                    presence_id,
-                    False,
-                )
-                route.route_generation += 1
-                route.revision += 1
-                route.updated_at = now
-            await session.flush()
-            result = await route_view(session, current.person_id)
+            result = await apply_route(session, current.person_id, expected_revision, binding_id)
             await self.identity.receipts.record_personal_command(
                 session,
                 principal_id=current.device_id,

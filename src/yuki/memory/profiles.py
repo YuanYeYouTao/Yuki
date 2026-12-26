@@ -44,6 +44,7 @@ from yuki.persistence.models import (
     MemoryPromptMembersModel,
     MemorySpaceMemberModel,
 )
+from yuki.persistence.unit_of_work import optional_session
 from yuki.time.formatting import stored_utc
 
 MAX_PROFILE_ENTRIES = 10  # entries per profile
@@ -556,12 +557,17 @@ class ProfileStore:
         return None if row is None else _version(row)
 
     async def history(
-        self, person_id: str, audience: ProfileAudience
+        self,
+        person_id: str,
+        audience: ProfileAudience,
+        *,
+        newest: int | None = None,
+        before: int | None = None,
     ) -> tuple[ProfileVersion, ...]:
-        """Every version, oldest first."""
+        """Every version oldest first, or one newest-first window for a chat reply."""
         async with self._database.read_session() as session:
             root = await person_root(session, person_id)
-            rows = await session.scalars(
+            query = (
                 select(MemoryProfileVersionModel)
                 .join(
                     MemoryProfileModel,
@@ -570,9 +576,12 @@ class ProfileStore:
                 .where(
                     MemoryProfileModel.person_id == root, MemoryProfileModel.audience == audience
                 )
-                .order_by(MemoryProfileVersionModel.version)
             )
-            return tuple(_version(row) for row in rows)
+            version = MemoryProfileVersionModel.version
+            if before is not None:
+                query = query.where(version < before)
+            query = query.order_by(version.desc() if newest is not None else version).limit(newest)
+            return tuple(_version(row) for row in await session.scalars(query))
 
     async def profiles(self) -> tuple[Profile, ...]:
         """Every profile stored under a person root with its current entries, by person
@@ -632,6 +641,7 @@ class ProfileStore:
         lock: bool | None = None,
         require_unlocked: bool = False,
         dream_run_public_id: str | None = None,
+        writer: AsyncSession | None = None,
     ) -> ProfileCommit:
         """Write ``entries`` and ``topics`` as the next version if they differ from the
         current ones; ``topics`` None keeps the current version's topics.
@@ -648,10 +658,10 @@ class ProfileStore:
         checked_topics = None if topics is None else validate_topics(topics)
         if not reason.strip():
             raise ProfileValidationError("empty_reason")
-        async with self._database.read_session() as session:
-            root = await person_root(session, person_id)
+        async with optional_session(self._database, writer, write=False) as reader:
+            root = await person_root(reader, person_id)
         now = datetime.now(UTC)
-        async with self._database.immediate_session() as session:
+        async with optional_session(self._database, writer, write=True) as session:
             row = await session.scalar(_profile_statement(root, audience))
             if (row.current_version if row is not None else 0) != expected_version:
                 raise ProfileConflict("version_changed")
@@ -702,12 +712,19 @@ class ProfileStore:
             row.attempted_at = attempted_at
             row.updated_at = now
 
-    async def set_locked(self, person_id: str, audience: ProfileAudience, locked: bool) -> Profile:
+    async def set_locked(
+        self,
+        person_id: str,
+        audience: ProfileAudience,
+        locked: bool,
+        *,
+        writer: AsyncSession | None = None,
+    ) -> Profile:
         """Lock (the Dream step skips the model call) or unlock; cleanup still runs."""
-        async with self._database.read_session() as session:
-            root = await person_root(session, person_id)
+        async with optional_session(self._database, writer, write=False) as reader:
+            root = await person_root(reader, person_id)
         now = datetime.now(UTC)
-        async with self._database.immediate_session() as session:
+        async with optional_session(self._database, writer, write=True) as session:
             row = await session.scalar(_profile_statement(root, audience))
             if row is None:
                 row = await _new_row(session, root, audience, now)

@@ -39,6 +39,9 @@ from yuki.services.commands.family import (
     UsageProblem,
     Who,
 )
+from yuki.services.commands.ops_catalog import OPS_FAMILIES
+from yuki.services.commands.personal_catalog import PERSONAL_FAMILIES
+from yuki.services.commands.skill_catalog import SKILL
 
 _UUID = "11111111-1111-4111-8111-111111111111"
 _OTHER = "22222222-2222-4222-8222-222222222222"
@@ -96,7 +99,29 @@ MODEL = Family(
     "model",
     "聊天模型：当前模型、切换、备用顺序、试连、用量",
     (
-        Command("show", "主模型、备用顺序和已配置的模型", who="everyone"),
+        Command("show", "主模型、各用途、备用顺序和已配置的连接", who="everyone"),
+        Command("list", "已配置的模型、协议和能力", who="everyone"),
+        Command("plan", "ChatGPT 订阅的本周估算和上限", who="everyone"),
+        Command(
+            "limit",
+            "修改订阅的每周额度上限",
+            "<账户> <额度|none>",
+            "primary 1000",
+            "管理员在私聊用 model plan 看账户名。none 取消上限。",
+            changes=True,
+            private=True,
+        ),
+        Command(
+            "route",
+            "其他用途的模型和备用顺序",
+            "<用途> <模型配置名或独立连接的模型名> [备用配置名…]",
+            "memory_dream deepseek_flash",
+            "非聊天用途只保存配置，不发付费请求。image_generation auto 恢复自动。"
+            "search <配置名|auto> 改当前聊天模型的联网搜索。"
+            "embedding、vision、asr 后写现有独立连接上的模型名，重启生效。"
+            "聊天必须用 model use。",
+            changes=True,
+        ),
         Command("stats", "累计用量，按用途和模型", who="everyone"),
         Command(
             "use",
@@ -128,6 +153,18 @@ PLUGIN = Family(
         Command("list", "已发现的插件和状态", who="everyone"),
         Command("show", "一个插件的状态、权限和诊断", "<插件 ID>", "douyin", who="everyone"),
         Command("discover", "重新扫描插件目录", changes=True),
+        Command("observe", "插件提供的运行记录", "<插件 ID> [游标]", "douyin", private=True),
+        Command(
+            "outbox", "未发出的通知和状态未知的通知", "<插件 ID> [游标]", "douyin", private=True
+        ),
+        Command(
+            "retry",
+            "重新排队一条确认未发出的通知",
+            "<通知分段编号>",
+            "12",
+            changes=True,
+            private=True,
+        ),
         Command(
             "approve",
             "批准权限",
@@ -316,7 +353,16 @@ MEMORY = Family(
     "memory",
     "记忆：查找、改正、作废、恢复、合并、索引、整理",
     (
-        Command("list", "自己的记忆", "[user <Person ID>]", "", _OWN_MEMORY, "self", False, True),
+        Command(
+            "list",
+            "今天记了什么，按写入时间从新到旧",
+            "[all|user <Person ID>] [YYYY-MM-DD] [before <记忆 ID>]",
+            "2026-12-27",
+            "只在私聊里查看，默认只列自己的记忆。管理员可加 all 查全部人物、群和自己的记忆，"
+            "或用 user 指定某人。日期取写入当天，和原消息的日期可能不同。",
+            who="self",
+            private=True,
+        ),
         Command("add", "记下一条", "<内容>", "喜欢喝茶", _OWN_MEMORY, "self", True),
         Command("update", "改写内容", "<记忆 ID> <内容>", "12 喜欢喝咖啡", "", "self", True),
         Command(
@@ -341,6 +387,81 @@ MEMORY = Family(
         ),
         Command("merge", "合并两条", "<来源 ID> <目标 ID>", "12 13", changes=True),
         Command("resolve", "解决矛盾，保留第一条", "<保留 ID> <作废 ID…>", "12 13", changes=True),
+        Command(
+            "profile show",
+            "查看人物画像",
+            "[user <Person ID>] <private|public>",
+            "private",
+            _OWN_MEMORY,
+            who="self",
+            private=True,
+        ),
+        Command(
+            "profile history",
+            "画像变化历史",
+            "[user <Person ID>] <private|public> [此前版本号]",
+            "private",
+            _OWN_MEMORY,
+            who="self",
+            private=True,
+        ),
+        Command(
+            "profile diff",
+            "比较两个版本",
+            "[user <Person ID>] <private|public> <旧版本> <新版本>",
+            "private 1 2",
+            _OWN_MEMORY,
+            who="self",
+            private=True,
+        ),
+        Command(
+            "profile rollback",
+            "恢复旧版本并锁定",
+            "[user <Person ID>] <private|public> <版本>",
+            "private 1",
+            "只恢复证据仍然有效的条目。" + _OWN_MEMORY,
+            who="self",
+            changes=True,
+            private=True,
+        ),
+        Command(
+            "profile lock",
+            "锁定画像",
+            "[user <Person ID>] <private|public>",
+            "private",
+            _OWN_MEMORY,
+            who="self",
+            changes=True,
+            private=True,
+        ),
+        Command(
+            "profile unlock",
+            "交还夜间整理",
+            "[user <Person ID>] <private|public>",
+            "private",
+            _OWN_MEMORY,
+            who="self",
+            changes=True,
+            private=True,
+        ),
+        Command(
+            "resident status",
+            "常驻记忆状态",
+            "[user <Person ID>]",
+            "",
+            _OWN_MEMORY,
+            who="self",
+            private=True,
+        ),
+        Command(
+            "episodes status",
+            "经历目录状态",
+            "[user <Person ID>]",
+            "",
+            _OWN_MEMORY,
+            who="self",
+            private=True,
+        ),
         Command("doctor", "一致性检查", who="everyone"),
         Command("index status", "全文索引是否完整", who="everyone"),
         Command("index rebuild", "重建全文索引", changes=True),
@@ -380,6 +501,7 @@ MEMORY = Family(
     ),
     ("记忆", "忘记", "记错", "梦"),
     (
+        ("profile", "人物画像"),
         ("index", "全文索引"),
         ("embedding", "向量索引"),
         ("maintenance", "过期维护"),
@@ -399,14 +521,66 @@ PREFERENCE = Family(
     ("偏好", "称呼", "语气"),
 )
 
+PLATFORM = Family(
+    "platform",
+    "平台接入和连接状态",
+    (
+        Command("list", "各平台是否启用、在线", who="everyone"),
+        Command("show", "查看接入配置，不含密钥", "<平台>", "feishu", private=True),
+        Command("enable", "启用已配好的接入", "<平台>", "telegram", changes=True),
+        Command("disable", "停用接入", "<平台>", "telegram", changes=True),
+        Command(
+            "set",
+            "修改非密钥设置",
+            "<平台> <设置名> <值>",
+            "qq_official sandbox true",
+            "用 platform show 看可用的设置名。密钥在桌面端配置。",
+            changes=True,
+            private=True,
+        ),
+    ),
+    ("平台", "连接", "飞书", "Telegram", "QQ"),
+)
+
 OPERATION = Family(
     "operation",
-    "查一次修改的回执",
-    (Command("show", "按编号查回执", "<操作 ID>", _RUN),),
+    "查操作回执，重试或取消整理任务",
+    (
+        Command("show", "按编号查回执", "<操作 ID>", _RUN),
+        Command(
+            "retry",
+            "只重试 Dream 失败的组，会产生费用",
+            "<操作 ID>",
+            f"dream:{_RUN}",
+            "操作编号见 operation show。普通管理回执没有可重放的任务。",
+            changes=True,
+        ),
+        Command(
+            "cancel",
+            "取消待处理或运行中的 Dream",
+            "<操作 ID>",
+            f"dream:{_RUN}",
+            "已完成的组保持原结果。",
+            changes=True,
+        ),
+    ),
     ("回执",),
 )
 
+SECRET = Family(
+    "secret",
+    "本人的命令密钥",
+    (
+        Command("list", "只列名称和最近使用时间", who="self", private=True),
+        Command(
+            "delete", "删除本人密钥", "<名称>", "DEMO_TOKEN", who="self", private=True, changes=True
+        ),
+    ),
+    ("密钥", "令牌", "环境变量"),
+)
+
 FAMILIES: tuple[Family, ...] = (
+    SECRET,
     CONFIG,
     MODEL,
     PLUGIN,
@@ -417,7 +591,11 @@ FAMILIES: tuple[Family, ...] = (
     PRESENCE,
     MEMORY,
     PREFERENCE,
+    PLATFORM,
     OPERATION,
+    *OPS_FAMILIES,
+    *PERSONAL_FAMILIES,
+    SKILL,
 )
 
 LEGEND = "无标记：所有人可用。° 只能看或改自己的，别人的要管理员。* 只限管理员。"
@@ -429,7 +607,7 @@ def family(name: str) -> Family | None:
 
 
 def mark(command: Command) -> str:
-    return command.name + _MARK[command.who]
+    return (command.name or "（只写领域名）") + _MARK[command.who]
 
 
 def near(word: str, names: tuple[str, ...]) -> tuple[str, ...]:
@@ -482,12 +660,16 @@ def parse(line: str) -> Parsed:
             for _ in range(size):
                 argument = argument.partition(" ")[2].lstrip()
             return Parsed(owner, command, argument)
-    if len(owner.commands) == 1 and rest:
+    # The original short form "operation <id>" is printed on existing receipts.
+    if (len(owner.commands) == 1 or owner is OPERATION) and rest:
         return Parsed(owner, owner.commands[0], rest)
-    if not rest and (listed := owner.command("list")) is not None:
+    if not rest and (listed := owner.command("") or owner.command("list")) is not None:
         return Parsed(owner, listed, "")
-    names = tuple(item.name for item in owner.commands)
+    names = tuple(item.name for item in owner.commands if item.name)
     typed = " ".join(parts[:2]).casefold()
+    whole = owner.command("")
+    if whole is not None and whole.arguments and not near(parts[0].casefold(), names):
+        return Parsed(owner, whole, rest)
     grouped = tuple(item for item in names if parts and item.split()[0] == parts[0].casefold())
     close = grouped or (near(parts[0].casefold(), names) if parts else ()) or near(typed, names)
     raise CommandRefused(
@@ -518,8 +700,11 @@ def family_help(owner: Family) -> str:
     lines = [owner.summary]
     shown: set[str] = set()
     for command in owner.commands:
-        first = command.name.split()[0]
-        if first not in groups:
+        first = command.name.partition(" ")[0]
+        if not first:
+            # With no action word, the family page is also the command's own help.
+            lines.append(command_help(owner, command))
+        elif first not in groups:
             lines.append(f"{mark(command)}：{command.summary}")
         elif first not in shown:
             shown.add(first)
@@ -534,7 +719,7 @@ def group_help(owner: Family, group: str) -> str:
             *(
                 f"{mark(command)}：{command.summary}"
                 for command in owner.commands
-                if command.name.split()[0] == group
+                if command.name.partition(" ")[0] == group
             ),
             LEGEND,
         )
@@ -544,7 +729,7 @@ def group_help(owner: Family, group: str) -> str:
 def command_help(owner: Family, command: Command) -> str:
     """Help layer 3: arguments, choices and one example of one command."""
     lines = [
-        f"{owner.name} {command.name}：{command.summary}",
+        f"{written(owner, command, '')}：{command.summary}",
         usage(owner, command),
         f"例子：{written(owner, command, command.example)}",
         f"谁能用：{WHO_MAY[command.who]}；{'会修改' if command.changes else '只读'}",
@@ -568,6 +753,8 @@ def help_text(argument: str) -> str:
         if owner is None:
             parse(words[0])
         assert owner is not None
+        if len(owner.commands) == 1:
+            return command_help(owner, owner.commands[0])
         return family_help(owner)
     name = " ".join(words[1:3]).casefold()
     command = owner.command(name) or owner.command(words[1].casefold())

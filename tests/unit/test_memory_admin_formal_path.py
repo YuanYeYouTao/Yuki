@@ -112,7 +112,10 @@ async def test_command_correction_returns_original_result_for_authorized_scope(d
     async with database.read_session() as reader:
         receipt = await reader.scalar(select(MemoryMutationReceiptModel))
         corrected_id = receipt.new_fact_id
-    assert response == f"已创建修正事实 #{corrected_id}。"
+    assert response == (
+        f"已创建修正事实 #{corrected_id}：original fact → corrected fact，已立即生效。"
+        f"撤回：/ai memory correct {corrected_id} original fact"
+    )
     corrected = await facts.get_fact(corrected_id)
     assert corrected.scope_type is scope and corrected.content == "corrected fact"
     assert (await facts.get_fact(original.id)).status.value == "superseded"

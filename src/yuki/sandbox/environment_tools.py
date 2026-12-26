@@ -102,6 +102,14 @@ def environment_tools() -> tuple[ChatTool, ...]:
             "不用它在本人电脑上模拟键鼠或截屏，界面操作用 computer。",
             {
                 "command": text,
+                "secrets": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "仅在 Yuki 的电脑使用本人保存的环境变量，填名称，不填值。"
+                        "只供本人任务，不传给外部 Agent，不保存或显示变量值。"
+                    ),
+                },
                 **device,
                 "cwd": {
                     "type": "string",

@@ -18,6 +18,7 @@ from yuki.model_runtime.connections import (
     VisionConnection,
 )
 from yuki.model_runtime.models import (
+    OPTIONAL_TASKS,
     ModelCapability,
     ModelProfile,
     ModelProtocol,
@@ -110,7 +111,7 @@ class ModelProfileCatalog(BaseModel):
                     f"profile {configured_profile.id} needs credit_rates for its account's "
                     "weekly_credit_limit"
                 )
-        missing = set(ModelTask).difference(self.routes)
+        missing = set(ModelTask).difference(self.routes, OPTIONAL_TASKS)
         if missing:
             names = ", ".join(sorted(task.value for task in missing))
             raise ValueError(f"missing model routes: {names}")
@@ -138,6 +139,8 @@ class ModelProfileCatalog(BaseModel):
                         f"model route {task.value} fallback references unknown profile "
                         f"{fallback_id}"
                     )
+                if task is ModelTask.IMAGE_GENERATION:
+                    continue  # Pictures use none of the chat protocol or its capabilities.
                 problem = fallback_problem(profile, fallback, route.required_capabilities)
                 if problem == "protocol":
                     raise ValueError(
@@ -179,6 +182,7 @@ _DEFAULT_REQUIREMENTS: dict[ModelTask, frozenset[ModelCapability]] = {
     ModelTask.MEMORY_SELF_REFLECTION: frozenset(),
     ModelTask.MEMORY_DREAM: frozenset(),
     ModelTask.PLUGIN_AGENT_SESSION: frozenset({ModelCapability.TOOLS}),
+    ModelTask.IMAGE_GENERATION: frozenset(),
 }
 # Deleted tasks that deployed TOML files may still route or chain.
 _RETIRED_ROUTES = frozenset({"conversation_compaction", "memory_extraction", "utility_structured"})

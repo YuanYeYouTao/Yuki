@@ -34,6 +34,7 @@ _KINDS: dict[str, str] = {
         (
             "view_file",
             "copy_file",
+            "draw",
             "workspace_publish",
             "read_result",
             "workspace_list",
@@ -129,6 +130,8 @@ def public_step(  # noqa: C901, PLR0912
         if tool == "view_file"
         else ("file", "保存檔案")
         if tool == "copy_file"
+        else ("file", "畫圖")
+        if tool == "draw"
         else ("file", "發布檔案")
         if tool == "workspace_publish"
         else ("agent", "委託其他 Agent")

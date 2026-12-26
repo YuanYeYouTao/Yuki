@@ -24,6 +24,8 @@ from yuki.persistence.database import Database
 USER_CAPABILITIES: frozenset[str] = frozenset(
     {
         "control.preference.read",
+        # Whose skill it is, is decided where it is written.
+        "control.skill.mutate",
     }
 )
 SUPERUSER_CAPABILITIES: frozenset[str] = USER_CAPABILITIES | frozenset(

@@ -1,0 +1,770 @@
+"""E2E: Yuki draws and edits pictures with a key she already has, and sends them herself.
+
+The actual ``ApplicationContainer`` with a testing Manager; chat and pictures both come from
+one loopback vendor. Nothing here reaches a real provider.
+
+Failure cases, written before the code:
+  D1  no key can draw (DeepSeek only, a ChatGPT plan only), and she is not told what is missing,
+      or a request goes out anyway;
+  D2  a reference is missing, unreadable or no picture, and the drawing is paid for anyway;
+  D3  a GIF, or a picture whose name says another format, breaks the request;
+  D4  a refusal for content is tried again at another provider;
+  D5  quota, rate limit, missing model, missing activation and missing verification all read the
+      same, or a fallback is asked although the picture may already be drawn;
+  D6  the connection drops or the process restarts after sending, and it is drawn a second time,
+      or the Work waits for ever;
+  D7  an empty or broken picture is reported as drawn;
+  D8  the task is cancelled while drawing, and the picture is sent later;
+  D9  one tool call delivered twice pays twice;
+  D10 one of several pictures fails and the finished ones are lost, or the loss is not said;
+  D11 the picture is sent before she has seen it, or she never sees it;
+  D12 references reach the provider in another order, without saying what they are, or with
+      account numbers, event numbers or paths;
+  D13 a drawing that takes minutes holds up other chats, or its picture is lost to the turn;
+  D14 a result given as an address is not fetched, or its name follows the declared format;
+  D15 her environment is unreachable, and a picture is paid for that cannot be stored;
+  D16 the cost is missing from the usage records;
+  D17 an explicit ``image_generation`` route is ignored, or a deployment without one fails;
+  D18 somebody who is no administrator is refused, or told no after a number of pictures;
+  D19 the route cannot be read or saved with the existing model configuration, is not used until
+      a restart, or cannot be taken out again.
+
+Facts go to ``test-results/draw-e2e/<case>.json`` without IDs or timings.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sqlalchemy import select, update
+from tests.integration.test_work_foreground_e2e import _cancel
+from tests.support.drawing_scene import (
+    BLUE,
+    GREEN,
+    RED,
+    call,
+    color_of,
+    disconnect,
+    drawing_scene,
+    drawn,
+    failed,
+    image_requests,
+    picture,
+    pictures_in,
+    plan_profile,
+    profile,
+    save,
+    tool_result,
+    until,
+    usage,
+)
+from tests.support.one_api_vendor import OneApiVendor, chat_answer
+
+from yuki.drawing import service as drawing_service
+from yuki.identity.db_models import CanonicalPersonModel
+from yuki.runtime.work_schema_v1 import work
+from yuki.sandbox.db_models import SandboxTaskContinuationModel, SandboxTaskRunModel
+
+
+class Script:
+    """The main model: one answer per request that offers it ``draw``, in order."""
+
+    def __init__(self, *steps: Any) -> None:
+        self.steps, self.bodies = list(steps), []
+
+    def __call__(self, body: dict[str, Any]) -> Any:
+        if not any(item["function"]["name"] == "draw" for item in body.get("tools") or ()):
+            return chat_answer("ok")
+        self.bodies.append(body)
+        step = self.steps.pop(0) if self.steps else chat_answer("done")
+        return step(body) if callable(step) else step
+
+
+def _send_drawn(body: dict[str, Any], drawing: str = "draw-1") -> Any:
+    (made,) = tool_result(body, drawing)["images"]
+    return call("send", {"text": "画好了", "file": {"path": made["path"]}}, f"send-{drawing}")
+
+
+async def _works(database) -> list[dict[str, Any]]:
+    async with database.read_session() as reader:
+        return [dict(row) for row in (await reader.execute(select(work))).mappings()]
+
+
+async def _runs(database) -> list[dict[str, Any]]:
+    async with database.read_session() as reader:
+        table = SandboxTaskRunModel.__table__
+        return [dict(row) for row in (await reader.execute(select(table))).mappings()]
+
+
+async def _wakeups(database) -> list[str]:
+    async with database.read_session() as reader:
+        return list(await reader.scalars(select(SandboxTaskContinuationModel.state)))
+
+
+def _images_sent(scene: Any) -> int:
+    return sum(part["type"] == "image" for part in scene.sent())
+
+
+async def test_she_draws_looks_and_sends(database, tmp_path, monkeypatch):
+    art = picture(BLUE)
+    sent_before_seeing = []
+    script = Script(
+        call("draw", {"prompt": "一片蓝色的海", "aspect": "landscape"}, "draw-1"),
+        lambda body: sent_before_seeing.append(list(scene.sent())) or _send_drawn(body),
+    )
+    with OneApiVendor(
+        {"/chat/completions": script, "/images/generations": lambda _body: drawn(art)}
+    ) as vendor:
+        async with drawing_scene(
+            database, tmp_path, monkeypatch, {"main": profile(vendor.base_url)}
+        ) as scene:
+            await scene.say("画一张海", "ask")
+            await until(lambda: scene.sent())
+            sent = scene.sent()
+            result = tool_result(script.bodies[1], "draw-1")
+            stored = scene.file(result["images"][0]["path"]).read_bytes()
+        (request,) = image_requests(vendor)
+    facts = {
+        "request": request["body"],
+        "request_path": request["path"],
+        "result": {**result, "id": "…", "images": [{**result["images"][0], "path": "…"}]},
+        "folder": str(Path(result["images"][0]["path"]).parent),
+        "seen": [color_of(item) for item in pictures_in(script.bodies[1])],
+        "sent_before_seeing": sent_before_seeing[0],
+        "sent": [part["type"] for part in sent],
+        "usage": usage(database),
+        "wakeups": await _wakeups(database),
+    }
+    save("draw-look-send", facts)
+    assert request["authorization"].endswith("draw-key-synthetic")  # the chat key draws
+    assert facts["seen"] == ["blue"] and facts["sent_before_seeing"] == [], facts  # D11
+    assert stored == art
+    assert "image" in facts["sent"], facts
+    assert facts["wakeups"] == ["observed"], facts  # the turn that saw it is not woken again
+    assert facts["usage"] == [
+        {
+            "profile_id": "main",
+            "provider": "openai",
+            "model": "gpt-image-2.6-flare",
+            "success": 1,
+            "prompt_tokens": 20,
+            "completion_tokens": 100,
+            "total_tokens": 120,
+            "physical_request_count": 1,
+            "unknown_usage_request_count": 0,
+            "error_category": None,
+        }
+    ], facts  # D16
+
+
+async def test_anybody_in_a_group_draws_as_often_as_they_like(database, tmp_path, monkeypatch):
+    rounds = 6
+    script = Script(
+        *(
+            step
+            for index in range(rounds)
+            for step in (
+                call("draw", {"prompt": f"第{index}张"}, f"draw-{index}"),
+                lambda body, made=f"draw-{index}": call(
+                    "send",
+                    {
+                        "text": "好了",
+                        "file": {"path": tool_result(body, made)["images"][0]["path"]},
+                    },
+                    f"send-{made}",
+                ),
+                chat_answer("done"),
+            )
+        )
+    )
+    with OneApiVendor(
+        {"/chat/completions": script, "/images/generations": lambda _body: drawn(picture(BLUE))}
+    ) as vendor:
+        async with drawing_scene(
+            database, tmp_path, monkeypatch, {"main": profile(vendor.base_url)}
+        ) as scene:
+            async with database.immediate_session() as writer:
+                await writer.execute(update(CanonicalPersonModel).values(is_superuser=False))
+            for index in range(rounds):
+                await scene.say("画一张", f"ask-{index}", group=True)
+                await until(lambda want=index + 1: _images_sent(scene) == want)
+        requests = len(image_requests(vendor))
+    async with database.read_session() as reader:
+        superusers = list(
+            await reader.scalars(
+                select(CanonicalPersonModel.id).where(CanonicalPersonModel.is_superuser)
+            )
+        )
+    facts = {
+        "administrators": len(superusers),
+        "asked": rounds,
+        "requests": requests,
+        "sent": _images_sent(scene),
+        "usage_rows": len(usage(database)),
+    }
+    save("anybody-draws", facts)
+    assert facts == {
+        "administrators": 0,
+        "asked": rounds,
+        "requests": rounds,
+        "sent": rounds,
+        "usage_rows": rounds,
+    }  # D18
+
+
+async def test_editing_with_two_references_in_order(database, tmp_path, monkeypatch):
+    """One picture from the chat, one from her files; the second is a GIF named ``.png``."""
+    script = Script(
+        lambda body: call(
+            "draw",
+            {
+                "prompt": "把第2张图的帽子戴到第1张图的猫头上，其他都不变",
+                "references": [
+                    {"what": "要改的猫的照片", "event_id": posted, "attachment": 0},
+                    {"what": "帽子", "path": "/workspace/hat.png"},
+                ],
+            },
+            "draw-1",
+        ),
+        _send_drawn,
+    )
+    with OneApiVendor(
+        {"/chat/completions": script, "/images/edits": lambda _body: drawn(picture(BLUE))}
+    ) as vendor:
+        async with drawing_scene(
+            database, tmp_path, monkeypatch, {"main": profile(vendor.base_url)}
+        ) as scene:
+            posted = await scene.post_picture(picture(RED, size=(3000, 400)))
+            scene.file("/workspace/hat.png").write_bytes(picture(GREEN, kind="GIF"))
+            await scene.say("把帽子给猫戴上", "ask")
+            await until(lambda: scene.sent())
+        (request,) = image_requests(vendor)
+    body = request["body"]
+    references = pictures_in(body)
+    facts = {
+        "path": request["path"],
+        "prompt": body["prompt"],
+        "fields": sorted(body),
+        "references": [color_of(item) for item in references],
+        "jpeg": [item.startswith(b"\xff\xd8\xff") for item in references],
+        "seen": [color_of(item) for item in pictures_in(script.bodies[1])][-1],
+    }
+    save("edit-two-references", facts)
+    assert facts["path"] == "/v1/images/edits"
+    assert facts["references"] == ["red", "green"] and facts["jpeg"] == [True, True], facts  # D3
+    assert facts["prompt"] == (  # D12: numbered, described, and nothing that names an account
+        "参考图按顺序：\n第1张：要改的猫的照片\n第2张：帽子\n\n"
+        "把第2张图的帽子戴到第1张图的猫头上，其他都不变"
+    )
+    assert facts["fields"] == ["background", "images", "model", "prompt"], facts
+    assert facts["seen"] == "blue", facts
+
+
+NOBODY = {
+    "deepseek_only": lambda url: profile(url, "deepseek"),
+    "unknown_relay": lambda url: profile(url, "openai_compatible"),
+    "anthropic": lambda url: profile(url, "anthropic", protocol="anthropic_messages"),
+    "chatgpt_plan": lambda _url: plan_profile(),
+}
+
+
+@pytest.mark.parametrize("case", list(NOBODY))
+async def test_without_a_key_that_draws_she_is_told_what_is_missing(
+    case, database, tmp_path, monkeypatch
+):
+    with OneApiVendor({"/images/generations": lambda _body: drawn(picture(BLUE))}) as vendor:
+        async with drawing_scene(
+            database, tmp_path, monkeypatch, {"main": NOBODY[case](vendor.base_url)}
+        ) as scene:
+            result = await scene.draw({"prompt": "一只猫"})
+        requests = image_requests(vendor)
+    save(f"no-model-{case}", result)
+    assert result["ok"] is False and result["error"] == "no_image_model", result  # D1
+    assert "OpenAI" in result["message"] and "key" in result["message"], result
+    assert requests == []
+
+
+async def test_a_route_to_the_chatgpt_plan_says_so(database, tmp_path, monkeypatch):
+    with OneApiVendor({"/images/generations": lambda _body: drawn(picture(BLUE))}) as vendor:
+        profiles = {"main": profile(vendor.base_url), "art": plan_profile()}
+        async with drawing_scene(database, tmp_path, monkeypatch, profiles, route=["art"]) as scene:
+            result = await scene.draw({"prompt": "一只猫"})
+        requests = image_requests(vendor)
+    save("no-model-route-to-plan", result)
+    # D17: the operator's own route is not silently replaced by the chat key.
+    assert result["error"] == "no_image_model" and "image_generation" in result["message"], result
+    assert requests == []
+
+
+ENDINGS = {
+    # case: (first answer, error, whether the second provider of the route draws instead)
+    "content": (failed(400, "moderation_blocked"), "content_refused", False),
+    "quota": (failed(429, "insufficient_quota"), "quota_exhausted", True),
+    "rate": (failed(429, "rate_limit_exceeded"), "rate_limited", True),
+    "model": (failed(404, "model_not_found"), "model_unavailable", True),
+    "verification": (
+        failed(403, "", "Your organization must be verified to use the model"),
+        "organization_unverified",
+        True,
+    ),
+    "overloaded": (failed(503, "server_is_overloaded"), "provider_overloaded", True),
+    "key": (failed(401, "invalid_api_key"), "key_rejected", True),
+    "request": (failed(400, "invalid_value", "size is not supported"), "request_refused", False),
+    "server": (failed(500, "server_error"), "provider_failed", False),
+    "gateway_timeout": (failed(504, ""), "draw_outcome_unknown", False),
+    "disconnected": (disconnect, "draw_outcome_unknown", False),
+    "empty": ((200, {"data": []}), "no_image", False),
+    "corrupt": (drawn(b"not a picture"), "invalid_image", False),
+    "cut_off": (drawn(picture(BLUE, size=(400, 300))[:-200]), "invalid_image", False),
+}
+
+
+@pytest.mark.parametrize("case", list(ENDINGS))
+async def test_each_failure_is_explained_and_paid_at_most_once(
+    case, database, tmp_path, monkeypatch
+):
+    answer, error, falls_back = ENDINGS[case]
+    with (
+        OneApiVendor(
+            {"/images/generations": answer if callable(answer) else lambda _body: answer}
+        ) as first,
+        OneApiVendor({"/images/generations": lambda _body: drawn(picture(GREEN))}) as second,
+    ):
+        profiles = {
+            "main": profile(first.base_url),
+            "art": profile(first.base_url, model="first-model"),
+            "spare": profile(second.base_url, model="second-model"),
+        }
+        async with drawing_scene(
+            database, tmp_path, monkeypatch, profiles, route=["art", "spare"]
+        ) as scene:
+            routed = await scene.draw({"prompt": "一只猫"}, "routed")
+        asked = [len(image_requests(first)), len(image_requests(second))]
+    rows = usage(database)
+    facts = {
+        "result": {key: value for key, value in routed.items() if key not in {"id", "images"}},
+        "asked": asked,
+        "usage": [[row["model"], row["success"], row["error_category"]] for row in rows],
+    }
+    save(f"failure-{case}", facts)
+    assert asked == [1, int(falls_back)], facts  # D4 + D5 + D6
+    if falls_back:
+        assert routed["status"] == "succeeded" and routed["seen"] == ["green"], facts
+        assert facts["usage"][1] == ["second-model", 1, None], facts
+    else:
+        assert routed["ok"] is False and routed["error"] == error, facts
+        assert routed["message"] and routed["seen"] == [], facts  # D7
+    assert facts["usage"][0][0] == "first-model", facts  # D16 + D17
+
+
+async def test_the_chat_key_alone_never_moves_on_to_another_provider(
+    database, tmp_path, monkeypatch
+):
+    """Without a route the other keys were not configured for drawing by anybody."""
+    with (
+        OneApiVendor({"/images/generations": lambda _body: failed(429, "slow_down")}) as first,
+        OneApiVendor({"/images/generations": lambda _body: drawn(picture(GREEN))}) as second,
+    ):
+        profiles = {"main": profile(first.base_url), "other": profile(second.base_url, "xai")}
+        async with drawing_scene(database, tmp_path, monkeypatch, profiles) as scene:
+            result = await scene.draw({"prompt": "一只猫"})
+        asked = [len(image_requests(first)), len(image_requests(second))]
+    save("no-implicit-fallback", {"error": result["error"], "asked": asked})
+    assert (result["error"], asked) == ("rate_limited", [1, 0]), result
+
+
+async def test_the_first_key_that_draws_is_used_when_the_chat_key_cannot(
+    database, tmp_path, monkeypatch
+):
+    with OneApiVendor({"/images/generations": lambda _body: drawn(picture(GREEN))}) as vendor:
+        profiles = {
+            "main": profile(vendor.base_url, "deepseek"),
+            "a": profile(vendor.base_url, "xai"),
+            "b": profile(vendor.base_url, "openai"),
+        }
+        async with drawing_scene(database, tmp_path, monkeypatch, profiles) as scene:
+            result = await scene.draw({"prompt": "一只猫"})
+        (request,) = image_requests(vendor)
+    save("first-key-that-draws", {"model": request["body"]["model"], "seen": result["seen"]})
+    assert request["body"]["model"] == "grok-imagine-image-2.0" and result["seen"] == ["green"]
+
+
+REFERENCES = {
+    "missing_file": {"path": "/workspace/none.png"},
+    "text_file": {"path": "/workspace/notes.png"},
+    "unknown_event": {"event_id": 999999, "attachment": 0},
+    "unknown_artifact": {"artifact_id": "00000000-0000-0000-0000-000000000000"},
+    "two_sources": {"path": "/workspace/ok.png", "event_id": 1, "attachment": 0},
+}
+
+
+async def test_a_route_saved_with_the_model_configuration_is_used_at_once(
+    database, tmp_path, monkeypatch
+):
+    with OneApiVendor({"/images/generations": lambda _body: drawn(picture(BLUE))}) as vendor:
+        async with drawing_scene(
+            database,
+            tmp_path,
+            monkeypatch,
+            {"main": profile(vendor.base_url, "deepseek")},
+            started=False,
+        ) as scene:
+            files = scene.app.config_files
+            before = await scene.draw({"prompt": "海"}, "before")
+            read = await files.read()
+            document = read["document"]
+            document["profiles"]["pictures"] = profile(vendor.base_url, model="picture-model")
+            document["routes"]["image_generation"] = "pictures"
+            await files.save(read["revision"], {"document": document})
+            routed = await scene.draw({"prompt": "海"}, "routed")
+            saved = await files.read()
+            del saved["document"]["routes"]["image_generation"]
+            del saved["document"]["profiles"]["pictures"]
+            await files.save(saved["revision"], {"document": saved["document"]})
+            after = await scene.draw({"prompt": "海"}, "after")
+        models = [item["body"]["model"] for item in image_requests(vendor)]
+    facts = {
+        "tasks": read["tasks"],
+        "optional_tasks": read["optional_tasks"],
+        "before": before["error"],
+        "route_read_back": saved["valid"],
+        "seen": routed["seen"],
+        "models": models,
+        "after": after["error"],
+    }
+    save("route-saved", facts)
+    assert "image_generation" not in facts["tasks"], facts
+    assert facts["optional_tasks"] == ["image_generation"], facts
+    assert facts["before"] == facts["after"] == "no_image_model", facts
+    assert facts["seen"] == ["blue"] and models == ["picture-model"], facts  # D19
+
+
+async def test_a_bad_reference_is_named_before_anything_is_paid(database, tmp_path, monkeypatch):
+    facts = {}
+    with OneApiVendor({"/images": lambda _body: drawn(picture(BLUE))}) as vendor:
+        async with drawing_scene(
+            database, tmp_path, monkeypatch, {"main": profile(vendor.base_url)}
+        ) as scene:
+            scene.file("/workspace/ok.png").write_bytes(picture(RED))
+            scene.file("/workspace/notes.png").write_text("only words", encoding="utf-8")
+            for case, reference in REFERENCES.items():
+                facts[case] = await scene.draw(
+                    {
+                        "prompt": "改一下",
+                        "references": [
+                            {"what": "原图", "path": "/workspace/ok.png"},
+                            {"what": "另一张", **reference},
+                        ],
+                    },
+                    case,
+                )
+            facts["too_many"] = await scene.draw(
+                {
+                    "prompt": "改一下",
+                    "references": [{"what": "原图", "path": "/workspace/ok.png"}] * 17,
+                },
+                "too_many",
+            )
+        requests = image_requests(vendor)
+    save("bad-references", facts)
+    assert requests == [] and usage(database) == []  # D2
+    for case in REFERENCES:
+        assert facts[case]["ok"] is False and "第2张参考图" in facts[case]["message"], facts[case]
+    assert facts["too_many"]["error"] == "too_many_references", facts
+
+
+async def test_nothing_is_paid_while_her_environment_is_unreachable(
+    database, tmp_path, monkeypatch
+):
+    with OneApiVendor({"/images": lambda _body: drawn(picture(BLUE))}) as vendor:
+        async with drawing_scene(
+            database, tmp_path, monkeypatch, {"main": profile(vendor.base_url)}
+        ) as scene:
+            scene.app.sandbox_client.socket = tmp_path / "absent.sock"
+            result = await scene.draw({"prompt": "一只猫"})
+        requests = image_requests(vendor)
+    save("environment-down", result)
+    assert result["error"] == "sandbox_unavailable" and requests == [], result  # D15
+
+
+async def test_the_same_call_twice_pays_once(database, tmp_path, monkeypatch):
+    with OneApiVendor({"/images/generations": lambda _body: drawn(picture(BLUE))}) as vendor:
+        async with drawing_scene(
+            database, tmp_path, monkeypatch, {"main": profile(vendor.base_url)}
+        ) as scene:
+            together = await asyncio.gather(
+                *(scene.draw({"prompt": "一只猫"}, "same") for _ in range(3))
+            )
+            later = await scene.draw({"prompt": "一只猫"}, "same")
+            files = sorted(scene.file("/workspace/drawings").iterdir())
+        requests = image_requests(vendor)
+    facts = {
+        "requests": len(requests),
+        "files": len(files),
+        "results": [item["seen"] for item in (*together, later)],
+        "one_run": len({item["id"] for item in (*together, later)}) == 1,
+        "usage": len(usage(database)),
+    }
+    save("same-call-twice", facts)
+    assert facts == {  # D9
+        "requests": 1,
+        "files": 1,
+        "results": [["blue"]] * 4,
+        "one_run": True,
+        "usage": 1,
+    }
+
+
+async def test_a_result_by_address_is_fetched_at_once_and_named_by_its_bytes(
+    database, tmp_path, monkeypatch
+):
+    """The address says PNG, the server says PNG, the bytes are a JPEG."""
+    art = picture(GREEN, kind="JPEG")
+    with OneApiVendor(
+        {"/images/generations": lambda _body: (200, {"data": [{"url": address}]})},
+        files={"/files/a.png": art},
+    ) as vendor:
+        address = vendor.origin + "/files/a.png"
+        async with drawing_scene(
+            database, tmp_path, monkeypatch, {"main": profile(vendor.base_url, "zhipu")}
+        ) as scene:
+            result = await scene.draw({"prompt": "一片草地", "format": "png"}, "first")
+            stored = scene.file(result["images"][0]["path"]).read_bytes()
+            vendor.files.clear()
+            gone = await scene.draw({"prompt": "一片草地"}, "second")
+    facts = {
+        "format": result["images"][0]["format"],
+        "suffix": Path(result["images"][0]["path"]).suffix,
+        "seen": result["seen"],
+        "gone": {**gone, "id": "…", "message": gone["message"].replace(address, "<address>")},
+        "usage": [row["success"] for row in usage(database)],
+    }
+    save("result-by-address", facts)
+    assert (facts["format"], facts["suffix"], facts["seen"]) == ("jpeg", ".jpg", ["green"])  # D14
+    assert stored == art
+    # Drawn and paid: she is told so and keeps the address, and nothing is drawn again.
+    assert gone["error"] == "image_download_failed" and "<address>" in facts["gone"]["message"]
+
+
+async def test_one_failed_picture_keeps_the_others(database, tmp_path, monkeypatch):
+    def partly(_body):
+        status, payload = drawn(picture(BLUE), b"broken", picture(GREEN))
+        payload["data"].append({"error": {"code": "1027", "message": "output blocked"}})
+        return status, payload
+
+    with OneApiVendor({"/images/generations": partly}) as vendor:
+        async with drawing_scene(
+            database, tmp_path, monkeypatch, {"main": profile(vendor.base_url, "minimax")}
+        ) as scene:
+            result = await scene.draw({"prompt": "三联画"})
+    facts = {"seen": result["seen"], "kept": len(result["images"]), "message": result["message"]}
+    save("partly-drawn", facts)
+    assert facts["seen"] == ["blue", "green"] and facts["kept"] == 2, facts  # D10
+    assert facts["message"].startswith("另有 2 张"), facts
+
+
+class Slow:
+    """A provider that takes as long as the test wants."""
+
+    def __init__(self, answer: Any) -> None:
+        self.answer, self.asked, self.release = answer, threading.Event(), threading.Event()
+
+    def __call__(self, _body: dict[str, Any]) -> Any:
+        self.asked.set()
+        self.release.wait(30)
+        return self.answer
+
+
+async def test_a_long_drawing_leaves_other_chats_alone(database, tmp_path, monkeypatch):
+    monkeypatch.setattr(drawing_service, "FOREGROUND_SECONDS", 0.2)
+    slow = Slow(drawn(picture(BLUE)))
+
+    def model(body: dict[str, Any]) -> Any:
+        if not any(item["function"]["name"] == "draw" for item in body.get("tools") or ()):
+            return chat_answer("ok")
+        answered = {item.get("tool_call_id") for item in body["messages"]}
+        if "sandbox_completion" in str(body["messages"]):  # woken by the finished drawing
+            if "read-1" not in answered:
+                return call("read_command", {"id": started[0]["id"]}, "read-1")
+            if "send-1" not in answered:
+                read.append((tool_result(body, "read-1"), pictures_in(body)))
+                made = read[0][0]["images"][0]["path"]
+                return call("send", {"file": {"path": made}}, "send-1")
+        elif "群里的问题" in str(body["messages"][-1]) or "group-send" in answered:
+            if "group-send" not in answered:
+                return call("send", {"text": "群里的回答"}, "group-send")
+        elif "draw-1" not in answered:
+            return call("draw", {"prompt": "一片海"}, "draw-1")
+        elif "wait-1" not in answered:
+            started.append(tool_result(body, "draw-1"))
+            return call("wait", {"for": [{"run": started[0]["id"]}]}, "wait-1")
+        return chat_answer("done")
+
+    started, read = [], []
+    with OneApiVendor({"/chat/completions": model, "/images/generations": slow}) as vendor:
+        async with drawing_scene(
+            database, tmp_path, monkeypatch, {"main": profile(vendor.base_url)}
+        ) as scene:
+            await scene.say("画一片海", "ask")
+            await until(slow.asked.is_set)
+            await scene.say("群里的问题", "other", group=True)
+            await until(lambda: scene.sent())
+            meanwhile = [part["type"] for part in scene.sent()]
+            still_drawing = not slow.release.is_set()
+            slow.release.set()
+            await until(lambda: any(part["type"] == "image" for part in scene.sent()))
+        requests = image_requests(vendor)
+    facts = {
+        "started": {**started[0], "id": "…"},
+        "other_chat_answered_while_drawing": still_drawing and meanwhile == ["text"],
+        "read": {key: value for key, value in read[0][0].items() if key not in {"id", "images"}},
+        "seen": [color_of(item) for item in read[0][1]],
+        "requests": len(requests),
+        "usage": [[row["success"], row["total_tokens"]] for row in usage(database)],
+    }
+    save("long-drawing", facts)
+    assert facts["started"]["status"] == "running", facts
+    assert facts["other_chat_answered_while_drawing"], facts  # D13
+    assert facts["seen"] == ["blue"] and facts["requests"] == 1, facts
+    assert facts["usage"] == [[1, 120]], facts  # D16: recorded after the turn that asked
+
+
+async def test_a_cancelled_task_sends_nothing(database, tmp_path, monkeypatch):
+    monkeypatch.setattr(drawing_service, "FOREGROUND_SECONDS", 0.2)
+    slow = Slow(drawn(picture(BLUE)))
+    script = Script(
+        call("draw", {"prompt": "一片海"}, "draw-1"),
+        lambda body: call("wait", {"for": [{"run": tool_result(body, "draw-1")["id"]}]}, "wait-1"),
+    )
+    with OneApiVendor({"/chat/completions": script, "/images/generations": slow}) as vendor:
+        async with drawing_scene(
+            database, tmp_path, monkeypatch, {"main": profile(vendor.base_url)}
+        ) as scene:
+            await scene.say("画一片海", "ask")
+            await until(slow.asked.is_set)
+            (row,) = await _works(database)
+            await _cancel(database, scene.env, row)
+            slow.release.set()
+            folder = scene.file("/workspace/drawings")
+            await until(lambda: folder.is_dir() and any(folder.iterdir()))
+            await asyncio.sleep(2.5)  # one round of the wakeup worker
+            stored = len(list(folder.iterdir()))
+            sent = scene.sent()
+            (row,) = await _works(database)
+        requests = len(image_requests(vendor))
+    facts = {
+        "state": row["state"],
+        "sent": sent,
+        "stored": stored,
+        "requests": requests,
+        "model_requests": len(script.bodies),
+        "usage": [item["success"] for item in usage(database)],
+    }
+    save("cancelled-while-drawing", facts)
+    assert facts == {  # D8: paid for, so kept and counted, but nobody receives it
+        "state": "cancelled",
+        "sent": [],
+        "stored": 1,
+        "requests": 1,
+        "model_requests": 2,
+        "usage": [1],
+    }
+
+
+async def test_a_restart_in_the_middle_is_unknown_and_never_drawn_again(
+    database, tmp_path, monkeypatch
+):
+    slow = Slow(drawn(picture(BLUE)))
+    script = Script(call("draw", {"prompt": "一片海"}, "draw-1"))
+    with OneApiVendor({"/chat/completions": script, "/images/generations": slow}) as vendor:
+        profiles = {"main": profile(vendor.base_url)}
+        async with drawing_scene(database, tmp_path, monkeypatch, profiles) as scene:
+            asking = asyncio.create_task(scene.say("画一片海", "ask"))
+            await until(slow.asked.is_set)
+            env = scene.env
+        await asyncio.gather(asking, return_exceptions=True)
+        slow.release.set()
+        script.steps = [lambda _body: call("send", {"text": "刚才没收到图"}, "send-1")]
+        async with drawing_scene(database, tmp_path, monkeypatch, profiles, env=env) as scene:
+            await until(lambda: scene.sent())
+            (row,) = await _runs(database)
+            again = await scene.tool("read_command", {"id": row["run_id"]}, "again")
+        requests = len(image_requests(vendor))
+    told = str(script.bodies[-1]["messages"][-6:])
+    facts = {
+        "requests": requests,
+        "model_was_told": "draw_outcome_unknown" in told,
+        "read_again": {**again, "id": "…"},
+        "sent": [part["data"].get("text") for part in scene.sent()],
+    }
+    save("restart-while-drawing", facts)
+    assert facts["requests"] == 1, facts  # D6
+    assert facts["model_was_told"], facts
+    assert again["error"] == "draw_outcome_unknown" and "可能已经画好" in again["message"], facts
+
+
+async def test_a_drawing_cannot_be_stopped_and_says_so(database, tmp_path, monkeypatch):
+    monkeypatch.setattr(drawing_service, "FOREGROUND_SECONDS", 0.05)
+    slow = Slow(drawn(picture(BLUE)))
+    with OneApiVendor({"/images/generations": slow}) as vendor:
+        async with drawing_scene(
+            database, tmp_path, monkeypatch, {"main": profile(vendor.base_url)}
+        ) as scene:
+            running = await scene.draw({"prompt": "一片海"})
+            stopped = await scene.tool(
+                "control_command", {"id": running["id"], "action": "cancel"}, "stop"
+            )
+            slow.release.set()
+            finished = await scene.tool(
+                "read_command", {"id": running["id"], "wait_seconds": 10}, "read"
+            )
+    facts = {"running": running["status"], "stopped": stopped, "finished": finished["status"]}
+    facts["stopped"]["id"] = "…"
+    save("cannot-stop", facts)
+    assert stopped["ok"] is False and "不能撤回" in stopped["message"], facts
+    assert (facts["running"], facts["finished"]) == ("running", "succeeded"), facts
+
+
+@pytest.mark.parametrize("role", ["vision", "embedding", "asr"])
+async def test_auxiliary_key_only_draws_at_its_own_provider(database, tmp_path, monkeypatch, role):
+    """D20. The only drawing key is a non-chat one. Don't skip it, move it to an
+    unrelated address, use a disabled connection, or send the key to a lookalike."""
+    from dataclasses import replace
+
+    from yuki.model_runtime import image_routes
+
+    with OneApiVendor({"/images/generations": lambda _body: drawn(picture(BLUE))}) as vendor:
+        preset = next(p for p in image_routes.PROVIDER_PRESETS if p.provider == "openai")
+        monkeypatch.setattr(
+            image_routes, "PROVIDER_PRESETS", (replace(preset, default_base_url=vendor.base_url),)
+        )
+        facts = []
+        env = None
+        for enabled, suffix in ((True, "/different"), (False, ""), (True, "")):
+            connection = {
+                "enabled": enabled,
+                "base_url": vendor.base_url + suffix,
+                "model": "auxiliary",
+                "api_key_env": "YUKI_TEST_DRAW_KEY",
+            }
+            if role == "embedding":
+                connection["provider"] = "openai_compatible"
+            async with drawing_scene(
+                database,
+                tmp_path,
+                monkeypatch,
+                {"main": profile("https://chat.invalid/v1", "deepseek")},
+                started=False,
+                auxiliary={role: connection},
+                env=env,
+            ) as scene:
+                env = scene.env
+                result = await scene.draw({"prompt": "海"}, str(len(facts)))
+                facts.append(result.get("error") or result["seen"])
+    save(f"auxiliary-{role}", {"outcomes": facts})
+    assert facts == ["no_image_model", "no_image_model", ["blue"]]
+    assert len(image_requests(vendor)) == 1

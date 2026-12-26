@@ -45,7 +45,12 @@ from yuki.deployment_setup.connection_check import (
     check_connection,
 )
 from yuki.model_runtime import ModelCapability, ModelTask
-from yuki.model_runtime.models import ModelProfile, ModelProtocol, ModelSearchMode
+from yuki.model_runtime.models import (
+    OPTIONAL_TASKS,
+    ModelProfile,
+    ModelProtocol,
+    ModelSearchMode,
+)
 from yuki.model_runtime.profiles import parse_model_profile_catalog
 from yuki.model_runtime.search_defaults import normalize_model_search_document
 from yuki.model_runtime.secrets import read_model_secrets
@@ -525,6 +530,8 @@ def build_model_profiles(
         )
     lines.extend(("", "[routes]"))
     for task in ModelTask:
+        if task in OPTIONAL_TASKS:
+            continue
         profile = "background_tasks" if flash_enabled and task in _FLASH_TASKS else "primary_agent"
         lines.append(f'{task.value} = "{profile}"')
     document = tomllib.loads("\n".join(lines))

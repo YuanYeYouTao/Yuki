@@ -226,6 +226,18 @@ def hot_config_specs() -> tuple[ConfigSpec, ...]:
             category="memory",
         ),
         _spec(
+            "memory.skill_directory_seats",
+            "技能目录名额",
+            "提示词里的技能目录最多列多少个技能，内置和固定的不会因为名额离开。"
+            "满了先让从没用过的退役，再让最久没用的退役。每日整理结束时按它重排。",
+            aliases=("技能目录条数", "技能名额"),
+            value_type="integer",
+            scopes=_G,
+            getter=_field("memory_skill_directory_seats"),
+            settings_fields=("memory_skill_directory_seats",),
+            category="memory",
+        ),
+        _spec(
             "context.local_event_limit",
             "近期本地事件数量",
             "主 Agent 每轮读取近期本地事件的资源上限；语义窗口和压缩水位按 token 热配置计算。",

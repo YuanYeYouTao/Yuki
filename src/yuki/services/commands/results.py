@@ -66,7 +66,11 @@ def result_view(value: Any, change: Mapping[str, object] | None = None) -> Any:
 
 
 def render_result(value: Any) -> str:
-    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
+    return (
+        value
+        if isinstance(value, str)
+        else json.dumps(result_view(value), ensure_ascii=False, indent=2)
+    )
 
 
 def identifier(

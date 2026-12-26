@@ -38,6 +38,7 @@ from yuki.services.prompt_composer import PromptComposer
 from yuki.services.prompt_registry import PromptRegistry
 from yuki.services.rate_limit import SlidingWindowRateLimiter
 from yuki.services.turn_coordinator import ConversationTurnCoordinator
+from yuki.skills.directory import SkillDirectory
 from yuki.social.service import SocialService
 from yuki.web.base import WebSearchProvider
 from yuki.workspace.service import WorkspaceService
@@ -82,6 +83,7 @@ class ConversationModule:
         processing_status: ProcessingStatusService,
         resident: ResidentMemory,
         episodes: EpisodeIndex,
+        skills: SkillDirectory,
     ) -> None:
         self._settings = settings
         self._persistence = persistence
@@ -104,6 +106,7 @@ class ConversationModule:
         self._processing_status = processing_status
         self._resident = resident
         self._episodes = episodes
+        self._skills = skills
 
     def build(self) -> ConversationBundle:
         settings = self._settings
@@ -159,6 +162,7 @@ class ConversationModule:
             processing_status=self._processing_status,
             resident=self._resident,
             episodes=self._episodes,
+            skills=self._skills,
         )
         memory_maintenance_worker = MemoryMaintenanceWorker(
             settings=settings,
@@ -178,7 +182,9 @@ class ConversationModule:
                 models=models,
             ),
         )
-        memory_dream_repository = DreamRepository(persistence.database)
+        memory_dream_repository = DreamRepository(
+            persistence.database, runtime_config=self._runtime_config
+        )
         memory_dream_worker = DreamWorker(
             settings=settings,
             repository=memory_dream_repository,

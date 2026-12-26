@@ -24,6 +24,7 @@ dependencies = [
     "python-dotenv>=1,<2",
     "python-socks[asyncio]>=2.7,<3",
     "pypdf>=6,<7",
+    "pyyaml>=6,<7",
     "sqlalchemy[asyncio]>=2.0.36,<3",
     "tenacity>=9,<10",
     "tzdata>=2025.2",
@@ -46,6 +47,7 @@ dev = [
     "trustme>=1.2,<2",
     "types-jsonschema>=4.23,<5",
     "types-protobuf>=5,<8",
+    "types-pyyaml>=6,<7",
     "types-defusedxml>=0.7,<1",
     # Tests run the Connector source with this environment; on macOS it needs its screen.
     "pyobjc-framework-Quartz>=13,<14 ; sys_platform == 'darwin'",

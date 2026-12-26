@@ -35,6 +35,10 @@ _REQUIRED_COLUMNS: Mapping[str, frozenset[str]] = {
     "memory_profiles": frozenset({"prompt_before_version"}),
     "memory_prompt_members": frozenset({"space_id", "person_ids_json"}),
     "memory_resident_sets": frozenset({"prompt_before_json"}),
+    "skills": frozenset({"common", "pinned", "teacher_person_id", "last_used_at", "source_url"}),
+    "skill_installs": frozenset({"digest", "person_id", "source_url", "name", "purpose", "body"}),
+    "skill_versions": frozenset({"purpose", "body", "author_person_id", "source_event_id"}),
+    "skill_directories": frozenset({"person_id", "entries_json"}),
     "memory_embeddings": frozenset(
         {"id", "fact_id", "profile_id", "content_hash", "created_at", "updated_at"}
     ),

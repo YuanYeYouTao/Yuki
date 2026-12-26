@@ -16,7 +16,7 @@
 ```text
 /ai admin plugin discover
 /ai admin plugin show subscription-monitor
-/ai admin plugin approve subscription-monitor
+/ai admin plugin approve subscription-monitor background.worker network.http.unrestricted storage.private plugin.config.read plugin.config.write command.register notification.publish notification.agent
 /ai admin plugin enable subscription-monitor
 ```
 

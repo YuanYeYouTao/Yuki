@@ -10,7 +10,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import dataclass
 from uuid import UUID
+
+from sqlalchemy import select
 
 from yuki.admin.audit import add_audit_event
 from yuki.admin.models import AdminActor, ControlAuditRef
@@ -48,6 +51,14 @@ def stable_call_id(*parts: object) -> str:
     return str(UUID(bytes=digest[:16], version=4))
 
 
+@dataclass(frozen=True, slots=True)
+class Confirmable:
+    """What the person reviews, and the command bound to this exact resource/version."""
+
+    description: str
+    line: str
+
+
 class Confirmations:
     def __init__(self, database: Database) -> None:
         self._database = database
@@ -58,12 +69,26 @@ class Confirmations:
             row = await session.get(AdminOperationEventModel, number)
         if row is None or row.capability != CAPABILITY or row.actor_user_id != message.person_id:
             return None
-        return str(json.loads(row.after_json)["line"])
+        requested = json.loads(row.after_json)
+        # Pre-admission routing precedes event allocation. At execution the new
+        # internal event must be later than the one that requested confirmation.
+        if message.source_event_id is not None and message.source_event_id <= requested["event_id"]:
+            return None
+        return str(requested["line"])
 
     async def ask(self, actor: AdminActor, line: str) -> int:
         """Record what was asked for; the row's ID is the number to repeat."""
-        assert actor.person_id is not None
+        assert actor.person_id is not None and actor.trigger_event_id is not None
+        key = stable_call_id(CAPABILITY, actor.trigger_event_id, actor.person_id, line)
         async with self._database.immediate_session() as session:
+            previous = await session.scalar(
+                select(AdminOperationEventModel.id).where(
+                    AdminOperationEventModel.control_request_id == key,
+                    AdminOperationEventModel.capability == CAPABILITY,
+                )
+            )
+            if previous is not None:
+                return previous
             row = await add_audit_event(
                 session,
                 actor=ControlAuditRef(
@@ -72,13 +97,14 @@ class Confirmations:
                     conversation_key=actor.conversation_key,
                     principal_kind="person",
                     principal_id=actor.person_id,
+                    control_request_id=key,
                 ),
                 capability=CAPABILITY,
                 operation="ask",
                 target_type="command",
                 target_id=" ".join(line.split()[:2]),
                 before={},
-                after={"line": line},
+                after={"line": line, "event_id": actor.trigger_event_id},
                 success=True,
                 error_category=None,
                 duration_seconds=0.0,

@@ -70,6 +70,11 @@ memory_self_reflection = "background_tasks"
 memory_dream = "background_tasks"
 plugin_agent_session = "primary_agent"
 
+# Optional: which profiles draw pictures. Without this route `draw` uses a key that is already
+# configured here and can draw (the chat profile first) with that provider's default picture
+# model. A route is used as written, with its own [fallbacks] chain. See docs/architecture/drawing.md.
+# image_generation = "pictures"
+
 # Optional, explicit fallback chain per task (default: none). A fallback is tried only
 # when the previous profile certainly did not accept the request (connection, proxy or
 # pool failure, HTTP 429/5xx/401/403, missing key) and the request carries no provider

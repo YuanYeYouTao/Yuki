@@ -35,6 +35,7 @@ from yuki.runtime import work_query_schema as _work_query_schema  # noqa: F401
 from yuki.runtime import work_schema_v1 as _work_schema_v1  # noqa: F401
 from yuki.runtime import work_wait_schema as _work_wait_schema  # noqa: F401
 from yuki.sandbox import db_models as _sandbox_db_models  # noqa: F401
+from yuki.skills import db_models as _skill_db_models  # noqa: F401
 from yuki.social import db_models as _social_db_models  # noqa: F401
 from yuki.tool_results import schema as _artifact_schema  # noqa: F401
 

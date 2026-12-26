@@ -33,6 +33,10 @@ A15 a member cannot read settings, the current model, usage or the plugin list i
 A16 a member reads or changes another person's memory, preference, task or account;
 A17 a setting whose value names accounts or groups shows that value to a member;
 A18 a refusal does not say who may use the command;
+A19 “今天记了什么” is answered by the date of the source message instead of the date the
+    memory was written, omits time, kind, subject or origin, shows a replaced memory, reads
+    other people's without ``all``, or shows ``all`` in a group; the page is unbounded or
+    its query scans the whole table;
 
 Confirmation of irreversible commands:
 
@@ -43,7 +47,30 @@ C3  an unrelated later message, a member's 确认, 确认 inside a quote or a fo
 C4  the confirming message runs a different command than the one confirmed;
 C5  the confirmed command runs twice (repeated call, second confirming message);
 C6  the owner loses the role between asking and confirming, and it still runs;
-C7  a member cannot erase their own data, or somebody else can agree for them.
+C7  a member cannot erase their own data, or somebody else can agree for them;
+C8  the typed /ai admin path bypasses the second confirmation, or needs a model to run.
+C9  /ai forgetme deletes or interrupts work before confirmation, or the second message
+    bypasses canonical event admission and is not checked against the original request.
+P1  the public platform summary leaks accounts, app IDs or tokens; ordinary members can
+    write settings; secrets can be written; a valid public setting is lost on save or restart.
+
+P2  a member grants or withdraws someone else's access, the connector or its credential
+    leaks through a grant, stopping reports more than the actual receipts, or revocation
+    leaves access available.
+P3  a routine character edit changes identity or SOUL, a member changes the character,
+    or a change goes to a different file than the active document.
+P4  a person can pick somebody else's binding as their destination or alter their route;
+    the desktop and chat see different state or a route change has no receipt.
+
+P5  plugin observation or an outbox retry is public; a message that may already have
+    been sent is queued again, or a known unsent failure is not queued exactly once.
+
+P6  a member cannot review their own private/public profile, compare or restore versions,
+    can see another user's profile, or a restore skips evidence checks or does not lock.
+    The resident and episode projections must not disclose another person's entries.
+
+P7  group-current or person-specific edits affect the global value, expose another
+    person's overrides, or revert the wrong scope.
 
 Reproduce: ``uv run pytest -q tests/integration/test_yuki_manage_e2e.py``.
 """
@@ -53,26 +80,37 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import tomllib
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import select
-from tests.support.manage_scene import GROUP, MEMBER, OWNER, ManageScene
+from sqlalchemy import insert, literal, select
+from tests.support.manage_scene import GROUP, MEMBER, OWNER, YUKI, ManageScene
 
+from yuki.admin.platform_files import load_platforms, write_platforms
 from yuki.capabilities.invocation import ToolInvocationContext, current_invocation
+from yuki.client_api.db_models import ClientDeviceModel
+from yuki.client_api.routes import route_view
 from yuki.conversation.autonomy_db_models import InitiativeRunModel
 from yuki.conversation.scope import ConversationTurnSnapshot
 from yuki.domain.conversations import ConversationScope, ScopeType
 from yuki.domain.tool_actor import ToolActor
+from yuki.external_agents.db_models import AgentInstanceModel
+from yuki.identity.canonical_repository import find_identity_binding
 from yuki.identity.db_models import CanonicalPersonModel, CanonicalSpaceModel
-from yuki.persistence.models import MemoryFactModel
+from yuki.memory.profiles import ProfileEntry, ProfileStore
+from yuki.memory.written import written_memories
+from yuki.persistence.models import ChatEventModel, MemoryFactModel, MemoryFactStateEventModel
+from yuki.plugin_host.db_models import PluginNotificationOutboxModel
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_source import MessageWorkSource
 from yuki.services.agent_tools import ToolRuntime
+from yuki_plugin_sdk.api import PLUGIN_API_VERSION
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "test-results" / "yuki-manage-e2e.json"
@@ -282,6 +320,129 @@ async def test_a_member_reaches_only_their_own_data(scene):
     (kept,) = await scene.say("我的记忆", ["memory list"])
     assert "喝茶" in kept["output"]
     RESULTS["A16_other_people"] = sorted({item["error"] for item in others})
+
+
+async def test_memory_list_answers_what_was_written_today(scene):
+    """Dream writes tonight what somebody said yesterday; the list goes by the writing."""
+    await scene.say("记住我喜欢喝茶", ["memory add 我喜欢喝茶"])
+    await scene.say("记住我爱跑步", ["memory add 我爱跑步"], user=MEMBER)
+    now = datetime.now(UTC)
+    async with scene.database.immediate_session() as session:
+        for owner, content, written in (
+            (scene.owner, "家里新来了一只猫", now),
+            (scene.owner, "以前住在山里", now - timedelta(days=3)),
+        ):
+            fact = MemoryFactModel(
+                scope_type="person",
+                kind="fact",
+                memory_key=f"dream-{content}",
+                category="life",
+                content=content,
+                normalized_content=content,
+                source_type="automatic",
+                authority="self_report",
+                canonical_subject_person_id=owner,
+                # The source message is older than the write.
+                created_at=written - timedelta(days=1),
+                updated_at=written - timedelta(days=1),
+                last_confirmed_at=written - timedelta(days=1),
+            )
+            session.add(fact)
+            await session.flush()
+            session.add(
+                MemoryFactStateEventModel(
+                    fact_id=fact.id,
+                    action="created",
+                    to_status="active",
+                    reason_code="memory_dream_distill",
+                    created_at=written,
+                )
+            )
+    zone = ZoneInfo("Asia/Shanghai")
+    today = now.astimezone(zone)
+    before = (now - timedelta(days=3)).astimezone(zone)
+    everything, one_day, older, everyone, wrong = await scene.say(
+        "今天记了什么",
+        [
+            "memory list",
+            f"memory list {today:%Y-%m-%d}",
+            f"memory list {before:%Y-%m-%d}",
+            "memory list all",
+            "memory list 前天",
+        ],
+    )
+    lines = everything["output"].splitlines()
+    assert ["猫" in line for line in lines[:3]] == [False, True, False]
+    assert "以前住在山里" in lines[0], lines  # Ordered by when it was written into the store.
+    assert f"{today:%m-%d}" in lines[1] and "[事实]" in lines[1] and "Dream" in lines[1]
+    assert "按要求记下" in lines[2] and "跑步" not in everything["output"]
+    assert "猫" in one_day["output"] and "山里" not in one_day["output"]
+    assert "山里" in older["output"] and "猫" not in older["output"]
+    assert "跑步" in everyone["output"] and "test-1001" in everyone["output"]
+    assert "用法：memory list" in wrong["message"]
+    grouped, foreign = (
+        (await scene.say("所有人的", ["memory list all"], group=True))[0],
+        (await scene.say("所有人的", ["memory list all"], user=MEMBER))[0],
+    )
+    assert grouped["error"] == "private_chat_required"
+    assert foreign["error"] == "superuser_required"
+    RESULTS["A19_written_today"] = {"line": lines[1].split(". ", 1)[1].split(" ", 2)[2]}
+
+
+async def test_memory_list_reads_one_page_through_indexes(scene):
+    """10,000 memories: one bounded page, no table scan and one query."""
+    now = datetime.now(UTC)
+    async with scene.database.immediate_session() as session:
+        await session.execute(
+            insert(MemoryFactModel),
+            [
+                {
+                    "scope_type": "person",
+                    "kind": "fact",
+                    "memory_key": f"many-{index}",
+                    "category": "life",
+                    "content": f"第 {index} 条",
+                    "normalized_content": f"第 {index} 条",
+                    "source_type": "automatic",
+                    "authority": "self_report",
+                    "canonical_subject_person_id": scene.owner if index % 2 else scene.member,
+                    "created_at": now,
+                    "updated_at": now,
+                    "last_confirmed_at": now,
+                }
+                for index in range(10_000)
+            ],
+        )
+        await session.execute(
+            insert(MemoryFactStateEventModel).from_select(
+                ["fact_id", "action", "reason_code", "created_at"],
+                select(
+                    MemoryFactModel.id, literal("created"), literal("x"), MemoryFactModel.created_at
+                ),
+            )
+        )
+    plans = {}
+    for name, options in (
+        ("own", {"person_id": scene.owner}),
+        ("all", {}),
+        ("day", {"person_id": scene.owner, "day": now.date()}),
+    ):
+        statement = written_memories(zone=ZoneInfo("Asia/Shanghai"), limit=20, **options)
+        async with scene.database.read_session() as session:
+            compiled = statement.compile(
+                dialect=session.get_bind().dialect, compile_kwargs={"literal_binds": True}
+            )
+            rows = await session.connection()
+            plan = await rows.exec_driver_sql(f"EXPLAIN QUERY PLAN {compiled}")
+            plans[name] = [row[3] for row in plan]
+    for name, steps in plans.items():
+        scans = [step for step in steps if step.startswith("SCAN") and "memory_facts" in step]
+        # Without a person the page walks the primary key downwards and stops when full.
+        assert scans == [] or (name == "all" and "TEMP B-TREE" not in " ".join(steps)), plans
+    (first, second) = await scene.say("记忆", ["memory list", "memory list before 100"])
+    assert first["output"].count("第 ") == 20 and "memory list before" in first["output"]
+    assert second["output"].count("第 ") == 20
+    RESULTS["A19_scale"] = {"facts": 10_000, "page": 20, "plans": plans}
 
 
 async def test_a_setting_that_names_groups_hides_its_value(scene):
@@ -651,8 +812,8 @@ async def test_search_answers_everyday_words_from_the_right_section(scene):
         ["search 怎么让别人用我的codex", "search codex 分享", "search zzzz"],
     )
     for item in (asked, reordered):
-        assert "agent-sharing" in item["output"].splitlines()[0]
-        assert "分享给别人" in item["output"] and len(item["output"]) <= 1200
+        assert "sharing" in item["output"].splitlines()[0]
+        assert "Agent" in item["output"] and len(item["output"]) <= 1200
     assert "没有找到" in unknown["output"] and "config" in unknown["output"]
     RESULTS["search"] = {"sentence": asked["output"], "nothing": unknown["output"][:40]}
 
@@ -766,3 +927,402 @@ async def test_a_member_erases_only_their_own_data_after_confirming(scene):
     assert "已彻底删除" in scene.sent(since)[0]
     assert not await _exists(scene, scene.member) and await _exists(scene, scene.owner)
     RESULTS["C7_own_erasure"] = {"affects": first["affects"], "answer": scene.sent(since)[0]}
+
+
+async def test_typed_admin_waits_for_confirmation_without_asking_a_model(scene):
+    reply = await scene.admin(f"person grant {scene.member}")
+    async with scene.database.read_session() as session:
+        assert not (await session.get(CanonicalPersonModel, scene.member)).is_superuser
+    assert "管理员" in reply and "确认 " in reply
+    number = reply.split("确认 ", 1)[1].split("”")[0]
+    assert number.isdigit()
+    await scene.say(f"确认 {number}")
+    async with scene.database.read_session() as session:
+        assert (await session.get(CanonicalPersonModel, scene.member)).is_superuser
+    assert not scene.chats
+    RESULTS["C8_typed"] = {"commands": 1, "model_calls": 0}
+
+
+async def test_typed_forgetme_enters_the_privacy_gate_only_after_confirmation(scene, monkeypatch):
+    processor = scene.app.processor
+    delete = processor._handle_privacy_command
+    admitted = []
+
+    async def record(message, *args, **kwargs):
+        admitted.append(message.source_event_id)
+        return await delete(message, *args, **kwargs)
+
+    monkeypatch.setattr(processor, "_handle_privacy_command", record)
+    await scene.deliver(scene.event("/ai forgetme extra", user=MEMBER))
+    assert "不接受参数" in scene.sent()[-1]
+    request = scene.event("/ai forgetme", user=MEMBER)
+    await scene.deliver(request)
+    assert await _exists(scene, scene.member) and not admitted
+    preview = scene.sent()[-1]
+    assert "删除" in preview and "确认 " in preview
+    number = preview.split("确认 ", 1)[1].split("”")[0]
+    first_event = next(
+        row for row in await scene.rows(ChatEventModel) if row.content == "/ai forgetme"
+    )
+    await scene.deliver(request)
+    assert not admitted and await _exists(scene, scene.member)
+    await scene.deliver(scene.event(f"确认 {number}", user=MEMBER))
+    assert len(admitted) == 1 and admitted[0] > first_event.id
+    assert not await _exists(scene, scene.member)
+    assert "已彻底删除" in scene.sent()[-1] and not scene.chats
+    assert not [
+        row for row in await scene.rows(ChatEventModel) if row.author_person_id == scene.member
+    ]
+    RESULTS["C9_direct_erasure"] = {
+        "model_calls": 0,
+        "privacy_gate_entries": len(admitted),
+        "personal_events": 0,
+    }
+
+
+async def test_platform_connections_are_public_and_settings_stay_private(scene):
+    snapshot = scene.tmp_path / "platforms.toml"
+    shown, denied = await scene.say(
+        "平台连着吗", ["platform list", "platform disable telegram"], user=MEMBER, group=True
+    )
+    assert shown["platforms"]["qq"]["connected"]
+    assert str(YUKI) not in str(shown)
+    assert denied["error"] == "superuser_required"
+    assert not snapshot.exists()
+    # The gateway already has a complete credential pair, as required by its own contract.
+    initial = load_platforms(snapshot)
+    write_platforms(
+        snapshot,
+        initial,
+        initial.changed(
+            "feishu",
+            enabled=False,
+            settings={"app_id": "original"},
+            secrets={"app_secret": "fixture-only"},
+        ),
+    )
+    refused, saved, private = await scene.say(
+        "设定平台参数",
+        [
+            "platform set telegram bot_token example",
+            "platform set feishu app_id sample_app",
+            "platform show feishu",
+        ],
+    )
+    assert refused["ok"] is False and "example" not in str(refused)
+    assert saved["change"]["to"] == "sample_app", saved
+    assert private["settings"]["app_id"] == "sample_app"
+    assert tomllib.loads(snapshot.read_text())["feishu"]["app_id"] == "sample_app"
+    (public,) = await scene.say("接入情况", ["platform list"], user=MEMBER)
+    assert "sample_app" not in str(public)
+    assert "fixture-only" not in str([saved, private, public])
+    RESULTS["P1_platform"] = {"public": sorted(public["platforms"]), "setting": saved["change"]}
+
+
+async def test_sharing_only_exposes_the_granted_resource(scene):
+    instance, device = str(uuid4()), str(uuid4())
+    async with scene.database.immediate_session() as session:
+        session.add(
+            ClientDeviceModel(
+                id=device,
+                person_id=scene.owner,
+                token_hash="x" * 64,
+                purpose="connector",
+                label="测试电脑",
+                created_at=datetime.now(UTC),
+            )
+        )
+        await session.flush()
+        session.add(
+            AgentInstanceModel(
+                id=instance,
+                device_id=device,
+                local_id="coding",
+                catalog_json=json.dumps(
+                    {"label": "测试助手", "driver": "codex", "status": "ready"}
+                ),
+            )
+        )
+    mine, machines = await scene.say("我有哪些可共享资源", ["share list", "device list"])
+    assert instance in str(mine) and device in str(machines)
+    assert "x" * 64 not in str([mine, machines])
+    commands = [
+        f"share grant {instance} {scene.member} 编程",
+        f"computer grant {device} {scene.member} 收发文件",
+    ]
+    denied = await scene.say("借给我", commands, user=MEMBER)
+    assert all(item["error"] == "superuser_required" for item in denied)
+    grant, computer = await scene.say("分享给小明", commands)
+    assert grant["state"] == computer["state"] == "active"
+    granted = [grant["id"], computer["id"]]
+    shared = await scene.say(
+        "能用什么", ["share list", "computer list", "device list"], user=MEMBER
+    )
+    assert device not in str(shared) and instance not in str(shared)
+    assert all(identity in str(shared) for identity in granted)
+    stopped, agent, files = await scene.say(
+        "先停再收回",
+        [f"share stop {granted[0]}", f"share revoke {granted[0]}", f"computer revoke {granted[1]}"],
+    )
+    assert stopped["stopped"] == []
+    assert agent["state"] == files["state"] == "revoked"
+    empty = await scene.say("还在吗", ["share list", "computer list"], user=MEMBER)
+    assert all(item["received"] == [] for item in empty)
+    assert "revoked" in await scene.admin(f"device revoke {device}")
+    assert (await scene.rows(ClientDeviceModel))[0].revoked_at is not None
+    RESULTS["P2_sharing"] = {
+        "agent": agent["state"],
+        "computer": files["state"],
+        "device": "revoked",
+        "running": len(stopped["stopped"]),
+    }
+
+
+async def test_character_profile_and_soul_are_independent(scene):
+    original = await scene.app.character.get()
+    view, denied, hidden = await scene.say(
+        "你是谁",
+        ["character show", "character name 小雨", "character soul"],
+        user=MEMBER,
+        group=True,
+    )
+    assert view["display_name"] == "Yuki"
+    assert denied["error"] == hidden["error"] == "superuser_required"
+    name, bio = await scene.say("名字和简介", ["character name 小雪", "character bio 来自雪山"])
+    assert name["change"]["from"] == "Yuki"
+    assert bio["change"]["to"] == "来自雪山"
+    assert scene.app.settings.soul == "你是 {{name}}。"
+    assert "active_revision" in await scene.admin("character soul set 你是 {{name}}，温和。")
+    revised = await scene.app.character.get()
+    assert revised["id"] == original["id"]
+    assert revised["display_name"] == "小雪" and revised["bio"] == "来自雪山"
+    assert (
+        scene.app.settings.soul
+        == (scene.tmp_path / "SOUL.md").read_text()
+        == "你是 {{name}}，温和。"
+    )
+    RESULTS["P3_character"] = {
+        "name": name["change"],
+        "bio": bio["change"],
+        "soul": scene.app.settings.soul,
+    }
+
+
+async def test_route_uses_only_the_target_persons_binding(scene):
+    async with scene.database.read_session() as session:
+        own = (await find_identity_binding(session, str(MEMBER))).id
+        other = (await find_identity_binding(session, str(OWNER))).id
+    rejected, denied, chosen = await scene.say(
+        "选这个账号",
+        [f"route set {other}", f"route show {scene.owner}", f"route set {own}"],
+        user=MEMBER,
+    )
+    assert rejected["error"] == "not_found"
+    assert denied["error"] == "superuser_required"
+    assert chosen["binding_id"] == own and not chosen["paused"]
+    async with scene.database.read_session() as session:
+        state = await route_view(session, scene.member)
+    assert state["revision"] == chosen["revision"]
+    assert [row.operation_kind for row in await scene.receipts()].count(
+        "client.proactive_route"
+    ) == 1
+    assert own in await scene.admin(f"route show {scene.member}")
+    RESULTS["P4_route"] = {
+        "platform": state["platform"],
+        "paused": state["paused"],
+        "other_binding": rejected["error"],
+    }
+
+
+async def test_plugin_observation_and_only_known_unsent_retries(database, tmp_path):
+    directory = tmp_path / "plugins" / "test.observation"
+    directory.mkdir(parents=True)
+    directory.joinpath("plugin.toml").write_text(f"""id = "test.observation"
+name = "Observatory"
+description = "Notification and observation fixture"
+version = "1.0.0"
+entrypoint = "observation:Fixture"
+plugin_api = "{PLUGIN_API_VERSION}"
+yuki_requires = ">=3.8"
+permissions = ["plugin.config.read"]
+""")
+    directory.joinpath("observation.py").write_text("""
+class Fixture:
+    async def register(self, registrar): pass
+    async def start(self, context): pass
+    async def stop(self): pass
+    async def observe(self, context, request):
+        return {"cursor": request.cursor, "items": ["ok"]}
+""")
+    async with ManageScene(database, tmp_path, overrides={"plugin_system_enabled": True}) as scene:
+        await scene.app.plugin_manager.start()
+        commands = [
+            "plugin discover",
+            "plugin approve test.observation plugin.config.read",
+            "plugin enable test.observation",
+            "plugin observe test.observation abc",
+        ]
+        *changes, observed = await scene.say("查看运行情况", commands)
+        assert all(change.get("success") for change in changes), changes
+        assert observed["items"] == ["ok"] and observed["cursor"] == "abc"
+        restricted = await scene.say(
+            "有消息吗", ["plugin observe test.observation", "plugin retry 1"], user=MEMBER
+        )
+        assert all(item["error"] == "superuser_required" for item in restricted)
+        event = next(
+            row for row in await scene.rows(ChatEventModel) if row.author_person_id == scene.owner
+        )
+        now = datetime.now(UTC)
+        async with database.immediate_session() as writer:
+            for number, status in enumerate(("failed", "uncertain"), start=1):
+                writer.add(
+                    PluginNotificationOutboxModel(
+                        id=number,
+                        notification_id=str(number),
+                        part_key="text",
+                        source_event_id=event.id,
+                        plugin_id="test.observation",
+                        target_type="private",
+                        target_id=str(OWNER),
+                        bot_user_id=str(YUKI),
+                        part_type="text",
+                        text="only once",
+                        status=status,
+                        attempts=1,
+                        last_error_category="bot_unavailable",
+                        next_attempt_at=now,
+                        created_at=now,
+                        updated_at=now,
+                        canonical_target_person_id=scene.owner,
+                        canonical_presence_id=scene.presence,
+                        canonical_conversation_id=event.canonical_conversation_id,
+                        source_person_id=scene.owner,
+                    )
+                )
+        shown, retry, again, unknown = await scene.say(
+            "重试未发的",
+            [
+                "plugin outbox test.observation",
+                "plugin retry 1",
+                "plugin retry 1",
+                "plugin retry 2",
+            ],
+        )
+        assert "only once" not in str(shown) and len(shown["items"]) == 2
+        assert retry["effective_state"]["status"] == "pending"
+        assert again["error"] == unknown["error"] == "precondition_failed"
+        assert sorted(row.status for row in await scene.rows(PluginNotificationOutboxModel)) == [
+            "pending",
+            "uncertain",
+        ]
+        await scene.app.plugin_manager.stop()
+        RESULTS["P5_plugin"] = {
+            "observation": observed["items"],
+            "retry": retry["effective_state"]["status"],
+            "uncertain": unknown["error"],
+        }
+
+
+async def test_memory_profile_versioned_actions_and_status(scene):
+    now = datetime.now(UTC)
+    async with scene.database.immediate_session() as writer:
+        fact = MemoryFactModel(
+            scope_type="person",
+            kind="fact",
+            memory_key="hobby",
+            category="life",
+            content="喜欢摄影",
+            normalized_content="喜欢摄影",
+            source_type="automatic",
+            authority="self_report",
+            canonical_subject_person_id=scene.member,
+            created_at=now,
+            updated_at=now,
+            last_confirmed_at=now,
+        )
+        writer.add(fact)
+        await writer.flush()
+        number = fact.id
+    store = ProfileStore(scene.database)
+    for index, text in enumerate(("喜欢摄影", "拍风景照")):
+        await store.commit(
+            scene.member,
+            "private",
+            [ProfileEntry("兴趣", text, (number,))],
+            source="owner",
+            reason="初始画像",
+            expected_version=index,
+        )
+    (hidden,) = await scene.say("能看吗", ["memory profile show private"], user=MEMBER, group=True)
+    assert hidden["error"] == "private_chat_required"
+    (rejected,) = await scene.say(
+        "查看他的画像", [f"memory profile history user {scene.owner} private"], user=MEMBER
+    )
+    assert rejected["error"] == "superuser_required"
+    show, history, diff, resident, episodes = await scene.say(
+        "我的画像和经历",
+        [
+            "memory profile show private",
+            "memory profile history private",
+            "memory profile diff private 1 2",
+            "memory resident status",
+            "memory episodes status",
+        ],
+        user=MEMBER,
+    )
+    assert "拍风景照" in show["output"]
+    assert "v2" in history["output"] and "v1" in history["output"]
+    assert all(text in diff["output"] for text in ("喜欢摄影", "拍风景照"))
+    assert "常驻" in resident["output"] and "经历" in episodes["output"]
+    (restored,) = await scene.say("恢复第一版", ["memory profile rollback private 1"], user=MEMBER)
+    current = await store.load(scene.member, "private")
+    assert current.current_version == 3 and current.locked and current.entries[0].text == "喜欢摄影"
+    assert "v3" in restored["output"] and "解锁" in restored["output"]
+    assert "喜欢摄影" in await scene.admin(f"memory profile show user {scene.member} private")
+    await scene.say("把画像交还整理", ["memory profile unlock private"], user=MEMBER)
+    assert not (await store.load(scene.member, "private")).locked
+    (locked,) = await scene.say("锁定公开画像", ["memory profile lock public"], user=MEMBER)
+    assert (await store.load(scene.member, "public")).locked
+    assert "锁定" in locked["output"]
+    await scene.say("作废", [f"memory invalidate {number}"], user=MEMBER)
+    await scene.say("恢复第二版", ["memory profile rollback private 2"], user=MEMBER)
+    assert not (await store.load(scene.member, "private")).entries
+    assert [row.operation_kind for row in await scene.receipts()].count("memory.profile") == 4
+    RESULTS["P6_profiles"] = {
+        "rollback": restored["output"],
+        "group": hidden["error"],
+        "invalidated_retained": False,
+    }
+
+
+async def test_config_current_group_and_person_do_not_change_global(scene):
+    config = scene.app.runtime_config
+    original = await _value(scene, LIMIT)
+    group, person = await scene.say(
+        "只在这个群和这个人的私聊改",
+        [
+            f"config set {LIMIT} 90123 group current",
+            f"config set {LIMIT} 90234 user {scene.member}",
+        ],
+        group=True,
+    )
+    assert "90123" in group["output"]
+    assert "90234" in person["output"]
+    assert await _value(scene, LIMIT) == original
+    assert (await config.get_effective(LIMIT, group_id=scene.space)).value == 90123
+    assert (await config.get_effective(LIMIT, user_id=scene.member)).value == 90234
+    mine, other = await scene.say(
+        "我的设置",
+        [f"config get {LIMIT} user {scene.member}", f"config get {LIMIT} user {scene.owner}"],
+        user=MEMBER,
+    )
+    assert "90234" in mine["output"] and other["error"] == "superuser_required"
+    assert "已处理" in await scene.admin(f"config unset {LIMIT} user {scene.member}")
+    assert (await config.get_effective(LIMIT, user_id=scene.member)).value == original
+    assert (await config.get_effective(LIMIT, group_id=scene.space)).value == 90123
+    RESULTS["P7_config_scope"] = {
+        "global": original,
+        "group": 90123,
+        "member": 90234,
+        "reverted": True,
+    }

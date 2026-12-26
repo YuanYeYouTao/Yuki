@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 
 from yuki.admin.models import AdminActor
 from yuki.domain.identity import PersonId
 from yuki.memory.self_reflection.reporting import format_report
 from yuki.services.admin.memory_admin import MemoryAdminService
 from yuki.services.commands.catalog import MEMORY, CommandRefused, UsageProblem, parse, usage
+from yuki.services.commands.memory_profiles import profile_command
+from yuki.services.commands.results import PAGE, others_refused
 
 
 class MemoryCommands:
@@ -47,6 +50,14 @@ class MemoryCommands:
     async def _run(  # noqa: C901, PLR0912
         self, actor: AdminActor, argument: str, admin: bool, prefix: str
     ) -> str:
+        if argument.startswith(("profile ", "resident ", "episodes ")):
+            if actor.space_id is not None:
+                raise CommandRefused("private_chat_required", "画像和记忆只在私聊里返回。")
+            layer, action, *parts = argument.split()
+            target, options = scoped_target(parts, actor.person_id, admin)
+            return await profile_command(
+                self._memory_admin, actor, layer, action, target, options, prefix
+            )
         special = await self._memory_diagnostics(actor, argument, prefix)
         if special is not None:
             return special
@@ -57,10 +68,7 @@ class MemoryCommands:
         )
         operation, target, rest = parsed
         if operation == "list":
-            rows = await self._memory_admin.list_memories(actor, target, target_person_id=target)
-            if not rows:
-                return f"Person {target} 暂无人物记忆。"
-            return "\n".join(f"{row.id}. [{row.source_type}] {row.content}" for row in rows)
+            return await self._list(actor, target, rest, admin=admin, prefix=prefix)
         if operation == "add":
             content = " ".join(rest).strip()
             if not content:
@@ -111,6 +119,62 @@ class MemoryCommands:
                 f"事件 {row.event_id} [{row.relation}] {row.excerpt}" for row in evidence_rows
             )
         raise UsageProblem()
+
+    async def _list(
+        self, actor: AdminActor, target: str, parts: list[str], *, admin: bool, prefix: str
+    ) -> str:
+        if actor.space_id is not None:
+            raise CommandRefused("private_chat_required", "记忆只在私聊里返回。")
+        everyone = parts[:1] == ["all"]
+        if everyone and not admin:
+            raise others_refused()
+        if everyone:
+            parts = parts[1:]
+        before = None
+        if len(parts) >= 2 and parts[-2] == "before" and parts[-1].isdigit():
+            before = int(parts[-1])
+            parts = parts[:-2]
+        if len(parts) > 1:
+            raise UsageProblem()
+        try:
+            day = date.fromisoformat(parts[0]) if parts else None
+        except ValueError:
+            raise UsageProblem("日期写成 YYYY-MM-DD。") from None
+        rows = await self._memory_admin.written_page(
+            actor, None if everyone else target, day=day, before=before, limit=PAGE + 1
+        )
+        if not rows:
+            return "没有找到符合条件的记忆。"
+        kinds = {"episode": "经历", "preference": "偏好", "fact": "事实"}
+        sources = {"automatic": "自己记下", "explicit": "按要求记下", "rebuild": "重建"}
+        lines = []
+        for fact, at, reason, person, space in rows[:PAGE]:
+            origin = (
+                "Dream"
+                if reason and reason.startswith("memory_dream")
+                else sources[fact.source_type]
+            )
+            subject = (
+                "、".join(
+                    filter(
+                        None,
+                        (
+                            person or fact.canonical_subject_person_id,
+                            space or fact.canonical_subject_space_id,
+                        ),
+                    )
+                )
+                or "SELF"
+            )
+            when = f"{at:%Y-%m-%d %H:%M}" if at else "写入时间未知"
+            lines.append(
+                f"{fact.id}. {when} [{kinds[fact.kind]}] {subject} · {origin}：{fact.content}"
+            )
+        if len(rows) > PAGE:
+            scope = " all" if everyone else (f" user {target}" if target != actor.person_id else "")
+            stamp = f" {day}" if day else ""
+            lines.append(f"下一页：{prefix}memory list{scope}{stamp} before {rows[PAGE - 1][0].id}")
+        return "\n".join(lines)
 
     async def _memory_diagnostics(  # noqa: C901, PLR0912
         self, actor: AdminActor, argument: str, prefix: str

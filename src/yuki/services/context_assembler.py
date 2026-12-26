@@ -31,6 +31,7 @@ from yuki.persistence.repositories import (
 from yuki.runtime.trigger import ExternalEventTurnTrigger, WorkResumeTrigger
 from yuki.runtime.work_activation import current_work_control
 from yuki.services.turn_coordinator import HistorySourceChangedError
+from yuki.skills.directory import SkillDirectory
 from yuki.time.formatting import local_iso, stored_utc
 
 if TYPE_CHECKING:
@@ -83,6 +84,8 @@ class AssembledContext:
     prepared_fragments: FrozenFragments | None = None
     resident_text: str = ""
     episode_index_text: str = ""
+    skill_directory_text: str = ""
+    taught_skills_text: str = ""
     # Turn-only material after the trigger (``#{id}>…``), sent, never frozen.
     current_inputs: tuple[ChatMessage, ...] = ()
 
@@ -117,12 +120,14 @@ class ContextAssembler:
         conversation_scopes: ConversationScopeRepository,
         resident: ResidentMemory | None = None,
         episodes: EpisodeIndex | None = None,
+        skills: SkillDirectory | None = None,
     ) -> None:
         self._settings = settings
         self._ledger = ledger
         self._scopes = conversation_scopes
         self._resident = resident
         self._episodes = episodes
+        self._skills = skills
 
     async def _assemble_activation(
         self,
@@ -326,7 +331,7 @@ class ContextAssembler:
         *,
         turn: ConversationTurnSnapshot,
     ) -> AssembledContext:
-        """Attach the resident segment and the episode index of this turn's Conversation.
+        """Attach the skills, resident segment and episode index of this Conversation.
 
         Deliberate single exception to the no-defensive-programming rule (memory
         layering P1 §5.6 F16, P2 §8.2): both are optional prompt aids, so a render
@@ -380,6 +385,11 @@ class ContextAssembler:
                 )
             else:
                 context = replace(context, episode_index_text=episodes.index_text)
+        if self._skills is not None:
+            skills = await self._skills.render_conversation(conversation_id, session=session)
+            context = replace(
+                context, skill_directory_text=skills.common, taught_skills_text=skills.taught
+            )
         return context
 
     async def _assemble_actorless_turn(

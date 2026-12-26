@@ -29,8 +29,10 @@
 | [聊天记录读取](chat-history.md) | 共享 ID 页、字面搜索、原回执锚点与离线索引升级 |
 | [会话 Compact](conversation-compact.md) | 独立整理触发值、Profile 硬容量、公共检查点、私有执行尾部与已付恢复 |
 | [聊天媒体](chat-media-workspace.md) | 附件索引、缓存、工作区提升与发送 |
+| [画图](drawing.md) | `draw`、画图供应商、付费一次与结果不明、保存与发送 |
 | [Memory](memory-v2.md) | 独立事实、证据、读取和写入权限 |
 | 记忆专题 | [检索](memory-v2-retrieval.md) · [向量索引](memory-v2-embedding.md) · [失效](memory-v2-lifecycle.md) · [来源审计](memory-v2-quality.md) · [第三方事实](memory-v2-third-party-facts.md) |
+| [技能](skills.md) | 教学来源、版本、目录发布与导入导出 |
 | [记忆变更](memory-change.md) | 按 fact ID 的日常修改和原回执 |
 | [Self Reflection](self-reflection.md) | 本批新证据创建SELF、工具回执、周期预算与原批次恢复 |
 | [语义参与宿主](semantic-participation.md) | 普通持续接话、SELF 自主行动、Jev 与真实反馈 |
@@ -43,6 +45,14 @@
 | [桌面电脑与有头环境](../operations/desktop-computer.zh-CN.md) | 可选有头镜像、VNC、控制租约与本机原生 Agent |
 | [本机连接器](../operations/local-agent-connector.zh-CN.md) | 电脑连接器、Codex/Claude/ACP 委派与权限范围 |
 | [独立原生搜索](../deepseek-search-bridge.md) | 独立搜索连接、三种原生协议、网页提取与升级 |
+
+## 功能手册
+
+Yuki 用来回答“你会什么、你怎么运转”的页面随 `yuki` 包发布，在 [`src/yuki/handbook/pages/`](../../src/yuki/handbook/pages/)，由 [`yuki.handbook`](../../src/yuki/handbook/__init__.py) 读取。一页一个主题，分功能页和架构页，写法和核对规则见[手册的 E2E](../../tests/integration/test_handbook_e2e.py)。
+
+- 新增或改名工具、`/ai` 命令、配置类别、自带插件，或往上面的模块索引加一行，要在同一个 PR 里改到对应页面，并往[问法清单](../../tests/fixtures/handbook_questions.json)补两句日常问法，否则 CI 失败。
+- 页面里的名字都从运行中的注册表核对。只写功能本身，不写版本、当前模型、告警等实时状态，也不写任何部署或个人数据。
+- 手册讲结论和原因，完整合同仍在本目录。
 
 ## 放置规则
 

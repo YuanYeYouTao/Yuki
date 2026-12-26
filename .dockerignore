@@ -5,6 +5,8 @@ src/yuki/_native
 character
 config/system_prompt.md
 config/model_profiles.secrets.json
+**/command.secrets.json
+**/.command.secrets.lock
 config/model_oauth_accounts.json
 config/.model_oauth_accounts.lock
 data

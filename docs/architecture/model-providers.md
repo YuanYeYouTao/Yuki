@@ -44,6 +44,7 @@ ChatGPT 订阅路线只收文字、图片和文件，不要给它声明 `video_i
 任务路由只有 `chat_agent`、`memory_self_reflection`、`memory_dream`、
 `plugin_agent_session`。已删除的 `conversation_compaction`、`memory_extraction` 与 `utility_structured`
 在旧 TOML 中的路由和备用链读取时跳过并警告，管理 API 下次保存即从文件移除。
+另有一个可以不写的用途 `image_generation`：不写时直接用已有的、能画图的 key，写了就只用它和它的备用链，见[画图](drawing.md#用哪个连接)。
 默认示例仍是 DeepSeek，不会自动覆盖部署中的 `.env`、模型路由或人格提示词。
 部署文件统一为 `webui-config/model_profiles.toml`，API Key sidecar 与它同目录；旧部署
 `config/model_profiles.toml` 的迁移步骤见[运维说明](../operations/model-profile-path-migration.md)。
@@ -170,6 +171,7 @@ Tavily Extract，也不要求供应商返回 raw_content。`read_webpage` 明确
 
 `embedding_provider` 与 `embedding_defaults` 给出已经接入的向量协议、地址和模型，
 `speech_defaults` 给出同一把密钥可用的转写协议和模型，`supports_embedding` 由是否有该配置派生。
+`image_model` 是同一把密钥默认使用的画图模型：空字符串表示能画、但要自己填模型名（Azure 部署名），`null` 表示没有接入画图。
 OpenAI 与 Azure 的首选预设是 Responses：GPT-6 在 Chat Completions 上不接受同时使用工具和推理。Qwen 聊天兼容地址为
 `https://dashscope.aliyuncs.com/compatible-mode/v1`，原生向量地址为
 `https://dashscope.aliyuncs.com/api/v1`，两者不互换。预设不证明任意模型支持向量或其他能力。
@@ -489,7 +491,7 @@ Yuki 自己取消的请求不在此列，见[主运行时](main-agent-runtime.md
   且回复未报告非零用量；以及 0 次物理请求的密钥缺失。先执行上文的本跳规则，再按整跳的尝试记录决定是否切换。
 - 504 网关超时、读超时、读写中断、回复中途断开等结果未知的失败不切换，也不在本跳内重发，
   沿上文的传输失败与回执路径；
-  400/404 等请求形状问题、空回答、截断、畸形工具调用、内容拒绝与容量超限也不切换。
+  400/404 仅在服务商明确报告模型不存在或无权访问该模型时走备用，其他请求形状问题、空回答、截断、畸形工具调用、内容拒绝与容量超限不切换。
   取消、被新 Turn 取代和后台让路不是 Provider 故障。缺少 usage 的拒绝不能证明上游未计费。
 - 只有不带 ProviderContinuation（`continuation`、消息或 `continuation_items` 里的私有项）的请求走链（新链首请求、结构化任务的每次调用、公共 compact）。
   带续接状态的请求只发给产生它的那个 Profile（必须仍在链内），失败照常失败，不把私有状态发往

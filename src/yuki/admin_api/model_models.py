@@ -101,6 +101,8 @@ class ProviderPresetView(BaseModel):
     speech_defaults: SpeechDefaults | None
     embedding_provider: Literal["qwen_dashscope", "openai_compatible"] | None
     supports_embedding: bool
+    # Drawn with by default; empty: the operator names the model; null: this vendor cannot draw.
+    image_model: str | None
 
 
 class SemanticProviderPreset(BaseModel):
@@ -132,6 +134,8 @@ class ValidModelBundle(_ModelBundleMetadata):
     search_backend: Literal["model", "tavily"]
     profile_schema: dict[str, JsonValue]
     tasks: list[ModelTask]
+    # Purposes that work without a route of their own; a route only overrides the default.
+    optional_tasks: list[ModelTask]
     saved_api_key_profiles: list[str]
     saved_semantic_keys: list[str]
     connection_schemas: dict[str, dict[str, JsonValue]]
@@ -147,6 +151,7 @@ class InvalidModelBundle(_ModelBundleMetadata):
     search_backend: str | None = None
     profile_schema: dict[str, JsonValue] | None = None
     tasks: list[ModelTask] | None = None
+    optional_tasks: list[ModelTask] | None = None
     saved_api_key_profiles: list[str] | None = None
     saved_semantic_keys: list[str] | None = None
     connection_schemas: dict[str, dict[str, JsonValue]] | None = None

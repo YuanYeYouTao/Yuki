@@ -693,11 +693,11 @@ async def test_f09_forgetting_a_fact_and_a_person(scene):
 
     deleted = await scene.command("B", f"/ai memory delete {chess}")
     after_fact = await scene.turn("B", "第二轮")
-    forgot = await scene.command("B", "/ai forgetme")
+    forgot = await scene.forget("B")
     group = await scene.turn("A", "群里还在吗", group="G")
 
     assert sections(before.segment) == {PRIVATE_EXPLICIT: [allergy, chess, go]}
-    assert deleted == ["记忆已删除。"]
+    assert deleted == [f"记忆已删除，已立即生效。撤回：/ai memory restore {chess}"]
     assert sections(after_fact.segment) == {PRIVATE_EXPLICIT: [allergy, go]}
     assert forgot and "删除" in forgot[0]
     assert sections(group.segment) == {GROUP_CORE: [g_core]}
@@ -1346,7 +1346,7 @@ async def test_f25_disable_merge_forget_lifecycle(scene):
     assert root == scene.persons["C"]
     merged_b = await scene.resident.render_conversation(scene.conversations["private:B"])
     merged_c = await scene.turn("C", "合并后")
-    forgot = await scene.command("C", "/ai forgetme")
+    forgot = await scene.forget("C")
     forgotten_group = await scene.turn("A", "群里还有谁", group="G")
 
     assert sections(enabled.text) == {PRIVATE_EXPLICIT: [b_explicit]}

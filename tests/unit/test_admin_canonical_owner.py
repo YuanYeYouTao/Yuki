@@ -132,7 +132,7 @@ async def test_group_command_uses_real_person_grant_and_internal_space(database)
             f"group {space} disable",
             time.perf_counter(),
         )
-        assert "capability_denied" in denied.text
+        assert "只限超级管理员" in denied.text
         assert (await app.groups.get(space)).enabled
         trusted = replace(event, person_id=operator, sender=SenderIdentity("operator-account"))
         appended = await seed_scoped_event(

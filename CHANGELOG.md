@@ -2,60 +2,84 @@
 
 ## 未发布
 
-- Yuki 自己出故障，不再连累已经派出去的活。此前她重启时丢了一次模型回答，任务失败，正在你电脑上跑的委派会一起被取消，之后只能开新会话，前面的上下文全丢了。现在只有明确取消或判定失败才会停掉它们；故障期间委派照常跑，结果留着，你说一句“继续”就接着用原来的会话。
-- Yuki's own failure no longer takes down the work she handed out. When a restart lost a model answer, the task failed and the delegations still running on your computer were cancelled with it, so they had to start again in new sessions without their context. Now only a cancel or a deliberate "failed" stops them. Through a failure they keep running and their results are kept; say "continue" and she goes on in the same sessions.
-- 任务醒来就知道自己派了哪些活。现场直接列出未结束和最近结束的子任务，带状态和可以直接再派的 Agent，不用先查一遍列表；被分享 Agent 的人看到的是自己能用的编号，此前卡片上是机主的编号，拿去派活会提示找不到。
-- A task knows its subtasks when it wakes. The unfinished and the latest finished ones are listed with their state and the agent to delegate to, without a lookup first. A person whose agent was shared with them sees the ID they can use; the card used to show the owner's, which was refused.
-- 只在最后给出回答的 Agent（如 agy），现在能查到它说过什么，此前总是空的；派活成功后，电脑还没回执时显示“已提交”，不再写成“未知”。
-- What an agent that only answers at the end (such as agy) said can now be read; it used to come back empty. An accepted dispatch that the computer has not acknowledged yet is reported as submitted instead of unknown.
-- 以 `**加粗**` 开头的消息不再被当成绑定在 `*` 上的插件命令，`*命令` 照旧。以上均无需迁移和改配置，不增加模型请求。
-- A message that opens with `**bold**` is no longer taken for a plugin command bound to `*`; `*command` works as before. None of this needs a migration or configuration change or adds model requests.
-- 问了谁，谁的回答就算数。此前 Yuki 替一个人办事、在群里 @ 另一个人问能不能做时，对方引用问题答了“同意”也叫不醒这项任务，只能等到定时器，每次白等几分钟；对方引用错了消息，想转交还会被拒绝。现在被 @ 到的人或私聊里被问的人一引用作答，任务马上继续，看得到原话和是谁说的；答得比登记等待还早也不会漏。没被问到的人替别人答不算。回答的那条消息照常有自己的回复，回答的人也不会因此能控制这项任务。
-- Whoever Yuki asked can answer. When she worked for one person and asked somebody else in a group whether to go on, their quoted "yes" did not wake the task; it waited for its timer, minutes each time, and handing over an answer that quoted the wrong message was refused. Now a quoted answer from the person she mentioned, or asked in private, continues the task at once, with their words and their name, also when it came before the wait was registered. Nobody else can answer for them. The answering message still gets its own reply, and answering gives no control over the task.
-- 私信跟着派活的平台走。在 QQ 上交代的事，此前写给某个人的私信会走对方的默认平台，可能发到两个月没用过的 Telegram。现在先用任务所在的平台，对方在那里没有账号才用默认平台。明确指定的入口和已暂停的私信不变。
-- A private message leaves on the platform the task came from. A task given on QQ used to write to a person on their default platform, which could be a Telegram account they had not used for two months. The task's own platform now comes first, and the default is used when the person has no account there. A chosen entry and a paused route behave as before.
-- 取消委派时如实说明还没确认停下。此前刚取消就显示“已取消”，但停止指令要过一两秒才到那台电脑，正在跑的脚本可能照样做完，Yuki 却已经告诉别人停了。现在取消的回执写明还没确认，并给出当时正在运行的步骤（ACP Agent），她会先查实际结果再说；电脑确认停下后，任务卡片才写“已结束”。
-- Cancelling delegated work no longer claims that it has stopped. The record said "cancelled" at once, but the stop reaches that computer a second or two later and a running script may still finish, after Yuki had already told people it was off. The receipt now says that the stop is unconfirmed and names the step that was running (for ACP agents), so she checks what really happened first. The task's card says "ended" once the computer has confirmed it.
-- 你把 Agent 分享给谁，谁就能像你一样用它，包括那台电脑上已登录的账号（比如 GitHub），Yuki 不再逐次回来问你。只想让人放取文件的，用单独的“电脑访问”授权。以上均无需迁移和改配置，不增加模型请求；提示和工具说明有小改动，升级后第一次请求会重建一次缓存。
-- Whoever you share an agent with uses it as you do, including the accounts signed in on that computer, such as GitHub; Yuki no longer comes back to ask you each time. To let somebody only send and take files, use the separate computer access. None of this needs a migration or configuration change or adds model requests; a few words in the prompt and tool descriptions changed, so the first request after the upgrade rebuilds its cache once.
-- 别人请你电脑上的 Agent 做的文件，现在可以取回来了。此前只能替对方把文件放进你的电脑，Codex 改好的图片却留在那里，对方拿不到。现在能往你电脑放文件的人，也能从同一个文件夹取：Agent 把成品存进 `Yuki-Received`，Yuki 就能替对方直接看、取回来或发到聊天里。不用再授权一次，以前给的授权自动包含。电脑上其他位置都读不到，指向外面的链接也不行；文件夹里的文件不论是谁放的都能取。需要连接器 0.10.13，旧连接器照常连接，只是取不了。无需迁移。
-- Files that an agent on your computer made for someone else can now be taken back. Yuki could only place that person's files on your computer, so a picture Codex had finished stayed there. Whoever may send files to your computer can now also take files from the same folder: the agent saves its result in `Yuki-Received`, and Yuki can look at it, bring it back or send it to the chat. No second permission is needed, and permissions given earlier include it. Nothing elsewhere on the computer can be read, including through links that lead outside; every file in the folder can be taken, whoever put it there. It needs connector 0.10.13; older connectors keep working without it. No migration is needed.
-- 委派给编码 Agent 的任务很大时，Yuki 不再因为内存不够而重启。有的 Agent 每改一次文件都会把整份文件的新旧内容报上来，几个大任务就有几百 MB。此前 Yuki 为了找出“还在等批准”的请求，每次都把这些内容全部读一遍，而桌面端会定时查，几次叠在一起就占满内存，正在进行的任务也会失败。现在只读请求本身和它的处理结果，内存占用与进度多少无关。无需迁移和改配置。
-- Yuki no longer restarts for lack of memory when work handed to a coding agent grows large. Some agents report both full texts of a file with every edit, which adds up to hundreds of MB over a few big tasks. To find the requests still waiting for approval, Yuki read all of it every time; Desktop asks regularly, and overlapping reads used up the memory and made running tasks fail. It now reads only the requests and what became of them, so memory no longer depends on how much was reported. No migration or configuration change.
-- 你可以让另一个人往你的电脑里放文件，这和“授权使用我的 Agent”是两回事，互不影响。Yuki 只能替对方把文件放进你主目录下的 `Yuki-Received`，不能替对方看别的文件，也不能运行任何东西；同名文件不会互相覆盖，已收到的不会自动删除。随时可以撤销，正在传的会停下；本机「完整访问」关掉时谁也放不进来。需要连接器 0.10.12，在桌面端更新即可，旧连接器照常连接。升级时自动建一张表（`0183`），个人 API 为 revision 20。
-- You can let another person put files on your computer, separately from letting them use your agents; neither grant affects the other. On their behalf Yuki can only place files in `Yuki-Received` in your home folder. It cannot show them other files or run anything there, files of the same name never replace each other, and nothing is deleted for you. You can revoke it at any time, which also stops a file on its way, and nobody can send files while full access is switched off on that computer. It needs connector 0.10.12, updated from Desktop; older connectors keep working as before. The upgrade adds one table (`0183`) and the Client API is at revision 20.
-- 直接让 Yuki 委派编码 Agent 时，不再先被拒一次。此前没有当前任务就不能委派，她得多花一到两次请求先登记任务；现在和用其他工具一样，第一次委派会自动登记。如果这里还有别的任务没结束，她仍然要先说明这次委派属于哪一个，不会挂错。委派说明里也写清了编码 Agent 读不到 Yuki 自己的文件夹，要先把文件复制到那台电脑。
-- Asking Yuki to hand work to a coding agent no longer fails on the first try. A delegation used to need a registered task, which cost one or two extra requests; the first delegation now registers it, as other tools already do. If another task is still open here she must still say which one the delegation belongs to, so it cannot end up in the wrong one. The tool also explains that a coding agent cannot read Yuki's own folders, so files are copied to that computer first.
-- 记录编码 Agent 的文件修改时，不再附带整份文件的前后全文。有的 Agent 每改一次都会把两份全文和改动本身一起报上来，两天就让数据库多了几百 MB，而这些全文没有地方会用到。现在保留改了哪个文件、改了什么和结果；如果某个 Agent 只报全文、没有另给改动内容，就仍然保留全文。已有记录不变，无需迁移。
-- Yuki no longer stores the whole file before and after with every edit a coding agent makes. Some agents send both full texts next to the edit itself, which added hundreds of MB to the database in two days, and nothing uses them. The file, the change and its outcome are kept; when an agent sends only the full texts and no separate edit, they stay. Existing records are unchanged and no migration is needed.
-- 后台任务不再因为 Yuki 自己打断请求而丢掉。插件送来的外部事件正在处理时，本人发来消息会先得到回复，但被打断的那次模型请求此前算作“结果丢失”，任务直接失败，外部事件没人处理；重启时正在进行的任务也一样。现在这类请求会从原处重新请求一次，目标、外部事件、查到的结果和已收到的补充都还在，最多多花一次请求。同一个任务恢复后不再被新消息反复打断，新消息最多等它一次请求。本人要求停止的任务不会回来；进程被强杀和服务商那边结果不明的请求仍然不重发。
-- A background task is no longer lost because Yuki interrupted its own request. When someone wrote while an external event from a plugin was being handled, they were answered first, but the interrupted model request counted as a lost result: the task failed and nobody handled the event. A restart did the same to tasks in progress. Such a request is now sent once more from the same place, with the goal, the event, earlier findings and added instructions intact, at the cost of at most one extra request. Once resumed, the task is not interrupted again and a new message waits for at most one of its requests. A task the person stopped does not come back, and a killed process or an unknown outcome at the provider is still never repeated.
-- 停止本人电脑上的命令时，如果电脑回答“没有这条命令”，就此结案。此前 Yuki 没有记下这个回答，会每秒重发一次取消，可以持续几个星期。早已取消、设备又无法处理的委派，在没有任何变化时也不再每两秒重查一遍。两处加起来占了空闲时大部分的数据库查询。以上均无需迁移和改配置，不改变提示和工具声明。
-- Stopping a command on the person's own computer is now settled when the computer answers that it has no such command. Yuki did not record that answer and sent the same cancel every second, for weeks if need be. Delegations cancelled long ago that the device cannot act on are no longer worked out again every two seconds while nothing changes. Together these were most of the database queries of an idle installation. None of this needs a migration or configuration change, and prompts and tool declarations stay the same.
-- 用别人授权给你的 Agent 做的任务，现在取消后那边真的会停。此前 Yuki 这边显示已取消，但发给对方电脑的停止指令没带上授权，每次都被自己拒绝，Agent 会继续做下去；这个失败还会反复触发看门狗报警，并让沙盒命令的结果晚到最多半分钟。对方电脑离线时解除任务、解除后自动拒绝遗留的请求，也一并修好；授权被撤销后同样能停。无需迁移和改配置。
-- Cancelling a task you gave to an agent someone shared with you now stops it on their computer. Yuki showed it as cancelled, but the stop it sent did not name the grant, so Yuki refused its own command every time and the agent went on. The failure also kept raising watchdog alerts and delayed sandbox results by up to half a minute. Releasing such a task while the computer is offline, and denying what a released session still asks, are fixed as well, and all of it works after the grant was revoked. No migration or configuration change.
-- ChatGPT 订阅的额度用完时会切到备用模型。OpenAI 有时在已经开始的回复流里报额度用完，并把它标成“无效请求”，此前 Yuki 当成请求写错而直接报错，配了备用模型也不回话。现在先认错误码；流里报“暂时查不到用量”时也会切换。已经有输出或用量的请求仍然不切换。额度恢复后，下一次对话自动用回订阅。无需迁移和改配置。
-- Yuki goes on with the fallback model when the ChatGPT plan is used up. OpenAI sometimes reports this inside a stream that has already begun and labels it an invalid request; Yuki took that for a defect of its own and stayed silent although a fallback was set. The error code now comes first, and "usage unavailable" inside a stream switches as well. A request that already produced output or usage still does not switch. Once the plan is available again, the next conversation returns to it. No migration or configuration change.
-- 手写过管理员权限表的部署可以直接升级：表里还写着已经删除的 `control.memory.rebuild` 时，Bot 照常启动，这一项不再有任何作用。新部署的向导和示例本来就没有写它。
-- A deployment with a hand-written operator policy can upgrade as it is: when the policy still names the removed `control.memory.rebuild`, the Bot starts and the entry has no effect. The setup wizard and the example never wrote it.
-- 任务意外停下时，发起它的人也会收到 Yuki 的私聊。此前只有超级管理员会知道，本人要等到自己来问。她只说哪件事停了、能不能接着做、在哪个聊天里说“继续”，不带编号、错误代码和别人的事；群里发起的任务要回原来的群里继续。同一次失败只说一次，几件一起停就合成一条；没有主动消息入口的人不发，Yuki 自己的、插件的和定时的任务也不发。升级前已经停下的不补发。每次通知通常多 2 次模型请求。
-- When a task stops unexpectedly, the person who started it now hears it from Yuki in private. Until now only a superuser was told and the person had to ask. She says which thing stopped, whether it can go on and in which chat to say "continue", without IDs, error codes or anything about other people; a task from a group goes on in that group. One failure is told once and several together make one message. Nobody without a set private route is messaged, and Yuki's own, plugin and scheduled tasks are not announced to people. Tasks that stopped before the upgrade stay quiet. A notice usually costs 2 model requests.
-- 说“继续”以后，任务真的会继续。Yuki 正在请求模型时进程被强行结束，任务会停下，因为不知道那次请求有没有结果；此前明确要求恢复时，她回答“已排队”，几秒后任务又以同样的原因停下。现在这个要求本身就是新指令，任务带着已有材料只发一次新请求，预算不重置，重复要求也不会多发；管理命令的恢复同样有效。没有人要求时仍然不会自动重发。
-- Saying "continue" now really continues the task. When the process was killed during a model request, the task stopped because nobody could know whether that request had an answer; asked to resume it, Yuki said it was queued and seconds later it stopped again for the same reason. The request to resume is now a new instruction: the task goes on from what it already has with one new request, its budget is not reset, and asking twice does not send twice. Resuming from the operator command works the same way. Nothing is ever sent again without being asked.
-- 编码 Agent 做到一半断线时，等它的任务不再一直等下去。用 ACP 接入的 Agent 出错、进程退出，或者连接器重启后，这一轮不会再有结果，但此前 Yuki 只看到“状态未知”，可能空等几个小时。现在她会被叫醒一次，看到“这一轮断了，结果未知，可以在原会话接着做”；结果未知不会写成失败，也不会自动重发。升级前就这样断开的，会在那台电脑下次连接时处理好。连接器不用更新，Claude 和 Codex 的处理不变。
-- A task no longer waits forever for a coding agent whose turn broke. When an agent connected over ACP hit an error, exited, or its connector restarted, that turn could have no more result, but Yuki only saw "status unknown" and might wait for hours. She is now woken once and told that the turn broke, its result is unknown and it can go on in the same session; unknown is never recorded as failed and nothing is sent again on its own. Turns that broke this way before the upgrade are settled the next time that computer connects. The connector needs no update, and Claude and Codex behave as before.
-- Dream 不会再因为一组出错而整个停住。模型偶尔会引用一条并不存在的记忆，此前这会让那一组永远停在“处理中”，当晚的运行结束不了，之后每晚也都不再开始，重启也会再错一次。现在只丢掉那一条结果，同组其他结果照常写入；其他意外错误也只影响自己那一组。
-- One failing group no longer stops Dream. The model sometimes names a memory that does not exist; that left the group in progress for good, so the night never finished, no later night started, and a restart failed the same way. Now only that one result is dropped and the rest of the group is written, and any other unforeseen error ends with its own group.
-- 长期记忆改由每晚的 Dream 从完整的经历里沉淀，不再每小时从聊天碎片里提取。此前提取时看不到已经记住了什么，记下的大多是原文里本来就有的短句。现在白天只写经历；晚上逐个会话把新经历读完，经历多的会话分几次读，对照已有记忆，只留下平时相处就该知道的东西（身份和关系、长期要求、稳定的喜好、长期计划、常用设备），拿不准就不写，情况变了就更新原来那条。写某个人的事必须有这个人自己说的话，私聊里得出的不会自动出现在群里。明确要求记住的、主人锁定的不会被改，每一条都能回滚。自省不再写事实和偏好。当场定下的长期规则、禁令和偏好会当作明确要求记住，不必说“记住”。没有 embedding 也完整可用。
-- Dream 先处理最像的记忆。没有任何相似项的单条不再占名额、不再发请求，试过没有变化的一组排到后面；两条合并时保留更完整的那条，而不是固定保留更早的。
-- 白天不再有每小时的提取请求：删除这一步（用途 `memory_extraction`），沉淀与整理共用每晚的上限，默认从 24 次提到 48 次；`.env` 里写着 `MEMORY_DREAM_MAX_MODEL_CALLS_PER_RUN=24` 或 `MEMORY_DREAM_MAX_CLUSTERS_PER_RUN=24` 的部署保持 24，建议改成 48 或删掉。旧模型配置里的 `memory_extraction` 读取时跳过，保存后移除。数据库升到 `0182`，删除提取任务表和从未用过的历史记忆重建（#798）及其命令；已有记忆和聊天记录不变。升级前写下的经历不补做，第一晚没有积压。
-- Long-term memory now comes from the nightly Dream reading whole episodes, not from an hourly extraction of chat fragments. The extraction never saw what was already remembered, and most of what it kept was short sentences already in the chat history. During the day only episodes are written; at night Yuki reads the new ones conversation by conversation, a busy one in several requests, alongside the existing memories, and keeps only what someone close would simply know: identity and relationships, standing requests, stable preferences, long-term plans and everyday devices. When in doubt it writes nothing, and when something changed it updates the old entry. A person's fact needs that person's own words, and what a private chat yields never shows up in a group by itself. Entries someone asked to remember, or the owner locked, are left alone, and every change can be rolled back. Self-reflection no longer writes facts or preferences. A standing rule, ban or preference stated in the moment counts as a request to remember it, without the word “remember”. Everything works without embeddings.
-- Dream looks at the most similar memories first. A fact nothing resembles no longer takes a slot or a request, and a group already tried without a change goes last. Merging two memories keeps the fuller one instead of always the earlier one.
-- No more hourly requests during the day: the extraction (purpose `memory_extraction`) is gone, and distilling shares the nightly limit with consolidation. Its default rises from 24 to 48; an `.env` with `MEMORY_DREAM_MAX_MODEL_CALLS_PER_RUN=24` or `MEMORY_DREAM_MAX_CLUSTERS_PER_RUN=24` keeps 24, so change it to 48 or delete the line. An old `memory_extraction` route is skipped when read and removed on the next save. The database moves to `0182`, which drops the extraction job table and the never-used history rebuild (#798) with its commands; existing memories and chat history stay. Episodes from before the upgrade are not processed, so the first night has no backlog.
-- 看图多的任务不再每看一张就重建一次缓存。此前一次请求最多带 16 张图，第 17 张起每来一张就去掉最旧的一张，前面缓存过的内容每次都要按全价重算；生产上三个各看了二十多张图的子任务，未命中的输入里大部分来自这里。现在超限时一次放掉较旧的一半，到下次用满之前请求只在末尾增长；刚取得、模型还没看过的图不会为此被放掉。默认上限从 16 提到 32，放掉一半后还剩约 16 张，和以前能带的差不多。直连 Claude 最多 20 张，因为它在超过 20 张时拒绝单边大于 3000 像素的图。已有部署的 `.env` 写着 `VISION_MAX_FRAMES_PER_TURN=16` 的保持 16，建议改成 32 或删掉这一行。提示和工具声明不变，不增加模型请求，无需迁移。
-- A task that looks at many pictures no longer rebuilds its cache with every one. A request carried at most 16 images, and from the 17th on each new image removed the oldest one, so everything cached after it was billed in full again; in production this was most of the uncached input of three subtasks that viewed some two dozen images each. Exceeding the limit now removes the older half at once, and requests only grow at the end until it is full again. Images just obtained, which the model has not seen, are not removed for this. The default limit rises from 16 to 32, so the half that stays is about the 16 of before. A direct Claude connection carries at most 20, because above that Claude refuses any image with a side over 3,000 px. An existing `.env` with `VISION_MAX_FRAMES_PER_TURN=16` keeps 16; change it to 32 or delete the line. Prompts and tool declarations are unchanged, no model request is added and no migration is required.
-- Yuki 用工具时的几个小坑：沙盒里 `/workspace` 变成真实目录，`find /workspace` 能列出文件，文件工具也接受 `/home/yuki/workspace/…`；`/tmp` 里的脚本和程序可以执行；本人电脑上的命令也能用 `on_finish` 的 `wait`、`keep`、`close`；被新消息打断的调用都说明“有新消息到了，这次没有执行”；读取已经结束的命令会说明已结束及原因，不再说“这次读取没有结果”。升级后 Manager 首次启动会自动拍一份整机快照并重建一次环境容器，工作区文件和已装软件保留，正在运行的命令会中断并记为 `environment_restored`，不重跑。无需迁移数据库。
-- Several small problems when Yuki uses tools. In the sandbox, `/workspace` is now a real directory, so `find /workspace` lists files, and file tools also accept `/home/yuki/workspace/…`. Scripts and programs in `/tmp` can run. Commands on the person's own computer accept `on_finish` (`wait`, `keep`, `close`). Every call stopped by a new message now says that a new message came and the call did not run. Reading a command that is over says so and why, instead of "this read has no result". On its first start after the upgrade, Manager takes a snapshot of the computer and recreates the environment container once. Workspace files and installed software are kept; running commands are interrupted, recorded as `environment_restored` and not replayed. No database migration is required.
+### 新功能 / New
+
+- 可以直接问 Yuki 现在用哪个模型、哪天花了多少、刚才慢在哪，也能让她修改有权限的设置。通过聊天切换主模型时，先带着实际工具试用，成功才保存。删除人物、转移账号、授予管理员等操作要另发消息确认。
+- Ask Yuki which model she uses, how much she spent or where a turn took time. She can change settings within your permissions. Before saving a new main model, she tests it with the actual tools. Deleting a person, transferring accounts and granting administrator access require a separate confirmation.
+- 可以教 Yuki 一种做法，也可以让她从公开链接预览并安装文字技能。目录每天随记忆整理更新，正文按需读取；退休的技能仍可搜索和恢复。普通用户教的技能在获批前仅限本人私聊。
+- Teach Yuki a procedure or preview and install a text skill from a public link. The directory updates daily with Dream. Instructions load on demand, and retired skills stay searchable. A member’s skills remain private until approved.
+- 可以在私聊或服务器上保存自己的命令密钥，以后只提名称。Yuki 自己的电脑执行命令时才拿到值，保存输出前会遮盖原文。请撤回平台上的原消息。编码后的内容和程序自己写的文件仍需留意。
+- Save a personal command secret in private chat or on the server, then refer to it by name. Only commands on Yuki’s computer receive it. Literal matches are masked before output is saved. Recall the original message on the platform. Encoded values and files written by the command can still expose it.
+- Yuki 会画图和改图了。已有的 key 属于能画图的供应商（OpenAI、Gemini、通义千问、智谱、火山方舟、MiniMax、OpenRouter、硅基流动、xAI）就直接能用，不用另外配置；想用别的模型、备用供应商或 Azure，写一条 `image_generation` 路由。可以给她一张或几张参考图。画好后她先自己看，再决定发不发。画得久不会耽误其他聊天；断线或重启后说不清画没画成的，会照实告诉你，不会自动重画再扣一次钱。所有能和她说话的人都能用，费用记在模型用量里。只有 DeepSeek、Kimi、Claude 的 key 或只登录了 ChatGPT 订阅时画不了，她会说明缺什么。
+- Yuki can draw and edit pictures. A key you already have is enough if its provider can draw (OpenAI, Gemini, Qwen, Zhipu, Volcengine Ark, MiniMax, OpenRouter, SiliconFlow, xAI); for another model, a fallback provider or Azure, write an `image_generation` route. You can give her one or more reference pictures. She looks at the result first and then decides whether to send it. A slow drawing does not hold up other chats, and when a lost connection or a restart leaves it unclear whether a picture was made, she says so and does not draw and pay again by herself. Everyone who can talk to her may use it, and the cost appears in the model usage. With only a DeepSeek, Kimi or Claude key, or only a ChatGPT plan, she cannot draw and says what is missing.
+- Yuki 有了自己的功能手册：一个功能一页，写清能做什么、怎么说、谁能用、有什么限制，另有一部分讲她自己怎样运转。问她“这次更新了什么”，她照这份日志回答。手册随版本更新，和实际功能对不上时 CI 不通过。
+- Yuki has a handbook about herself: one page per feature with what it does, how to ask, who may use it and its limits, and a part on how she works inside. Asked what is new, she answers from this changelog. It ships with each version, and CI fails when it no longer matches the product.
+- 你可以让另一个人往你的电脑里放文件，也从同一个文件夹取文件，不用把 Agent 借给对方。只限主目录下的 `Yuki-Received`，看不到别的文件，也不能运行东西；同名文件不会覆盖，随时能撤销，关掉“完整访问”就都停。需要连接器 0.10.13，旧的照常连接，只是取不了。
+- You can let another person put files on your computer and take files back from the same folder, without lending them an agent. It covers `Yuki-Received` in your home folder only: no other file can be read and nothing can be run. Names never overwrite each other, you can revoke it at any time, and turning off full access stops it. It needs connector 0.10.13; older ones still connect but cannot give files back.
+- 任务意外停下时，发起它的人也会收到 Yuki 的私聊，说明哪件事停了、能不能接着做、在哪里说“继续”。此前只告诉超级管理员。每次通知通常多 2 次模型请求。
+- When a task stops unexpectedly, the person who started it now hears from Yuki in private which one stopped, whether it can go on and where to say "continue". Until now only a superuser was told. A notice usually costs two extra model requests.
+
+### 任务和委派 / Tasks and delegation
+
+- Yuki 自己出故障或重启时，已经派出去的活照常跑，结果留着。你说一句“继续”，就接着用原来的会话。
+- Work that Yuki handed out keeps running through her own failure or restart, and its results are kept. Say "continue" and she goes on in the same sessions.
+- 说“继续”以后，任务真的会继续。此前在请求模型时被强行结束的任务，恢复后又会马上停下。
+- Saying "continue" now really continues a task. One that was killed during a model request used to stop again right after it was resumed.
+- 后台任务被新消息打断或遇到重启时，会从原处再请求一次，不再直接失败。
+- A background task interrupted by a new message or a restart asks the model again from the same place instead of failing.
+- 任务醒来就看得到自己派了哪些活、各是什么状态，不用先查一遍。
+- A task sees the work it handed out, and the state of each piece, as soon as it wakes, without a lookup first.
+- 编码 Agent 做到一半断线或出错时，等它的任务会被叫醒，不再空等几个小时。结果标为“未知”，不会自动重做。
+- When a coding agent disconnects or fails halfway, the task waiting for it is woken instead of waiting for hours. The result is marked unknown and nothing is repeated on its own.
+- 取消委派时会说明“还没确认停下”，等那台电脑确认了才写“已结束”。用别人分享的 Agent 做的任务，取消后那边也真的会停。
+- Cancelling delegated work says that the stop is not confirmed yet, and shows it as ended only when that computer confirms. A task on an agent someone shared with you now really stops there too.
+- 第一次委派会自动登记任务，不再先被拒一次。
+- The first delegation registers its task by itself instead of being refused once.
+- 只在最后给出回答的 Agent（如 agy），现在能查到它说过什么。
+- What an agent that only answers at the end (such as agy) said can now be read.
+- 你把 Agent 分享给谁，谁就能像你一样用它，包括那台电脑上已登录的账号，Yuki 不再逐次回来问你。
+- Whoever you share an agent with uses it as you do, including the accounts signed in on that computer, and Yuki no longer asks you each time.
+
+### 聊天和消息 / Chat and messages
+
+- Yuki 替一个人办事时问了别人，被问的人引用作答，任务马上继续。没被问到的人替答不算。
+- When Yuki asks somebody else on a person's behalf, a quoted answer from whoever was asked continues the task at once. An answer from anyone else does not count.
+- 任务里要发的私信跟着派活的平台走，对方在那里没有账号才用默认平台。
+- A private message sent for a task leaves on the platform the task came from, and on the person's default platform only when they have no account there.
+- 以 `**加粗**` 开头的消息不再被当成插件命令。
+- A message that opens with `**bold**` is no longer taken for a plugin command.
+
+### 记忆 / Memory
+
+- 长期记忆改由每晚的 Dream 从完整的经历里沉淀，不再每小时从聊天碎片里提取。只留平时相处就该知道的事，拿不准就不写，情况变了就更新原来那条。写某个人的事必须有本人说过的话。明确要求记住的不会被改，每一条都能撤回。
+- Long-term memory now comes from the nightly Dream reading whole episodes, not from an hourly extraction of chat fragments. It keeps what someone close would know, writes nothing when unsure and updates the old entry when things change. A fact about a person needs their own words. What you asked her to remember is not changed, and every entry can be rolled back.
+- Dream 先处理最像的记忆，合并时保留更完整的那条。一组出错只影响自己，不再让整晚停住。
+- Dream handles the most similar memories first and keeps the more complete one when merging. A failing group affects only itself and no longer stops the night.
+
+### 模型和图片 / Models and pictures
+
+- ChatGPT 订阅的额度用完时，会切到备用模型。此前有时直接报错。
+- Yuki goes on with the fallback model when the ChatGPT plan is used up. It sometimes ended in an error before.
+- 看图多的任务更省钱：一次请求最多带 32 张图（此前 16 张），超过时一次放掉较旧的一半，不再每看一张就重建缓存。
+- Tasks that look at many pictures cost less: a request carries up to 32 images (it was 16), and beyond that the older half leaves at once instead of rebuilding the cache with every picture.
+
+### 稳定性 / Stability
+
+- 委派给编码 Agent 的任务很大时，不再占满内存而重启，数据库也不再存整份文件的前后全文。
+- Large work handed to a coding agent no longer fills the memory and restarts Yuki, and the database no longer keeps whole files before and after each edit.
+- 要停的命令在那台电脑上已经不存在时就此结案，不再每秒重发。空闲时的数据库查询少了一大半。
+- Stopping a command that no longer exists on that computer is settled at once instead of being sent again every second. Database queries while idle drop by more than half.
+- 她自己电脑上的几个小坑修好了：`find /workspace` 能列出文件，`/tmp` 里的脚本能执行，被打断的工具和已经结束的命令会说明原因。
+- Several small problems on her own computer are fixed: `find /workspace` lists files, scripts in `/tmp` can run, and interrupted tools and finished commands say why.
+
+### 升级要注意 / Before you upgrade
+
+- 数据库自动升到 `0184`，已有的记忆和聊天记录不变。首次启动会拍一份整机快照并重建一次环境容器：工作区文件和已装软件保留，正在运行的命令会中断，不重跑。升级后第一次请求会重建一次提示缓存。
+- The database moves to `0184` by itself; existing memories and chat history do not change. The first start takes a snapshot of the whole computer and rebuilds its container once: workspace files and installed software stay, running commands are interrupted and not repeated. The first request afterwards rebuilds the prompt cache once.
+- `.env` 里写着 `MEMORY_DREAM_MAX_MODEL_CALLS_PER_RUN=24`、`MEMORY_DREAM_MAX_CLUSTERS_PER_RUN=24` 或 `VISION_MAX_FRAMES_PER_TURN=16` 的，会继续用旧值。建议删掉这几行，新的默认是 48、48 和 32。直连 Claude 最多带 20 张图。
+- An `.env` that sets `MEMORY_DREAM_MAX_MODEL_CALLS_PER_RUN=24`, `MEMORY_DREAM_MAX_CLUSTERS_PER_RUN=24` or `VISION_MAX_FRAMES_PER_TURN=16` keeps those values. Remove the lines to get the new defaults: 48, 48 and 32. A direct Claude connection carries at most 20 images.
+- 模型用途 `memory_extraction` 和历史记忆重建已删除。旧配置里写着它们也能正常启动。
+- The model purpose `memory_extraction` and the rebuild of historical memory are gone. An old configuration that still names them starts normally.
 
 ## 4.2.0
 
@@ -251,7 +275,7 @@ The first published 4.0 release, with the same content as 4.0.0; the release sel
 
 ## 4.0.0
 
-从 `v3.9.0` 到 #610 的 **146 个已合并 PR**，按功能整理在 [4.0.0 发布说明](docs/releases/v4.0.0.md)（[English](docs/releases/v4.0.0.en.md)），逐项见 [PR 目录](docs/releases/v4.0.0-prs.md)。[下载 4.0.0](https://github.com/YuanYeYouTao/Yuki/releases/tag/v4.0.0) · [升级指南](https://github.com/YuanYeYouTao/Yuki/blob/v4.0.0/docs/upgrade-4.0.0.md)。
+一条命令安装和升级，Yuki 有了自己的电脑，也能用你的电脑；QQ、Telegram、飞书和桌面端共用同一份人物、记忆和任务。从 `v3.9.0` 到 #610 的 **146 个已合并 PR**，按功能整理在 [4.0.0 发布说明](docs/releases/v4.0.0.md)（[English](docs/releases/v4.0.0.en.md)），逐项见 [PR 目录](docs/releases/v4.0.0-prs.md)。[下载 4.0.0](https://github.com/YuanYeYouTao/Yuki/releases/tag/v4.0.0) · [升级指南](https://github.com/YuanYeYouTao/Yuki/blob/v4.0.0/docs/upgrade-4.0.0.md)。
 
 - 一条命令安装和升级：`install.sh` / `install.ps1` 只需要 Docker 和 Compose。沙箱 Manager 进入 Compose，提供 `lite`、`headless`、`desktop` 三个档位；宿主机 systemd、loop 盘和 Squid 退出，旧部署用 `migrate-host-manager.sh` 迁移一次。
 - Yuki 自己的电脑新增 `computer` 和 `browser` 工具：截屏、点击、输入和浏览器操作，`desktop` 档可在 Yuki Desktop 里观看和接管。
@@ -275,7 +299,7 @@ The first published 4.0 release, with the same content as 4.0.0; the release sel
 
 ## 3.9.0 - 2026-10-15
 
-从 `v3.8.4` 到产品截点 `030917b1`（PR #437）的 **257 个已合并 PR**、逐项贡献者与升级说明见 [3.9.0 发布说明](docs/releases/v3.9.0.md)。[下载 3.9.0](https://github.com/YuanYeYouTao/Yuki/releases/tag/v3.9.0) · [升级指南](docs/upgrade-3.9.0.md)。
+所有入口共用同一个主模型和同一套工具，长对话自动整理，图片直接交给主模型看，记忆改为按需查找。从 `v3.8.4` 到产品截点 `030917b1`（PR #437）的 **257 个已合并 PR**、逐项贡献者与升级说明见 [3.9.0 发布说明](docs/releases/v3.9.0.md)。[下载 3.9.0](https://github.com/YuanYeYouTao/Yuki/releases/tag/v3.9.0) · [升级指南](docs/upgrade-3.9.0.md)。
 
 ### 新功能与修复
 
@@ -311,7 +335,7 @@ The release covers **257 merged PRs** from `v3.8.4` through product cutoff `0309
 
 ## 3.8.4 - 2026-09-25
 
-从正式 3.8.3 标签至发布提交的 **34 个已合并 PR**、行为边界与迁移说明见 [3.8.4 发布说明](docs/releases/v3.8.4.md)。
+Yuki 自己决定说什么、分几条说，也可以在群里主动接话；新增订阅监控。从正式 3.8.3 标签至发布提交的 **34 个已合并 PR**、行为边界与迁移说明见 [3.8.4 发布说明](docs/releases/v3.8.4.md)。
 
 - Yuki 通过主 Agent 的显式 `send_message` 决定可见发言与分条发送；最终正文不再自动投递，`NO_REPLY` 可合法收尾。
 - 可选的群聊语义观察、直呼名字邀请和 SELF 自主机会进入同一主 Agent；独立连续机会模型允许长时间沉寂后的偶发机会，但不保证发言。语义参与默认关闭，真实 QQ 效果仍待验证。
@@ -321,7 +345,7 @@ The release covers **257 merged PRs** from `v3.8.4` through product cutoff `0309
 
 ## 3.8.3 - 2026-09-20
 
-本版完整合并 PR 清单见 [3.8.3 发布说明](docs/releases/v3.8.3.md)。
+任务能跨重启继续，能读文件和短视频。本版完整合并 PR 清单见 [3.8.3 发布说明](docs/releases/v3.8.3.md)。
 
 - 统一当前数据库目标为随包迁移 head 0061，移除过时发布校验常量和手写迁移清单；CI 提前检查版本与文档基线。
 - 整理固定工具说明，删除失效自动化管理工具、旧目录与动态加载后备路径，退出麦当劳 MCP。

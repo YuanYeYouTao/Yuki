@@ -140,7 +140,10 @@ class IdentityOperations:
                 raise ClientError("not_found")
             try:
                 async with self.database.immediate_session() as writer:
-                    return await erase(writer, prepared)
+                    result = await erase(writer, prepared)
+                if self.people.command_secrets is not None:
+                    await self.people.command_secrets.forget(prepared.person_ids)
+                return result
             except PrivacyPreparationChanged as exc:
                 if write_failure_committed(exc) is not False:
                     raise

@@ -35,7 +35,7 @@ CONCERNS_PATH = "/workspace/notes/concerns.md"
 TIMER_NOTE = (
     "定时自主唤醒：这是按设定节奏的唤醒，不属于任何群，也没有新的真人请求。"
     "现在在主人的私聊里，省略 target 的 send 发给主人；要找别人或发到群里，用 send 的 target。"
-    f"你在意的事记在 {CONCERNS_PATH}，自己用文件工具维护，可以先看看。"
+    f"你在意的事记在 {CONCERNS_PATH}，自己用终端维护，可以先看看。"
 )
 
 _KEYS = (

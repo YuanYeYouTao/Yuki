@@ -22,11 +22,15 @@ from yuki.services.commands.catalog import (
     help_text,
     parse,
     usage,
+    written,
 )
+from yuki.services.commands.confirmation import Confirmable
 from yuki.services.commands.identity import STATE, IdentityAdminCommands
 from yuki.services.commands.lookup import Lookup, Source
 from yuki.services.commands.memory import MemoryCommands
 from yuki.services.commands.models import ModelCommands
+from yuki.services.commands.operation import change_operation
+from yuki.services.commands.platforms import PlatformCommands
 from yuki.services.commands.plugins import PluginAdminCommands
 from yuki.services.commands.results import Caller, render_result
 from yuki.services.commands.work import WorkAdminCommands
@@ -52,6 +56,7 @@ PROBLEM_TEXT = {
 }
 
 type Handler = Callable[[Caller, str, str], Awaitable[Any]]
+type Ask = Callable[[Parsed, Caller], Awaitable[dict[str, object]]]
 
 
 class AdminChatCommands:
@@ -74,6 +79,7 @@ class AdminChatCommands:
         self.handlers: dict[str, Handler] = {
             "config": config.run,
             "model": models.run,
+            "platform": PlatformCommands(operations.platform).run,
             "plugin": PluginAdminCommands(operations, queries).run,
             "work": WorkAdminCommands(operations, queries).run,
             "group": self._group,
@@ -109,7 +115,7 @@ class AdminChatCommands:
     @staticmethod
     def admit(parsed: Parsed, caller: Caller) -> None:
         """Who may use the command is declared once, in the catalog; domains check again."""
-        command, name = parsed.command, f"{parsed.family.name} {parsed.command.name}"
+        command, name = parsed.command, written(parsed.family, parsed.command, "")
         if command.who != "everyone" and caller.principal is None:
             raise CommandRefused(
                 "own_message_required",
@@ -123,7 +129,7 @@ class AdminChatCommands:
                 "private_chat_required", f"“{name}”的结果含私人内容，只在私聊里返回。"
             )
 
-    async def answer(self, line: str, caller: Caller) -> Any:
+    async def answer(self, line: str, caller: Caller, *, ask: Ask | None = None) -> Any:
         """Run one command line; a refusal is raised with the text the caller reads."""
         word, _, rest = line.strip().partition(" ")
         if word.casefold() == "help":
@@ -134,14 +140,24 @@ class AdminChatCommands:
             return await self.lookup.search(rest, caller)
         parsed = parse(line)
         self.admit(parsed, caller)
+        if parsed.command.irreversible:
+            if ask is None:
+                raise CommandRefused("own_message_required", "需要本人发消息确认。")
+            reply = await ask(parsed, caller)
+            return f"{reply['affects']}\n请单独回复“确认 {reply['confirm']}”后执行。"
         return await self.run(parsed, caller)
 
     async def run(self, parsed: Parsed, caller: Caller) -> Any:
         """Run an admitted command and translate every domain refusal."""
         return await self._handled(self.handlers, parsed, caller)
 
-    async def impact(self, parsed: Parsed, caller: Caller) -> str:
-        return str(await self._handled(self.impacts, parsed, caller))
+    async def impact(self, parsed: Parsed, caller: Caller) -> Confirmable:
+        impact = await self._handled(self.impacts, parsed, caller)
+        if isinstance(impact, Confirmable):
+            return impact
+        return Confirmable(
+            str(impact), written(parsed.family, parsed.command, " ".join(parsed.argument.split()))
+        )
 
     @staticmethod
     async def _handled(handlers: dict[str, Handler], parsed: Parsed, caller: Caller) -> Any:
@@ -167,11 +183,13 @@ class AdminChatCommands:
         except (ValueError, LookupError, PermissionError) as exc:
             raise CommandRefused("not_done", str(exc)) from exc
 
-    async def execute(self, principal: ControlPrincipal, actor: AdminActor, argument: str) -> str:
+    async def execute(
+        self, principal: ControlPrincipal, actor: AdminActor, argument: str, ask: Ask
+    ) -> str:
         """The typed ``/ai admin``: it never depends on a model."""
         caller = Caller(actor, principal, prefix="/ai admin ")
         try:
-            return render_result(await self.answer(argument.strip() or "help", caller))
+            return render_result(await self.answer(argument.strip() or "help", caller, ask=ask))
         except CommandRefused as exc:
             if exc.code in {item.value for item in ProblemCode}:
                 return f"操作未完成：{exc.code}。{exc.message}"
@@ -217,7 +235,8 @@ class AdminChatCommands:
         )
 
     async def _operation(self, caller: Caller, action: str, argument: str) -> Any:
-        del action
         if not argument:
             raise UsageProblem("缺少操作 ID。")
+        if action != "show":
+            return await change_operation(self.operations.executor, caller, action, argument)
         return await self.queries.operation(caller.person, argument)

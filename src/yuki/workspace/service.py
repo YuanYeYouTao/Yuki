@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import io
 import logging
 import os
 from collections.abc import Awaitable, Callable
@@ -79,7 +81,7 @@ class WorkspaceService:
                     "workspace_cleanup_failed category=%s", type(exc).__name__
                 )
 
-    async def execute(  # noqa: C901
+    async def execute(
         self,
         name: str,
         args: dict[str, Any],
@@ -178,10 +180,16 @@ class WorkspaceService:
                     for image in prepared.images
                 ),
             )
+        metadata, data = await self._read_image(path, request_id or str(uuid4()))
+        return await self.visual_inspector(
+            None, question, runtime=vision, file_metadata=metadata, data=data
+        )
+
+    async def _read_image(self, path: str, request_id: str) -> tuple[dict[str, Any], bytes]:
         metadata = await self.sandbox.execute(
             "workspace_media_read",
             {"path": path, "expected_version": None},
-            request_id=request_id or str(uuid4()),
+            request_id=request_id,
         )
         if metadata.get("error"):
             raise WorkspaceError(str(metadata["error"]))
@@ -189,11 +197,57 @@ class WorkspaceService:
         if not isinstance(encoded, str) or len(encoded) > (20 * 1024 * 1024 + 2) // 3 * 4:
             raise WorkspaceError("workspace_media_too_large")
         try:
-            data = base64.b64decode(encoded, validate=True)
+            return metadata, base64.b64decode(encoded, validate=True)
         except ValueError as exc:
             raise WorkspaceError("workspace_media_invalid") from exc
-        return await self.visual_inspector(
-            None, question, runtime=vision, file_metadata=metadata, data=data
+
+    async def image_bytes(self, args: dict[str, Any], *, request_id: str) -> bytes:
+        """The original bytes ``view_file`` would look at, from the same three sources."""
+        chosen = file_source(args)
+        if "path" in chosen:
+            return (await self._read_image(str(chosen["path"]), request_id))[1]
+        artifact_id = chosen.get("artifact_id")
+        if artifact_id is None:
+            event_id, index = int(chosen["event_id"]), int(chosen["attachment"])
+            media = self.conversation_media
+            try:
+                sent = await media.sent_artifact(event_id, index)
+                if sent is None:
+                    _, cached = await media.authorized_path(
+                        event_id=event_id, attachment_index=index
+                    )
+                    return await asyncio.to_thread(cached.read_bytes)
+            except ConversationMediaError as exc:
+                raise WorkspaceError(str(exc)) from exc
+            artifact_id = sent[0]
+        _, data = await asyncio.to_thread(
+            self.store.read_bytes, str(artifact_id), max_bytes=MAX_IMAGE_BYTES
+        )
+        return data
+
+    async def check_reachable(self, destination: str) -> None:
+        """Whether the environment answers now, before something is paid for its sake."""
+        prior = await self._copy_result("", destination, str(uuid4()))
+        if prior is not None:
+            raise WorkspaceError(str(prior["error"]))
+
+    async def write_bytes(
+        self, destination: str, data: bytes, *, source_key: str, request_id: str
+    ) -> dict[str, Any]:
+        content = io.BytesIO(data)
+
+        async def stream(wanted: int) -> bytes:
+            return content.read(wanted)
+
+        return await self.sandbox.write(
+            {
+                "destination": destination,
+                "source_key": source_key,
+                "size": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            },
+            stream,
+            request_id=request_id,
         )
 
     async def copy_file(  # noqa: C901, PLR0912

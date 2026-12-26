@@ -30,16 +30,8 @@ from yuki.admin.model_connections import (
 )
 from yuki.admin.operations.base import CommandExecutor, authorize_current, fail, outcome
 from yuki.domain.messages import ChatTool
-from yuki.llm.base import (
-    LLMAuthenticationError,
-    LLMConfigurationError,
-    LLMError,
-    LLMModelUnavailableError,
-    LLMQuotaExhaustedError,
-    LLMRateLimitError,
-    LLMTimeoutError,
-    LLMUnavailableError,
-)
+from yuki.llm.base import LLMError, LLMInvalidRequestError
+from yuki.llm.failure_words import failure_words
 from yuki.model_runtime.dispatch_guard import model_dispatch_guard
 from yuki.model_runtime.models import ModelTask
 from yuki.model_runtime.oauth_accounts import OAuthAccountError, OAuthAccountView
@@ -52,15 +44,6 @@ from yuki.persistence.command_receipts import (
 from yuki.persistence.models import AdminOperationEventModel
 
 CHAT_ROUTE = ModelTask.CHAT_AGENT.value
-_CHECK_FAILURES: tuple[tuple[type[LLMError], str], ...] = (
-    (LLMModelUnavailableError, "服务商说这个模型不存在，或这个密钥不能用它"),
-    (LLMAuthenticationError, "认证失败，密钥无效或没有权限"),
-    (LLMQuotaExhaustedError, "额度已经用完"),
-    (LLMRateLimitError, "服务商限流，请稍后再试"),
-    (LLMTimeoutError, "请求超时"),
-    (LLMUnavailableError, "服务商暂时不可用"),
-    (LLMConfigurationError, "配置不完整，例如没有填密钥"),
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,11 +111,10 @@ class ModelOperations:
         try:
             with model_dispatch_guard(check):
                 await check_chat_profile(self.files, profile_id, await tools())
+        except LLMInvalidRequestError:
+            return "服务商拒绝了带工具的请求"
         except LLMError as exc:
-            return next(
-                (text for kind, text in _CHECK_FAILURES if isinstance(exc, kind)),
-                "服务商拒绝了带工具的请求",
-            )
+            return failure_words(exc) or "服务商没有返回可用的回答"
         except ConfigFileError as exc:
             raise fail(ProblemCode(exc.category)) from None
         return None
@@ -167,6 +149,20 @@ class ModelOperations:
                             },
                         )
                     )
+            # A probe may have been waiting on the provider while the role was revoked.
+            # At this point the file is known not to have been written.
+            try:
+                await authorize_current(self.database, principal, "control.config.file.mutate")
+            except ControlCommandError as exc:
+                raise ControlCommandError(
+                    Problem(
+                        ProblemCode.PRECONDITION_FAILED,
+                        {
+                            "error": exc.problem.code.value,
+                            "reason": "试连期间管理资格已失效，没有修改模型。",
+                        },
+                    )
+                ) from exc
             document = current["document"]
             before = chat_route(document)
             document["routes"][CHAT_ROUTE] = route.profile

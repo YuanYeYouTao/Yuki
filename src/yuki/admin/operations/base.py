@@ -86,6 +86,16 @@ def outcome(resource: str, rev: int, status: str, operation: str) -> CommandSucc
     )
 
 
+async def chat_request_id(session: AsyncSession, actor: AdminActor) -> RequestId:
+    """The tool call or the canonical event, including for personal-domain receipts."""
+    if actor.call_id is not None:
+        return RequestId.parse(actor.call_id)
+    event = await session.get(ChatEventModel, actor.trigger_event_id)
+    if event is None:
+        raise fail(ProblemCode.NOT_FOUND)
+    return RequestId.parse(event.canonical_event_id)
+
+
 class CommandExecutor:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -104,13 +114,7 @@ class CommandExecutor:
         A receipt's ``source_event_id`` is unique, so only the typed command carries it.
         """
         async with self.database.read_session() as session:
-            if actor.call_id is not None:
-                request_id = RequestId.parse(actor.call_id)
-            else:
-                event = await session.get(ChatEventModel, actor.trigger_event_id)
-                if event is None:
-                    raise fail(ProblemCode.NOT_FOUND)
-                request_id = RequestId.parse(event.canonical_event_id)
+            request_id = await chat_request_id(session, actor)
             previous = await session.scalar(
                 select(ControlCommandReceiptModel).where(
                     ControlCommandReceiptModel.request_id == request_id.text,

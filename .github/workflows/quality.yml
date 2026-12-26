@@ -15,7 +15,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  # Documentation and images alone skip the platform, image and isolation jobs.
+  # Documentation and images alone skip the platform, image and isolation jobs. The
+  # handbook pages under src/ ship in the package, so they count as code.
   # Lint and the test suites still run: some tests read the documents.
   changes:
     runs-on: ubuntu-24.04
@@ -30,7 +31,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ -z "$BASE" ] || git diff --name-only "$BASE" HEAD \
-            | awk '!/^(docs|img)\// && !/\.md$/ { code = 1 } END { exit !code }'; then
+            | awk '/^src\// || (!/^(docs|img)\// && !/\.md$/) { code = 1 } END { exit !code }'; then
             echo code=true >> "$GITHUB_OUTPUT"
           else
             echo code=false >> "$GITHUB_OUTPUT"
@@ -63,6 +64,8 @@ jobs:
           cp repaired/*.whl dist/
       - name: Verify the actual platform wheel outside its source tree
         run: uv run --no-project --managed-python --python 3.12 python scripts/verify_vec1_wheel.py
+      - name: Read the shipped handbook outside its source tree
+        run: uv run --no-project --managed-python --python 3.12 python scripts/verify_handbook_wheel.py
       - uses: actions/upload-artifact@v4
         with:
           name: vec1-wheel-${{ matrix.os }}
@@ -272,6 +275,13 @@ jobs:
           c = [(r['synced_works'], r['sql_statements'], r['extra_vm_steps']) for r in h];
           print([r['history_works'] for r in h], c);
           sys.exit(0 if len(h) == 3 and c == [c[0][:2] + (0,)] * 3 else 1)"
+      - name: Handbook E2E artifact (#957, H1-H10)
+        if: matrix.suite == 'integration'
+        run: >-
+          python3 -c "import json, sys;
+          d = json.load(open('test-results/handbook/handbook-e2e.json'));
+          print(len(d['pages']), d['scenarios_passed']);
+          sys.exit(0 if d['all_scenarios_passed'] else 1)"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -466,6 +476,11 @@ jobs:
           docker build -f deploy/sandbox/Dockerfile.environment-desktop \
             --build-arg "BASE_IMAGE=ghcr.io/yuanyeyoutao/yuki-environment:$version" \
             -t "ghcr.io/yuanyeyoutao/yuki-environment:$version-desktop" .
+      - name: The image carries every handbook page
+        run: >-
+          test "$(docker run --rm --entrypoint python "ghcr.io/yuanyeyoutao/yuki:$VERSION"
+          -c 'from yuki.handbook import pages; print(len(pages()))')"
+          -eq "$(ls src/yuki/handbook/pages/*.md | wc -l)"
       - name: Build the deployment bundle
         run: python -m scripts.build_release_bundle --version "$VERSION" --output-dir dist
       - name: Install with install.sh, then use the real Manager, environment and firewall

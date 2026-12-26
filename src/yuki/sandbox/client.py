@@ -14,7 +14,9 @@ from yuki.domain.messages import ChatTool
 from yuki.sandbox.environment_tools import EXECUTION_TOOLS, environment_tools
 
 if TYPE_CHECKING:
+    from yuki.drawing.service import DrawingService
     from yuki.external_agents.local_device import LocalDeviceService
+    from yuki.sandbox.command_secrets import CommandSecrets
     from yuki.sandbox.task_repository import SandboxTaskRepository
 
 # Model tool -> Manager RPC method. Methods are the deployed Manager wire
@@ -64,6 +66,8 @@ class SandboxClient:
         self.socket = socket
         self.tasks = tasks
         self.local_devices: LocalDeviceService | None = None
+        self.drawings: DrawingService | None = None
+        self.command_secrets: CommandSecrets | None = None
 
     @asynccontextmanager
     async def stream(
@@ -152,6 +156,16 @@ class SandboxClient:
         source: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Call one Manager RPC ``name``; model tools arrive via MODEL_TOOL_RPC_METHODS."""
+        private = {}
+        if name == "terminal_exec" and args.get("secrets"):
+            from yuki.sandbox.command_secrets import SecretError
+
+            if "device_id" in args or self.command_secrets is None:
+                return {"error": "secret_local_only", "message": "密钥只在 Yuki 自己的电脑使用。"}
+            try:
+                private = await self.command_secrets.for_command(source or {}, args["secrets"])
+            except SecretError as exc:
+                return {"error": exc.code, "message": str(exc)}
         if name == "terminal_exec" and args.get("on_finish") == "close" and self.tasks is None:
             return {"error": "close_on_finish_requires_work", "retryable": False}
         if self.local_devices is not None:
@@ -187,6 +201,8 @@ class SandboxClient:
                     "external_agent"
                 ):
                     return await self._native_terminal(name, args, request_id, source)
+                if row is not None and json.loads(row.progress_json).get("kind") == "draw":
+                    return await self._drawing(name, args, request_id)
                 # A device run always has its row before dispatch. Everything else
                 # (Yuki-environment rows, the Manager's own runs, and IDs nobody issued)
                 # is answered by the Manager: ``run_not_found`` when it never had it.
@@ -196,10 +212,11 @@ class SandboxClient:
             wire_args = {key: value for key, value in args.items() if key != "on_finish"}
             if source is not None and source.get("work_id"):
                 wire_args["env"] = {"YUKI_WORK_ID": source["work_id"]}
-        message = (
-            json.dumps({"method": name, "args": wire_args, "request_id": request_id}).encode()
-            + b"\n"
-        )
+        frame: dict[str, Any] = {"method": name, "args": wire_args, "request_id": request_id}
+        if private:
+            # A Manager without the private transport must never start a plain command.
+            frame.update(method="terminal_exec_private", secret_env=private)
+        message = json.dumps(frame).encode() + b"\n"
         if len(message) > 262144:
             return {"error": "request_too_large", "retryable": False}
         if execution and self.tasks is not None:
@@ -307,6 +324,28 @@ class SandboxClient:
         if result.get("run_id") and self.tasks is not None:
             await self.tasks.bind_run(request_id, result["run_id"])
             await self._stage_result("terminal_exec", request_id, result)
+        return result
+
+    async def draw(
+        self, args: dict[str, Any], *, request_id: str, source: dict[str, Any]
+    ) -> dict[str, Any]:
+        assert self.drawings is not None
+        result = await self.drawings.draw(args, request_id=request_id, source=source)
+        await self._stage_result("terminal_exec", request_id, result)
+        return result
+
+    async def _drawing(self, name: str, args: dict[str, Any], request_id: str) -> dict[str, Any]:
+        assert self.drawings is not None
+        run_id = str(args["run_id"])
+        if name == "terminal_control":
+            return {
+                "kind": "draw",
+                "run_id": run_id,
+                "error": "drawing_cannot_be_controlled",
+                "message": "画图请求发出后不能撤回或操作，会照常计费；不想要的图不发就行",
+            }
+        result = await self.drawings.read(run_id, args.get("wait_seconds", 0))
+        await self._stage_result(name, request_id, result)
         return result
 
     async def _native_terminal(

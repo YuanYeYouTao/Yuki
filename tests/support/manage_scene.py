@@ -17,7 +17,6 @@ from nonebot.adapters.onebot.v11 import Message, MessageSegment
 from nonebot.adapters.onebot.v11.event import Reply, Sender
 from sqlalchemy import select
 from tests.conftest import make_settings
-from tests.support import handbook_stub
 from tests.support.canonical_identity import ensure_presence, ensure_space
 from tests.support.one_api_vendor import Answer, OneApiVendor, chat_answer, refusal
 from tests.support.social_identity_cases import Bot
@@ -31,8 +30,6 @@ from yuki.identity.canonical_repository import find_identity_binding
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.model_runtime.models import ModelTask
 from yuki.persistence.models import AdminOperationEventModel
-
-handbook_stub.install()
 
 OWNER, MEMBER, YUKI, GROUP = 9000, 1001, 8000, 2001
 PROBE = "Reply OK."
@@ -104,10 +101,15 @@ class ManageScene:
         return self
 
     async def start(self) -> None:
+        soul = self.tmp_path / "SOUL.md"
+        if not soul.exists():
+            soul.write_text("你是 {{name}}。", encoding="utf-8")
         settings = make_settings(
             self.database.url,
             **{
                 "model_profiles_file": self.profiles,
+                "soul_file": soul,
+                "platforms_file": self.tmp_path / "platforms.toml",
                 "onebot_access_token": "",
                 "enabled_groups_csv": str(GROUP),
                 "plugin_directory": self.tmp_path / "plugins",
@@ -139,8 +141,14 @@ class ManageScene:
         await self.app.route_monitor.on_connection_change()
         await self.app.model_invocations.writer.start()
 
-    async def __aexit__(self, *_exc: object) -> None:
+    async def close(self) -> None:
+        # Only the model runtime and its diagnostic writer were started in this fixture.
+        await self.app.models.close()
+        await self.app.model_invocations.writer.close()
         await self.app.close()
+
+    async def __aexit__(self, *_exc: object) -> None:
+        await self.close()
         self.vendor.__exit__()
 
     def _answer(self, body: dict[str, Any]) -> Answer:

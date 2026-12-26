@@ -62,6 +62,23 @@ async def test_chat_transfer_rechecks_role_in_actual_writer(database, monkeypatc
         admitted = await app.canonical_ingress.pre_admit(bot, request)
         appended = await app.canonical_uow.append_inbound(admitted.message, admitted)
         request = replace(admitted.message, source_event_id=appended.event.id)
+        # The real transfer now runs on the subsequent confirmation, not the first request.
+        profile = UserProfileSnapshot(
+            request.sender.user_id, request.scope_type, group_id=request.group_id
+        )
+        asked = await app.command_service.execute(
+            CommandName.ADMIN,
+            request,
+            request.scope(),
+            profile,
+            f"binding transfer {binding_id} {target.person_id}",
+            time.perf_counter(),
+        )
+        number = asked.text.split("确认 ", 1)[1].split("”")[0]
+        confirmation = message(f"确认 {number}", message_id="confirm-transfer")
+        admitted = await app.canonical_ingress.pre_admit(bot, confirmation)
+        appended = await app.canonical_uow.append_inbound(admitted.message, admitted)
+        request = replace(admitted.message, source_event_id=appended.event.id)
         authorize = domain.authorize_current
 
         async def revoke_before_writer(database_, principal, capability, *, session=None):
@@ -73,16 +90,9 @@ async def test_chat_transfer_rechecks_role_in_actual_writer(database, monkeypatc
 
         monkeypatch.setattr(domain, "authorize_current", revoke_before_writer)
         result = await app.command_service.execute(
-            CommandName.ADMIN,
-            request,
-            request.scope(),
-            UserProfileSnapshot(
-                request.sender.user_id, request.scope_type, group_id=request.group_id
-            ),
-            f"binding transfer {binding_id} {target.person_id}",
-            time.perf_counter(),
+            CommandName.CONFIRM, request, request.scope(), profile, "", time.perf_counter()
         )
-        assert "capability_denied" in result.text
+        assert "已经没有这项权限" in result.text
         async with database.read_session() as session:
             original_binding = await find_identity_binding(session, "9000")
             assert original_binding.id == binding_id and original_binding.person_id == operator_id

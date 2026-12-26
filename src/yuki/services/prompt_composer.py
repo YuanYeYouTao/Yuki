@@ -109,7 +109,29 @@ class PromptComposer:
                     "core.participation_state",
                     PARTICIPATION_STATE_POLICY,
                     channel=PromptChannel.INVARIANT,
+                    priority=88,
+                )
+            )
+        if context.skill_directory_text:
+            # The same bytes in every chat, and changed by a finished Dream only. It stands
+            # before everything that differs between chats, the per-group policy above
+            # included, so that they keep sharing the cached prefix.
+            contributions.append(
+                static_text(
+                    "skills.directory",
+                    context.skill_directory_text,
+                    channel=PromptChannel.CONTEXT,
                     priority=89,
+                )
+            )
+        if context.taught_skills_text:
+            # What this private chat's person taught, first of the per-chat part.
+            contributions.append(
+                static_text(
+                    "skills.taught",
+                    context.taught_skills_text,
+                    channel=PromptChannel.CONTEXT,
+                    priority=12,
                 )
             )
         state = project_short_state(short_state or [])

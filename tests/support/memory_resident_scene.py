@@ -513,6 +513,13 @@ class ResidentScene:
         await self.harness.processor.handle(self.message(who, text, person=person), sender)
         return [str(message.text) for message in sender.messages]
 
+    async def forget(self, who: str) -> list[str]:
+        """Request erasure, then send a separate confirmation from that same person."""
+        preview = await self.command(who, "/ai forgetme")
+        match = re.search(r"确认 (\d+)", preview[0])
+        assert match is not None and "删除" in preview[0]
+        return await self.command(who, match[0])
+
     async def turn(
         self, who: str, text: str, *, group: str | None = None, person: str | None = None
     ) -> Turn:

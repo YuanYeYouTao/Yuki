@@ -10,11 +10,12 @@ import re
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from functools import cache
-from importlib import import_module
 from math import log
-from typing import Any, Literal, Protocol, cast
+from typing import Literal
 
+from yuki import handbook
 from yuki.admin.config_registry import ConfigRegistry
+from yuki.handbook import HandbookPage
 from yuki.services.commands.catalog import (
     FAMILIES,
     WHO_MAY,
@@ -23,6 +24,7 @@ from yuki.services.commands.catalog import (
     directory,
     near,
     usage,
+    written,
 )
 from yuki.services.commands.results import Caller
 
@@ -30,26 +32,15 @@ SEARCH_LIMIT = 1200
 MANUAL_LIMIT = 3000
 OTHERS = 5
 _WORDS = re.compile(r"[a-z0-9]+|[\u3400-\u9fff]+")
-type EntryKind = Literal["feature", "command", "setting", "architecture"]
+type EntryKind = Literal["feature", "skill", "command", "setting", "architecture"]
 # On an equal match the page a user would read comes first.
 _KINDS: dict[EntryKind, str] = {
     "feature": "功能",
+    "skill": "技能",
     "command": "命令",
     "setting": "配置",
     "architecture": "架构",
 }
-
-
-class HandbookPage(Protocol):
-    name: str
-    summary: str
-    body: str
-    keywords: tuple[str, ...]
-    kind: Literal["feature", "architecture"]
-
-
-def _handbook() -> Any:
-    return import_module("yuki.handbook")
 
 
 def pieces(text: str) -> frozenset[str]:
@@ -114,7 +105,7 @@ type Source = Callable[[Caller], Awaitable[Sequence[Entry]]]
 
 @cache
 def _handbook_entries() -> tuple[Entry, ...]:
-    pages = cast(tuple[HandbookPage, ...], _handbook().pages())
+    pages = handbook.pages()
     return tuple(
         entry(
             page.kind,
@@ -133,9 +124,9 @@ def _command_entries() -> tuple[Entry, ...]:
     return tuple(
         entry(
             "command",
-            f"{owner.name} {command.name}",
+            written(owner, command, ""),
             f"{command.summary}（{usage(owner, command)}）",
-            f"help {owner.name} {command.name}",
+            f"help {owner.name} {command.name}".rstrip(),
             (command_help(owner, command),),
             keywords=owner.keywords,
             who=WHO_MAY[command.who],
@@ -176,10 +167,10 @@ class Lookup:
 
     def manual(self, argument: str) -> str:
         name = argument.strip().casefold()
-        pages = cast(tuple[HandbookPage, ...], _handbook().pages())
+        pages = handbook.pages()
         if not name or name in {"feature", "architecture"}:
             return self._directory(pages, name)
-        page = cast(HandbookPage | None, _handbook().page(name))
+        page = handbook.page(name)
         if page is None:
             close = near(name, tuple(item.name for item in pages))
             raise CommandRefused(

@@ -162,6 +162,8 @@ _COMMAND_ENDS = {
 def _command_detail(name: str, result: dict[str, Any]) -> str:
     """The original run's own ending when the result is one; otherwise only this call's."""
     error = str(result["error"])
+    if result.get("kind") == "draw" or (error.startswith("secret_") and result.get("message")):
+        return str(result["message"])
     if error in _COMMAND_DETAILS:
         return _COMMAND_DETAILS[error]
     # ``error_details`` is a computer refusing this call, not how the run ended.
@@ -646,6 +648,7 @@ class AgentToolService:
                     ),
                 )
             )
+        from yuki.drawing.tools import drawing_tools
         from yuki.sandbox.client import sandbox_tools
         from yuki.social.tools import social_tool_definitions
         from yuki.workspace.service import workspace_tools
@@ -655,6 +658,7 @@ class AgentToolService:
             *social_tool_definitions(),
             *workspace_tools(),
             *sandbox_tools(),
+            *drawing_tools(),
         )
 
     async def execute(  # noqa: C901, PLR0912
@@ -688,7 +692,7 @@ class AgentToolService:
             try:
                 from yuki.social.tools import SOCIAL_TOOL_NAMES
 
-                if name in SANDBOX_TOOLS:
+                if name in SANDBOX_TOOLS or name == "draw":
                     from yuki.capabilities.invocation import current_invocation
 
                     invocation = current_invocation.get()
@@ -730,6 +734,8 @@ class AgentToolService:
                         }
                     )
                     source["actor_person_id"] = runtime.actor_person_id
+                    if runtime.context_plugin_id:
+                        source["plugin_id"] = runtime.context_plugin_id
                     if name in {"computer", "browser"}:
                         return await self._screen_action(
                             name,
@@ -742,12 +748,17 @@ class AgentToolService:
                     try:
                         from yuki.sandbox.client import MODEL_TOOL_RPC_METHODS
 
-                        execution_result = await self.sandbox_client.execute(
-                            MODEL_TOOL_RPC_METHODS[name],
-                            command_arguments(name, arguments),
-                            request_id=request_id,
-                            source=source,
-                        )
+                        if name == "draw":
+                            execution_result = await self.sandbox_client.draw(
+                                arguments, request_id=request_id, source=source
+                            )
+                        else:
+                            execution_result = await self.sandbox_client.execute(
+                                MODEL_TOOL_RPC_METHODS[name],
+                                command_arguments(name, arguments),
+                                request_id=request_id,
+                                source=source,
+                            )
                         view = None if name == "get_environment" else command_view
                     except ClientError as exc:
                         # Not this person's computer or run (absent, removed, another

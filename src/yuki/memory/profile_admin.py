@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from yuki.concurrency import ConcurrencyManager
@@ -47,6 +48,7 @@ from yuki.memory.profiles import (
     ProfileEntry,
     ProfileStore,
     ProfileValidationError,
+    ProfileVersion,
     RenderedProfile,
     published_member_roots,
     validate_entries,
@@ -370,10 +372,10 @@ class RollbackResult:
     check: EntryCheck
 
 
-async def rollback(
+async def prepare_rollback(
     store: ProfileStore, person_id: str, audience: ProfileAudience, version: int
-) -> RollbackResult:
-    """A new owner version from version N's entries after the §7.4 check; locks."""
+) -> tuple[ProfileVersion, Profile, EntryCheck, EntryCheck]:
+    """Resolve versions and check every citation before opening the write transaction."""
     target = await store.load_version(person_id, audience, version)
     current = await store.load(person_id, audience)
     if target is None or current is None:
@@ -381,6 +383,27 @@ async def rollback(
     check = await store.check(person_id, audience, target.entries)
     # A version written before topics existed has none: restore none, not the current ones.
     topics = await store.check(person_id, audience, target.topics or ())
+    return target, current, check, topics
+
+
+async def rollback(
+    store: ProfileStore, person_id: str, audience: ProfileAudience, version: int
+) -> RollbackResult:
+    """A new owner version from version N's entries after the §7.4 check; locks."""
+    prepared = await prepare_rollback(store, person_id, audience, version)
+    return await apply_rollback(store, person_id, audience, prepared)
+
+
+async def apply_rollback(
+    store: ProfileStore,
+    person_id: str,
+    audience: ProfileAudience,
+    prepared: tuple[ProfileVersion, Profile, EntryCheck, EntryCheck],
+    *,
+    writer: AsyncSession | None = None,
+) -> RollbackResult:
+    target, current, check, topics = prepared
+    version = target.version
     commit = await store.commit(
         person_id,
         audience,
@@ -390,6 +413,7 @@ async def rollback(
         reason=f"owner rollback to v{version}",
         expected_version=current.current_version,
         lock=True,
+        writer=writer,
     )
     return RollbackResult(version, target.entries, commit, check)
 

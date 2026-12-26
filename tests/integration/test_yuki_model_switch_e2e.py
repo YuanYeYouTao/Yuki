@@ -24,7 +24,16 @@ S9  ``model fallback`` accepts the main model or an unknown name, or pays for ch
     profile that already was a fallback;
 S10 ``model test`` changes anything;
 S11 a member switches the model, or the refusal names a profile;
-S12 a second rollback cannot return to the state before the first.
+S12 a second rollback cannot return to the state before the first;
+S13 a non-chat route silently alters chat or sends an image; a bad profile, a duplicate,
+    or a request to bypass the chat check persists; the picture route cannot return to auto;
+S14 purpose details are hidden from a member or expose an account; an account's weekly
+    limit cannot be changed or removed, or a member changes it;
+S15 loss of authority while checking the new model is ignored when saving.
+
+S16 selecting a search connection edits the chat model, loses the old choice or sends
+    a request; an unknown destination is saved; changing the model of an existing embedding
+    connection discloses or changes the endpoint or is called effective before restart.
 
 Reproduce: ``uv run pytest -q tests/integration/test_yuki_model_switch_e2e.py``.
 """
@@ -286,3 +295,112 @@ async def test_a_member_cannot_switch(scene):
     assert refused["error"] == "superuser_required" and "main" not in refused["message"]
     assert scene.profiles.read_bytes() == before and scene.probes == []
     RESULTS["S11_member"] = {"message": refused["message"]}
+
+
+async def test_route_edits_only_one_purpose_and_never_buys_a_picture(scene):
+    before = _routing(scene)
+    changed, drawing, current = await scene.say(
+        "设置梦和画图",
+        [
+            "model route memory_dream second third",
+            "model route image_generation third second",
+            "model show",
+        ],
+    )
+    assert changed["change"]["from"] == ["main"]
+    assert drawing["change"]["to"] == ["third", "second"]
+    assert current["routes"]["memory_dream"] == ["second", "third"]
+    assert current["routes"]["image_generation"] == ["third", "second"]
+    assert _routing(scene) == before and not scene.probes
+    saved = scene.profiles.read_bytes()
+    for line in (
+        "model route chat_agent third",
+        "model route memory_self_reflection missing",
+        "model route plugin_agent_session third third",
+        "model route image_generation third missing",
+    ):
+        (refused,) = await scene.say("改一下", [line])
+        assert refused["ok"] is False, (line, refused)
+        assert scene.profiles.read_bytes() == saved
+    (auto,) = await scene.say("恢复自动", ["model route image_generation auto"])
+    assert auto["change"]["to"] == ["auto"]
+    assert "image_generation" not in tomllib.loads(scene.profiles.read_text())["routes"]
+    assert not scene.probes
+    RESULTS["S13_routes"] = {"dream": changed["change"], "automatic": auto["change"]}
+
+
+async def test_plan_limit_is_private_to_edit_and_usage_is_public(database, tmp_path):
+    extra = "[oauth_accounts.personal_plan]\nweekly_credit_limit = 800.0\n"
+    async with ManageScene(database, tmp_path, extra=extra) as scene:
+        listed, shown, usage, refused = await scene.say(
+            "哪几个模型，订阅用了多少",
+            ["model list", "model show", "model plan", "model limit personal_plan 100"],
+            user=MEMBER,
+            group=True,
+        )
+        assert "main-model" in str(listed)
+        assert {
+            "chat_agent",
+            "memory_self_reflection",
+            "memory_dream",
+            "plugin_agent_session",
+        } <= set(shown["routes"])
+        assert {"embedding", "vision", "asr", "search"} <= set(shown["connections"])
+        assert "personal_plan" not in str([listed, shown, usage])
+        assert usage["accounts"][0]["limit"] == 800
+        assert refused["error"] == "superuser_required"
+        lowered, removed, check = await scene.say(
+            "调整上限",
+            ["model limit personal_plan 100", "model limit personal_plan none", "model plan"],
+        )
+        assert lowered["change"]["from"] == 800 and lowered["change"]["to"] == 100
+        assert removed["change"]["from"] == 100
+        assert check["accounts"][0]["limit"] is None
+        assert check["accounts"][0]["account"] == "personal_plan"
+        RESULTS["S14_plan"] = {"public": sorted(usage["accounts"][0]), "restored": True}
+
+
+async def test_role_lost_while_the_model_test_was_running(scene, monkeypatch):
+    operations = scene.app.command_service.management.commands.operations.model
+    check = operations.check_chat
+
+    async def revoke(*args):
+        result = await check(*args)
+        await scene.set_owner(False)
+        return result
+
+    monkeypatch.setattr(operations, "check_chat", revoke)
+    (refused,) = await scene.say("换成 second", ["model use second"])
+    assert refused["error"] == "capability_denied"
+    assert _routing(scene) == ("main", [])
+    RESULTS["S15_revoked"] = True
+
+
+async def test_search_and_embedding_use_their_existing_connections(database, tmp_path):
+    extra = RESPONSES_PROFILE.format(base="http://127.0.0.1:1") + (
+        '[embedding]\nprovider = "openai_compatible"\nbase_url = "http://127.0.0.1:1"\n'
+        'api_key_env = ""\nmodel = "smaller"\n'
+    )
+    async with ManageScene(database, tmp_path, extra=extra) as scene:
+        before = scene.profiles.read_bytes()
+        refused, absent = await scene.say(
+            "换一下", ["model route search missing", "model route vision missing"]
+        )
+        assert refused["ok"] is absent["ok"] is False
+        assert scene.profiles.read_bytes() == before
+        selected, current = await scene.say("改联网搜索", ["model route search wide", "model show"])
+        assert selected["change"]["to"] == "wide"
+        assert current["connections"]["search"]["profile"] == "wide"
+        assert current["main"]["profile"] == "main"
+        back, restored = await scene.say("撤销", [selected["change"]["undo"], "model show"])
+        assert back["change"]["to"] == selected["change"]["from"]
+        assert restored["connections"]["search"]["profile"] == selected["change"]["from"]
+        edited, live = await scene.say("换向量模型", ["model route embedding larger", "model show"])
+        assert "重启" in edited["change"]["effective"]
+        assert live["connections"]["embedding"] == "smaller"
+        saved = tomllib.loads(scene.profiles.read_text())
+        assert saved["embedding"]["model"] == "larger"
+        assert saved["embedding"]["base_url"] == "http://127.0.0.1:1"
+        assert "127.0.0.1" not in str([selected, current, edited, live])
+        assert not scene.probes
+        RESULTS["S16_search_vector"] = {"search": selected["change"], "embedding": edited["change"]}

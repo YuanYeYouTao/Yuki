@@ -48,6 +48,7 @@ from yuki.llm.base import (
 from yuki.llm.gemini import GeminiProvider
 from yuki.llm.vendor_policy import supports_native_search, wire_options
 from yuki.model_runtime.capacity import ModelCapacity, estimate_request_tokens
+from yuki.model_runtime.image_routes import ImageConnection, ImageRoute, image_route
 from yuki.model_runtime.models import (
     ModelCapability,
     ModelExecutionPriority,
@@ -938,6 +939,40 @@ class TaskModelExecutor:
             pool.get(profile, timeout_seconds=self._self_reflection_timeout_seconds)
             if task is ModelTask.MEMORY_SELF_REFLECTION
             else pool.get(profile)
+        )
+
+    def image_route(self) -> ImageRoute:
+        """The connections that draw now, from the configuration in force."""
+        router, pool = self._runtime()
+        return image_route(router.catalog, pool)
+
+    async def record_image_request(
+        self,
+        connection: ImageConnection,
+        *,
+        model: str,
+        tokens: dict[str, int],
+        latency_seconds: float,
+        error_category: str | None,
+        sent: bool,
+        conversation_id: str | None,
+    ) -> None:
+        """One physical drawing request, in the same usage records as every model call."""
+        await self._record_invocation(
+            task=ModelTask.IMAGE_GENERATION,
+            profile_id=connection.profile.id,
+            provider=connection.profile.provider,
+            model=model,
+            success=error_category is None,
+            prompt_tokens=tokens.get("prompt_tokens"),
+            completion_tokens=tokens.get("completion_tokens"),
+            total_tokens=tokens.get("total_tokens"),
+            cached_prompt_tokens=None,
+            latency_seconds=latency_seconds,
+            error_category=error_category,
+            physical_request_count=int(sent),
+            unknown_usage_request_count=int(sent and not tokens),
+            canonical_conversation_id=conversation_id,
         )
 
     async def _record_invocation(self, **values: Any) -> None:

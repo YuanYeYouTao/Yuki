@@ -18,7 +18,7 @@ from uuid import uuid4
 from websockets.asyncio.client import ClientConnection, connect, process_exception
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from . import PROTOCOL_VERSION
+from . import PROTOCOL_VERSION, __version__
 from .computer import computer_status
 from .config import Config, Instance
 from .desk import Desk
@@ -262,6 +262,7 @@ class Connector:
         screen = self.desk.facts()
         return {
             "full_access": self.config.full_access is True,
+            "version": __version__,
             "platform": computer["platform"],
             "shell": computer["shell"],
             "tty": False,

@@ -27,17 +27,20 @@ from yuki.persistence.repositories import PeopleRepository
 from yuki.plugin_host.command_adapter import PluginCommandAdapter
 from yuki.plugin_host.direct_command_router import DirectCommandMatch
 from yuki.runtime.work_repository import WorkRepository
+from yuki.sandbox.command_secrets import CommandSecrets
 from yuki.sandbox.resource_cleanup import TaskRetirement
 from yuki.services.admin.memory_admin import MemoryAdminService
 from yuki.services.admin.preference_admin import PreferenceAdminService
 from yuki.services.automation_commands import AutomationCommandHandler
 from yuki.services.commands.admin import AdminChatCommands
+from yuki.services.commands.catalog import SECRET
 from yuki.services.commands.conversation import ConversationCommands
 from yuki.services.commands.help import SELF_HELP
 from yuki.services.commands.identity import OWN_ERASURE
 from yuki.services.commands.lookup import Lookup
 from yuki.services.commands.memory import MemoryCommands
 from yuki.services.commands.models import ModelCommands
+from yuki.services.commands.secrets import SecretCommands
 from yuki.services.config_commands import ConfigCommandHandler
 from yuki.services.management_tool import ManagementTool, admin_actor
 from yuki.services.policies import CommandName
@@ -128,6 +131,8 @@ class CommandService:
             lookup=Lookup(runtime_config.registry),
         )
         # The model's one management tool runs exactly the commands typed as /ai admin.
+        self.secrets = SecretCommands(CommandSecrets(people.database, settings.model_profiles_file))
+        self._admin.attach(SECRET, self.secrets.run)
         self.management = ManagementTool(self._admin, self._control)
 
     async def agreed_command(self, message: InboundMessage) -> CommandName | None:
@@ -137,6 +142,19 @@ class CommandService:
             return None
         # Erasing one's own data is the existing command with its own conversation guards.
         return CommandName.FORGETME if request[1] == OWN_ERASURE else CommandName.CONFIRM
+
+    async def erase_confirmed(self, message: InboundMessage) -> CommandExecution:
+        """Run inside the person's conversation gates after the Bot checked the reply."""
+        principal = await self._control.principal_for_person(message.person_id)
+        deleted = await self._people.delete_person_id(
+            principal.principal_id.text, self._external_agents
+        )
+        return CommandExecution(
+            "已彻底删除与你当前人物关联的人物、记忆、成员关系和可归属聊天事件。"
+            if deleted
+            else "没有找到与你当前人物关联的数据。",
+            record_reply=False,
+        )
 
     async def execute_direct_plugin(
         self, message: InboundMessage, identity: ConversationScope, match: DirectCommandMatch
@@ -196,15 +214,7 @@ class CommandService:
             if argument:
                 text = "该命令不接受参数，只能删除发送者本人数据。"
             else:
-                assert message.person_id is not None
-                deleted = await self._people.delete_person_id(
-                    message.person_id, self._external_agents
-                )
-                text = (
-                    "已彻底删除与你当前人物关联的人物、记忆、成员关系和可归属聊天事件。"
-                    if deleted
-                    else "没有找到与你当前人物关联的数据。"
-                )
+                text = await self._admin.execute(principal, actor, OWN_ERASURE, self.management.ask)
         elif command is CommandName.MEMORY:
             text = await self._profiles.memory(actor=actor, argument=argument)
         elif command is CommandName.PREFERENCE:
@@ -223,7 +233,7 @@ class CommandService:
         elif command is CommandName.CONFIRM:
             text = await self.management.confirmed(message, actor, principal)
         elif command is CommandName.ADMIN:
-            text = await self._admin.execute(principal, actor, argument)
+            text = await self._admin.execute(principal, actor, argument, self.management.ask)
         else:
             text = "未知命令，请使用 /ai help 查看帮助。"
-        return CommandExecution(text=text, record_reply=command is not CommandName.FORGETME)
+        return CommandExecution(text=text)

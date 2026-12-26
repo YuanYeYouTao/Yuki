@@ -91,6 +91,7 @@ from yuki.services.chat_preparation_timings import (
     emit_chat_preparation,
     preparation_detail,
 )
+from yuki.services.commands.ops_session import session_actions
 from yuki.services.context_assembler import ContextAssembler
 from yuki.services.context_boundary import ContextBoundaryReader, OrdinaryContextReader
 from yuki.services.context_compaction import PublicCompactContext
@@ -120,6 +121,7 @@ from yuki.services.turn_coordinator import (
     TurnSupersededError,
     TurnToken,
 )
+from yuki.skills.directory import SkillDirectory
 from yuki.web.models import WebMode
 from yuki.web.native_sources import recover_native_web_response
 from yuki.workspace.short_state import ShortState
@@ -243,6 +245,7 @@ class ChatService:
         processing_status: ProcessingStatusService,
         resident: ResidentMemory | None = None,
         episodes: EpisodeIndex | None = None,
+        skills: SkillDirectory | None = None,
     ) -> None:
         self._memory_partition_lookup = memory_partition_lookup
         self._settings = settings
@@ -268,6 +271,7 @@ class ChatService:
             conversation_scopes=self._conversation_scopes,
             resident=resident,
             episodes=episodes,
+            skills=skills,
         )
         self._prompt_composer = prompt_composer
         self._turn_coordinator = turn_coordinator
@@ -717,7 +721,8 @@ class ChatService:
                 ordinary_inputs=ordinary_inputs,
                 direct=direct,
             )
-            return await self._respond(inbound, identity, profile, content, sender, **arguments)
+            async with session_actions(self, inbound, identity, profile, turn_snapshot):
+                return await self._respond(inbound, identity, profile, content, sender, **arguments)
 
     async def _respond(  # noqa: C901
         self,
@@ -1027,7 +1032,7 @@ class ChatService:
             try:
                 await record()
             except MemoryPartitionResolutionError as exc:
-                if str(exc) != "tool_receipt_source_changed":
+                if provider_id != "management" or str(exc) != "tool_receipt_source_changed":
                     raise
                 # The call itself may have disabled this group: the turn has no source left.
                 raise TurnInterruptedError(str(exc)) from exc

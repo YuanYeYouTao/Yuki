@@ -20,7 +20,7 @@ from yuki.persistence.models import ChatEventModel
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_source import AutomationWorkSource
 from yuki.services.commands.admin import AdminChatCommands
-from yuki.services.commands.catalog import CommandRefused, parse, written
+from yuki.services.commands.catalog import CommandRefused, Parsed, parse
 from yuki.services.commands.confirmation import (
     Confirmations,
     agreed_number,
@@ -41,6 +41,8 @@ MANAGEMENT_TOOL = ChatTool(
         "不知道命令时先查：search <词或整句话> 搜功能手册、命令和配置；help 看有哪些领域，"
         "help <领域> 看命令，help <领域> <命令> 看参数和例子；manual 看你有哪些功能和自己的架构。"
         "被问到你能做什么、现在怎么样时先查再答。\n"
+        "技能是你记下的做事方法：对方要求记下、你被纠正后新做法成功、同一类事第二次做时，"
+        "用 skill new 记；有相近的就改旧的。不写密钥或私聊内容。安装前向对方展示来源和全文。\n"
         "修改只按对方本人发来的消息执行，做完把“从什么改到什么、是否生效、怎么撤回”告诉对方。"
         "结果要求确认时，把影响和确认方法告诉对方就行，对方回复后由 Bot 执行。"
     ),
@@ -149,13 +151,17 @@ class ManagementTool:
             caller = replace(caller, actor=replace(caller.actor, call_id=call_id))
         if not parsed.command.irreversible:
             return await self.commands.run(parsed, caller)
+        return await self.ask(parsed, caller)
+
+    async def ask(self, parsed: Parsed, caller: Caller) -> dict[str, object]:
+        """Ask once per original event and reviewed command, for either entry point."""
         if caller.actor.trigger_event_id is None:
             raise CommandRefused(
                 "own_message_required", "不能撤回的操作不在定时任务里执行，要本人自己发消息要求。"
             )
-        exact = written(parsed.family, parsed.command, " ".join(parsed.argument.split()))
-        affects = await self.commands.impact(parsed, caller)
-        return asked_view(exact, affects, await self._confirmations.ask(caller.actor, exact))
+        impact = await self.commands.impact(parsed, caller)
+        number = await self._confirmations.ask(caller.actor, impact.line)
+        return asked_view(impact.line, impact.description, number)
 
     async def requested(self, message: InboundMessage) -> tuple[int, str] | None:
         """The irreversible command this very message agrees to, before any model reads it."""

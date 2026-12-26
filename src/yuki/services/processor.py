@@ -88,6 +88,7 @@ from yuki.services.autonomous_groups import AutonomousGroupService
 from yuki.services.chat import ChatService, OutboundSender
 from yuki.services.client_link import ClientLinkCommands
 from yuki.services.command_service import CommandExecution, CommandService
+from yuki.services.commands.secrets import private_input
 from yuki.services.context_boundary import OrdinaryContextInput
 from yuki.services.deduplication import build_event_key
 from yuki.services.effect_gate import (
@@ -613,6 +614,7 @@ class MessageProcessor:
         on_committed: Callable[[ScopedAppendResult], None] | None,
     ) -> ProcessResult:
         """Keep input preparation and admission inside the foreground activity scope."""
+        message, secret_input = private_input(message)
         if message.platform not in LOCAL_CLIENT_PLATFORMS and self._client_links.is_request(
             message
         ):
@@ -645,6 +647,7 @@ class MessageProcessor:
             admitted.message,
             sender,
             admitted=admitted,
+            secret_input=secret_input,
             on_committed=on_committed,
         )
         return result
@@ -655,6 +658,7 @@ class MessageProcessor:
         sender: OutboundSender,
         *,
         admitted: IngressPreAdmit,
+        secret_input: str | None = None,
         on_committed: Callable[[ScopedAppendResult], None] | None = None,
     ) -> ProcessResult:
         """Process one message without deriving authority from model-visible data."""
@@ -761,19 +765,6 @@ class MessageProcessor:
                 },
             )
 
-        # forgetme is deliberately neither re-observed nor re-written to the ledger.
-        if decision.command is CommandName.FORGETME:
-            profile = self._event_profile(message)
-            return await self._handle_privacy_command(
-                message,
-                identity,
-                profile,
-                decision.content,
-                sender,
-                event_key,
-                started,
-            )
-
         is_authorized_new = bool(
             decision.command is CommandName.NEW
             and (message.scope_type is ScopeType.PRIVATE or is_superuser)
@@ -822,6 +813,23 @@ class MessageProcessor:
             # resend: the original delivery owns its turn. It must neither
             # advance the input version nor preempt the turn that answers it.
             return ProcessResult(False, reason="duplicate_delivery")
+        message = replace(
+            message,
+            source_event_id=record.id,
+            conversation_id=record.canonical_conversation_id,
+        )
+        # A preview never interrupts work. Only the admitted, distinct confirmation
+        # enters the privacy gates. Deletion removes both inputs, and its reply is not stored.
+        if decision.command is CommandName.FORGETME and decision.reason == "confirmation":
+            if await self._commands.agreed_command(message) is not CommandName.FORGETME:
+                return ProcessResult(False, reason="confirmation_unavailable")
+            return await self._handle_privacy_command(message, identity, sender, event_key, started)
+        if secret_input is not None:
+            if not decision.should_respond:
+                return ProcessResult(False, reason=decision.reason)
+            reply = await self._commands.secrets.receive(message, secret_input)
+            sent = await self._send_text(message, sender, reply)
+            return ProcessResult(True, int(sent), "secret")
         turn_token = await self._turn_coordinator.notify_message(
             coordinator_key,
             TurnOrigin.USER_MESSAGE,
@@ -846,11 +854,6 @@ class MessageProcessor:
                 and direct_match is None
                 and not self._chat.work_is_active(coordinator_key)
             ),
-        )
-        message = replace(
-            message,
-            source_event_id=record.id,
-            conversation_id=record.canonical_conversation_id,
         )
         if created and (
             message.attachments
@@ -1818,8 +1821,6 @@ class MessageProcessor:
         self,
         message: InboundMessage,
         identity: ConversationScope,
-        profile: UserProfileSnapshot,
-        argument: str,
         sender: OutboundSender,
         event_key: str,
         started: float,
@@ -1842,14 +1843,7 @@ class MessageProcessor:
                             ),
                         )
                     )
-                execution = await self._commands.execute(
-                    CommandName.FORGETME,
-                    message,
-                    identity,
-                    profile,
-                    argument,
-                    started,
-                )
+                execution = await self._commands.erase_confirmed(message)
         except EffectGateTimeoutError:
             execution = CommandExecution(
                 "隐私删除暂时无法安全取得全部会话边界，请稍后重试。",

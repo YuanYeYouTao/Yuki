@@ -31,6 +31,40 @@ class SpeechDefaults:
 
 
 @dataclass(frozen=True, slots=True)
+class ImageDefaults:
+    """What this vendor's documented image API takes, beside its chat address.
+
+    Only documented fields are sent. ``aspects`` are its square, portrait and landscape
+    values; an empty ``formats`` means it has no field for the picture format.
+    """
+
+    # Drawn with when no route names one; empty: the operator names it (a deployment).
+    model: str = ""
+    # Replaces ``model`` when reference pictures are given.
+    edit_model: str = ""
+    adapter: Literal["images", "gemini"] = "images"
+    path: str = "images/generations"
+    edit_path: str = "images/edits"
+    # How reference pictures are written: the name of the field and the shape of one item.
+    references: Literal[
+        "images.image_url", "images.url", "image", "input_references", "multipart"
+    ] = "images.image_url"
+    # 0: this vendor only draws from text.
+    max_references: int = 16
+    aspect_field: str = "size"
+    aspects: tuple[str, str, str] = ("1024x1024", "1024x1536", "1536x1024")
+    # Sent when no aspect was asked for; the vendor requires one.
+    default_aspect: str = ""
+    # The editing model refuses the aspect field.
+    edit_aspect: bool = True
+    formats: tuple[str, ...] = ()
+    # Other documented fields, always sent with these values.
+    fields: tuple[tuple[str, str], ...] = ()
+    # Documented for ``model`` only; another model named by the operator may refuse them.
+    model_fields: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class ProviderPreset:
     provider: str
     display_name: str
@@ -41,7 +75,11 @@ class ProviderPreset:
     supports_model_listing: bool
     embedding_defaults: EmbeddingDefaults | None = None
     speech_defaults: SpeechDefaults | None = None
+    image_defaults: ImageDefaults | None = None
 
+
+_RATIOS = ("1:1", "2:3", "3:2")
+_BASE64 = ("response_format", "b64_json")
 
 # OpenAI's published credits per million input, cached input and output tokens (2026-12).
 _CHATGPT_PLAN_RATES = {
@@ -94,6 +132,11 @@ _CHAT_PRESETS = (
             "openai_compatible", "https://api.openai.com/v1", "text-embedding-3-small"
         ),
         speech_defaults=SpeechDefaults("audio_transcriptions", "gpt-transcribe"),
+        image_defaults=ImageDefaults(
+            "gpt-image-2.6-flare",
+            formats=("png", "jpeg", "webp"),
+            fields=(("background", "opaque"),),
+        ),
     ),
     ProviderPreset(
         "deepseek",
@@ -117,6 +160,13 @@ _CHAT_PRESETS = (
             "qwen_dashscope", "https://dashscope.aliyuncs.com/api/v1", "qwen3.7-text-embedding"
         ),
         speech_defaults=SpeechDefaults("chat_completions", "qwen3-asr-flash"),
+        image_defaults=ImageDefaults(
+            "qwen-image-3.0-pro",
+            edit_path="images/generations",
+            references="image",
+            max_references=3,
+            fields=(_BASE64,),
+        ),
     ),
     ProviderPreset(
         "moonshot",
@@ -139,6 +189,9 @@ _CHAT_PRESETS = (
             "openai_compatible", "https://open.bigmodel.cn/api/paas/v4", "embedding-3"
         ),
         speech_defaults=SpeechDefaults("audio_transcriptions", "glm-asr-2512"),
+        image_defaults=ImageDefaults(
+            "glm-image", max_references=0, aspects=("1280x1280", "1056x1568", "1568x1056")
+        ),
     ),
     ProviderPreset(
         "doubao",
@@ -148,6 +201,16 @@ _CHAT_PRESETS = (
         "ARK_API_KEY",
         "https://docs.volcengine.com/docs/ark/base-url-and-authentication",
         False,
+        image_defaults=ImageDefaults(
+            "doubao-seedream-5-5-261028",
+            edit_path="images/generations",
+            references="image",
+            max_references=10,
+            aspects=("2048x2048", "1664x2496", "2496x1664"),
+            formats=("png", "jpeg"),
+            fields=(_BASE64,),
+            model_fields=(("background", "opaque"),),
+        ),
     ),
     ProviderPreset(
         "minimax",
@@ -158,6 +221,14 @@ _CHAT_PRESETS = (
         "https://platform.minimax.io/docs/api-reference/text-openai-api",
         False,
         speech_defaults=SpeechDefaults("minimax", "asr-1.0"),
+        image_defaults=ImageDefaults(
+            "MiniMax-H3-Image",
+            aspect_field="aspect_ratio",
+            aspects=_RATIOS,
+            formats=("png", "jpeg", "webp"),
+            # The vendor draws in 4K unless told otherwise, at twice the price.
+            fields=(_BASE64, ("area", "2K")),
+        ),
     ),
     ProviderPreset(
         "openrouter",
@@ -171,6 +242,15 @@ _CHAT_PRESETS = (
             "openai_compatible", "https://openrouter.ai/api/v1", "openai/text-embedding-3-small"
         ),
         speech_defaults=SpeechDefaults("audio_transcriptions", "openai/whisper-large-v3"),
+        image_defaults=ImageDefaults(
+            "openai/gpt-image-2.6-flare",
+            edit_path="images/generations",
+            references="input_references",
+            aspect_field="aspect_ratio",
+            aspects=_RATIOS,
+            formats=("png", "jpeg", "webp"),
+            fields=(("background", "opaque"),),
+        ),
     ),
     ProviderPreset(
         "siliconflow",
@@ -184,6 +264,17 @@ _CHAT_PRESETS = (
             "openai_compatible", "https://api.siliconflow.cn/v1", "Qwen/Qwen3-Embedding-8B"
         ),
         speech_defaults=SpeechDefaults("audio_transcriptions", "FunAudioLLM/SenseVoiceSmall"),
+        image_defaults=ImageDefaults(
+            "Qwen/Qwen-Image",
+            edit_model="Qwen/Qwen-Image-Edit-2509",
+            edit_path="images/generations",
+            references="images.url",
+            max_references=3,
+            aspect_field="image_size",
+            aspects=("1328x1328", "1056x1584", "1584x1056"),
+            default_aspect="1328x1328",
+            edit_aspect=False,
+        ),
     ),
     ProviderPreset(
         "together",
@@ -226,6 +317,14 @@ _CHAT_PRESETS = (
         "https://docs.x.ai/docs/overview",
         True,
         speech_defaults=SpeechDefaults("xai", "grok-voice-transcribe-2.0"),
+        image_defaults=ImageDefaults(
+            "grok-imagine-image-2.0",
+            references="images.url",
+            max_references=5,
+            aspect_field="aspect_ratio",
+            aspects=_RATIOS,
+            fields=(_BASE64,),
+        ),
     ),
     ProviderPreset(
         "azure_openai",
@@ -236,6 +335,7 @@ _CHAT_PRESETS = (
         "https://learn.microsoft.com/en-us/azure/ai-foundry/openai/api-version-lifecycle",
         True,
         EmbeddingDefaults("openai_compatible", ""),
+        image_defaults=ImageDefaults(references="multipart", formats=("png", "jpeg")),
     ),
     ProviderPreset(
         "openai_compatible",
@@ -290,6 +390,15 @@ PROVIDER_PRESETS = (
             "gemini-embedding-2",
         ),
         SpeechDefaults("gemini"),
+        ImageDefaults(
+            "gemini-nano-banana-3",
+            adapter="gemini",
+            max_references=14,
+            aspect_field="aspectRatio",
+            aspects=_RATIOS,
+            formats=("png", "jpeg"),
+            model_fields=(("background", "OPAQUE"),),
+        ),
     ),
     ProviderPreset(
         "anthropic",
@@ -338,6 +447,9 @@ def provider_presets() -> list[dict[str, Any]]:
     result = []
     for preset in PROVIDER_PRESETS:
         item = asdict(preset)
+        # The wire details stay here; a client shows whether this key also draws, and with what.
+        images = item.pop("image_defaults")
+        item["image_model"] = images["model"] if images is not None else None
         item["embedding_provider"] = (
             preset.embedding_defaults.provider if preset.embedding_defaults is not None else None
         )

@@ -18,7 +18,12 @@ from pydantic import TypeAdapter, ValidationError
 from yuki.config import Settings
 from yuki.model_runtime.connections import CONNECTION_MODELS, SearchConnection
 from yuki.model_runtime.executor import TaskModelExecutor
-from yuki.model_runtime.models import ModelProfile, ModelTask, OAuthAccount
+from yuki.model_runtime.models import (
+    OPTIONAL_TASKS,
+    ModelProfile,
+    ModelTask,
+    OAuthAccount,
+)
 from yuki.model_runtime.oauth_accounts import OAuthAccounts, oauth_accounts_path
 from yuki.model_runtime.pool import ModelClientPool
 from yuki.model_runtime.profiles import (
@@ -330,7 +335,8 @@ class ConfigFileService:
                 if isinstance(item, dict) and item.get("api_key_env") in saved_keys
             ]
             result["profile_schema"] = ModelProfile.model_json_schema()
-            result["tasks"] = [task.value for task in ModelTask]
+            result["tasks"] = [task.value for task in ModelTask if task not in OPTIONAL_TASKS]
+            result["optional_tasks"] = sorted(OPTIONAL_TASKS)
             result["saved_api_key_profiles"] = [
                 name
                 for name, profile in raw_profiles.items()

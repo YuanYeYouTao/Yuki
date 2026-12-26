@@ -27,7 +27,7 @@ async def test_forget_cannot_reselect_a_new_self_fact_with_a_recycled_id(databas
     before = await scene.resident.load_set(scene.owner("self"))
     assert (private in before.fact_ids) == (case != "previous_only")
 
-    reply = await scene.command("B", "/ai forgetme")
+    reply = await scene.forget("B")
     assert reply and "删除" in reply[0]
     # The highest memory_facts rowid is reusable. A new public principle
     # has no owner selection, even when its integer ID matches the deleted one.
