@@ -352,7 +352,8 @@ async def test_after_result_starts_at_the_result_the_parent_was_given(bridge):
         # Events of the cancelled run came before its cancel card.
         assert resumed_card["state"] == "cancelled"
         assert resumed_card["after_result"] == {"events": 0}
-        assert resumed_card["status_line"] == "Local Codex 已结束"
+        # The computer never reported this run over: a cancel is not that report.
+        assert resumed_card["status_line"] == "Local Codex 已要求停止，那台电脑还没确认停下"
         assert not any(e.get("result") for e in resumed_view["timeline"]["events"])
         assert resumed_view["result"]["state"] == "cancelled"
         # No native event settled the cancel: the old turn's completed is not the result.
