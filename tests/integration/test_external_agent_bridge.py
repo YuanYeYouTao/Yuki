@@ -59,6 +59,7 @@ class NativeComputer:
     local_id = "codex-profile-one"
     native_session = "thread-from-native-store"
     native_execution = "turn-from-native-owner"
+    driver = "codex"
 
     def __init__(self, bridge):
         self.bridge = bridge
@@ -112,7 +113,7 @@ class NativeComputer:
                         {
                             "id": self.local_id,
                             "label": "Local Codex",
-                            "driver": "codex",
+                            "driver": self.driver,
                             "capabilities": self.capabilities,
                         }
                     ],

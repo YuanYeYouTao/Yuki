@@ -74,6 +74,10 @@ def asked_natively(session, tool):
     )
 
 
+class PromptFailed(Exception):
+    """The prompt call ends with a JSON-RPC error; the process goes on."""
+
+
 def run(session, steps):
     """Run the steps; a returned stop reason ends the prompt early."""
     for step in steps:
@@ -86,6 +90,11 @@ def run(session, steps):
                 if time.monotonic() > deadline:
                     raise SystemExit("the gate never opened")
                 time.sleep(0.01)
+        elif "fail" in step:
+            raise PromptFailed(step["fail"])
+        elif "exit" in step:
+            # The whole agent process goes away in the middle of its turn.
+            os._exit(step["exit"])
         elif "steer" in step:
             # Wait for the client's steer while this prompt is in flight.
             message = json.loads(sys.stdin.readline())
@@ -219,7 +228,11 @@ for line in sys.stdin:
         session = parameters["sessionId"]
         script = json.loads(parameters["prompt"][0]["text"])
         record(method=method, session=session)
-        result = {"stopReason": run(session, script.get("during", [])) or "end_turn"}
+        try:
+            result = {"stopReason": run(session, script.get("during", [])) or "end_turn"}
+        except PromptFailed as error:
+            send({"id": message["id"], "error": {"code": -32603, "message": str(error)}})
+            continue
         after = script.get("after", [])
     if "id" in message:
         send({"id": message["id"], "result": result})

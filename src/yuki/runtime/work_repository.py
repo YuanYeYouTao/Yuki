@@ -17,10 +17,12 @@ from uuid import uuid4
 
 from sqlalchemy import (
     ColumnElement,
+    String,
     TextClause,
     Update,
     and_,
     case,
+    cast,
     column,
     delete,
     false,
@@ -41,11 +43,12 @@ from yuki.conversation.canonical_db_models import (
     CanonicalConversationModel,
 )
 from yuki.domain.messages import ChatImage
+from yuki.identity.person_identity import person_root_id
 from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.effect_schema import UNRESOLVED_EFFECT, lifecycle_role_clause
 from yuki.runtime.subagent_schema import children, media, media_refs
-from yuki.runtime.work_query_schema import OPEN_WORK
+from yuki.runtime.work_query_schema import OPEN_WORK, source_scope_column, user_request_root
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_schema_v1 import (
     WORK_STATES,
@@ -60,6 +63,9 @@ from yuki.runtime.work_wait_schema import waits
 from yuki.time.formatting import view_moment
 
 TERMINAL = frozenset({"completed", "failed", "cancelled"})
+LOST_RESPONSE_RESUMED = (
+    "收到明确的恢复要求。上一次模型请求中断，没有拿到回复，也没有重发。从已有材料接着完成原目标。"
+)
 
 # Owner rows referencing runtime_work (RESTRICT). A lightweight column view keeps
 # core Work storage free of plugin ORM imports while honoring reference order.
@@ -135,6 +141,41 @@ async def deliver_notices(session: AsyncSession, notices: Sequence[dict[str, Any
         )
     )
     await wake_unwaited(session, delivered)
+
+
+async def continue_lost_response(session: AsyncSession, identity: str) -> None:
+    """Make an explicit resume the new instruction that a lost response waits for.
+
+    A Work whose last request has no stored response goes on only for a new instruction
+    (``WorkJournal._load``), so nothing is bought again by itself. The caller queues the
+    Work in this writer; any other journal goes on from what it stored and gets nothing.
+    """
+    await session.execute(
+        insert(inputs).from_select(
+            [
+                "conversation_id",
+                "generation",
+                "source_key",
+                "work_id",
+                "kind",
+                "payload_json",
+                "ready",
+                "created",
+            ],
+            select(
+                work.c.conversation_id,
+                work.c.generation,
+                literal("lost-response-resume:") + work.c.id + ":" + cast(work.c.revision, String),
+                work.c.id,
+                literal("message"),
+                literal(encode_json({"text": LOST_RESPONSE_RESUMED})),
+                literal(True),
+                literal(time.time()),
+            )
+            .join(journal, journal.c.work_id == work.c.id)
+            .where(work.c.id == identity, journal.c.phase == "dispatched"),
+        )
+    )
 
 
 async def wake_unwaited(
@@ -2886,6 +2927,9 @@ async def runtime_failed_works(reader: AsyncSession, *, page: int = 256) -> list
     ``fail`` writes reason ``"failed"``, a decided fail that met an auxiliary error
     writes none, and a management ``fail`` leaves recovery untouched. Workers report to
     their parent; delegation records never run the loop and have no recovery row.
+
+    ``started_by`` is the current Person whose own message opened the Work, so only they
+    can say "continue" to it. SELF, plugin, scheduled and autonomous Works have none.
     """
     code = func.json_extract(recovery.c.failure_json, "$.code")
     found: list[dict[str, Any]] = []
@@ -2907,6 +2951,12 @@ async def runtime_failed_works(reader: AsyncSession, *, page: int = 256) -> list
                 ),
                 recovery.c.stage,
                 code.label("code"),
+                case(
+                    (
+                        user_request_root(),
+                        person_root_id(source_scope_column("actor_person_id")),
+                    )
+                ).label("started_by"),
             )
             .join(recovery, recovery.c.work_id == work.c.id)
             .where(

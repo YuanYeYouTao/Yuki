@@ -24,6 +24,7 @@ from yuki.external_agents.delegation import (
     executor_of,
     holds_session_wait,
     native_prompt,
+    turns_out,
     waiting_on_parent,
 )
 from yuki.external_agents.errors import ExternalAgentArgumentError
@@ -461,7 +462,9 @@ async def _manage_native_pause(
         row = (
             await reader.execute(select(work.c.state, work.c.revision).where(work.c.id == identity))
         ).one()
-    if action == "resume" and row.state != "suspended":
+        # Its turn broke meanwhile: nothing runs that a bare resume could follow.
+        broken = row.state == "suspended" and not await turns_out(reader, identity)
+    if action == "resume" and (row.state != "suspended" or broken):
         return None
     waiting = await _remaining(control, identity) if action == "resume" else []
     async with database.immediate_session() as writer:
@@ -485,20 +488,11 @@ async def _manage_native_pause(
             )
             if not changed.rowcount:
                 raise ValueError("version_conflict")
-        pending = await writer.scalar(
-            select(AgentOperationModel.id)
-            .where(
-                AgentOperationModel.work_id == identity,
-                AgentOperationModel.run_id.is_not(None),
-                AgentOperationModel.detached_at.is_(None),
-                func.json_type(AgentOperationModel.result_json, "$.pending").is_not("false"),
-            )
-            .limit(1)
-        )
+        pending = await turns_out(writer, identity)
     return {
         "id": identity,
         "status": state,
-        "native_pending": pending is not None,
+        "native_pending": pending,
         "native_action": "unchanged",
         "remaining": waiting,
     }
@@ -560,10 +554,16 @@ async def manage_external(  # noqa: C901, PLR0912
                     if owner is not None and owner != identity:
                         raise _conflict(owner)
                 resumer = await _resumer(writer, control, identity)
+                # An open record whose turn broke starts a new turn like an ended one.
+                broken = not await turns_out(writer, identity)
                 changed = await writer.execute(
                     move_work(
                         work.c.id == identity,
-                        work.c.state.in_(("completed", "failed")),
+                        work.c.state.in_(
+                            ("completed", "failed", "waiting_external", "suspended")
+                            if broken
+                            else ("completed", "failed")
+                        ),
                         true() if revision is None else work.c.revision == revision,
                         state="waiting_external",
                         reason="native_executor",

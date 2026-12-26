@@ -38,6 +38,7 @@ from yuki.plugin_host.db_models import (
     PluginInstallationModel,
 )
 from yuki.runtime.work_repository import (
+    TERMINAL,
     WorkConflict,
     WorkLease,
     WorkRepository,
@@ -1016,16 +1017,12 @@ class WorkWaitRepository:
             )
         )
         # A completed batch can be reused between registration and first polling.
-        ended = {
+        native = {
             identity: (state, revision, json.loads(executor))
             for identity, state, revision, executor in await session.execute(
                 select(work.c.id, work.c.state, result_revision, children.c.executor_json)
                 .join(children, children.c.work_id == work.c.id)
-                .where(
-                    work.c.id.in_(records),
-                    work.c.state.in_(("completed", "failed", "cancelled")),
-                    children.c.executor_json.is_not(None),
-                )
+                .where(work.c.id.in_(records), children.c.executor_json.is_not(None))
             )
         }
         batches: dict[str, list[str]] = {}
@@ -1035,8 +1032,8 @@ class WorkWaitRepository:
             if condition["kind"] != "owned_run":
                 continue
             record = condition["run_id"]
-            if record in ended:
-                state, revision, executor = ended[record]
+            if record in native and native[record][0] in TERMINAL:
+                state, revision, executor = native[record]
                 if followups is not None and await WorkWaitRepository._follows_read_result(
                     session, work_id, record, state, revision, executor, followups
                 ):
@@ -1045,6 +1042,9 @@ class WorkWaitRepository:
                     condition["native_terminal"] = state
             elif record in batches:
                 condition["native_runs"] = sorted(batches[record])
+            elif record in native:
+                # Open with no run out: its turn broke and brings no result.
+                condition["native_terminal"] = "unknown"
 
     @staticmethod
     async def owner_lost(session: AsyncSession, records: set[str], reason: str) -> None:

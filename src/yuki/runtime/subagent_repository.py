@@ -23,6 +23,7 @@ from yuki.runtime.work_repository import (
     WorkConflict,
     WorkLease,
     WorkRepository,
+    continue_lost_response,
     deliver_notices,
     encode_json,
     move_work,
@@ -674,6 +675,7 @@ class SubagentRepository:
                         ),
                     )
                 )
+                await continue_lost_response(session, identity)
 
     async def cancel(
         self, lease: WorkLease, parent_id: str, identity: str, *, revision: int | None = None

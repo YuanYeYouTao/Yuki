@@ -13,7 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuki.conversation.autonomy_db_models import InitiativeRunModel
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.runtime.subagent_schema import children
-from yuki.runtime.work_repository import TERMINAL, deliver_notices, encode_json, move_work
+from yuki.runtime.work_repository import (
+    TERMINAL,
+    continue_lost_response,
+    deliver_notices,
+    encode_json,
+    move_work,
+)
 from yuki.runtime.work_schema_v1 import inputs, journal, work
 from yuki.runtime.work_source import source_variant
 from yuki.runtime.work_tree import descendant_work_ids, descendants
@@ -307,6 +313,7 @@ async def manage_work(
         )
     )
     # Keep journal, budgets, inputs, source, failure attempts and not_before.
+    await continue_lost_response(session, identity)
     return revision + 1, "queued"
 
 
