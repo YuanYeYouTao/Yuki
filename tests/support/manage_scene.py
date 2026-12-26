@@ -197,7 +197,7 @@ class ManageScene:
         self.batches = [list(batch) for batch in batches]
         before = len(self.chats)
         raw = self.event(text, **event)
-        result = await self.app.processor.handle(normalize_event(raw), OneBotSender(self.bot, raw))
+        result = await self.deliver(raw)
         commands = [command for batch in batches for command in batch]
         shown = self.results(before)
         self.transcript.append(
@@ -213,6 +213,9 @@ class ManageScene:
             }
         )
         return shown
+
+    async def deliver(self, raw: Any) -> Any:
+        return await self.app.processor.handle(normalize_event(raw), OneBotSender(self.bot, raw))
 
     def results(self, since: int = 0) -> list[dict[str, Any]]:
         """What the model read back for its calls, in the order it made them."""

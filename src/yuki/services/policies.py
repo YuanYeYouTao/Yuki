@@ -29,6 +29,7 @@ class CommandName(StrEnum):
     AUTOMATION = "automation"
     ADMIN = "admin"
     PLUGIN = "plugin"
+    CONFIRM = "confirm"
 
 
 @dataclass(frozen=True, slots=True)

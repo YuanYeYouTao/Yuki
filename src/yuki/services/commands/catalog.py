@@ -79,7 +79,7 @@ CONFIG = Family(
             "context.compact_trigger_tokens",
             changes=True,
         ),
-        Command("history", "自己改过什么", "[配置名]", "context.compact_trigger_tokens"),
+        Command("history", "最近改过什么", "[配置名]", "context.compact_trigger_tokens"),
         Command(
             "rollback",
             "撤回一次修改",
@@ -189,7 +189,8 @@ GROUP = Family(
             "停用一个群，停用后不再回应",
             "<current|Space ID>",
             "current",
-            "current 是当前群。停用后要由管理员在群里发 /ai on，或在私聊里用 Space ID 启用。",
+            "current 是当前群。停用后 Yuki 在群里连这一次也不再回话；"
+            "要由管理员在群里发 /ai on，或在私聊里用 Space ID 启用。",
             changes=True,
         ),
     ),
@@ -233,9 +234,11 @@ PERSON = Family(
         ),
         Command(
             "forget",
-            "删除一个人物的全部数据",
-            "<Person ID>",
+            "删除自己的全部数据；管理员可指定一个人",
+            "[Person ID]",
             _UUID,
+            "不写编号就是删除自己的：记忆、资料、偏好、任务和可归属的聊天消息。",
+            who="self",
             changes=True,
             irreversible=True,
         ),
@@ -486,7 +489,7 @@ def parse(line: str) -> Parsed:
     names = tuple(item.name for item in owner.commands)
     typed = " ".join(parts[:2]).casefold()
     grouped = tuple(item for item in names if parts and item.split()[0] == parts[0].casefold())
-    close = grouped or near(typed, names) or (near(parts[0].casefold(), names) if parts else ())
+    close = grouped or (near(parts[0].casefold(), names) if parts else ()) or near(typed, names)
     raise CommandRefused(
         "unknown_command",
         (f"{owner.name} 没有“{typed[:40]}”。" if typed else f"{owner.name} 后面要写操作。")

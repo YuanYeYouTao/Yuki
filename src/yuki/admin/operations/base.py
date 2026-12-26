@@ -103,13 +103,14 @@ class CommandExecutor:
 
         A receipt's ``source_event_id`` is unique, so only the typed command carries it.
         """
-        if actor.trigger_event_id is None:
-            raise ValueError("管理修改缺少原内部事件。")
         async with self.database.read_session() as session:
-            event = await session.get(ChatEventModel, actor.trigger_event_id)
-            if event is None:
-                raise fail(ProblemCode.NOT_FOUND)
-            request_id = RequestId.parse(actor.call_id or event.canonical_event_id)
+            if actor.call_id is not None:
+                request_id = RequestId.parse(actor.call_id)
+            else:
+                event = await session.get(ChatEventModel, actor.trigger_event_id)
+                if event is None:
+                    raise fail(ProblemCode.NOT_FOUND)
+                request_id = RequestId.parse(event.canonical_event_id)
             previous = await session.scalar(
                 select(ControlCommandReceiptModel).where(
                     ControlCommandReceiptModel.request_id == request_id.text,
@@ -123,6 +124,7 @@ class CommandExecutor:
             else await revision(),
             payload=payload,
             source_event_id=actor.trigger_event_id if actor.call_id is None else None,
+            source="" if actor.trigger_event_id is not None else actor.trigger_message_id,
         )
 
     async def _replay(

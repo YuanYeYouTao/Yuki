@@ -81,7 +81,7 @@ class MemoryCommands:
                 target_person_id=target,
             )
             if not updated:
-                return "没有找到可修改的记忆。"
+                raise CommandRefused("not_found", "没有找到可修改的记忆。")
             moved = f"：{old} → {new}" if old else ""
             return (
                 f"记忆已更新{moved}，已立即生效。"
@@ -97,7 +97,7 @@ class MemoryCommands:
                 target_person_id=target,
             )
             if not deleted:
-                return "没有找到该记忆。"
+                raise CommandRefused("not_found", "没有找到该记忆。")
             return f"记忆已删除，已立即生效。撤回：{prefix}memory restore {rest[0]}"
         if operation == "evidence":
             if len(rest) != 1 or not rest[0].isdigit():
@@ -106,7 +106,7 @@ class MemoryCommands:
                 actor, target, int(rest[0]), target_person_id=target
             )
             if not evidence_rows:
-                return "没有找到该记忆的证据。"
+                raise CommandRefused("not_found", "没有找到该记忆的证据。")
             return "\n".join(
                 f"事件 {row.event_id} [{row.relation}] {row.excerpt}" for row in evidence_rows
             )
@@ -165,7 +165,7 @@ class MemoryCommands:
             if operation == "show":
                 fact = await self._memory_admin.show_fact(actor, fact_id)
                 if fact is None:
-                    return "没有找到该事实。"
+                    raise CommandRefused("not_found", "没有找到该事实。")
                 return (
                     f"#{fact.id} [{fact.status.value}/{fact.conflict_state.value}] "
                     f"{fact.content}\n作用域：{fact.scope_type.value}；"
@@ -173,11 +173,9 @@ class MemoryCommands:
                 )
             if operation == "explain":
                 explanation = await self._memory_admin.explain_fact(actor, fact_id)
-                return (
-                    json.dumps(explanation, ensure_ascii=False, indent=2)
-                    if explanation is not None
-                    else "没有找到该事实。"
-                )
+                if explanation is None:
+                    raise CommandRefused("not_found", "没有找到该事实。")
+                return json.dumps(explanation, ensure_ascii=False, indent=2)
             history = await self._memory_admin.fact_history(actor, fact_id)
             if not history:
                 return "该事实暂无状态历史。"
@@ -210,7 +208,7 @@ class MemoryCommands:
             old, new = await self._content(actor, int(parts[0])), " ".join(parts[1:])
             row = await self._memory_admin.correct_fact(actor, int(parts[0]), new)
             if row is None:
-                return "没有找到可修正的事实。"
+                raise CommandRefused("not_found", "没有找到可修正的事实。")
             moved = f"：{old} → {new}" if old else ""
             return (
                 f"已创建修正事实 #{row.id}{moved}，已立即生效。"
@@ -225,21 +223,21 @@ class MemoryCommands:
                 parts[1] if len(parts) == 2 else None,
             )
             if not changed:
-                return "事实不存在或已失效。"
+                raise CommandRefused("not_found", "事实不存在或已失效。")
             return f"事实已失效，历史和证据仍保留。撤回：{prefix}memory restore {parts[0]}"
         if operation == "restore":
             if len(parts) != 1 or not parts[0].isdigit():
                 raise UsageProblem()
             row = await self._memory_admin.restore_fact(actor, int(parts[0]))
             if row is None:
-                return "该事实不能恢复。"
+                raise CommandRefused("not_found", "该事实不能恢复。")
             return f"事实已恢复，已立即生效。撤回：{prefix}memory invalidate {parts[0]}"
         if operation == "merge":
             if len(parts) != 2 or not all(item.isdigit() for item in parts):
                 raise UsageProblem()
             row = await self._memory_admin.merge_facts(actor, int(parts[0]), int(parts[1]))
             if row is None:
-                return "没有找到待合并事实。"
+                raise CommandRefused("not_found", "没有找到待合并事实。")
             return f"已合并到事实 #{row.id}。撤回：{prefix}memory restore {parts[0]}"
         if operation == "resolve":
             if len(parts) < 2 or not all(item.isdigit() for item in parts):
@@ -293,8 +291,6 @@ class MemoryCommands:
                 f"跨目标关系 {health.cross_target_relation_count}；"
                 f"过期 active {health.expired_active_count}。{reflection_text}"
             )
-        if not actor.is_superuser:
-            return "权限不足：该记忆检索诊断仅限超级管理员。"
         if operation == "search":
             if len(parts) < 3 or parts[0].casefold() not in {"person", "group"}:
                 raise UsageProblem()
@@ -315,7 +311,7 @@ class MemoryCommands:
                 f"{hit.fact.id}. [{hit.selection_reason}] {hit.fact.content}" for hit in result.hits
             )
         if operation == "embedding":
-            if len(parts) != 1 or False:
+            if len(parts) != 1:
                 raise UsageProblem()
             action = parts[0].casefold()
             if action == "status":

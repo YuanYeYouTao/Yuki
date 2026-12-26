@@ -20,6 +20,8 @@ class ControlCommand:
     expected_revision: int
     payload: JsonObject
     source_event_id: int | None
+    # Shown in the audit when no message is the source: "automation:<id>:<run id>".
+    source: str
 
     def __init__(
         self,
@@ -28,6 +30,7 @@ class ControlCommand:
         expected_revision: int,
         payload: object,
         source_event_id: int | None = None,
+        source: str = "",
     ) -> None:
         if type(request_id) is not RequestId:
             raise TypeError("request_id must be RequestId")
@@ -39,6 +42,7 @@ class ControlCommand:
         object.__setattr__(self, "expected_revision", expected_revision)
         object.__setattr__(self, "payload", freeze_json_object(payload))
         object.__setattr__(self, "source_event_id", source_event_id)
+        object.__setattr__(self, "source", source)
 
 
 @final

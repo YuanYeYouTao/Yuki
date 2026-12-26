@@ -10,6 +10,7 @@ import json
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from yuki.admin.authority.principal import ControlPrincipal
 from yuki.admin.control_resolution import ControlAccess, ControlPrincipalLookupError
 from yuki.admin.models import AdminActor
 from yuki.capabilities.invocation import current_invocation
@@ -17,16 +18,17 @@ from yuki.capabilities.results import ToolExecutionResult
 from yuki.domain.messages import ChatTool, InboundMessage
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.origin import TurnOrigin
-from yuki.runtime.work_activation import current_work_control
+from yuki.runtime.work_source import AutomationWorkSource
 from yuki.services.commands.admin import AdminChatCommands
 from yuki.services.commands.catalog import CommandRefused, parse, written
 from yuki.services.commands.confirmation import (
     Confirmations,
+    agreed_number,
     asked_view,
     own_text,
     stable_call_id,
 )
-from yuki.services.commands.results import Caller
+from yuki.services.commands.results import Caller, render_result
 
 if TYPE_CHECKING:
     from yuki.services.agent_tools import ToolRuntime
@@ -40,7 +42,7 @@ MANAGEMENT_TOOL = ChatTool(
         "help <领域> 看命令，help <领域> <命令> 看参数和例子；manual 看你有哪些功能和自己的架构。"
         "被问到你能做什么、现在怎么样时先查再答。\n"
         "修改只按对方本人发来的消息执行，做完把“从什么改到什么、是否生效、怎么撤回”告诉对方。"
-        "结果要求确认时，先告诉对方影响和确认方法，等对方回复后再调用同一条命令。"
+        "结果要求确认时，把影响和确认方法告诉对方就行，对方回复后由 Bot 执行。"
     ),
     parameters={
         "type": "object",
@@ -134,24 +136,55 @@ class ManagementTool:
         return ToolExecutionResult(ok=True, data=data, mutation_committed=changes and not asked)
 
     async def _answer(self, line: str, runtime: ToolRuntime) -> Any:
-        event = await self._own_message(runtime)
-        caller = await self._caller(runtime, event)
+        caller = await self._caller(runtime)
         word = line.partition(" ")[0].casefold()
         if word in {"", "help", "manual", "search"}:
             return await self.commands.answer(line, caller)
         parsed = parse(line)
         self.commands.admit(parsed, caller)
+        run = caller.actor.trigger_message_id
+        if parsed.command.changes and caller.actor.trigger_event_id is None:
+            # A scheduled occurrence runs one command line once, however often it is retried.
+            call_id = stable_call_id(run, line)
+            caller = replace(caller, actor=replace(caller.actor, call_id=call_id))
         if not parsed.command.irreversible:
             return await self.commands.run(parsed, caller)
-        assert event is not None
-        exact = written(parsed.family, parsed.command, " ".join(parsed.argument.split()))
-        agreed = await self._confirmations.agreed(caller.actor, exact, await self._messages(event))
-        if agreed is not None:
-            return await self.commands.run(
-                parsed, replace(caller, actor=replace(caller.actor, call_id=agreed))
+        if caller.actor.trigger_event_id is None:
+            raise CommandRefused(
+                "own_message_required", "不能撤回的操作不在定时任务里执行，要本人自己发消息要求。"
             )
+        exact = written(parsed.family, parsed.command, " ".join(parsed.argument.split()))
         affects = await self.commands.impact(parsed, caller)
         return asked_view(exact, affects, await self._confirmations.ask(caller.actor, exact))
+
+    async def requested(self, message: InboundMessage) -> tuple[int, str] | None:
+        """The irreversible command this very message agrees to, before any model reads it."""
+        number = agreed_number(message)
+        line = None if number is None else await self._confirmations.requested(number, message)
+        return None if number is None or line is None else (number, line)
+
+    async def confirmed(
+        self, message: InboundMessage, actor: AdminActor, principal: ControlPrincipal
+    ) -> str:
+        """Run what the person agreed to; the same number always reaches the same receipt."""
+        request = await self.requested(message)
+        if request is None:
+            return "没有等你确认的这一项。"
+        number, line = request
+        parsed = parse(line)
+        caller = Caller(replace(actor, call_id=stable_call_id("confirmed", number)), principal)
+        try:
+            self.commands.admit(parsed, caller)
+            done = await self.commands.run(parsed, caller)
+        except CommandRefused as exc:
+            return f"没有执行 {line}：{exc.message}"
+        change = done.get("change") if isinstance(done, dict) else None
+        if change is None:
+            return f"已执行 {line}。\n{render_result(done)}"
+        return (
+            f"已执行 {line}。\n{change['what']}：{change['from']} → {change['to']}，"
+            f"{change['effective']}。{change['undo']}。"
+        )
 
     async def _own_message(self, runtime: ToolRuntime) -> ChatEventModel | None:
         """The message that started this turn, when it is the person's own request.
@@ -192,48 +225,80 @@ class ManagementTool:
             return None
         return event
 
-    async def _caller(self, runtime: ToolRuntime, event: ChatEventModel | None) -> Caller:
-        inbound, principal = runtime.inbound, None
-        if event is not None:
-            try:
-                principal = await self._control.principal_for_person(event.author_person_id)
-            except ControlPrincipalLookupError:
-                pass  # A disabled person asks for nothing.
-        if event is None or principal is None or inbound is None:
-            return Caller(
-                AdminActor(
-                    user_id="",
-                    is_superuser=False,
-                    trigger_message_id="",
-                    conversation_key=runtime.conversation_key,
-                    space_id=runtime.space_id if inbound is None else inbound.space_id,
-                ),
-                None,
-            )
-        invocation = current_invocation.get()
-        assert invocation is not None
+    async def _caller(self, runtime: ToolRuntime) -> Caller:
+        """Who asks: the person of this message or of this automation, else nobody."""
+        inbound, source = runtime.inbound, runtime.sandbox_source
+        event = await self._own_message(runtime)
+        if event is not None and inbound is not None:
+            principal = await self._principal(event.author_person_id)
+            invocation = current_invocation.get()
+            if principal is not None and invocation is not None:
+                call_id = stable_call_id(event.canonical_event_id, invocation.invocation_key)
+                return Caller(
+                    admin_actor(
+                        inbound,
+                        runtime.conversation_key,
+                        person_id=principal.principal_id.text,
+                        is_superuser="superuser" in principal.roles,
+                        call_id=call_id,
+                    ),
+                    principal,
+                )
+        space_id = runtime.space_id if inbound is None else inbound.space_id
+        if isinstance(source, AutomationWorkSource):
+            space_id = space_id or source.space_id
+            principal = await self._automation_principal(runtime, source)
+            if principal is not None:
+                return Caller(
+                    AdminActor(
+                        user_id=source.actor_user_id or "",
+                        is_superuser="superuser" in principal.roles,
+                        trigger_message_id=(
+                            f"automation:{source.automation_id}:{source.automation_run_id}"
+                        ),
+                        conversation_key=runtime.conversation_key,
+                        canonical_conversation_id=source.conversation_id,
+                        bot_user_id=source.bot_user_id or "",
+                        person_id=principal.principal_id.text,
+                        space_id=space_id,
+                    ),
+                    principal,
+                )
         return Caller(
-            admin_actor(
-                inbound,
-                runtime.conversation_key,
-                person_id=principal.principal_id.text,
-                is_superuser="superuser" in principal.roles,
-                call_id=stable_call_id(event.canonical_event_id, invocation.invocation_key),
+            AdminActor(
+                user_id="",
+                is_superuser=False,
+                trigger_message_id="",
+                conversation_key=runtime.conversation_key,
+                space_id=space_id,
             ),
-            principal,
+            None,
         )
 
-    async def _messages(self, event: ChatEventModel) -> tuple[ChatEventModel, ...]:
-        """The person's messages this turn is answering, the starting one first."""
-        control = current_work_control.get()
-        shown = sorted(control.presented_events - {event.id}) if control is not None else []
-        async with self._database.read_session() as session:
-            later = [await session.get(ChatEventModel, identity) for identity in shown]
-        return (
-            event,
-            *(
-                item
-                for item in later
-                if item is not None and item.author_person_id == event.author_person_id
-            ),
-        )
+    async def _principal(self, person_id: str | None) -> ControlPrincipal | None:
+        try:
+            return await self._control.principal_for_person(person_id)
+        except ControlPrincipalLookupError:
+            return None  # A disabled person asks for nothing.
+
+    async def _automation_principal(
+        self, runtime: ToolRuntime, source: AutomationWorkSource
+    ) -> ControlPrincipal | None:
+        """The creator of a person's automation, with the authority they have now.
+
+        The automation's own source check already compared creator, script and conversation
+        before this model request; SELF's schedules and subtasks have no person asking.
+        """
+        actor = runtime.actor_context
+        if (
+            runtime.origin is not TurnOrigin.SCHEDULED_AUTOMATION
+            or runtime.context_plugin_id is not None
+            or source.principal_kind != "person"
+            or source.worker
+            or source.parent_work_id
+            or actor is None
+            or actor.principal_kind != "person"
+            or actor.person_id is None
+        ):
+            return None
+        return await self._principal(actor.person_id)

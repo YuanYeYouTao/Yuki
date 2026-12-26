@@ -112,8 +112,8 @@ class AdminChatCommands:
         if command.who != "everyone" and caller.principal is None:
             raise CommandRefused(
                 "own_message_required",
-                f"“{name}”只限{WHO_MAY[command.who]}，而且要本人自己发消息要求。"
-                "引用、转发、自主工作、定时任务、插件和子任务都不算。",
+                f"“{name}”只限{WHO_MAY[command.who]}，而且要本人自己发消息或用自己的定时任务要求。"
+                "引用、转发、自主工作、插件和子任务都不算。",
             )
         if command.who == "superuser" and not caller.superuser:
             raise CommandRefused("superuser_required", f"“{name}”只限超级管理员。")

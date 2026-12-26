@@ -56,6 +56,7 @@ from yuki.execution_trace.recorder import trace_span
 from yuki.llm.base import LLMEmptyResponseError
 from yuki.memory.context import MemoryContextService
 from yuki.memory.episode_index import EpisodeIndex
+from yuki.memory.partition import MemoryPartitionResolutionError
 from yuki.memory.resident import ResidentMemory
 from yuki.memory.runtime.partition_lookup import MemoryPartitionLookup
 from yuki.memory.runtime.turn_session import (
@@ -115,6 +116,7 @@ from yuki.services.renderer import sanitize_model_output
 from yuki.services.reply_hint import reply_hint
 from yuki.services.turn_coordinator import (
     ConversationTurnCoordinator,
+    TurnInterruptedError,
     TurnSupersededError,
     TurnToken,
 )
@@ -1022,7 +1024,13 @@ class ChatService:
         if tool_call_id is None or not defer_tool_audit(tool_call_id, record):
             # Independent SDK/non-Work calls still enforce their source contract
             # synchronously; only a committed original Work effect permits deferral.
-            await record()
+            try:
+                await record()
+            except MemoryPartitionResolutionError as exc:
+                if str(exc) != "tool_receipt_source_changed":
+                    raise
+                # The call itself may have disabled this group: the turn has no source left.
+                raise TurnInterruptedError(str(exc)) from exc
 
     async def compact(
         self,

@@ -61,7 +61,7 @@ class ConfigCommandHandler:
         if action == "search":
             return self._search(argument)
         if action == "history":
-            return await self._history(caller, argument)
+            return await self._history(argument)
         if action == "rollback":
             return await self._rollback(caller, argument)
         parts = argument.split()
@@ -127,17 +127,16 @@ class ConfigCommandHandler:
         words = argument.casefold().split()
         if not words:
             raise UsageProblem()
+
+        def named(spec: ConfigSpec) -> str:
+            return " ".join((spec.key, spec.display_name, *spec.aliases)).casefold()
+
         hits = [
             spec
             for spec in self.registry.list()
-            if all(
-                word
-                in " ".join(
-                    (spec.key, spec.display_name, spec.description, *spec.aliases)
-                ).casefold()
-                for word in words
-            )
+            if all(word in f"{named(spec)} {spec.description.casefold()}" for word in words)
         ]
+        hits.sort(key=lambda spec: not all(word in named(spec) for word in words))
         if not hits:
             return f"没有名称或说明含“{argument[:40]}”的配置项。用 config list 看全部类别。"
         page = hits[:20]
@@ -236,19 +235,23 @@ class ConfigCommandHandler:
             )
         return self._render_change(caller, result)
 
-    async def _history(self, caller: Caller, argument: str) -> str:
+    async def _history(self, argument: str) -> str:
         rows = await self._runtime_config.history(
-            key=self._spec(argument).key if argument else None,
-            actor_user_id=caller.actor.person_id,
-            limit=20,
+            key=self._spec(argument).key if argument else None, limit=20
         )
         if not rows:
             return "暂无配置修改记录。"
+
+        def value(state: object) -> str:
+            return shown(cast(dict[str, ConfigValue], state)["value"])
+
         return "\n".join(
-            (
-                f"{row.id}. {row.operation} {row.target_id} "
-                f"{'成功' if row.success else '失败'} "
-                f"{row.created_at:%Y-%m-%d %H:%M}"
+            f"{row.id}. {row.created_at:%Y-%m-%d %H:%M} {row.target_id}："
+            f"{value(row.before)} → {value(row.after)}"
+            + (
+                ""
+                if row.target_type == "config.global"
+                else f"（{SCOPES[ConfigScopeType(row.target_type[7:])]}）"
             )
             for row in rows
         )

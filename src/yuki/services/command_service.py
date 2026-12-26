@@ -34,6 +34,7 @@ from yuki.services.automation_commands import AutomationCommandHandler
 from yuki.services.commands.admin import AdminChatCommands
 from yuki.services.commands.conversation import ConversationCommands
 from yuki.services.commands.help import SELF_HELP
+from yuki.services.commands.identity import OWN_ERASURE
 from yuki.services.commands.lookup import Lookup
 from yuki.services.commands.memory import MemoryCommands
 from yuki.services.commands.models import ModelCommands
@@ -129,6 +130,14 @@ class CommandService:
         # The model's one management tool runs exactly the commands typed as /ai admin.
         self.management = ManagementTool(self._admin, self._control)
 
+    async def agreed_command(self, message: InboundMessage) -> CommandName | None:
+        """What a bare “确认 N” of the person who was asked runs, without a model."""
+        request = await self.management.requested(message)
+        if request is None:
+            return None
+        # Erasing one's own data is the existing command with its own conversation guards.
+        return CommandName.FORGETME if request[1] == OWN_ERASURE else CommandName.CONFIRM
+
     async def execute_direct_plugin(
         self, message: InboundMessage, identity: ConversationScope, match: DirectCommandMatch
     ) -> CommandExecution:
@@ -211,6 +220,8 @@ class CommandService:
             text = await self._plugin_commands.execute(
                 message=message, identity=identity, argument=argument, runtime=runtime
             )
+        elif command is CommandName.CONFIRM:
+            text = await self.management.confirmed(message, actor, principal)
         elif command is CommandName.ADMIN:
             text = await self._admin.execute(principal, actor, argument)
         else:

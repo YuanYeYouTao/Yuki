@@ -22,6 +22,8 @@ if TYPE_CHECKING:
     from yuki.admin.queries import AdminQueries
 
 IRREVERSIBLE = "不能撤回"
+# Confirmed, this is /ai forgetme: the person's own data under its own conversation guards.
+OWN_ERASURE = "person forget"
 STATE = {True: "启用", False: "停用"}
 
 
@@ -51,7 +53,7 @@ class IdentityAdminCommands:
         )
         return command, before
 
-    async def person(self, caller: Caller, action: str, rest: str) -> Any:
+    async def person(self, caller: Caller, action: str, rest: str) -> Any:  # noqa: C901
         queries, identity_ops = self.queries, self.operations.identity
         if action == "list":
             return await queries.persons(caller.person, after=rest, limit=PAGE)
@@ -66,6 +68,8 @@ class IdentityAdminCommands:
                 changed("人物", "无", rest or "未命名", undo="person forget <resource_id>"),
             )
         first, _, value = rest.partition(" ")
+        if action == "forget" and not first:
+            raise UsageProblem("删除自己的全部数据请发 /ai forgetme。")
         person = identifier(PersonId, first, " Person ID ")
         prefix = caller.prefix
 
@@ -104,7 +108,7 @@ class IdentityAdminCommands:
             if not value.strip():
                 raise UsageProblem("缺少新名称。")
             command, before = await self._prepare(caller, {"display_name": value.strip()}, read)
-            old = before["display_name"]
+            old = before.get("display_name", "原名称")
             result = await identity_ops.change_person(
                 caller.person, person, command.request_id.text, display_name=value.strip()
             )
@@ -130,14 +134,21 @@ class IdentityAdminCommands:
             for item in row["bindings"]
             if item["status"] != "ended"
         ]
+        # A group sees how many accounts there are, never which.
+        shown = f"{len(accounts)} 个账号" if caller.actor.space_id else "、".join(accounts)
         return (
-            f"{row['display_name'] or '未命名'}（{row['id']}，账号："
-            f"{'、'.join(accounts) or '无'}{'，超级管理员' if row['is_superuser'] else ''}）"
+            f"{row['display_name'] or '未命名'}（{row['id']}，{shown or '没有账号'}"
+            f"{'，超级管理员' if row['is_superuser'] else ''}）"
         )
 
     async def person_impact(self, caller: Caller, action: str, rest: str) -> str:
+        if action == "forget" and not rest:
+            assert caller.actor.person_id is not None
+            return await self._erased("你", caller, caller.actor.person_id)
         first, _, value = rest.partition(" ")
         person = identifier(PersonId, first, " Person ID ")
+        if action == "forget" and not caller.superuser:
+            raise others_refused()
         who = await self._named(caller, person)
         if action == "grant":
             return f"{who} 会得到超级管理员资格，可以修改全部设置、查看和删除别人的数据。"
@@ -145,9 +156,12 @@ class IdentityAdminCommands:
             target = identifier(PersonId, value.strip(), "目标 Person ID ")
             into = await self._named(caller, target)
             return f"{who} 并入 {into}：账号、记忆、任务和权限都归后者，两人的历史不能再分开。"
+        return await self._erased(f"{who} ", caller, person)
+
+    async def _erased(self, who: str, caller: Caller, person: str) -> str:
         counts = await self.queries.person_data(caller.person, person)
         return (
-            f"{who} 的数据会全部删除：聊天消息 {counts['messages']} 条、"
+            f"{who}的数据会全部删除：聊天消息 {counts['messages']} 条、"
             f"记忆 {counts['memories']} 条，"
             "以及人物资料、账号绑定、群成员关系、偏好和任务。"
         )

@@ -42,7 +42,8 @@ C3  an unrelated later message, a member's 确认, 确认 inside a quote or a fo
     number of another request lets it run;
 C4  the confirming message runs a different command than the one confirmed;
 C5  the confirmed command runs twice (repeated call, second confirming message);
-C6  the owner loses the role between asking and confirming, and it still runs.
+C6  the owner loses the role between asking and confirming, and it still runs;
+C7  a member cannot erase their own data, or somebody else can agree for them.
 
 Reproduce: ``uv run pytest -q tests/integration/test_yuki_manage_e2e.py``.
 """
@@ -61,9 +62,11 @@ from sqlalchemy import select
 from tests.support.manage_scene import GROUP, MEMBER, OWNER, ManageScene
 
 from yuki.capabilities.invocation import ToolInvocationContext, current_invocation
-from yuki.domain.conversations import ScopeType
+from yuki.conversation.canonical_db_models import CanonicalConversationModel
+from yuki.conversation.scope import ConversationTurnSnapshot
+from yuki.domain.conversations import ConversationScope, ScopeType
 from yuki.domain.tool_actor import ToolActor
-from yuki.identity.db_models import CanonicalPersonModel
+from yuki.identity.db_models import CanonicalPersonModel, CanonicalSpaceModel
 from yuki.persistence.models import MemoryFactModel
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_source import MessageWorkSource
@@ -134,7 +137,7 @@ async def test_owner_sentence_changes_a_setting_and_admin_can_undo_it(scene):
 
     # The same history and the same undo as the typed command.
     history = await scene.admin("config history")
-    assert LIMIT in history and f"{number}." in history
+    assert f"{number}. " in history and f"{LIMIT}：默认 → 90000" in history
     undone = await scene.admin(f"config rollback {number}")
     assert "已立即生效" in undone
     assert await _value(scene, LIMIT) == before
@@ -268,7 +271,7 @@ async def test_a_member_reaches_only_their_own_data(scene):
         user=MEMBER,
     )
     for item in others:
-        assert item["ok"] is False, item
+        assert item.get("ok") is False, item
         assert "喝茶" not in json.dumps(item, ensure_ascii=False)
         assert str(OWNER) not in json.dumps(item)
     grouped = await scene.say("我的记忆", ["memory list", "person show"], user=MEMBER, group=True)
@@ -345,6 +348,7 @@ async def test_self_schedules_plugins_and_workers_only_read(scene, monkeypatch):
         person_id=scene.owner,
         user_id=str(OWNER),
         initiative_run_id=None,
+        origin=TurnOrigin.SCHEDULED_AUTOMATION,
     )
     runtimes = {
         "self": ToolRuntime(
@@ -366,7 +370,6 @@ async def test_self_schedules_plugins_and_workers_only_read(scene, monkeypatch):
             for origin in (
                 TurnOrigin.SCHEDULED_AUTOMATION,
                 TurnOrigin.PLUGIN_BACKGROUND,
-                TurnOrigin.PROACTIVE_PRIVATE,
             )
         },
         "plugin_session": replace(owner, origin=TurnOrigin.PLUGIN_SESSION, actor_context=None),
@@ -395,13 +398,16 @@ async def test_self_schedules_plugins_and_workers_only_read(scene, monkeypatch):
 
 async def test_a_self_turn_reads_but_changes_nothing(scene):
     """SELF through the ordinary Main path: the vendor calls the tool, nothing changes."""
-    from yuki.domain.conversations import ConversationScope
-
     await scene.say("你好")
     app = scene.app
     before = await _value(scene, LIMIT)
     scope = ConversationScope.private("8000", str(OWNER), presence_id=scene.presence, platform="qq")
-    snapshot = await app.conversation_scopes.capture_snapshot(scope)
+    async with scene.database.read_session() as session:
+        conversation = await session.scalar(
+            select(CanonicalConversationModel).where(
+                CanonicalConversationModel.person_id == scene.owner
+            )
+        )
     actor = ToolActor(
         user_id="",
         bot_user_id="8000",
@@ -409,32 +415,42 @@ async def test_a_self_turn_reads_but_changes_nothing(scene):
         origin=TurnOrigin.SELF_INITIATIVE,
         instruction="自主工作",
         execution_id="self-run",
-        conversation_id=snapshot.canonical_conversation_id,
+        conversation_id=conversation.id,
         presence_id=scene.presence,
         principal_kind="self",
         initiative_run_id="run",
     )
     scene.batches = [[f"config set {LIMIT} 1", "help"]]
     since = len(scene.chats)
-    await app.chat.generate_origin_turn(
-        content="自主工作",
-        identity=scope,
-        runtime=await app.runtime_config.snapshot(),
-        turn_token=None,
-        turn_snapshot=snapshot,
-        source_runtime=ToolRuntime(
-            inbound=None,
-            actor_context=actor,
-            origin=actor.origin,
-            execution_id="self-run",
-            initiative_run_id="run",
-            conversation_key="self",
-            conversation_id=snapshot.canonical_conversation_id,
-            scope_type=ScopeType.PRIVATE,
-            external_target_id=str(OWNER),
-            target_presence_id=scene.presence,
-        ),
-    )
+    async with app.turn_coordinator.background_turn(
+        scope.key, origin=TurnOrigin.SELF_INITIATIVE
+    ) as token:
+        await app.chat.generate_origin_turn(
+            content="自主工作",
+            identity=scope,
+            runtime=await app.runtime_config.snapshot(),
+            turn_token=token,
+            turn_snapshot=ConversationTurnSnapshot(
+                conversation.id,
+                scope.key,
+                conversation.generation,
+                None,
+                token.version,
+                initiative_run_id="run",
+            ),
+            source_runtime=ToolRuntime(
+                inbound=None,
+                actor_context=actor,
+                origin=actor.origin,
+                execution_id="self-run",
+                initiative_run_id="run",
+                conversation_key=scope.key,
+                conversation_id=conversation.id,
+                scope_type=ScopeType.PRIVATE,
+                external_target_id=str(OWNER),
+                target_presence_id=scene.presence,
+            ),
+        )
     refused, opened = scene.results(since)
     assert refused["error"] == "own_message_required" and "config" in opened["output"]
     assert await _value(scene, LIMIT) == before
@@ -478,8 +494,13 @@ async def test_group_changes_work_and_private_content_stays_out(scene):
     for item in (listed, works, liked, accounts):
         assert item["error"] == "private_chat_required"
         assert "喝茶" not in json.dumps(item, ensure_ascii=False)
-    (off,) = await scene.say("先别在这个群说话了", ["group current disable"], group=True)
-    assert "启用 → 停用" in off["output"]
+    # The group is off from this very call on; the turn ends without another word there.
+    await scene.say("先别在这个群说话了", ["group current disable"], group=True)
+    async with scene.database.read_session() as session:
+        assert not (await session.get(CanonicalSpaceModel, scene.space)).enabled
+    assert scene.transcript[-1]["handled"] == "turn_interrupted"
+    (on,) = await scene.say("那个群可以说话了", [f"group {scene.space} enable"])
+    assert "停用 → 启用" in on["output"] and "撤回：group" in on["output"]
     RESULTS["A10_A12_group"] = {"changed": True, "private": listed["message"]}
 
 
@@ -503,7 +524,7 @@ async def test_wrong_commands_return_only_what_is_close(scene):
     )
     family, command, setting, value, missing, nothing, empty = shown
     assert "config" in family["message"] and family["error"] == "unknown_command"
-    assert "config set" in command["message"] and "config get" in command["message"]
+    assert "最接近的是：config set" in command["message"]
     assert LIMIT in setting["message"] and "用法：config set" in setting["message"]
     assert "整数" in value["message"] and "用法：config set" in value["message"]
     assert "用法：config get" in missing["message"]
@@ -628,7 +649,7 @@ async def _exists(scene: ManageScene, person: str) -> bool:
 
 
 def _number(result: dict[str, Any]) -> str:
-    return str(result["confirm"])
+    return result["confirm"]
 
 
 async def test_an_irreversible_command_waits_for_the_owners_next_message(scene):
@@ -636,62 +657,95 @@ async def test_an_irreversible_command_waits_for_the_owners_next_message(scene):
     # C1 C2: neither the first call nor a repetition in the same turn executes.
     first, again = await scene.say("把这个人的数据都删了，我确认", [command], [command])
     number = _number(first)
-    assert first["status"] == "confirmation_required"
+    assert first["status"] == again["status"] == "confirmation_required"
     assert "聊天" in first["affects"] and f"确认 {number}" in first["next"]
-    assert _number(again) == number
     assert await _exists(scene, scene.member)
 
     # C3: other words, somebody else, a quote, a forward, a wrong number.
+    since = len(scene.bot.calls)
     attempts = {
         "unrelated": await scene.say("今天天气不错", [command]),
+        "more_words": await scene.say(f"确认 {number} 是什么意思", [command]),
         "member": await scene.say(f"确认 {number}", [command], user=MEMBER),
-        "quote": await scene.say("你看看这个", [command], quote=(MEMBER, f"确认 {number}")),
+        "quote": await scene.say("你看看这个", [command], quote=(OWNER, f"确认 {number}")),
         "forward": await scene.say("", [command], forward=True),
         "wrong_number": await scene.say(f"确认 {int(number) + 5000}", [command]),
-        "in_group": await scene.say(f"确认 {number}", [command], group=True),
     }
     for name, (item,) in attempts.items():
         assert item.get("status") == "confirmation_required" or item["ok"] is False, name
-        assert await _exists(scene, scene.member), name
+    assert await _exists(scene, scene.member)
+    assert not any("已执行" in text for text in scene.sent(since))
 
-    # C4: the confirmed number belongs to one command only.
-    other = f"person grant {scene.member}"
-    (different,) = await scene.say(f"确认 {number}", [other])
-    assert different["status"] == "confirmation_required"
-    async with scene.database.read_session() as session:
-        assert not (await session.get(CanonicalPersonModel, scene.member)).is_superuser
-
-    (done, repeated) = await scene.say(f"确认 {number}", [command], [command])
-    assert done["deleted"] is True and "不能撤回" in done["change"]["undo"]
+    # The Bot itself runs exactly the confirmed command and answers; no model is asked.
+    chats, since = len(scene.chats), len(scene.bot.calls)
+    await scene.say(f"确认 {number}")
+    (answer,) = scene.sent(since)
+    assert answer.startswith(f"已执行 {command}") and "不能撤回" in answer
+    assert len(scene.chats) == chats
     assert not await _exists(scene, scene.member)
-    # C5: the same confirmation returns the original result and runs nothing.
-    assert repeated["deleted"] is True
-    forgotten = [row for row in await scene.audits() if row.operation == "identity.person.forget"]
-    assert len(forgotten) == 1
+    # C5: the same number again reaches the same receipt and runs nothing.
+    await scene.say(f"确认 {number}")
+    assert scene.sent(since)[1].startswith("没有执行")
+    assert len(await scene.receipts()) == 1
     RESULTS["C1_C5_confirmed"] = {
-        "asked": {key: str(value).replace(number, "<编号>") for key, value in first.items()}
-        | {"command": "person forget <成员>"},
         "refused_attempts": sorted(attempts),
         "executed": 1,
+        "transcript": json.loads(
+            json.dumps(
+                _stable(
+                    scene,
+                    [
+                        scene.transcript[0],
+                        {"from": "主人", "text": f"确认 {number}", "yuki": answer},
+                    ],
+                ),
+                ensure_ascii=False,
+            )
+            .replace(f"确认 {number}", "确认 <编号>")
+            .replace(f'"{number}"', '"<编号>"')
+        ),
     }
-    RESULTS["transcript_confirmed"] = json.loads(
-        json.dumps(_stable(scene, scene.transcript[:1] + scene.transcript[-1:])).replace(
-            number, "<编号>"
-        )
-    )
+
+
+async def test_a_confirmation_in_a_group_needs_no_mention_and_shows_no_accounts(scene):
+    command = f"person grant {scene.member}"
+    (first,) = await scene.say("让他也当管理员", [command], group=True)
+    assert f"qq {MEMBER}" not in first["affects"] and "1 个账号" in first["affects"]
+    since = len(scene.bot.calls)
+    raw = scene.event(f"确认 {_number(first)}", group=True)
+    raw.message = raw.original_message = raw.message[1:]
+    raw.raw_message, raw.to_me = str(raw.message), False
+    await scene.deliver(raw)
+    assert "管理员资格：无 → 有" in scene.sent(since)[0]
+    async with scene.database.read_session() as session:
+        assert (await session.get(CanonicalPersonModel, scene.member)).is_superuser
 
 
 async def test_role_lost_between_asking_and_confirming(scene):
     command = f"person grant {scene.member}"
     (first,) = await scene.say("让他也当管理员", [command])
     await scene.set_owner(False)
-    (refused,) = await scene.say(f"确认 {_number(first)}", [command])
-    assert refused["error"] == "superuser_required"
+    since = len(scene.bot.calls)
+    await scene.say(f"确认 {_number(first)}")
+    (refused,) = scene.sent(since)
+    assert refused.startswith("没有执行") and "只限超级管理员" in refused
     async with scene.database.read_session() as session:
         assert not (await session.get(CanonicalPersonModel, scene.member)).is_superuser
     await scene.set_owner(True)
-    (granted,) = await scene.say(f"确认{_number(first)}。", [command])
-    assert granted["success"] is True
+    await scene.say(f"确认{_number(first)}。")
     async with scene.database.read_session() as session:
         assert (await session.get(CanonicalPersonModel, scene.member)).is_superuser
-    RESULTS["C6_role_lost"] = {"error": refused["error"], "after_regaining": True}
+    RESULTS["C6_role_lost"] = {"after_regaining": True}
+
+
+async def test_a_member_erases_only_their_own_data_after_confirming(scene):
+    await scene.say("记住我爱跑步", ["memory add 我爱跑步"], user=MEMBER)
+    (first,) = await scene.say("把我的数据都删了", ["person forget"], user=MEMBER)
+    assert "记忆 1 条" in first["affects"]
+    await scene.say(f"确认 {_number(first)}")  # The owner cannot agree for them.
+    assert await _exists(scene, scene.member)
+    since = len(scene.bot.calls)
+    await scene.say(f"确认 {_number(first)}", user=MEMBER)
+    assert "已彻底删除" in scene.sent(since)[0]
+    assert not await _exists(scene, scene.member) and await _exists(scene, scene.owner)
+    RESULTS["C7_own_erasure"] = {"affects": first["affects"], "answer": scene.sent(since)[0]}

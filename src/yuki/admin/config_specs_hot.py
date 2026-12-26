@@ -87,6 +87,7 @@ def hot_config_specs() -> tuple[ConfigSpec, ...]:
             "context.compact_trigger_tokens",
             "自动 Compact 触发水位（tokens）",
             "聊天与 Work 共用的自动 Compact 触发水位；模型实际输入和联合窗口容量由 Profile 声明。",
+            aliases=("压缩阈值", "自动压缩"),
             value_type="integer",
             scopes=_GGU,
             getter=_field("context_compact_trigger_tokens"),

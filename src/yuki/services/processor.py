@@ -692,6 +692,10 @@ class MessageProcessor:
             commands_enabled=admitted.provider not in LOCAL_CLIENT_PLATFORMS,
             actor_is_superuser=is_superuser,
         )
+        if (decision.should_respond or decision.reason == "group_not_triggered") and (
+            agreed := await self._commands.agreed_command(message)
+        ) is not None:
+            decision = PolicyDecision(True, command=agreed, reason="confirmation")
         if decision.reason == "bot_message":
             await self._publish_turn_rejected(message, decision.reason)
             return ProcessResult(False, reason=decision.reason)
