@@ -862,7 +862,8 @@ class AgentToolService:
                             and write_failure_committed(exc) is not False
                         ):
                             return await self._database_failure(exc, name=name, runtime=runtime)
-                        detail = SOCIAL_ERROR_MESSAGES.get(
+                        # A file taken for ``send`` fails for the reasons any file does.
+                        detail = SOCIAL_ERROR_MESSAGES.get(str(exc)) or WORKSPACE_ERROR_DETAILS.get(
                             str(exc), "操作未执行；检查参数后再决定是否调用"
                         )
                         if name == "send" and str(exc) == "original_presence_unavailable":

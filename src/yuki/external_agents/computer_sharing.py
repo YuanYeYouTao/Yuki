@@ -1,9 +1,10 @@
 """Letting another Person use my computer, one ability at a time (owner decision of 2026-12-25).
 
 Access to a computer is its own grant: it is never derived from a grant of an agent that
-runs there, and never opens one. ``receive_files`` is the only ability so far: the other
-Person puts files into one folder of the computer and sees nothing on it. The grant is
-read again at every use; the owner's own switch on the computer comes before it.
+runs there, and never opens one. ``receive_files`` is the only level so far: the other
+Person puts files into one folder of the computer, takes files back out of it and sees
+nothing else on it. The grant is read again at every use; the owner's own switch on the
+computer comes before it.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
     from yuki.external_agents.service import ExternalAgentService
 
 RECEIVE_FILES = "receive_files"
+FETCH_FILES = "fetch_files"
 
 
 async def grant_state(session: AsyncSession, grant: ClientDeviceGrantModel) -> str:
@@ -65,8 +67,11 @@ class ComputerGrants:
         async with self.database.read_session() as session:
             return await session.get(ClientDeviceGrantModel, identity) is not None
 
-    async def device(self, grant_id: str, actor: str, access: str) -> str:
-        """The computer behind an active grant of this ability to this Person."""
+    async def device(self, grant_id: str, actor: str, access: str, *, closing: bool = False) -> str:
+        """The computer behind an active grant of this access to this Person.
+
+        ``closing`` only lets the computer put away a file it opened under the grant.
+        """
         async with self.database.read_session() as session:
             grant = await session.get(ClientDeviceGrantModel, grant_id)
             if (
@@ -76,7 +81,7 @@ class ComputerGrants:
             ):
                 raise ClientError("not_found")
             state = await grant_state(session, grant)
-            if state != "active":
+            if state != "active" and not closing:
                 raise WorkspaceError(f"computer_access_{state}")
             return grant.device_id
 
@@ -111,7 +116,7 @@ class ComputerGrants:
                         "device": grant.id,
                         "shared_name": grant.label,
                         "provider": await person_name(session, grant.owner_person_id),
-                        "allowed": [grant.access],
+                        "allowed": [RECEIVE_FILES, FETCH_FILES],
                         "state": state,
                         "online": state == "active"
                         and self.service.connections.online(grant.device_id),

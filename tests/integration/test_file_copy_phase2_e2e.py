@@ -272,14 +272,12 @@ async def test_copy_into_yuki_environment_from_artifact_and_computer(bridge, tmp
                 # E2. The Manager restarts mid-transfer: the durable receipt is unknown.
                 gate, reached = asyncio.Event(), asyncio.Event()
 
-                async def hold_second_part(device, actor, action, arguments, *, identity):
+                async def hold_second_part(device, actor, action, arguments, **kwargs):
                     if action == "read" and arguments["offset"] > 0 and not gate.is_set():
                         reached.set()
                         await gate.wait()
                         raise WorkspaceError("device_file_read_unavailable")
-                    return await original_request(
-                        device, actor, action, arguments, identity=identity
-                    )
+                    return await original_request(device, actor, action, arguments, **kwargs)
 
                 monkeypatch.setattr(devices, "file_request", hold_second_part)
                 in_flight = asyncio.create_task(
@@ -418,13 +416,11 @@ async def test_copy_into_yuki_environment_from_artifact_and_computer(bridge, tmp
                 changing.write_bytes(large)
                 changed = {"done": False}
 
-                async def change_source(device, actor, action, arguments, *, identity):
+                async def change_source(device, actor, action, arguments, **kwargs):
                     if action == "read" and arguments["offset"] > 0 and not changed["done"]:
                         changed["done"] = True
                         changing.write_bytes(b"rewritten during transfer")
-                    return await original_request(
-                        device, actor, action, arguments, identity=identity
-                    )
+                    return await original_request(device, actor, action, arguments, **kwargs)
 
                 monkeypatch.setattr(devices, "file_request", change_source)
                 with pytest.raises(WorkspaceError) as moved:
@@ -560,13 +556,11 @@ async def test_copy_into_yuki_environment_from_artifact_and_computer(bridge, tmp
                 # saw the request: the same request reads and writes once.
                 stat_started = asyncio.Event()
 
-                async def stall_stat(device, actor, action, arguments, *, identity):
+                async def stall_stat(device, actor, action, arguments, **kwargs):
                     if action == "stat":
                         stat_started.set()
                         await asyncio.Event().wait()
-                    return await original_request(
-                        device, actor, action, arguments, identity=identity
-                    )
+                    return await original_request(device, actor, action, arguments, **kwargs)
 
                 monkeypatch.setattr(devices, "file_request", stall_stat)
                 interrupted = asyncio.create_task(

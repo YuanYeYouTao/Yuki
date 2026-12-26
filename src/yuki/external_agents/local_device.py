@@ -19,7 +19,7 @@ from sqlalchemy import func, select, update
 
 from yuki.client_api.db_models import ClientDeviceModel
 from yuki.client_api.errors import ClientError
-from yuki.external_agents.computer_sharing import RECEIVE_FILES, ComputerGrants
+from yuki.external_agents.computer_sharing import FETCH_FILES, RECEIVE_FILES, ComputerGrants
 from yuki.external_agents.transport import DeviceOffline
 from yuki.identity.credentials import require_person
 from yuki.identity.person_identity import person_family_condition, same_person_id
@@ -33,8 +33,6 @@ if TYPE_CHECKING:
 
 
 FIRST_RESULT_SECONDS = 4.5
-# File commands to the computer of someone who lets this Person put files on it.
-_RECEIVING = frozenset({"receive", "received"})
 # What the exec answer itself established; the first read reports later facts only.
 ADMISSION = ("run_id", "request_id", "admitted", "shell", "cwd")
 # The connected computer's own answers that it has no such process, now or later.
@@ -62,13 +60,15 @@ class LocalDeviceService:
         await self.authorize(device_id, actor)
         return self.agents.connections.get(device_id)
 
-    async def receiver(self, grant_id: str, actor: str) -> DeviceConnection:
-        """The computer of someone who lets this Person put files on it."""
+    async def granted(
+        self, grant_id: str, actor: str, ability: str, *, closing: bool = False
+    ) -> DeviceConnection:
+        """The computer of someone who lets this Person exchange files with it."""
         grants = ComputerGrants(self.agents)
         connection = self.agents.connections.get(
-            await grants.device(grant_id, actor, RECEIVE_FILES)
+            await grants.device(grant_id, actor, RECEIVE_FILES, closing=closing)
         )
-        if not connection.device_capabilities.get(RECEIVE_FILES):
+        if not connection.device_capabilities.get(ability):
             raise WorkspaceError("connector_outdated")
         return connection
 
@@ -100,6 +100,7 @@ class LocalDeviceService:
                 "tty",
                 "interrupt_supported",
                 RECEIVE_FILES,
+                FETCH_FILES,
                 "computer",
             )
             if key in result
@@ -652,16 +653,17 @@ class LocalDeviceService:
         arguments: dict[str, Any],
         *,
         identity: str,
+        ability: str | None = None,
     ) -> dict[str, Any]:
         """One file command on the person's own computer.
 
-        Receiving goes to the computer a grant names, and is all a grant can send.
+        With ``ability``, on the computer of someone whose grant the ``device_id`` names.
         """
         try:
             connection = await (
-                self.receiver(device_id, actor)
-                if action in _RECEIVING
-                else self.connection(device_id, actor)
+                self.connection(device_id, actor)
+                if ability is None
+                else self.granted(device_id, actor, ability, closing=action == "release")
             )
             result = await connection.request(
                 {
@@ -673,8 +675,8 @@ class LocalDeviceService:
                 }
             )
         except (DeviceOffline, OSError):
-            if action in _RECEIVING:
-                # Copying again is safe: nothing that arrived there is ever replaced.
+            if ability is not None:
+                # Copying again is safe: nothing that arrived is ever replaced.
                 raise WorkspaceError("device_offline") from None
             if action not in {"write", "get"}:
                 raise WorkspaceError("device_file_read_unavailable") from None
@@ -691,7 +693,7 @@ class LocalDeviceService:
             error = result["error"]
             raise WorkspaceError(str(error.get("code") if isinstance(error, dict) else error))
         if result.get("status") == "unknown":
-            if action not in {"write", "get", *_RECEIVING}:
+            if action not in {"write", "get", "receive", "received"}:
                 raise WorkspaceError("device_file_read_unavailable")
             return {**result, "pending": True, "uncertain": True}
         return result
@@ -708,14 +710,17 @@ class LocalDeviceService:
         """One selected file version: its stat and a reader of its original parts.
 
         The reader returns ``wanted`` bytes, fewer only at the end of the selection;
-        the receiver checks the whole file against the stat's sha256.
+        the receiver checks the whole file against the stat's sha256. Someone else's
+        computer opens only a file of its one shared folder.
         """
+        ability = FETCH_FILES if await ComputerGrants(self.agents).exists(device_id) else None
         metadata = await self.file_request(
             device_id,
             actor,
-            "stat",
+            "stat" if ability is None else "fetch",
             {"path": path},
             identity=f"{request_id}:stat",
+            ability=ability,
         )
         transfer_id = metadata["transfer_id"]
         buffered = bytearray()
@@ -730,6 +735,7 @@ class LocalDeviceService:
                     "read",
                     {"transfer_id": transfer_id, "version": metadata["version"], "offset": offset},
                     identity=f"{request_id}:read:{offset}",
+                    ability=ability,
                 )
                 data = base64.b64decode(part["data_base64"], validate=True)
                 buffered.extend(data)
@@ -757,6 +763,7 @@ class LocalDeviceService:
                     "release",
                     {"transfer_id": transfer_id},
                     identity=f"{request_id}:release",
+                    ability=ability,
                 )
             except (ConnectionError, OSError, WorkspaceError) as exc:
                 logging.getLogger(__name__).warning(
@@ -840,6 +847,7 @@ class LocalDeviceService:
                     "sha256": sha256,
                 },
                 identity=f"{request_id}:write:{offset}",
+                ability=RECEIVE_FILES if granted else None,
             )
             offset += len(data)
             # The Connector folds an earlier part's receipt into its journal state,
@@ -862,6 +870,7 @@ class LocalDeviceService:
             "received" if granted else "get",
             {"transfer_id": request_id, "path": destination},
             identity=f"{request_id}:get:{uuid4()}",
+            ability=RECEIVE_FILES if granted else None,
         )
         # A part of a received file goes on in its own folder; a part of an ordinary copy
         # may stand in for a file the person has there, so it is reported instead.

@@ -214,3 +214,62 @@ async def test_received_files_only_land_in_this_computers_own_folder(
     everything = [path for path in (tmp_path / "home").rglob("*") if path.is_file()]
     assert sorted(everything) == arrived
     await files.close()
+
+
+async def test_files_are_only_given_out_of_this_computers_own_folder(
+    transfers, tmp_path, monkeypatch
+):
+    """Someone else's path never opens a file elsewhere on this computer.
+
+    Failure cases: an absolute path, ``..``, ``~``, a folder whose name only begins the same
+    or a link leads outside; the refusal differs when the file outside does not exist; a
+    path an agent reports from inside is refused; the bytes differ or the file stays open.
+    """
+    home = tmp_path / "home"
+    folder = home / "Yuki-Received"
+    (folder / "sub").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    files, _ = transfers
+    content = b"x" * CHUNK_BYTES + "最后一段".encode()
+    (folder / "sub" / "成图.png").write_bytes(content)
+    (home / "secret.txt").write_text("private")
+    (home / "Yuki-Received-old").mkdir()
+    (home / "Yuki-Received-old" / "old.txt").write_text("private")
+    outside = [
+        str(home / "secret.txt"),
+        str(home / "missing.txt"),
+        "../secret.txt",
+        "~/secret.txt",
+        str(home / "Yuki-Received-old" / "old.txt"),
+    ]
+    if os.name == "posix":
+        (folder / "link.txt").symlink_to(home / "secret.txt")
+        outside.append("link.txt")
+    for index, path in enumerate(outside):
+        with pytest.raises(DriverError) as refused:
+            await files.execute({**command("fetch", {"path": path}), "id": f"outside-{index}"})
+        assert refused.value.code == "outside_received_folder", path
+    with pytest.raises(DriverError) as missing:
+        await files.execute({**command("fetch", {"path": "missing.png"}), "id": "missing"})
+    assert missing.value.code == "file_open_failed"
+
+    inside = ("sub/成图.png", "~/Yuki-Received/sub/成图.png", str(folder / "sub" / "成图.png"))
+    for index, path in enumerate(inside):
+        opened = await files.execute({**command("fetch", {"path": path}), "id": f"inside-{index}"})
+        got = b""
+        while len(got) < opened["size"]:
+            part = await files.execute(
+                command(
+                    "read",
+                    {
+                        "transfer_id": opened["transfer_id"],
+                        "version": opened["version"],
+                        "offset": len(got),
+                    },
+                )
+            )
+            got += base64.b64decode(part["data_base64"])
+        assert got == content and opened["name"] == "成图.png"
+        await files.execute(command("release", {"transfer_id": opened["transfer_id"]}))
+    assert [task for task in files.sources.values() if task.exception() is None] == []
