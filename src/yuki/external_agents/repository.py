@@ -140,6 +140,12 @@ async def _retirement_current(
     return current is not None
 
 
+def original_use(row: AgentOperationModel) -> GrantUse | None:
+    """The grant an original operation went through; ending it goes through the same one."""
+    grant = json.loads(row.source_json).get("grant_id")
+    return GrantUse(grant, row.work_id) if isinstance(grant, str) else None
+
+
 class AgentRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -195,9 +201,9 @@ class AgentRepository:
 
     async def operation_instance(self, row: AgentOperationModel) -> AgentInstanceModel:
         """The instance an original operation ran on, for maintenance of that operation."""
-        grant = json.loads(row.source_json).get("grant_id")
-        use = GrantUse(grant, row.work_id) if isinstance(grant, str) else None
-        return await self.instance(row.instance_id, row.actor_person_id, use, new_input=False)
+        return await self.instance(
+            row.instance_id, row.actor_person_id, original_use(row), new_input=False
+        )
 
     async def catalog(
         self, actor: str
@@ -674,7 +680,12 @@ class AgentRepository:
         )
         async with self.database.immediate_session() as session:
             instance = await self.authorize(
-                session, instance_id, actor, use, new_input=action in NEW_INPUT
+                session,
+                instance_id,
+                actor,
+                use,
+                # A release only denies what its session still asks: it ends, it adds nothing.
+                new_input=action in NEW_INPUT and "release_operation_id" not in source,
             )
             existing = await session.get(AgentOperationModel, identity)
             if existing is not None:
