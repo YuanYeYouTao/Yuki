@@ -12,6 +12,9 @@ R2  Somebody without an account on that platform can no longer be reached at all
 R3  A person whose route is paused is written to after all.
 R4  An entry the caller chose, or an answer in the person's own chat, moves elsewhere.
 R5  A task from the personal App stops at the App instead of the person's chat platform.
+R6  Yuki has two accounts on the task's platform, the person's route names one, and the send
+    leaves through the task's (``test_social_illustration_recovery.py``, ``…independent_of_
+    its_actual_private_target``; found by CI after the first version).
 
 The artifact ``test-results/private-send-platform/result.json`` is byte-identical for
 identical input.

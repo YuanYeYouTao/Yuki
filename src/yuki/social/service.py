@@ -688,7 +688,7 @@ class SocialService:
         )
 
     async def route(self, target: SocialTarget, near: str | None = None) -> ResolvedSend:
-        """A person is written to on ``near``'s platform first, then on their default route."""
+        """A person's default route, or their account on ``near``'s platform when it is another."""
         # PresenceRouter may provision a missing route; explicit social operations must not.
         async with self.database.read_session() as session:
             model = PersonActiveRouteModel if target.kind == "person" else SpaceActiveRouteModel
@@ -698,7 +698,14 @@ class SocialService:
             )
             if route is None or route.paused:
                 raise SocialError("route_paused")
-        if target.kind == "person" and near is not None and near != route.presence_id:
+            platforms = set(
+                await session.scalars(
+                    select(PresenceModel.platform).where(
+                        PresenceModel.id.in_((near, route.presence_id))
+                    )
+                )
+            )
+        if target.kind == "person" and near is not None and len(platforms) > 1:
             beside = await self.router.resolve_send_beside(str(target.id), near)
             if beside is not None:
                 return beside
