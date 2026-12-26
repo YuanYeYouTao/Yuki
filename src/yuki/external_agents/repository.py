@@ -66,6 +66,28 @@ def encode(value: Any) -> str:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
 
 
+def without_file_copies(event: dict[str, Any]) -> dict[str, Any]:
+    """The fact to keep of an edit: what changed, without the whole file before and after.
+
+    ACP sends both full texts for display next to the tool's own input, which holds the
+    edit. An agent that names no input leaves them as the only record: those stay.
+    """
+    payload = event.get("payload")
+    native = payload.get("native") if isinstance(payload, dict) else None
+    content = native.get("content") if isinstance(native, dict) else None
+    if not isinstance(payload, dict) or not isinstance(native, dict) or not native.get("rawInput"):
+        return event
+    if not isinstance(content, list):
+        return event
+    kept = [
+        {key: value for key, value in block.items() if key not in {"oldText", "newText"}}
+        if isinstance(block, dict) and block.get("type") == "diff"
+        else block
+        for block in content
+    ]
+    return {**event, "payload": {**payload, "native": {**native, "content": kept}}}
+
+
 def instance_key(device_id: str, local_id: str) -> str:
     return str(uuid5(UUID(device_id), f"agent:{local_id}"))
 
@@ -1083,6 +1105,7 @@ class AgentRepository:
         """Commit native facts. ``held``: operations whose native owner the device's
         current connection states it holds (none without a connection)."""
         await self._followups(device_id, events)
+        events = [without_file_copies(event) for event in events]
         # Decode/serialize before taking the writer. No model, native RPC or network under it.
         prepared: list[tuple[dict[str, Any], str, str, Any, Any, bool]] = []
         for event in events:
@@ -1205,7 +1228,9 @@ class AgentRepository:
                             and original[2] is None
                             and original[0] == original_wire
                         )
-                        if original[0] != payload_json and not same_legacy_fact:
+                        # Or a row that still holds the copies of the file.
+                        kept = encode(without_file_copies(json.loads(original[0])))
+                        if kept != payload_json and not same_legacy_fact:
                             raise ValueError("external_agent_event_conflict")
                         continue
                     if operation is None:
