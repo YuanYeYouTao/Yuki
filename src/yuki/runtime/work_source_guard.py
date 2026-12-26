@@ -23,6 +23,7 @@ from yuki.persistence.event_repository import ConversationReadVersion
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.work_repository import WorkConflict
 from yuki.runtime.work_schema_v1 import inputs, moves
+from yuki.runtime.work_wait import cites_answer
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -107,8 +108,21 @@ class WorkSourceGuard:
         }
 
     @staticmethod
-    def _accepted_cross_query(work_id: str, actor: str, cross_ids: Set[int]) -> Any:
-        return (
+    def _accepted_cross_query(work_id: str, actor: str | None, cross_ids: Set[int]) -> Any:
+        answered = (
+            select(ChatEventModel.id)
+            .join(
+                CanonicalConversationModel,
+                CanonicalConversationModel.id == ChatEventModel.canonical_conversation_id,
+            )
+            .where(
+                ChatEventModel.id.in_(cross_ids),
+                ChatEventModel.id > CanonicalConversationModel.starts_after_event_id,
+                ChatEventModel.suppression_status == "keeper",
+                cites_answer(work_id, ChatEventModel.id),
+            )
+        )
+        return answered.union(
             select(ChatEventModel.id)
             .join(inputs, inputs.c.event_id == ChatEventModel.id)
             .join(
@@ -187,7 +201,6 @@ class WorkSourceGuard:
             )
         if (
             privacy != verified.privacy
-            or not actor_person_id
             or set(
                 await session.scalars(
                     self._accepted_cross_query(work_id, actor_person_id, verified.cross_ids)
@@ -331,11 +344,8 @@ class WorkSourceGuard:
                     if cross_ids:
                         if control is None or control.current is None:
                             return False
-                        actor = control.source.actor_person_id
-                        if not actor:
-                            return False
                         accepted_query = self._accepted_cross_query(
-                            control.current["id"], actor, cross_ids
+                            control.current["id"], control.source.actor_person_id, cross_ids
                         )
                         accepted = set(await session.scalars(accepted_query))
                         if accepted != cross_ids:

@@ -102,7 +102,8 @@ def social_tool_definitions() -> tuple[ChatTool, ...]:
                     "binding_id",
                     description=(
                         "省略为当前会话；person_id/space_id 回复当前对象时沿当前会话，"
-                        "否则走默认主动路由；App/ACP 的 person_id 需另选入口。"
+                        "否则先走当前平台，对方在这个平台没有账号才走默认主动路由；"
+                        "App/ACP 的 person_id 需另选入口。"
                         "指定平台先 find_contacts，再给 conversation_id 或 binding_id"
                     ),
                 ),

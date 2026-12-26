@@ -271,6 +271,9 @@ async def manage_work(
                         ),
                     )
                 )
+                from yuki.external_agents.delegation import unconfirmed_stop
+
+                stop = await unconfirmed_stop(session, identity)
                 await deliver_notices(
                     session,
                     [
@@ -287,6 +290,7 @@ async def manage_work(
                                             "child_id": identity,
                                             "state": state,
                                             "reason": stopped_reason,
+                                            **({"stop": stop} if stop is not None else {}),
                                         }
                                     )
                                 }

@@ -276,8 +276,9 @@ generation、FrozenFragments 或 Main session；平台离线、旧路由与上�
 分页、搜索及原回执的细节见[聊天记录读取](chat-history.md)。
 
 send 的 `target` 只给一个内部 ID：person_id、space_id，或用 conversation_id／binding_id 明确入口。
-从群里发往 person_id 使用人物默认主动路由；在该人物的普通私聊里给同一 person_id，
-则沿当前私聊入口回复。默认路由暂停不代表该人物所有入口不可用；指定平台先用
+从群里或别人的会话发往 person_id 时，人物默认主动路由就在当前会话的平台上，照用它。它在别的平台时，
+先用当前会话的 Yuki 账号发给对方在这个平台的账号，没有唯一可用的才用默认主动路由（App/ACP 是个人入口，不按它选平台）。在该人物的普通私聊里给同一 person_id，
+则沿当前私聊入口回复。默认路由不存在或已暂停时两种都不发送，但不代表该人物所有入口不可用；指定平台先用
 find_contacts 查找实际 Conversation／Binding，再明确选择，不由发送失败自动换平台补发。
 从 App/ACP 只给 person_id 时返回原 binding_required 与可选绑定；
 省略目标时仍回复当前个人 Conversation。显式选择不修改主动路由，沿原 Provider 能力与发送权限，
