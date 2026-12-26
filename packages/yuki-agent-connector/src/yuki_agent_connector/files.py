@@ -7,6 +7,7 @@ import base64
 import hashlib
 import os
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from io import BufferedReader
 from pathlib import Path
@@ -16,7 +17,7 @@ from .drivers import DriverError
 from .journal import Journal
 
 CHUNK_BYTES = 65536
-# Where files from people this computer's owner lets send them arrive, under the home folder.
+# The one folder open to people this computer's owner lets send or take files, under home.
 RECEIVED_FOLDER = "Yuki-Received"
 
 
@@ -42,8 +43,10 @@ class FileTransfers:
         self.writers: dict[str, asyncio.Lock] = {}
 
     @staticmethod
-    def _open(requested_path: str, transfer_id: str) -> FileSource:
-        path = Path(requested_path).expanduser()
+    def _open(
+        requested_path: str, transfer_id: str, place: Callable[[str, str], Path]
+    ) -> FileSource:
+        path = place(transfer_id, requested_path)
         try:
             stream = path.open("rb")
         except OSError as error:
@@ -94,11 +97,12 @@ class FileTransfers:
                     )
             result = self.journal.operation(args["transfer_id"])
             return result
-        if action == "stat":
+        if action in {"stat", "fetch"}:
             transfer_id = command["id"]
             if transfer_id not in self.sources:
+                opened_at = self._given if action == "fetch" else self._chosen
                 self.sources[transfer_id] = asyncio.create_task(
-                    asyncio.to_thread(self._open, args["path"], transfer_id)
+                    asyncio.to_thread(self._open, args["path"], transfer_id, opened_at)
                 )
             source = await asyncio.shield(self.sources[transfer_id])
             if args["path"] != source.requested_path:
@@ -191,6 +195,17 @@ class FileTransfers:
     @staticmethod
     def _chosen(_transfer_id: str, path: str) -> Path:
         return Path(path).expanduser()
+
+    @staticmethod
+    def _given(_transfer_id: str, path: str) -> Path:
+        """Another person's path: only a file of the one folder, with links followed."""
+        folder = Path.home() / RECEIVED_FOLDER
+        asked = (folder / Path(path).expanduser()).resolve()
+        if not asked.is_relative_to(folder.resolve()):
+            raise DriverError(
+                "outside_received_folder", f"Only files in {RECEIVED_FOLDER} can be taken"
+            )
+        return asked
 
     @staticmethod
     def _received(transfer_id: str, name: str) -> Path:

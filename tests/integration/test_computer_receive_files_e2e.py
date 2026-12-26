@@ -288,7 +288,7 @@ async def test_only_the_owner_grants_and_revokes(scene):
             ["access", "created_at", "id", "label", "provider", "revoked_at", "state"]
         ],
         "grantee_sees_computers": [],
-        "revision": 20,
+        "revision": 21,
     }
 
 
@@ -306,10 +306,10 @@ async def test_files_arrive_in_the_one_folder_and_only_there(scene, tmp_path, mo
         devices = scene.bridge.service.local_devices
         send = devices.file_request
 
-        async def cut(device, actor, action, arguments, *, identity):
+        async def cut(device, actor, action, arguments, **kwargs):
             if arguments.get("offset"):
                 raise WorkspaceError("device_offline")
-            return await send(device, actor, action, arguments, identity=identity)
+            return await send(device, actor, action, arguments, **kwargs)
 
         monkeypatch.setattr(devices, "file_request", cut)
         half = await scene.copy("B", grant, "半截.zip", key="cut")
@@ -461,8 +461,10 @@ async def test_the_grant_opens_nothing_else(scene, tmp_path, monkeypatch):
         "files": left,
     }
     assert set(facts["read_and_run"]) == {"grant", "device"}
+    # The grant names the computer; reading its files was never granted.
+    copies = {name: results.pop("copy") for name, results in facts["read_and_run"].items()}
+    assert copies == {"grant": "computer_access_not_granted", "device": "device_not_found"}
     for results in facts["read_and_run"].values():
-        assert results.pop("copy") == "device_not_found"
         assert set(results.values()) <= {"not_found", "unauthenticated"}, results
     assert facts["someone_else"] == facts["with_the_owner_device_id"] == "device_not_found"
     assert facts["files"] == ["secret.txt"]
@@ -531,7 +533,7 @@ async def test_revocation_the_owner_switch_and_offline(scene, tmp_path, monkeypa
         "parts_after_revocation": 0,
         "running": "computer_access_revoked",
         "new": "computer_access_revoked",
-        "new_message": "电脑主人已撤销收文件的授权，本次没有传完，不要重试",
+        "new_message": "电脑主人已撤销这项授权，本次没有传完，不要重试",
         "owner_still_copies": "succeeded",
         "complete_files": ["own.zip"],
         "granted_again": [True, "succeeded"],
@@ -554,7 +556,7 @@ async def test_a_connector_without_this_ability_gets_nothing(scene):
     }
     assert facts == {
         "error": "connector_outdated",
-        "message": "这台电脑的连接器版本过旧，还不能收别人的文件，本次没有传；"
+        "message": "这台电脑的连接器版本过旧，还做不到这一项，本次没有传；"
         "请电脑主人在 Yuki 桌面端「設定 › 這台電腦」更新连接器",
         "file_commands": [],
     }

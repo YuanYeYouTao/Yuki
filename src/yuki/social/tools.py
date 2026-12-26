@@ -67,7 +67,10 @@ def social_tool_definitions() -> tuple[ChatTool, ...]:
                             ),
                         },
                         "artifact_id": {"type": "string", "description": "已有文件快照 ID"},
-                        "device": {"type": "string", "description": "path 所在的本人电脑"},
+                        "device": {
+                            "type": "string",
+                            "description": "path 所在的电脑，同 copy_file 的 device",
+                        },
                         "name": {"type": "string", "description": "送达时的文件名"},
                     },
                     "minProperties": 1,

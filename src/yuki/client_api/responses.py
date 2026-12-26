@@ -518,7 +518,7 @@ class ComputerAccessBase(PublicProjection):
     id: str
     label: str
     # What the grantee may do there; one grant opens one ability.
-    access: Literal["receive_files"]
+    access: Literal["receive_files", "fetch_files"]
     state: Literal["active", "revoked", "device_revoked"]
     created_at: str
     revoked_at: str | None

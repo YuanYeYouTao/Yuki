@@ -70,7 +70,8 @@ def subagent_tools() -> tuple[ChatTool, ...]:
                         **strings,
                         "description": "相关文件的路径。别的电脑上的编码 Agent 读不到你的 "
                         "/workspace 和 /inputs：先用 copy_file 的 to_device 把文件放到它所在的"
-                        "电脑，再写返回的 path",
+                        "电脑，再写返回的 path。要从别人的电脑拿回成品（如图片），让它存进"
+                        "那台电脑主目录的 Yuki-Received 并报告路径，再用 copy_file 的 device 取",
                     },
                     "executor": {
                         "type": "object",

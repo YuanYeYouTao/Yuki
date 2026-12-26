@@ -45,6 +45,7 @@ from yuki.sandbox.client import SandboxClient
 from yuki.sandbox.persistent import PersistentManager
 from yuki.services.agent_tools import AgentToolService, ToolRuntime
 from yuki.services.image_preprocessor import ImagePreprocessor
+from yuki.social.tools import social_tool_definitions
 from yuki.workspace.inspect import WorkspaceInspector
 from yuki.workspace.service import WorkspaceService
 from yuki.workspace.store import WorkspaceError
@@ -155,7 +156,7 @@ async def cached_attachment(bridge, cache: Path, data: bytes):
             await media.close()
 
 
-def direct_tools(bridge, workspace, person=None, user_id="10001"):
+def direct_tools(bridge, workspace, person=None, user_id="10001", *, tool=TOOL, **chat):
     settings = make_settings(bridge.database.url)
     tools = AgentToolService(
         settings=settings,
@@ -164,6 +165,8 @@ def direct_tools(bridge, workspace, person=None, user_id="10001"):
         **tool_dependencies(bridge.database, settings),
     )
     tools.workspace_service = workspace
+    tools.social_service = bridge.env.service
+    tools.social_service.workspace_service = workspace
     runtime = ToolRuntime(
         inbound=InboundMessage(
             "file-copy-trigger",
@@ -174,22 +177,23 @@ def direct_tools(bridge, workspace, person=None, user_id="10001"):
             "copy the file",
             bot_user_id="80001",
             person_id=person or bridge.env.person,
+            **chat,
         ),
         execution_id="file-copy-execution",
-        conversation_id="file-copy-conversation",
         target_presence_id="presence-test",
+        conversation_id="file-copy-conversation",
     )
     validator = JsonSchemaCapabilityValidator()
-    validator.admit_tools(workspace_tools())
+    validator.admit_tools((*workspace_tools(), *social_tool_definitions()))
     schema = validator.freeze()
 
     async def call(arguments, request_id):
         encoded = json.dumps(arguments, ensure_ascii=False)
-        admitted = schema.validate(TOOL, encoded)
+        admitted = schema.validate(tool, encoded)
         assert admitted.ok, admitted
         token = current_invocation.set(ToolInvocationContext(runtime, request_id))
         try:
-            result = await tools.execute(TOOL, encoded, runtime)
+            result = await tools.execute(tool, encoded, runtime)
         finally:
             current_invocation.reset(token)
         return {
@@ -487,7 +491,7 @@ async def test_file_copy_to_actual_connector(bridge, tmp_path, monkeypatch):
                     await reconnect.wait()
                     return await original_connect(*args, **kwargs)
 
-                async def cut_before_final(device, actor, action, arguments, *, identity):
+                async def cut_before_final(device, actor, action, arguments, **kwargs):
                     if action == "write" and arguments["final"] and not cut["done"]:
                         cut["done"] = True
                         monkeypatch.setattr(bridge.service, "connect", gated_connect)
@@ -497,13 +501,11 @@ async def test_file_copy_to_actual_connector(bridge, tmp_path, monkeypatch):
                                 await asyncio.sleep(0.01)
                         try:
                             return await original_request(
-                                device, actor, action, arguments, identity=identity
+                                device, actor, action, arguments, **kwargs
                             )
                         finally:
                             reconnect.set()
-                    return await original_request(
-                        device, actor, action, arguments, identity=identity
-                    )
+                    return await original_request(device, actor, action, arguments, **kwargs)
 
                 monkeypatch.setattr(devices, "file_request", cut_before_final)
                 arguments = {
@@ -536,10 +538,8 @@ async def test_file_copy_to_actual_connector(bridge, tmp_path, monkeypatch):
                 lost_target = device_root / "lost-final-ack.bin"
                 lost = {"done": False}
 
-                async def lose_final_ack(device, actor, action, arguments, *, identity):
-                    result = await original_request(
-                        device, actor, action, arguments, identity=identity
-                    )
+                async def lose_final_ack(device, actor, action, arguments, **kwargs):
+                    result = await original_request(device, actor, action, arguments, **kwargs)
                     if action == "write" and arguments["final"] and not lost["done"]:
                         lost["done"] = True
                         return {
@@ -547,7 +547,7 @@ async def test_file_copy_to_actual_connector(bridge, tmp_path, monkeypatch):
                             "pending": True,
                             "uncertain": True,
                             "error": "device_file_write_not_confirmed",
-                            "request_id": identity,
+                            "request_id": kwargs["identity"],
                             "transfer_id": arguments["transfer_id"],
                             "path": arguments["path"],
                         }
@@ -614,15 +614,13 @@ async def test_file_copy_to_actual_connector(bridge, tmp_path, monkeypatch):
                 changing = device_root / "changing.bin"
                 changed = {"done": False}
 
-                async def change_source(device, actor, action, arguments, *, identity):
+                async def change_source(device, actor, action, arguments, **kwargs):
                     if action == "write" and arguments["offset"] > 0 and not changed["done"]:
                         changed["done"] = True
                         (manager.files.root / "src" / "one-mib-plus-one.bin").write_bytes(
                             b"rewritten during transfer"
                         )
-                    return await original_request(
-                        device, actor, action, arguments, identity=identity
-                    )
+                    return await original_request(device, actor, action, arguments, **kwargs)
 
                 monkeypatch.setattr(devices, "file_request", change_source)
                 changing_result = await service(

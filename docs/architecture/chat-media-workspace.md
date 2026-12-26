@@ -185,7 +185,7 @@ Genie 出站 record 构造已退出；历史 record、真实转写和已接受�
 
 ## 本机设备文件
 
-`view_file`、`send(file)` 与 `copy_file` 的 `device` 一律表示**源**文件所属电脑；`copy_file` 的目标电脑另用 `to_device`，来源可以是附件、环境 `path`、`artifact_id`，或带 `device` 的本人电脑 `path`；四种来源都可写入 Yuki 环境或任一本人电脑。`to_device` 也可以是别人授权收文件的电脑（授权 ID），这时 `destination` 只取文件名，位置由那台电脑决定，以返回的 `path` 为准，见[让别人往我的电脑放文件](client-api.md#让别人往我的电脑放文件)。不传继续使用 Yuki 自己的环境。本机读取保所选原文件句柄/版本、内容 hash 和内部传输 ID，64KiB 分片只穿过同一 WSS，不写入模型文本。媒体读取沿原尺寸预算，发送成果不借此限定普通文件大小。模型参数在工具边界翻成服务层 `WorkspaceService.copy_file` 的参数。
+`view_file`、`send(file)` 与 `copy_file` 的 `device` 一律表示**源**文件所属电脑；`copy_file` 的目标电脑另用 `to_device`，来源可以是附件、环境 `path`、`artifact_id`，或带 `device` 的本人电脑 `path`；四种来源都可写入 Yuki 环境或任一本人电脑。`to_device` 也可以是别人授权收文件的电脑（授权 ID），这时 `destination` 只取文件名，位置由那台电脑决定，以返回的 `path` 为准，见[让别人传文件到我的电脑、再取回来](client-api.md#让别人传文件到我的电脑再取回来)。来源的 `device` 也可以是别人授权读取和取回文件的电脑，这时只能读它 `Yuki-Received` 里的文件。不传继续使用 Yuki 自己的环境。本机读取保所选原文件句柄/版本、内容 hash 和内部传输 ID，64KiB 分片只穿过同一 WSS，不写入模型文本。媒体读取沿原尺寸预算，发送成果不借此限定普通文件大小。模型参数在工具边界翻成服务层 `WorkspaceService.copy_file` 的参数。
 
 写入本人电脑时，`transfer_id` 就是原调用的 invocation key。先查 Connector 的原传输回执：成功原样返回、不读源；从未记录才读源；其余一律保持未知，不重传。读源时各类来源在上传前都已知 size 与 sha256：`path` 经 Manager `files_read` 流（Manager 先取快照再发头部，Bot 不落临时文件，按头部 size 读满，短读报 `source_stream_incomplete`；Manager 未回头部即断开报 `source_file_unavailable`）；`artifact_id` 按 ID 打开不可变 blob（可变旧 artifact 报 `artifact_not_immutable`，与 `send(artifact_id)` 同一条件）；附件沿原事件与序号读取缓存原件。Connector 末片核整文件 sha256 后才替换目标。未确认的写入返回 `status: unknown`，附源 sha256 并说明目标目录可能残留 `.yuki-transfer-*.part`。此处经 Manager `files_read` 读取的环境 `path` 只接受 `/workspace` 下的普通文件，符号链接与硬链接被 Manager 拒绝。带 `device` 的 `path` 经同一设备文件桥读取：先 stat 拿到所选版本的 size 与 sha256，再按 64 KiB 原分片读取，Bot 不落临时文件、不另算整文件哈希，结束后 release；源在途中改变时 Connector 报 `file_changed`。
 
