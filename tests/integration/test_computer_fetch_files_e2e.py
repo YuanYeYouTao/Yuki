@@ -1,13 +1,14 @@
-"""E2E: a computer's owner lets one other Person take files back out of ``Yuki-Received``.
+"""E2E: whoever may send files to a computer also takes files back out of ``Yuki-Received``.
 
 Owner decision of 2026-12-26: a person may ask an agent on someone else's computer for a
-picture, but the finished file stayed there. Taking files back is its own ability, granted
-and revoked apart from sending files and from the agents, and reaches that one folder only.
+picture, but the finished file stayed there. The one grant for the computer covers both ways,
+those given earlier included. It stays apart from the agents and reaches that one folder only.
 
 Failure cases, written before the implementation:
 
-F1  Coupling: a grant to send files, or a grant of an agent, reads a file; a grant to take
-    files sends one, runs a command or drives the screen; revoking one ability ends the other.
+F1  Coupling: a grant given before files could be taken back does not take them, or a second
+    grant is needed; the grant reads by the ordinary command, runs one or drives the screen;
+    revoking it leaves one direction open.
 F2  Place: an absolute path elsewhere, ``..``, ``~``, a folder whose name only begins the
     same, or a link inside the folder that leads outside is read, by the server's command or
     by the computer itself; the refusal tells whether the file outside exists.
@@ -16,19 +17,16 @@ F3  Paths an agent reports are refused: absolute, from ``~``, relative to the fo
 F4  The bytes that arrive differ, or the picture cannot be looked at before it is sent on.
 F5  Revocation: the next part still comes, the cut-off copy appears in Yuki's environment,
     or the computer keeps the file open.
-F6  The owner's switch is off, or the computer is offline, and the copy claims success or
-    blames a missing grant.
+F6  The owner's switch is off, or the computer is offline, and the copy claims success.
 F7  A connector without this ability gets a command, above all the ordinary read that opens
     any path of the computer.
 F8  Someone else uses the grant, or the owner's device ID works for the grantee.
-F9  Catalog: one computer with two abilities looks like two computers, an ID works for one
-    ability only, or the owner's device ID is shown.
-F10 Contract: the ability cannot be granted over the client API, a second ability returns
-    the first grant, or the revision is not raised.
-F11 A missing file is reported as a missing computer or a missing grant.
-F12 Reading and taking split up (owner decision): the one grant cannot look at a picture or
-    send it straight to the chat, or a grant to send files can; a refused send reaches the
-    chat, or tells the model to check its arguments instead of what was refused.
+F9  Catalog: the computer does not say that files can be taken from it, looks like two
+    computers, or shows the owner's device ID.
+F10 Contract: the client API changes although what is granted there does not.
+F11 A missing file is reported as a missing computer.
+F12 The grant cannot look at a picture or send it straight to the chat; a refused send reaches
+    the chat, or tells the model to check its arguments instead of what was refused.
 
 Artifact: ``test-results/computer-fetch-files-e2e.json`` (states, codes and booleans).
 """
@@ -89,8 +87,8 @@ class FetchScene(Scene):
         )
         return self
 
-    async def allow(self, access: str = "fetch_files", who: str = "B") -> str:
-        return str((await self.grant(who, access=access)).json()["data"]["id"])
+    async def allow(self, who: str = "B") -> str:
+        return str((await self.grant(who)).json()["data"]["id"])
 
     def put(self, name: str, data: bytes = PICTURE) -> Path:
         """What an agent on the computer leaves there."""
@@ -166,7 +164,6 @@ async def scene(bridge, tmp_path, monkeypatch):
 
 async def test_the_finished_picture_comes_back(scene, tmp_path, monkeypatch):
     """F3, F4, F9, F11: sent over, changed there, looked at and taken back."""
-    sending = await scene.allow("receive_files")
     await scene.allow()
     [computer] = (await scene.catalog("B"))["shared_computers"]
     async with actual_connector(scene.bridge, tmp_path, monkeypatch) as connector:
@@ -199,8 +196,6 @@ async def test_the_finished_picture_comes_back(scene, tmp_path, monkeypatch):
         linked = await scene.fetch("B", computer["device"], scene.received / "large.bin")
         left_open = scene.left_open(connector)
     facts = RESULTS["F3_F4_F9_F11"] = {
-        "one_computer": computer["device"] == sending,
-        "allowed": computer["allowed"],
         "errors": {name: result["error"] for name, result in by_path.items()},
         "picture": arrived["成图.png"] == PICTURE + b"edited",
         "large": [data == LARGE for name, data in arrived.items() if "fetched" in name].count(True),
@@ -210,8 +205,6 @@ async def test_the_finished_picture_comes_back(scene, tmp_path, monkeypatch):
         "left_open": left_open,
     }
     assert facts == {
-        "one_computer": True,
-        "allowed": ["receive_files", "fetch_files"],
         "errors": dict.fromkeys(by_path),
         "picture": True,
         "large": 2,
@@ -271,14 +264,14 @@ async def test_nothing_outside_the_folder_is_read(scene, tmp_path, monkeypatch):
     }
 
 
-async def test_each_ability_is_its_own_grant(scene, tmp_path, monkeypatch):
-    """F1, F8, F9, F10."""
+async def test_one_grant_covers_both_directions(scene, tmp_path, monkeypatch):
+    """F1, F8, F9, F10: the grant given for sending files is all it takes."""
     from yuki.client_api.openapi import client_openapi
 
     scene.put("ok.png")
-    sending, taking = await scene.allow("receive_files"), await scene.allow("fetch_files", "C")
-    published = [item["access"] for item in (await scene.overview("A"))["published"]]
-    source = {"actor_person_id": scene.people["C"]}
+    # As the settings page has granted it since before files could be taken back.
+    grant = (await scene.grant()).json()["data"]
+    source = {"actor_person_id": scene.people["B"]}
     async with actual_connector(scene.bridge, tmp_path, monkeypatch):
         devices = scene.bridge.service.local_devices
 
@@ -289,13 +282,14 @@ async def test_each_ability_is_its_own_grant(scene, tmp_path, monkeypatch):
                 return str(getattr(error, "code", None) or error)
             return str(result.get("error"))
 
-        only_sending = await scene.fetch("B", sending, "ok.png")
-        only_taking = {
-            "send": (await scene.copy("C", taking, "报告.zip"))["error"],
+        computers = (await scene.catalog("B"))["shared_computers"]
+        sent = await scene.copy("B", grant["id"], "报告.zip")
+        taken = await scene.fetch("B", grant["id"], "ok.png")
+        nothing_else = {
             "stat": await refusal(
                 devices.file_request(
-                    taking,
-                    scene.people["C"],
+                    grant["id"],
+                    scene.people["B"],
                     "stat",
                     {"path": str(scene.received / "ok.png")},
                     identity="s",
@@ -304,15 +298,15 @@ async def test_each_ability_is_its_own_grant(scene, tmp_path, monkeypatch):
             "command": await refusal(
                 scene.workspace.sandbox.execute(
                     "terminal_exec",
-                    {"device_id": taking, "command": "id", "cwd": str(scene.home)},
+                    {"device_id": grant["id"], "command": "id", "cwd": str(scene.home)},
                     request_id="exec",
-                    source={**source, "conversation_id": scene.entries["C"][0]},
+                    source={**source, "conversation_id": scene.entries["B"][0]},
                 )
             ),
             "screen": await refusal(
                 devices.screen_action(
                     "computer",
-                    {"device": taking, "action": "screenshot"},
+                    {"device": grant["id"], "action": "screenshot"},
                     request_id="screen",
                     source=source,
                     max_dimension=100,
@@ -320,61 +314,40 @@ async def test_each_ability_is_its_own_grant(scene, tmp_path, monkeypatch):
                 )
             ),
         }
-        by_someone_else = await scene.fetch("B", taking, "ok.png")
-        owner_id = await scene.fetch("C", scene.device, "ok.png")
-        # The second ability on the same computer: one entry, and either ID names it.
-        second = await scene.allow("fetch_files")
-        both = (await scene.catalog("B"))["shared_computers"]
-        by_first_id = await scene.fetch("B", sending, "ok.png")
-        by_second_id = await scene.copy("B", second, "报告.zip")
-        await scene.revoke(sending)
-        after = (await scene.catalog("B"))["shared_computers"]
-        still_taking = await scene.fetch("B", sending, "ok.png")
-        no_longer_sending = await scene.copy("B", second, "报告.zip")
+        by_someone_else = await scene.fetch("C", grant["id"], "ok.png")
+        owner_id = await scene.fetch("B", scene.device, "ok.png")
+        await scene.revoke(grant["id"])
+        after = {
+            "sending": (await scene.copy("B", grant["id"], "报告.zip"))["error"],
+            "taking": (await scene.fetch("B", grant["id"], "ok.png"))["error"],
+        }
     facts = RESULTS["F1_F8_F9_F10"] = {
-        "published": sorted(published),
-        "unknown_level": (await scene.grant(access="read_files")).status_code,
-        "only_sending": [only_sending["error"], only_sending["message"]],
-        "only_taking": only_taking,
+        "access": grant["access"],
+        "computers": [[item["device"] == grant["id"], item["allowed"]] for item in computers],
+        "owner_device_shown": scene.device in json.dumps(computers),
+        "both_ways": [sent["error"], taken["error"]],
+        "nothing_else": nothing_else,
         "someone_else": by_someone_else["error"],
         "owner_device_id": owner_id["error"],
-        "both": [[item["device"] == sending, item["allowed"]] for item in both],
-        "owner_device_shown": scene.device in json.dumps(both),
-        "either_id": [by_first_id["error"], by_second_id["error"]],
-        "after_one_revoked": [[item["device"] == second, item["allowed"]] for item in after],
-        "still_taking": still_taking["error"],
-        "no_longer_sending": no_longer_sending["error"],
+        "after_revoking": after,
         "revision": client_openapi()["info"]["x-yuki-api-revision"],
     }
     assert facts == {
-        "published": ["fetch_files", "receive_files"],
-        "unknown_level": 422,
-        "only_sending": [
-            "computer_access_not_granted",
-            "电脑主人没有给这一项授权，本次没有传；allowed 列出了可以做的",
-        ],
-        "only_taking": {
-            "send": "computer_access_not_granted",
-            "stat": "unauthenticated",
-            "command": "unauthenticated",
-            "screen": "unauthenticated",
-        },
+        "access": "receive_files",
+        "computers": [[True, ["receive_files", "fetch_files"]]],
+        "owner_device_shown": False,
+        "both_ways": [None, None],
+        "nothing_else": dict.fromkeys(("stat", "command", "screen"), "unauthenticated"),
         "someone_else": "device_not_found",
         "owner_device_id": "device_not_found",
-        "both": [[True, ["receive_files", "fetch_files"]]],
-        "owner_device_shown": False,
-        "either_id": [None, None],
-        "after_one_revoked": [[True, ["fetch_files"]]],
-        "still_taking": None,
-        "no_longer_sending": "computer_access_revoked",
-        "revision": 21,
+        "after_revoking": dict.fromkeys(("sending", "taking"), "computer_access_revoked"),
+        "revision": 20,
     }
 
 
 async def test_one_grant_reads_and_takes(scene, tmp_path, monkeypatch):
     """F12: looked at and sent straight to the chat, or neither."""
     grant = await scene.allow()
-    sending = await scene.allow("receive_files", "C")
     scene.put("成图.png")
     (scene.home / "secret.png").write_bytes(PICTURE)
     chat = scene.bridge.env.bot.calls
@@ -384,9 +357,7 @@ async def test_one_grant_reads_and_takes(scene, tmp_path, monkeypatch):
         delivered = len(chat)
         refused = {
             "view_outside": await scene.view("B", grant, "~/secret.png"),
-            "view_with_sending": await scene.view("C", sending, "成图.png"),
             "send_outside": await scene.send("B", grant, "~/secret.png"),
-            "send_with_sending": await scene.send("C", sending, "成图.png"),
         }
         left_open = scene.left_open(connector)
     facts = RESULTS["F12"] = {
@@ -395,10 +366,7 @@ async def test_one_grant_reads_and_takes(scene, tmp_path, monkeypatch):
         "sent_picture": scene.store.read_bytes(sent["artifact_id"])[1] == PICTURE,
         "chat_messages": [delivered > 0, len(chat) - delivered],
         "refused": {name: result["error"] for name, result in refused.items()},
-        "send_says_why": [
-            refused[f"send_{case}"]["message"] == refused[f"view_{case}"]["message"]
-            for case in ("outside", "with_sending")
-        ],
+        "send_says_why": refused["send_outside"]["message"] == refused["view_outside"]["message"],
         "left_open": left_open,
     }
     assert facts == {
@@ -408,11 +376,9 @@ async def test_one_grant_reads_and_takes(scene, tmp_path, monkeypatch):
         "chat_messages": [True, 0],
         "refused": {
             "view_outside": "outside_received_folder",
-            "view_with_sending": "computer_access_not_granted",
             "send_outside": "outside_received_folder",
-            "send_with_sending": "computer_access_not_granted",
         },
-        "send_says_why": [True, True],
+        "send_says_why": True,
         "left_open": 0,
     }
 
@@ -462,7 +428,7 @@ async def test_revocation_the_owner_switch_and_offline(scene, tmp_path, monkeypa
         "running": "computer_access_revoked",
         "new": [
             "computer_access_revoked",
-            "电脑主人已撤销这项授权，本次没有传完，不要重试",
+            "电脑主人已撤销传文件的授权，本次没有传完，不要重试",
         ],
         "arrived": [],
         "left_open": 0,

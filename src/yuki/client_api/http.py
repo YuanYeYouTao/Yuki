@@ -181,7 +181,7 @@ class ComputerAccessBody(BaseModel):
     device_id: UUID4
     grantee_person_id: UUID4
     label: str = Field(min_length=1, max_length=128)
-    access: Literal["receive_files", "fetch_files"]
+    access: Literal["receive_files"]
 
 
 class ShareRevokeBody(BaseModel):

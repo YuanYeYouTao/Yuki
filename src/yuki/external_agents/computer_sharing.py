@@ -1,10 +1,10 @@
 """Letting another Person use my computer, one ability at a time (owner decision of 2026-12-25).
 
 Access to a computer is its own grant: it is never derived from a grant of an agent that
-runs there, and never opens one. Each ability is granted and revoked by itself:
-``receive_files`` lets the other Person put files into one folder of the computer,
-``fetch_files`` lets them take files out of that folder. Neither shows anything else on it.
-The grant is read again at every use; the owner's own switch on the computer comes before it.
+runs there, and never opens one. ``receive_files`` is the only level so far: the other
+Person puts files into one folder of the computer, takes files back out of it and sees
+nothing else on it. The grant is read again at every use; the owner's own switch on the
+computer comes before it.
 """
 
 from __future__ import annotations
@@ -68,30 +68,18 @@ class ComputerGrants:
             return await session.get(ClientDeviceGrantModel, identity) is not None
 
     async def device(self, grant_id: str, actor: str, access: str, *, closing: bool = False) -> str:
-        """The computer a grant names, once this Person holds this ability of it.
+        """The computer behind an active grant of this access to this Person.
 
-        Any grant of the Person names their computer; the ability asked for has its own.
-        ``closing`` only lets the computer put away a file it opened under that grant.
+        ``closing`` only lets the computer put away a file it opened under the grant.
         """
         async with self.database.read_session() as session:
-            named = await session.get(ClientDeviceGrantModel, grant_id)
-            if named is None or not await same_person_id(session, named.grantee_person_id, actor):
+            grant = await session.get(ClientDeviceGrantModel, grant_id)
+            if (
+                grant is None
+                or grant.access != access
+                or not await same_person_id(session, grant.grantee_person_id, actor)
+            ):
                 raise ClientError("not_found")
-            grant = await session.scalar(
-                select(ClientDeviceGrantModel)
-                .where(
-                    ClientDeviceGrantModel.device_id == named.device_id,
-                    ClientDeviceGrantModel.access == access,
-                    person_family_condition(ClientDeviceGrantModel.grantee_person_id, actor),
-                )
-                .order_by(
-                    ClientDeviceGrantModel.revoked_at.is_not(None),
-                    ClientDeviceGrantModel.created_at.desc(),
-                )
-                .limit(1)
-            )
-            if grant is None:
-                raise WorkspaceError("computer_access_not_granted")
             state = await grant_state(session, grant)
             if state != "active" and not closing:
                 raise WorkspaceError(f"computer_access_{state}")
@@ -120,25 +108,22 @@ class ComputerGrants:
                 .with_only_columns(AgentGrantModel.id, AgentInstanceModel.device_id)
             ):
                 agents.setdefault(device_id, []).append(agent)
-            entries: dict[tuple[str, str], dict[str, Any]] = {}
+            entries = []
             for grant in grants:
                 state = await grant_state(session, grant)
-                entry = entries.get((grant.device_id, state))
-                if entry is not None:
-                    # Another ability of the same computer, not another computer.
-                    entry["allowed"].append(grant.access)
-                    continue
-                entries[grant.device_id, state] = {
-                    "device": grant.id,
-                    "shared_name": grant.label,
-                    "provider": await person_name(session, grant.owner_person_id),
-                    "allowed": [grant.access],
-                    "state": state,
-                    "online": state == "active"
-                    and self.service.connections.online(grant.device_id),
-                    "agents": agents.get(grant.device_id, []),
-                }
-            return list(entries.values())
+                entries.append(
+                    {
+                        "device": grant.id,
+                        "shared_name": grant.label,
+                        "provider": await person_name(session, grant.owner_person_id),
+                        "allowed": [RECEIVE_FILES, FETCH_FILES],
+                        "state": state,
+                        "online": state == "active"
+                        and self.service.connections.online(grant.device_id),
+                        "agents": agents.get(grant.device_id, []),
+                    }
+                )
+            return entries
 
     # ---- owner and grantee views ----------------------------------------------------
 

@@ -31,9 +31,8 @@ WORKSPACE_ERROR_DETAILS = {
     "file_open_failed": "那台电脑上没有这个文件，或没有权限读取；核对路径后再取",
     "outside_received_folder": "别人的电脑只能读取 Yuki-Received 文件夹里的文件；"
     "让那边的 Agent 把结果存进去，再用它报告的路径",
-    "computer_access_not_granted": "电脑主人没有给这一项授权，本次没有传；allowed 列出了可以做的",
     "full_access_disabled": "这台电脑的主人关掉了 Yuki 的访问，本次没有读写文件",
-    "computer_access_revoked": "电脑主人已撤销这项授权，本次没有传完，不要重试",
+    "computer_access_revoked": "电脑主人已撤销传文件的授权，本次没有传完，不要重试",
     "computer_access_device_revoked": "授权的电脑已移除或换了主人，本次没有传",
     "connector_outdated": "这台电脑的连接器版本过旧，还做不到这一项，本次没有传；"
     "请电脑主人在 Yuki 桌面端「設定 › 這台電腦」更新连接器",
@@ -76,8 +75,8 @@ def workspace_tools() -> tuple[ChatTool, ...]:
         },
         "device": {
             "type": "string",
-            "description": "path 所在的电脑：本人电脑的设备 ID，或 shared_computers 里 "
-            "allowed 含 fetch_files 的 device（只能读取它主目录下 Yuki-Received 里的文件）；"
+            "description": "path 所在的电脑：本人电脑的设备 ID，或 shared_computers 的 "
+            "device（只能读取它主目录下 Yuki-Received 里的文件）；"
             "省略为 Yuki 自己的环境",
         },
         "artifact_id": {"type": "string", "description": "已发布或已发送文件的 ID，不是 URL"},
@@ -111,7 +110,7 @@ def workspace_tools() -> tuple[ChatTool, ...]:
                 "to_device": {
                     "type": "string",
                     "description": "目标电脑：本人电脑的设备 ID，或 get_tasks 的 agents "
-                    "目录里 shared_computers 中 allowed 含 receive_files 的 device",
+                    "目录里 shared_computers 的 device",
                 },
             },
             ("destination",),

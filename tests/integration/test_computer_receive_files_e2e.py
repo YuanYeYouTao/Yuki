@@ -1,7 +1,8 @@
-"""E2E: a computer's owner lets one other Person put files on it, and nothing else.
+"""E2E: a computer's owner lets one other Person put files on it.
 
 Owner decision of 2026-12-25: access to a computer is its own grant, apart from the grant
-of an agent on it. This first level only receives files into one fixed folder.
+of an agent on it. It reaches one fixed folder; taking files back out of that folder is in
+``test_computer_fetch_files_e2e.py``.
 
 Failure cases, written before the implementation:
 
@@ -15,7 +16,7 @@ C3  Receiving: bytes differ, the returned path is not where the file is, or the 
 C4  Boundary: directories, ``..``, ``~`` or an absolute path in ``destination`` reach the
     disk, or the computer itself accepts such a name from the server.
 C5  A second file of the same name replaces the first.
-C6  Nothing else: the grant ID reads a file, runs a command or drives the screen; the
+C6  Nothing else: the grant ID reads a file elsewhere, runs a command or drives the screen; the
     owner's device ID works for the grantee.
 C7  Repeating one call writes again instead of returning its receipt, or a call cut off
     halfway cannot be finished by repeating it.
@@ -288,7 +289,7 @@ async def test_only_the_owner_grants_and_revokes(scene):
             ["access", "created_at", "id", "label", "provider", "revoked_at", "state"]
         ],
         "grantee_sees_computers": [],
-        "revision": 21,
+        "revision": 20,
     }
 
 
@@ -461,9 +462,9 @@ async def test_the_grant_opens_nothing_else(scene, tmp_path, monkeypatch):
         "files": left,
     }
     assert set(facts["read_and_run"]) == {"grant", "device"}
-    # The grant names the computer; reading its files was never granted.
+    # The grant reads its one folder (test_computer_fetch_files_e2e), never a file elsewhere.
     copies = {name: results.pop("copy") for name, results in facts["read_and_run"].items()}
-    assert copies == {"grant": "computer_access_not_granted", "device": "device_not_found"}
+    assert copies == {"grant": "outside_received_folder", "device": "device_not_found"}
     for results in facts["read_and_run"].values():
         assert set(results.values()) <= {"not_found", "unauthenticated"}, results
     assert facts["someone_else"] == facts["with_the_owner_device_id"] == "device_not_found"
@@ -533,7 +534,7 @@ async def test_revocation_the_owner_switch_and_offline(scene, tmp_path, monkeypa
         "parts_after_revocation": 0,
         "running": "computer_access_revoked",
         "new": "computer_access_revoked",
-        "new_message": "电脑主人已撤销这项授权，本次没有传完，不要重试",
+        "new_message": "电脑主人已撤销传文件的授权，本次没有传完，不要重试",
         "owner_still_copies": "succeeded",
         "complete_files": ["own.zip"],
         "granted_again": [True, "succeeded"],
@@ -638,7 +639,7 @@ async def test_agent_and_computer_grants_do_not_touch_each_other(scene):
         "agent_only": {"computers": [], "copy_with_agent_grant": "device_not_found"},
         "keys": ["agents", "allowed", "device", "online", "provider", "shared_name", "state"],
         "is_the_grant": True,
-        "allowed": ["receive_files"],
+        "allowed": ["receive_files", "fetch_files"],
         "state": ["active", True],
         "agents": True,
         "owner_device_shown": False,

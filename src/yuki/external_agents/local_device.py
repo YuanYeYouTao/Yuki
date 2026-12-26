@@ -61,14 +61,14 @@ class LocalDeviceService:
         return self.agents.connections.get(device_id)
 
     async def granted(
-        self, grant_id: str, actor: str, access: str, *, closing: bool = False
+        self, grant_id: str, actor: str, ability: str, *, closing: bool = False
     ) -> DeviceConnection:
-        """The computer of someone who lets this Person use one ability of it."""
+        """The computer of someone who lets this Person exchange files with it."""
         grants = ComputerGrants(self.agents)
         connection = self.agents.connections.get(
-            await grants.device(grant_id, actor, access, closing=closing)
+            await grants.device(grant_id, actor, RECEIVE_FILES, closing=closing)
         )
-        if not connection.device_capabilities.get(access):
+        if not connection.device_capabilities.get(ability):
             raise WorkspaceError("connector_outdated")
         return connection
 
@@ -653,17 +653,17 @@ class LocalDeviceService:
         arguments: dict[str, Any],
         *,
         identity: str,
-        access: str | None = None,
+        ability: str | None = None,
     ) -> dict[str, Any]:
         """One file command on the person's own computer.
 
-        With ``access``, on the computer of someone whose grant the ``device_id`` names.
+        With ``ability``, on the computer of someone whose grant the ``device_id`` names.
         """
         try:
             connection = await (
                 self.connection(device_id, actor)
-                if access is None
-                else self.granted(device_id, actor, access, closing=action == "release")
+                if ability is None
+                else self.granted(device_id, actor, ability, closing=action == "release")
             )
             result = await connection.request(
                 {
@@ -675,7 +675,7 @@ class LocalDeviceService:
                 }
             )
         except (DeviceOffline, OSError):
-            if access is not None:
+            if ability is not None:
                 # Copying again is safe: nothing that arrived is ever replaced.
                 raise WorkspaceError("device_offline") from None
             if action not in {"write", "get"}:
@@ -713,14 +713,14 @@ class LocalDeviceService:
         the receiver checks the whole file against the stat's sha256. Someone else's
         computer opens only a file of its one shared folder.
         """
-        access = FETCH_FILES if await ComputerGrants(self.agents).exists(device_id) else None
+        ability = FETCH_FILES if await ComputerGrants(self.agents).exists(device_id) else None
         metadata = await self.file_request(
             device_id,
             actor,
-            "stat" if access is None else "fetch",
+            "stat" if ability is None else "fetch",
             {"path": path},
             identity=f"{request_id}:stat",
-            access=access,
+            ability=ability,
         )
         transfer_id = metadata["transfer_id"]
         buffered = bytearray()
@@ -735,7 +735,7 @@ class LocalDeviceService:
                     "read",
                     {"transfer_id": transfer_id, "version": metadata["version"], "offset": offset},
                     identity=f"{request_id}:read:{offset}",
-                    access=access,
+                    ability=ability,
                 )
                 data = base64.b64decode(part["data_base64"], validate=True)
                 buffered.extend(data)
@@ -763,7 +763,7 @@ class LocalDeviceService:
                     "release",
                     {"transfer_id": transfer_id},
                     identity=f"{request_id}:release",
-                    access=access,
+                    ability=ability,
                 )
             except (ConnectionError, OSError, WorkspaceError) as exc:
                 logging.getLogger(__name__).warning(
@@ -847,7 +847,7 @@ class LocalDeviceService:
                     "sha256": sha256,
                 },
                 identity=f"{request_id}:write:{offset}",
-                access=RECEIVE_FILES if granted else None,
+                ability=RECEIVE_FILES if granted else None,
             )
             offset += len(data)
             # The Connector folds an earlier part's receipt into its journal state,
@@ -870,7 +870,7 @@ class LocalDeviceService:
             "received" if granted else "get",
             {"transfer_id": request_id, "path": destination},
             identity=f"{request_id}:get:{uuid4()}",
-            access=RECEIVE_FILES if granted else None,
+            ability=RECEIVE_FILES if granted else None,
         )
         # A part of a received file goes on in its own folder; a part of an ordinary copy
         # may stand in for a file the person has there, so it is reported instead.

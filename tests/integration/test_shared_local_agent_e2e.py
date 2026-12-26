@@ -275,7 +275,7 @@ EXPECTED: dict[str, Any] = {
         "grant_approvals": {"index": "ix_external_agent_operations_grant", "scan": False},
     },
     "F22": {
-        "api_revision": 21,
+        "api_revision": 20,
         "publish_body_fields": ["grantee_person_id", "instance_id", "label", "request_id"],
         "overview_keys": ["candidates", "instances", "published", "received"],
         "candidates": ["B", "C", "M"],
