@@ -15,26 +15,24 @@ from dataclasses import dataclass
 from yuki.asr.provider import ASRError, HTTPASRProvider, audio_container
 from yuki.domain.messages import ChatImage, ChatMessage, ChatRequest, ChatTool, ChatVideo
 from yuki.llm.base import (
-    LLMAuthenticationError,
-    LLMConfigurationError,
     LLMError,
+    LLMInvalidRequestError,
     LLMProvider,
-    LLMQuotaExhaustedError,
-    LLMRateLimitError,
-    LLMTimeoutError,
-    LLMUnavailableError,
+    LLMUnsupportedFeatureError,
+    RetryableProviderError,
 )
 from yuki.memory.embedding.openai_compatible import OpenAICompatibleEmbeddingProvider
 from yuki.memory.embedding.provider import EmbeddingProviderError
 from yuki.memory.embedding.qwen import QwenDashScopeEmbeddingProvider
 from yuki.model_runtime.connections import ASRConnection, EmbeddingConnection
+from yuki.model_runtime.dispatch_guard import check_model_dispatch
 from yuki.model_runtime.models import ModelCapability, ModelProfile
 from yuki.model_runtime.pool import create_model_provider
 from yuki.model_runtime.provider_presets import PROVIDER_PRESETS, ProviderPreset
 
 FULL_OUTPUT_TOKENS = 32768
 _SMALL_OUTPUT_TOKENS = 8192
-_TIMEOUT_SECONDS = 60.0
+PROBE_TIMEOUT_SECONDS = 60.0
 # A plain 64 x 64 picture (Qwen refuses sides of 10 pixels or less) and a second of silence.
 _PICTURE = (
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAT0lEQVR42u3PQQkAAA"
@@ -146,54 +144,57 @@ async def watches_video(provider: LLMProvider, profile: ModelProfile, *, picture
 
 
 def refused(error: LLMError) -> bool:
-    """The model was reached and did not take this request."""
-    if isinstance(error, LLMUnavailableError) and not isinstance(error, LLMRateLimitError):
-        # Some vendors answer an unexpected picture with a server error.
-        return "http_status" in error.diagnostics
-    return not isinstance(
-        error,
-        (
-            LLMAuthenticationError,
-            LLMConfigurationError,
-            LLMQuotaExhaustedError,
-            LLMRateLimitError,
-            LLMTimeoutError,
-        ),
+    """Only an unbilled refusal of the payload merits changing the picture or output size."""
+    if error.diagnostics.get("rejection_reported_usage") or error.diagnostics.get("usage"):
+        return False
+    # Some vendors reject an unexpected picture with a server error. The transport
+    # wraps explicit 5xx refusals in LLMUnavailableError, leaving timeouts distinct.
+    return (
+        isinstance(
+            error, (LLMInvalidRequestError, LLMUnsupportedFeatureError, RetryableProviderError)
+        )
+        or isinstance(error.__cause__, RetryableProviderError)
+        or error.diagnostics.get("http_status") in (413, 415, 422)
     )
 
 
-def _preset(provider: str, protocol: str, base_url: str) -> tuple[ProviderPreset, bool] | None:
+def connection_preset(profile: ModelProfile) -> tuple[ProviderPreset, bool] | None:
     """The vendor's preset and whether the address is the vendor's own."""
     presets = [
-        item for item in PROVIDER_PRESETS if (item.provider, item.protocol) == (provider, protocol)
+        item
+        for item in PROVIDER_PRESETS
+        if (item.provider, item.protocol) == (profile.provider.casefold(), profile.protocol.value)
     ]
-    address = base_url.rstrip("/")
+    address = profile.base_url.rstrip("/")
     own = next((item for item in presets if item.default_base_url == address), None)
     return (own, True) if own is not None else (presets[0], False) if presets else None
 
 
-def _candidates(
+def connection_candidates(
     profile: ModelProfile,
+    *,
+    embedding_model: str = "",
+    asr_model: str = "",
 ) -> tuple[EmbeddingConnection | None, ASRConnection | None, bool]:
     """Connections worth asking for. Each stays at the address the user entered."""
-    found = _preset(profile.provider.casefold(), profile.protocol.value, profile.base_url)
+    found = connection_preset(profile)
     if found is None:
         return None, None, False
     preset, own = found
     embedding = speech = None
-    if (defaults := preset.embedding_defaults) is not None and defaults.model:
+    if (defaults := preset.embedding_defaults) is not None and (embedding_model or defaults.model):
         embedding = EmbeddingConnection(
             provider=defaults.provider if own else "openai_compatible",
             base_url=defaults.base_url if own else profile.base_url,
             api_key_env=profile.api_key_env,
-            model=defaults.model,
+            model=embedding_model or defaults.model,
         )
     if preset.speech_defaults is not None:
         speech = ASRConnection(
             protocol=preset.speech_defaults.protocol,
             base_url=profile.base_url,
             api_key_env=profile.api_key_env,
-            model=preset.speech_defaults.model or profile.model,
+            model=asr_model or preset.speech_defaults.model or profile.model,
         )
     return embedding, speech, own
 
@@ -211,9 +212,10 @@ async def _embeds(connection: EmbeddingConnection | None, api_key: str) -> bool:
         api_key=api_key,
         model=connection.model,
         dimensions=connection.dimensions,
-        timeout_seconds=_TIMEOUT_SECONDS,
+        timeout_seconds=PROBE_TIMEOUT_SECONDS,
     )
     try:
+        await check_model_dispatch()
         await provider.embed_documents(("OK",))
         return True
     except EmbeddingProviderError:
@@ -230,9 +232,10 @@ async def _transcribes(connection: ASRConnection | None, api_key: str) -> bool:
         api_key=api_key,
         model=connection.model,
         protocol=connection.protocol,
-        timeout_seconds=_TIMEOUT_SECONDS,
+        timeout_seconds=PROBE_TIMEOUT_SECONDS,
     )
     try:
+        await check_model_dispatch()
         await provider.transcribe(_silence(audio_container(connection.protocol)))
         return True
     except ASRError as exc:
@@ -255,15 +258,29 @@ def _silence(container: str) -> bytes:
 
 
 async def check_connection(profile: ModelProfile, api_key: str) -> ConnectionFacts:
+    """On first install the vendor's own address keeps documented defaults even if offline."""
+    embedding, speech, own_address = connection_candidates(profile)
+    facts = await probe_connection(profile, api_key, embedding=embedding, speech=speech)
+    if facts.answered or not own_address:
+        return facts
+    return ConnectionFacts(embedding=embedding, asr=speech, problem=facts.problem)
+
+
+async def probe_connection(
+    profile: ModelProfile,
+    api_key: str,
+    *,
+    embedding: EmbeddingConnection | None,
+    speech: ASRConnection | None,
+) -> ConnectionFacts:
     """At most four chat requests, then a video, an embedding and a transcription, each once."""
     problem: LLMError | None = None
-    embedding, speech, own_address = _candidates(profile)
     for output in (FULL_OUTPUT_TOKENS, _SMALL_OUTPUT_TOKENS):
         asked = profile.model_copy(
             update={
                 "default_max_output_tokens": output,
                 "max_retries": 0,
-                "timeout_seconds": _TIMEOUT_SECONDS,
+                "timeout_seconds": PROBE_TIMEOUT_SECONDS,
             }
         )
         provider = create_model_provider(asked, api_key)
@@ -275,7 +292,7 @@ async def check_connection(profile: ModelProfile, api_key: str) -> ConnectionFac
                 _transcribes(speech, api_key),
             )
         except LLMError as exc:
-            problem = problem or exc
+            problem = exc
             if refused(exc):
                 continue
             break
@@ -289,9 +306,4 @@ async def check_connection(profile: ModelProfile, api_key: str) -> ConnectionFac
             embedding=embedding if embeds else None,
             asr=speech if transcribes else None,
         )
-    # The vendor's own address keeps what the vendor documents; a relay stays unknown.
-    return ConnectionFacts(
-        embedding=embedding if own_address else None,
-        asr=speech if own_address else None,
-        problem=problem,
-    )
+    return ConnectionFacts(problem=problem)

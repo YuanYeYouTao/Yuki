@@ -44,6 +44,7 @@ from yuki.deployment_setup.connection_check import (
     ConnectionFacts,
     check_connection,
 )
+from yuki.deployment_setup.profile_defaults import chat_capabilities
 from yuki.model_runtime import ModelCapability, ModelTask
 from yuki.model_runtime.models import (
     OPTIONAL_TASKS,
@@ -472,21 +473,14 @@ def build_model_profiles(
     if main_protocol not in {"chat_completions", "responses", "anthropic_messages", "gemini"}:
         raise SetupValidationError("主模型协议无效")
     provider = main_provider_for(main_protocol, main_provider)
-    main_capabilities = ["tools", "structured_output", "long_context", "reasoning"]
-    main_capabilities.extend(item.value for item in facts.media_capabilities)
-    if main_search_mode in {ModelSearchMode.NATIVE, ModelSearchMode.BOTH}:
-        main_capabilities.append("native_web_search")
-    if (
-        main_protocol == "responses"
-        and provider == "openai"
-        and environment is not None
-        and environment.get("LLM_BASE_URL", "").rstrip("/") == "https://api.openai.com/v1"
-    ):
-        # OpenAI documents explicit breakpoints for GPT-5.6 and later. This is a
-        # new-install default; adapters still obey the profile's declaration.
-        version = re.match(r"gpt-(\d+)(?:\.(\d+))?(?:-|$)", environment.get("LLM_MODEL", ""))
-        if version and (int(version[1]), int(version[2] or 0)) >= (5, 6):
-            main_capabilities.append(ModelCapability.PROMPT_CACHE_BREAKPOINTS.value)
+    main_capabilities = chat_capabilities(
+        facts,
+        provider,
+        main_protocol,
+        (environment or {}).get("LLM_BASE_URL", ""),
+        (environment or {}).get("LLM_MODEL", ""),
+        main_search_mode,
+    )
     lines = [
         "schema_version = 3",
         "",

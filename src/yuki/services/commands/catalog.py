@@ -107,7 +107,7 @@ MODEL = Family(
             "keys",
             "查密钥状态和私聊填写方法",
             private=True,
-            details="只查绑定状态。只让本人用 /ai secret 私聊写入，不把值传给模型或工具。",
+            details="只查状态。本人私聊 /ai secret auto <密钥> 自动接入。不要把值发给模型或工具。",
         ),
         Command(
             "inspect",

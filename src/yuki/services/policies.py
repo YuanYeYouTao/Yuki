@@ -91,9 +91,8 @@ def parse_command(text: str, ai_prefix: str) -> tuple[CommandName | None, str, b
     return None, remainder, triggered
 
 
-def message_command_text(message: InboundMessage, ai_prefix: str = "") -> str:
-    """Project command text after native Bot mentions without rewriting the source."""
-
+def without_bot_mentions(message: InboundMessage) -> str:
+    """Skip leading native mentions of this bot, never a mention of another person."""
     cursor = 0
     yuki_ids = message.yuki_account_ids | ({message.bot_user_id} if message.bot_user_id else set())
     for mention in message.mentions:
@@ -102,10 +101,15 @@ def message_command_text(message: InboundMessage, ai_prefix: str = "") -> str:
         if mention.kind != "yuki" and mention.target_user_id not in yuki_ids:
             break
         cursor = mention.text_end
-    if cursor:
-        remainder = message.text[cursor:]
-        if parse_command(remainder, ai_prefix)[2]:
-            return remainder
+    return message.text[cursor:]
+
+
+def message_command_text(message: InboundMessage, ai_prefix: str = "") -> str:
+    """Project command text after native Bot mentions without rewriting the source."""
+
+    remainder = without_bot_mentions(message)
+    if remainder != message.text and parse_command(remainder, ai_prefix)[2]:
+        return remainder
     return message.text
 
 

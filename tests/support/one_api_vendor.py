@@ -55,6 +55,9 @@ class OneApiVendor:
                     body = json.loads(raw)
                 except (ValueError, UnicodeDecodeError):
                     body = {"multipart": raw.decode("latin-1")}
+                self._json_answer(body)
+
+            def _json_answer(self, body: dict[str, Any]) -> None:
                 vendor.requests.append(
                     {
                         "method": self.command,
@@ -79,6 +82,9 @@ class OneApiVendor:
                 self.wfile.write(data)
 
             def do_GET(self) -> None:
+                if self.path not in vendor.files and any(self.path.endswith(k) for k in answers):
+                    self._json_answer({})
+                    return
                 vendor.requests.append({"method": self.command, "path": self.path, "body": {}})
                 data = vendor.files.get(self.path)
                 self.send_response(200 if data is not None else 404)
