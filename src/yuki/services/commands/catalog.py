@@ -107,7 +107,29 @@ MODEL = Family(
             "keys",
             "查密钥状态和私聊填写方法",
             private=True,
-            details="只查状态。本人私聊 /ai secret auto <密钥> 自动接入。不要把值发给模型或工具。",
+            details="只查状态。超管私聊提供密钥后用 model onboard 接入。工具参数不填密钥。",
+        ),
+        Command(
+            "onboard",
+            "接入本人私聊暂存的新模型密钥",
+            "[供应商或基础地址 [型号]] [--secondary] | cancel",
+            "siliconflow --secondary",
+            "不要填写密钥。只用本人指定的供应商。缺信息直接问本人，补充后再调用。"
+            "会真实试连。默认新增，--secondary 同时改可用非聊天用途，保留主聊天和备用。"
+            "cancel 清除暂存。提醒撤回含密钥的消息。",
+            private=True,
+            changes=True,
+            message_only=True,
+        ),
+        Command(
+            "secondary",
+            "改用已有 API 配置处理非聊天用途",
+            "<配置名>",
+            "nightly",
+            "真实试连，保留聊天和备用。按结果说明更改、跳过和重启，不传密钥。",
+            private=True,
+            changes=True,
+            message_only=True,
         ),
         Command(
             "inspect",

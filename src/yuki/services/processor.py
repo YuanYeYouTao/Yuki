@@ -88,7 +88,7 @@ from yuki.services.autonomous_groups import AutonomousGroupService
 from yuki.services.chat import ChatService, OutboundSender
 from yuki.services.client_link import ClientLinkCommands
 from yuki.services.command_service import CommandExecution, CommandService
-from yuki.services.commands.secrets import private_input
+from yuki.services.commands.secrets import InlineKey, private_input
 from yuki.services.context_boundary import OrdinaryContextInput
 from yuki.services.deduplication import build_event_key
 from yuki.services.effect_gate import (
@@ -658,7 +658,7 @@ class MessageProcessor:
         sender: OutboundSender,
         *,
         admitted: IngressPreAdmit,
-        secret_input: str | None = None,
+        secret_input: str | InlineKey | None = None,
         on_committed: Callable[[ScopedAppendResult], None] | None = None,
     ) -> ProcessResult:
         """Process one message without deriving authority from model-visible data."""
@@ -827,9 +827,19 @@ class MessageProcessor:
         if secret_input is not None:
             if not decision.should_respond:
                 return ProcessResult(False, reason=decision.reason)
-            reply = await self._commands.secrets.receive(message, identity, secret_input)
-            sent = await self._send_text(message, sender, reply)
-            return ProcessResult(True, int(sent), "secret")
+            reply: str | None
+            if isinstance(secret_input, InlineKey):
+                if decision.command or direct_match is not None:
+                    reply = "密钥已隐藏，未保存。请在私聊中直接说明供应商和用途，撤回原消息。"
+                else:
+                    reply = await self._commands.secrets.stage_inline(
+                        message, identity, secret_input
+                    )
+            else:
+                reply = await self._commands.secrets.receive(message, identity, secret_input)
+            if reply is not None:
+                sent = await self._send_text(message, sender, reply)
+                return ProcessResult(True, int(sent), "secret")
         turn_token = await self._turn_coordinator.notify_message(
             coordinator_key,
             TurnOrigin.USER_MESSAGE,

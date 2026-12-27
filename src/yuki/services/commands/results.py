@@ -26,6 +26,8 @@ class Caller:
     principal: ControlPrincipal | None
     # Commands named in a reply are written the way this caller types them.
     prefix: str = ""
+    # Only the caller's own words can designate a destination for a pending key.
+    request_text: str = ""
 
     @property
     def superuser(self) -> bool:
