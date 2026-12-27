@@ -13,6 +13,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -27,6 +28,12 @@ class ModelInvocationModel(Base):
         CheckConstraint("latency_seconds >= 0", name="ck_model_invocations_latency"),
         Index("ix_model_invocations_task_created", "task", "created_at"),
         Index("ix_model_invocations_profile_created", "profile_id", "created_at"),
+        Index(
+            "ix_model_invocations_plan_created",
+            "plan_account",
+            "created_at",
+            sqlite_where=text("plan_account != ''"),
+        ),
         Index("ix_model_invocations_created", "created_at"),
         Index("ix_model_invocations_runtime_turn", "runtime_turn_id"),
         Index("ix_model_invocations_canonical_conversation_id", "canonical_conversation_id"),
@@ -43,6 +50,10 @@ class ModelInvocationModel(Base):
     # The head in force for this request, including a Work pinned across a hot reload.
     route_head_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     reported_cost: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Subscription label at dispatch. Empty for API calls, NULL for older records.
+    plan_account: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Estimate at the rate in force for this call. NULL when unknown.
+    plan_credits: Mapped[float | None] = mapped_column(Float, nullable=True)
     prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     total_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)

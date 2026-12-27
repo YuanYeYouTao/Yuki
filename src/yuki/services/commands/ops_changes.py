@@ -121,6 +121,12 @@ class Change:
 
 def _value(value: Any) -> str:
     if isinstance(value, dict):
+        if "week_starts_on" in value:
+            return f"{value['week_starts_on']} {value['week_starts_at']} {value['timezone']}"
+        if "credit_rates" in value:
+            return f"{value['model']} {_value(value['credit_rates'])}"
+        if {"input", "cached_input", "output"} <= value.keys():
+            return f"{value['input']} / {value['cached_input']} / {value['output']}"
         if "profile" in value:
             return f"{value['profile']}（备用 {'、'.join(value.get('fallbacks', [])) or '无'}）"
         value = value.get("status", value.get("value", value.get("revision")))
@@ -499,6 +505,10 @@ class ChangeCommands:
                     f"config rollback {state['change']['change_id']}", caller
                 )
             )
+        if row.operation == CommandOperation.MODEL_PROFILE:
+            if not caller.superuser:
+                raise others_refused()
+            return render_result(await self.commands.models.undo_profile(caller, row.id, state))
         if row.operation == CommandOperation.MODEL_ROUTE and "before" in change:
             return await self._undo_route(caller, row, state)
         reverse = await self._inverse(caller, row, state) if isinstance(state, dict) else ""

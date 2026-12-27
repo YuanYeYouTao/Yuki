@@ -29,6 +29,28 @@ keywords: 管理记忆, 别人的记忆, 合并记忆, 记忆冲突, 重建索�
 
 超级管理员也可以直接说，例如“看看记忆索引正不正常”。
 
+## 怎么给记忆整理和自省单独配密钥
+
+用 `/ai admin model show` 看夜间整理和自省分别用哪个配置。若沿用已有 API，直接让 Yuki 帮你切换。想单独用一把密钥，先建独立的 API 配置，例如 nightly。超级管理员本人私聊发 `/ai secret model nightly <密钥>`，再让她把夜间整理切到 nightly。也可以直接发 `/ai admin model route memory_dream nightly`，自省用 `/ai admin model route memory_self_reflection nightly`。共用 nightly 的用途都会使用这把密钥。详见[模型](models.md)。
+
+## 怎么新建记忆向量连接，记忆向量的 key 怎么填
+
+记忆向量用来按意思找记忆。先让她查有没有独立连接，或用 `/ai admin model connection` 自己看。已有可用的 API 配置时，告诉她用哪个配置、哪个向量型号和多少维即可。
+
+- 首次接入新的 OpenAI 兼容服务，超级管理员本人私聊发 `/ai secret embedding <基础地址> <模型名> <维度> <密钥>`。填服务商给的 API 基础地址和向量模型实际输出的维度。这条命令不会覆盖已有连接。
+- 只换已有连接的密钥，超级管理员本人私聊发 `/ai secret connection embedding <密钥>`。不会更改原先共用密钥的聊天配置。
+
+密钥只填在专用命令里，发完请撤回平台原消息。重启后用 `/ai admin memory embedding status` 查看状态。要验证服务能否返回向量，用 `/ai admin memory embedding doctor`，会实际请求接口，可能收费。
+
+## 怎么改记忆向量维度和记忆查询指令
+
+- `/ai admin model connection add embedding main <模型ID>` 沿用已有 API 配置 main 的地址和密钥。用 `/ai admin model connection edit embedding model <模型ID>` 换型号。
+- `/ai admin model connection edit embedding provider openai_compatible` 使用兼容接口，这是从聊天连接创建时的默认值。用 `/ai admin model connection edit embedding provider qwen_dashscope` 切换千问原生接口，需要该接口的地址和密钥。
+- `/ai admin model connection edit embedding dimensions 1024` 改向量维度。千问原生接口只支持 1024 维，用 `/ai admin model connection edit embedding query_instruct <指令>` 改千问的查询指令。
+- `/ai admin model connection disable embedding` 停用，改成 enable 再开。移除独立连接用 `/ai admin model connection delete embedding`，保留密钥并恢复原设置。
+
+独立连接的开关和型号优先于原设置，重启后生效。更换向量配置会保留原索引，新索引的状态用 `/ai admin memory embedding status` 查看。
+
 ## 今天记了什么
 
 在私聊中用 `yuki("memory list")` 看最近写入的记忆，追加日期可查某天。超级管理员可用 `yuki("memory list all")` 查看所有人的记录。日期看实际写入时间，夜里整理昨天的对话时，新记忆算在整理那天。
@@ -53,7 +75,7 @@ keywords: 管理记忆, 别人的记忆, 合并记忆, 记忆冲突, 重建索�
 ## 限制
 
 - 改动都留历史。整理可以回滚。
-- 没有配语义连接时只按文字搜，其他功能照常。
+- 没有配记忆向量连接时只按文字搜，其他功能照常。
 - 重建语义索引会调用付费接口。
 
 ## 相关

@@ -827,7 +827,7 @@ class MessageProcessor:
         if secret_input is not None:
             if not decision.should_respond:
                 return ProcessResult(False, reason=decision.reason)
-            reply = await self._commands.secrets.receive(message, secret_input)
+            reply = await self._commands.secrets.receive(message, identity, secret_input)
             sent = await self._send_text(message, sender, reply)
             return ProcessResult(True, int(sent), "secret")
         turn_token = await self._turn_coordinator.notify_message(

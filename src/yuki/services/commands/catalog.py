@@ -32,6 +32,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from difflib import get_close_matches
 
+from yuki.admin.operations.model_profiles import MODEL_PARAMETERS
 from yuki.services.commands.family import (
     WHO_MAY,
     Command,
@@ -98,10 +99,159 @@ CONFIG = Family(
 
 MODEL = Family(
     "model",
-    "聊天模型：当前模型、切换、备用顺序、试连、用量",
+    "模型：配置、思考档位、切换、备用、试连、用量",
     (
-        Command("show", "主模型、各用途、备用顺序和已配置的连接", who="everyone"),
-        Command("list", "已配置的模型、协议和能力", who="everyone"),
+        Command("show", "主模型、各用途、备用顺序和思考设置", who="everyone"),
+        Command("list", "已有配置、协议、思考开关和档位", who="everyone"),
+        Command(
+            "keys",
+            "查密钥状态和私聊填写方法",
+            private=True,
+            details="只查绑定状态。只让本人用 /ai secret 私聊写入，不把值传给模型或工具。",
+        ),
+        Command(
+            "inspect",
+            "查看运行中配置的参数和协议选项",
+            "<配置名>",
+            "main",
+            "读取目前生效的值。环境变量只显示 env，不显示地址或密钥。",
+        ),
+        Command("options", "按协议查看可编辑参数、取值和可恢复项", "<配置名>", "main"),
+        Command(
+            "unset",
+            "清除单项覆盖，恢复默认值",
+            "<配置名> <参数>",
+            "main max_input_tokens",
+            "用 model options 查看可清除项。none 是档位值。",
+            changes=True,
+        ),
+        Command(
+            "provider",
+            "列出供应商或新增模型连接",
+            "[新配置名 供应商 模型ID [协议 [地址]]]",
+            "local custom local-model chat_completions http://localhost:1234/v1",
+            "不传参数列预设。预设地址使用默认密钥名，自填地址不带密钥。"
+            "订阅用 model provider <新配置名> subscription <型号> <已登录账户>。",
+            private=True,
+            changes=True,
+        ),
+        Command(
+            "search",
+            "全局联网或单个模型的搜索设置",
+            "[show|mode|backend|default|profile] [参数…]",
+            "profile main auto native",
+            "mode 选 disabled、native、tavily、both 或 auto。"
+            "backend 选 model、tavily 或 auto。"
+            "default 指定配置或 auto。"
+            "profile <配置名> <搜索配置名|auto> [bridge|native|both|external|auto]。",
+            changes=True,
+        ),
+        Command(
+            "connection",
+            "管理独立看图、语音识别和向量连接",
+            "[show|add|enable|disable|edit|delete] [类型] [参数…]",
+            "add vision main image-model",
+            "类型为 vision、asr 或 embedding。add <类型> <已有 API 配置> <型号>。"
+            "edit <类型> <参数> <值>。删除连接保留密钥。",
+            changes=True,
+        ),
+        Command(
+            "semantic",
+            "管理语义接话连接和型号",
+            "[show|use|add|edit|delete] [参数…]",
+            "show",
+            "use <连接名|none>。add <新名> <原名> <请求型号>。"
+            "edit <连接名> <request_model|response_model|timeout_seconds> <值>。delete <连接名>。",
+            changes=True,
+        ),
+        Command(
+            "account",
+            "设置订阅的本地计费周",
+            "<账户> <周几> <时间> <时区>",
+            "main mon 08:00 Asia/Shanghai",
+            "周几用 mon 到 sun。按本地记录重新统计，不改变服务商实际重置时间。",
+            changes=True,
+            private=True,
+        ),
+        Command(
+            "bind",
+            "为订阅配置切换已登录账户",
+            "<订阅配置名> <账户>",
+            "plan main",
+            "私聊用 model plan 查看已登录账户。改聊天主备时先试连。",
+            changes=True,
+            private=True,
+        ),
+        Command(
+            "rates",
+            "设置订阅本地估算费率，可同时换型号",
+            "<订阅配置名> auto 或 <输入> <缓存输入> <输出> [型号]",
+            "plan 25 1.25 125",
+            "单位为每百万 token 的 credits。可为未知价格的型号同时指定费率。"
+            "auto 恢复已知费率。只影响后续估算和缺少历史费率的旧记录。",
+            changes=True,
+            private=True,
+        ),
+        Command(
+            "discover",
+            "查询已有连接上可用的模型 ID",
+            "<模型配置名> [页码]",
+            "deepseek_flash",
+            "按当前 API 或订阅查询，服务商列出不代表可调用。用 model add 添加配置。",
+        ),
+        Command(
+            "effort",
+            "调整思考程度",
+            "[模型配置名] <档位>",
+            "high",
+            "默认改聊天主模型。档位有 none、minimal、low、medium、high、xhigh、max。"
+            "服务商支持的档位各异，部分协议只用预算或开关。思考已关时仅保存档位。",
+            changes=True,
+        ),
+        Command(
+            "thinking",
+            "打开或关闭思考请求",
+            "[模型配置名] on|off",
+            "main off",
+            "默认改聊天主模型。off 保留档位，省略思考参数，由上游决定行为。"
+            "要显式请求不思考，用 on 和 effort none。",
+            changes=True,
+        ),
+        Command(
+            "add",
+            "沿用已有 API 连接或订阅新增模型配置",
+            "<新配置名> <已有配置名> <模型ID> [image_generation]",
+            "fast main new-model",
+            "沿用连接和参数，不改当前用途。用 model test 试连或 model use 切换。"
+            "末尾加 image_generation 建专用画图配置，再用 model route image_generation <配置名>。"
+            "用 model provider 新增服务商，model keys 查看私聊填密钥的方法。",
+            changes=True,
+        ),
+        Command(
+            "edit",
+            "修改一个模型配置的参数",
+            "<模型配置名> <参数> <值>",
+            "main default_temperature 0.7",
+            f"支持{'、'.join(MODEL_PARAMETERS)}。"
+            "能力用英文逗号分隔。用 model options 查看协议适用的参数。"
+            "修改聊天主备的型号或协议会带工具试连，失败不保存。",
+            changes=True,
+        ),
+        Command(
+            "delete",
+            "删除未被引用的模型配置",
+            "<模型配置名>",
+            "unused",
+            "先从用途、备用和搜索连接中移除。确认后无法撤回，不删除密钥或退出订阅。",
+            changes=True,
+            irreversible=True,
+        ),
+        Command(
+            "image",
+            "查看画图模型、选择方式和备用顺序",
+            details="用 model route image_generation <配置名> [备用…] 指定或用 auto 恢复自动。",
+            who="everyone",
+        ),
         Command("plan", "ChatGPT 订阅的本周估算和上限", who="everyone"),
         Command(
             "limit",
@@ -144,7 +294,7 @@ MODEL = Family(
         Command("rollback", "撤回上一次切换，不请求模型", changes=True),
         Command("test", "带工具真实请求一次，不改任何东西", "<模型配置名>", "deepseek_flash"),
     ),
-    ("模型", "换模型", "主模型", "兜底", "备用"),
+    ("模型", "换模型", "主模型", "兜底", "备用", "思考程度", "推理强度", "LLM"),
 )
 
 PLUGIN = Family(

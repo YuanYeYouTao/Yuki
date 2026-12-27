@@ -40,12 +40,5 @@ async def plan_usage(
         for profile in catalog.profiles.values()
         if profile.oauth_account == label and profile.credit_rates is not None
     }
-    credits, unknown = 0.0, 0
-    usage = await invocations.token_usage_since(tuple(rates), start)
-    for profile_id, (prompt, cached, output, unreported) in usage.items():
-        rate = rates[profile_id]
-        credits += (
-            (prompt - cached) * rate.input + cached * rate.cached_input + output * rate.output
-        ) / 1_000_000
-        unknown += unreported
+    credits, unknown = await invocations.plan_usage_since(label, rates, start)
     return PlanUsage(credits, account.weekly_credit_limit, unknown, start, end)

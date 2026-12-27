@@ -217,6 +217,15 @@ class WebModule:
         self._invocations = invocations
         self._provider: HotWebSearchProvider | None = None
 
+    async def check_restart(
+        self, settings: WebSettings, catalog: ModelProfileCatalog, clients: ModelClientPool
+    ) -> None:
+        """Apply the pending mode and credentials without activating the candidate."""
+        candidate = WebModule(settings, lifecycle=self._lifecycle, catalog=catalog, clients=clients)
+        provider = candidate.prepare(catalog, clients)
+        if provider is not None:
+            await provider.close()
+
     def prepare(  # noqa: C901, PLR0912
         self,
         catalog: ModelProfileCatalog | None,

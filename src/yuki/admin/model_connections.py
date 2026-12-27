@@ -3,10 +3,10 @@
 from time import perf_counter
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
-from yuki.admin.config_files import ConfigFileService
+from yuki.admin.config_files import ConfigFileError, ConfigFileService
 from yuki.domain.messages import ChatMessage, ChatRequest, ChatTool
 from yuki.llm.base import (
     LLMAuthenticationError,
@@ -151,13 +151,21 @@ async def test_connection(files: ConfigFileService, source: ModelTestInput) -> M
 
 
 async def check_chat_profile(
-    files: ConfigFileService, profile_id: str, tools: tuple[ChatTool, ...]
+    files: ConfigFileService,
+    profile_id: str,
+    tools: tuple[ChatTool, ...],
+    changes: dict[str, str] | None = None,
 ) -> None:
     """One real request shaped like a chat turn of a saved profile, tools included.
 
     The short check above cannot see a model that refuses tool declarations.
     """
     profile, secrets = await files.model_connection(profile_id)
+    if changes:
+        try:
+            profile = ModelProfile.model_validate({**dict(profile), **changes})
+        except ValidationError:
+            raise ConfigFileError("validation_error") from None
     pool = ModelClientPool(secret_overrides=secrets, accounts=files.oauth_accounts)
     try:
         await pool.get(profile.model_copy(update={"max_retries": 0})).complete(

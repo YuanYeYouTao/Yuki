@@ -15,12 +15,13 @@ class _ModelConnection(BaseModel):
 
     enabled: bool = True
     base_url: str = ""
+    base_url_env: str | None = None
     api_key_env: str = ""
     model: str = ""
 
     @model_validator(mode="after")
     def _configured(self) -> _ModelConnection:
-        if self.enabled and (not self.base_url or not self.model):
+        if self.enabled and (not (self.base_url or self.base_url_env) or not self.model):
             raise ValueError("enabled model connection requires a base URL and model")
         return self
 

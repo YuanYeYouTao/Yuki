@@ -14,6 +14,7 @@ from yuki.execution_trace.payload import PayloadCapacityError, freeze_payload
 from yuki.execution_trace.recorder import _trace_source_guards, current_trace
 from yuki.model_runtime.db_models import ModelInvocationModel
 from yuki.model_runtime.models import (
+    CreditRates,
     ModelInvocationRecord,
     ModelRequestKind,
     ModelStats,
@@ -77,6 +78,8 @@ class ModelInvocationRepository:
         cached_prompt_tokens: int | None,
         latency_seconds: float,
         error_category: str | None,
+        plan_account: str = "",
+        credit_rates: CreditRates | None = None,
         reported_cost: float | None = None,
         route_head_id: str | None = None,
         cache_creation_input_tokens: int | None = None,
@@ -91,6 +94,17 @@ class ModelInvocationRepository:
         on_commit: Callable[[], None] | None = None,
     ) -> ModelInvocationRecord | None:
         scope = current_trace.get()
+        # The caller owns this selection, including a request finishing after a hot edit.
+        # A combined retry can retain only total and output; its input is uncached.
+        credits = None
+        if plan_account and credit_rates is not None:
+            prompt = prompt_tokens
+            if prompt is None and total_tokens is not None and completion_tokens is not None:
+                prompt = total_tokens - completion_tokens
+            if prompt is not None or completion_tokens is not None:
+                credits = credit_rates.estimate(
+                    prompt or 0, cached_prompt_tokens or 0, completion_tokens or 0
+                )
         row = ModelInvocationModel(
             # The trace that holds this call names its actual turn, also when
             # no inbound correlation was bound (Work wake, automation). Without
@@ -101,6 +115,8 @@ class ModelInvocationRepository:
             provider=provider,
             model=model,
             success=success,
+            plan_account=plan_account,
+            plan_credits=credits,
             reported_cost=reported_cost,
             route_head_id=route_head_id,
             prompt_tokens=prompt_tokens,
@@ -340,21 +356,24 @@ class ModelInvocationRepository:
             latest = (await session.execute(statement)).first()
         return latest.profile_id if latest and latest.route_head_id == head else None
 
-    async def token_usage_since(
-        self, profile_ids: Sequence[str], since: datetime
-    ) -> dict[str, tuple[int, int, int, int]]:
-        """Input, cached input and output tokens, and calls that reported no usage.
-
-        One range per profile of ``ix_model_invocations_profile_created``. A call that
-        succeeded after a refused attempt keeps only its total and output, so its input is
-        the difference, at the uncached rate. An explicit refusal consumed nothing.
-        """
+    async def plan_usage_since(
+        self, account: str, rates: Mapping[str, CreditRates], since: datetime
+    ) -> tuple[float, int]:
+        """One account range plus the old profile estimates for pre-0185 rows only."""
         model = ModelInvocationModel
         refused = model.error_category.in_(
             ("LLMQuotaExhaustedError", "LLMRateLimitError", "LLMAuthenticationError")
         )
         unreported = and_(model.total_tokens.is_(None), model.physical_request_count > 0)
-        statement = (
+        recorded = select(
+            literal(None),
+            literal(0),
+            literal(0),
+            literal(0),
+            func.sum(case((refused, 0), (unreported, 1), else_=0)),
+            func.sum(model.plan_credits),
+        ).where(model.plan_account == account, model.plan_account != "", model.created_at >= since)
+        legacy = (
             select(
                 model.profile_id,
                 func.sum(
@@ -365,13 +384,25 @@ class ModelInvocationRepository:
                 func.sum(func.coalesce(model.cached_prompt_tokens, 0)),
                 func.sum(func.coalesce(model.completion_tokens, 0)),
                 func.sum(case((refused, 0), (unreported, 1), else_=0)),
+                literal(None),
             )
-            .where(model.profile_id.in_(profile_ids), model.created_at >= since)
+            .where(
+                model.plan_account.is_(None),
+                model.profile_id.in_(rates.keys()),
+                model.created_at >= since,
+            )
             .group_by(model.profile_id)
         )
         async with self._database.read_session() as session:
-            rows = (await session.execute(statement)).all()
-        return {row[0]: (row[1], row[2], row[3], row[4]) for row in rows}
+            rows = (await session.execute(legacy.union_all(recorded))).all()
+        credits, unknown = 0.0, 0
+        for profile, prompt, cached, output, missing, amount in rows:
+            if profile is None:
+                credits += amount or 0.0
+            else:
+                credits += rates[profile].estimate(prompt, cached, output)
+            unknown += missing or 0
+        return credits, unknown
 
     async def recent_errors(self, *, limit: int) -> tuple[ModelInvocationRecord, ...]:
         if limit <= 0:

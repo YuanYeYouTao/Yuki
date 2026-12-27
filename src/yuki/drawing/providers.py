@@ -136,8 +136,11 @@ class Drawing:
 
 def request_model(connection: ImageConnection, *, editing: bool) -> str:
     defaults, model = connection.defaults, connection.profile.model
-    if editing and defaults.edit_model and model == defaults.model:
-        return defaults.edit_model
+    if editing:
+        if connection.profile.image_edit_model:
+            return connection.profile.image_edit_model
+        if defaults.edit_model and model == defaults.model:
+            return defaults.edit_model
     return model
 
 
@@ -181,6 +184,8 @@ def _build(
     """``references`` are JPEG data URLs in the order the prompt numbers them."""
     profile, defaults = connection.profile, connection.defaults
     model = request_model(connection, editing=bool(references))
+    aspect = aspect or profile.image_aspect
+    picture_format = picture_format or profile.image_format
     ratio = defaults.aspects[ASPECTS.index(aspect)] if aspect else defaults.default_aspect
     if references and not defaults.edit_aspect:
         ratio = ""

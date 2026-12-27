@@ -61,6 +61,15 @@ class MemoryEmbeddingRuntime:
         self.worker: MemoryEmbeddingWorker | None = None
         self._profile_id: int | None = None
 
+    @classmethod
+    async def check_connection(
+        cls, settings: Settings, connection: EmbeddingConnection | None, api_key: str
+    ) -> None:
+        """Check the startup adapter's actual requirements without sending a request."""
+        provider = cls._build_provider(settings, connection, api_key)
+        if provider is not None:
+            await provider.close()
+
     @staticmethod
     def _build_provider(
         settings: Settings, connection: EmbeddingConnection | None = None, api_key: str = ""

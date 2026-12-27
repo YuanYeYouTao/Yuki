@@ -30,6 +30,10 @@ class ModelTask(StrEnum):
 OPTIONAL_TASKS = frozenset({ModelTask.IMAGE_GENERATION})
 
 
+ImageAspect = Literal["square", "portrait", "landscape"]
+ImageFormat = Literal["png", "jpeg", "webp"]
+
+
 class ModelRequestKind(StrEnum):
     """Which request of a Main chain a call is; observation only, never sent."""
 
@@ -104,9 +108,14 @@ class _FrozenModel(BaseModel):
 class CreditRates(_FrozenModel):
     """ChatGPT plan credits per million tokens, copied from OpenAI's published rate card."""
 
-    input: float = Field(ge=0)
-    cached_input: float = Field(ge=0)
-    output: float = Field(ge=0)
+    input: float = Field(ge=0, allow_inf_nan=False)
+    cached_input: float = Field(ge=0, allow_inf_nan=False)
+    output: float = Field(ge=0, allow_inf_nan=False)
+
+    def estimate(self, prompt: int, cached: int, output: int) -> float:
+        return (
+            (prompt - cached) * self.input + cached * self.cached_input + output * self.output
+        ) / 1_000_000
 
 
 class OAuthAccount(_FrozenModel):
@@ -117,10 +126,17 @@ class OAuthAccount(_FrozenModel):
     the limit bit by bit and alternate models within one conversation.
     """
 
-    weekly_credit_limit: float | None = Field(default=None, gt=0)
+    weekly_credit_limit: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     week_starts_on: Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"] = "mon"
     week_starts_at: time = time(0)
     timezone: str = "Asia/Shanghai"
+
+    @field_validator("week_starts_at")
+    @classmethod
+    def _local_time(cls, value: time) -> time:
+        if value.tzinfo is not None:
+            raise ValueError("use local wall time and set the timezone separately")
+        return value
 
     @field_validator("timezone")
     @classmethod
@@ -146,6 +162,27 @@ class OAuthAccount(_FrozenModel):
         return start, end
 
 
+def wire_choices(protocol: ModelProtocol) -> tuple[set[str], set[str]]:
+    """Wire parameters and reasoning dialects supported by this adapter."""
+    if protocol is ModelProtocol.RESPONSES:
+        return {"tool_image_detail"}, set()
+    if protocol is ModelProtocol.ANTHROPIC_MESSAGES:
+        fields = {"reasoning", "thinking_budget_tokens"}
+        modes = {"effort", "budget"}
+    elif protocol is ModelProtocol.GEMINI:
+        fields = {
+            "reasoning",
+            "thinking_budget_tokens",
+            "send_temperature",
+            "tool_image_media_resolution",
+        }
+        modes = {"gemini", "budget"}
+    else:
+        fields = set(ChatWireOptions.model_fields)
+        modes = {"effort", "thinking", "enable_thinking", "openrouter", "builtin"}
+    return fields, modes
+
+
 class ModelProfile(_FrozenModel):
     """One named provider endpoint and its defaults."""
 
@@ -158,6 +195,9 @@ class ModelProfile(_FrozenModel):
     oauth_account: str = ""
     credit_rates: CreditRates | None = None
     model: str = Field(min_length=1)
+    image_edit_model: str | None = Field(default=None, min_length=1)
+    image_aspect: ImageAspect | None = None
+    image_format: ImageFormat | None = None
     timeout_seconds: float = Field(gt=0)
     # Never longer than ``timeout_seconds``; see DEFAULT_CONNECT_TIMEOUT_SECONDS.
     connect_timeout_seconds: float = Field(default=DEFAULT_CONNECT_TIMEOUT_SECONDS, gt=0)
@@ -177,25 +217,11 @@ class ModelProfile(_FrozenModel):
     headers: dict[str, str] = Field(default_factory=dict, repr=False)
 
     @model_validator(mode="after")
-    def _validate_endpoint(self) -> ModelProfile:  # noqa: C901, PLR0912
+    def _validate_endpoint(self) -> ModelProfile:  # noqa: C901
         vendor = self.provider.casefold()
         if self.wire_options is not None:
             options = self.wire_options
-            if self.protocol is ModelProtocol.RESPONSES:
-                raise ValueError("wire_options configure Chat/native protocols, not Responses")
-            if self.protocol is ModelProtocol.ANTHROPIC_MESSAGES:
-                fields = {"reasoning", "thinking_budget_tokens"}
-                modes = {"effort", "budget"}
-            elif self.protocol is ModelProtocol.GEMINI:
-                fields = {
-                    "reasoning",
-                    "thinking_budget_tokens",
-                    "send_temperature",
-                }
-                modes = {"gemini", "budget"}
-            else:
-                fields = set(ChatWireOptions.model_fields)
-                modes = {"effort", "thinking", "enable_thinking", "openrouter", "builtin"}
+            fields, modes = wire_choices(self.protocol)
             if options.model_fields_set - fields:
                 raise ValueError("wire option is not supported by the selected protocol")
             if "reasoning" in options.model_fields_set and options.reasoning not in modes:

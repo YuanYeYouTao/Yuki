@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from typing import get_args
+
 from yuki.domain.messages import ChatTool
+from yuki.model_runtime.models import ImageAspect, ImageFormat
 from yuki.sandbox.environment_tools import tool
 
-ASPECTS = ("square", "portrait", "landscape")
-FORMATS = ("png", "jpeg", "webp")
+ASPECTS = get_args(ImageAspect)
+FORMATS = get_args(ImageFormat)
 
 
 def drawing_tools() -> tuple[ChatTool, ...]:
@@ -51,7 +54,7 @@ def drawing_tools() -> tuple[ChatTool, ...]:
                 "aspect": {
                     "type": "string",
                     "enum": list(ASPECTS),
-                    "description": "方图、竖图、横图；省略由画图服务决定",
+                    "description": "方图、竖图、横图；省略用画图配置或供应商默认值",
                 },
                 "format": {
                     "type": "string",

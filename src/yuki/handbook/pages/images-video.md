@@ -2,7 +2,7 @@
 name: images-video
 kind: feature
 summary: 看图和看视频：你发的图片、动图、视频，以及她电脑上的图片，她怎样看、有什么上限。
-keywords: 看图, 识图, 图片, 照片, 截图, 看视频, 视频, 动图, gif, 图里写了什么, 视觉, vision, view_file, vision.enabled
+keywords: 独立识图连接, 独立看图服务, 停用识图, model connection vision, 看图, 识图, 图片, 照片, 截图, 看视频, 视频, 动图, gif, 图里写了什么, 视觉, vision, view_file, vision.enabled
 ---
 ## 做什么
 
@@ -29,6 +29,17 @@ keywords: 看图, 识图, 图片, 照片, 截图, 看视频, 视频, 动图, gif
 - 文件名和旧摘要不算看过，她会说清自己看没看。
 
 想让她画图或改图，见[画图](drawing.md)。
+
+## 怎么配置独立识图连接
+
+超级管理员用 `/ai admin model connection` 看已保存的独立连接。从已有 API 配置创建时沿用它的地址和密钥。修改后要重启。主模型能否直接看图仍由主模型决定。
+
+想给独立识图换密钥，超级管理员本人私聊发 `/ai secret connection vision <密钥>`，请及时撤回平台原消息。
+
+- `/ai admin model connection add vision main <模型ID>` 沿用 main 的 API 连接，添加看图服务。
+- `/ai admin model connection edit vision model <模型ID>` 更换识图型号。
+- `/ai admin model connection disable vision` 停用独立识图，改成 enable 重新启用。`/ai admin model connection delete vision` 移除这条连接，保留密钥，恢复原来的视觉设置。
+- 独立连接存在时，以它的开关和型号为准。思考开关和预算用 `vision.thinking_enabled`、`vision.thinking_budget` 调整。
 
 ## 相关
 

@@ -201,6 +201,7 @@ OpenAI 与 Azure 的首选预设是 Responses：GPT-6 在 Chat Completions 上�
 Azure 仅接入 `/openai/v1/` API，model 填部署名；旧的 deployment URL 和 api-version 路径不在此预设内。
 本适配器使用 Bearer key，Azure v1 支持该鉴权方式。
 Chat 默认省略 temperature，避免思考模型不支持或仅支持固定温度；需要时显式启用。
+`model inspect` 展示运行配置，`model options` 和配置验证共用协议支持的字段与思考方式。工具截图细节在 Chat Completions 和 Responses 用 `tool_image_detail`，Gemini 用 `tool_image_media_resolution`。
 上游支持多种接口不意味着可以跨协议续跑同一私有状态。
 
 ### 按模型覆盖参数
@@ -224,7 +225,7 @@ Profile 的默认 effort 为 medium；全局 LLM_REASONING_EFFORT 只作显式�
 供应商名称选择现有参数预设，明确的 protocol 选择适配器；自定义名称沿同一协议并保留其续跑归属。
 `thinking` 可用 `send_reasoning_effort=true` 表明该型号同时支持 effort。
 `builtin` 只适用于已经验证、始终思考且不接受思考控制参数的模型，不能用来接入无思考模型。
-没有 effort 控制的 `thinking` / `builtin` 方言拒绝高于 low 的请求，不静默降低要求。
+没有 effort 控制的 `thinking` / `builtin` 方言不发送档位。聊天管理显示适配器使用的思考控制方式，`model edit <配置名> thinking_budget_tokens <数量>` 只改当前预算接口的值，保留其余协议选项。
 显式 effort 原样发送，不按供应商整族抬档；实际型号不支持时如实返回上游错误。
 Groq 的其他型号可显式设置 `reasoning_format="parsed"`；此时不发送 include_reasoning，
 两种字段不混用，不按模型名猜测方言。
@@ -241,9 +242,8 @@ Gemini 组装一次请求时转换一次基础历史，并在该 payload 内按�
 将工具回执接回原生名称、ID 和签名。索引不跨请求保存，不重新解释已付 continuation，
 不改变 opaque parts、回执顺序或模型实际收到的历史字节。
 
-`headers` 支持 OpenRouter 的站点标识、Anthropic beta 等非鉴权 Header；不能覆盖认证字段，
-不能放换行或把密钥写入 TOML。`api_key_env` 是密钥引用；可读取进程环境变量，或由管理 API
-将 operator 输入的 API Key 保存在模型文件同目录的私有 `model_profiles.secrets.json` 中。
+`headers` 支持 OpenRouter 的站点标识、Anthropic beta 等非鉴权 Header，不能覆盖认证字段，
+不能放换行或把密钥写入 TOML。`api_key_env` 是密钥引用，值来自进程环境变量或模型文件同目录的私有 `model_profiles.secrets.json`。
 显式 `api_key_env = ""` 表示该连接无需鉴权；Pool 允许调用，HTTP 不添加空 Bearer／原生 API Key Header。有声明的密钥环境变量仍必须提供真实值，缺失时在请求前报错。不按本机地址、Provider 名称或模型内容推断鉴权方式，也不填写伪造 Key。
 管理查询不会回传密钥，也不回传 `base_url_env/model_env/reasoning_effort_env` 解析出的值，只显示变量名；
 管理端草稿探测只用请求里原样给出的密钥；客户端不跨供应商或密钥来源共享。
@@ -265,6 +265,20 @@ OpenAI／兼容 Responses 的函数工具显式发送 `strict: false`，保留�
 等字段变成必填；模型因此填入的空字符串会改变真实目标选择。工具执行仍沿现有
 schema 校验与授权，不将空设备号改路由到沙箱；原生工具不添加函数专属字段。
 DeepSeek Responses 与其他协议保留各自的声明方式。
+
+### 按配置填写密钥
+
+超管本人在聊天平台私聊用 `/ai admin model keys` 查绑定状态，填值走[专用命令](control-plane-foundation.md)。保存沿用模型文件服务的 revision、私有密钥文件和生效方式，不在 TOML、回执或模型请求正文里写入原值。
+
+| 私聊命令 | 目标 |
+| --- | --- |
+| `/ai secret provider <新配置名> <供应商> <模型ID> <密钥>` | 按供应商预设建新的 API Profile，与密钥一同保存。保留已有路由。 |
+| `/ai secret model <配置名> <密钥>` | 已建的 API Profile，包括画图、记忆整理和自省使用的配置。订阅沿用账户登录。 |
+| `/ai secret connection <embedding\|vision\|asr\|search> <密钥>` | 已建的独立连接。search 只更新 Tavily 密钥，保留联网模式和搜索后端。 |
+| `/ai secret semantic <连接名> <密钥>` | 已建的语义接话连接，保留当前选择。 |
+| `/ai secret embedding <基础地址> <模型名> <维度> <密钥>` | 一次新建 OpenAI 兼容的记忆向量连接和凭据。已有 `[embedding]` 时保留原连接，换密钥用 `/ai secret connection embedding`。 |
+
+私聊命令只更新点名的配置，其他配置仍使用原来共享的密钥引用。多条路由指向同一 Profile 时共同使用更新后的凭据。管理员命令行按别名轮换密钥时，所有使用该别名的配置一起受影响。保存成功不代表已通过上游验证。
 
 ## ChatGPT 订阅连接
 
@@ -355,8 +369,9 @@ Profile 的输入、缓存输入和输出分别乘以 `credit_rates`，从本周
 - 周是固定的本地周，不是滚动七天：滚动窗口会让用量一点点回到上限以下，同一会话会来回换模型。
 - 达到上限后只拦新链：链首记为 `skipped_usage_limit`，直接试备用；已经在订阅上跑的链继续跑完，
   因此实际用量会略微超过上限。没有备用时直接报错，不发请求，诊断带 `resets_at`。
-- 每条新链只查一次，走 `(profile_id, created_at)` 索引，重启不清零。改上限或费率立即生效，不改变 Profile revision。
-- 上游没报告用量的调用单独计数，不当作零。被取消的调用没有记录，不在其中。
+- 每条新链只查一次。新请求把当时的本地订阅别名和估算 credits 随用量一起保存，按 `(plan_account, created_at)` 查询。API 请求的账户为空串。改上限或费率对后续请求立即生效，不改变 Profile revision。更换型号、同名配置换账户或删除配置不重新计价。
+- 0185 之前的行缺少账户和当时的费率，保留 NULL，不补造归属。仍按当前同名 Profile 和费率用 `(profile_id, created_at)` 估算，改删配置可能影响这部分过渡期用量。
+- 上游没报告用量的调用单独计数。未设周上限的账户可使用未知费率的型号，已报告用量但缺少费率的记录保留 token 数，无法折算 credits，不算作未报告用量。被取消的调用没有记录。
 - Desktop 的「ChatGPT 订阅」与 `yuki admin model oauth status` 显示登录状态、本周用量、上限与重置时间。
 
 ## 私有状态与恢复
