@@ -460,7 +460,7 @@ async def test_gemini_38_flash_native_wire_and_usage_without_paid_call():
             request(), model="gemini-3.8-flash", reasoning_effort=ReasoningEffort.MEDIUM
         )
         payload = adapter._build_payload(original)
-        assert adapter._path(original) == "models/gemini-3.8-flash:generateContent"
+        assert adapter.request_path(original.model) == "models/gemini-3.8-flash:generateContent"
         assert adapter._request_headers()["x-goog-api-key"] == "synthetic-key"
         assert payload["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "medium"}
         assert "thinkingBudget" not in payload["generationConfig"]["thinkingConfig"]

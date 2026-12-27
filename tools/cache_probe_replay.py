@@ -103,7 +103,7 @@ async def replay(args: argparse.Namespace) -> None:
             started = time.perf_counter()
             try:
                 response = await provider._client.post(
-                    provider._path(request),
+                    provider.request_path(request.model),
                     headers=headers,
                     json=payload,
                     timeout=profile.timeout_seconds,

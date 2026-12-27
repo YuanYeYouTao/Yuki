@@ -119,7 +119,7 @@ MODEL = Family(
             "apply",
             "按本人私聊指定的目的地新增模型、换密钥、修改指定用途",
             "<JSON>",
-            '{"profiles":{"night":{"base_url":"https://host/api/v3/responses","protocol":"responses","model":"example","key":{"line":2},"structured_output_mode":"text_json"}},"routes":{"memory_dream":"night"}}',
+            '{"profiles":{"night":{"base_url":"https://example.org/api/v3/responses","protocol":"responses","model":"example","key":{"line":2},"structured_output_mode":"text_json"}},"routes":{"memory_dream":"night"}}',
             "先查 model inventory。profiles 以配置名为键，"
             "新增需明确 protocol、model 与 base_url 或 preset，"
             "只声明已知 capabilities。已有配置可单换 key。key 只引用本人原文，event 默认原委托，"
@@ -128,6 +128,10 @@ MODEL = Family(
             "routes 只改指定主用，fallbacks 指定完整备用数组，互不清空。"
             "聊天切换仍用 use 和 fallback。"
             "不试连，不传密钥原值。缺信息时问本人并在原工作等补充。",
+            example_message=(
+                "https://example.org/api/v3/responses\n<example-key>\n"
+                "请新增 night，型号 example，使用 Responses 和 text_json，只切换记忆做梦。"
+            ),
             private=True,
             changes=True,
             message_only=True,
@@ -979,11 +983,13 @@ def command_help(owner: Family, command: Command) -> str:
     lines = [
         f"{written(owner, command, '')}：{command.summary}",
         usage(owner, command),
-        f"例子：{written(owner, command, command.example)}",
-        f"谁能用：{WHO_MAY[command.who]}；{'会修改' if command.changes else '只读'}",
     ]
+    if command.example_message:
+        lines.append(f"本人消息示例：\n{command.example_message}")
+    lines.append(f"例子：{written(owner, command, command.example)}")
     if command.details:
-        lines.insert(3, command.details)
+        lines.append(command.details)
+    lines.append(f"谁能用：{WHO_MAY[command.who]}；{'会修改' if command.changes else '只读'}")
     if command.private:
         lines.append("结果含私人内容，只在私聊里返回。")
     if command.irreversible:

@@ -33,6 +33,8 @@ class Command:
     # A one-off action, or a write for which the current message is the evidence.
     # A direct request suffices; unlike irreversible, this alone never asks twice.
     message_only: bool = False
+    # The caller's sample message when the example refers to their original text.
+    example_message: str = ""
 
     @property
     def requires_message(self) -> bool:
