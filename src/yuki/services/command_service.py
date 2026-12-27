@@ -135,6 +135,7 @@ class CommandService:
             CommandSecrets(people.database, settings.model_profiles_file),
             self._control,
             admin_operations.model,
+            settings,
         )
         self._admin.attach(SECRET, self.secrets.run)
         self.management = ManagementTool(self._admin, self._control)

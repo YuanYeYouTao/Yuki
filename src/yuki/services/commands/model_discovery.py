@@ -7,7 +7,7 @@ from yuki.services.commands.family import CommandRefused, UsageProblem
 from yuki.services.commands.ops_facts import page_number, paged
 from yuki.services.commands.results import Caller
 
-_FAILURES = {
+DISCOVERY_FAILURES = {
     "authentication": "认证失败，请检查密钥或订阅登录状态",
     "rate_limit": "服务商限流，请稍后再查",
     "quota": "额度不足",
@@ -32,7 +32,7 @@ async def discover_models(operations: ModelOperations, caller: Caller, argument:
             raise
         raise UsageProblem(f"没有找到可读取的配置。用 {caller.prefix}model list 查看。") from None
     if reason := result.error_category:
-        raise CommandRefused(f"model_discovery_{reason}", f"{name}：{_FAILURES[reason]}。")
+        raise CommandRefused(f"model_discovery_{reason}", f"{name}：{DISCOVERY_FAILURES[reason]}。")
     if not result.models:
         return f"{name} 的服务商没有列出模型。"
     ids = [model["id"] for model in result.models]

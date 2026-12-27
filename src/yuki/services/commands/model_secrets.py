@@ -10,12 +10,14 @@ from yuki.services.commands.model_settings import api_provider, check_base_url
 from yuki.services.commands.results import Caller
 
 _GUIDE = (
-    "本人私聊发送。首次用预设可用 /ai secret provider <新配置名> <供应商> <型号> <密钥>。"
+    "超管本人私聊发 /ai secret auto <密钥> 自动接入。可指定供应商或基础地址，"
+    "会向对应服务商试连，可能收费。发后请撤回。"
+    "手动预设用 /ai secret provider <新配置名> <供应商> <型号> <密钥>。"
     "换密钥用 /ai secret model <配置名> <密钥>、"
     "/ai secret connection <embedding|vision|asr|search> <密钥> 或 "
     "/ai secret semantic <连接名> <密钥>。新建兼容向量连接用 "
     "/ai secret embedding <基础地址> <模型名> <维度> <密钥>。"
-    "不要在普通对话或工具中传密钥。实际可用性请另行试连。"
+    "不要在普通对话或工具中传密钥。手动填值后可另行试连。"
 )
 
 
@@ -115,20 +117,42 @@ async def save_model_key(operations: ModelOperations, caller: Caller, argument: 
     if not alias.startswith("YUKI_PRIVATE_") or references > 1:
         alias = target[field] = "YUKI_PRIVATE_" + uuid4().hex.upper()
 
+    return await write_model_key(operations, caller, current, alias, value, kind=kind, name=name)
+
+
+async def write_model_key(
+    operations: ModelOperations,
+    caller: Caller,
+    current: dict[str, Any],
+    alias: str,
+    value: str,
+    *,
+    kind: str,
+    name: str,
+    source_event_id: int | None = None,
+    summary: str = "密钥",
+) -> str:
+    """Commit the credential and profile together, excluding the key from receipts."""
+
     async def revision() -> int:
         return int(current["revision"])
 
     command = await operations.executor.prepare_chat_command(
         caller.person,
         caller.actor,
-        payload={"action": "set_key", "kind": kind, "name": name},
+        payload={
+            "action": "set_key",
+            "kind": kind,
+            "name": name,
+            "key_event_id": source_event_id or caller.actor.trigger_event_id,
+        },
         revision=revision,
     )
     result = await operations.apply_models(
-        caller.person, command, {"document": document, "api_keys": {alias: value}}
+        caller.person, command, {"document": current["document"], "api_keys": {alias: value}}
     )
     if not result.success:
         return "保存结果尚未确认。请先查看 /ai admin model keys 和操作记录。"
     if result.effective_state["status"] == "saved_pending_restart":
-        return "密钥已保存，重启后生效。"
-    return "密钥已保存，配置已加载。"
+        return f"{summary}已保存，重启后生效。"
+    return f"{summary}已保存，配置已加载。"

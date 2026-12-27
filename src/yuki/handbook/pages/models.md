@@ -1,8 +1,8 @@
 ---
 name: models
 kind: feature
-summary: 查模型和密钥状态，私聊填写 API key，新增模型、调整思考档位、切换主模型和备用模型。
-keywords: 模型参数, 恢复模型默认值, 模型协议, 模型能力, 新增供应商, 模型, 模型列表, 新增模型, 模型 ID, 已有连接, 编辑模型, 删除模型, 思考档位, 思考程度, 推理强度, 关闭思考, effort, 换模型, 用什么模型, api key, 密钥, 供应商, 备用模型, 切换模型, deepseek, gemini, claude, openai, gpt, 千问, 本地模型, ollama, model, fallback, global.llm_concurrency, API key 填哪里, 换成另一个模型
+summary: 私聊给一把 API key 自动接入，查模型和密钥状态，调整思考档位、切换主模型和备用模型。
+keywords: 模型参数, 恢复模型默认值, 模型协议, 模型能力, 新增供应商, 模型, 模型列表, 新增模型, 模型 ID, 已有连接, 编辑模型, 删除模型, 思考档位, 思考程度, 推理强度, 关闭思考, effort, 换模型, 用什么模型, api key, 密钥, 供应商, 备用模型, 切换模型, deepseek, gemini, claude, openai, gpt, 千问, 本地模型, ollama, model, fallback, global.llm_concurrency, API key 填哪里, 换成另一个模型, 自动接入, 自己配置, 丢一把 key, 补充供应商地址, 暂存的密钥
 ---
 ## 做什么
 
@@ -25,11 +25,34 @@ keywords: 模型参数, 恢复模型默认值, 模型协议, 模型能力, 新�
 - `/ai admin model edit main capabilities tools,structured_output,image_input` 替换整组能力声明，用英文逗号分隔。请按型号的实际能力填写。用 `/ai admin model edit main structured_output_mode json_schema` 改为 JSON Schema。其他选项见 `/ai admin model options main`。
 - `/ai admin model edit fast protocol responses` 改协议。端点和凭据保持原样，旧协议专用选项可先用 unset 清除。修改当前聊天主备型号或协议会带工具试连，可能收费，失败不保存。
 
+## 怎么让 Yuki 用一把 API key 自动接入新模型
+
+只给一把密钥也能让 Yuki 自己配置。超级管理员本人私聊发 `/ai secret auto <密钥>`。知道服务商时，可以直接发 `/ai secret auto <供应商或基础地址> [型号] <密钥>`。自填地址用可信的 OpenAI 兼容 API 基础地址。试连会向对应服务商发真实请求，可能收费。
+
+她会先找能用的聊天型号。如果还需要服务商或型号，按提示用 `/ai secret use` 补充，不用重发密钥。只想接入[记忆向量](memory-admin.md)服务时，请用 `/ai secret embedding`。
+
+部分有明确前缀的密钥可以单独发一整条。建议始终用专用命令，普通消息无法保证识别。程序会隐藏已识别的密钥，模型和工具都看不到原值。聊天平台可能保留原消息，请及时撤回。
+
+## 怎么补充供应商地址或取消暂存的密钥
+
+不用再发密钥。请由提交密钥的超级管理员在同一私聊回答。
+
+- 分不清服务商时，回复 `/ai secret use <供应商或基础地址>`，例如 `/ai secret use qwen`。知道型号也可以一起填，用 `/ai secret use <供应商或基础地址> <型号>`。
+- 服务商已确定、查不到可用型号时，只需回复 `/ai secret use <型号>`。这时不能改用其他服务地址。
+
+等待补充的密钥只在内存中暂存 10 分钟。私聊发 `/ai secret cancel` 可取消。换一把密钥、超时或重启后，原来暂存的密钥也会失效。
+
+## 自动接入会换掉我的主模型吗
+
+不会。试连通过后会新增模型配置，保留主聊天、画图、夜间整理和自省已指定的模型。尚未配置的[记忆向量](memory-admin.md)和[语音转写](voice-messages.md)会在试连成功后补上，已有连接即使停用也会保留。[画图](drawing.md)沿用原来的自动选择规则，接入时不会试画。
+
+用 `/ai admin model list` 查配置名，`/ai admin model connection show` 看独立连接。向量和语音连接重启后生效。想把新模型用于聊天或记忆整理，再告诉她要换哪一项。
+
 ## 怎么新增供应商
 
 超级管理员私聊用 `/ai admin model provider` 看供应商预设。服务器已有预设密钥时，用 `/ai admin model provider fast openai <模型ID>` 建配置，沿用预设地址和默认密钥名。首次接入可以在下面的私聊命令中同时填写密钥。使用自己的兼容接口时，用 `/ai admin model provider local custom <模型ID> chat_completions <接口地址>`，地址里不能放认证信息。这条连接初始不带密钥。需要认证时可以私聊填入。新增不切换聊天。
 
-## 怎么查模型密钥、私聊填写或更换 API key
+## 怎么查密钥状态、私聊换模型的 API key
 
 超级管理员本人在聊天平台私聊发 `/ai admin model keys`，也可以让她用 `yuki("model keys")` 查配置名和填写方法。已保存表示有保存的密钥，仅引用表示配置指向一个名字，值可能来自服务器环境。未设置表示没有引用，订阅走账户登录。查询不显示原值，也不向服务商验证。
 
@@ -104,7 +127,7 @@ API 和 [ChatGPT 订阅](chatgpt-plan.md) 用同一套命令。省略配置名�
 
 - 只改用途和连接参数时，保存就对新请求生效。改了向量、看图、语音或独立的搜索服务设置，要重启。
 - 换模型后，缓存要重新建，第一次请求会贵一些。
-- 切换聊天主模型会先试连。其他用途保存配置不会验证密钥真的能用。
+- 自动接入和切换聊天主模型会先试连。手动填写密钥或指定其他用途时，保存成功不代表该服务可用。
 - 同时能跑几个模型请求由 `global.llm_concurrency` 决定，默认 4，见 `/ai admin config list global`。
 
 原理见[模型怎样选](arch-models.md)。

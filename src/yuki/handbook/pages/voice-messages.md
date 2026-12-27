@@ -26,6 +26,8 @@ keywords: 语音转写协议, 独立语音连接, 语音配置重启, model conn
 
 ## 怎样更换独立语音连接
 
+还没有独立连接时，超级管理员本人可在私聊用[自动接入](models.md)试连语音转写，成功后随新模型一起保存。已有连接即使停用也会保留。
+
 超级管理员用 `/ai admin model connection add asr main <模型ID>` 沿用已有 API 配置 main 的地址和密钥。用 `/ai admin model connection edit asr model <模型ID>` 换型号。
 
 - 单独给语音转写换密钥，超级管理员本人私聊发 `/ai secret connection asr <密钥>`，请及时撤回平台原消息。重启后生效。

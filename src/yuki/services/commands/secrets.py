@@ -8,6 +8,7 @@ from yuki.admin.authority.command_types import ControlCommandError
 from yuki.admin.authority.problems import ControlQueryError
 from yuki.admin.control_resolution import ControlAccess, ControlPrincipalLookupError
 from yuki.admin.operations.models import ModelOperations
+from yuki.config import Settings
 from yuki.conversation.scope import runtime_conversation_key
 from yuki.domain.conversations import ConversationScope, ScopeType
 from yuki.domain.messages import InboundMessage
@@ -15,9 +16,18 @@ from yuki.sandbox.command_secrets import CommandSecrets, SecretError
 from yuki.services.commands.admin import PROBLEM_TEXT
 from yuki.services.commands.family import CommandRefused, UsageProblem
 from yuki.services.commands.model_secrets import save_model_key
+from yuki.services.commands.provider_input import ProviderInput, standalone_key
 from yuki.services.commands.results import Caller
 from yuki.services.management_tool import admin_actor
-from yuki.services.policies import CommandName, parse_message_command
+from yuki.services.policies import CommandName, parse_message_command, without_bot_mentions
+
+
+def _secret_text(message: InboundMessage) -> str | None:
+    command, argument, _ = parse_message_command(message, "")
+    if command is CommandName.SECRET:
+        return argument
+    text = without_bot_mentions(message).strip()
+    return f"auto {text}" if standalone_key(text) else None
 
 
 def private_input(message: InboundMessage) -> tuple[InboundMessage, str | None]:
@@ -25,18 +35,23 @@ def private_input(message: InboundMessage) -> tuple[InboundMessage, str | None]:
     marker = "/ai secret [内容已隐藏]"
     if message.reply_text:
         quoted = replace(message, text=message.reply_text, mentions=message.reply_mentions)
-        if parse_message_command(quoted, "")[0] is CommandName.SECRET:
+        if _secret_text(quoted) is not None:
             message = replace(message, reply_text=marker, reply_segments=(), reply_mentions=())
-    command, argument, _ = parse_message_command(message, "")
-    if command is not CommandName.SECRET:
+    argument = _secret_text(message)
+    if argument is None:
         return message, None
     return replace(message, text=marker, raw_text=marker, segments=(), mentions=()), argument
 
 
 class SecretCommands:
     def __init__(
-        self, store: CommandSecrets, control: ControlAccess, models: ModelOperations
+        self,
+        store: CommandSecrets,
+        control: ControlAccess,
+        models: ModelOperations,
+        settings: Settings,
     ) -> None:
+        self.provider = ProviderInput(models, settings)
         self.control = control
         self.models = models
         self.store = store
@@ -52,7 +67,11 @@ class SecretCommands:
                 person_id=principal.principal_id.text,
                 is_superuser="superuser" in principal.roles,
             )
-            return await save_model_key(self.models, Caller(actor, principal), argument)
+            caller = Caller(actor, principal)
+            action, *args = argument.split()
+            if action.casefold() in {"auto", "use", "cancel"}:
+                return await self.provider.receive(caller, action.casefold(), args)
+            return await save_model_key(self.models, caller, argument)
         except ControlPrincipalLookupError:
             return "身份不可用，未保存。"
         except (ControlCommandError, ControlQueryError) as exc:
@@ -68,6 +87,9 @@ class SecretCommands:
             return "只接受本人私聊设置密钥，未保存。" + reminder
         parts = argument.split(maxsplit=2)
         if parts and parts[0].casefold() in {
+            "auto",
+            "use",
+            "cancel",
             "model",
             "provider",
             "connection",

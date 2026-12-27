@@ -41,7 +41,9 @@ Account 资料和 Assignment 归属各有唯一事实源。管理入口共用替
 
 超管私聊用 `/ai admin model keys` 或 `yuki("model keys")` 查密钥绑定状态和填写指引。已保存、仅引用、未设置、订阅只描述配置，不读取明文或探测可用性。复用连接、调整路由仍走原管理工具。
 
-在聊天平台填写新值时，超管本人私聊发送 `/ai secret provider`、`/ai secret model`、`/ai secret connection`、`/ai secret semantic` 或 `/ai secret embedding`。入站先隐藏命令内容，原值只交给专用处理程序，不进模型输入、消息账本或回执。保存沿[模型连接的密钥规则](model-providers.md#按配置填写密钥)。个人的 `/ai secret set` 仍只供[命令执行](tool-kernel.md)使用。
+超管本人私聊用 `/ai secret auto` 自动接入，或用 `/ai secret provider`、`/ai secret model`、`/ai secret connection`、`/ai secret semantic`、`/ai secret embedding` 指定配置。入站在准入前隐藏密钥命令和能识别的整条密钥，引用同样处理。原值只交给专用处理程序，不进模型输入、工具参数、消息账本或回执。个人的 `/ai secret set` 仍只供[命令执行](tool-kernel.md)使用。
+
+自动接入缺服务商或型号时，Bot 在内存中为原 Person 和该私聊 Conversation 暂存一把密钥，最多 10 分钟。只有本人在同一私聊用 `/ai secret use` 补充信息才能继续，届时重新核验当前超管权限。`/ai secret cancel`、换一把密钥、到期或重启都会清除暂存。试连和保存沿[模型连接的密钥规则](model-providers.md#按配置填写密钥)执行。
 
 `model effort` 和 `model thinking` 分别改档位和开关，默认作用于聊天主配置。关掉开关后可继续保存档位，协议适配器省略思考请求参数。显式的 none 由支持档位的协议传递。新增、编辑、档位和开关变更沿原回执撤回。`model delete` 只删除未被引用的配置，二次确认时复核预览版本，不删除密钥或退出订阅，删除后不能撤回。
 

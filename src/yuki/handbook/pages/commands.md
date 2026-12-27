@@ -6,7 +6,7 @@ keywords: 命令, 指令, 斜杠命令, 有什么命令, 命令大全, 命令列
 ---
 ## 做什么
 
-以 `/ai` 开头的命令由程序直接处理，所以很快。大多数不花模型费用，例外是 `/ai compact`、`/ai automation run`、手动启动的记忆整理，和要用模型的插件命令。单发 `/ai` 或 `/ai help` 会列出命令。管理命令另看 `/ai admin help`。
+以 `/ai` 开头的命令由程序直接处理。大多数不花模型费用。自动接入和试连模型、`/ai compact`、`/ai automation run`、手动启动的记忆整理和调用模型的插件命令都可能收费。单发 `/ai` 或 `/ai help` 会列出命令。管理命令另看 `/ai admin help`。
 
 ## 怎么说
 
@@ -14,14 +14,15 @@ keywords: 命令, 指令, 斜杠命令, 有什么命令, 命令大全, 命令列
 - 看她在不在线：`/ai ping`，会回 pong 和耗时。
 - 群里可以先 @ 她再写命令，例如 @Yuki 后面跟 `/ai status`。
 
-一般设置可以直接跟她说，见[一句话管理她](manage.md)。密钥值只能用私聊专用命令填写，发完请撤回平台原消息。
+一般设置可以直接跟她说，见[一句话管理她](manage.md)。密钥请用私聊专用命令填写，发完请撤回平台原消息。
 
 ## 命令归哪一页
 
 - 会话：`/ai new`、`/ai compact`、`/ai stop`、`/ai status`，见[会话](sessions.md)。
 - 身份：`/ai whoami`、`/ai link`，见[关联账号](account-link.md)；`/ai forgetme` 见[忘掉我](forget-me.md)。
 - 记忆：`/ai memory`、`/ai preference`，见[记忆](memory.md)和[偏好](preferences.md)。
-- 私聊发 `/ai secret set` 保存本人的[命令密钥](command-secrets.md)。超级管理员本人可用 `/ai secret model|provider|connection|semantic|embedding` 设置[模型和连接密钥](models.md)。
+- 超级管理员本人私聊发 `/ai secret auto <密钥>` 自动接入模型，用 `/ai secret use` 补充服务商或型号，用 `/ai secret cancel` 清除暂存。手动设置[模型和连接密钥](models.md)用 `/ai secret model|provider|connection|semantic|embedding`。
+- 私聊发 `/ai secret set` 保存本人的[命令密钥](command-secrets.md)。
 - 定时安排：`/ai automation`，见[定时安排](schedules.md)。
 - 插件：`/ai plugin run`，见[插件](plugins.md)。
 - 群开关：`/ai on`、`/ai off`，见[群管理](groups.md)。
