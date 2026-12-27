@@ -5,19 +5,20 @@ from uuid import uuid4
 
 from yuki.admin.operations.models import ModelOperations
 from yuki.model_runtime.connections import CONNECTION_MODELS
-from yuki.services.commands.family import UsageProblem
+from yuki.services.commands.family import CommandRefused, UsageProblem
 from yuki.services.commands.model_settings import api_provider, check_base_url
 from yuki.services.commands.results import Caller
 
 _GUIDE = (
-    "超管本人私聊发 /ai secret auto <密钥> 自动接入。可指定供应商或基础地址，"
+    "超管本人私聊直接说供应商、用途，附上 API Key: <值>。用 model onboard 接入暂存的密钥。"
+    "也支持 /ai secret auto <密钥>。可指定供应商或基础地址，"
     "会向对应服务商试连，可能收费。发后请撤回。"
     "手动预设用 /ai secret provider <新配置名> <供应商> <型号> <密钥>。"
     "换密钥用 /ai secret model <配置名> <密钥>、"
     "/ai secret connection <embedding|vision|asr|search> <密钥> 或 "
     "/ai secret semantic <连接名> <密钥>。新建兼容向量连接用 "
     "/ai secret embedding <基础地址> <模型名> <维度> <密钥>。"
-    "不要在普通对话或工具中传密钥。手动填值后可另行试连。"
+    "不要把密钥放进工具参数。手动填值后可另行试连。"
 )
 
 
@@ -117,16 +118,17 @@ async def save_model_key(operations: ModelOperations, caller: Caller, argument: 
     if not alias.startswith("YUKI_PRIVATE_") or references > 1:
         alias = target[field] = "YUKI_PRIVATE_" + uuid4().hex.upper()
 
-    return await write_model_key(operations, caller, current, alias, value, kind=kind, name=name)
+    return await save_model_bundle(
+        operations, caller, current, api_keys={alias: value}, kind=kind, name=name
+    )
 
 
-async def write_model_key(
+async def save_model_bundle(
     operations: ModelOperations,
     caller: Caller,
     current: dict[str, Any],
-    alias: str,
-    value: str,
     *,
+    api_keys: dict[str, str] | None = None,
     kind: str,
     name: str,
     source_event_id: int | None = None,
@@ -141,17 +143,23 @@ async def write_model_key(
         caller.person,
         caller.actor,
         payload={
-            "action": "set_key",
+            "action": "set_key" if api_keys else "secondary",
             "kind": kind,
             "name": name,
-            "key_event_id": source_event_id or caller.actor.trigger_event_id,
+            **(
+                {"key_event_id": source_event_id or caller.actor.trigger_event_id}
+                if api_keys
+                else {}
+            ),
         },
         revision=revision,
     )
     result = await operations.apply_models(
-        caller.person, command, {"document": current["document"], "api_keys": {alias: value}}
+        caller.person, command, {"document": current["document"], "api_keys": api_keys or {}}
     )
     if not result.success:
+        if caller.actor.call_id:
+            raise CommandRefused("operation_unconfirmed", "保存结果尚未确认，请先查看操作记录。")
         return "保存结果尚未确认。请先查看 /ai admin model keys 和操作记录。"
     if result.effective_state["status"] == "saved_pending_restart":
         return f"{summary}已保存，重启后生效。"

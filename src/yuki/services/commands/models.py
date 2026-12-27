@@ -30,6 +30,7 @@ from yuki.services.commands.results import Caller, changed, result_view
 if TYPE_CHECKING:
     from yuki.admin.operations.models import ModelOperations
     from yuki.model_runtime.executor import TaskModelExecutor
+    from yuki.services.commands.provider_input import ProviderInput
 
 
 class ModelCommands:
@@ -40,18 +41,20 @@ class ModelCommands:
         operations: ModelOperations,
         executor: TaskModelExecutor,
         tools: Callable[[], Awaitable[tuple[ChatTool, ...]]],
+        provider: ProviderInput,
     ) -> None:
         self._settings = settings
+        self._provider = provider
         self._model_invocations = invocations
         self._operations, self._executor, self._tools = operations, executor, tools
 
     async def run(self, caller: Caller, action: str, argument: str) -> Any:
-        if action in {"show", "list", "inspect", "options", "image", "plan", "stats"}:
+        if action in {"show", "list", "inspect", "options", "image", "plan", "stats", "keys"}:
             return await self._read(caller, action, argument)
-        if action == "keys":
-            if argument:
-                raise UsageProblem()
-            return key_status(await self._operations.files.read())
+        if action == "onboard":
+            return await self._provider.onboard(caller, argument.split())
+        if action == "secondary":
+            return await self._provider.secondary(caller, argument.strip())
         if action in {"search", "connection", "semantic"}:
             return await auxiliary(self._operations, caller, action, argument)
         if action == "provider" and not argument:
@@ -76,6 +79,10 @@ class ModelCommands:
         return await self._chat_command(caller, action, argument)
 
     async def _read(self, caller: Caller, action: str, argument: str) -> Any:
+        if action == "keys":
+            if argument:
+                raise UsageProblem()
+            return key_status(await self._operations.files.read())
         if action == "show":
             return await self.show()
         if action == "list":

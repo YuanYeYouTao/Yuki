@@ -6,7 +6,7 @@ SELF_HELP = """Yuki 命令：
 /ai link [code]（私聊配对或关联本人账号）
 /ai forgetme（另发一条消息确认后删除本人数据）
 /ai secret auto|use|cancel|set|model|provider|connection|semantic|embedding（私聊，发后撤回）
-  超管自动接入用 auto <密钥>，会试连，可能收费。其他用法见 /ai admin model keys。
+  超管可直接私聊说服务商和用途，附上 API Key=<值>。也可用 auto <密钥>。试连可能收费。
   个人命令密钥用 set <名称> <值>。
 /ai memory list|add|update|delete|evidence|show|explain|history|conflicts|correct|invalidate|restore
 /ai preference list|set|delete

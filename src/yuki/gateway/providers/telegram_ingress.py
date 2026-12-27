@@ -32,6 +32,7 @@ from yuki.identity.routing import PresenceRouter
 from yuki.identity.space_metadata import observe_space_name
 from yuki.persistence.database import Database
 from yuki.persistence.scoped_event_uow import ScopedEventLedgerUnitOfWork
+from yuki.services.commands.secrets import private_input
 from yuki.services.processor import MessageProcessor
 
 logger = logging.getLogger(__name__)
@@ -449,6 +450,7 @@ class TelegramGateway:
             )
         if "edited_message" in update:
             if original is not None:
+                message, _ = private_input(message, edit=True)
                 await self.writer.update_platform_message(
                     original.id,
                     message,
