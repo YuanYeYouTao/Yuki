@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING
 
 from yuki.services.commands import ops_catalog as catalog
 from yuki.services.commands.ops_changes import ChangeCommands
-from yuki.services.commands.ops_facts import update
 from yuki.services.commands.ops_runtime import RuntimeCommands
 from yuki.services.commands.ops_session import SessionCommands
 
@@ -21,11 +20,11 @@ def attach_ops(app: ApplicationContainer, commands: AdminChatCommands) -> None:
     commands.attach(catalog.STATUS, facts.show)
     commands.attach(catalog.USAGE, facts.report)
     commands.attach(catalog.LOGS, facts.logs)
-    commands.attach(catalog.UPDATE, update)
     changes = ChangeCommands(commands, facts.zone)
     commands.attach(catalog.CHANGES, changes.changes)
     commands.attach(catalog.UNDO, changes.undo)
     runtime = RuntimeCommands(app)
+    commands.attach(catalog.UPDATE, runtime.update)
     commands.attach(catalog.AUTOMATION, runtime.automation)
     commands.attach(catalog.AGENT, runtime.agent)
     commands.attach(catalog.DELEGATION, runtime.delegation)

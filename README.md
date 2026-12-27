@@ -1,4 +1,4 @@
-<!-- release-baseline: version=4.2.1 schema=0186 -->
+<!-- release-baseline: version=4.2.1 schema=0187 -->
 
 中文（默认） · [English](README.en.md)
 
@@ -37,7 +37,9 @@ Yuki 是一个开源、自己部署的 superagent，工作能力非常强。御�
 - **能画图、改图，也能学做事的方法。** 给她参考图，接上画图 API 就能改。教她按你的格式写周报，还能把这套做法存成技能。想知道某个功能怎么用，她可以查自己的随包手册。
 - **电脑可以单独授权互传文件。** 对方能放入和取回 `Yuki-Received` 里的所有文件，无需把 Agent 或整台电脑交给对方。
 
-[全部 24 个 PR](docs/releases/v4.2.1.md) · [从 4.2.0 升级](docs/upgrade-4.2.1.md) · [Plugin API 10.0 迁移](docs/plugin-development/api-10.0-migration.md)
+**一键更新。** 在支持此功能的 Desktop 上为当前连接开启授权，私聊说“看看有哪些版本能更新，只升级连接器”。也能一次选多项。Yuki 会按项返回进度和实际结果。更新托管的服务端需要超级管理员权限。
+
+[全部 PR 和新功能](docs/releases/v4.2.1.md) · [从 4.2.0 升级](docs/upgrade-4.2.1.md) · [Plugin API 10.0 迁移](docs/plugin-development/api-10.0-migration.md)
 
 ## 干活
 

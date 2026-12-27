@@ -86,6 +86,15 @@ from yuki.client_api.responses import (
 from yuki.client_api.routes import ClientProactiveRoute
 from yuki.client_api.sessions import ClientSessions
 from yuki.client_api.shares import ClientComputerAccess, ClientShares
+from yuki.client_api.updates import (
+    ClaimReceipt,
+    ManagedUpdates,
+    ResultReceipt,
+    UpdateCatalog,
+    UpdateClaim,
+    UpdateQueue,
+    UpdateResult,
+)
 from yuki.client_api.version import CLIENT_API_REVISION, SERVER_REVISION
 from yuki.client_api.views import ClientViews
 from yuki.client_api.works import ClientWorks
@@ -266,6 +275,21 @@ def attach_client_api(app: FastAPI, resolve: Callable[[], ClientApi]) -> None:  
                 "connector_protocol": CONNECTOR_PROTOCOL,
             }
         }
+
+    def updates() -> ManagedUpdates:
+        return ManagedUpdates(resolve().identity.database)
+
+    @router.post("/updates/sync", response_model=Envelope[UpdateQueue])
+    async def sync_updates(actor: BaseActor, body: UpdateCatalog) -> Any:
+        return {"data": await updates().sync(actor, body.targets)}
+
+    @router.post("/updates/claim", response_model=Envelope[ClaimReceipt])
+    async def claim_update(actor: BaseActor, body: UpdateClaim) -> Any:
+        return {"data": {"claimed": await updates().claim(actor, body.operation_id)}}
+
+    @router.post("/updates/result", response_model=Envelope[ResultReceipt])
+    async def update_result(actor: BaseActor, body: UpdateResult) -> Any:
+        return {"data": {"recorded": await updates().result(actor, body)}}
 
     @router.get(
         "/character", response_model=Envelope[CharacterProfile], response_model_exclude_unset=True

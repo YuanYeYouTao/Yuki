@@ -75,9 +75,14 @@ jobs:
         with:
           platforms: arm64
       - uses: docker/setup-buildx-action@v3
-      - name: Build deployment bundle
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.31"
+          enable-cache: true
+      - name: Build deployment bundle and release metadata
         run: |
-          python -m scripts.build_release_bundle --version "$VERSION" --output-dir dist
+          uv run --frozen --no-dev python -m scripts.build_release_bundle \
+            --version "$VERSION" --revision "$RELEASE_SHA" --output-dir dist
       - uses: actions/upload-artifact@v4
         with:
           name: release-dist
@@ -142,6 +147,7 @@ jobs:
           path: dist
       - name: Verify the published image and deployment package
         run: |
+          (cd dist && sha256sum --check SHA256SUMS)
           root="$RUNNER_TEMP/yuki-deploy"
           mkdir -p "$root"
           unzip -q "dist/yuki-$VERSION-deploy.zip" -d "$root"

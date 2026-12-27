@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import json
 import os
+import runpy
 import shutil
 import stat
 import subprocess
@@ -135,17 +137,45 @@ def _validate_selected_paths(paths: Iterable[str]) -> None:
             raise BundleBuildError(f"cache file selected for bundle: {path}")
 
 
+def _release_metadata(root: Path, revision: str, version: str) -> dict[str, str | int]:
+    """Only the tagged release needs the runtime and Alembic on the build host."""
+    from yuki.client_api.version import CLIENT_API_REVISION
+    from yuki.external_agents.service import CONNECTOR_PROTOCOL, MIN_CONNECTOR_PROTOCOL
+    from yuki.persistence.schema_guard import canonical_schema_revision
+    from yuki_plugin_sdk.api import PLUGIN_API_VERSION
+
+    checkout = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    if checkout != revision:
+        raise BundleBuildError(f"release revision {revision} does not match checkout {checkout}")
+    connector = runpy.run_path(
+        str(root / "packages/yuki-agent-connector/src/yuki_agent_connector/__init__.py")
+    )
+    return {
+        "version": version,
+        "revision": revision,
+        "schema": canonical_schema_revision(root),
+        "apiRevision": CLIENT_API_REVISION,
+        "pluginApi": PLUGIN_API_VERSION,
+        "minConnectorProtocol": MIN_CONNECTOR_PROTOCOL,
+        "connectorProtocol": CONNECTOR_PROTOCOL,
+        "connectorVersion": connector["__version__"],
+        "packagedConnectorProtocol": connector["PROTOCOL_VERSION"],
+    }
+
+
 def build_release_bundle(
     root: Path,
     output_directory: Path,
     version: str,
     *,
     tracked: set[str] | None = None,
+    revision: str | None = None,
 ) -> list[Path]:
     if project_version(root) != version:
         raise BundleBuildError(
             f"requested bundle version {version} does not match project {project_version(root)}"
         )
+    metadata = _release_metadata(root, revision, version) if revision is not None else None
     selected = select_bundle_files(tracked if tracked is not None else tracked_files(root), version)
     output_directory.mkdir(parents=True, exist_ok=True)
     archive_root_name = f"yuki-{version}-deploy"
@@ -179,7 +209,7 @@ def build_release_bundle(
     shutil.copyfile(root / "install.ps1", powershell_installer)
     shell_installer.chmod(0o755)
     checksums = output_directory / "SHA256SUMS"
-    checksum_assets = (
+    checksum_assets = [
         zip_path,
         tar_path,
         compose_asset,
@@ -187,9 +217,18 @@ def build_release_bundle(
         upgrade_asset,
         shell_installer,
         powershell_installer,
-    )
+    ]
+    digests = {path.name: _sha256(path) for path in checksum_assets}
+    if metadata is not None:
+        manifest = output_directory / "yuki-release.json"
+        manifest.write_text(
+            json.dumps({**metadata, "sha256": digests}, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        checksum_assets.append(manifest)
+        digests[manifest.name] = _sha256(manifest)
     checksums.write_text(
-        "".join(f"{_sha256(path)}  {path.name}\n" for path in checksum_assets),
+        "".join(f"{digest}  {name}\n" for name, digest in digests.items()),
         encoding="utf-8",
     )
     return [*checksum_assets, checksums]
@@ -252,10 +291,13 @@ def _sha256(path: Path) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", required=True)
+    parser.add_argument("--revision", help="include the GitHub release manifest for this commit")
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     args = parser.parse_args()
-    assets = build_release_bundle(args.root.resolve(), args.output_dir.resolve(), args.version)
+    assets = build_release_bundle(
+        args.root.resolve(), args.output_dir.resolve(), args.version, revision=args.revision
+    )
     for asset in assets:
         print(asset)
     return 0

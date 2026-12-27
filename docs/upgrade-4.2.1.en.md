@@ -1,6 +1,6 @@
 # Upgrade Yuki from 4.2.0 to 4.2.1
 
-<!-- release-baseline: version=4.2.1 schema=0186 -->
+<!-- release-baseline: version=4.2.1 schema=0187 -->
 
 [中文](https://github.com/YuanYeYouTao/Yuki/blob/v4.2.1/docs/upgrade-4.2.1.md) · [Release notes and PR list](https://github.com/YuanYeYouTao/Yuki/blob/v4.2.1/docs/releases/v4.2.1.en.md) · [Downloads](https://github.com/YuanYeYouTao/Yuki/releases/tag/v4.2.1)
 
@@ -11,8 +11,8 @@ These commands apply to Docker Compose deployments managed by the release instal
 | Component | 4.2.0 | 4.2.1 |
 | --- | --- | --- |
 | Bot and Manager | 4.2.0 | Update both to `ghcr.io/yuanyeyoutao/yuki:4.2.1` |
-| Database | `0181` | The Bot applies five migrations through `0186` at startup |
-| Client API | Revision 19 | Revision 20 adds `/client/v1/computer-access` |
+| Database | `0181` | The Bot applies six migrations through `0187` at startup |
+| Client API | Revision 19 | Revision 20 adds `/client/v1/computer-access` and 21 adds endpoints under `/client/v1/updates` |
 | Local connector | 0.10.11 | 0.10.14, still on device protocol 5 |
 | Plugin API | 9.0 | 10.0 requires plugin updates and fresh approval |
 
@@ -34,7 +34,7 @@ These commands apply to Docker Compose deployments managed by the release instal
 
 Keep the Compose project name, mounts and full file order. If you use several `-f` arguments, set `COMPOSE_FILE` to the same files. The installer uses `--remove-orphans` and may remove custom services omitted from this project. Move customizations into overrides. Check shell overrides for `YUKI_VERSION` and image names. Replace `10001:10001` below with the configured `YUKI_RUNTIME_UID:YUKI_RUNTIME_GID`.
 
-Check the active database before stopping the Bot. If a development build has already advanced past `0186` or uses a different migration branch, keep a version that can read it.
+Check the active database before stopping the Bot. If a development build has already advanced past `0187` or uses a different migration branch, keep a version that can read it.
 
 ```sh
 docker compose ps
@@ -94,6 +94,7 @@ The installer verifies the downloaded deployment bundle against `SHA256SUMS`, up
 | `0184` | Adds skill, version, installation and published directory tables, a memory write-time index, and the original route head and provider-reported cost on model calls |
 | `0185` | Records the subscription account and estimated credits on new calls. Past calls are left as recorded |
 | `0186` | Changes `legacy` controllers to `off`, keeping the master and semantic switches, accepted runs and receipts. Removes obsolete overrides for scoring threshold, batch size and presence window |
+| `0187` | Stores update offers from paired installers, selected operations and their results. The migration grants no device permission to install updates. |
 
 ## 5. Verify the deployment, restore plugins and update connectors
 
@@ -108,7 +109,7 @@ docker compose exec -T --user 10001:10001 bot yuki setup environment-check
 docker compose exec -T --user 10001:10001 bot yuki model routes
 ```
 
-- Check both images and expect `status=ok`, `version=4.2.1` and `database=ok`. Repeat the database command in section 2 and confirm the original path and revision `0186`. Check platforms, Desktop, workspace files and one authorized test message.
+- Check both images and expect `status=ok`, `version=4.2.1` and `database=ok`. Repeat the database command in section 2 and confirm the original path and revision `0187`. Check platforms, Desktop, workspace files and one authorized test message.
 - As a superuser, send `/ai admin model inventory` privately. Review route order, `missing_capabilities`, `matches_loaded` and the separate `semantic_matches_loaded`. Profile or route changes alone can apply to new requests immediately. Changes to embeddings, standalone vision, transcription, independent search or their active keys defer the entire batch until restart. For `apply_mode=restart`, run `docker compose restart bot`. After changing `.env` or Compose, use `docker compose up -d --no-deps --force-recreate bot` instead. Check the loaded settings again. Existing tasks retain their original route order.
 - Verify actual runs and the embedding queue with `/ai admin memory self-reflection status`, `/ai admin memory dream list` and `/ai admin memory embedding status`. Saving alone does not test these services. Plain text in a private message enters model context and chat history. For hidden key input use `/ai secret` in private chat, then recall the original platform message.
 
@@ -141,6 +142,8 @@ yuki-agent-connector --version
 ```
 
 Keep pairing, device configuration and the local journal. Let local commands finish, restart the original connector, and verify version 0.10.14 and device availability.
+
+Use your existing installer for the initial upgrade. On compatible Desktop builds, opt in per connection in Settings → Connections to check and select updates in private chat. Superusers can upgrade local and SSH deployments managed by Desktop. URL-only connections require a host administrator. After a disconnect, check the original request before attempting another installation.
 
 ## 6. Troubleshooting and recovery
 

@@ -3,9 +3,19 @@
 个人入口使用原 Bot HTTP 服务的 `/client/v1`。operator 与个人设备使用不同凭据，
 聊天设备凭据解析当前 Person，保留原设备与 App 入口。角色资料与头像写入、SOUL 原文读写／重载、服务器电脑详细环境／画面／文件／控制和 SELF 安排目录要求该设备原 Person 当前为超管；公开名称／头像、本人安排和基础电脑可用性仍可读取。Person 私有资料、安排创建者、Work、Native 设备与实际电脑租约仍认原归属。超管的聊天设备 token 可访问原 `/admin/v1`，按 Person 当前能力授权；它不变成 operator 凭据，也不继承 operator 单独声明的能力。公开服务沿部署提供 HTTPS。
 
-`GET /meta` 公开当前角色名称、`api_revision`、`connector_protocol`、`server_revision` 和能力声明。当前个人 API 为 [revision 20](../../src/yuki/client_api/version.py)，`connector_protocol` 公布最高支持协议，`GET /agents/v1/devices` 同时公布最低协议。镜像构建记录完整提交，未标记的部署和源码运行返回 `server_revision=null`。相同 `server_version` 不能证明是同一构建，也不授予部署权限。请求模型与方法见[路由](../../src/yuki/client_api/http.py)。
+`GET /meta` 公开当前角色名称、`api_revision`、`connector_protocol`、`server_revision` 和能力声明。当前个人 API 为 [revision 21](../../src/yuki/client_api/version.py)，`connector_protocol` 公布最高支持协议，`GET /agents/v1/devices` 同时公布最低协议。镜像构建记录完整提交，未标记的部署和源码运行返回 `server_revision=null`。相同 `server_version` 不能证明是同一构建，也不授予部署权限。请求模型与方法见[路由](../../src/yuki/client_api/http.py)。
 
 [按人共享 Agent](#授权他人使用我的-agent)自 revision 18 引入，revision 19 的授权按实例和 Person 确定，`candidates` 替代旧 `groups`，授权不再包含 `scope`、`environment`、`group` 或 `environment_changed` 状态。revision 20 增加[让别人和我的电脑互传文件](#让别人和我的电脑互传文件)。
+
+## 由原安装端执行更新
+
+revision 21 在 `GET /meta` 声明 `managed_updates`。安装端沿本人已配对的聊天设备身份交接更新。只上报自己能核实的本机信息，旧设备不声明的能力保持未知。安装方持有真实安装渠道、部署授权和本地开关。服务端不持有安装端的登录凭据，不下发下载地址或脚本。
+
+- `POST /updates/sync` 提交 `targets`，每项包括本机 `id`、`scope`（`device` 或 `deployment`）、`label`、`current`、`available`、`reference` 和 `detail`。`available=null` 只供说明，`reference` 标识安装端选定的构建。空清单撤下本机候选。返回 `pending`，包含本机待领和执行中的原操作，含 `operation_id`、`target`、`status`。
+- `POST /updates/claim` 携带 `operation_id`。安装端仅在本次收到 `claimed=true` 后执行。每个操作只能领取一次。另一台电脑、不同的人、已撤销的来源和失效的目标不可领取。部署更新要求当前超管。
+- `POST /updates/result` 按原 `operation_id` 回报 `status` 和 `detail`，响应 `recorded`。安装端核验实际运行后报 `succeeded`，确认失败报 `failed`，无法判断时保留 `unknown`，拿到原操作的真实结果可继续核对。重连通过原操作查证，不重复安装。
+
+聊天入口、执行人和请求编号见[管理控制面](control-plane-foundation.md#一键更新)。协议不改变连接器的配对关系和原授权。
 
 ## 本机 Agent 设备
 

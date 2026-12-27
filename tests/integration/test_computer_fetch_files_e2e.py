@@ -48,6 +48,7 @@ from tests.integration.test_local_device_transport import actual_connector
 from tests.integration.test_shared_local_agent_e2e import Peer
 from yuki_agent_connector.drivers import DriverError
 
+from yuki.client_api.version import CLIENT_API_REVISION
 from yuki.sandbox.client import SandboxClient
 from yuki.services.image_preprocessor import ImagePreprocessor
 from yuki.workspace.inspect import WorkspaceInspector
@@ -341,7 +342,7 @@ async def test_one_grant_covers_both_directions(scene, tmp_path, monkeypatch):
         "someone_else": "device_not_found",
         "owner_device_id": "device_not_found",
         "after_revoking": dict.fromkeys(("sending", "taking"), "computer_access_revoked"),
-        "revision": 20,
+        "revision": CLIENT_API_REVISION,
     }
 
 

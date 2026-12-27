@@ -1,6 +1,6 @@
 # Yuki 4.2.1 升级指南
 
-<!-- release-baseline: version=4.2.1 schema=0186 -->
+<!-- release-baseline: version=4.2.1 schema=0187 -->
 
 [English](https://github.com/YuanYeYouTao/Yuki/blob/v4.2.1/docs/upgrade-4.2.1.en.md) · [发布说明与完整 PR 清单](https://github.com/YuanYeYouTao/Yuki/blob/v4.2.1/docs/releases/v4.2.1.md) · [下载](https://github.com/YuanYeYouTao/Yuki/releases/tag/v4.2.1)
 
@@ -11,8 +11,8 @@
 | 项目 | 4.2.0 | 4.2.1 |
 | --- | --- | --- |
 | Bot 和 Manager | 4.2.0 | 一起更新到 `ghcr.io/yuanyeyoutao/yuki:4.2.1` |
-| 数据库 | `0181` | Bot 启动时自动执行 5 个迁移，到 `0186` |
-| Client API | revision 19 | revision 20，新增 `/client/v1/computer-access` |
+| 数据库 | `0181` | Bot 启动时自动执行 6 个迁移，到 `0187` |
+| Client API | revision 19 | revision 20 新增 `/client/v1/computer-access`，21 新增 `/client/v1/updates` 下的更新接口 |
 | 本机连接器 | 0.10.11 | 0.10.14，设备协议仍为 5 |
 | Plugin API | 9.0 | 10.0，旧插件须适配并重新批准 |
 
@@ -34,7 +34,7 @@
 
 在原目录沿用项目名、挂载和完整的 Compose 文件顺序。平时用多份 `-f` 时，用 `COMPOSE_FILE` 指定同一组文件。安装器使用 `--remove-orphans`，遗漏同项目的自定义服务可能将其移除。把自定义改动保存在覆盖文件里，核对 Shell 的 `YUKI_VERSION` 及镜像覆盖。下文 `10001:10001` 请按实际 `YUKI_RUNTIME_UID:YUKI_RUNTIME_GID` 替换。
 
-停写前检查实际库。若开发版已超过 `0186` 或使用不同迁移链，保留可读取该库的版本。
+停写前检查实际库。若开发版已超过 `0187` 或使用不同迁移链，保留可读取该库的版本。
 
 ```sh
 docker compose ps
@@ -94,6 +94,7 @@ powershell -File .\install-4.2.1.ps1 -InstallDir (Get-Location).Path -Version 4.
 | `0184` | 新建技能、版本、安装和发布目录表及记忆写入时间索引，模型调用新增原路由首选和上游报告费用 |
 | `0185` | 记录新请求使用的订阅账号和估算额度，不按今天的配置回填旧请求 |
 | `0186` | 原 `legacy` 控制器改为 `off`，保留总开关、语义开关、已接纳的运行和回执。清除评分阈值、批量上限和在场窗口的旧覆盖 |
+| `0187` | 保存配对安装端提供的更新清单、本人选中的操作和执行结果。升级不会替任何设备开启更新权限 |
 
 ## 5. 核验、恢复插件和更新连接器
 
@@ -108,7 +109,7 @@ docker compose exec -T --user 10001:10001 bot yuki setup environment-check
 docker compose exec -T --user 10001:10001 bot yuki model routes
 ```
 
-- 核对两个服务的镜像和 `status=ok`、`version=4.2.1`、`database=ok`。重跑第 2 节的数据库命令，确认路径相同、版本为 `0186`。检查平台、Desktop、工作区和一条获准的测试消息。
+- 核对两个服务的镜像和 `status=ok`、`version=4.2.1`、`database=ok`。重跑第 2 节的数据库命令，确认路径相同、版本为 `0187`。检查平台、Desktop、工作区和一条获准的测试消息。
 - 超级管理员私聊发 `/ai admin model inventory`，核对主备、`missing_capabilities`、`matches_loaded` 和单独的 `semantic_matches_loaded`。只改档案或路由可对新请求热生效。向量、独立视觉、语音、独立搜索或其有效密钥变化会使整批配置等待重启。回执为 `apply_mode=restart` 时执行 `docker compose restart bot`，改过 `.env` 或 Compose 则用 `docker compose up -d --no-deps --force-recreate bot`。重查实际加载状态，已开始的任务保留原主备顺序。
 - 保存成功只说明已写入。用 `/ai admin memory self-reflection status`、`/ai admin memory dream list` 和 `/ai admin memory embedding status` 检查实际执行和向量队列。普通私聊明文会进入模型上下文和历史。需要入站隐藏的密钥用私聊 `/ai secret`，保存后撤回平台原消息。
 
@@ -141,6 +142,8 @@ yuki-agent-connector --version
 ```
 
 保留原配对、设备配置和本机 journal，待本机命令结束后重启原连接器，确认版本为 0.10.14 且设备在线。
+
+首次升级仍需使用原安装方式。配套 Desktop 在「設定 → 連線」为当前连接启用后，可私聊检查并选择更新。超级管理员可更新原来由 Desktop 管理的本机或 SSH 部署。只有网址配对时由主机管理员更新。若安装期间断线，先按原请求查结果，避免重复安装。
 
 ## 6. 故障与还原
 

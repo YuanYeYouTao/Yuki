@@ -2,7 +2,7 @@
 
 她会做什么、怎么跟她说、谁能用、每个 `/ai` 命令，都写在随包发布的[功能手册](../src/yuki/handbook/pages/)里，一个功能一页，Yuki 自己查的也是这一份。先看[命令一览](../src/yuki/handbook/pages/commands.md)和[设置](../src/yuki/handbook/pages/settings.md)，想知道她怎样运转看[整体组成](../src/yuki/handbook/pages/arch-overview.md)。本页只写部署者在服务器上要做的事。
 
-当前源码 Alembic head 为 `0186`，Plugin API 为 `10.0`。
+当前源码 Alembic head 为 `0187`，Plugin API 为 `10.0`。
 人物、账号、空间与会话的关系见[当前架构](architecture/canonical-runtime.md)，
 版本迁移见 [4.2.1 升级指南](upgrade-4.2.1.md)。
 
@@ -133,7 +133,9 @@ compact 检查点、raw history、本轮资料、Prompt compiler、工具合同�
 
 源码升级到 `0186` 后，未开启语义参与的群不再产生自主提议。开放群的普通接话、明确呼叫、已有任务和定时 SELF 按原设置处理。原选择、历史回执与回退边界见[语义参与迁移](architecture/semantic-participation.md#迁移与验收边界)。
 
-从 4.2.0 到 4.2.1，数据库从 `0181` 经 5 步迁移到 `0186`，设备协议仍为 5。独立插件需要适配 [Plugin API 10.0](plugin-development/api-10.0-migration.md) 并重新批准。检出源码的版本见[架构索引](architecture/README.md#版本与升级)。从 4.1.0 升级请先读 [4.2.0 升级指南](upgrade-4.2.0.md)。从 4.0.2 升级还要更新本机连接器和平台配置，见 [4.1 升级指南](upgrade-4.1.0.md)。
+使用支持一键更新的 Desktop 时，先在「设置 → 连接 → 更新 Yuki」为对应连接开启「允许通过私聊更新」。私聊问“有哪些能更新”，再指定“只更新连接器”或“把可以更新的一起更新”。安装端回报结果后，可以问“上次更新好了吗”。只有网址配对的服务器仍需由主机管理员升级。
+
+从 4.2.0 到 4.2.1，数据库从 `0181` 经 6 步迁移到 `0187`，设备协议仍为 5。独立插件需要适配 [Plugin API 10.0](plugin-development/api-10.0-migration.md) 并重新批准。检出源码的版本见[架构索引](architecture/README.md#版本与升级)。从 4.1.0 升级请先读 [4.2.0 升级指南](upgrade-4.2.0.md)。从 4.0.2 升级还要更新本机连接器和平台配置，见 [4.1 升级指南](upgrade-4.1.0.md)。
 
 历史 `0048` bridge 仍按数据库真实来源处理，不能通过手工 stamp 跳过。`0097` 退役 Genie 表前需保全原 Work、发送回执及被引用音频；这些材料不是可随意删除的缓存。
 

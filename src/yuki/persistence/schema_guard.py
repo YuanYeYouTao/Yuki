@@ -222,6 +222,23 @@ _REQUIRED_COLUMNS: Mapping[str, frozenset[str]] = {
         {"account_id", "assignment_id", "space_binding_id", "name"}
     ),
     "client_devices": frozenset({"id", "person_id", "purpose", "token_hash", "revoked_at"}),
+    "client_update_offers": frozenset({"token", "device_id", "target"}),
+    "client_update_operations": frozenset(
+        {
+            "id",
+            "operation_id",
+            "person_id",
+            "device_id",
+            "token",
+            "target",
+            "status",
+            "detail",
+            "updated_at",
+        }
+    ),
+    "client_update_selections": frozenset(
+        {"id", "request_id", "person_id", "trigger_event_id", "operation_id"}
+    ),
     "client_executors": frozenset({"id", "person_id", "token_hash", "revision", "revoked_at"}),
     "executor_grants": frozenset(
         {"executor_id", "capability", "scope_alias", "scope_digest", "revision"}

@@ -383,9 +383,7 @@ class ManagementFacts:
         return "\n".join([header, *(paged(lines, f"logs {hours}", page) or ["没有错误记录。"])])
 
 
-async def update(caller: Caller, action: str, argument: str) -> str:
-    if argument:
-        raise UsageProblem()
+async def latest_release() -> str:
     try:
         async with httpx.AsyncClient() as client:
             response = await client.get(

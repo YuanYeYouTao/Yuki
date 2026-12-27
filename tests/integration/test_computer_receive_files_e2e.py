@@ -71,6 +71,7 @@ from yuki_agent_connector.drivers import DriverError
 
 from yuki.client_api.http import ClientApi, attach_client_api
 from yuki.client_api.http_errors import install_identity_errors
+from yuki.client_api.version import CLIENT_API_REVISION
 from yuki.client_api.works import ClientWorks
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.sandbox.client import SandboxClient
@@ -289,7 +290,7 @@ async def test_only_the_owner_grants_and_revokes(scene):
             ["access", "created_at", "id", "label", "provider", "revoked_at", "state"]
         ],
         "grantee_sees_computers": [],
-        "revision": 20,
+        "revision": CLIENT_API_REVISION,
     }
 
 

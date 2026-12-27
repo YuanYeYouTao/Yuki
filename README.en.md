@@ -1,4 +1,4 @@
-<!-- release-baseline: version=4.2.1 schema=0186 -->
+<!-- release-baseline: version=4.2.1 schema=0187 -->
 
 [中文](README.md) · English
 
@@ -37,7 +37,9 @@ She doesn't only live in a chat app, either. She lives in a container and has a 
 - **Draw, edit and teach.** Give Yuki reference images to edit with an image API. Show her how to write your weekly report and save the procedure as a skill. Ask about a feature and she can look it up in her own handbook.
 - **Exchange files with a computer.** Grant someone access to all files in `Yuki-Received` without sharing an agent or the rest of the computer.
 
-[All 24 PRs](docs/releases/v4.2.1.en.md) · [Upgrade from 4.2.0](docs/upgrade-4.2.1.en.md) · [Plugin API 10.0 migration](docs/plugin-development/api-10.0-migration.md)
+**One-click updates.** Opt in for a connection in a compatible Desktop build, then ask Yuki in private, “Check for updates and install only the connector.” Select several components together or check each result later. Updating a managed server requires a superuser.
+
+[All PRs and new features](docs/releases/v4.2.1.en.md) · [Upgrade from 4.2.0](docs/upgrade-4.2.1.en.md) · [Plugin API 10.0 migration](docs/plugin-development/api-10.0-migration.md)
 
 ## Work
 

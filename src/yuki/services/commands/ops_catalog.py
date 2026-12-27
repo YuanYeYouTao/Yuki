@@ -77,9 +77,38 @@ LOGS = Family(
 
 UPDATE = Family(
     "update",
-    "有没有新版本",
-    (Command("", "和 GitHub 上最新的正式版比较，不会自动升级", who="everyone"),),
-    ("升级", "新版本", "更新"),
+    "查新版、更新与回执",
+    (
+        Command("", "比较 Bot 和最新正式版，只查版本", who="everyone"),
+        Command(
+            "inventory",
+            "列出本人安装端上报的组件、当前和可用版本及影响",
+            details="先看更新来源和影响。available 为空的项目没有可执行的更新。",
+            who="self",
+            private=True,
+        ),
+        Command(
+            "apply",
+            "委托原安装端更新选中的组件，部署更新还需要超级管理员",
+            "<清单里的 token> [其他 token…]",
+            "a8d30c2b-9f73-460b-8126-284c51ca4d20",
+            "先用 update inventory，按本人要求传一个或多个清单标识。"
+            "只提交所选构建。受理不代表完成，重启或断线后用 update status 查原请求。"
+            "更新可能中断命令，数据库迁移无法用 undo 撤回。",
+            who="self",
+            private=True,
+            changes=True,
+            message_only=True,
+        ),
+        Command(
+            "status",
+            "查本人指定的或最近一次更新的各项回执",
+            "[请求 ID]",
+            who="self",
+            private=True,
+        ),
+    ),
+    ("升级", "新版本", "更新", "一键更新", "连接器", "桌面端"),
 )
 
 AUTOMATION = Family(
