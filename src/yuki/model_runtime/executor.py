@@ -189,6 +189,10 @@ def _serialized_profile(profile: ModelProfile) -> dict[str, Any]:
         "context_window_tokens",
         "connect_timeout_seconds",
         "credit_rates",
+        # Image requests are independent of a chat continuation on the same profile.
+        "image_edit_model",
+        "image_aspect",
+        "image_format",
     }
     # An unset optional field keeps the fingerprint it had before the field existed.
     excluded.update(

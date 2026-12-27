@@ -29,6 +29,15 @@ keywords: 管理记忆, 别人的记忆, 合并记忆, 记忆冲突, 重建索�
 
 超级管理员也可以直接说，例如“看看记忆索引正不正常”。
 
+## 怎么改记忆向量维度和记忆查询指令
+
+- `/ai admin model connection add embedding main <模型ID>` 沿用已有 API 配置 main 的地址和密钥。用 `/ai admin model connection edit embedding model <模型ID>` 换型号。
+- `/ai admin model connection edit embedding provider openai_compatible` 使用兼容接口，这是从聊天连接创建时的默认值。用 `/ai admin model connection edit embedding provider qwen_dashscope` 切换千问原生接口，需要该接口的地址和密钥。
+- `/ai admin model connection edit embedding dimensions 1024` 改向量维度。千问原生接口只支持 1024 维，用 `/ai admin model connection edit embedding query_instruct <指令>` 改千问的查询指令。
+- `/ai admin model connection disable embedding` 停用，改成 enable 再开。移除独立连接用 `/ai admin model connection delete embedding`，保留密钥并恢复原设置。
+
+独立连接的开关和型号优先于原设置，重启后生效。更换向量配置会保留原索引，新索引的状态用 `/ai admin memory embedding status` 查看。
+
 ## 今天记了什么
 
 在私聊中用 `yuki("memory list")` 看最近写入的记忆，追加日期可查某天。超级管理员可用 `yuki("memory list all")` 查看所有人的记录。日期看实际写入时间，夜里整理昨天的对话时，新记忆算在整理那天。

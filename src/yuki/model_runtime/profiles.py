@@ -285,6 +285,11 @@ def parse_model_profile_catalog(
             web_mode=web_mode,
             search_backend=search_backend,
         )
+        # An auxiliary connection copied from a profile keeps the same address
+        # indirection on disk. Only resolve it when building a runtime catalog.
+        for name in ("embedding", "vision", "asr"):
+            if name in raw and "base_url_env" in raw[name]:
+                raw[name] = _resolve_profile_environment(raw[name], environment=environment)
         document = _ProfileDocument.model_validate(raw)
         profiles = {
             profile_id: ModelProfile.model_validate(

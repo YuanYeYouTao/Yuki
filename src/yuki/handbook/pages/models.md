@@ -2,7 +2,7 @@
 name: models
 kind: feature
 summary: 查可用模型列表、用已有连接新增模型、调整思考档位、切换主模型和备用模型。
-keywords: 模型, 模型列表, 新增模型, 模型 ID, 已有连接, 编辑模型, 删除模型, 思考档位, 思考程度, 推理强度, 关闭思考, effort, 换模型, 用什么模型, api key, 密钥, 供应商, 备用模型, 切换模型, deepseek, gemini, claude, openai, gpt, 千问, 本地模型, ollama, model, fallback, global.llm_concurrency, API key 填哪里, 换成另一个模型
+keywords: 模型参数, 恢复模型默认值, 模型协议, 模型能力, 新增供应商, 模型, 模型列表, 新增模型, 模型 ID, 已有连接, 编辑模型, 删除模型, 思考档位, 思考程度, 推理强度, 关闭思考, effort, 换模型, 用什么模型, api key, 密钥, 供应商, 备用模型, 切换模型, deepseek, gemini, claude, openai, gpt, 千问, 本地模型, ollama, model, fallback, global.llm_concurrency, API key 填哪里, 换成另一个模型
 ---
 ## 做什么
 
@@ -14,8 +14,20 @@ keywords: 模型, 模型列表, 新增模型, 模型 ID, 已有连接, 编辑模
 
 - “你现在用什么模型？思考开了几档？”用 `/ai admin model show` 看各用途和备用顺序，用 `/ai admin model list` 看已有配置。两条命令都列出思考开关和档位，来自环境变量的值不显示。
 - “换成另一个模型。”超级管理员直接说，她来换。
-- 加新的服务商和密钥：在 Yuki Desktop 的模型设置里填，聊天里不能填密钥。
+- 密钥在 Yuki Desktop 的模型设置或管理命令行中填写。请勿把密钥发进聊天。
 - 看用量，见[用量](usage.md)。
+
+## 怎么查看模型参数和恢复默认值
+
+- `/ai admin model inspect main` 查看运行中 main 的协议、模型能力、输入输出上限、上下文窗口、超时和实际采用的协议选项。环境变量只显示 env。
+- `/ai admin model options main` 列出协议支持的可调项。edit 是可编辑参数，unset 是能清除覆盖的参数。上游型号是否支持需要实际调用确认。
+- `/ai admin model edit main max_input_tokens 80000` 设置输入上限。用 `/ai admin model edit main context_window_tokens 96000` 设置总窗口，用 `/ai admin model edit main max_output_tokens_limit 8192` 设置输出上限。用 `/ai admin model unset main max_input_tokens` 清除单项限制。
+- `/ai admin model edit main capabilities tools,structured_output,image_input` 替换整组能力声明，用英文逗号分隔。请按型号的实际能力填写。用 `/ai admin model edit main structured_output_mode json_schema` 改为 JSON Schema。其他选项见 `/ai admin model options main`。
+- `/ai admin model edit fast protocol responses` 改协议。端点和凭据保持原样，旧协议专用选项可先用 unset 清除。修改当前聊天主备型号或协议会带工具试连，可能收费，失败不保存。
+
+## 怎么新增供应商
+
+超级管理员私聊用 `/ai admin model provider` 看供应商预设。用 `/ai admin model provider fast openai <模型ID>` 建配置，使用预设地址，需事先在服务器配置对应密钥。使用自己的兼容接口时，用 `/ai admin model provider local custom <模型ID> chat_completions <接口地址>`，地址里不能放认证信息。这条连接不带密钥，需要认证时另在桌面端填写。新增不切换聊天。
 
 ## 怎么调整模型思考档位
 
@@ -26,13 +38,15 @@ API 和 [ChatGPT 订阅](chatgpt-plan.md) 用同一套命令。省略配置名�
 - 查看模型列表中的思考控制方式。effort 按档位，switch 只发开关，builtin 由上游控制。budget 按推理 token 数控制，用 `/ai admin model edit fast thinking_budget_tokens 8192` 改预算，改档位不会折算成预算。
 - `/ai admin model thinking [配置名] off` 让 Yuki 省略思考参数，实际是否思考由服务商决定。关闭时调档只保存选择，用 `/ai admin model thinking [配置名] on` 重新开启。模型支持时，开启后用 `/ai admin model effort [配置名] none` 明确请求不思考。
 
+- 要换思考控制方式，先查该配置的 options。支持预算的 Gemini 或 Claude 接口可用 `/ai admin model edit fast reasoning budget`，支持开关和预算的兼容接口用 `/ai admin model edit fast reasoning enable_thinking`。再按上面的命令调整预算。用 `/ai admin model unset fast reasoning` 恢复供应商默认方式。
+
 ## 怎么用已有连接新增模型
 
 配置名是 Yuki 里给一组设置起的名字，模型 ID 是服务商给的型号。例如已有配置名叫 main，想再加一个叫 fast 的配置。
 
 1. `/ai admin model discover main [页码]` 查这条连接的模型列表。服务商列出来的型号还要试连才能知道能否使用。查不到列表时也可以自己填模型 ID。
 2. `/ai admin model add fast main <模型ID>` 沿用 main 的 API 连接或订阅及参数。新配置不会自动接管聊天。想让同一型号用两个思考档位，填相同的模型 ID，再单独调整 fast。
-3. `/ai admin model edit fast model <模型ID>` 修改型号。改的是当前聊天主模型或备用模型时，保存前会带工具试连，可能收费，失败就不改。调温度可用 `/ai admin model edit fast default_temperature 0.7`，其他可改参数见 `/ai admin help model edit`。
+3. `/ai admin model edit fast model <模型ID>` 修改型号。改的是当前聊天主模型或备用模型时，保存前会带工具试连，可能收费，失败就不改。部分协议不发送温度参数。其他可改参数见 `/ai admin help model edit`。
 4. 用 `/ai admin model test fast` 试连，或直接用 `/ai admin model use fast` 试连并切换。
 
 新增、编辑、调档或改开关后，可按回执用 `/ai admin undo` 撤回。删除配置前先从各用途、备用和搜索连接中移除，再发 `/ai admin model delete <配置名>`，核对后另发确认消息。配置有变化时要重新确认。删除不可撤回，密钥和订阅登录会保留。
@@ -68,7 +82,7 @@ API 和 [ChatGPT 订阅](chatgpt-plan.md) 用同一套命令。省略配置名�
 
 ## 谁能用
 
-所有人都能查已配置的模型、思考设置、备用顺序和用量。向服务商查型号、切换、试连和改配置只限超级管理员。
+所有人都能查已配置的模型、思考设置、备用顺序和用量。查详细参数、向服务商查型号、切换、试连和改配置只限超级管理员。
 
 ## 限制
 

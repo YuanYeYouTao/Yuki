@@ -67,9 +67,9 @@ API Base URL、模型与任务路由，通过 `yuki admin model apply` 保存。
 新增密钥使用 `yuki admin model secret set`，密钥进入服务器私有文件，不回显。
 连接配置与命令见[管理 API](architecture/admin-api.md)。
 
-已有连接后，超级管理员可以直接让 Yuki 在聊天里添加型号、调节思考程度或指定画图模型。用 `/ai admin help model` 查看命令，例子见[模型手册](../src/yuki/handbook/pages/models.md)。
+超级管理员可用 `/ai admin model provider` 查看预设并在私聊创建连接，已有连接可以直接添加型号、调节思考程度或指定画图和改图模型。用 `/ai admin help model` 查看命令，例子见[模型手册](../src/yuki/handbook/pages/models.md)。
 
-用 ChatGPT 订阅代替 API Key 见[手册的 ChatGPT 订阅](../src/yuki/handbook/pages/chatgpt-plan.md)。没有 Desktop 且还没有订阅配置时，登录后用管理命令行配置首个模型，
+用 ChatGPT 订阅代替 API Key 见[手册的 ChatGPT 订阅](../src/yuki/handbook/pages/chatgpt-plan.md)。登录后在私聊用 `/ai admin model provider plan subscription <型号> <账户>` 配置首个模型，
 字段见[ChatGPT 订阅连接](architecture/model-providers.md#chatgpt-订阅连接)。
 
 画图不用另外配置：已有的 key 属于 OpenAI、Gemini、通义千问、智谱、火山方舟、MiniMax、OpenRouter、硅基流动或 xAI 时就能画，

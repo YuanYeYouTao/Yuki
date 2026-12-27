@@ -16,6 +16,7 @@ import tomlkit
 from pydantic import TypeAdapter, ValidationError
 
 from yuki.config import Settings
+from yuki.memory.embedding.runtime import MemoryEmbeddingRuntime
 from yuki.model_runtime.connections import CONNECTION_MODELS, SearchConnection
 from yuki.model_runtime.executor import TaskModelExecutor
 from yuki.model_runtime.models import (
@@ -478,11 +479,7 @@ class ConfigFileService:
                 content = text.encode("utf-8")
                 if len(content) > MAX_CONFIG_BYTES:
                     raise ValueError("file too large")
-                if (
-                    self._model_executor is not None
-                    and self._connection_identity(pending_catalog, saved_keys)
-                    == self._loaded_connection_identity
-                ):
+                if self._model_executor is not None:
                     pending_pool = ModelClientPool(
                         accounts=self.oauth_accounts,
                         secret_overrides={
@@ -490,20 +487,46 @@ class ConfigFileService:
                             **saved_keys,
                         },
                     )
+                    # Startup builds every profile, even when another change prevents hot reload.
                     try:
                         for profile in pending_catalog.profiles.values():
                             pending_pool.get(profile)
                     except Exception:  # noqa: BLE001
-                        await pending_pool.close()
-                        pending_pool = None
                         raise ValueError("model connection unavailable") from None
-                    if self._web_module is not None:
-                        try:
-                            pending_search = self._web_module.prepare(pending_catalog, pending_pool)
-                        except Exception:
-                            await pending_pool.close()
-                            pending_pool = None
-                            raise
+                if pending_pool is not None and (
+                    self._connection_identity(pending_catalog, saved_keys)
+                    != self._loaded_connection_identity
+                ):
+                    # Validate changed startup-only services before replacing the file.
+                    # Other settings can be saved without reopening unaffected providers.
+                    embedding = pending_catalog.embedding
+                    if document.get("embedding") != existing.get("embedding") or (
+                        embedding and embedding.api_key_env in updates
+                    ):
+                        await MemoryEmbeddingRuntime.check_connection(
+                            self._settings,
+                            embedding,
+                            pending_pool.api_key_for_alias(embedding.api_key_env)
+                            if embedding
+                            else "",
+                        )
+                    if self._web_module is not None and any(
+                        document.get(field) != existing.get(field)
+                        for field in (
+                            "search",
+                            "search_backend",
+                            "search_connection",
+                            "profiles",
+                            "routes",
+                        )
+                    ):
+                        await self._web_module.check_restart(
+                            self._settings.web, pending_catalog, pending_pool
+                        )
+                    await pending_pool.close()
+                    pending_pool = None
+                elif pending_pool is not None and self._web_module is not None:
+                    pending_search = self._web_module.prepare(pending_catalog, pending_pool)
             except BaseException as exc:
                 await asyncio.gather(
                     *(

@@ -201,6 +201,7 @@ OpenAI 与 Azure 的首选预设是 Responses：GPT-6 在 Chat Completions 上�
 Azure 仅接入 `/openai/v1/` API，model 填部署名；旧的 deployment URL 和 api-version 路径不在此预设内。
 本适配器使用 Bearer key，Azure v1 支持该鉴权方式。
 Chat 默认省略 temperature，避免思考模型不支持或仅支持固定温度；需要时显式启用。
+`model inspect` 展示运行配置，`model options` 和配置验证共用协议支持的字段与思考方式。工具截图细节在 Chat Completions 和 Responses 用 `tool_image_detail`，Gemini 用 `tool_image_media_resolution`。
 上游支持多种接口不意味着可以跨协议续跑同一私有状态。
 
 ### 按模型覆盖参数

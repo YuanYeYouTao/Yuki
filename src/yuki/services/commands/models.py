@@ -5,56 +5,30 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
-from pydantic import ConfigDict, TypeAdapter, ValidationError
-
 from yuki.admin.authority.commands import ControlResult
 from yuki.admin.operations.model_profiles import ProfileEdit, deletable, thinking_parameters
 from yuki.admin.operations.models import CHAT_ROUTE, ChatRoute, chat_route
 from yuki.config import Settings
 from yuki.domain.messages import ChatTool
-from yuki.llm.vendor_policy import ChatWireOptions
 from yuki.model_runtime.health import model_fallback_facts
 from yuki.model_runtime.models import (
     ModelCapability,
-    ModelProfile,
-    ModelSearchMode,
     ModelTask,
 )
 from yuki.model_runtime.plan_usage import plan_usage
 from yuki.model_runtime.profiles import ModelProfileCatalog, fallback_problem
 from yuki.model_runtime.repository import ModelInvocationRepository
-from yuki.services.commands.catalog import MODEL_PARAMETERS, CommandRefused, UsageProblem, near
+from yuki.services.commands.catalog import CommandRefused, UsageProblem, near
 from yuki.services.commands.confirmation import Confirmable
+from yuki.services.commands.model_auxiliary import auxiliary, profile_search
 from yuki.services.commands.model_discovery import discover_models
 from yuki.services.commands.model_images import image_status
+from yuki.services.commands.model_settings import describe, providers, setting
 from yuki.services.commands.results import Caller, changed, result_view
 
 if TYPE_CHECKING:
     from yuki.admin.operations.models import ModelOperations
     from yuki.model_runtime.executor import TaskModelExecutor
-
-
-def _setting(action: str, parts: list[str]) -> ProfileEdit:
-    if action == "edit" and len(parts) == 3:
-        name, field, value = parts
-        if field not in MODEL_PARAMETERS:
-            raise UsageProblem("只能改下列模型参数。")
-    elif action in {"effort", "thinking"} and len(parts) in {1, 2}:
-        name, value = parts if len(parts) == 2 else ("", parts[0])
-        field = "reasoning_effort" if action == "effort" else "thinking_enabled"
-        if action == "thinking" and value not in {"on", "off"}:
-            raise UsageProblem()
-    else:
-        raise UsageProblem()
-    schema = ChatWireOptions if field == "thinking_budget_tokens" else ModelProfile
-    adapter: TypeAdapter[Any] = TypeAdapter(
-        schema.model_fields[field].rebuild_annotation(), config=ConfigDict(allow_inf_nan=False)
-    )
-    try:
-        typed = adapter.validate_python(value)
-    except ValidationError:
-        raise UsageProblem(f"{field} 的取值无效。") from None
-    return ProfileEdit(name, field, adapter.dump_python(typed, mode="json"))
 
 
 class ModelCommands:
@@ -71,25 +45,45 @@ class ModelCommands:
         self._operations, self._executor, self._tools = operations, executor, tools
 
     async def run(self, caller: Caller, action: str, argument: str) -> Any:
+        if action in {"show", "list", "inspect", "options", "image", "plan", "stats"}:
+            return await self._read(caller, action, argument)
+        if action in {"search", "connection", "semantic"}:
+            return await auxiliary(self._operations, caller, action, argument)
+        if action == "provider" and not argument:
+            return providers()
+        if action == "discover":
+            return await discover_models(self._operations, caller, argument)
+        if action in {
+            "effort",
+            "thinking",
+            "add",
+            "edit",
+            "delete",
+            "unset",
+            "account",
+            "rates",
+            "bind",
+            "provider",
+        }:
+            return await self._edit(caller, action, argument)
+        if action in {"route", "limit"}:
+            return await self._configure(caller, action, argument)
+        return await self._chat_command(caller, action, argument)
+
+    async def _read(self, caller: Caller, action: str, argument: str) -> Any:
         if action == "show":
             return await self.show()
         if action == "list":
             return {"profiles": self._profiles(self._executor.router.catalog)}
+        if action in {"inspect", "options"}:
+            return describe(self._executor.router.catalog, action, argument.strip())
         if action == "image":
             if argument:
                 raise UsageProblem()
             return image_status(self._executor)
-        if action == "discover":
-            return await discover_models(self._operations, caller, argument)
         if action == "plan":
             return await self._plan(caller)
-        if action in {"effort", "thinking", "add", "edit", "delete"}:
-            return await self._edit(caller, action, argument)
-        if action in {"route", "limit"}:
-            return await self._configure(caller, action, argument)
-        if action == "stats":
-            return await self.stats(errors=caller.superuser)
-        return await self._chat_command(caller, action, argument)
+        return await self.stats(errors=caller.superuser)
 
     async def _chat_command(self, caller: Caller, action: str, argument: str) -> str:
         if action == "rollback":
@@ -161,13 +155,33 @@ class ModelCommands:
     async def _plan(self, caller: Caller) -> dict[str, Any]:
         catalog = self._executor.router.catalog
         accounts = []
+        private = caller.superuser and caller.actor.space_id is None
+        logins = (
+            {
+                view.label: view.status
+                for view in await self._operations.files.oauth_accounts.views()
+            }
+            if private
+            else {}
+        )
         for name in sorted(catalog.oauth_accounts):
             used = await plan_usage(catalog, self._model_invocations, name)
             accounts.append(
                 {
                     **(
-                        {"account": name}
-                        if caller.superuser and caller.actor.space_id is None
+                        {
+                            "account": name,
+                            "status": logins.pop(name, "signed_out"),
+                            **catalog.oauth_accounts[name].model_dump(
+                                mode="json", exclude={"weekly_credit_limit"}
+                            ),
+                            "profiles": {
+                                p.id: p.credit_rates.model_dump() if p.credit_rates else None
+                                for p in catalog.profiles.values()
+                                if p.oauth_account == name
+                            },
+                        }
+                        if private
                         else {}
                     ),
                     "estimated_credits": used.credits,
@@ -176,6 +190,7 @@ class ModelCommands:
                     "resets": used.resets_at.isoformat(),
                 }
             )
+        accounts.extend({"account": label, "status": status} for label, status in logins.items())
         return {"accounts": accounts, "note": "按本地用量记录估算，实际额度以服务商为准。"}
 
     async def delete_impact(self, caller: Caller, action: str, argument: str) -> Confirmable:
@@ -208,15 +223,23 @@ class ModelCommands:
             name, source, model = parts[:3]
             edit = ProfileEdit(name, "model", model, source=source, image=image)
         else:
-            edit = _setting(action, parts)
+            edit = setting(action, parts)
         return await self._save_edit(caller, edit, {"action": action, "args": parts}, expected)
 
     async def undo_profile(self, caller: Caller, number: int, state: dict[str, Any]) -> Any:
         change = state["change"]
+        if (
+            change["field"] in {"oauth_account", "week", "credit_rates", "provider"}
+            or "credit_rates" in change.get("restore", {})
+        ) and caller.actor.space_id is not None:
+            raise CommandRefused("private_chat_required", "订阅配置请在私聊撤回。")
+        remove = change.get("created_account", "")
         if change.get("undo_add"):
-            edit = ProfileEdit(change["profile"], "delete")
+            edit = ProfileEdit(change["profile"], "delete", remove_account=remove)
         elif "restore" in change:
-            edit = ProfileEdit(change["profile"], change["field"], restore=change["restore"])
+            edit = ProfileEdit(
+                change["profile"], change["field"], restore=change["restore"], remove_account=remove
+            )
         else:
             raise CommandRefused("not_reversible", "已删除的模型配置不能撤回。")
         return await self._save_edit(
@@ -244,6 +267,8 @@ class ModelCommands:
         effective = "已立即生效"
         if state["status"] == "saved_pending_restart":
             effective = "已保存，重启后生效"
+        elif detail.get("sends_temperature") is False:
+            effective = "已保存，当前协议设置不发送温度参数"
         elif detail.get("enabled") is False:
             effective = "已保存，思考请求未开启"
         elif detail["field"] == "reasoning_effort":
@@ -330,21 +355,8 @@ class ModelCommands:
 
     @staticmethod
     def _search(document: dict[str, Any], values: list[str], prefix: str) -> dict[str, object]:
-        target, *modes = values
-        if target != "auto" and target not in document["profiles"]:
-            raise UsageProblem(f"没有“{target}”这个搜索连接。请用 model list 查看。")
-        profile = document["profiles"][document["routes"][CHAT_ROUTE]]
-        old, old_mode = profile.get("search_connection", "auto"), profile.get("search_mode", "auto")
-        mode = modes[0] if modes else ("auto" if target == "auto" else "bridge")
-        if len(modes) > 1 or (mode != "auto" and mode not in ModelSearchMode):
-            raise UsageProblem("搜索模式可选 auto、bridge、native、both、external。")
-        for name, value in (("search_connection", target), ("search_mode", mode)):
-            if value == "auto":
-                profile.pop(name, None)
-            else:
-                profile[name] = value
-        return changed(
-            "聊天模型的联网搜索", old, target, undo=f"{prefix}model route search {old} {old_mode}"
+        return profile_search(
+            document, document["routes"][CHAT_ROUTE], values, prefix, current=True
         )
 
     @staticmethod

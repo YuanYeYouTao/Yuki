@@ -102,7 +102,7 @@ class ModelOperations:
         principal: ControlPrincipal,
         profile_id: str,
         tools: Callable[[], Awaitable[tuple[ChatTool, ...]]],
-        model: str | None = None,
+        changes: dict[str, str] | None = None,
     ) -> str | None:
         """Why this saved profile cannot hold a chat with the fixed tools; None when it can."""
 
@@ -112,7 +112,7 @@ class ModelOperations:
         await check()
         try:
             with model_dispatch_guard(check):
-                await check_chat_profile(self.files, profile_id, await tools(), model)
+                await check_chat_profile(self.files, profile_id, await tools(), changes)
         except LLMInvalidRequestError:
             return "服务商拒绝了带工具的请求"
         except LLMError as exc:
@@ -126,9 +126,9 @@ class ModelOperations:
         principal: ControlPrincipal,
         profile_id: str,
         tools: Callable[[], Awaitable[tuple[ChatTool, ...]]],
-        model: str | None = None,
+        changes: dict[str, str] | None = None,
     ) -> None:
-        reason = await self.check_chat(principal, profile_id, tools, model)
+        reason = await self.check_chat(principal, profile_id, tools, changes)
         if reason is not None:
             raise ControlCommandError(
                 Problem(
@@ -170,17 +170,46 @@ class ModelOperations:
             document = current["document"]
             route = chat_route(document)
             live = edit.name in (route.profile, *route.fallbacks)
-            previous = document["profiles"].get(edit.name, {})
-            # Compare the saved source, not the public placeholder for an environment value.
-            probe = (
-                live
-                and edit.field == "model"
+            previous = document["profiles"].get(edit.name, {}).copy()
+            if (
+                edit.account
                 and edit.restore is None
-                and ("model_env" in previous or previous.get("model") != edit.value)
-            )
+                and (edit.field != "week" or edit.account not in document["oauth_accounts"])
+            ):
+                accounts = await self.files.oauth_accounts.views()
+                if not any(
+                    view.label == edit.account and view.status == "active" for view in accounts
+                ):
+                    raise ControlCommandError(
+                        Problem(
+                            ProblemCode.PRECONDITION_FAILED,
+                            {"reason": "请先在桌面端或管理命令行登录目标订阅账户。"},
+                        )
+                    )
             change = edit.apply(document)
-            if probe:
-                await self._require_chat(principal, edit.name, tools, str(edit.value))
+            if edit.account and edit.field != "week":
+                policy = document["oauth_accounts"][edit.account]
+                if policy.get("weekly_credit_limit") is not None and not document["profiles"][
+                    edit.name
+                ].get("credit_rates"):
+                    raise ControlCommandError(
+                        Problem(
+                            ProblemCode.PRECONDITION_FAILED,
+                            {"reason": "目标账户有周上限，请先用 model rates 设置费率。"},
+                        )
+                    )
+            if (
+                live
+                and edit.field in {"model", "protocol", "oauth_account"}
+                and edit.restore is None
+            ):
+                updated = document["profiles"][edit.name]
+                # A model named "env" may replace a binding with that public placeholder.
+                if previous.get(edit.field) != updated.get(edit.field) or (
+                    edit.field == "model" and "model_env" in previous
+                ):
+                    candidate = {edit.field: updated.get(edit.field, "chat_completions")}
+                    await self._require_chat(principal, edit.name, tools, candidate)
             await self._authorize_save(principal)
             try:
                 saved = await self.files.save(

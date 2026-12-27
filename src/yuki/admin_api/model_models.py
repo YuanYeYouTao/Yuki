@@ -16,6 +16,8 @@ from yuki.model_runtime.connections import (
 )
 from yuki.model_runtime.models import (
     CreditRates,
+    ImageAspect,
+    ImageFormat,
     ModelCapability,
     ModelProtocol,
     ModelSearchMode,
@@ -37,6 +39,9 @@ class ModelProfileDocument(TypedDict, total=False):
     credit_rates: CreditRates | None
     model: str
     model_env: str
+    image_edit_model: str | None
+    image_aspect: ImageAspect | None
+    image_format: ImageFormat | None
     timeout_seconds: float
     connect_timeout_seconds: float
     max_retries: int

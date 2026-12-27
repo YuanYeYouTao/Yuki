@@ -6,6 +6,8 @@
 
 - 可以直接问 Yuki 现在用哪个模型、哪天花了多少、刚才慢在哪，也能让她修改有权限的设置。通过聊天切换主模型时，先带着实际工具试用，成功才保存。删除人物、转移账号、授予管理员等操作要另发消息确认。
 - Ask Yuki which model she uses, how much she spent or where a turn took time. She can change settings within your permissions. Before saving a new main model, she tests it with the actual tools. Deleting a person, transferring accounts and granting administrator access require a separate confirmation.
+- 超级管理员可以在聊天里查看或恢复单个模型参数、调整协议与能力、联网、语义接话和独立连接。私聊可创建供应商配置、换订阅账户、调整本地计费周和费率。画图和改图可以分别指定型号并记住比例和格式。
+- Superusers can inspect or reset individual settings and manage protocols, capabilities, search, semantic participation and auxiliary connections. In private chat they can add providers, switch plan accounts and set local billing weeks and rates. Drawing and editing can use separate models, with defaults for aspect and format.
 - 超级管理员可以在聊天里调整 API 和 ChatGPT 订阅模型的思考档位、修改思考预算、查询可用型号，也能沿用已有连接添加和编辑模型，单独配置画图模型与备用顺序。修改聊天主模型或备用模型的型号会先试连。删除未使用的配置需要另发消息确认。
 - Superusers can adjust reasoning effort or token budgets in chat, list models on existing connections, add and edit API or ChatGPT plan profiles, and select a separate image model and fallbacks. Yuki tests a new model ID before saving it to the main chat profile or a fallback. Deleting an unused profile requires a separate confirmation.
 - 可以教 Yuki 一种做法，也可以让她从公开链接预览并安装文字技能。目录每天随记忆整理更新，正文按需读取；退休的技能仍可搜索和恢复。普通用户教的技能在获批前仅限本人私聊。

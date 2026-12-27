@@ -121,6 +121,12 @@ class Change:
 
 def _value(value: Any) -> str:
     if isinstance(value, dict):
+        if "week_starts_on" in value:
+            return f"{value['week_starts_on']} {value['week_starts_at']} {value['timezone']}"
+        if "credit_rates" in value:
+            return f"{value['model']} {_value(value['credit_rates'])}"
+        if {"input", "cached_input", "output"} <= value.keys():
+            return f"{value['input']} / {value['cached_input']} / {value['output']}"
         if "profile" in value:
             return f"{value['profile']}（备用 {'、'.join(value.get('fallbacks', [])) or '无'}）"
         value = value.get("status", value.get("value", value.get("revision")))

@@ -2,7 +2,7 @@
 name: drawing
 kind: feature
 summary: 画图：让她画一张图，或照着你给的图修改，需要一个会画图的 API。
-keywords: 画图, 画画, 画一张, 生图, 生成图片, P 图, 改图, 修图, 海报, 头像, 图生图, 换背景, 参考图, 作画, 画图模型, 画图配置, 生图模型, draw, image generation, paint
+keywords: 画图, 画画, 画一张, 生图, 生成图片, P 图, 改图, 修图, 海报, 头像, 图生图, 换背景, 参考图, 作画, 画图模型, 画图配置, 生图模型, 改图模型, 画图默认比例, 图片格式, 横图, 竖图, draw, image generation, paint
 ---
 ## 做什么
 
@@ -40,6 +40,18 @@ keywords: 画图, 画画, 画一张, 生图, 生成图片, P 图, 改图, 修图
 4. 用 `/ai admin model edit paint model <新型号>` 改型号。用 `/ai admin model route image_generation auto` 清除指定顺序，恢复自动选择。
 
 已保存的设置从下一次画图起生效。正在画的图继续用原来的选择。
+
+## 怎么分别设置生图和改图模型、默认比例和格式
+
+假设画图用的 API 配置叫 paint。超级管理员可以单独修改下面几项。
+
+- `/ai admin model edit paint model <生图型号>` 选择文生图模型。要是在聊天里也用 paint，修改这一项也会更换聊天模型。
+- `/ai admin model edit paint image_edit_model <改图型号>` 只在有参考图时使用这个型号。生图和改图共用服务商和密钥。
+- `/ai admin model edit paint image_aspect portrait` 默认画竖图。方图用 square，横图用 landscape。
+- `/ai admin model edit paint image_format webp` 设置默认格式，也可以填 png 或 jpeg。
+- `/ai admin model unset paint image_edit_model` 恢复原来的改图方式。用 `/ai admin model unset paint image_aspect` 清除比例，用 `/ai admin model unset paint image_format` 清除格式。
+
+这次想换比例或格式，直接说“这张画横图，给我 PNG”即可，不影响下次。备用连接各用自己的默认值。部分服务商改图时不能选比例，或者不支持指定格式，实际格式以收到的图片为准。
 
 ## 谁能用
 

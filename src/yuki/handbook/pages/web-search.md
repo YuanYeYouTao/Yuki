@@ -2,7 +2,7 @@
 name: web-search
 kind: feature
 summary: 联网搜索和读网页：查最新消息、价格、版本，打开你给的链接。
-keywords: 搜索, 上网, 联网, 查一下, 搜一下, 新闻, 最新, 网页, 链接, 打开网址, 总结这篇文章, google, 百度, search, web_search, read_webpage
+keywords: 全局搜索后端, 默认搜索连接, 备用模型单独联网, 搜索模式, model search, 搜索, 上网, 联网, 查一下, 搜一下, 新闻, 最新, 网页, 链接, 打开网址, 总结这篇文章, google, 百度, search, web_search, read_webpage
 ---
 ## 做什么
 
@@ -16,6 +16,15 @@ keywords: 搜索, 上网, 联网, 查一下, 搜一下, 新闻, 最新, 网页, 
 - “查一下这个库的最新版本。”
 - “最近一周有什么相关新闻？”
 - “读一下这个链接，讲讲重点。”
+
+## 怎么改联网搜索
+
+超级管理员用 `/ai admin model search` 查看已保存的全局设置和各模型的选择。改动是否要重启看回执。
+
+- `/ai admin model search mode disabled` 关闭联网。模式还可选 native、tavily、both，写 auto 恢复部署设置。
+- `/ai admin model search backend model` 选择模型搜索后端，或用 tavily 选择已配好密钥的 Tavily。用 auto 恢复部署的后端选择。
+- `/ai admin model search default <配置名>` 指定全局默认搜索连接。写 auto 取消指定。已有的单独搜索设置优先，如需让主配置 main 使用全局默认，发 `/ai admin model search profile main auto`。
+- `/ai admin model search profile spare wide bridge` 让 spare 通过 wide 单独搜索，无须先把 spare 切到主位。这里也能选 native、both、external 或 auto，取决于协议和模型能力。`/ai admin model search profile spare auto` 恢复自动选择。
 
 ## 谁能用
 
