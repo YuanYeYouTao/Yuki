@@ -113,7 +113,7 @@ Windows servers, unattended installs, the size of her computer and chat platform
 ### Before you start
 
 - **People in a group can ask about each other.** Anyone who shares a group with you can learn through Yuki what she remembers about you, including things you told her in private. Let people know before you invite them.
-- **One model API is enough.** Web search, memory, profiles of people, nightly consolidation, scheduled tasks and subtasks work right after installation. Seeing pictures, watching videos and hearing voice follow the model: if it can, she can. A few providers have no web search interface; there she can only read pages.
+- **One model API is enough.** Web search, memory, profiles of people, nightly consolidation, scheduled tasks and subtasks work right after installation. Seeing pictures, watching videos and hearing voice follow the model: if it can, she can. Drawing uses the same key where the provider has a picture API (DeepSeek, Kimi and Claude have none). A few providers have no web search interface; there she can only read pages.
 - **Your computers are closed by default.** You switch on full access yourself, on that computer.
 
 ## Documentation
@@ -121,7 +121,8 @@ Windows servers, unattended installs, the size of her computer and chat platform
 | Document | Contents |
 | --- | --- |
 | [Install and upgrade](docs/install.en.md) | Both ways to install, computer sizes, upgrading |
-| [Help (Chinese)](docs/help.md) | Chat commands, model setup and daily care |
+| [Handbook (Chinese)](src/yuki/handbook/pages/) | Everything she can do, how to ask and who may, starting with the [commands](src/yuki/handbook/pages/commands.md). Yuki reads the same pages about herself |
+| [Help (Chinese)](docs/help.md) | Daily care on the server, model setup and troubleshooting |
 | [Connector (Chinese)](docs/operations/local-agent-connector.zh-CN.md) | Connecting your computers, screen and browser, coding agents |
 | [Her computer](docs/operations/persistent-environment.md) | Sizes, resources, snapshots and migration |
 | Chat platforms (Chinese) | [Telegram](docs/operations/telegram.zh-CN.md) · [Feishu and Lark](docs/operations/feishu.zh-CN.md) · [QQ (SnowLuma)](docs/deployment/snowluma.md) · [Official QQ Bot](docs/operations/qq-official-bot.zh-CN.md) |

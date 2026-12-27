@@ -56,6 +56,7 @@ from tests.unit.test_work_owner_recovery import original_scheduler
 from yuki.conversation.hydrate import bump_canonical_generation
 from yuki.domain.messages import ChatResponse, SenderIdentity
 from yuki.llm.base import LLMUnavailableError
+from yuki.model_runtime.capacity import estimate_request_tokens
 from yuki.persistence.database import Database
 from yuki.runtime.protocol_store import ProtocolStore
 from yuki.runtime.work_activation import current_work_control
@@ -673,6 +674,7 @@ async def test_target_sees_unread_instruction_after_public_compaction(
     lab, monkeypatch, restart, count
 ):
     target = (await park(lab, scene._private, "timer"))["id"]
+    short = estimate_request_tokens(lab.provider.entered[-1])
     expected = [f"第{i}项，{AMENDMENT}" for i in range(1, count + 1)]
     receipts = []
     for i, text in enumerate(expected, 1):
@@ -686,7 +688,9 @@ async def test_target_sees_unread_instruction_after_public_compaction(
     receipt = receipts[0]
     # Exercise a real public compact on wake. A lossy summary cannot stand in
     # for the original instruction the target has never read.
-    settings = lab.settings.model_copy(update={"context_compact_trigger_tokens": 22500})
+    # Keep the trigger between the short turn and the long report as tool schemas change.
+    trigger = (short + estimate_request_tokens(lab.provider.entered[-1])) // 2
+    settings = lab.settings.model_copy(update={"context_compact_trigger_tokens": trigger})
     provider = scene.ScriptedProvider(
         lambda req: "Earlier discussion." if oracle(req) == "public_compact" else "done"
     )

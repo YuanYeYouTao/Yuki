@@ -75,7 +75,7 @@ ARTIFACT = ROOT / "test-results" / "config-integrity-e2e.json"
 EXPECTED = ("C1", "C2", "C3", "R1", "R2", "R3", "R4", "R5", "R6", "S1", "S2")
 RESULTS: dict[str, Any] = {}
 VISION_URL = "https://vision.invalid/v1"
-REFUSED = "操作未完成：validation_error"
+VALIDATION_ERROR = "操作未完成：validation_error"
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -142,7 +142,7 @@ async def _stored(database) -> dict[str, Any]:
 
 
 def _outcome(reply: str) -> str:
-    if reply == REFUSED:
+    if reply.startswith("操作未完成："):
         return "refused"
     if "需要重启 Bot 后生效" in reply:
         return "saved_pending_restart"
@@ -155,7 +155,8 @@ async def test_restart_overrides_keep_the_next_startup_valid(database, tmp_path)
     try:
         r1 = await _admin(app, bot, "config set vision.enabled true")
         r1_stored = sorted(await _stored(database))
-        assert r1 == REFUSED and r1_stored == []
+        assert r1.startswith(VALIDATION_ERROR) and "VISION_BASE_URL" in r1
+        assert r1_stored == []
 
         assert _outcome(await _admin(app, bot, f"config set vision.base_url {VISION_URL}")) == (
             "saved_pending_restart"
@@ -164,7 +165,8 @@ async def test_restart_overrides_keep_the_next_startup_valid(database, tmp_path)
             "saved_pending_restart"
         )
         r2 = await _admin(app, bot, "config unset vision.base_url")
-        assert r2 == REFUSED
+        assert r2.startswith(VALIDATION_ERROR) and "VISION_BASE_URL" in r2
+        assert (await _stored(database))["vision.base_url"] == VISION_URL
         async with database.read_session() as session:
             base_url_change = await session.scalar(
                 select(AdminOperationEventModel.id).where(
@@ -174,7 +176,7 @@ async def test_restart_overrides_keep_the_next_startup_valid(database, tmp_path)
                 )
             )
         r3 = await _admin(app, bot, f"config rollback {base_url_change}")
-        assert r3 == REFUSED
+        assert r3.startswith(VALIDATION_ERROR) and "VISION_BASE_URL" in r3
         r4 = await _admin(app, bot, "config set global.llm_concurrency 8")
         assert _outcome(r4) == "saved_pending_restart"
         stored = await _stored(database)
@@ -228,7 +230,9 @@ async def test_admin_accepts_exactly_what_the_environment_accepts(database, tmp_
     try:
         c1 = await _admin(app, bot, "config set reply.hard_max_messages 25")
         c2 = await _admin(app, bot, "config set memory.lexical_candidate_limit 0")
-        assert _outcome(c1) == "saved" and c2 == REFUSED
+        assert _outcome(c1) == "saved"
+        assert _outcome(c2) == "refused" and "memory.lexical_candidate_limit" in c2
+        assert await _stored(database) == {"reply.hard_max_messages": 25}
         RESULTS["C1"] = {"reply.hard_max_messages=25": _outcome(c1)}
         RESULTS["C2"] = {"memory.lexical_candidate_limit=0": _outcome(c2)}
 

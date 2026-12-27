@@ -110,7 +110,8 @@ class MainAgentContract:
                         #     start_subtask (delegate/observe/takeover, fixed scope) and the
                         #     two coding-agent tools are retired without successor.
                         # 41: Code Mode retired; one direct declaration (#573).
-                        "version": 41,
+                        # 42: yuki, draw and private command inputs (#955, #956, #959).
+                        "version": 42,
                         "plugin_contracts": self.plugin_contracts,
                         "tools": [
                             {

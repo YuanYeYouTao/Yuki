@@ -18,7 +18,7 @@ from uuid import uuid4
 from websockets.asyncio.client import ClientConnection, connect, process_exception
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from . import PROTOCOL_VERSION
+from . import PROTOCOL_VERSION, __version__
 from .computer import computer_status
 from .config import Config, Instance
 from .desk import Desk
@@ -262,6 +262,7 @@ class Connector:
         screen = self.desk.facts()
         return {
             "full_access": self.config.full_access is True,
+            "version": __version__,
             "platform": computer["platform"],
             "shell": computer["shell"],
             "tty": False,
@@ -512,7 +513,10 @@ class Connector:
         if driver is not None and "followup" in driver.capabilities:
             # `followup` comes with the operations whose native owner this very process
             # holds now. A restarted process holds none.
-            entry["owners"] = cast("ClaudeDriver", driver).owners()
+            claude = cast("ClaudeDriver", driver)
+            entry["owners"] = claude.owners()
+            if models := claude.models():
+                entry["models"] = models
         return entry
 
     def _catalog_frame(self) -> str:

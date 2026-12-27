@@ -267,7 +267,7 @@ class AutomationRepository:
         return tuple(_automation_directory_entry(row) for row in rows)
 
     async def list_current_for_creator(
-        self, creator_person_id: str, *, limit: int = 100
+        self, creator_person_id: str, *, limit: int = 100, offset: int = 0
     ) -> tuple[AutomationRecord, ...]:
         async with self._database.read_session() as session:
             rows = (
@@ -283,12 +283,13 @@ class AutomationRepository:
                         AutomationModel.id,
                     )
                     .limit(limit)
+                    .offset(offset)
                 )
             ).all()
         return tuple(_automation_record(*row) for row in rows)
 
     async def list_terminal_for_creator(
-        self, creator_person_id: str, *, limit: int = 100
+        self, creator_person_id: str, *, limit: int = 100, offset: int = 0
     ) -> tuple[AutomationRecord, ...]:
         async with self._database.read_session() as session:
             rows = (
@@ -300,6 +301,7 @@ class AutomationRepository:
                     )
                     .order_by(AutomationModel.updated_at.desc(), AutomationModel.id.desc())
                     .limit(limit)
+                    .offset(offset)
                 )
             ).all()
         return tuple(_automation_record(*row) for row in rows)

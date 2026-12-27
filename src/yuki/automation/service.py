@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import time
+from dataclasses import replace
 from enum import Enum
 
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.admin.audit import AdminAuditService
@@ -36,7 +39,7 @@ from yuki.automation.task_spec import (
 from yuki.config import Settings
 from yuki.domain.tool_actor import ToolActor
 from yuki.identity.person_identity import current_person_id, same_person_id
-from yuki.persistence.models import AutomationModel
+from yuki.persistence.models import AdminOperationEventModel, AutomationModel
 from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.origin import TurnOrigin
 from yuki.time.schedules import initial_run_at
@@ -320,12 +323,13 @@ class AutomationService:
         actor: ToolActor,
         conversation_key: str,
         session: AsyncSession | None = None,
+        request_id: str | None = None,
     ) -> bool:
         """Compose an authorized lifecycle change with its caller's original receipt."""
-        if action not in {"pause", "resume", "cancel"}:
+        if action not in {"pause", "resume", "cancel", "run_now"}:
             raise ValueError("invalid automation transition")
         if session is None:
-            if action == "resume":
+            if action in {"resume", "run_now"}:
                 TaskSpec.model_validate(
                     (await self.require_manageable(automation_id, actor)).script
                 )
@@ -336,12 +340,26 @@ class AutomationService:
                     actor=actor,
                     conversation_key=conversation_key,
                     session=writer,
+                    request_id=request_id,
                 )
         current = await self._manageable_row(automation_id, actor, session)
+        if request_id:
+            prior = await session.scalar(
+                select(AdminOperationEventModel).where(
+                    AdminOperationEventModel.control_request_id == request_id,
+                    AdminOperationEventModel.actor_principal_id == actor.person_id,
+                    AdminOperationEventModel.capability == "automation",
+                )
+            )
+            if prior is not None:
+                if prior.operation != action or prior.target_id != str(automation_id):
+                    raise ValueError("idempotency_conflict")
+                return bool(json.loads(prior.after_json)["changed"])
+        previous = current.status
         creator = self._canonical_owner(current)
         now = self._time.clock.now()
         if action == "pause":
-            changed = await self._repository.set_status(
+            changed = previous != AutomationStatus.PAUSED and await self._repository.set_status(
                 automation_id,
                 creator_person_id=creator,
                 status=AutomationStatus.PAUSED,
@@ -356,6 +374,10 @@ class AutomationService:
                 now=now,
                 session=session,
             )
+        elif action == "run_now":
+            changed = await self._repository.schedule_now(
+                automation_id, creator_person_id=creator, now=now, session=session
+            )
         else:
             changed = await self._repository.cancel(
                 automation_id, creator_person_id=creator, now=now, session=session
@@ -365,31 +387,17 @@ class AutomationService:
             conversation_key,
             operation=action,
             automation_id=automation_id,
-            after={"changed": changed},
+            before=previous,
+            after={"changed": changed, "status": current.status},
+            request_id=request_id,
             session=session,
         )
         return changed
 
     async def run_now(self, automation_id: int, *, actor: ToolActor, conversation_key: str) -> bool:
-        TaskSpec.model_validate((await self.require_manageable(automation_id, actor)).script)
-        async with self._repository._database.immediate_session() as session:
-            current = await self._manageable_row(automation_id, actor, session)
-            creator_person_id = self._canonical_owner(current)
-            changed = await self._repository.schedule_now(
-                automation_id,
-                creator_person_id=creator_person_id,
-                now=self._time.clock.now(),
-                session=session,
-            )
-            await self._audit_event(
-                actor,
-                conversation_key,
-                operation="run_now",
-                automation_id=automation_id,
-                after={"changed": changed},
-                session=session,
-            )
-        return changed
+        return await self.transition_status(
+            automation_id, "run_now", actor=actor, conversation_key=conversation_key
+        )
 
     async def history(
         self, automation_id: int, *, actor: ToolActor, limit: int = 20, offset: int = 0
@@ -548,11 +556,12 @@ class AutomationService:
         after: object = None,
         started: float | None = None,
         session: AsyncSession | None = None,
+        request_id: str | None = None,
     ) -> None:
         if self._audit is None:
             return
         await self._audit.record(
-            actor=self._audit_ref(actor, conversation_key),
+            actor=replace(self._audit_ref(actor, conversation_key), control_request_id=request_id),
             capability="automation",
             operation=operation,
             target_type="automation",

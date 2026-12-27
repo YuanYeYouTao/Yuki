@@ -6,13 +6,19 @@ from yuki.admin.authority.principal import ControlPrincipal
 from yuki.admin.control_resolution import ControlAccess, audit_ref_from_actor
 from yuki.admin.models import AdminActor, ControlAuditRef
 from yuki.domain.conversations import ScopeType
-from yuki.domain.identity import PersonId
 from yuki.domain.messages import InboundMessage
 from yuki.domain.profiles import UserProfileSnapshot
 from yuki.memory.service import MemoryFactService
 from yuki.persistence.repositories import PeopleRepository
 from yuki.services.admin.preference_admin import PreferenceAdminService
-from yuki.services.commands.memory import MemoryCommands
+from yuki.services.commands.catalog import (
+    PREFERENCE,
+    CommandRefused,
+    UsageProblem,
+    parse,
+    usage,
+)
+from yuki.services.commands.memory import MemoryCommands, scoped_target
 
 
 class ProfileCommandHandler:
@@ -36,66 +42,58 @@ class ProfileCommandHandler:
     async def memory(self, *, actor: AdminActor, argument: str) -> str:
         return await self._memory_commands.memory(actor=actor, argument=argument)
 
-    async def preference(self, *, actor: AdminActor, argument: str, admin: bool = False) -> str:
-        parsed = self._parse_scoped_operation(
-            argument,
-            actor.person_id,
-            admin,
-        )
-        if isinstance(parsed, str):
-            return parsed
-        operation, target, rest = parsed
+    async def preference(self, *, actor: AdminActor, argument: str) -> str:
+        """The person's own ``/ai preference``; a refusal is ordinary reply text here."""
+        try:
+            parsed = parse(f"preference {argument}")
+            return await self.run_preference(
+                actor, parsed.command.name, parsed.argument, admin=False, prefix="/ai "
+            )
+        except UsageProblem as exc:
+            shown = usage(PREFERENCE, parsed.command, prefix="/ai ")
+            return "\n".join(part for part in (exc.message, shown) if part)
+        except CommandRefused as exc:
+            return exc.message
+
+    async def run_preference(
+        self, actor: AdminActor, action: str, argument: str, *, admin: bool, prefix: str
+    ) -> str:
+        """One command of the catalog's preference family."""
+        target, rest = scoped_target(argument.split(), actor.person_id, admin)
         try:
             principal, audit = await self._authorized_call(actor)
             context = self._control.context(principal, await self._control.person_target(target))
-            if operation == "list":
-                rows = await self._preference_admin.list_preferences(context, audit)
-                if not rows:
+            saved = {
+                row.key: row.value
+                for row in await self._preference_admin.list_preferences(context, audit)
+            }
+            if action == "list":
+                if not saved:
                     return f"Person {target} 暂无交互偏好。"
-                return "\n".join(f"{row.key} = {row.value}" for row in rows)
-            if operation == "set":
-                if len(rest) < 2:
-                    return "格式：/ai preference set <键> <值>"
-                await self._preference_admin.set_preference(
-                    context,
-                    rest[0],
-                    " ".join(rest[1:]),
-                    audit=audit,
-                )
-                return f"偏好 {rest[0]} 已设置。"
-            if operation == "delete":
-                if len(rest) != 1:
-                    return "格式：/ai preference delete <键>"
-                deleted = await self._preference_admin.delete_preference(
-                    context,
-                    rest[0],
-                    audit=audit,
-                )
-                return "偏好已删除。" if deleted else "没有找到该偏好。"
-        except PermissionError as exc:
-            return str(exc)
-        return "可用操作：list、set、delete。"
-
-    @staticmethod
-    def _parse_scoped_operation(
-        argument: str, actor: str | None, allow_target: bool
-    ) -> tuple[str, str, list[str]] | str:
-        if actor is None:
-            return "没有找到当前 Person。"
-        parts = argument.split()
-        if not parts:
-            return "缺少操作名。"
-        operation = parts.pop(0).casefold()
-        target = actor
-        if len(parts) >= 2 and parts[0].casefold() == "user":
-            if not allow_target:
-                return "跨人物操作使用 /ai admin preference。"
-            try:
-                target = PersonId.parse(parts[1]).text
-            except (TypeError, ValueError):
-                return "目标 Person ID 格式错误。"
-            del parts[:2]
-        return operation, target, parts
+                return "\n".join(f"{key} = {value}" for key, value in saved.items())
+            if not rest or (action == "set") != (len(rest) > 1):
+                raise UsageProblem()
+            key, value = rest[0], " ".join(rest[1:])
+            before = saved.get(key)
+            grouped = actor.space_id is not None
+            other = f"user {target} " if target != actor.person_id else ""
+            back = (
+                f"撤回：{prefix}preference delete {other}{key}"
+                if before is None
+                else f"撤回：{prefix}preference set {other}{key} {before}"
+            )
+            if action == "set":
+                await self._preference_admin.set_preference(context, key, value, audit=audit)
+                if grouped:
+                    return f"偏好 {key} 已设置，已立即生效。原来的值只在私聊里显示。"
+                return f"偏好 {key} 已设置：{before or '无'} → {value}，已立即生效。{back}"
+            if not await self._preference_admin.delete_preference(context, key, audit=audit):
+                return "没有找到该偏好。"
+            if grouped:
+                return f"偏好 {key} 已删除，已立即生效。原来的值只在私聊里显示。"
+            return f"偏好已删除：{key} {before} → 无，已立即生效。{back}"
+        except (PermissionError, ValueError) as exc:
+            raise CommandRefused("not_done", str(exc)) from None
 
     async def _authorized_call(self, actor: AdminActor) -> tuple[ControlPrincipal, ControlAuditRef]:
         return await self._control.principal_for_person(actor.person_id), audit_ref_from_actor(

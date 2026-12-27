@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from yuki.capabilities.invocation import ToolInvocationContext
 from yuki.capabilities.results import ToolExecutionResult
+
+if TYPE_CHECKING:
+    from yuki.capabilities.models import CapabilityDescriptor
 
 
 class ToolBinding(Protocol):
@@ -31,6 +34,8 @@ class InProcessToolBinding:
     provider_id: str
     tool_name: str
     handler: InProcessHandler
+    # What one exact call does, when its arguments decide between reading and changing.
+    target_descriptor: Callable[[dict[str, object]], CapabilityDescriptor | None] | None = None
 
     async def invoke(
         self,

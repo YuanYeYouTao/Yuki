@@ -27,6 +27,7 @@ class DeviceConnection:
         self.instances: set[str] = set()
         # Native actions each available instance declared on this very connection.
         self.declared: dict[str, frozenset[str]] = {}
+        self.models: dict[str, list[str]] = {}
         # Operations whose native owner the connected process holds now, per available
         # instance declaring `followup` (#844). Memory only, gone with the connection.
         self.owners: dict[str, frozenset[str]] = {}
@@ -89,6 +90,14 @@ class DeviceConnections:
 
     def online(self, device_id: str) -> bool:
         return device_id in self._devices
+
+    def availability(self, device_id: str, local_id: str) -> dict[str, Any]:
+        """Current instance facts common to the owner and an active grantee."""
+        connection = self._devices.get(device_id)
+        if connection is None or local_id not in connection.instances:
+            return {"online": False}
+        models = connection.models.get(local_id)
+        return {"online": True, **({"models": models} if models else {})}
 
     def current(self, connection: DeviceConnection) -> bool:
         return self._devices.get(connection.device_id) is connection

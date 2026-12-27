@@ -15,7 +15,7 @@ COPY pyproject.toml uv.lock README.md LICENSE ./
 RUN uv sync --frozen --no-dev --no-install-project
 RUN /app/.venv/bin/python -c "import sqlite3; c=sqlite3.connect(':memory:'); c.execute(\"CREATE VIRTUAL TABLE f USING fts5(tokens, content='', contentless_delete=1, detail=none, tokenize='ascii')\"); c.execute(\"INSERT INTO f(rowid,tokens) VALUES(1,'capability')\"); c.execute('DELETE FROM f WHERE rowid=1')"
 COPY src ./src
-COPY hatch_build.py ./
+COPY hatch_build.py CHANGELOG.md ./
 COPY scripts/build_vec1.py ./scripts/
 COPY vendor/sqlite-vec1 ./vendor/sqlite-vec1
 RUN uv sync --frozen --no-dev --no-editable

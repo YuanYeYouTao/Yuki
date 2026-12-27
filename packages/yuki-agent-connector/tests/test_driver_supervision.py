@@ -415,6 +415,9 @@ async def test_claude_normal_eof_marks_original_unknown_without_fabricating_reco
         async def __aexit__(self, *args):
             pass
 
+        async def get_server_info(self):
+            return None
+
         async def receive_messages(self):
             for message in ():
                 yield message

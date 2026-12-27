@@ -3,7 +3,6 @@
 import hashlib
 import json
 import time
-from contextlib import nullcontext
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -219,13 +218,14 @@ async def test_failed_rejected_and_retried_attempts_keep_full_request_and_respon
 
 async def test_turn_metadata_does_not_copy_initial_history_or_final_answer(database, monkeypatch):
     traces = TraceRecorder(database)
-    models = SimpleNamespace(traces=traces, pin=nullcontext)
+    models = TaskModelExecutor(router=ModelRouter(catalog()), pool=ModelClientPool(), traces=traces)
     runner = AgentRunner(models, ConcurrencyManager())
     messages = (ChatMessage("user", "full initial history"),)
     result = AgentRunResult("final normalized text", 2, 3, messages_sent=1)
     execute = AsyncMock(return_value=result)
     monkeypatch.setattr(runner, "_run_with_receipts", execute)
     runtime = SimpleNamespace(
+        work_control=None,
         canonical_conversation_id=None,
         execution_id="event:1",
         source_event_id=None,

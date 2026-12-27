@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from yuki.model_runtime.models import ModelTask
+from yuki.model_runtime.models import OPTIONAL_TASKS, ModelTask
 from yuki.model_runtime.profiles import parse_model_profile_catalog
 
 ENVIRONMENT = {
@@ -20,7 +20,7 @@ EXAMPLE = Path("config/model_profiles.example.toml").read_text()
 def test_legacy_route_is_ignored_with_one_warning(caplog, retired):
     document = EXAMPLE.replace("[routes]", f'[routes]\n{retired} = "main"')
     catalog = parse_model_profile_catalog(document, environment=ENVIRONMENT)
-    assert set(catalog.routes) == set(ModelTask)
+    assert set(catalog.routes) == set(ModelTask) - OPTIONAL_TASKS
     assert retired not in {task.value for task in catalog.routes}
     assert sum("retired model route" in record.message for record in caplog.records) == 1
 
@@ -32,7 +32,7 @@ def test_legacy_structured_fallback_chain_is_ignored(caplog):
         + '\n[fallbacks]\nutility_structured = ["main"]\n'
     )
     catalog = parse_model_profile_catalog(document, environment=ENVIRONMENT)
-    assert set(catalog.routes) == set(ModelTask)
+    assert set(catalog.routes) == set(ModelTask) - OPTIONAL_TASKS
     assert all(not route.fallback_profile_ids for route in catalog.routes.values())
     assert sum("retired model route" in record.message for record in caplog.records) == 1
 
@@ -55,5 +55,5 @@ def test_admin_normalization_drops_retired_route_and_chain():
         + '\n[fallbacks]\nutility_structured = ["primary_agent"]\n'
     )
     normalized = normalize_model_profile_document(document, environment=ENVIRONMENT)
-    assert set(normalized["routes"]) == {task.value for task in ModelTask}
+    assert set(normalized["routes"]) == {task.value for task in set(ModelTask) - OPTIONAL_TASKS}
     assert "fallbacks" not in normalized

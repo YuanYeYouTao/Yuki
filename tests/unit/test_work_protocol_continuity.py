@@ -507,10 +507,8 @@ async def test_native_provider_brand_rename_resumes_paid_work(
         ):
             different = renamed.model_copy(update=fields)
             router = ModelRouter(catalog(different))
-            actual_revision = TaskModelExecutor.profile_revision(
-                SimpleNamespace(_runtime=lambda router=router: (router, new_pool)),
-                ModelTask.CHAT_AGENT,
-            )
+            candidate = TaskModelExecutor(router=router, pool=new_pool)
+            actual_revision = candidate.profile_revision(ModelTask.CHAT_AGENT)
             assert actual_revision != first_contract
 
         resumed_control = WorkControl(

@@ -1,12 +1,12 @@
-"""WorkAdminCommands chat parsing over shared application operations."""
+"""Work commands over shared application operations."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from yuki.admin.authority.principal import ControlPrincipal
-from yuki.domain.messages import InboundMessage
-from yuki.services.commands.help import ADMIN_ACTIONS, admin_usage
+from yuki.runtime.work_schema_v1 import WORK_STATES
+from yuki.services.commands.catalog import UsageProblem
+from yuki.services.commands.results import PAGE, Caller, changed, result_view
 
 if TYPE_CHECKING:
     from yuki.admin.operations import AdminOperations
@@ -17,33 +17,42 @@ class WorkAdminCommands:
     def __init__(self, operations: AdminOperations, queries: AdminQueries) -> None:
         self.operations, self.queries = operations, queries
 
-    async def execute(
-        self, principal: ControlPrincipal, message: InboundMessage, argument: str
-    ) -> Any:
-        queries = self.queries
-        action, _, identity = argument.strip().partition(" ")
-        action, identity = action.casefold(), identity.strip()
-        if action and action not in ADMIN_ACTIONS["work"]:
-            raise ValueError(admin_usage("work"))
-        if action in {"", "list"}:
-            state, _, after = identity.partition(" ")
+    async def run(self, caller: Caller, action: str, argument: str) -> Any:
+        principal, queries = caller.person, self.queries
+        if action == "list":
+            state, _, after = argument.partition(" ")
+            if state not in {"", "all", *WORK_STATES}:
+                raise UsageProblem(f"没有“{state[:40]}”这个状态。")
             return await queries.works(
-                principal, state=None if state in {"", "all"} else state, after=after
+                principal,
+                state=None if state in {"", "all"} else state,
+                after=after,
+                limit=PAGE,
+                person_id=None if caller.superuser else principal.principal_id.text,
             )
+        if not argument:
+            raise UsageProblem("缺少任务 ID。")
         if action == "show":
-            return await queries.work(principal, identity)
-        if action not in {"cancel", "resume"}:
-            raise ValueError("Work 操作：list [state|all] [cursor]|show|cancel|resume")
+            return await queries.work(principal, argument)
+        before: dict[str, Any] = {}
 
         async def revision() -> int:
-            return int((await queries.work(principal, identity))["revision"])
+            before.update(await queries.work(principal, argument))
+            return int(before["revision"])
 
-        if message.source_event_id is None:
-            raise ValueError("管理修改缺少原内部事件。")
         command = await self.operations.executor.prepare_chat_command(
             principal,
-            message.source_event_id,
-            payload={"resource_id": identity, "action": action},
+            caller.actor,
+            payload={"resource_id": argument, "action": action},
             revision=revision,
         )
-        return await self.operations.work.work_action(principal, identity, action, command)
+        result = await self.operations.work.work_action(principal, argument, action, command)
+        return result_view(
+            result,
+            changed(
+                "任务",
+                before.get("state"),
+                result.effective_state.get("status") if result.effective_state else None,
+                undo="不能撤回" if action == "cancel" else f"{caller.prefix}work cancel {argument}",
+            ),
+        )

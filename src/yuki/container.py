@@ -54,6 +54,7 @@ from yuki.config import Settings
 from yuki.conversation.media_service import ConversationMediaService
 from yuki.conversation.uploads import ConversationUploads
 from yuki.domain.messages import InboundMessage
+from yuki.drawing.service import DrawingService
 from yuki.emoji.library import EmojiLibrary
 from yuki.external_agents.service import ExternalAgentService
 from yuki.gateway.health import GatewayHealthSource, platform_health
@@ -107,6 +108,12 @@ from yuki.sandbox.task_repository import SandboxTaskRepository
 from yuki.services.autonomous_groups import AutonomousGroupService
 from yuki.services.client_link import ClientLinkCommands
 from yuki.services.command_service import CommandService
+from yuki.services.commands.ops import attach_ops
+from yuki.services.commands.ops_facts import ManagementFacts
+from yuki.services.commands.ops_trace import TraceReader
+from yuki.services.commands.personal import attach_personal
+from yuki.services.commands.skill_catalog import SKILL
+from yuki.services.commands.skills import SkillCommands
 from yuki.services.effect_gate import ConversationEffectGate
 from yuki.services.group_recovery import NativeGroupRecovery
 from yuki.services.main_agent_backend import MainAgentBackend
@@ -119,6 +126,8 @@ from yuki.services.semantic_participation import SemanticParticipationService
 from yuki.services.subagent_execution import SubagentExecution, SubagentExecutionDependencies
 from yuki.services.turn_coordinator import ConversationTurnCoordinator
 from yuki.services.work_resume import WorkResumeDependencies, WorkResumer
+from yuki.skills.directory import SkillDirectory
+from yuki.skills.store import SkillStore
 from yuki.social.service import SocialService
 from yuki.time.service import TimeContextService
 from yuki.tool_results.artifacts import ToolArtifactRepository
@@ -313,6 +322,14 @@ class ApplicationContainer:
             ),
         )
 
+        self.drawings = DrawingService(
+            models=self.models,
+            tasks=self.sandbox_tasks,
+            workspace=self.workspace_service,
+            resolver=media.resolver,
+        )
+        self.sandbox_client.drawings = self.drawings
+
         async def sticker_vision_runtime() -> VisionRuntimeConfig:
             return (await self.runtime_config.snapshot()).vision
 
@@ -333,6 +350,7 @@ class ApplicationContainer:
         self.emoji_delivery = self.social_service.emoji_delivery
         self.resident_memory = ResidentMemory(self.database)
         self.episode_index = EpisodeIndex(self.database, timezone=settings.memory_dream_timezone)
+        self.skill_directory = SkillDirectory(self.database)
         self.conversation_module = ConversationModule(
             settings=settings,
             persistence=persistence,
@@ -355,6 +373,7 @@ class ApplicationContainer:
             participation_runtime_context=self._participation_runtime_context,
             resident=self.resident_memory,
             episodes=self.episode_index,
+            skills=self.skill_directory,
         )
         conversation = self.conversation_module.build()
         self.conversation = conversation
@@ -591,7 +610,25 @@ class ApplicationContainer:
             plugin_commands=plugins.commands,
             model_invocations=self.model_invocations,
             external_agents=self.external_agents,
+            chat_tools=self.chat.main_contract.definitions,
         )
+        self.sandbox_client.command_secrets = self.command_service.secrets.store
+        self.people.command_secrets = self.command_service.secrets.store
+        self.chat.set_management_tools(self.command_service.management)
+        commands = self.command_service.management.commands
+        self.management_facts = ManagementFacts(self)
+        self.trace_reader = TraceReader(self)
+        attach_ops(self, commands)
+        attach_personal(self, commands)
+        skills = SkillCommands(
+            commands.operations.executor,
+            SkillStore(self.database),
+            self.skill_directory,
+            settings.memory_dream_timezone,
+            settings.web,
+            store,
+        )
+        commands.attach(SKILL, skills.run, impact=skills.impact, entries=skills.entries)
         self.canonical_ingress = CanonicalIngressResolver(
             self.database,
             self.gateway_registry,
@@ -708,6 +745,7 @@ class ApplicationContainer:
         self._cleanup_task: asyncio.Task[None] | None = None
         self._cleanup_last_error: str | None = None
         self.watchdog = self._build_watchdog()
+        self.models.fallback_event = self.watchdog.check_requested
         self._register_lifecycle()
 
     async def _promote_semantic_event(
@@ -901,6 +939,7 @@ class ApplicationContainer:
         self.lifecycle.register(
             "workspace", start=self.workspace_service.start, close=self.workspace_service.close
         )
+        self.lifecycle.register("drawings", start=self.drawings.start, close=self.drawings.close)
         self.lifecycle.register(
             "conversation_media",
             start=self.conversation_media.start,

@@ -527,6 +527,7 @@ def process_receipt(result: ToolExecutionResult) -> dict[str, Any]:
             "get_code_run",
             "run_command",
             "read_command",
+            "draw",
             "use_coding_agent",
             "get_coding_agents",
         }
@@ -586,7 +587,7 @@ def _workspace_progress(result: ToolExecutionResult) -> dict[str, Any]:  # noqa:
         or result.tool_name
         not in SANDBOX_TOOLS
         | WORKSPACE_TOOLS
-        | {"use_coding_agent", "get_coding_agents", "manage_task", "get_tasks", "wait"}
+        | {"draw", "use_coding_agent", "get_coding_agents", "manage_task", "get_tasks", "wait"}
         or not isinstance(result.data, dict)
     ):
         return {}

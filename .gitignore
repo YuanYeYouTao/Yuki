@@ -34,6 +34,8 @@ logs/
 config/system_prompt.md
 config/model_profiles.toml
 config/model_profiles.secrets.json
+command.secrets.json
+.command.secrets.lock
 config/model_oauth_accounts.json
 config/.model_oauth_accounts.lock
 config/mcp.json

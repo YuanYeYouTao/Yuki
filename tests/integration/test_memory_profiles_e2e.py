@@ -894,7 +894,7 @@ async def test_h20_forgetting_a_person_deletes_affected_profiles(scene):
     before = await scene.profile_tables()
     assert b1
 
-    forgot = await scene.command("B", "/ai forgetme")
+    forgot = await scene.forget("B")
     after = await scene.profile_tables()
     c_fact_left = await scene.chat._memories.get_fact(c_fact)
 

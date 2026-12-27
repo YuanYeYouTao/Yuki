@@ -711,7 +711,7 @@ async def test_h19_h20_merge_renders_by_root_and_forget_removes(scene):
     group_turn = await scene.turn("A", "合并后", group="G")
     old_account = await scene.turn("B2", "合并后 B′ 的账号", person="B")
     tables = await scene.profile_tables(tie_free=True)
-    forgot = await scene.command("B", "/ai forgetme")
+    forgot = await scene.forget("B")
     forgotten = await scene.turn("A", "遗忘后", group="G")
     async with scene.database.read_session() as reader:
         pending = await reader.get(MemoryPromptMembersModel, scene.spaces["G"])

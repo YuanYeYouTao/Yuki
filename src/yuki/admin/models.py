@@ -134,6 +134,8 @@ class AdminActor:
     person_id: str | None = None
     space_id: str | None = None
     platform: str = "qq"
+    # One tool call of the model; a typed command is identified by its event alone.
+    call_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +154,7 @@ class ControlAuditRef:
     principal_kind: str | None = None
     principal_id: str | None = None
     control_request_id: str | None = None
+    call_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

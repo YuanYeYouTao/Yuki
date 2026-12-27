@@ -87,6 +87,7 @@ def hot_config_specs() -> tuple[ConfigSpec, ...]:
             "context.compact_trigger_tokens",
             "自动 Compact 触发水位（tokens）",
             "聊天与 Work 共用的自动 Compact 触发水位；模型实际输入和联合窗口容量由 Profile 声明。",
+            aliases=("压缩阈值", "自动压缩"),
             value_type="integer",
             scopes=_GGU,
             getter=_field("context_compact_trigger_tokens"),
@@ -222,6 +223,18 @@ def hot_config_specs() -> tuple[ConfigSpec, ...]:
             scopes=_GGU,
             getter=_field("memory_maintenance_batch_limit"),
             settings_fields=("memory_maintenance_batch_limit",),
+            category="memory",
+        ),
+        _spec(
+            "memory.skill_directory_seats",
+            "技能目录名额",
+            "提示词里的技能目录最多列多少个技能，内置和固定的不会因为名额离开。"
+            "满了先让从没用过的退役，再让最久没用的退役。每日整理结束时按它重排。",
+            aliases=("技能目录条数", "技能名额"),
+            value_type="integer",
+            scopes=_G,
+            getter=_field("memory_skill_directory_seats"),
+            settings_fields=("memory_skill_directory_seats",),
             category="memory",
         ),
         _spec(

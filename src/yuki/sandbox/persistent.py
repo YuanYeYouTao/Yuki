@@ -16,6 +16,7 @@ import math
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -97,6 +98,20 @@ AUTOSTART = (
 )
 
 
+# Do not invoke an older entry point with a secret frame on its stdin: it would
+# pass the frame straight through to the command. Only the new entry point reads it.
+_PRIVATE_LAUNCH = "exec /usr/local/bin/python -I -c " + shlex.quote(
+    """import runpy, sys
+module = runpy.run_path("/opt/yuki-runtime/supervisor.py")
+if "private_main" in module:
+    sys.exit(module["private_main"]())
+state = module["Path"]("/var/lib/yuki-runtime") / sys.argv[1] / "state"
+module["atomic"](state / "status.json", {"status":"failed", "error":"private_exec_unsupported"})
+sys.exit(125)
+"""
+)
+
+
 def redacted(proxy: str | None) -> str | None:
     """A proxy URL without its credentials, for status and logs; None when unset."""
     if not proxy:
@@ -148,6 +163,8 @@ class PersistentManager:
         self.programs: dict[str, Any] = {}
         self.limits_error = ""
         self.queue: asyncio.Queue[str] = asyncio.Queue()
+        # Only names are part of the queued job. Values live until dispatch or cancellation.
+        self._secret_envs: dict[str, dict[str, str]] = {}
         self._waiters: dict[str, set[asyncio.Event]] = {}
         self.ready = False
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -440,6 +457,7 @@ class PersistentManager:
             return bool(changed)
         changed = self._finish_receipt(identity, state, result)
         if changed and state in TERMINAL:
+            self._secret_envs.pop(identity, None)
             self.computer.finish_run(identity)
         if changed and state in TERMINAL and not (meta and meta[0] in ACP_KINDS):
             with self.db:
@@ -958,9 +976,25 @@ class PersistentManager:
             "WHERE jobs.state IN ('queued','running') AND kind NOT IN ('acp_prompt','acp_control')"
         ).fetchall()
 
-    async def attach(self, identity: str, session: str, *, tty: bool) -> None:
+    async def attach(
+        self,
+        identity: str,
+        session: str,
+        *,
+        tty: bool,
+        secret_env: dict[str, str] | None = None,
+    ) -> None:
         assert self.execd is not None
         connection = await self.execd.connect(session, tty=tty)
+        if secret_env is not None:
+            # The Supervisor reads one line before it forks. Never reconnect with it.
+            try:
+                await connection.send(
+                    json.dumps({"type": "stdin", "data": json.dumps(secret_env) + "\n"})
+                )
+            except BaseException:
+                await connection.close()
+                raise
         self.connections[identity] = connection
 
         async def drain() -> None:
@@ -1001,8 +1035,9 @@ class PersistentManager:
             return
         if identity in self.connections:
             return
+        args = json.loads(row["payload"])
         await self.attach(
-            identity, row["session_id"], tty=bool(json.loads(row["payload"]).get("tty"))
+            identity, row["session_id"], tty=bool(args.get("tty") and not args.get("secrets"))
         )
 
     def prepare_spec(self, identity: str, args: dict[str, Any], kind: str) -> dict[str, Any]:
@@ -1028,6 +1063,8 @@ class PersistentManager:
                 if key in {"YUKI_WORK_ID", "YUKI_STEP_LABEL"} and isinstance(value, str)
             },
         }
+        if args.get("secrets"):
+            spec["secrets"] = args["secrets"]
         if kind == "service":
             spec["timeout_seconds"] = 0
             spec["env"] = {}
@@ -1042,15 +1079,23 @@ class PersistentManager:
         if row is None or row["dispatched"] or self.get(identity)["status"] in TERMINAL:
             return
         args = json.loads(row["payload"])
+        private = self._secret_envs.pop(identity, None)
+        if args.get("secrets") and private is None:
+            self.finish(identity, "failed", {"error": "secrets_unavailable", "executed": False})
+            return
         spec = await asyncio.to_thread(self.prepare_spec, identity, args, row["kind"])
+        entry = (
+            _PRIVATE_LAUNCH
+            if private
+            else "exec /usr/local/bin/python -I /opt/yuki-runtime/supervisor.py"
+        )
         assert self.execd is not None
         response = await self.execd.request(
             "POST",
             "/pty",
             {
                 "cwd": spec["cwd"],
-                "command": "exec /usr/local/bin/python -I /opt/yuki-runtime/supervisor.py "
-                + identity,
+                "command": f"{entry} {identity}",
             },
         )
         session = response["session_id"]
@@ -1069,7 +1114,11 @@ class PersistentManager:
         if not claimed:
             await self.execd.request("DELETE", f"/pty/{session}")
             return
-        await self.attach(identity, session, tty=bool(spec["tty"]))
+        # A PTY could echo the handoff. Interactive jobs still get an inner PTY in the child.
+        if private:
+            await self.attach(identity, session, tty=False, secret_env=private)
+        else:
+            await self.attach(identity, session, tty=bool(spec["tty"]))
 
     def validate_execution(self, method: str, args: dict[str, Any]) -> None:
         if not isinstance(args.get("command"), str):
@@ -1083,13 +1132,22 @@ class PersistentManager:
             raise ValueError("invalid_timeout")
 
     async def submit(
-        self, method: str, args: dict[str, Any], request_id: str, *, service_name: str | None = None
+        self,
+        method: str,
+        args: dict[str, Any],
+        request_id: str,
+        *,
+        service_name: str | None = None,
+        secret_env: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         if method not in EXECUTION_TOOLS | {"service"}:
             return {"error": "unknown_method"}
         if not isinstance(request_id, str) or not 1 <= len(request_id) <= 256:
             return {"error": "invalid_request_id"}
         self.validate_execution(method, args)
+        names = args.get("secrets", [])
+        if not isinstance(names, list) or set(names) != set(secret_env or {}):
+            return {"error": "secrets_unavailable", "retryable": False}
         payload = json.dumps(args, sort_keys=True)
         digest = hashlib.sha256((method + ":" + payload).encode()).hexdigest()
         prior = self.db.execute(
@@ -1118,6 +1176,8 @@ class PersistentManager:
                     "WHERE name=?",
                     (identity, time.time() + 5, service_name),
                 )
+        if secret_env:
+            self._secret_envs[identity] = secret_env
         self.queue.put_nowait(identity)
         return self.get(identity) if method == "service" else await self.wait_result(identity)
 
@@ -1720,6 +1780,17 @@ class PersistentManager:
                 return await self.sticker_index(args)
             if method.startswith("acp_"):
                 return await self.legacy_acp.handle(method, args, request.get("request_id", ""))
+            if method == "terminal_exec_private":
+                values = request.get("secret_env")
+                if (
+                    not isinstance(values, dict)
+                    or not values
+                    or not all(isinstance(value, str) and value for value in values.values())
+                ):
+                    return {"error": "secrets_unavailable", "retryable": False}
+                return await self.submit(
+                    "terminal_exec", args, request.get("request_id", ""), secret_env=values
+                )
             if method in EXECUTION_TOOLS:
                 return await self.submit(method, dict(args), request.get("request_id", ""))
             if method in {
@@ -1959,6 +2030,7 @@ class PersistentManager:
 
     async def close(self) -> None:
         self.ready = False
+        self._secret_envs.clear()
         cancelled = False
         if self.programs_task is not None:
             self.programs_task.cancel()

@@ -23,6 +23,11 @@ class ModelTask(StrEnum):
     MEMORY_SELF_REFLECTION = "memory_self_reflection"
     MEMORY_DREAM = "memory_dream"
     PLUGIN_AGENT_SESSION = "plugin_agent_session"
+    IMAGE_GENERATION = "image_generation"
+
+
+# Purposes that need no route: without one, drawing uses a key that is already configured.
+OPTIONAL_TASKS = frozenset({ModelTask.IMAGE_GENERATION})
 
 
 class ModelRequestKind(StrEnum):

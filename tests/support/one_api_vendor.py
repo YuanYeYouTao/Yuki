@@ -32,10 +32,18 @@ def has_image(body: dict[str, Any]) -> bool:
 
 
 class OneApiVendor:
-    """Records every request; ``answers`` maps a path suffix to its reply."""
+    """Records every request; ``answers`` maps a path suffix to its reply.
 
-    def __init__(self, answers: dict[str, Callable[[dict[str, Any]], Answer]]) -> None:
+    ``files`` are downloads by path. An answer that raises drops the connection.
+    """
+
+    def __init__(
+        self,
+        answers: dict[str, Callable[[dict[str, Any]], Answer]],
+        files: dict[str, bytes] | None = None,
+    ) -> None:
         self.requests: list[dict[str, Any]] = []
+        self.files = files or {}
         vendor = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -53,7 +61,8 @@ class OneApiVendor:
                         "path": self.path,
                         "host": self.headers.get("host", "").split(":")[0],
                         "authorization": self.headers.get("authorization", "")
-                        or self.headers.get("x-api-key", ""),
+                        or self.headers.get("x-api-key", "")
+                        or self.headers.get("x-goog-api-key", ""),
                         "body": body,
                     }
                 )
@@ -68,6 +77,15 @@ class OneApiVendor:
                 self.send_header("content-length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
+
+            def do_GET(self) -> None:
+                vendor.requests.append({"method": self.command, "path": self.path, "body": {}})
+                data = vendor.files.get(self.path)
+                self.send_response(200 if data is not None else 404)
+                self.send_header("content-type", "image/png")
+                self.send_header("content-length", str(len(data or b"")))
+                self.end_headers()
+                self.wfile.write(data or b"")
 
             def do_DELETE(self) -> None:
                 vendor.requests.append({"method": self.command, "path": self.path, "body": {}})

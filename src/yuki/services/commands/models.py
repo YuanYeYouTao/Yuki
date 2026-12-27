@@ -1,21 +1,385 @@
-"""Model invocation statistics presented by chat."""
+"""Chat model commands: what answers now, switching it safely, and aggregated usage."""
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any
+
+from yuki.admin.authority.commands import ControlResult
+from yuki.admin.operations.models import CHAT_ROUTE, ChatRoute, chat_route
 from yuki.config import Settings
+from yuki.domain.messages import ChatTool
+from yuki.model_runtime.health import model_fallback_facts
+from yuki.model_runtime.models import ModelCapability, ModelSearchMode, ModelTask
+from yuki.model_runtime.plan_usage import plan_usage
+from yuki.model_runtime.profiles import ModelProfileCatalog, fallback_problem
 from yuki.model_runtime.repository import ModelInvocationRepository
+from yuki.services.commands.catalog import CommandRefused, UsageProblem, near
+from yuki.services.commands.results import Caller, changed, result_view
+
+if TYPE_CHECKING:
+    from yuki.admin.operations.models import ModelOperations
+    from yuki.model_runtime.executor import TaskModelExecutor
 
 
 class ModelCommands:
-    def __init__(self, settings: Settings, invocations: ModelInvocationRepository) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        invocations: ModelInvocationRepository,
+        operations: ModelOperations,
+        executor: TaskModelExecutor,
+        tools: Callable[[], Awaitable[tuple[ChatTool, ...]]],
+    ) -> None:
         self._settings = settings
         self._model_invocations = invocations
+        self._operations, self._executor, self._tools = operations, executor, tools
 
-    async def stats(self) -> str:
-        stats, by_task, by_profile = await self._model_invocations.stats_summary()
-        recent_errors = await self._model_invocations.recent_errors(
-            limit=self._settings.model_stats_recent_error_limit
+    async def run(self, caller: Caller, action: str, argument: str) -> Any:
+        if action == "show":
+            return await self.show()
+        if action == "list":
+            return {"profiles": self._profiles(self._executor.router.catalog)}
+        if action == "plan":
+            return await self._plan(caller)
+        if action in {"route", "limit"}:
+            return await self._configure(caller, action, argument)
+        if action == "stats":
+            return await self.stats(errors=caller.superuser)
+        if action == "rollback":
+            return await self._rollback(caller)
+        names = argument.split()
+        if not names or (action != "fallback" and len(names) > 1):
+            raise UsageProblem("" if names else "缺少模型配置名。")
+        if action == "test":
+            return await self._test(caller, names[0])
+        if action == "use":
+            return await self._use(caller, names[0])
+        return await self._fallback(caller, () if names == ["none"] else tuple(names))
+
+    async def _test(self, caller: Caller, name: str) -> str:
+        self._chat_profile(await self._saved(), name)
+        reason = await self._operations.check_chat(caller.person, name, self._tools)
+        if reason is not None:
+            raise CommandRefused("model_test_failed", f"{name} 试连失败：{reason}。")
+        return f"{name} 可用：带全部工具的请求得到了正常回答。没有修改任何配置。"
+
+    async def show(self) -> dict[str, Any]:
+        """The running configuration; names and order only, never addresses or keys."""
+        catalog = self._executor.router.catalog
+        route = catalog.routes[ModelTask.CHAT_AGENT]
+        fact = (await model_fallback_facts(self._executor, self._model_invocations)).get(
+            f"model_fallback:{CHAT_ROUTE}"
         )
+        return {
+            "main": {"profile": route.profile_id, "model": self._model(catalog, route.profile_id)},
+            "fallbacks": list(route.fallback_profile_ids),
+            # The profile of the latest success, only when it was not the main one.
+            "answering_now": fact["state"] if fact and fact["healthy"] is False else None,
+            "profiles": self._profiles(catalog),
+            "routes": {task.value: list(item.chain) for task, item in catalog.routes.items()},
+            "connections": {
+                "search": {
+                    "backend": catalog.search_backend or self._settings.web_search_backend,
+                    "mode": catalog.profiles[route.profile_id].search_mode,
+                    "profile": catalog.profiles[route.profile_id].search_connection
+                    or catalog.search_connection,
+                },
+                "embedding": catalog.embedding.model
+                if catalog.embedding and catalog.embedding.enabled
+                else None,
+                "vision": catalog.vision.model
+                if catalog.vision and catalog.vision.enabled
+                else None,
+                "asr": catalog.asr.model if catalog.asr and catalog.asr.enabled else None,
+            },
+        }
+
+    @staticmethod
+    def _profiles(catalog: ModelProfileCatalog) -> list[dict[str, Any]]:
+        return [
+            {
+                "profile": name,
+                "model": profile.model,
+                "protocol": profile.protocol.value,
+                "can_chat": ModelCapability.TOOLS in profile.capabilities,
+            }
+            for name, profile in sorted(catalog.profiles.items())
+        ]
+
+    async def _plan(self, caller: Caller) -> dict[str, Any]:
+        catalog = self._executor.router.catalog
+        accounts = []
+        for name in sorted(catalog.oauth_accounts):
+            used = await plan_usage(catalog, self._model_invocations, name)
+            accounts.append(
+                {
+                    **(
+                        {"account": name}
+                        if caller.superuser and caller.actor.space_id is None
+                        else {}
+                    ),
+                    "estimated_credits": used.credits,
+                    "limit": used.limit,
+                    "unreported": used.unreported_calls,
+                    "resets": used.resets_at.isoformat(),
+                }
+            )
+        return {"accounts": accounts, "note": "按本地用量记录估算，实际额度以服务商为准。"}
+
+    async def _configure(self, caller: Caller, action: str, argument: str) -> Any:
+        """Use the same revision and file writer as Desktop, never editing credentials."""
+        parts = argument.split()
+        if len(parts) < 2:
+            raise UsageProblem()
+        key, *values = parts
+        current = await self._operations.files.read()
+        if not current["valid"]:
+            raise CommandRefused("invalid_configuration", "当前模型配置有误，未修改。")
+        document = current["document"]
+        if action == "route":
+            change = self._route(document, key, values, caller.prefix)
+        else:
+            change = self._limit(document, key, values, caller.prefix)
+
+        async def revision() -> int:
+            return int(current["revision"])
+
+        command = await self._operations.executor.prepare_chat_command(
+            caller.person,
+            caller.actor,
+            payload={"action": action, "key": key, "values": values},
+            revision=revision,
+        )
+        result = await self._operations.apply_models(caller.person, command, {"document": document})
+        if result.success and result.effective_state["status"] == "saved_pending_restart":
+            change["effective"] = "已保存，重启后生效"
+        return result_view(result, change)
+
+    @staticmethod
+    def _route(
+        document: dict[str, Any], key: str, values: list[str], prefix: str
+    ) -> dict[str, object]:
+        if key == "search":
+            return ModelCommands._search(document, values, prefix)
+        if key in {"embedding", "vision", "asr"}:
+            connection = document.get(key)
+            if not connection or not connection.get("enabled"):
+                raise UsageProblem(f"没有启用的 {key} 连接。先在桌面端配置。")
+            if len(values) != 1:
+                raise UsageProblem("独立连接只接受一个模型名称。")
+            before_model = connection["model"]
+            connection["model"] = values[0]
+            return changed(
+                key, before_model, values[0], undo=f"{prefix}model route {key} {before_model}"
+            )
+        if key not in ModelTask or key == CHAT_ROUTE:
+            raise UsageProblem("没有这个非聊天用途。聊天用 model use，其他用途见 model show。")
+        routes, fallbacks = document["routes"], document["fallbacks"]
+        before = [routes.get(key, "auto"), *fallbacks.get(key, ())]
+        if key == ModelTask.IMAGE_GENERATION and values == ["auto"]:
+            routes.pop(key, None)
+            fallbacks.pop(key, None)
+        else:
+            for name in values:
+                profile = document["profiles"].get(name)
+                if profile is None:
+                    raise UsageProblem(f"没有“{name}”这个模型配置。请用 model list 查看。")
+                if key == ModelTask.IMAGE_GENERATION and profile.get("oauth_account"):
+                    raise UsageProblem("画图只支持 API 连接。")
+            routes[key] = values[0]
+            fallbacks[key] = values[1:]
+        return changed(key, before, values, undo=f"{prefix}model route {key} {' '.join(before)}")
+
+    @staticmethod
+    def _search(document: dict[str, Any], values: list[str], prefix: str) -> dict[str, object]:
+        target, *modes = values
+        if target != "auto" and target not in document["profiles"]:
+            raise UsageProblem(f"没有“{target}”这个搜索连接。请用 model list 查看。")
+        profile = document["profiles"][document["routes"][CHAT_ROUTE]]
+        old, old_mode = profile.get("search_connection", "auto"), profile.get("search_mode", "auto")
+        mode = modes[0] if modes else ("auto" if target == "auto" else "bridge")
+        if len(modes) > 1 or (mode != "auto" and mode not in ModelSearchMode):
+            raise UsageProblem("搜索模式可选 auto、bridge、native、both、external。")
+        for name, value in (("search_connection", target), ("search_mode", mode)):
+            if value == "auto":
+                profile.pop(name, None)
+            else:
+                profile[name] = value
+        return changed(
+            "聊天模型的联网搜索", old, target, undo=f"{prefix}model route search {old} {old_mode}"
+        )
+
+    @staticmethod
+    def _limit(
+        document: dict[str, Any], key: str, values: list[str], prefix: str
+    ) -> dict[str, object]:
+        account = document["oauth_accounts"].get(key)
+        if account is None:
+            raise UsageProblem("没有这个订阅账户。请在私聊使用 model plan 查看。")
+        before = account.get("weekly_credit_limit")
+        try:
+            if len(values) != 1:
+                raise ValueError
+            value = None if values[0] == "none" else float(values[0])
+        except ValueError:
+            raise UsageProblem("写正数或 none。") from None
+        account["weekly_credit_limit"] = value
+        return changed(
+            "每周额度", before, value, undo=f"{prefix}model limit {key} {before or 'none'}"
+        )
+
+    @staticmethod
+    def _model(catalog: ModelProfileCatalog, name: str) -> str:
+        return catalog.profiles[name].model
+
+    async def _saved(self) -> ModelProfileCatalog:
+        """The saved file is what a switch edits; a running process may lag behind it."""
+        return await self._operations.files.saved_catalog()
+
+    @staticmethod
+    def _chat_profile(catalog: ModelProfileCatalog, name: str) -> None:
+        profile = catalog.profiles.get(name)
+        if profile is None:
+            names = tuple(sorted(catalog.profiles))
+            shown = "、".join((near(name, names) or names)[:20])
+            raise UsageProblem(f"没有“{name[:60]}”这个模型配置。已配置：{shown}。")
+        missing = catalog.routes[ModelTask.CHAT_AGENT].required_capabilities.difference(
+            profile.capabilities
+        )
+        if missing:
+            raise CommandRefused(
+                "model_without_tools",
+                f"{name} 没有声明工具能力，不能用来聊天。没有修改。",
+            )
+
+    def _split(
+        self, catalog: ModelProfileCatalog, main: str, wanted: tuple[str, ...]
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Fallbacks that can follow the main model, and why the others cannot."""
+        required = catalog.routes[ModelTask.CHAT_AGENT].required_capabilities
+        kept: list[str] = []
+        refused: list[str] = []
+        for name in wanted:
+            problem = fallback_problem(catalog.profiles[main], catalog.profiles[name], required)
+            if problem is None:
+                kept.append(name)
+            elif problem == "protocol":
+                refused.append(f"{name} 用 chat_completions 协议，接不上 {main} 的对话，不能兜底")
+            else:
+                refused.append(f"{name} 缺少 {problem}，不能兜底")
+        return tuple(kept), tuple(refused)
+
+    async def _use(self, caller: Caller, name: str) -> str:
+        catalog = await self._saved()
+        self._chat_profile(catalog, name)
+        seen: list[ChatRoute] = []
+
+        async def revision() -> int:
+            current = await self._operations.files.read()
+            seen.append(chat_route(current["document"]))
+            return int(current["revision"])
+
+        command = await self._operations.executor.prepare_chat_command(
+            caller.person,
+            caller.actor,
+            payload={"action": "use", "profile": name},
+            revision=revision,
+        )
+        # A redelivered call reads nothing here: its receipt already holds the outcome.
+        route = ChatRoute(name, ())
+        refused: tuple[str, ...] = ()
+        if seen:
+            if seen[0].profile == name:
+                return f"{name} 已经是主模型，没有修改。"
+            order = (seen[0].profile, *(item for item in seen[0].fallbacks if item != name))
+            kept, refused = self._split(catalog, name, order)
+            route = ChatRoute(name, kept)
+        result = await self._operations.set_chat_route(
+            caller.person, command, route, check=(name,), tools=self._tools
+        )
+        return self._changed(caller, result, refused)
+
+    async def _fallback(self, caller: Caller, names: tuple[str, ...]) -> str:
+        catalog = await self._saved()
+        main = catalog.routes[ModelTask.CHAT_AGENT].profile_id
+        for name in names:
+            self._chat_profile(catalog, name)
+        if main in names:
+            raise UsageProblem(f"{main} 是主模型，不能同时当兜底。")
+        if len(set(names)) != len(names):
+            raise UsageProblem("同一个模型写了两次。")
+        _, refused = self._split(catalog, main, names)
+        if refused:
+            raise CommandRefused("fallback_incompatible", "；".join(refused) + "。没有修改。")
+        known = catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids
+
+        async def revision() -> int:
+            return int((await self._operations.files.read())["revision"])
+
+        command = await self._operations.executor.prepare_chat_command(
+            caller.person,
+            caller.actor,
+            payload={"action": "fallback", "profiles": list(names)},
+            revision=revision,
+        )
+        result = await self._operations.set_chat_route(
+            caller.person,
+            command,
+            ChatRoute(main, names),
+            check=tuple(name for name in names if name not in known),
+            tools=self._tools,
+        )
+        return self._changed(caller, result, ())
+
+    async def _rollback(self, caller: Caller) -> str:
+        """Back to the route before the latest change; the last resort asks no model."""
+        previous = await self._operations.previous_chat_route()
+        if previous is None:
+            raise CommandRefused("nothing_to_roll_back", "还没有用命令切换过模型，没有可撤回的。")
+
+        async def revision() -> int:
+            return int((await self._operations.files.read())["revision"])
+
+        command = await self._operations.executor.prepare_chat_command(
+            caller.person, caller.actor, payload={"action": "rollback"}, revision=revision
+        )
+        result = await self._operations.set_chat_route(
+            caller.person, command, previous, check=(), tools=self._tools
+        )
+        return self._changed(caller, result, ())
+
+    @staticmethod
+    def _changed(caller: Caller, result: ControlResult, refused: tuple[str, ...]) -> str:
+        if not result.success:
+            operation = result.operation.operation_id if result.operation is not None else ""
+            raise CommandRefused(
+                "operation_unconfirmed",
+                f"切换结果尚未确认；查询 {caller.prefix}operation {operation}。",
+            )
+        change: Any = result.effective_state["change"]
+        before, after = change["before"], change["after"]
+        order = "、".join(after["fallbacks"]) or "无"
+        lines = [f"主模型：{before['profile']} → {after['profile']}"]
+        if before["profile"] == after["profile"]:
+            lines = [f"主模型：{after['profile']}（没变）"]
+            lines.append(f"兜底：{'、'.join(before['fallbacks']) or '无'} → {order}")
+        else:
+            lines.append(f"兜底：{order}")
+        if refused:
+            lines.append("；".join(refused) + "。")
+        if not after["fallbacks"]:
+            lines.append("现在没有兜底，主模型出错时无法回答。用 model fallback 加一个。")
+        lines.append(
+            "新对话立即生效，正在进行的任务沿用原模型和备用顺序，除非原模型配置已删除或变更。"
+            if result.effective_state["status"] == "applied"
+            else "已保存，需要重启 Bot 后生效。"
+        )
+        lines.append(f"撤回：{caller.prefix}model rollback")
+        return "\n".join(lines)
+
+    async def stats(self, *, errors: bool = True) -> str:
+        stats, by_task, by_profile = await self._model_invocations.stats_summary()
         lines = [
             f"模型调用：{stats.invocations} 次（成功 {stats.successes}，失败 {stats.failures}）",
             f"Token：输入 {stats.prompt_tokens}，输出 {stats.completion_tokens}，"
@@ -33,6 +397,11 @@ class ModelCommands:
             f"- {profile_id}: {item.invocations} 次 / {item.total_tokens} Token"
             for profile_id, item in sorted(by_profile.items())
         )
+        if not errors:
+            return "\n".join(lines)
+        recent_errors = await self._model_invocations.recent_errors(
+            limit=self._settings.model_stats_recent_error_limit
+        )
         lines.append("最近错误：")
         lines.extend(
             f"- {item.created_at.isoformat()} {item.task}/{item.profile_id}: {item.error_category}"
@@ -40,5 +409,4 @@ class ModelCommands:
         )
         if not recent_errors:
             lines.append("- 无")
-        text = "\n".join(lines)
-        return text
+        return "\n".join(lines)

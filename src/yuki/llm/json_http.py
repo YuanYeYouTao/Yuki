@@ -26,6 +26,7 @@ from yuki.llm.base import (
     LLMConfigurationError,
     LLMError,
     LLMInvalidResponseError,
+    LLMModelUnavailableError,
     LLMProvider,
     LLMQuotaExhaustedError,
     LLMRateLimitError,
@@ -63,6 +64,7 @@ NOT_ACCEPTED_ERRORS: tuple[type[BaseException], ...] = (
     LLMRateLimitError,
     LLMQuotaExhaustedError,
     LLMAuthenticationError,
+    LLMModelUnavailableError,
 )
 
 

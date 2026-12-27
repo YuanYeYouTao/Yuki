@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from yuki.admin.config_service import RuntimeConfigService
 from yuki.admin.control_resolution import ControlAccess
-from yuki.admin.models import AdminActor
 from yuki.automation.repository import AutomationRepository
 from yuki.automation.service import AutomationService
 from yuki.automation.worker import AutomationWorker
@@ -18,26 +17,32 @@ from yuki.config import Settings
 from yuki.conversation.scope import runtime_conversation_key
 from yuki.conversation.scope_repository import ConversationScopeRepository
 from yuki.domain.conversations import ConversationScope, ScopeType
-from yuki.domain.messages import InboundMessage, OutboundMessage
+from yuki.domain.messages import ChatTool, InboundMessage, OutboundMessage
 from yuki.domain.profiles import UserProfileSnapshot
 from yuki.gateway.media import PlatformMediaGateway
 from yuki.memory.service import MemoryFactService
-from yuki.model_runtime.executor import ModelExecutor
+from yuki.model_runtime.executor import TaskModelExecutor
 from yuki.model_runtime.repository import ModelInvocationRepository
 from yuki.persistence.repositories import PeopleRepository
 from yuki.plugin_host.command_adapter import PluginCommandAdapter
 from yuki.plugin_host.direct_command_router import DirectCommandMatch
 from yuki.runtime.work_repository import WorkRepository
+from yuki.sandbox.command_secrets import CommandSecrets
 from yuki.sandbox.resource_cleanup import TaskRetirement
 from yuki.services.admin.memory_admin import MemoryAdminService
 from yuki.services.admin.preference_admin import PreferenceAdminService
 from yuki.services.automation_commands import AutomationCommandHandler
 from yuki.services.commands.admin import AdminChatCommands
+from yuki.services.commands.catalog import SECRET
 from yuki.services.commands.conversation import ConversationCommands
-from yuki.services.commands.help import ADMIN_HELP, SELF_HELP
+from yuki.services.commands.help import SELF_HELP
+from yuki.services.commands.identity import OWN_ERASURE
+from yuki.services.commands.lookup import Lookup
 from yuki.services.commands.memory import MemoryCommands
 from yuki.services.commands.models import ModelCommands
+from yuki.services.commands.secrets import SecretCommands
 from yuki.services.config_commands import ConfigCommandHandler
+from yuki.services.management_tool import ManagementTool, admin_actor
 from yuki.services.policies import CommandName
 from yuki.services.profile_commands import ProfileCommandHandler
 from yuki.services.turn_coordinator import ConversationTurnCoordinator
@@ -65,7 +70,8 @@ class CommandService:
         memories: MemoryFactService,
         concurrency: ConcurrencyManager,
         platform_connected: Callable[[ConversationScope], bool],
-        model_executor: ModelExecutor,
+        model_executor: TaskModelExecutor,
+        chat_tools: Callable[[], Awaitable[tuple[ChatTool, ...]]],
         runtime_config: RuntimeConfigService,
         memory_admin: MemoryAdminService,
         preference_admin: PreferenceAdminService,
@@ -116,11 +122,38 @@ class CommandService:
         self._admin = AdminChatCommands(
             operations=admin_operations,
             queries=admin_queries,
-            control=self._control,
             config=self._config,
             profiles=self._profiles,
             memory=memory_commands,
-            models=ModelCommands(settings, model_invocations),
+            models=ModelCommands(
+                settings, model_invocations, admin_operations.model, model_executor, chat_tools
+            ),
+            lookup=Lookup(runtime_config.registry),
+        )
+        # The model's one management tool runs exactly the commands typed as /ai admin.
+        self.secrets = SecretCommands(CommandSecrets(people.database, settings.model_profiles_file))
+        self._admin.attach(SECRET, self.secrets.run)
+        self.management = ManagementTool(self._admin, self._control)
+
+    async def agreed_command(self, message: InboundMessage) -> CommandName | None:
+        """What a bare “确认 N” of the person who was asked runs, without a model."""
+        request = await self.management.requested(message)
+        if request is None:
+            return None
+        # Erasing one's own data is the existing command with its own conversation guards.
+        return CommandName.FORGETME if request[1] == OWN_ERASURE else CommandName.CONFIRM
+
+    async def erase_confirmed(self, message: InboundMessage) -> CommandExecution:
+        """Run inside the person's conversation gates after the Bot checked the reply."""
+        principal = await self._control.principal_for_person(message.person_id)
+        deleted = await self._people.delete_person_id(
+            principal.principal_id.text, self._external_agents
+        )
+        return CommandExecution(
+            "已彻底删除与你当前人物关联的人物、记忆、成员关系和可归属聊天事件。"
+            if deleted
+            else "没有找到与你当前人物关联的数据。",
+            record_reply=False,
         )
 
     async def execute_direct_plugin(
@@ -148,22 +181,14 @@ class CommandService:
         principal = await self._control.principal_for_person(message.person_id)
         is_superuser = "superuser" in principal.roles
         conversation_key = runtime_conversation_key(identity=identity, inbound=message)
-        actor = AdminActor(
-            user_id=message.sender.user_id,
-            is_superuser=is_superuser,
-            trigger_message_id=message.native_message_id or "",
-            trigger_event_id=message.source_event_id,
-            canonical_conversation_id=message.conversation_id,
-            ingress_presence_id=message.presence_id,
-            conversation_key=conversation_key,
-            current_group_id=message.group_id,
-            bot_user_id=message.bot_user_id,
+        actor = admin_actor(
+            message,
+            conversation_key,
             person_id=principal.principal_id.text,
-            space_id=message.space_id,
-            platform=message.platform,
+            is_superuser=is_superuser,
         )
         if command is CommandName.HELP:
-            text = SELF_HELP + ("\n" + ADMIN_HELP if is_superuser else "")
+            text = SELF_HELP
         elif command in {CommandName.NEW, CommandName.COMPACT}:
             if message.scope_type is ScopeType.GROUP and not is_superuser:
                 text = "权限不足：群聊新会话和公共历史压缩仅限超级管理员。"
@@ -189,15 +214,7 @@ class CommandService:
             if argument:
                 text = "该命令不接受参数，只能删除发送者本人数据。"
             else:
-                assert message.person_id is not None
-                deleted = await self._people.delete_person_id(
-                    message.person_id, self._external_agents
-                )
-                text = (
-                    "已彻底删除与你当前人物关联的人物、记忆、成员关系和可归属聊天事件。"
-                    if deleted
-                    else "没有找到与你当前人物关联的数据。"
-                )
+                text = await self._admin.execute(principal, actor, OWN_ERASURE, self.management.ask)
         elif command is CommandName.MEMORY:
             text = await self._profiles.memory(actor=actor, argument=argument)
         elif command is CommandName.PREFERENCE:
@@ -213,8 +230,10 @@ class CommandService:
             text = await self._plugin_commands.execute(
                 message=message, identity=identity, argument=argument, runtime=runtime
             )
+        elif command is CommandName.CONFIRM:
+            text = await self.management.confirmed(message, actor, principal)
         elif command is CommandName.ADMIN:
-            text = await self._admin.execute(principal, actor, message, argument, gateway)
+            text = await self._admin.execute(principal, actor, argument, self.management.ask)
         else:
             text = "未知命令，请使用 /ai help 查看帮助。"
-        return CommandExecution(text=text, record_reply=command is not CommandName.FORGETME)
+        return CommandExecution(text=text)

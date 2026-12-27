@@ -50,6 +50,7 @@ CONTROL_CAPABILITY_IDS: Final[frozenset[str]] = frozenset(
         "control.preference.mutate",
         "control.preference.read",
         "control.private_access.mutate",
+        "control.skill.mutate",
         "control.system.read",
         "control.terminal.content.read",
         "control.terminal.mutate",

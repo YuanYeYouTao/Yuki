@@ -183,7 +183,7 @@ yuki admin model semantic use --provider custom --name custom_example --endpoint
 `--name` 省略时用 provider 值作为连接名。`--from-env` 在同一次 apply 里把钥匙写入该连接的 `api_key_env`。自定义连接用 `--key-env` 指定这个名字。腾讯公开接口返回的模型修订和请求模型不是同一个字符串，响应修订要按该端点的实际返回值填写。保存不请求供应商。
 
 模型快照包含只读 `provider_presets`、`task_requirements`、`profile_schema` 与
-`connection_schemas`；这些目录和 schema 不写回 TOML。`valid=true` 时 `document` 是可编辑的
+`connection_schemas`；这些目录和 schema 不写回 TOML。`tasks` 是必须有路由的用途，`optional_tasks` 是可以不写的用途（目前是 `image_generation`）。`valid=true` 时 `document` 是可编辑的
 `ModelDocument`，`valid=false` 时只报告现有部分投影和解析状态，不能作为可保存文档。
 
 `POST /models/test` 接受 `{profile_id}` 或 `{draft_profile, api_key?}`；后者使用完整 Profile

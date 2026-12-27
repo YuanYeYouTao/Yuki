@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.sqlite import insert
 
 from yuki.capabilities.media import MediaResultText, result_images
@@ -151,6 +151,20 @@ class WorkJournal:
     ) -> None:
         self.repository = repository
         self.objects = ProtocolStore(repository.database, policy_source=storage_policy)
+
+    @staticmethod
+    async def model_route(control: WorkControl) -> dict[str, Any] | None:
+        """Select the original profile order before computing the recovery contract."""
+        if control.current is None:
+            return None
+        async with control.repository.database.read_session() as reader:
+            saved = await reader.scalar(
+                select(func.json_extract(journal.c.payload_json, "$.model_route")).where(
+                    journal.c.work_id == control.current["id"],
+                    func.json_valid(journal.c.payload_json),
+                )
+            )
+        return json.loads(saved) if saved else None
 
     async def load(
         self,
@@ -372,6 +386,7 @@ class WorkJournal:
         pending: list[dict[str, Any]],
         source_revision: int,
         metadata: dict[str, Any],
+        model_route: dict[str, Any] | None = None,
         compaction_versions: tuple[int, int] | None = None,
         publication: Publication | None = None,
         source_guard: WorkSourceGuard | None = None,
@@ -412,6 +427,8 @@ class WorkJournal:
         manifest = await self.objects.manifest(
             prepared, refresh_policy=False, item_digests=tuple(item_digests)
         )
+        if model_route is not None:
+            manifest["model_route"] = model_route
         payload = json.dumps(manifest, ensure_ascii=False, allow_nan=False)
         # Reference extraction and JSON parsing happen before the writer begins.
         async with self.repository.database.read_session() as reader:

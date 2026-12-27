@@ -56,6 +56,7 @@ from yuki.execution_trace.recorder import trace_span
 from yuki.llm.base import LLMEmptyResponseError
 from yuki.memory.context import MemoryContextService
 from yuki.memory.episode_index import EpisodeIndex
+from yuki.memory.partition import MemoryPartitionResolutionError
 from yuki.memory.resident import ResidentMemory
 from yuki.memory.runtime.partition_lookup import MemoryPartitionLookup
 from yuki.memory.runtime.turn_session import (
@@ -90,6 +91,7 @@ from yuki.services.chat_preparation_timings import (
     emit_chat_preparation,
     preparation_detail,
 )
+from yuki.services.commands.ops_session import session_actions
 from yuki.services.context_assembler import ContextAssembler
 from yuki.services.context_boundary import ContextBoundaryReader, OrdinaryContextReader
 from yuki.services.context_compaction import PublicCompactContext
@@ -104,6 +106,7 @@ from yuki.services.main_agent_backend import (
     MainAgentBackend,
 )
 from yuki.services.main_agent_turns import MainAgentTurnService
+from yuki.services.management_tool import ManagementTool
 from yuki.services.plugin_events import (
     LifecycleEventPublisher,
     publish_notification,
@@ -114,9 +117,11 @@ from yuki.services.renderer import sanitize_model_output
 from yuki.services.reply_hint import reply_hint
 from yuki.services.turn_coordinator import (
     ConversationTurnCoordinator,
+    TurnInterruptedError,
     TurnSupersededError,
     TurnToken,
 )
+from yuki.skills.directory import SkillDirectory
 from yuki.web.models import WebMode
 from yuki.web.native_sources import recover_native_web_response
 from yuki.workspace.short_state import ShortState
@@ -240,6 +245,7 @@ class ChatService:
         processing_status: ProcessingStatusService,
         resident: ResidentMemory | None = None,
         episodes: EpisodeIndex | None = None,
+        skills: SkillDirectory | None = None,
     ) -> None:
         self._memory_partition_lookup = memory_partition_lookup
         self._settings = settings
@@ -255,6 +261,7 @@ class ChatService:
         self._runtime_config = runtime_config
         self._automation_tools: AutomationToolProvider | None = None
         self._plugin_tools: PluginToolProvider | None = None
+        self._management_tools: ManagementTool | None = None
         self._tool_artifacts = tool_artifacts
         self._tool_receipts = tool_receipts
         self._memory_context = memory_context
@@ -264,6 +271,7 @@ class ChatService:
             conversation_scopes=self._conversation_scopes,
             resident=resident,
             episodes=episodes,
+            skills=skills,
         )
         self._prompt_composer = prompt_composer
         self._turn_coordinator = turn_coordinator
@@ -317,6 +325,11 @@ class ChatService:
 
         self._plugin_tools = service
 
+    def set_management_tools(self, service: ManagementTool) -> None:
+        """Attach Yuki's own management commands as one tool."""
+
+        self._management_tools = service
+
     def _build_tool_registry(self, runtime: ToolRuntime) -> ToolProviderRegistry:  # noqa: C901
         """Adapt every domain service once; execution later uses bindings only."""
 
@@ -339,6 +352,16 @@ class ChatService:
                 execute=core_execute,
             )
         )
+        if self._management_tools is not None:
+            registry.register(
+                InProcessToolProvider(
+                    provider_id="management",
+                    source=CapabilityTrustSource.CORE,
+                    definitions=self._management_tools.definitions,
+                    execute=self._management_tools.execute,
+                    reads=self._management_tools.reads,
+                )
+            )
         if self._tool_artifacts is not None:
             artifacts = self._tool_artifacts
 
@@ -698,7 +721,8 @@ class ChatService:
                 ordinary_inputs=ordinary_inputs,
                 direct=direct,
             )
-            return await self._respond(inbound, identity, profile, content, sender, **arguments)
+            async with session_actions(self, inbound, identity, profile, turn_snapshot):
+                return await self._respond(inbound, identity, profile, content, sender, **arguments)
 
     async def _respond(  # noqa: C901
         self,
@@ -1005,7 +1029,13 @@ class ChatService:
         if tool_call_id is None or not defer_tool_audit(tool_call_id, record):
             # Independent SDK/non-Work calls still enforce their source contract
             # synchronously; only a committed original Work effect permits deferral.
-            await record()
+            try:
+                await record()
+            except MemoryPartitionResolutionError as exc:
+                if provider_id != "management" or str(exc) != "tool_receipt_source_changed":
+                    raise
+                # The call itself may have disabled this group: the turn has no source left.
+                raise TurnInterruptedError(str(exc)) from exc
 
     async def compact(
         self,

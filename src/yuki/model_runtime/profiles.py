@@ -18,6 +18,7 @@ from yuki.model_runtime.connections import (
     VisionConnection,
 )
 from yuki.model_runtime.models import (
+    OPTIONAL_TASKS,
     ModelCapability,
     ModelProfile,
     ModelProtocol,
@@ -110,7 +111,7 @@ class ModelProfileCatalog(BaseModel):
                     f"profile {configured_profile.id} needs credit_rates for its account's "
                     "weekly_credit_limit"
                 )
-        missing = set(ModelTask).difference(self.routes)
+        missing = set(ModelTask).difference(self.routes, OPTIONAL_TASKS)
         if missing:
             names = ", ".join(sorted(task.value for task in missing))
             raise ValueError(f"missing model routes: {names}")
@@ -131,14 +132,6 @@ class ModelProfileCatalog(BaseModel):
                     f"model route {task.value} fallbacks must be distinct and differ from "
                     "its head profile"
                 )
-            # Requests are built for the head's structured mode, so every fallback must
-            # accept it. Native search is not required: a request carrying provider-native
-            # tools skips a fallback without them at run time.
-            required = set(route.required_capabilities)
-            if profile.structured_output_mode is StructuredOutputMode.FUNCTION_TOOL:
-                required.add(ModelCapability.TOOLS)
-            elif profile.structured_output_mode is StructuredOutputMode.JSON_SCHEMA:
-                required.add(ModelCapability.STRUCTURED_OUTPUT)
             for fallback_id in route.fallback_profile_ids:
                 fallback = self.profiles.get(fallback_id)
                 if fallback is None:
@@ -146,23 +139,42 @@ class ModelProfileCatalog(BaseModel):
                         f"model route {task.value} fallback references unknown profile "
                         f"{fallback_id}"
                     )
-                if (
-                    fallback.protocol is ModelProtocol.CHAT_COMPLETIONS
-                    and profile.protocol is not ModelProtocol.CHAT_COMPLETIONS
-                ):
-                    # Plain Chat tool calls carry no continuation, so the chain's next
-                    # request would return to a head that cannot replay that history.
+                if task is ModelTask.IMAGE_GENERATION:
+                    continue  # Pictures use none of the chat protocol or its capabilities.
+                problem = fallback_problem(profile, fallback, route.required_capabilities)
+                if problem == "protocol":
                     raise ValueError(
                         f"model route {task.value} fallback {fallback_id} uses chat_completions "
                         "but the head does not"
                     )
-                lacking = required.difference(fallback.capabilities)
-                if lacking:
-                    names = ", ".join(sorted(item.value for item in lacking))
+                if problem is not None:
                     raise ValueError(
-                        f"model route {task.value} fallback {fallback_id} lacks: {names}"
+                        f"model route {task.value} fallback {fallback_id} lacks: {problem}"
                     )
         return self
+
+
+def fallback_problem(
+    head: ModelProfile, fallback: ModelProfile, required: frozenset[ModelCapability]
+) -> str | None:
+    """Why this profile cannot follow the head: ``protocol`` or the capabilities it lacks."""
+    if (
+        fallback.protocol is ModelProtocol.CHAT_COMPLETIONS
+        and head.protocol is not ModelProtocol.CHAT_COMPLETIONS
+    ):
+        # Plain Chat tool calls carry no continuation, so the chain's next
+        # request would return to a head that cannot replay that history.
+        return "protocol"
+    # Requests are built for the head's structured mode, so every fallback must
+    # accept it. Native search is not required: a request carrying provider-native
+    # tools skips a fallback without them at run time.
+    needed = set(required)
+    if head.structured_output_mode is StructuredOutputMode.FUNCTION_TOOL:
+        needed.add(ModelCapability.TOOLS)
+    elif head.structured_output_mode is StructuredOutputMode.JSON_SCHEMA:
+        needed.add(ModelCapability.STRUCTURED_OUTPUT)
+    lacking = needed.difference(fallback.capabilities)
+    return ", ".join(sorted(item.value for item in lacking)) or None
 
 
 _DEFAULT_REQUIREMENTS: dict[ModelTask, frozenset[ModelCapability]] = {
@@ -170,6 +182,7 @@ _DEFAULT_REQUIREMENTS: dict[ModelTask, frozenset[ModelCapability]] = {
     ModelTask.MEMORY_SELF_REFLECTION: frozenset(),
     ModelTask.MEMORY_DREAM: frozenset(),
     ModelTask.PLUGIN_AGENT_SESSION: frozenset({ModelCapability.TOOLS}),
+    ModelTask.IMAGE_GENERATION: frozenset(),
 }
 # Deleted tasks that deployed TOML files may still route or chain.
 _RETIRED_ROUTES = frozenset({"conversation_compaction", "memory_extraction", "utility_structured"})

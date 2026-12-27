@@ -1392,6 +1392,23 @@ async def _episodes_status(database: Database, timezone: str) -> dict[str, objec
     return await index_status(database, timezone)
 
 
+async def _store_command_secret(settings: Settings, args: argparse.Namespace) -> None:
+    from yuki.sandbox.command_secrets import CommandSecrets, SecretError
+
+    value = os.environ.get(args.from_env)
+    if value is None:
+        raise SystemExit("指定的环境变量不存在。")
+    database = Database(settings.database_url)
+    try:
+        store = CommandSecrets(database, settings.model_profiles_file)
+        await store.store(args.person_id, args.name, value)
+    except SecretError as exc:
+        raise SystemExit(str(exc)) from None
+    finally:
+        await database.close()
+    print("密钥已保存。")
+
+
 def main() -> None:  # noqa: C901, PLR0912
     """Run one explicit administrative subcommand."""
 
@@ -1421,6 +1438,11 @@ def main() -> None:  # noqa: C901, PLR0912
         required=True,
     )
     add_setup_parser(subparsers)
+    secret = subparsers.add_parser("secret", help="在服务器上为指定人物存放命令密钥")
+    write = secret.add_subparsers(required=True).add_parser("set")
+    write.add_argument("person_id")
+    write.add_argument("name")
+    write.add_argument("--from-env", required=True, help="读取该环境变量，值不要写在命令行")
     _add_plugin_parser(subparsers)
     _add_diagnostics_parsers(subparsers)
     _add_memory_parser(subparsers)
@@ -1459,6 +1481,8 @@ def main() -> None:  # noqa: C901, PLR0912
             asyncio.run(_initialize_character(settings, args.character_name))
     elif args.command == "render-snowluma-config":
         _render_snowluma_config(settings, args.output)
+    elif args.command == "secret":
+        asyncio.run(_store_command_secret(settings, args))
     elif args.command == "plugin":
         raise SystemExit(asyncio.run(_plugin_command(settings, args)))
     elif args.command == "admin":

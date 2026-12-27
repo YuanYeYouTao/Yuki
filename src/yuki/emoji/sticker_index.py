@@ -430,6 +430,19 @@ class StickerIndex:
         self.update_cache(asset["platform"], asset["id"])
         return {"asset": current}
 
+    def status(self) -> dict[str, Any]:
+        """Report metadata and cache readability without rebuilding or discarding a cache."""
+        platforms = [
+            {
+                "platform": path.name,
+                "count": sum(1 for _ in (path / "index").glob("*.json")),
+                "ready": self._cache_still_readable(path.name),
+            }
+            for path in sorted(self.root.glob("*"))
+            if path.is_dir()
+        ]
+        return {"platforms": platforms}
+
     def rebuild(self, platform: str | None = None) -> dict[str, Any]:  # noqa: C901, PLR0912
         platforms = (
             [platform]

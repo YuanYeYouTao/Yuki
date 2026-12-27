@@ -24,7 +24,8 @@ from yuki_agent_connector.journal import Journal
 class NativeTransport(Transport):
     """Real SDK parsing/control, deterministic native wire, no paid model."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, server_info: dict[str, Any] | None = None) -> None:
+        self.server_info = server_info or {}
         self.incoming: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         self.writes: list[dict[str, Any]] = []
         self.prompt = asyncio.Event()
@@ -44,13 +45,14 @@ class NativeTransport(Transport):
         message = json.loads(data)
         self.writes.append(message)
         if message["type"] == "control_request":
+            initializing = message["request"]["subtype"] == "initialize"
             await self.incoming.put(
                 {
                     "type": "control_response",
                     "response": {
                         "subtype": "success",
                         "request_id": message["request_id"],
-                        "response": {},
+                        "response": self.server_info if initializing else {},
                     },
                 }
             )

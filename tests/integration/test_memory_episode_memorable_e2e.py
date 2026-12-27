@@ -1400,7 +1400,7 @@ async def test_k23_forgetting_removes_the_row_and_the_ids(scene):
     await _fill(scene, "space:G", 3, start="2026-09-01", prefix="g")
     await _run(scene)
     before = await scene.index_row("space:G")
-    forgot = await scene.command("B", "/ai forgetme")
+    forgot = await scene.forget("B")
     turn = await scene.episode_turn("A", "群里还好吗", group="G")
     stale = await scene.index_row("space:G")
     await _run(scene)

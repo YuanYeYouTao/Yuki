@@ -5,11 +5,14 @@ import json
 import shlex
 import sys
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from uuid import uuid4
 
 from tests.integration.test_external_agent_bridge import bridge as bridge
 from websockets.asyncio.client import connect
+from yuki_agent_connector import __version__
 from yuki_agent_connector import connector as connector_module
 from yuki_agent_connector.config import Config
 from yuki_agent_connector.connector import Connector
@@ -18,6 +21,8 @@ from yuki_agent_connector.journal import Journal
 from yuki.external_agents import local_device
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.sandbox.client import SandboxClient
+
+STATUS_ARTIFACT = Path(__file__).resolve().parents[2] / "test-results/connector-status.json"
 
 
 def python_command(script):
@@ -65,6 +70,43 @@ async def actual_connector(bridge, tmp_path, monkeypatch):
             while bridge.service.connections.online(bridge.device["device_id"]):  # noqa: ASYNC110
                 await asyncio.sleep(0.01)
         journal.close()
+
+
+async def test_status_preserves_this_connections_reported_version(bridge, tmp_path, monkeypatch):
+    """A status read must refresh access without losing the hello version. A reconnect
+    from an older client with no version must not inherit the previous process's version.
+    """
+    device = bridge.device["device_id"]
+
+    async def refresh():
+        async with actual_connector(bridge, tmp_path, monkeypatch) as connector:
+            connector.config = replace(connector.config, full_access=False)
+            status = await bridge.http.get(f"/agents/v1/devices/{device}", headers=bridge.headers)
+            assert status.status_code == 200 and status.json()["full_access"] is False
+            response = await bridge.http.get("/agents/v1/devices", headers=bridge.headers)
+            assert response.status_code == 200, response.text
+            (row,) = response.json()["devices"]
+            capabilities = row["device_capabilities"]
+            assert "home" not in capabilities and "browser" not in capabilities
+            return {
+                "version": capabilities.get("version"),
+                "full_access": capabilities["full_access"],
+            }
+
+    current = await refresh()
+    reported = Connector.device_capabilities
+
+    def without_version(self):
+        facts = reported(self)
+        facts.pop("version")
+        return facts
+
+    monkeypatch.setattr(Connector, "device_capabilities", without_version)
+    legacy = await refresh()
+    STATUS_ARTIFACT.parent.mkdir(parents=True, exist_ok=True)
+    STATUS_ARTIFACT.write_text(json.dumps({"current": current, "legacy": legacy}, indent=2) + "\n")
+    assert current == {"version": __version__, "full_access": False}
+    assert legacy == {"version": None, "full_access": False}
 
 
 async def test_real_connector_terminal_http_incremental_completion_and_cancel(

@@ -24,6 +24,8 @@ from yuki.persistence.database import Database
 USER_CAPABILITIES: frozenset[str] = frozenset(
     {
         "control.preference.read",
+        # Whose skill it is, is decided where it is written.
+        "control.skill.mutate",
     }
 )
 SUPERUSER_CAPABILITIES: frozenset[str] = USER_CAPABILITIES | frozenset(
@@ -70,9 +72,13 @@ SUPERUSER_CAPABILITIES: frozenset[str] = USER_CAPABILITIES | frozenset(
         "identity.binding.enable",
         "identity.binding.disable",
         "identity.binding.transfer",
+        "identity.binding.unbind",
         "identity.client.pair",
         "identity.client.revoke",
         "identity.presence.read",
+        "identity.presence.register",
+        "identity.presence.unregister",
+        "identity.presence.transfer",
         "identity.presence.start",
         "identity.presence.stop",
         "identity.presence.set_ingest",
@@ -233,6 +239,7 @@ def audit_ref_from_actor(actor: AdminActor) -> ControlAuditRef:
         bot_user_id=actor.bot_user_id,
         decision_actor_type=actor.decision_actor_type,
         decision_actor_id=actor.decision_actor_id,
+        call_id=actor.call_id,
     )
 
 

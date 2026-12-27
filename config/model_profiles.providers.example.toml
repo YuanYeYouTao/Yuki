@@ -84,11 +84,25 @@ capabilities = ["structured_output", "reasoning"]
 # A Gemini main-agent connection defaults to search_mode = "bridge" with its own connection.
 # Explicit search modes remain unchanged; the independent bridge needs no Tavily key.
 
+# Optional: a separate connection for drawing; see image_generation under [routes].
+# For Azure, model is the name of your own deployment. Drawing takes minutes, so allow for it.
+# [profiles.pictures]
+# provider = "openai"
+# base_url = "https://api.openai.com/v1"
+# api_key_env = "OPENAI_API_KEY"
+# model = "gpt-image-2.6-flare"
+# timeout_seconds = 600.0
+
 [routes]
 chat_agent = "main"
 plugin_agent_session = "main"
 memory_self_reflection = "self_reflection"
 memory_dream = "background_tasks"
+
+# Optional: which profiles draw pictures. Without this route `draw` uses a key that is already
+# configured here and can draw (the chat profile first) with that provider's default picture
+# model. A route is used as written, with its own [fallbacks] chain. See docs/architecture/drawing.md.
+# image_generation = "pictures"
 
 # Optional, explicit fallback chain per task (default: none). A fallback is tried only
 # when the previous profile certainly did not accept the request (connection, proxy or

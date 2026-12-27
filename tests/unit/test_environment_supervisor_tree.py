@@ -5,20 +5,18 @@ pytest.importorskip("termios")
 from yuki.sandbox.environment_supervisor import children
 
 
-def test_process_tree_keeps_parent_and_all_descendants_from_one_proc_view(monkeypatch):
-    class Entry:
-        def __init__(self, identity, parent):
-            self.name, self.parent = str(identity), parent
+def test_process_tree_keeps_parent_and_all_descendants_from_one_proc_view(monkeypatch, tmp_path):
+    entries = [(10, 1), (11, 10), (12, 10), (13, 11)]
+    entries.extend((i, i - 1) for i in range(100, 2100))
+    for pid, parent in entries:
+        directory = tmp_path / "proc" / str(pid)
+        directory.mkdir(parents=True)
+        (directory / "stat").write_text(f"{pid} (process with spaces) S {parent} 0 0")
 
-        def __truediv__(self, _name):
-            return self
-
-        def read_text(self):
-            return f"{self.name} (process with spaces) S {self.parent} 0 0"
-
-    entries = [Entry(10, 1), Entry(11, 10), Entry(12, 10), Entry(13, 11)]
-    entries.extend(Entry(i, i - 1) for i in range(100, 2100))
-    monkeypatch.setattr("pathlib.Path.iterdir", lambda _path: iter(entries))
+    # Redirect only the supervisor's /proc root and exercise the real directory scan.
+    monkeypatch.setattr(
+        "yuki.sandbox.environment_supervisor.Path", lambda path: tmp_path / path.removeprefix("/")
+    )
     assert children(10) == {10, 11, 12, 13}
     assert children(99) == set(range(99, 2100))
     assert children(4040) == {4040}

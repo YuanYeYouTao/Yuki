@@ -1,29 +1,38 @@
-"""Finite chat adapters over shared management operations and domain owners."""
+"""The one runner of management commands, behind ``/ai admin`` and the ``yuki`` tool."""
 
 from __future__ import annotations
 
-import json
-from dataclasses import asdict
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from yuki.admin.authority.command_types import ControlCommandError
-from yuki.admin.authority.commands import ControlResult
-from yuki.admin.authority.json_types import thaw_json_value
 from yuki.admin.authority.principal import ControlPrincipal
-from yuki.admin.authority.problems import ControlQueryError
-from yuki.admin.control_resolution import ControlAccess
+from yuki.admin.authority.problems import ControlQueryError, ProblemCode
+from yuki.admin.config_files import ConfigFileError
 from yuki.admin.models import AdminActor
-from yuki.admin.operations.base import authorize_current
 from yuki.client_api.errors import ClientError
-from yuki.domain.messages import InboundMessage
-from yuki.gateway.media import PlatformMediaGateway
 from yuki.identity.db_models import CanonicalSpaceModel
-from yuki.services.commands.group import GROUP_USAGE, parse_group_command
-from yuki.services.commands.help import ADMIN_HELP
-from yuki.services.commands.identity import IdentityAdminCommands
+from yuki.identity.errors import CanonicalIdentityError
+from yuki.services.commands.catalog import (
+    WHO_MAY,
+    CommandRefused,
+    Family,
+    Parsed,
+    UsageProblem,
+    help_text,
+    parse,
+    usage,
+    written,
+)
+from yuki.services.commands.confirmation import Confirmable
+from yuki.services.commands.identity import STATE, IdentityAdminCommands
+from yuki.services.commands.lookup import Lookup, Source
 from yuki.services.commands.memory import MemoryCommands
 from yuki.services.commands.models import ModelCommands
+from yuki.services.commands.operation import change_operation
+from yuki.services.commands.platforms import PlatformCommands
 from yuki.services.commands.plugins import PluginAdminCommands
+from yuki.services.commands.results import Caller, render_result
 from yuki.services.commands.work import WorkAdminCommands
 from yuki.services.config_commands import ConfigCommandHandler
 from yuki.services.profile_commands import ProfileCommandHandler
@@ -32,22 +41,22 @@ if TYPE_CHECKING:
     from yuki.admin.operations import AdminOperations
     from yuki.admin.queries import AdminQueries
 
+# What a domain's machine code means for the person who asked.
+PROBLEM_TEXT = {
+    ProblemCode.UNAUTHENTICATED: "身份已经失效。",
+    ProblemCode.CAPABILITY_DENIED: "执行时你已经没有这项权限，没有修改。",
+    ProblemCode.NOT_FOUND: "没有找到这个对象，核对编号。",
+    ProblemCode.VALIDATION_ERROR: "参数或当前配置不合法，没有修改。",
+    ProblemCode.VERSION_CONFLICT: "刚被别处改过，没有覆盖。先重新查看，再决定要不要改。",
+    ProblemCode.IDEMPOTENCY_CONFLICT: "这次请求已经执行过另一个内容，没有再执行。",
+    ProblemCode.STATE_MISMATCH: "当前状态对不上，没有修改。",
+    ProblemCode.PRECONDITION_FAILED: "当前状态不允许这个操作，没有修改。",
+    ProblemCode.SECRET_NOT_READABLE: "密钥不能在聊天里读取。",
+    ProblemCode.OPERATION_UNAVAILABLE: "这个功能现在不可用。",
+}
 
-def render_result(value: Any) -> str:
-    if isinstance(value, ControlResult):
-        reference = value.operation
-        operation = asdict(reference) if reference is not None else None
-        if reference is not None and operation is not None:
-            operation["created_at"] = reference.created_at.isoformat()
-            operation["updated_at"] = reference.updated_at.isoformat()
-        value = {
-            "success": value.success,
-            "resource_id": value.resource_id,
-            "revision": value.revision,
-            "effective_state": thaw_json_value(value.effective_state),
-            "operation": operation,
-        }
-    return json.dumps(value, ensure_ascii=False, indent=2)
+type Handler = Callable[[Caller, str, str], Awaitable[Any]]
+type Ask = Callable[[Parsed, Caller], Awaitable[dict[str, object]]]
 
 
 class AdminChatCommands:
@@ -56,99 +65,183 @@ class AdminChatCommands:
         *,
         operations: AdminOperations,
         queries: AdminQueries,
-        control: ControlAccess,
         config: ConfigCommandHandler,
         profiles: ProfileCommandHandler,
         memory: MemoryCommands,
         models: ModelCommands,
+        lookup: Lookup,
     ) -> None:
+        self.lookup = lookup
         self.operations, self.queries = operations, queries
-        self.identity = IdentityAdminCommands(operations, queries)
-        self.plugins = PluginAdminCommands(operations, queries)
-        self.works = WorkAdminCommands(operations, queries)
-        self.control, self.config = control, config
-        self.profiles, self.memory, self.models = profiles, memory, models
+        self.config, self.profiles, self.memory, self.models = config, profiles, memory, models
+        identity = IdentityAdminCommands(operations, queries)
+        # Every family of the catalog has exactly one handler, here or through attach().
+        self.handlers: dict[str, Handler] = {
+            "config": config.run,
+            "model": models.run,
+            "platform": PlatformCommands(operations.platform).run,
+            "plugin": PluginAdminCommands(operations, queries).run,
+            "work": WorkAdminCommands(operations, queries).run,
+            "group": self._group,
+            "person": identity.person,
+            "binding": identity.binding,
+            "presence": identity.presence,
+            "memory": self._memory,
+            "preference": self._preference,
+            "operation": self._operation,
+        }
+        # What an irreversible command would touch, told before anybody confirms it.
+        self.impacts: dict[str, Handler] = {
+            "person": identity.person_impact,
+            "binding": identity.binding_impact,
+            "presence": identity.presence_impact,
+        }
 
-    async def execute(  # noqa: C901, PLR0912
+    def attach(
         self,
-        principal: ControlPrincipal,
-        actor: AdminActor,
-        message: InboundMessage,
-        argument: str,
-        gateway: PlatformMediaGateway | None,
-    ) -> str:
-        family, _, rest = argument.strip().partition(" ")
-        family = family.casefold()
+        family: Family,
+        run: Handler,
+        *,
+        impact: Handler | None = None,
+        entries: Source | None = None,
+    ) -> None:
+        """Give a family of the catalog its handler, where its services exist."""
+        self.handlers[family.name] = run
+        if impact is not None:
+            self.impacts[family.name] = impact
+        if entries is not None:
+            self.lookup.sources.append(entries)
+
+    @staticmethod
+    def admit(parsed: Parsed, caller: Caller) -> None:
+        """Who may use the command is declared once, in the catalog; domains check again."""
+        command, name = parsed.command, written(parsed.family, parsed.command, "")
+        if command.requires_message and caller.actor.trigger_event_id is None:
+            raise CommandRefused(
+                "own_message_required",
+                f"“{name}”只限{WHO_MAY[command.who]}，需本人当轮发消息要求，定时任务不能执行。",
+            )
+        if command.who != "everyone" and caller.principal is None:
+            raise CommandRefused(
+                "own_message_required",
+                f"“{name}”只限{WHO_MAY[command.who]}，而且要本人自己发消息或用自己的定时任务要求。"
+                "引用、转发、自主工作、插件和子任务都不算。",
+            )
+        if command.who == "superuser" and not caller.superuser:
+            raise CommandRefused("superuser_required", f"“{name}”只限超级管理员。")
+        if command.private and caller.actor.space_id is not None:
+            raise CommandRefused(
+                "private_chat_required", f"“{name}”的结果含私人内容，只在私聊里返回。"
+            )
+
+    async def answer(self, line: str, caller: Caller, *, ask: Ask | None = None) -> Any:
+        """Run one command line; a refusal is raised with the text the caller reads."""
+        word, _, rest = line.strip().partition(" ")
+        if word.casefold() == "help":
+            return help_text(rest)
+        if word.casefold() == "manual":
+            return self.lookup.manual(rest)
+        if word.casefold() == "search":
+            return await self.lookup.search(rest, caller)
+        parsed = parse(line)
+        self.admit(parsed, caller)
+        if parsed.command.irreversible:
+            if ask is None:
+                raise CommandRefused("own_message_required", "需要本人发消息确认。")
+            reply = await ask(parsed, caller)
+            return f"{reply['affects']}\n请单独回复“确认 {reply['confirm']}”后执行。"
+        return await self.run(parsed, caller)
+
+    async def run(self, parsed: Parsed, caller: Caller) -> Any:
+        """Run an admitted command and translate every domain refusal."""
+        return await self._handled(self.handlers, parsed, caller)
+
+    async def impact(self, parsed: Parsed, caller: Caller) -> Confirmable:
+        impact = await self._handled(self.impacts, parsed, caller)
+        if isinstance(impact, Confirmable):
+            return impact
+        return Confirmable(
+            str(impact), written(parsed.family, parsed.command, " ".join(parsed.argument.split()))
+        )
+
+    @staticmethod
+    async def _handled(handlers: dict[str, Handler], parsed: Parsed, caller: Caller) -> Any:
         try:
-            if family in {"", "help"}:
-                return ADMIN_HELP
-            if family == "group":
-                await authorize_current(self.control._database, principal, "control.group.mutate")
-                parsed = parse_group_command(argument)
-                if parsed is None:
-                    return GROUP_USAGE
-                target, action = parsed
-                identity = message.space_id if target.casefold() == "current" else target
-                if identity is None:
-                    return "当前消息不在群聊中，请指定 Space ID。"
-                if message.source_event_id is None:
-                    raise ValueError("管理修改缺少原内部事件。")
-
-                async def group_revision() -> int:
-                    async with self.control._database.read_session() as session:
-                        row = await session.get(CanonicalSpaceModel, identity)
-                        if row is None:
-                            raise ValueError("没有找到该 Space。")
-                        return row.revision
-
-                command = await self.operations.executor.prepare_chat_command(
-                    principal,
-                    message.source_event_id,
-                    payload={"action": action, "enabled": action == "enable"},
-                    revision=group_revision,
-                )
-                result = await self.operations.group.set_enabled(
-                    principal, identity, command, enabled=action == "enable"
-                )
-                if not result.success:
-                    return render_result(result)
-                return f"已{'启用' if action == 'enable' else '停用'}群 {identity}。"
-            if family == "config":
-                await authorize_current(self.control._database, principal, "control.config.read")
-                return await self.config.config(actor, rest, principal=principal)
-            if family == "memory":
-                return (await self.memory.memory(actor=actor, argument=rest, admin=True)).replace(
-                    "/ai memory", "/ai admin memory"
-                )
-            if family == "preference":
-                return (
-                    await self.profiles.preference(actor=actor, argument=rest, admin=True)
-                ).replace("/ai preference", "/ai admin preference")
-            if family == "person":
-                return render_result(await self.identity.person(principal, message, rest))
-            if family == "binding":
-                return render_result(await self.identity.binding(principal, message, rest))
-            if family == "presence":
-                return render_result(await self.identity.presence(principal, message, rest))
-            if family == "work":
-                return render_result(await self.works.execute(principal, message, rest))
-            if family == "plugin":
-                return render_result(await self.plugins.execute(principal, message, rest))
-            if family == "model":
-                await authorize_current(
-                    self.operations.executor.database, principal, "control.config.file.content.read"
-                )
-                if rest.strip().casefold() == "stats":
-                    return await self.models.stats()
-                if rest.strip().casefold() == "show":
-                    return render_result(await self.operations.model.files.read())
-                return "格式：/ai admin model show|stats；模型文件与密钥使用管理 CLI。"
-            if family == "operation" and rest.strip():
-                return render_result(await self.queries.operation(principal, rest.strip()))
-            return ADMIN_HELP
+            return await handlers[parsed.family.name](caller, parsed.command.name, parsed.argument)
+        except UsageProblem as exc:
+            shown = usage(parsed.family, parsed.command, prefix=caller.prefix)
+            raise CommandRefused(
+                exc.code, "\n".join(part for part in (exc.message, shown) if part)
+            ) from None
         except (ControlCommandError, ControlQueryError) as exc:
-            return f"操作未完成：{exc.problem.code.value}"
-        except ClientError as exc:
-            return f"操作未完成：{exc.code}"
+            details = exc.problem.details
+            raise CommandRefused(
+                str(details.get("error") or exc.problem.code.value),
+                str(details.get("reason") or PROBLEM_TEXT.get(exc.problem.code, "没有完成。")),
+            ) from exc
+        except CanonicalIdentityError as exc:
+            raise CommandRefused("not_found", PROBLEM_TEXT[ProblemCode.NOT_FOUND]) from exc
+        except (ClientError, ConfigFileError) as exc:
+            code = exc.code if isinstance(exc, ClientError) else exc.category
+            known = {item.value: text for item, text in PROBLEM_TEXT.items()}
+            raise CommandRefused(code, known.get(code, "没有完成。")) from exc
         except (ValueError, LookupError, PermissionError) as exc:
-            return f"操作未完成：{exc}"
+            raise CommandRefused("not_done", str(exc)) from exc
+
+    async def execute(
+        self, principal: ControlPrincipal, actor: AdminActor, argument: str, ask: Ask
+    ) -> str:
+        """The typed ``/ai admin``: it never depends on a model."""
+        caller = Caller(actor, principal, prefix="/ai admin ")
+        try:
+            return render_result(await self.answer(argument.strip() or "help", caller, ask=ask))
+        except CommandRefused as exc:
+            if exc.code in {item.value for item in ProblemCode}:
+                return f"操作未完成：{exc.code}。{exc.message}"
+            return f"操作未完成：{exc.message}"
+
+    async def _group(self, caller: Caller, action: str, argument: str) -> str:
+        if not argument or len(argument.split()) > 1:
+            raise UsageProblem()
+        principal, actor = caller.person, caller.actor
+        space = actor.space_id if argument.casefold() == "current" else argument
+        if space is None:
+            raise UsageProblem("当前消息不在群聊中，请指定 Space ID。")
+        enabled = action == "enable"
+        before = not enabled
+
+        async def revision() -> int:
+            nonlocal before
+            async with self.operations.executor.database.read_session() as session:
+                row = await session.get(CanonicalSpaceModel, space)
+                if row is None:
+                    raise ValueError("没有找到该 Space。")
+                before = row.enabled
+                return row.revision
+
+        command = await self.operations.executor.prepare_chat_command(
+            principal, actor, payload={"action": action, "enabled": enabled}, revision=revision
+        )
+        await self.operations.group.set_enabled(principal, space, command, enabled=enabled)
+        back = "disable" if enabled else "enable"
+        return (
+            f"已{STATE[enabled]}群 {space}：{STATE[before]} → {STATE[enabled]}，已立即生效。"
+            f"撤回：{caller.prefix}group {space} {back}"
+        )
+
+    async def _memory(self, caller: Caller, action: str, argument: str) -> str:
+        return await self.memory.run(
+            caller.actor, f"{action} {argument}", admin=caller.superuser, prefix=caller.prefix
+        )
+
+    async def _preference(self, caller: Caller, action: str, argument: str) -> str:
+        return await self.profiles.run_preference(
+            caller.actor, action, argument, admin=caller.superuser, prefix=caller.prefix
+        )
+
+    async def _operation(self, caller: Caller, action: str, argument: str) -> Any:
+        if not argument:
+            raise UsageProblem("缺少操作 ID。")
+        if action != "show":
+            return await change_operation(self.operations.executor, caller, action, argument)
+        return await self.queries.operation(caller.person, argument)

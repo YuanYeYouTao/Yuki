@@ -385,6 +385,7 @@ def build_harness(
     command_service = command_service or CommandService(
         admin_operations=operations,
         admin_queries=queries,
+        chat_tools=chat.main_contract.definitions,
         conversation_scopes=conversation_scopes,
         settings=settings,
         people=profiles,
@@ -409,6 +410,7 @@ def build_harness(
         model_invocations=ModelInvocationRepository(database),
         external_agents=dependencies["external_agent_service"],
     )
+    chat.set_management_tools(command_service.management)
     ingress = fixture_ingress(database)
     processor = MessageProcessor(
         canonical_ingress=ingress,

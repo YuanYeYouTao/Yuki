@@ -14,15 +14,14 @@ async def model_fallback_facts(
 ) -> dict[str, dict[str, object]]:
     """Report, per task with a configured chain, whether its latest success was a fallback.
 
-    State only, no time window: the head's next success clears it. A task without a
-    success yet is undetermined; any other latest profile (including one a hot reload
-    removed from the chain) means the head is not the one answering.
+    An older Work's successful call with its own head says nothing about the
+    current head. Only an observed success on the current head clears an alert.
     """
     facts: dict[str, dict[str, object]] = {}
     for task, route in executor.router.catalog.routes.items():
         if not route.fallback_profile_ids:
             continue
-        latest = await invocations.latest_success_profile(task)
+        latest = await invocations.latest_success_profile(task, route.profile_id)
         facts[f"model_fallback:{task.value}"] = {
             "healthy": None if latest is None else latest == route.profile_id,
             "state": latest or "unknown",

@@ -44,14 +44,18 @@ ChatGPT 订阅路线只收文字、图片和文件，不要给它声明 `video_i
 任务路由只有 `chat_agent`、`memory_self_reflection`、`memory_dream`、
 `plugin_agent_session`。已删除的 `conversation_compaction`、`memory_extraction` 与 `utility_structured`
 在旧 TOML 中的路由和备用链读取时跳过并警告，管理 API 下次保存即从文件移除。
+另有一个可以不写的用途 `image_generation`：不写时直接用已有的、能画图的 key，写了就只用它和它的备用链，见[画图](drawing.md#用哪个连接)。
 默认示例仍是 DeepSeek，不会自动覆盖部署中的 `.env`、模型路由或人格提示词。
 部署文件统一为 `webui-config/model_profiles.toml`，API Key sidecar 与它同目录；旧部署
 `config/model_profiles.toml` 的迁移步骤见[运维说明](../operations/model-profile-path-migration.md)。
 指定的模型文件缺失会阻止启动；配置必须是完整 v3 TOML。环境变量仍可由
 `base_url_env/model_env/api_key_env` 显式引用，不再提供无 TOML 路由回退。
-管理 API 热应用成功后，新任务使用新配置；已经开始的模型请求固定原连接，
-持久 Work 的下次激活因 Profile revision 变化显式开启新链，保留原 Work ID、预算和执行证据，
-不重跑已完成的工具效果。
+热应用成功后，新任务使用新配置，已经开始的模型请求固定原连接。Work 的 journal 在协议清单
+里保存本次主模型与备用 Profile 的名称顺序和原合同修订摘要，不保存连接参数或密钥。仅切换
+主模型或重排备用时，等待后唤醒和重启恢复仍沿原顺序，连接和额度取当前配置。旧日志没有保存
+顺序时使用当前路由。原 Profile 缺失或协议合同已改变时，日志 `work_model_route_changed` 标明
+`missing` 或 `edited`，按[恢复合同](#私有状态与恢复)处理，保留原 Work ID、预算和执行证据，
+不重跑已完成的工具效果。必须精确恢复的 Provider 暂停仍等待原合同恢复。
 Gemini、Claude 原生协议的连接品牌名只作展示；修订按实际原生参数预设计算，改名不改变
 原请求合同或续接归属。endpoint、model、密钥引用、headers、显式 wire 等真实配置变化仍
 参与修订；Chat 的供应商参数预设影响实际请求，继续参与修订。
@@ -170,6 +174,7 @@ Tavily Extract，也不要求供应商返回 raw_content。`read_webpage` 明确
 
 `embedding_provider` 与 `embedding_defaults` 给出已经接入的向量协议、地址和模型，
 `speech_defaults` 给出同一把密钥可用的转写协议和模型，`supports_embedding` 由是否有该配置派生。
+`image_model` 是同一把密钥默认使用的画图模型：空字符串表示能画、但要自己填模型名（Azure 部署名），`null` 表示没有接入画图。
 OpenAI 与 Azure 的首选预设是 Responses：GPT-6 在 Chat Completions 上不接受同时使用工具和推理。Qwen 聊天兼容地址为
 `https://dashscope.aliyuncs.com/compatible-mode/v1`，原生向量地址为
 `https://dashscope.aliyuncs.com/api/v1`，两者不互换。预设不证明任意模型支持向量或其他能力。
@@ -489,7 +494,7 @@ Yuki 自己取消的请求不在此列，见[主运行时](main-agent-runtime.md
   且回复未报告非零用量；以及 0 次物理请求的密钥缺失。先执行上文的本跳规则，再按整跳的尝试记录决定是否切换。
 - 504 网关超时、读超时、读写中断、回复中途断开等结果未知的失败不切换，也不在本跳内重发，
   沿上文的传输失败与回执路径；
-  400/404 等请求形状问题、空回答、截断、畸形工具调用、内容拒绝与容量超限也不切换。
+  400/404 仅在服务商明确报告模型不存在或无权访问该模型时走备用，其他请求形状问题、空回答、截断、畸形工具调用、内容拒绝与容量超限不切换。
   取消、被新 Turn 取代和后台让路不是 Provider 故障。缺少 usage 的拒绝不能证明上游未计费。
 - 只有不带 ProviderContinuation（`continuation`、消息或 `continuation_items` 里的私有项）的请求走链（新链首请求、结构化任务的每次调用、公共 compact）。
   带续接状态的请求只发给产生它的那个 Profile（必须仍在链内），失败照常失败，不把私有状态发往
@@ -521,7 +526,7 @@ revision 与没有备用链时相同。Admin 快照回传 `fallbacks`，Desktop 
 空链在保存时不写 `[fallbacks]` 段；本功能之前的代码会拒绝含该段的文件，回滚代码前须先删掉该段。
 `[oauth_accounts]` 与 Profile 的 `oauth_account`、`credit_rates` 同理。
 看门狗对配了链的用途读最近一次成功调用：落在备用上时报告 `component:model_fallback:<task>:<profile>`，
-链首再次成功即清除，不设时间窗。
+主聊天明确报模型不存在或鉴权失败后由备用接手，备用成功记录提交后立即唤醒原看门狗检查，仍按现有通知间隔和回执处理。聊天回复不等待诊断写入。每次调用记录当时的链首，其他链首的成功不能证明当前主模型出现故障。链首再次成功即清除，不设时间窗。
 
 ## 用量与 HTTP 请求口径
 
@@ -556,7 +561,8 @@ Main 容量准备通过 `PreparedModelInput` 显式交给 Executor。只有同�
 `ChatRequest`、请求正文或请求头，也不改变 compact 回执与输入摘要；`request_chain_id` 是该次
 请求已有的 `ChatRequest.request_chain_id`。compact 请求带被压缩的旧链，其后的 Main 带新链；
 Work 的 `runtime_work_journal.chain_id` 与进度里的 `chain_links` 记录同一换链，可据此把调用
-关联到 Work。记忆、SELF、Dream、搜索桥等其他任务两列为 NULL，由 `task` 区分；0161 之前的
+关联到 Work。[画图](drawing.md#用量)各跳的 `request_chain_id` 使用同一个画图运行 ID，`request_kind` 为空。
+记忆、SELF、Dream、搜索桥等其他任务两列为 NULL，由 `task` 区分。0161 之前的
 行同样为 NULL，表示未知，不回填。写入仍是原诊断 writer 的单行条件 INSERT，不读历史；
 `model_phases` 诊断带同样两项。管理用量的四维聚合不变。
 

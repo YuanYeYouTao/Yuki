@@ -17,7 +17,7 @@ from contextlib import (
 )
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from yuki.domain.messages import (
     ChatMessage,
@@ -37,6 +37,7 @@ from yuki.llm.base import (
     LLMAuthenticationError,
     LLMConfigurationError,
     LLMError,
+    LLMModelUnavailableError,
     LLMProvider,
     LLMQuotaExhaustedError,
     LLMRateLimitError,
@@ -47,6 +48,7 @@ from yuki.llm.base import (
 from yuki.llm.gemini import GeminiProvider
 from yuki.llm.vendor_policy import supports_native_search, wire_options
 from yuki.model_runtime.capacity import ModelCapacity, estimate_request_tokens
+from yuki.model_runtime.image_routes import ImageConnection, ImageRoute, image_route
 from yuki.model_runtime.models import (
     ModelCapability,
     ModelExecutionPriority,
@@ -68,6 +70,9 @@ from yuki.model_runtime.request_accounting import (
 from yuki.model_runtime.routes import ModelRouter
 from yuki.runtime.work_activation import current_work_control
 
+if TYPE_CHECKING:
+    from yuki.runtime.work_control import WorkControl
+
 logger = logging.getLogger(__name__)
 
 # Logical failures that may continue to the next fallback hop, and only when every
@@ -78,6 +83,7 @@ _NOT_ACCEPTED_FAILURES = (
     LLMRateLimitError,
     LLMQuotaExhaustedError,
     LLMAuthenticationError,
+    LLMModelUnavailableError,
     LLMConfigurationError,
 )
 
@@ -120,7 +126,7 @@ def _effective_capabilities(profile: ModelProfile) -> frozenset[ModelCapability]
     return profile.capabilities
 
 
-def _profile_request(request: ChatRequest, profile: ModelProfile) -> ChatRequest:
+def profile_request(request: ChatRequest, profile: ModelProfile) -> ChatRequest:
     """Apply the same provider fields to capacity planning and actual dispatch."""
     return replace(
         request,
@@ -257,7 +263,9 @@ class ModelExecutor(Protocol):
 
     def search_mode(self, task: ModelTask) -> ModelSearchMode | None: ...
 
-    def pin(self) -> AbstractContextManager[None]: ...
+    def pin(
+        self, *, task: ModelTask = ModelTask.CHAT_AGENT, control: WorkControl | None = None
+    ) -> AbstractContextManager[None]: ...
 
     def foreground_activity(self) -> AbstractAsyncContextManager[None]: ...
 
@@ -298,6 +306,7 @@ class TaskModelExecutor:
         self._foreground_turns_active = 0
         self._last_foreground_activity = time.monotonic()
         self._invocations = invocations
+        self.fallback_event: asyncio.Event | None = None
         self.traces = traces
         self._invocation_record_failures = 0
         self._max_concurrency = max_concurrency
@@ -367,13 +376,50 @@ class TaskModelExecutor:
         pinned = self._pinned_runtime.get()
         return (pinned.router, pinned.pool) if pinned is not None else self._active_runtime
 
+    def _work_router(
+        self, router: ModelRouter, task: ModelTask, control: WorkControl
+    ) -> ModelRouter:
+        """Keep the original order only while the same profile contracts still exist."""
+        catalog = router.catalog
+        route = catalog.routes[task]
+        saved = control.model_route
+        if saved:
+            chain = tuple(saved["chain"])
+            missing = [name for name in chain if name not in catalog.profiles]
+            if not missing:
+                selected = router
+                if route.chain != chain:
+                    original = route.model_copy(
+                        update={"profile_id": chain[0], "fallback_profile_ids": chain[1:]}
+                    )
+                    routes = {**catalog.routes, task: original}
+                    selected = ModelRouter(catalog.model_copy(update={"routes": routes}))
+                if self._profile_revision(selected, task) == saved["revision"]:
+                    return selected
+            logger.warning(
+                "work_model_route_changed reason=%s original=%s active=%s",
+                "missing" if missing else "edited",
+                chain,
+                route.chain,
+            )
+        control.model_route = {
+            "chain": route.chain,
+            "revision": self._profile_revision(router, task),
+        }
+        return router
+
     @contextmanager
-    def pin(self) -> Iterator[None]:
+    def pin(
+        self, *, task: ModelTask = ModelTask.CHAT_AGENT, control: WorkControl | None = None
+    ) -> Iterator[None]:
         """Keep one Agent activation on one provider catalog across its requests."""
-        if self._pinned_runtime.get() is not None:
+        router, pool = self._runtime()
+        if control is not None:
+            router = self._work_router(router, task, control)
+        pinned = self._pinned_runtime.get()
+        if pinned is not None and pinned.router is router:
             yield
             return
-        router, pool = self._active_runtime
         lease = _PinnedModelRuntime(router, pool)
         pool_id = id(pool)
         self._pool_lease_counts[pool_id] = self._pool_lease_counts.get(pool_id, 0) + 1
@@ -609,7 +655,7 @@ class TaskModelExecutor:
                 and prepared_capacity.request is request
                 and prepared_capacity.profile is profile
             )
-            normalized = request if reused else _profile_request(source, profile)
+            normalized = request if reused else profile_request(source, profile)
             if refusal is None:
                 refusal = self._capacity_refusal(
                     profile,
@@ -644,6 +690,11 @@ class TaskModelExecutor:
                     pool,
                     normalized,
                     attempts,
+                    route_head_id=route.profile_id,
+                    notify_fallback=(
+                        task == ModelTask.CHAT_AGENT
+                        and isinstance(failure, (LLMModelUnavailableError, LLMAuthenticationError))
+                    ),
                     chained=len(route.chain) > 1,
                     priority=priority,
                     canonical_conversation_id=canonical_conversation_id,
@@ -759,6 +810,8 @@ class TaskModelExecutor:
         normalized: ChatRequest,
         attempts: ProviderAttemptCounter,
         *,
+        route_head_id: str,
+        notify_fallback: bool,
         chained: bool,
         priority: ModelExecutionPriority,
         canonical_conversation_id: str | None,
@@ -861,6 +914,7 @@ class TaskModelExecutor:
                     canonical_conversation_id=canonical_conversation_id,
                     request_kind=request_kind,
                     request_chain_id=normalized.request_chain_id,
+                    route_head_id=route_head_id,
                 )
             raise
         finally:
@@ -926,6 +980,11 @@ class TaskModelExecutor:
                 canonical_conversation_id=canonical_conversation_id,
                 request_kind=request_kind,
                 request_chain_id=normalized.request_chain_id,
+                route_head_id=route_head_id,
+                # The watchdog reads this row. Wake it only after the success is visible.
+                on_commit=(
+                    self.fallback_event.set if notify_fallback and self.fallback_event else None
+                ),
             )
         return response
 
@@ -936,6 +995,46 @@ class TaskModelExecutor:
             pool.get(profile, timeout_seconds=self._self_reflection_timeout_seconds)
             if task is ModelTask.MEMORY_SELF_REFLECTION
             else pool.get(profile)
+        )
+
+    def image_route(self) -> ImageRoute:
+        """The connections that draw now, from the configuration in force."""
+        router, pool = self._runtime()
+        return image_route(router.catalog, pool)
+
+    async def record_image_request(
+        self,
+        connection: ImageConnection,
+        *,
+        model: str,
+        request_chain_id: str,
+        route_head_id: str | None,
+        tokens: dict[str, int],
+        reported_cost: float | None,
+        latency_seconds: float,
+        error_category: str | None,
+        sent: bool,
+        conversation_id: str | None,
+    ) -> None:
+        """One physical drawing request, in the same usage records as every model call."""
+        await self._record_invocation(
+            task=ModelTask.IMAGE_GENERATION,
+            request_chain_id=request_chain_id,
+            route_head_id=route_head_id,
+            profile_id=connection.profile.id,
+            provider=connection.profile.provider,
+            model=model,
+            success=error_category is None,
+            reported_cost=reported_cost,
+            prompt_tokens=tokens.get("prompt_tokens"),
+            completion_tokens=tokens.get("completion_tokens"),
+            total_tokens=tokens.get("total_tokens"),
+            cached_prompt_tokens=None,
+            latency_seconds=latency_seconds,
+            error_category=error_category,
+            physical_request_count=int(sent),
+            unknown_usage_request_count=int(sent and "total_tokens" not in tokens),
+            canonical_conversation_id=conversation_id,
         )
 
     async def _record_invocation(self, **values: Any) -> None:
@@ -1092,14 +1191,18 @@ class TaskModelExecutor:
         return route.profile_id
 
     def profile_revision(self, task: ModelTask) -> str:
+        return self._profile_revision(self._runtime()[0], task)
+
+    @staticmethod
+    def _profile_revision(router: ModelRouter, task: ModelTask) -> str:
         """Fingerprint routing/serialization settings without exposing configuration.
 
         Covers the whole chain: a changed fallback must not receive a persisted
         continuation of its previous configuration. An empty chain keeps the original
         fingerprint, so enabling nothing splits no existing Work chain.
         """
-        router = self._runtime()[0]
-        route, profile = router.route(task)
+        route = router.catalog.routes[task]
+        profile = router.catalog.profiles[route.profile_id]
         serialized_route = route.model_dump(mode="json", exclude={"fallback_profile_ids"})
         serialized_route["required_capabilities"] = sorted(
             item.value for item in route.required_capabilities
@@ -1129,11 +1232,11 @@ class TaskModelExecutor:
 
     def capacity_request(self, task: ModelTask, request: ChatRequest) -> ChatRequest:
         _route, profile = self._runtime()[0].route(task)
-        return _profile_request(request, profile)
+        return profile_request(request, profile)
 
     def prepare_capacity(self, task: ModelTask, request: ChatRequest) -> PreparedModelInput:
         _route, profile = self._runtime()[0].route(task)
-        normalized = _profile_request(request, profile)
+        normalized = profile_request(request, profile)
         return PreparedModelInput(
             normalized, estimate_request_tokens(normalized), profile, source=request
         )

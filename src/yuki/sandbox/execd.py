@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import urllib.request
 from typing import Any
 
@@ -41,6 +42,8 @@ class Execd:
         return await connect(
             f"ws://{self.address}:44772/pty/{session}/ws?pty={int(tty)}&takeover=1",
             additional_headers={"X-EXECD-ACCESS-TOKEN": self.token},
+            # Wire-level DEBUG logging would expose authentication headers and stdin.
+            logger=logging.Logger(__name__, level=logging.INFO),
             proxy=None,
             open_timeout=3,
             max_size=2 * 1024 * 1024,

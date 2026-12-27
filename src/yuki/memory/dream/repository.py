@@ -8,7 +8,7 @@ import uuid
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel
 from sqlalchemy import Select, Table, delete, func, or_, select, update
@@ -72,6 +72,8 @@ from yuki.persistence.models import (
 )
 from yuki.persistence.unit_of_work import optional_session
 from yuki.persistence.vec1 import vector_table
+from yuki.skills import DEFAULT_SKILL_SEATS
+from yuki.skills.directory import publish_directories
 
 _DREAM_PREVIEW_SCHEMA_VERSION = 2
 
@@ -134,9 +136,16 @@ def fact_signature(fact: MemoryFact) -> str:
     ).hexdigest()
 
 
+if TYPE_CHECKING:
+    from yuki.admin.config_service import RuntimeConfigService
+
+
 class DreamRepository:
-    def __init__(self, database: Database) -> None:
+    def __init__(
+        self, database: Database, *, runtime_config: RuntimeConfigService | None = None
+    ) -> None:
         self.database = database
+        self._runtime_config = runtime_config
         self._facts = MemoryFactRepository(database)
         self._codec = Float32VectorCodec()
 
@@ -1090,6 +1099,10 @@ class DreamRepository:
                 run.updated_at = now
 
     async def finalize_run(self, public_id: str) -> DreamRun | None:
+        skill_seats = DEFAULT_SKILL_SEATS
+        if self._runtime_config is not None:
+            limit = await self._runtime_config.get_effective("memory.skill_directory_seats")
+            skill_seats = cast(int, limit.value)
         async with self.database.immediate_session() as session:
             row = await session.scalar(
                 select(MemoryDreamRunModel).where(MemoryDreamRunModel.public_id == public_id)
@@ -1139,6 +1152,7 @@ class DreamRepository:
                         update(column.class_).where(column.is_not(None)).values({column: None})
                     )
                 await session.execute(delete(MemoryPromptMembersModel))
+                await publish_directories(session, seats=skill_seats, now=now)
                 row.status = (
                     DreamRunStatus.PARTIAL_FAILED.value
                     if failed

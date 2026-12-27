@@ -99,12 +99,13 @@ class MainAgentTurnService:
         contract = self._runner.main_contract
         if contract is None:
             return None
-        return self._runner.work_contract(
-            runtime,
-            self._composer.static_messages(),
-            await contract.definitions(),
-            manifest_revision=contract.revision,
-        )
+        with await self._runner.pin_models(current_work_control.get()):
+            return self._runner.work_contract(
+                runtime,
+                self._composer.static_messages(),
+                await contract.definitions(),
+                manifest_revision=contract.revision,
+            )
 
     async def compose(  # noqa: C901
         self,

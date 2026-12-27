@@ -11,6 +11,7 @@ from yuki.config import Settings
 from yuki.domain.conversations import ScopeType
 from yuki.domain.messages import InboundMessage
 from yuki.services.commands.group import GROUP_SWITCH
+from yuki.services.commands.ops_catalog import SESSION
 
 
 class CommandName(StrEnum):
@@ -29,6 +30,8 @@ class CommandName(StrEnum):
     AUTOMATION = "automation"
     ADMIN = "admin"
     PLUGIN = "plugin"
+    CONFIRM = "confirm"
+    SECRET = "secret"
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +75,12 @@ def parse_command(text: str, ai_prefix: str) -> tuple[CommandName | None, str, b
         argument = command_parts[1].strip() if len(command_parts) > 1 else ""
         if first in GROUP_SWITCH and not argument:
             return CommandName.ADMIN, GROUP_SWITCH[first], True
+        if first == "admin":
+            parts = argument.split(maxsplit=2)
+            if len(parts) >= 2 and parts[0].casefold() == SESSION.name:
+                item = SESSION.command(parts[1].casefold())
+                if item and (len(parts) == 2 or item.arguments):
+                    return CommandName(item.name), parts[2] if len(parts) > 2 else "", True
         try:
             return CommandName(first), argument, True
         except ValueError:

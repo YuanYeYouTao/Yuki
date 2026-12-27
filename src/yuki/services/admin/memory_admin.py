@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass
+from datetime import date, datetime
+from functools import partial
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,7 +17,10 @@ from yuki.admin.audit import AdminAuditService
 from yuki.admin.config_owners import resolve_space_owner
 from yuki.admin.config_service import RuntimeConfigService
 from yuki.admin.models import AdminActor
+from yuki.admin.operations.base import chat_request_id
+from yuki.client_api.identity import fingerprint
 from yuki.config import Settings
+from yuki.conversation.canonical_db_models import ControlCommandReceiptModel
 from yuki.identity.authority import person_is_superuser
 from yuki.identity.errors import CanonicalIdentityError
 from yuki.identity.person_identity import (
@@ -33,6 +40,7 @@ from yuki.memory.enums import (
     MemoryScopeType,
     MemoryTargetRole,
 )
+from yuki.memory.episode_index import IndexOwner, load_index_row
 from yuki.memory.fts import SQLiteMemoryFTSIndex
 from yuki.memory.maintenance import MemoryMaintenanceWorker
 from yuki.memory.models import (
@@ -54,7 +62,10 @@ from yuki.memory.mutation.models import (
     MemoryMutationTarget,
 )
 from yuki.memory.mutation.service import MemoryMutationService
+from yuki.memory.profile_admin import apply_rollback, prepare_rollback
+from yuki.memory.profiles import ProfileAudience, ProfileStore
 from yuki.memory.query import MemoryQueryBuilder
+from yuki.memory.resident import ResidentAudience, ResidentMemory
 from yuki.memory.retrieval import MemoryRetriever
 from yuki.memory.runtime.query_plane import (
     MemoryQueryPlane,
@@ -67,10 +78,13 @@ from yuki.memory.service import MemoryFactService
 from yuki.memory.subjects import ResolvedSubject
 from yuki.memory.targets import MemoryTargetResolver
 from yuki.memory.validation import normalize_memory_text
-from yuki.persistence.models import ChatEventModel
+from yuki.memory.written import written_memories
+from yuki.persistence.command_receipts import CommandReceiptRepository
+from yuki.persistence.models import ChatEventModel, MemoryFactModel
 from yuki.persistence.people_repository import PeopleRepository
 from yuki.persistence.repositories import EventLedgerRepository
 from yuki.persistence.unit_of_work import optional_session
+from yuki.time.formatting import stored_utc
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +135,7 @@ class MemoryAdminService:
         self._audit = audit
         database = memories.repository.database
         self._database = database
+        self.profiles = ProfileStore(database)
         self._memory_index = memory_index or SQLiteMemoryFTSIndex(database)
         self._memory_context = memory_context or MemoryContextService(
             query_builder=MemoryQueryBuilder(MemoryTargetResolver(PeopleRepository(database))),
@@ -153,6 +168,128 @@ class MemoryAdminService:
                 actor, target, person_id=target_person_id, session=session
             )
             return await self._memories.list_person(person_id=target_person_id, session=session)
+
+    async def profile_target(self, actor: AdminActor, target: str) -> str:
+        return await self._require_authorized_person_target(actor, target, person_id=target)
+
+    async def memory_layer_status(self, person: str, layer: str) -> dict[str, int | bool]:
+        if layer == "resident":
+            current = await ResidentMemory(self._database).render(
+                ResidentAudience("private", person, None)
+            )
+            return {
+                "事实": len(current.fact_ids),
+                "省略": current.omitted_explicit,
+                "画像": len(current.profiles),
+            }
+        async with self._database.read_session() as session:
+            row = await load_index_row(session, IndexOwner("private", person))
+            return {
+                "近期": len(row.recent) if row else 0,
+                "长期印象": len(row.memorable) if row else 0,
+                "锁定": bool(row and row.locked),
+                "版本": row.revision if row else 0,
+            }
+
+    async def change_profile(
+        self,
+        actor: AdminActor,
+        person: str,
+        audience: ProfileAudience,
+        action: str,
+        version: int | None,
+    ) -> dict[str, Any]:
+        """A single receipt for the write, after any history and evidence reads."""
+        operation = "memory.profile"
+        async with self._database.read_session() as reader:
+            request = await chat_request_id(reader, actor)
+            source = await self._actor_person_id(actor, session=reader)
+        if source is None:
+            raise PermissionError("需要本人要求。")
+        bound = fingerprint(operation, person, [audience, action, version])
+        prepared = (
+            await prepare_rollback(self.profiles, person, audience, version)
+            if version is not None
+            else None
+        )
+        before = prepared[1] if prepared else await self.profiles.load(person, audience)
+        async with self._database.immediate_session() as writer:
+            current = await self._require_authorized_person_target(
+                actor, person, person_id=person, session=writer
+            )
+            if current != person:
+                raise ValueError("人物归属已变化，请重新查看。")
+            previous = await writer.scalar(
+                select(ControlCommandReceiptModel).where(
+                    ControlCommandReceiptModel.principal_id == source,
+                    ControlCommandReceiptModel.request_id == request.text,
+                )
+            )
+            if previous is not None:
+                if previous.payload_hash != bound:
+                    raise ValueError("同一请求已经用于其他操作。")
+                assert previous.effective_state_json is not None
+                return dict(json.loads(previous.effective_state_json))
+            if prepared:
+                rolled = await apply_rollback(
+                    self.profiles, person, audience, prepared, writer=writer
+                )
+                profile = rolled.commit.profile
+                dropped = len(rolled.check.dropped)
+            else:
+                profile = await self.profiles.set_locked(
+                    person, audience, action == "lock", writer=writer
+                )
+                dropped = 0
+            result: dict[str, Any] = {
+                "previous": before.current_version if before else 0,
+                "was_locked": bool(before and before.locked),
+                "version": profile.current_version,
+                "locked": profile.locked,
+                "dropped": dropped,
+                "audience": audience,
+                "action": action,
+            }
+            await CommandReceiptRepository(self._database).record_personal_command(
+                writer,
+                principal_id=source,
+                principal_kind="control",
+                person_id=person,
+                request_id=request.text,
+                operation=operation,
+                operation_ref=person,
+                payload_hash=bound,
+                resource_id=person,
+                result=result,
+            )
+        return result
+
+    async def written_page(
+        self,
+        actor: AdminActor,
+        target: str | None,
+        *,
+        day: date | None,
+        before: int | None,
+        limit: int,
+    ) -> list[tuple[MemoryFactModel, datetime | None, str | None, str | None, str | None]]:
+        zone = ZoneInfo(self._settings.default_timezone)
+        async with self._database.read_session() as session:
+            if target is not None:
+                target = await self._require_authorized_person_target(
+                    actor, target, person_id=target, session=session
+                )
+            elif not await self._is_superuser(actor, session=session):
+                raise PermissionError("只有超级管理员能查看所有人的记忆。")
+            page = partial(written_memories, zone=zone, person_id=target, before=before)
+            rows = list(await session.execute(page(day=day, limit=limit)))
+            # Only a short, unfiltered page needs to look for legacy facts without a date.
+            if day is None and len(rows) < limit:
+                rows.extend(await session.execute(page(undated=True, limit=limit - len(rows))))
+            return [
+                (fact, stored_utc(at).astimezone(zone) if at else None, reason, person, space)
+                for fact, at, reason, person, space in rows
+            ]
 
     async def list_explicit_preferences(
         self,
@@ -422,7 +559,6 @@ class MemoryAdminService:
         return result
 
     async def index_status(self, actor: AdminActor) -> MemoryIndexHealth:
-        await self._require_superuser(actor)
         return await self._memory_index.health()
 
     async def rebuild_index(self, actor: AdminActor) -> MemoryIndexHealth:
@@ -443,7 +579,6 @@ class MemoryAdminService:
         return health
 
     async def embedding_status(self, actor: AdminActor) -> MemoryEmbeddingHealth:
-        await self._require_superuser(actor)
         if self._memory_embeddings is None:
             raise RuntimeError("memory embedding runtime is unavailable")
         return await self._memory_embeddings.health()
@@ -643,14 +778,12 @@ class MemoryAdminService:
         )
 
     async def consistency_health(self, actor: AdminActor) -> MemoryConsistencyHealth:
-        await self._require_superuser(actor)
         return await self._fact_audit.health()
 
     async def maintenance_status(
         self,
         actor: AdminActor,
     ) -> tuple[bool, MemoryConsistencyHealth]:
-        await self._require_superuser(actor)
         health = await self._fact_audit.health()
         return bool(self._maintenance and self._maintenance.running), health
 
@@ -684,7 +817,6 @@ class MemoryAdminService:
         return await self._self_reflection.control.get(run_id)
 
     async def self_reflection_health(self, actor: AdminActor) -> dict[str, Any] | None:
-        await self._require_superuser(actor)
         if self._self_reflection is None:
             return None
         return (await self._self_reflection.health()).model_dump(mode="json")
@@ -816,6 +948,8 @@ class MemoryAdminService:
             decision_actor_type = MemoryDecisionActorType(actor.decision_actor_type)
         except ValueError:
             decision_actor_type = MemoryDecisionActorType.ADMIN
+        call_id = actor.call_id if isinstance(actor, AdminActor) else None
+        operation_key = f"memory-admin:event:{event.id}" + (f":call:{call_id}" if call_id else "")
         quote_source = event.evidence_content
         preferred_quote = " ".join((new_content or "").split()).strip()
         evidence_quote = (
@@ -825,7 +959,7 @@ class MemoryAdminService:
         )
         effective_key = memory_key
         if operation is MemoryMutationOperation.CREATE and not effective_key:
-            effective_key = f"explicit:{event.id}"
+            effective_key = f"explicit:{event.id}" + (f":{call_id}" if call_id else "")
         request = MemoryMutationRequest(
             operation=operation,
             request_basis=request_basis,
@@ -879,7 +1013,7 @@ class MemoryAdminService:
                 operation_id=(
                     actor.operation_id
                     if isinstance(actor, MemoryPreferenceTrigger) and actor.operation_id is not None
-                    else f"memory-admin:event:{event.id}"
+                    else operation_key
                 ),
                 legacy_operation_id=(
                     f"memory-admin:event:{event.id}"

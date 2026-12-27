@@ -128,4 +128,9 @@ def _preference_trigger(
             if principal.person_id
             else None
         ),
+        operation_id=(
+            f"memory-admin:event:{audit.trigger_event_id}:call:{audit.call_id}"
+            if audit.call_id is not None
+            else None
+        ),
     )

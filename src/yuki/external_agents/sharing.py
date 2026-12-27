@@ -234,17 +234,16 @@ class AgentShares:
                         "driver": json.loads(instance.catalog_json).get("driver"),
                         "allowed": ["delegate", "resume"],
                         "state": state,
-                        "online": state == "active" and self._online(instance),
+                        **(
+                            self.service.connections.availability(
+                                instance.device_id, instance.local_id
+                            )
+                            if state == "active"
+                            else {"online": False}
+                        ),
                     }
                 )
             return entries
-
-    def _online(self, instance: AgentInstanceModel) -> bool:
-        connections = self.service.connections
-        return bool(
-            connections.online(instance.device_id)
-            and instance.local_id in connections.get(instance.device_id).instances
-        )
 
     async def usable(self, grant_id: str, actor: str) -> tuple[AgentGrantModel, AgentInstanceModel]:
         async with self.database.read_session() as session:

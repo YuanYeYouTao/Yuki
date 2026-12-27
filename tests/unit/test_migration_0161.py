@@ -41,13 +41,14 @@ def test_upgrade_keeps_rows_and_leaves_history_unknown(tmp_path, monkeypatch):
     before = _rows(path)
     # 0159 -> 0160 (watchdog) leaves model_invocations as it was.
     command.upgrade(config, "0160")
-    assert not OBSERVATION & set(_columns(path))
+    prior = set(_columns(path))
+    assert not OBSERVATION & prior
     assert _rows(path) == before
 
     for _ in range(2):  # upgrade, downgrade, and upgrade again
         command.upgrade(config, "0161")
         columns = _columns(path)
-        assert OBSERVATION <= set(columns)
+        assert set(columns) == prior | OBSERVATION
         for name in OBSERVATION:
             # cid, name, type, notnull, default, pk: nullable, no default.
             assert columns[name][3] == 0 and columns[name][4] is None, columns[name]
@@ -57,15 +58,14 @@ def test_upgrade_keeps_rows_and_leaves_history_unknown(tmp_path, monkeypatch):
             assert connection.execute(
                 "SELECT request_kind, request_chain_id FROM model_invocations"
             ).fetchall() == [(None, None)]
-        orm = {column.name for column in ModelInvocationModel.__table__.columns}
-        assert orm == set(columns)
-
         command.downgrade(config, "0160")
         assert not OBSERVATION & set(_columns(path))
         assert _rows(path) == before
 
     command.upgrade(config, "head")
-    assert OBSERVATION <= set(_columns(path))
+    # The ORM describes the current schema, including columns added after 0161.
+    orm = {column.name for column in ModelInvocationModel.__table__.columns}
+    assert OBSERVATION <= set(_columns(path)) == orm
 
 
 def test_bundled_migrations_have_one_head():

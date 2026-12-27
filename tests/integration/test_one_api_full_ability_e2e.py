@@ -49,7 +49,7 @@ from yuki.config import Settings
 from yuki.deployment_setup.desktop import DesktopConfiguration, configure
 from yuki.deployment_setup.service import EnvironmentDocument, SetupPaths, build_model_profiles
 from yuki.domain.messages import ChatMessage, ChatRequest, ChatTool
-from yuki.model_runtime.executor import _profile_request
+from yuki.model_runtime.executor import profile_request
 from yuki.model_runtime.models import ModelCapability, ModelProfile, ModelTask
 from yuki.model_runtime.pool import ModelClientPool, create_model_provider
 from yuki.model_runtime.profiles import ModelProfileCatalog, parse_model_profile_catalog
@@ -100,7 +100,7 @@ def _main(catalog: ModelProfileCatalog) -> ModelProfile:
 
 def _first_request(profile: ModelProfile, key: str = KEY) -> dict[str, Any]:
     pool = ModelClientPool(secret_overrides={profile.api_key_env: key})
-    request = _profile_request(
+    request = profile_request(
         ChatRequest(messages=(ChatMessage(role="user", content="hi"),), tools=(TOOL,)), profile
     )
     return pool.get(profile)._build_payload(request)

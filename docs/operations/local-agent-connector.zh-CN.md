@@ -46,7 +46,7 @@ yuki-agent-connector server --url https://yuki.example.ts.net
 
 输入 Yuki 的 HTTP(S) base URL，保留实际路径前缀；CLI 转为对应的 `/agents/v1/connect` WS(S) 地址。远端仍需 HTTPS/WSS，只有本机 loopback 沿原合同允许 HTTP/WS。
 
-连接器与 Yuki 在同一台主机上时（例如 Mac mini 既跑 Bot 又跑 Desktop），直接填回环地址 `http://127.0.0.1:18768`（CLI 转为 `ws://127.0.0.1:18768/agents/v1/connect`），不要经 Tailscale Serve 等代理绕回本机；端口以该主机 Bot 的实际监听端口为准。使用自定义目录时，在 `server` 前指定原 `--data-dir`／`--config`，不要另建目录。
+连接器与 Yuki 在同一台主机上时（例如一台电脑既跑 Bot 又跑 Desktop），直接填回环地址 `http://127.0.0.1:18768`（CLI 转为 `ws://127.0.0.1:18768/agents/v1/connect`），不要经 Tailscale Serve 等代理绕回本机；端口以该主机 Bot 的实际监听端口为准。使用自定义目录时，在 `server` 前指定原 `--data-dir`／`--config`，不要另建目录。
 
 保存保留原 device、token、instance、args、env、原生 owner、完整访问开关和服务来源，只供下次 Connector 启动使用，不启停服务。CLI 不连接目标或验证远端身份，需填写同一原 Yuki 的实际新地址；保存成功不证明新地址已连通。Desktop 的「設定 → 這台電腦」提供同一原连接器地址操作；「設定 → 連線」里的客户端地址独立保存，任一处改址都不自动修改另一处，也不要求两处使用相同 URL。
 
@@ -105,7 +105,7 @@ yuki-agent-connector instance list
 yuki-agent-connector doctor
 ```
 
-Windows 的 `--command` 使用实际原生 `.exe` 路径；只有需要默认任务目录时才提供 `--cwd`。0.4.3 的默认 Codex 连接先调用所选安装支持的官方 daemon start，再经 `app-server proxy` 连接原 OS 用户／`CODEX_HOME` 的目标；已有原目标可用时复用，不把启动命令的退出码当成否定真实连接的门槛。后续断线恢复不重复启动准备，Yuki 不主动更新或重启 daemon。显式 `--socket` 或 `--endpoint` 只连接指定目标，不另起默认 daemon。proxy 从用户主目录启动，不依赖项目仍存在；相对 profile/socket 只在本次子进程中按原实例目录解析，原配置不改。已有会话按原 ID 与可确认的原来源恢复，不把另一 profile 的结果认作旧回执。
+Windows 的 `--command` 使用实际原生 `.exe` 路径，例如 `--command "C:\path\to\codex.exe"`；只有需要默认任务目录时才提供 `--cwd`。0.4.3 的默认 Codex 连接先调用所选安装支持的官方 daemon start，再经 `app-server proxy` 连接原 OS 用户／`CODEX_HOME` 的目标；已有原目标可用时复用，不把启动命令的退出码当成否定真实连接的门槛。后续断线恢复不重复启动准备，Yuki 不主动更新或重启 daemon。显式 `--socket` 或 `--endpoint` 只连接指定目标，不另起默认 daemon。proxy 从用户主目录启动，不依赖项目仍存在；相对 profile/socket 只在本次子进程中按原实例目录解析，原配置不改。已有会话按原 ID 与可确认的原来源恢复，不把另一 profile 的结果认作旧回执。
 
 桌面显示的 Codex 桌面应用、后台服务安装包、npm 是程序来源，不是三种连接模式或运行状态；来源相同也不能单凭名称证明当前账号/会话。Claude Code 的 npm 安装由连接器随附的 SDK 调用所选 CLI，不要求用户另装 SDK或预先打开窗口。三类 Agent 保各自原生协议，电脑在线、找到程序、原生认证和实际任务成功分别核对。
 

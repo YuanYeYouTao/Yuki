@@ -18,7 +18,12 @@ from pydantic import TypeAdapter, ValidationError
 from yuki.config import Settings
 from yuki.model_runtime.connections import CONNECTION_MODELS, SearchConnection
 from yuki.model_runtime.executor import TaskModelExecutor
-from yuki.model_runtime.models import ModelProfile, ModelTask, OAuthAccount
+from yuki.model_runtime.models import (
+    OPTIONAL_TASKS,
+    ModelProfile,
+    ModelTask,
+    OAuthAccount,
+)
 from yuki.model_runtime.oauth_accounts import OAuthAccounts, oauth_accounts_path
 from yuki.model_runtime.pool import ModelClientPool
 from yuki.model_runtime.profiles import (
@@ -209,6 +214,17 @@ class ConfigFileService:
         async with self._lock:
             return await self._read_snapshot()
 
+    async def saved_catalog(self) -> ModelProfileCatalog:
+        """The validated file as saved, which a running process may not have loaded."""
+        async with self._lock:
+            content = await asyncio.to_thread(_read, self._settings.model_profiles_file.absolute())
+            try:
+                if content is None:
+                    raise ConfigFileError("validation_error")
+                return self._catalog_from(content.decode("utf-8"))
+            except ValueError:
+                raise ConfigFileError("validation_error") from None
+
     async def model_connection(self, profile_id: str) -> tuple[ModelProfile, dict[str, str]]:
         """Read saved connection material for a one-shot check without changing the bundle."""
         async with self._lock:
@@ -319,7 +335,8 @@ class ConfigFileService:
                 if isinstance(item, dict) and item.get("api_key_env") in saved_keys
             ]
             result["profile_schema"] = ModelProfile.model_json_schema()
-            result["tasks"] = [task.value for task in ModelTask]
+            result["tasks"] = [task.value for task in ModelTask if task not in OPTIONAL_TASKS]
+            result["optional_tasks"] = sorted(OPTIONAL_TASKS)
             result["saved_api_key_profiles"] = [
                 name
                 for name, profile in raw_profiles.items()

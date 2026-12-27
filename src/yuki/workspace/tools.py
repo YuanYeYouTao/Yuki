@@ -18,6 +18,7 @@ WORKSPACE_ERROR_DETAILS = {
     "path_outside_workspace": "Yuki 环境里文件工具只读写 /workspace 下的路径（可写相对路径），"
     "另可读 /inputs/media-cache/ 的原件；/tmp、HOME 等其他目录的文件先用 run_command "
     "复制到 /workspace。文件在本人电脑上时给 device",
+    "artifact_not_found": "没有这个 artifact_id，或它的内容已经清理；用工具结果里原样给出的 ID",
     "FileNotFoundError": "该路径没有文件；用 run_command 的 ls 核对实际路径",
     "IsADirectoryError": "该路径是目录，不是文件",
     "PermissionError": "当前没有读取该文件的权限",

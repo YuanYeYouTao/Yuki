@@ -15,7 +15,10 @@ from yuki.admin.authority.principal import ControlPrincipal
 from yuki.admin.authority.problems import ProblemCode
 from yuki.admin.config_files import ConfigFileService
 from yuki.admin.operations.base import authorize_current, fail
-from yuki.conversation.canonical_db_models import ControlCommandReceiptModel
+from yuki.conversation.canonical_db_models import (
+    CanonicalConversationModel,
+    ControlCommandReceiptModel,
+)
 from yuki.domain.identity import PrincipalId, RequestId
 from yuki.execution_trace.db_models import ExecutionTraceEntryModel
 from yuki.execution_trace.payload import decode_payload
@@ -24,15 +27,18 @@ from yuki.identity.person_identity import (
     current_person_id,
     current_person_ids,
     person_family_condition,
+    same_person_id,
 )
 from yuki.memory.dream.db_models import MemoryDreamRunModel
 from yuki.persistence.command_receipts import control_operation, run_operation
 from yuki.persistence.database import Database
+from yuki.persistence.models import ChatEventModel, MemoryFactModel
 from yuki.persistence.unit_of_work import state_revision
 from yuki.plugin_host.configuration_service import PluginConfigurationService
 from yuki.plugin_host.manager import PluginManager
 from yuki.plugin_host.repository import PluginInstallationRecord
 from yuki.runtime.work_management import CLASSIFICATION_KEYS, management_view
+from yuki.runtime.work_query_schema import work_statuses
 from yuki.runtime.work_schema_v1 import work
 
 
@@ -69,8 +75,18 @@ class AdminQueries:
     ) -> None:
         self.database, self.plugins, self.files, self.health = database, plugins, files, health
 
+    async def _authorize(
+        self, principal: ControlPrincipal, capability: str, *, owner: str | None
+    ) -> None:
+        """People read what is their own; anything else takes the capability."""
+        if owner is not None and not principal.allows(capability):
+            async with self.database.read_session() as session:
+                if await same_person_id(session, owner, principal.principal_id.text):
+                    return
+        await authorize_current(self.database, principal, capability)
+
     async def person(self, principal: ControlPrincipal, identity: str) -> dict[str, Any]:
-        await authorize_current(self.database, principal, "identity.person.read")
+        await self._authorize(principal, "identity.person.read", owner=identity)
         async with self.database.read_session() as session:
             row = await session.get(CanonicalPersonModel, identity)
             if row is None:
@@ -97,16 +113,37 @@ class AdminQueries:
                 ],
             }
 
+    async def person_data(self, principal: ControlPrincipal, identity: str) -> dict[str, int]:
+        """How much a complete deletion would remove, over the owner indexes."""
+        await self._authorize(principal, "identity.person.read", owner=identity)
+        async with self.database.read_session() as session:
+            return {
+                "messages": await session.scalar(
+                    select(func.count(ChatEventModel.id)).where(
+                        ChatEventModel.direction == "inbound",
+                        ChatEventModel.author_kind == "person",
+                        person_family_condition(ChatEventModel.author_person_id, identity),
+                    )
+                )
+                or 0,
+                "memories": await session.scalar(
+                    select(func.count(MemoryFactModel.id)).where(
+                        person_family_condition(
+                            MemoryFactModel.canonical_subject_person_id, identity
+                        )
+                    )
+                )
+                or 0,
+            }
+
     async def binding(self, principal: ControlPrincipal, identity: str) -> dict[str, Any]:
-        await authorize_current(self.database, principal, "identity.binding.read")
         async with self.database.read_session() as session:
             row = await session.get(IdentityBindingModel, identity)
-            if row is None:
-                raise fail(ProblemCode.NOT_FOUND)
-            return {
-                **self._binding_view(row),
-                "current_person_id": await current_person_id(session, row.person_id),
-            }
+            current = await current_person_id(session, row.person_id) if row is not None else None
+        await self._authorize(principal, "identity.binding.read", owner=current)
+        if row is None:
+            raise fail(ProblemCode.NOT_FOUND)
+        return {**self._binding_view(row), "current_person_id": current}
 
     async def plugins_list(self, principal: ControlPrincipal) -> list[dict[str, Any]]:
         await authorize_current(self.database, principal, "control.plugin.read")
@@ -114,6 +151,10 @@ class AdminQueries:
 
     async def plugin(self, principal: ControlPrincipal, identity: str) -> dict[str, Any]:
         await authorize_current(self.database, principal, "control.plugin.read")
+        return await self.plugin_state(identity)
+
+    async def plugin_state(self, identity: str) -> dict[str, Any]:
+        """Which plugin runs in which state; nobody's data, so the chat reads it freely."""
         row = await self.plugins.show(identity)
         if row is None:
             raise fail(ProblemCode.NOT_FOUND)
@@ -312,7 +353,7 @@ class AdminQueries:
         platform: str | None = None,
         external_account_id: str | None = None,
     ) -> dict[str, Any]:
-        await authorize_current(self.database, principal, "identity.binding.read")
+        await self._authorize(principal, "identity.binding.read", owner=person_id)
         stmt = select(IdentityBindingModel).where(IdentityBindingModel.id > after)
         if person_id is not None:
             stmt = stmt.where(person_family_condition(IdentityBindingModel.person_id, person_id))
@@ -411,9 +452,12 @@ class AdminQueries:
         limit: int = 100,
         *,
         state: str | None = None,
+        person_id: str | None = None,
     ) -> dict[str, Any]:
-        await authorize_current(self.database, principal, "control.work.read")
+        await self._authorize(principal, "control.work.read", owner=person_id)
         stmt = select(*self._work_columns()).where(work.c.id > after)
+        if person_id is not None:
+            stmt = stmt.where(work.c.id.in_(self._work_ids(person_id, state)))
         if state is not None:
             stmt = stmt.where(work.c.state == state)
         async with self.database.read_session() as session:
@@ -423,8 +467,29 @@ class AdminQueries:
         items = [self._work_view(row) for row in rows[:limit]]
         return {"items": items, "next_cursor": items[-1]["id"] if len(rows) > limit else None}
 
+    @staticmethod
+    def _work_ids(person_id: str, state: str | None) -> Any:
+        from yuki.client_api.works import root_work_query
+
+        group = "ended" if state in work_statuses("terminal") else "active"
+        return root_work_query(person_id, group).with_only_columns(work.c.id)
+
     async def work(self, principal: ControlPrincipal, identity: str) -> dict[str, Any]:
-        await authorize_current(self.database, principal, "control.work.read")
+        if not principal.allows("control.work.read"):
+            from yuki.client_api.works import work_access
+
+            async with self.database.read_session() as session:
+                if not await session.scalar(
+                    select(work.c.id)
+                    .join(
+                        CanonicalConversationModel,
+                        CanonicalConversationModel.id == work.c.conversation_id,
+                    )
+                    .where(work.c.id == identity, work_access(principal.principal_id.text))
+                ):
+                    raise fail(ProblemCode.NOT_FOUND)
+        else:
+            await authorize_current(self.database, principal, "control.work.read")
         async with self.database.read_session() as session:
             row = (
                 (await session.execute(select(*self._work_columns()).where(work.c.id == identity)))

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -77,6 +77,8 @@ class ModelInvocationRepository:
         cached_prompt_tokens: int | None,
         latency_seconds: float,
         error_category: str | None,
+        reported_cost: float | None = None,
+        route_head_id: str | None = None,
         cache_creation_input_tokens: int | None = None,
         cache_creation_5m_input_tokens: int | None = None,
         cache_creation_1h_input_tokens: int | None = None,
@@ -86,6 +88,7 @@ class ModelInvocationRepository:
         canonical_conversation_id: str | None = None,
         request_kind: ModelRequestKind | None = None,
         request_chain_id: str | None = None,
+        on_commit: Callable[[], None] | None = None,
     ) -> ModelInvocationRecord | None:
         scope = current_trace.get()
         row = ModelInvocationModel(
@@ -98,6 +101,8 @@ class ModelInvocationRepository:
             provider=provider,
             model=model,
             success=success,
+            reported_cost=reported_cost,
+            route_head_id=route_head_id,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
@@ -145,7 +150,7 @@ class ModelInvocationRepository:
             self.writer.submit(
                 "model_invocation",
                 reserved,
-                lambda: self._prepare_write(frozen, privacy_generation),
+                lambda: self._prepare_write(frozen, privacy_generation, on_commit),
             )
             return None
         async with self._database.read_session() as session:
@@ -153,10 +158,16 @@ class ModelInvocationRepository:
         async with self._database.immediate_session() as session:
             session.add(row)
             await session.flush()
-            return self._record(row)
+            recorded = self._record(row)
+        if on_commit:
+            on_commit()
+        return recorded
 
     async def _prepare_write(
-        self, frozen: tuple[tuple[str, Any], ...], privacy_generation: int
+        self,
+        frozen: tuple[tuple[str, Any], ...],
+        privacy_generation: int,
+        on_commit: Callable[[], None] | None = None,
     ) -> DiagnosticWrite:
         values = dict(frozen)
         table = ModelInvocationModel.__table__
@@ -170,7 +181,9 @@ class ModelInvocationRepository:
         ).where(func.coalesce(current_generation, 0) == privacy_generation)
         guarded = guarded.where(*_trace_source_guards(values["canonical_conversation_id"], None))
         return DiagnosticWrite(
-            self._database, insert(ModelInvocationModel).from_select(list(values), guarded)
+            self._database,
+            insert(ModelInvocationModel).from_select(list(values), guarded),
+            committed=on_commit,
         )
 
     async def stats(self, *, task: ModelTask | None = None) -> ModelStats:
@@ -312,10 +325,10 @@ class ModelInvocationRepository:
             {key: combined(groups) for key, groups in by_profile.items()},
         )
 
-    async def latest_success_profile(self, task: ModelTask) -> str | None:
+    async def latest_success_profile(self, task: ModelTask, head: str) -> str | None:
         """The task's latest successful profile, via ``ix_model_invocations_task_created``."""
         statement = (
-            select(ModelInvocationModel.profile_id)
+            select(ModelInvocationModel.profile_id, ModelInvocationModel.route_head_id)
             .where(
                 ModelInvocationModel.task == task.value,
                 ModelInvocationModel.success.is_(True),
@@ -324,8 +337,8 @@ class ModelInvocationRepository:
             .limit(1)
         )
         async with self._database.read_session() as session:
-            profile_id: str | None = await session.scalar(statement)
-        return profile_id
+            latest = (await session.execute(statement)).first()
+        return latest.profile_id if latest and latest.route_head_id == head else None
 
     async def token_usage_since(
         self, profile_ids: Sequence[str], since: datetime

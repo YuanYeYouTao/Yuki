@@ -158,7 +158,7 @@ Account 保稳定原生账号，Assignment 保每次实际归属阶段。转移�
 
 遗忘按当前 Person 的归并集合删除作者事件、全部所属私聊、Work、Memory、设备、码和个人命令回执；
 历史原所属用于定位删除资料，不在读取时重写。
-`/ai forgetme` 只负责从当前认证账号解析一次 Person；operator 可按 Person ID 删除没有
+聊天中的 `/ai forgetme` 和 `person forget` 先向本人说明影响。同一个 Person 另发确认，事件入账并核对原请求后才进入隐私删除流程，删除回复不重新写入账本。operator 可按 Person ID 删除没有
 可用账号的原身份。归属有界的账号不参与跨时期账号字符串清理；号码在正文、转写和
 segments 中的脱敏只覆盖其拥有区间。账本的服务器创建时间为 `observed_at`，平台提供的
 `occurred_at` 保存原生发生时间，有证据时用于查原归属阶段；不把接收时刻假装原生时间。消息正文在写事务前准备，短事务复核来源元数据并应用。
@@ -382,6 +382,8 @@ ACP 只把已确认属于该请求的出站作为 live 输出。取消按原事�
 `python -m tests.support.desktop_reference_server --root DIR --state-file FILE` 仅为临时隔离测试：装配原 ApplicationContainer、SQLite、App/Work/Social、个人与 connector HTTP 路由，模型出口采用脚本化 provider，不访问付费模型或生产。旧 soul_reference_server 保持原入口。测试 state 中 artifact_id/artifact_version 来自真不可变快照与已成功 Social 发送，授权只属于 fixture 原 Person。`POST /__test/work` 在该隔离 Person 原事件下沿 WorkRepository 接纳、Social 发送问题并转 waiting_user，供真实输入、取消与跨设备回执联调；这些测试控制不进入正式应用。
 
 ## 授权他人使用我的 Agent
+
+Agent 目录按当前连接的实例报告显示可选模型。仅在实例可用且上报清单时，机主与当前有效的被授权人可以看到 `models` 名称列表。更新目录时整体替换，断开后清除。清单不提供派发权限，不从历史用量推断。
 
 机主可将自己的 Connector 实例[授权给另一位 Person](../history/2026-12/Yuki-本机Agent按人共享重设计-2026-12-18.md)。授权关联实例和人物，不绑定群、会话或空间。被授权人可在私聊、群、App 或 ACP 的 Work 中委派工作，列出、读取和接续实例上的会话。委派记录、Work 与回执归被授权人，`executor.grant_id` 标明授权来源。设备、实例、设备工具、观察会话（`share_observe_owner_only`）及原生资源审批仍归机主。
 

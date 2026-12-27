@@ -23,8 +23,12 @@ def canonical_json(value: Any, *, limit: int) -> str:
     return serialized
 
 
-def _terminal_progress(arguments: dict[str, Any], *, owned_work: bool) -> str:
+def _initial_progress(arguments: dict[str, Any], *, owned_work: bool) -> str:
     """Only new terminals may outlive a completion. A retry reuses its stored choice."""
+    if arguments.get("tool") == "draw":
+        return json.dumps({"kind": "draw"})
+    if arguments.get("tool") != "terminal_exec":
+        return "{}"
     command = arguments.get("arguments", {})
     policy = command.get("on_finish", "keep" if command.get("tty") is True else "wait")
     if policy == "close" and not owned_work:
@@ -107,11 +111,10 @@ class SandboxTaskRepository:
             source_json=source_json,
             payload_hash=digest,
             status="waiting",
+            progress_json=_initial_progress(arguments, owned_work=owned_work),
             created_at=now,
             updated_at=now,
         )
-        if arguments.get("tool") == "terminal_exec":
-            row.progress_json = _terminal_progress(arguments, owned_work=owned_work)
         try:
             async with self.database.immediate_session() as session:
                 if owned_work:
@@ -156,6 +159,17 @@ class SandboxTaskRepository:
                 await session.scalar(
                     select(SandboxTaskRunModel).where(SandboxTaskRunModel.run_id == run_id)
                 ),
+            )
+
+    async def unfinished(self, kind: str) -> tuple[SandboxTaskRunModel, ...]:
+        async with self.database.read_session() as session:
+            return tuple(
+                await session.scalars(
+                    select(SandboxTaskRunModel).where(
+                        SandboxTaskRunModel.status == "waiting",
+                        func.json_extract(SandboxTaskRunModel.progress_json, "$.kind") == kind,
+                    )
+                )
             )
 
     async def peers(self) -> tuple[str, ...]:

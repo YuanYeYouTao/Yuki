@@ -185,6 +185,7 @@ class ManagedSession:
     messages: dict[str, NativeTask] = field(default_factory=dict)
     assistant_frames: set[str] = field(default_factory=set)
     unlinked: dict[str, list[tuple[dict[str, Any], list[str]]]] = field(default_factory=dict)
+    models: tuple[str, ...] = ()
 
     @property
     def selection(self) -> dict[str, str]:
@@ -650,6 +651,16 @@ class ClaudeDriver:
             # The SDK task group remains owned by this long-lived task. Remote
             # socket reconnect never exits it or implicitly kills the CLI.
             async with session.client:
+                # The SDK has already received initialize. Keep only selectable IDs.
+                rows = (await session.client.get_server_info() or {}).get("models")
+                if isinstance(rows, list):
+                    session.models = tuple(
+                        value
+                        for row in rows
+                        if isinstance(row, dict)
+                        and isinstance(value := row.get("value"), str)
+                        and value
+                    )
                 session.ready.set_result(None)
                 receive = asyncio.create_task(self._receive(session))
                 wait = asyncio.create_task(session.stopped.wait())
@@ -727,6 +738,17 @@ class ClaudeDriver:
             session.assistant_frames.clear()
             session.unlinked.clear()
 
+    def models(self) -> list[str]:
+        """Model IDs advertised by live SDK connections, in native order."""
+        return list(
+            dict.fromkeys(
+                model
+                for session in self.sessions.values()
+                if not session.stopped.is_set()
+                for model in session.models
+            )
+        )
+
     def owners(self) -> list[str]:
         """Operations whose input a live SDK owner of this process took up and holds."""
         return sorted(
@@ -742,6 +764,7 @@ class ClaudeDriver:
         delegation's next result would wait forever. The fact names no execution.
         The catalog stops listing the owner before this fact is sent.
         """
+        session.models = ()
         owner, session.owner_operation = session.owner_operation, None
         if owner is not None:
             self.owners_version += 1

@@ -22,6 +22,7 @@ from yuki.admin.authority.json_types import JsonValue
 from yuki.admin.authority.principal import ControlPrincipal, PrincipalSource
 from yuki.admin.authority.problems import Problem, ProblemCode
 from yuki.admin.control_resolution import USER_CAPABILITIES
+from yuki.admin.models import AdminActor
 from yuki.conversation.canonical_db_models import ControlCommandReceiptModel
 from yuki.domain.identity import RequestId
 from yuki.identity.authority import person_is_superuser
@@ -85,6 +86,16 @@ def outcome(resource: str, rev: int, status: str, operation: str) -> CommandSucc
     )
 
 
+async def chat_request_id(session: AsyncSession, actor: AdminActor) -> RequestId:
+    """The tool call or the canonical event, including for personal-domain receipts."""
+    if actor.call_id is not None:
+        return RequestId.parse(actor.call_id)
+    event = await session.get(ChatEventModel, actor.trigger_event_id)
+    if event is None:
+        raise fail(ProblemCode.NOT_FOUND)
+    return RequestId.parse(event.canonical_event_id)
+
+
 class CommandExecutor:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -93,16 +104,17 @@ class CommandExecutor:
     async def prepare_chat_command(
         self,
         principal: ControlPrincipal,
-        source_event_id: int,
+        actor: AdminActor,
         *,
         payload: Mapping[str, Any],
         revision: Callable[[], Awaitable[int]],
     ) -> ControlCommand:
+        """One receipt per typed message, or per tool call when the model runs the command.
+
+        A receipt's ``source_event_id`` is unique, so only the typed command carries it.
+        """
         async with self.database.read_session() as session:
-            event = await session.get(ChatEventModel, source_event_id)
-            if event is None:
-                raise fail(ProblemCode.NOT_FOUND)
-            request_id = RequestId.parse(event.canonical_event_id)
+            request_id = await chat_request_id(session, actor)
             previous = await session.scalar(
                 select(ControlCommandReceiptModel).where(
                     ControlCommandReceiptModel.request_id == request_id.text,
@@ -115,7 +127,8 @@ class CommandExecutor:
             if previous is not None and previous.expected_revision is not None
             else await revision(),
             payload=payload,
-            source_event_id=source_event_id,
+            source_event_id=actor.trigger_event_id if actor.call_id is None else None,
+            source="" if actor.trigger_event_id is not None else actor.trigger_message_id,
         )
 
     async def _replay(

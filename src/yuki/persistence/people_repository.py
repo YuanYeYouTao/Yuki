@@ -109,8 +109,10 @@ from yuki.plugin_host.db_models import (
 from yuki.runtime.proactive_schema import proactive_turns, watchdog_issues
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import effects, work
+from yuki.sandbox.command_secrets import CommandSecrets
 from yuki.sandbox.db_models import SandboxTaskContinuationModel, SandboxTaskRunModel
 from yuki.sandbox.resource_cleanup import ResourceCleanupPreparation, TaskRetirement
+from yuki.skills.db_models import SkillModel
 from yuki.social.db_models import SocialEmojiIntentModel
 
 
@@ -362,6 +364,8 @@ def _privacy_mentions(
 
 class PeopleRepository:
     """Keep one global person and exact per-group memberships."""
+
+    command_secrets: CommandSecrets | None = None
 
     def __init__(self, database: Database) -> None:
         self._database = database
@@ -618,7 +622,10 @@ class PeopleRepository:
                 return False
             try:
                 async with self._database.immediate_session() as writer:
-                    return await self.apply_person_forget(writer, prepared, marker=marker)
+                    deleted = await self.apply_person_forget(writer, prepared, marker=marker)
+                if deleted and self.command_secrets is not None:
+                    await self.command_secrets.forget(prepared.person_ids)
+                return deleted
             except PrivacyPreparationChanged as exc:
                 if write_failure_committed(exc) is not False:
                     raise
@@ -1249,6 +1256,12 @@ class PeopleRepository:
         )
         await self._forget_person_plugin(session, person_ids, legacy)
         await self._forget_person_automations(session, person_ids)
+        # An approved skill is everybody's: the foreign keys take only the person off it.
+        await session.execute(
+            delete(SkillModel).where(
+                SkillModel.teacher_person_id.in_(person_ids), ~SkillModel.common
+            )
+        )
         await self._forget_person_memory(
             session, person_ids, prepared.source_receipt_ids, erased_events=event_ids
         )

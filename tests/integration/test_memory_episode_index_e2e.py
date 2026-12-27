@@ -596,7 +596,7 @@ async def test_g10_forgetting_a_person_removes_rows_and_lines(scene):
     watermark = await scene.advance()
     before = await scene.episode_turn("A", "群里还好吗", group="G")
 
-    forgot = await scene.command("B", "/ai forgetme")
+    forgot = await scene.forget("B")
     after = await scene.episode_turn("A", "群里还在吗", group="G")
     owner = await scene.render("private:A")
 

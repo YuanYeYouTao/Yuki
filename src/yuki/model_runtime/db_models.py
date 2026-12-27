@@ -40,6 +40,9 @@ class ModelInvocationModel(Base):
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     model: Mapped[str] = mapped_column(String(256), nullable=False)
     success: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # The head in force for this request, including a Work pinned across a hot reload.
+    route_head_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reported_cost: Mapped[float | None] = mapped_column(Float, nullable=True)
     prompt_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     completion_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     total_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -62,6 +65,6 @@ class ModelInvocationModel(Base):
     # Main / execution_compact / public_compact of a Main chain; NULL for other
     # task requests and for rows written before 0161 (unknown, not backfilled).
     request_kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    # The ChatRequest.request_chain_id the call was sent with; a compact request
-    # carries the chain it compacts, the following Main request the new chain.
+    # The ChatRequest.request_chain_id, or the drawing run ID for image_generation.
+    # A compact request carries the chain it compacts, the following Main request the new chain.
     request_chain_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
