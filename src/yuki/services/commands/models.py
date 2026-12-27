@@ -5,21 +5,56 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+from pydantic import ConfigDict, TypeAdapter, ValidationError
+
 from yuki.admin.authority.commands import ControlResult
+from yuki.admin.operations.model_profiles import ProfileEdit, deletable, thinking_parameters
 from yuki.admin.operations.models import CHAT_ROUTE, ChatRoute, chat_route
 from yuki.config import Settings
 from yuki.domain.messages import ChatTool
+from yuki.llm.vendor_policy import ChatWireOptions
 from yuki.model_runtime.health import model_fallback_facts
-from yuki.model_runtime.models import ModelCapability, ModelSearchMode, ModelTask
+from yuki.model_runtime.models import (
+    ModelCapability,
+    ModelProfile,
+    ModelSearchMode,
+    ModelTask,
+)
 from yuki.model_runtime.plan_usage import plan_usage
 from yuki.model_runtime.profiles import ModelProfileCatalog, fallback_problem
 from yuki.model_runtime.repository import ModelInvocationRepository
-from yuki.services.commands.catalog import CommandRefused, UsageProblem, near
+from yuki.services.commands.catalog import MODEL_PARAMETERS, CommandRefused, UsageProblem, near
+from yuki.services.commands.confirmation import Confirmable
+from yuki.services.commands.model_discovery import discover_models
+from yuki.services.commands.model_images import image_status
 from yuki.services.commands.results import Caller, changed, result_view
 
 if TYPE_CHECKING:
     from yuki.admin.operations.models import ModelOperations
     from yuki.model_runtime.executor import TaskModelExecutor
+
+
+def _setting(action: str, parts: list[str]) -> ProfileEdit:
+    if action == "edit" and len(parts) == 3:
+        name, field, value = parts
+        if field not in MODEL_PARAMETERS:
+            raise UsageProblem("只能改下列模型参数。")
+    elif action in {"effort", "thinking"} and len(parts) in {1, 2}:
+        name, value = parts if len(parts) == 2 else ("", parts[0])
+        field = "reasoning_effort" if action == "effort" else "thinking_enabled"
+        if action == "thinking" and value not in {"on", "off"}:
+            raise UsageProblem()
+    else:
+        raise UsageProblem()
+    schema = ChatWireOptions if field == "thinking_budget_tokens" else ModelProfile
+    adapter: TypeAdapter[Any] = TypeAdapter(
+        schema.model_fields[field].rebuild_annotation(), config=ConfigDict(allow_inf_nan=False)
+    )
+    try:
+        typed = adapter.validate_python(value)
+    except ValidationError:
+        raise UsageProblem(f"{field} 的取值无效。") from None
+    return ProfileEdit(name, field, adapter.dump_python(typed, mode="json"))
 
 
 class ModelCommands:
@@ -40,12 +75,23 @@ class ModelCommands:
             return await self.show()
         if action == "list":
             return {"profiles": self._profiles(self._executor.router.catalog)}
+        if action == "image":
+            if argument:
+                raise UsageProblem()
+            return image_status(self._executor)
+        if action == "discover":
+            return await discover_models(self._operations, caller, argument)
         if action == "plan":
             return await self._plan(caller)
+        if action in {"effort", "thinking", "add", "edit", "delete"}:
+            return await self._edit(caller, action, argument)
         if action in {"route", "limit"}:
             return await self._configure(caller, action, argument)
         if action == "stats":
             return await self.stats(errors=caller.superuser)
+        return await self._chat_command(caller, action, argument)
+
+    async def _chat_command(self, caller: Caller, action: str, argument: str) -> str:
         if action == "rollback":
             return await self._rollback(caller)
         names = argument.split()
@@ -72,12 +118,13 @@ class ModelCommands:
             f"model_fallback:{CHAT_ROUTE}"
         )
         return {
-            "main": {"profile": route.profile_id, "model": self._model(catalog, route.profile_id)},
+            "main": {"profile": route.profile_id, "model": catalog.public_model(route.profile_id)},
             "fallbacks": list(route.fallback_profile_ids),
             # The profile of the latest success, only when it was not the main one.
             "answering_now": fact["state"] if fact and fact["healthy"] is False else None,
             "profiles": self._profiles(catalog),
             "routes": {task.value: list(item.chain) for task, item in catalog.routes.items()},
+            "image_generation": image_status(self._executor),
             "connections": {
                 "search": {
                     "backend": catalog.search_backend or self._settings.web_search_backend,
@@ -100,7 +147,11 @@ class ModelCommands:
         return [
             {
                 "profile": name,
-                "model": profile.model,
+                "model": catalog.public_model(name),
+                "connection": "subscription" if profile.oauth_account else "api",
+                "thinking_enabled": profile.thinking_enabled,
+                **thinking_parameters(profile.provider, profile.protocol, profile.wire_options),
+                "reasoning_effort": catalog.public_effort(name),
                 "protocol": profile.protocol.value,
                 "can_chat": ModelCapability.TOOLS in profile.capabilities,
             }
@@ -126,6 +177,92 @@ class ModelCommands:
                 }
             )
         return {"accounts": accounts, "note": "按本地用量记录估算，实际额度以服务商为准。"}
+
+    async def delete_impact(self, caller: Caller, action: str, argument: str) -> Confirmable:
+        parts = argument.split()
+        if len(parts) != 1:
+            raise UsageProblem()
+        name = parts[0]
+        current = await self._operations.files.read()
+        if not current["valid"]:
+            raise CommandRefused("invalid_configuration", "当前模型配置有误，未修改。")
+        deletable(current["document"], name)
+        return Confirmable(
+            f"将删除模型配置 {name}，无法撤回。不会删除密钥或退出订阅。",
+            f"model delete {name} {current['revision']}",
+        )
+
+    async def _edit(self, caller: Caller, action: str, argument: str) -> Any:
+        parts = argument.split()
+        expected = None
+        if action == "delete":
+            # Only the confirmed command carries the revision the person reviewed.
+            if len(parts) != 2:
+                raise UsageProblem()
+            expected = int(parts[1])
+            edit = ProfileEdit(parts[0], "delete")
+        elif action == "add":
+            image = len(parts) == 4 and parts[-1] == ModelTask.IMAGE_GENERATION
+            if not image and len(parts) != 3:
+                raise UsageProblem()
+            name, source, model = parts[:3]
+            edit = ProfileEdit(name, "model", model, source=source, image=image)
+        else:
+            edit = _setting(action, parts)
+        return await self._save_edit(caller, edit, {"action": action, "args": parts}, expected)
+
+    async def undo_profile(self, caller: Caller, number: int, state: dict[str, Any]) -> Any:
+        change = state["change"]
+        if change.get("undo_add"):
+            edit = ProfileEdit(change["profile"], "delete")
+        elif "restore" in change:
+            edit = ProfileEdit(change["profile"], change["field"], restore=change["restore"])
+        else:
+            raise CommandRefused("not_reversible", "已删除的模型配置不能撤回。")
+        return await self._save_edit(
+            caller, edit, {"action": "undo", "change_id": number}, state["revision"]
+        )
+
+    async def _save_edit(
+        self, caller: Caller, edit: ProfileEdit, payload: dict[str, Any], expected: int | None
+    ) -> Any:
+        async def revision() -> int:
+            if expected is not None:
+                return expected
+            return int((await self._operations.files.read())["revision"])
+
+        command = await self._operations.executor.prepare_chat_command(
+            caller.person, caller.actor, payload=payload, revision=revision
+        )
+        result = await self._operations.edit_profile(caller.person, command, edit, self._tools)
+        view = result_view(result)
+        if not result.success:
+            return view
+        state = view["effective_state"]
+        # The inverse stays in the management receipt. Never echo environment references.
+        detail = state.pop("change")
+        effective = "已立即生效"
+        if state["status"] == "saved_pending_restart":
+            effective = "已保存，重启后生效"
+        elif detail.get("enabled") is False:
+            effective = "已保存，思考请求未开启"
+        elif detail["field"] == "reasoning_effort":
+            if detail["thinking_control"] == "effort":
+                effective = "新请求使用该档位，实际支持情况以服务商为准"
+            else:
+                effective = "已保存档位，当前连接不发送档位参数"
+                if detail["thinking_control"] == "budget":
+                    effective += "，请改 thinking_budget_tokens"
+        view["change"] = changed(
+            detail["what"],
+            detail["from"],
+            detail["to"],
+            effective=effective,
+            undo="不可撤回"
+            if detail["field"] == "delete"
+            else f"{caller.prefix}undo {result.audit_id}",
+        )
+        return view
 
     async def _configure(self, caller: Caller, action: str, argument: str) -> Any:
         """Use the same revision and file writer as Desktop, never editing credentials."""
@@ -228,10 +365,6 @@ class ModelCommands:
         return changed(
             "每周额度", before, value, undo=f"{prefix}model limit {key} {before or 'none'}"
         )
-
-    @staticmethod
-    def _model(catalog: ModelProfileCatalog, name: str) -> str:
-        return catalog.profiles[name].model
 
     async def _saved(self) -> ModelProfileCatalog:
         """The saved file is what a switch edits; a running process may lag behind it."""

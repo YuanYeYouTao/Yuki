@@ -296,6 +296,8 @@ class NativeSearchBridge:
                 profile_id=self.profile.id,
                 provider=self.profile.provider,
                 model=self.profile.model,
+                plan_account=self.profile.oauth_account,
+                credit_rates=self.profile.credit_rates,
                 success=error_category is None,
                 prompt_tokens=response.prompt_tokens
                 if response

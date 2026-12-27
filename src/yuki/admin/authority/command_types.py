@@ -45,6 +45,7 @@ class CommandOperation(StrEnum):
     CONFIG_FILE_SAVE = "control.config.file.save"
     CONFIG_MUTATE = "control.config.mutate"
     MODEL_ROUTE = "control.model.route"
+    MODEL_PROFILE = "control.model.profile"
     GROUP_MUTATE = "control.group.mutate"
     EMOJI_MUTATE = "control.emoji.mutate"
     WORK_MUTATE = "control.work.mutate"
@@ -184,6 +185,7 @@ def project_replayed_result(  # noqa: C901, PLR0912
         CommandOperation.CONFIG_MUTATE,
         CommandOperation.EMOJI_MUTATE,
         CommandOperation.MODEL_ROUTE,
+        CommandOperation.MODEL_PROFILE,
         CommandOperation.DREAM_OPERATION,
         CommandOperation.SKILL_MUTATE,
     }:
@@ -333,6 +335,7 @@ def failure_audit_target_type(operation: str) -> str:
         CommandOperation.CONFIG_FILE_SAVE: "config",
         CommandOperation.CONFIG_MUTATE: "config",
         CommandOperation.MODEL_ROUTE: "model",
+        CommandOperation.MODEL_PROFILE: "model",
         CommandOperation.GROUP_MUTATE: "group",
         CommandOperation.EMOJI_MUTATE: "emoji",
         CommandOperation.WORK_MUTATE: "work",

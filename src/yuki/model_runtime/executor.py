@@ -894,6 +894,8 @@ class TaskModelExecutor:
                     profile_id=profile.id,
                     provider=profile.provider,
                     model=profile.model,
+                    plan_account=profile.oauth_account,
+                    credit_rates=profile.credit_rates,
                     success=False,
                     prompt_tokens=reported_tokens("prompt_tokens"),
                     completion_tokens=reported_tokens("completion_tokens"),
@@ -964,6 +966,8 @@ class TaskModelExecutor:
                 profile_id=profile.id,
                 provider=profile.provider,
                 model=profile.model,
+                plan_account=profile.oauth_account,
+                credit_rates=profile.credit_rates,
                 success=True,
                 prompt_tokens=response.prompt_tokens,
                 completion_tokens=response.completion_tokens,
@@ -999,7 +1003,9 @@ class TaskModelExecutor:
 
     def image_route(self) -> ImageRoute:
         """The connections that draw now, from the configuration in force."""
-        router, pool = self._runtime()
+        # Each new draw selects its own route, independently of a pinned chat response.
+        # Already started draws hold the original ImageRoute, including the fallback chain.
+        router, pool = self._active_runtime
         return image_route(router.catalog, pool)
 
     async def record_image_request(

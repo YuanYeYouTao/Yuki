@@ -112,7 +112,7 @@ class ManagementFacts:
         catalog = app.models.router.catalog
         route = catalog.routes[ModelTask.CHAT_AGENT]
         head = route.profile_id
-        current = f"{head}（{catalog.profiles[head].model}）"
+        current = f"{head}（{catalog.public_model(head)}）"
         since = datetime.now(UTC) - timedelta(days=1)
         async with app.database.read_session() as reader:
             pending = await app.runtime_config.pending_restart_entries(session=reader)
@@ -229,12 +229,15 @@ class ManagementFacts:
             "向量检索已配置",
             "开启语义检索并配置向量模型",
         )
-        feature(
-            "画图",
-            any(c.api_key for c in drawing),
-            "已配置画图连接",
-            "添加能画图的 API 密钥，订阅不支持画图",
-        )
+        if drawing and not drawing[0].api_key:
+            lines.append("△ 画图：已指定未填写密钥的连接，是否可用取决于服务商")
+        else:
+            feature(
+                "画图",
+                bool(drawing),
+                "已配置画图连接",
+                "添加能画图的 API 密钥，订阅不支持画图",
+            )
         feature(
             "联网搜索",
             app.settings.web_configured,

@@ -15,6 +15,16 @@
 
 供应商先按默认地址认，再按 `provider` 名称认。认不出的 OpenAI 风格中转和 Vertex 一类 Gemini 协议的地址只在写了路由时使用，只发各家通用的字段。没有 Vertex 的 OAuth 登录，只能用它的 API key 入口和支持该入口的模型。
 
+## 聊天里管理画图
+
+管理工具和 `/ai admin` 共用命令和权限。`model image` 与 `model show` 中的 `image_generation` 读取同一个 [image_status](../../src/yuki/services/commands/model_images.py)。所有人可查，不向供应商发请求。`mode` 区分自动和显式路由，`profile`、`model` 表示不带参考图时当前会先请求的配置和型号。显式路由的 `chain` 保留首选、备用的配置顺序。自动选择只列首选，其他连接没有自动重试资格。改图型号不同时列 `edit_model`。配置使用环境变量提供型号时只显示 `env`。
+
+连接状态 `configured` 表示有 API 密钥，未验证上游是否授权该型号。`without_key` 表示显式选择了没有声明密钥的连接，允许向这种端点发请求。`missing_key` 表示声明的密钥缺失，`subscription` 表示订阅连接，这两种连接不参与请求。全部不可用时说明原因。
+
+超级管理员用 `model add <新配置名> <现有 API 配置名> <模型 ID> image_generation` 创建独立画图配置，保留原连接，使用画图超时，不继承聊天能力和搜索设置。用 `model route image_generation <配置名> [备用配置名…]` 指定顺序，`model edit <配置名> model <模型 ID>` 改型号，`model route image_generation auto` 移除路由和备用顺序。
+
+聊天在一轮内保留原模型。新的 `draw` 读取当时生效的画图配置，所以同一轮里改完就能画。已经开始的请求持有原来的连接和备用顺序。重放按原执行记录读取结果。见[聊天与画图联调](../../tests/integration/test_yuki_image_model_e2e.py)，测试证据保存在 `test-results/draw-e2e/chat-image-*.json`。
+
 ## 各供应商的差别
 
 差别全部写在[供应商预设](../../src/yuki/model_runtime/provider_presets.py)的 `ImageDefaults`：默认模型、改图路径、参考图字段和张数、画面比例的写法、可选格式、固定字段。只发该供应商文档写明的字段。只有默认模型才支持的字段放在 `model_fields`，换模型时不发。

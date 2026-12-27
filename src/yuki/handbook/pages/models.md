@@ -1,8 +1,8 @@
 ---
 name: models
 kind: feature
-summary: 模型：换主模型、加备用模型、换密钥，支持哪些服务商，不同用途怎么分开。
-keywords: 模型, 换模型, 用什么模型, api key, 密钥, 供应商, 备用模型, 切换模型, deepseek, gemini, claude, openai, gpt, 千问, 本地模型, ollama, model, fallback, global.llm_concurrency, API key 填哪里, 换成另一个模型
+summary: 查可用模型列表、用已有连接新增模型、调整思考档位、切换主模型和备用模型。
+keywords: 模型, 模型列表, 新增模型, 模型 ID, 已有连接, 编辑模型, 删除模型, 思考档位, 思考程度, 推理强度, 关闭思考, effort, 换模型, 用什么模型, api key, 密钥, 供应商, 备用模型, 切换模型, deepseek, gemini, claude, openai, gpt, 千问, 本地模型, ollama, model, fallback, global.llm_concurrency, API key 填哪里, 换成另一个模型
 ---
 ## 做什么
 
@@ -12,10 +12,30 @@ keywords: 模型, 换模型, 用什么模型, api key, 密钥, 供应商, 备用
 
 ## 怎么说
 
-- “你现在用什么模型？备用是哪些？”谁都能用 `/ai admin model show` 看各用途和备用顺序，用 `/ai admin model list` 看可选配置。
+- “你现在用什么模型？思考开了几档？”用 `/ai admin model show` 看各用途和备用顺序，用 `/ai admin model list` 看已有配置。两条命令都列出思考开关和档位，来自环境变量的值不显示。
 - “换成另一个模型。”超级管理员直接说，她来换。
 - 加新的服务商和密钥：在 Yuki Desktop 的模型设置里填，聊天里不能填密钥。
 - 看用量，见[用量](usage.md)。
+
+## 怎么调整模型思考档位
+
+API 和 [ChatGPT 订阅](chatgpt-plan.md) 用同一套命令。省略配置名时改聊天主模型。多个用途共用一个配置时都会受影响。
+
+- “把主模型的思考程度调高。”发 `/ai admin model effort high`。也能点名某个配置，例如 `/ai admin model effort fast low`。
+- 可选 none、minimal、low、medium、high、xhigh、max。每个型号支持的档位不同。model list 中 env 表示由环境变量提供，设定档位后改用你填的值。
+- 查看模型列表中的思考控制方式。effort 按档位，switch 只发开关，builtin 由上游控制。budget 按推理 token 数控制，用 `/ai admin model edit fast thinking_budget_tokens 8192` 改预算，改档位不会折算成预算。
+- `/ai admin model thinking [配置名] off` 让 Yuki 省略思考参数，实际是否思考由服务商决定。关闭时调档只保存选择，用 `/ai admin model thinking [配置名] on` 重新开启。模型支持时，开启后用 `/ai admin model effort [配置名] none` 明确请求不思考。
+
+## 怎么用已有连接新增模型
+
+配置名是 Yuki 里给一组设置起的名字，模型 ID 是服务商给的型号。例如已有配置名叫 main，想再加一个叫 fast 的配置。
+
+1. `/ai admin model discover main [页码]` 查这条连接的模型列表。服务商列出来的型号还要试连才能知道能否使用。查不到列表时也可以自己填模型 ID。
+2. `/ai admin model add fast main <模型ID>` 沿用 main 的 API 连接或订阅及参数。新配置不会自动接管聊天。想让同一型号用两个思考档位，填相同的模型 ID，再单独调整 fast。
+3. `/ai admin model edit fast model <模型ID>` 修改型号。改的是当前聊天主模型或备用模型时，保存前会带工具试连，可能收费，失败就不改。调温度可用 `/ai admin model edit fast default_temperature 0.7`，其他可改参数见 `/ai admin help model edit`。
+4. 用 `/ai admin model test fast` 试连，或直接用 `/ai admin model use fast` 试连并切换。
+
+新增、编辑、调档或改开关后，可按回执用 `/ai admin undo` 撤回。删除配置前先从各用途、备用和搜索连接中移除，再发 `/ai admin model delete <配置名>`，核对后另发确认消息。配置有变化时要重新确认。删除不可撤回，密钥和订阅登录会保留。
 
 ## 在聊天里换
 
@@ -28,7 +48,8 @@ keywords: 模型, 换模型, 用什么模型, api key, 密钥, 供应商, 备用
 
 ## 其他用途和订阅
 
-- `/ai admin model route memory_dream <模型配置名> [备用配置名…]` 只改夜间整理，不发测试请求。也能改自省、插件会话和画图，用途名称见上面的查询结果。`/ai admin model route image_generation auto` 恢复自动选择画图连接。
+- `/ai admin model route memory_dream <模型配置名> [备用配置名…]` 只改夜间整理，不发测试请求。也能改自省和插件会话，用途名称见上面的查询结果。
+- 用 `/ai admin model image` 查看当前画图连接和备用顺序。`/ai admin model add paint <已有API配置名> <模型ID> image_generation` 建立有独立超时的画图配置，只能用 API。用 `/ai admin model route image_generation paint` 选中它，或用 `/ai admin model route image_generation auto` 恢复自动选择。
 - `/ai admin model route search <模型配置名>` 给当前聊天模型选择联网搜索连接，写 auto 恢复自动选择。
 - `/ai admin model route embedding <模型名>` 修改已启用的向量连接使用的模型。看图和语音识别分别用 vision 和 asr，地址和密钥保持原样。重启后生效。
 - `/ai admin model plan` 查看订阅的本周用量估算和上限。管理员私聊时还会看到账户名，可用 `/ai admin model limit <账户> <额度>` 修改上限，写 none 取消上限。
@@ -47,7 +68,7 @@ keywords: 模型, 换模型, 用什么模型, api key, 密钥, 供应商, 备用
 
 ## 谁能用
 
-所有人都能查当前模型、备用顺序和用量。切换、试连和改配置只限超级管理员。
+所有人都能查已配置的模型、思考设置、备用顺序和用量。向服务商查型号、切换、试连和改配置只限超级管理员。
 
 ## 限制
 

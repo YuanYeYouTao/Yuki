@@ -368,7 +368,13 @@ class ConfigFileService:
             result["error_category"] = "validation_error"
         return result
 
-    async def save(self, expected_revision: int, spec: Mapping[str, Any]) -> int:  # noqa: C901, PLR0912
+    async def save(  # noqa: C901, PLR0912
+        self,
+        expected_revision: int,
+        spec: Mapping[str, Any],
+        *,
+        clone_headers: tuple[str, str] | None = None,
+    ) -> int:
         async with self._lock:
             path = self._settings.model_profiles_file.absolute()
             original = await asyncio.to_thread(_read, path)
@@ -449,7 +455,12 @@ class ConfigFileService:
                 for name, profile in profiles.items():
                     if not isinstance(profile, dict) or "headers" in profile:
                         raise ValueError("headers must stay server-side")
-                    previous = old_profiles.get(name, {})
+                    # A new model on the same saved connection also needs its private headers.
+                    # The chat operation chooses the source, never an incoming config document.
+                    source = (
+                        clone_headers[0] if clone_headers and name == clone_headers[1] else name
+                    )
+                    previous = old_profiles.get(source, {})
                     if not isinstance(previous, dict):
                         raise ValueError("invalid previous profile")
                     if "headers" in previous:

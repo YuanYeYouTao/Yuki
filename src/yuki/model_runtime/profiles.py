@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, model_validator
 
 from yuki.model_runtime.connections import (
     ASRConnection,
@@ -86,6 +86,21 @@ class ModelProfileCatalog(BaseModel):
     vision: VisionConnection | None = None
     asr: ASRConnection | None = None
     search: SearchConnection | None = None
+
+    # Keep field provenance with the loaded catalog. Disk may already hold a later revision.
+    _environment_fields: dict[str, frozenset[str]] = PrivateAttr(default_factory=dict)
+
+    def public_model(self, name: str) -> str:
+        return (
+            "env"
+            if "model" in self._environment_fields.get(name, ())
+            else self.profiles[name].model
+        )
+
+    def public_effort(self, name: str) -> str | None:
+        if "reasoning_effort" in self._environment_fields.get(name, ()):
+            return "env"
+        return self.profiles[name].reasoning_effort
 
     @model_validator(mode="after")
     def _validate_routes(self) -> ModelProfileCatalog:  # noqa: C901, PLR0912
@@ -292,7 +307,7 @@ def parse_model_profile_catalog(
         unknown = set(document.fallbacks).difference(task.value for task in routes)
         if unknown:
             raise ValueError(f"fallbacks name unrouted model tasks: {', '.join(sorted(unknown))}")
-        return ModelProfileCatalog(
+        catalog = ModelProfileCatalog(
             profiles=profiles,
             routes=routes,
             oauth_accounts=document.oauth_accounts,
@@ -303,6 +318,14 @@ def parse_model_profile_catalog(
             asr=document.asr,
             search=document.search,
         )
+        catalog._environment_fields = {
+            name: frozenset(
+                field for field in ("model", "reasoning_effort") if f"{field}_env" in profile
+            )
+            for name, profile in document.profiles.items()
+            if "model_env" in profile or "reasoning_effort_env" in profile
+        }
+        return catalog
     except ModelRuntimeConfigurationError:
         raise
     except (OSError, tomllib.TOMLDecodeError, ValidationError, KeyError, ValueError) as exc:

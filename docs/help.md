@@ -2,7 +2,7 @@
 
 她会做什么、怎么跟她说、谁能用、每个 `/ai` 命令，都写在随包发布的[功能手册](../src/yuki/handbook/pages/)里，一个功能一页，Yuki 自己查的也是这一份。先看[命令一览](../src/yuki/handbook/pages/commands.md)和[设置](../src/yuki/handbook/pages/settings.md)，想知道她怎样运转看[整体组成](../src/yuki/handbook/pages/arch-overview.md)。本页只写部署者在服务器上要做的事。
 
-本页跟随 Yuki **4.2.0**，当前源码 Alembic head 为 `0184`，Plugin API 为 `9.0`。
+本页跟随 Yuki **4.2.0**，当前源码 Alembic head 为 `0185`，Plugin API 为 `9.0`。
 人物、账号、空间与会话的关系见[当前架构](architecture/canonical-runtime.md)，
 版本迁移见 [4.2 升级指南](upgrade-4.2.0.md)。
 
@@ -67,11 +67,13 @@ API Base URL、模型与任务路由，通过 `yuki admin model apply` 保存。
 新增密钥使用 `yuki admin model secret set`，密钥进入服务器私有文件，不回显。
 连接配置与命令见[管理 API](architecture/admin-api.md)。
 
-用 ChatGPT 订阅代替 API Key 见[手册的 ChatGPT 订阅](../src/yuki/handbook/pages/chatgpt-plan.md)。没有 Desktop 时登录后要自己改模型文件，
+已有连接后，超级管理员可以直接让 Yuki 在聊天里添加型号、调节思考程度或指定画图模型。用 `/ai admin help model` 查看命令，例子见[模型手册](../src/yuki/handbook/pages/models.md)。
+
+用 ChatGPT 订阅代替 API Key 见[手册的 ChatGPT 订阅](../src/yuki/handbook/pages/chatgpt-plan.md)。没有 Desktop 且还没有订阅配置时，登录后用管理命令行配置首个模型，
 字段见[ChatGPT 订阅连接](architecture/model-providers.md#chatgpt-订阅连接)。
 
 画图不用另外配置：已有的 key 属于 OpenAI、Gemini、通义千问、智谱、火山方舟、MiniMax、OpenRouter、硅基流动或 xAI 时就能画，
-所有能和 Yuki 说话的人都可以用，按张向那家供应商付费。想指定模型或备用供应商，在模型文件里写 `image_generation` 路由，
+所有能和 Yuki 说话的人都可以用，按张向那家供应商付费。想指定模型或备用供应商，用 `/ai admin model route image_generation <配置名> [备用配置名…]`，
 Azure 必须这样写；ChatGPT 订阅不能画图。见[画图](architecture/drawing.md)。
 
 语义观察不是聊天模型。`yuki admin model show` 会列出 `jev`、`tencent_jev`、`aliyun_decision` 和 `custom`。用 `yuki admin model semantic use` 选定一条连接；需要新钥匙时加 `--from-env`，连接和钥匙同一次保存。没有语义段时仍使用 `SEMANTIC_PARTICIPATION_API_KEY` 和 `SEMANTIC_PARTICIPATION_MODEL`。省略该段的模型保存会留下原段，提交空段才回到这两个环境变量。模型名和地址按所填的保存，程序不另设版本。保存不请求供应商。

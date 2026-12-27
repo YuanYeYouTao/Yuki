@@ -499,6 +499,10 @@ class ChangeCommands:
                     f"config rollback {state['change']['change_id']}", caller
                 )
             )
+        if row.operation == CommandOperation.MODEL_PROFILE:
+            if not caller.superuser:
+                raise others_refused()
+            return render_result(await self.commands.models.undo_profile(caller, row.id, state))
         if row.operation == CommandOperation.MODEL_ROUTE and "before" in change:
             return await self._undo_route(caller, row, state)
         reverse = await self._inverse(caller, row, state) if isinstance(state, dict) else ""

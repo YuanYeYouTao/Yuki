@@ -96,12 +96,86 @@ CONFIG = Family(
     ("设置", "参数", "开关", "调整"),
 )
 
+MODEL_PARAMETERS = (
+    "model",
+    "reasoning_effort",
+    "thinking_enabled",
+    "thinking_budget_tokens",
+    "default_temperature",
+    "default_max_output_tokens",
+    "max_output_tokens_limit",
+    "max_input_tokens",
+    "context_window_tokens",
+    "timeout_seconds",
+    "connect_timeout_seconds",
+    "max_retries",
+)
+
 MODEL = Family(
     "model",
-    "聊天模型：当前模型、切换、备用顺序、试连、用量",
+    "模型：配置、思考档位、切换、备用、试连、用量",
     (
-        Command("show", "主模型、各用途、备用顺序和已配置的连接", who="everyone"),
-        Command("list", "已配置的模型、协议和能力", who="everyone"),
+        Command("show", "主模型、各用途、备用顺序和思考设置", who="everyone"),
+        Command("list", "已有配置、协议、思考开关和档位", who="everyone"),
+        Command(
+            "discover",
+            "查询已有连接上可用的模型 ID",
+            "<模型配置名> [页码]",
+            "deepseek_flash",
+            "按当前 API 或订阅查询，服务商列出不代表可调用。用 model add 添加配置。",
+        ),
+        Command(
+            "effort",
+            "调整思考程度",
+            "[模型配置名] <档位>",
+            "high",
+            "默认改聊天主模型。档位有 none、minimal、low、medium、high、xhigh、max。"
+            "服务商支持的档位各异，部分协议只用预算或开关。思考已关时仅保存档位。",
+            changes=True,
+        ),
+        Command(
+            "thinking",
+            "打开或关闭思考请求",
+            "[模型配置名] on|off",
+            "main off",
+            "默认改聊天主模型。off 保留档位，省略思考参数，由上游决定行为。"
+            "要显式请求不思考，用 on 和 effort none。",
+            changes=True,
+        ),
+        Command(
+            "add",
+            "沿用已有 API 连接或订阅新增模型配置",
+            "<新配置名> <已有配置名> <模型ID> [image_generation]",
+            "fast main new-model",
+            "沿用连接和参数，不改当前用途。用 model test 试连或 model use 切换。"
+            "末尾加 image_generation 建专用画图配置，再用 model route image_generation <配置名>。"
+            "新服务商和密钥在桌面端配置。",
+            changes=True,
+        ),
+        Command(
+            "edit",
+            "修改一个模型配置的参数",
+            "<模型配置名> <参数> <值>",
+            "main default_temperature 0.7",
+            f"支持{'、'.join(MODEL_PARAMETERS)}。"
+            "修改聊天主模型或备用的模型 ID 会带工具试连，失败不保存。",
+            changes=True,
+        ),
+        Command(
+            "delete",
+            "删除未被引用的模型配置",
+            "<模型配置名>",
+            "unused",
+            "先从用途、备用和搜索连接中移除。确认后无法撤回，不删除密钥或退出订阅。",
+            changes=True,
+            irreversible=True,
+        ),
+        Command(
+            "image",
+            "查看画图模型、选择方式和备用顺序",
+            details="用 model route image_generation <配置名> [备用…] 指定或用 auto 恢复自动。",
+            who="everyone",
+        ),
         Command("plan", "ChatGPT 订阅的本周估算和上限", who="everyone"),
         Command(
             "limit",
@@ -144,7 +218,7 @@ MODEL = Family(
         Command("rollback", "撤回上一次切换，不请求模型", changes=True),
         Command("test", "带工具真实请求一次，不改任何东西", "<模型配置名>", "deepseek_flash"),
     ),
-    ("模型", "换模型", "主模型", "兜底", "备用"),
+    ("模型", "换模型", "主模型", "兜底", "备用", "思考程度", "推理强度", "LLM"),
 )
 
 PLUGIN = Family(

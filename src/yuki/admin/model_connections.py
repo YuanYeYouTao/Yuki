@@ -151,13 +151,15 @@ async def test_connection(files: ConfigFileService, source: ModelTestInput) -> M
 
 
 async def check_chat_profile(
-    files: ConfigFileService, profile_id: str, tools: tuple[ChatTool, ...]
+    files: ConfigFileService, profile_id: str, tools: tuple[ChatTool, ...], model: str | None = None
 ) -> None:
     """One real request shaped like a chat turn of a saved profile, tools included.
 
     The short check above cannot see a model that refuses tool declarations.
     """
     profile, secrets = await files.model_connection(profile_id)
+    if model is not None:
+        profile = profile.model_copy(update={"model": model})
     pool = ModelClientPool(secret_overrides=secrets, accounts=files.oauth_accounts)
     try:
         await pool.get(profile.model_copy(update={"max_retries": 0})).complete(

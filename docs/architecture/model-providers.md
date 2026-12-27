@@ -224,7 +224,7 @@ Profile 的默认 effort 为 medium；全局 LLM_REASONING_EFFORT 只作显式�
 供应商名称选择现有参数预设，明确的 protocol 选择适配器；自定义名称沿同一协议并保留其续跑归属。
 `thinking` 可用 `send_reasoning_effort=true` 表明该型号同时支持 effort。
 `builtin` 只适用于已经验证、始终思考且不接受思考控制参数的模型，不能用来接入无思考模型。
-没有 effort 控制的 `thinking` / `builtin` 方言拒绝高于 low 的请求，不静默降低要求。
+没有 effort 控制的 `thinking` / `builtin` 方言不发送档位。聊天管理显示适配器使用的思考控制方式，`model edit <配置名> thinking_budget_tokens <数量>` 只改当前预算接口的值，保留其余协议选项。
 显式 effort 原样发送，不按供应商整族抬档；实际型号不支持时如实返回上游错误。
 Groq 的其他型号可显式设置 `reasoning_format="parsed"`；此时不发送 include_reasoning，
 两种字段不混用，不按模型名猜测方言。
@@ -355,8 +355,9 @@ Profile 的输入、缓存输入和输出分别乘以 `credit_rates`，从本周
 - 周是固定的本地周，不是滚动七天：滚动窗口会让用量一点点回到上限以下，同一会话会来回换模型。
 - 达到上限后只拦新链：链首记为 `skipped_usage_limit`，直接试备用；已经在订阅上跑的链继续跑完，
   因此实际用量会略微超过上限。没有备用时直接报错，不发请求，诊断带 `resets_at`。
-- 每条新链只查一次，走 `(profile_id, created_at)` 索引，重启不清零。改上限或费率立即生效，不改变 Profile revision。
-- 上游没报告用量的调用单独计数，不当作零。被取消的调用没有记录，不在其中。
+- 每条新链只查一次。新请求把当时的本地订阅别名和估算 credits 随用量一起保存，按 `(plan_account, created_at)` 查询。API 请求的账户为空串。改上限或费率对后续请求立即生效，不改变 Profile revision。更换型号、同名配置换账户或删除配置不重新计价。
+- 0185 之前的行缺少账户和当时的费率，保留 NULL，不补造归属。仍按当前同名 Profile 和费率用 `(profile_id, created_at)` 估算，改删配置可能影响这部分过渡期用量。
+- 上游没报告用量的调用单独计数。未设周上限的账户可使用未知费率的型号，已报告用量但缺少费率的记录保留 token 数，无法折算 credits，不算作未报告用量。被取消的调用没有记录。
 - Desktop 的「ChatGPT 订阅」与 `yuki admin model oauth status` 显示登录状态、本周用量、上限与重置时间。
 
 ## 私有状态与恢复

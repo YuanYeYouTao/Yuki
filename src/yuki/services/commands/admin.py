@@ -92,6 +92,7 @@ class AdminChatCommands:
         }
         # What an irreversible command would touch, told before anybody confirms it.
         self.impacts: dict[str, Handler] = {
+            "model": models.delete_impact,
             "person": identity.person_impact,
             "binding": identity.binding_impact,
             "presence": identity.presence_impact,

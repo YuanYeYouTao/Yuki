@@ -469,3 +469,106 @@ async def test_waiting_work_keeps_its_model_order(database, tmp_path, case, capl
         await scene.say("接下来呢")
         assert scene.chats[-1]["model"] == "second-model"
         RESULTS[f"S17_S18_{case}"] = {"work": order, "new_chat": "second-model"}
+
+
+@pytest.mark.parametrize("target", ["main", "second"])
+async def test_editing_a_live_chat_model_probes_candidate_before_save(scene, target):
+    """An in-place ID edit must not bypass the chat route check, even for a fallback."""
+    await scene.admin("model fallback second")
+    scene.probes.clear()
+    before = scene.profiles.read_bytes()
+    scene.models["broken"] = lambda _: refusal(400, "tools are not supported")
+    (failed,) = await scene.say("换成不可用型号", [f"model edit {target} model broken"])
+    assert failed["error"] == "model_test_failed"
+    assert scene.profiles.read_bytes() == before
+
+    (saved,) = await scene.say("换个可用型号", [f"model edit {target} model available"])
+    assert saved["change"]["to"] == "available"
+    assert _routing(scene) == ("main", ["second"])
+    assert [p["model"] for p in scene.probes] == ["broken", "available"]
+    assert all(p["tools"] == scene.chats[0]["tools"] for p in scene.probes)
+    assert "available" in await scene.admin("model show")
+    await scene.admin("undo")
+    assert "available" not in await scene.admin("model list")
+    assert len(scene.probes) == 2
+    RESULTS[f"edit_{target}"] = {"attempts": ["rejected", "accepted"], "undo_without_probe": True}
+
+
+async def test_profile_receipt_replay_and_undo_keep_the_original_target(scene, monkeypatch):
+    """Replaying add returns its receipt. A stale undo cannot erase a later profile edit."""
+    from yuki.capabilities.invocation import current_invocation
+
+    management = scene.app.command_service.management
+    execute = management.execute
+    calls = []
+
+    async def recorded(name, arguments, runtime):
+        calls.append((name, arguments, runtime, current_invocation.get()))
+        return await execute(name, arguments, runtime)
+
+    monkeypatch.setattr(management, "execute", recorded)
+    (created,) = await scene.say("先加模型", ["model add extra second new-model"])
+    assert created["success"]
+    row = next(
+        row for row in await scene.audits() if row.target_id == "model_profiles" and row.success
+    )
+    name, arguments, runtime, context = calls[0]
+    token = current_invocation.set(context)
+    try:
+        replayed = await execute(name, arguments, runtime)
+    finally:
+        current_invocation.reset(token)
+    assert str(created["revision"]) in str(replayed)
+    assert [r.id for r in await scene.audits() if r.target_id == row.target_id and r.success] == [
+        row.id
+    ]
+    assert [r.audit_id for r in await scene.receipts() if r.status == "succeeded"] == [row.id]
+    await scene.admin("model edit extra default_temperature 0.4")
+    (stale,) = await scene.say("撤回之前新增", [f"undo {row.id}"])
+    assert stale["error"] == "version_conflict"
+    saved = tomllib.loads(scene.profiles.read_text())
+    assert saved["profiles"]["extra"]["default_temperature"] == 0.4
+    await scene.admin("undo")
+    assert (
+        tomllib.loads(scene.profiles.read_text())["profiles"]["extra"]["default_temperature"] == 0.7
+    )
+    await scene.admin("model add spare second another")
+    await scene.admin("undo")
+    assert "spare" not in tomllib.loads(scene.profiles.read_text())["profiles"]
+    RESULTS["profile_replay"] = {"writes": 1, "stale_undo": stale["error"], "undo_add": True}
+
+
+async def test_undo_restores_environment_indirection_without_rendering_it(
+    database, tmp_path, monkeypatch
+):
+    """A missing field is distinct from a literal default and an environment reference."""
+    monkeypatch.setenv("SYNTHETIC_PRIVATE_LEVEL", "xhigh")
+    extra = 'reasoning_effort_env = "SYNTHETIC_PRIVATE_LEVEL"\n'
+    async with ManageScene(database, tmp_path, extra=extra) as scene:
+        await scene.admin("model effort low")
+        assert "reasoning_effort_env" not in scene.profiles.read_text()
+        answer = await scene.admin("undo")
+        assert "SYNTHETIC_PRIVATE_LEVEL" not in answer and "xhigh" not in answer
+        current = tomllib.loads(scene.profiles.read_text())["profiles"]["main"]
+        assert current["reasoning_effort_env"] == "SYNTHETIC_PRIVATE_LEVEL"
+        assert "reasoning_effort" not in current
+        await scene.say("再来")
+        assert scene.chats[-1]["reasoning_effort"] == "xhigh"
+        RESULTS["undo_env"] = {"source_restored": True}
+
+
+async def test_model_environment_marker_is_not_a_model_identity(database, tmp_path, monkeypatch):
+    """An ID matching the public source marker still needs the real chat probe."""
+    monkeypatch.setenv("PRIVATE_CHAT_MODEL", "sensitive-name")
+    extra = 'model_env = "PRIVATE_CHAT_MODEL"\n'
+    async with ManageScene(database, tmp_path, extra=extra) as scene:
+        before = scene.profiles.read_bytes()
+        assert "sensitive-name" not in await scene.admin("model show")
+        scene.models["env"] = lambda _: refusal(400, "tools are not supported")
+        (failed,) = await scene.say("改型号", ["model edit main model env"])
+        assert failed["error"] == "model_test_failed"
+        assert scene.probes[-1]["model"] == "env"
+        assert scene.profiles.read_bytes() == before
+        await scene.admin("model effort high")
+        assert "main reasoning_effort" in await scene.admin("changes model")
+        RESULTS["model_env"] = {"redacted": True, "candidate_rejected": True}

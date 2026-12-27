@@ -108,6 +108,11 @@ class CreditRates(_FrozenModel):
     cached_input: float = Field(ge=0)
     output: float = Field(ge=0)
 
+    def estimate(self, prompt: int, cached: int, output: int) -> float:
+        return (
+            (prompt - cached) * self.input + cached * self.cached_input + output * self.output
+        ) / 1_000_000
+
 
 class OAuthAccount(_FrozenModel):
     """Usage policy of one ChatGPT plan account; its tokens live in the account file.
