@@ -537,7 +537,7 @@ def build_model_profiles(
     document = tomllib.loads("\n".join(lines))
     for name, connection in (("embedding", facts.embedding), ("asr", facts.asr)):
         if connection is not None:
-            document[name] = connection.model_dump(mode="json")
+            document[name] = connection.model_dump(mode="json", exclude_none=True)
     return tomlkit.dumps(
         normalize_model_search_document(
             document,
