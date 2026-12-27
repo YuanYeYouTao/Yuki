@@ -19,6 +19,10 @@ source 与 visibility 分别核验；原事件、工具回执及执行身份始�
 不加载已有 SELF facts、旧 Episode 或 pending candidate，也不承担旧事实维护。
 长期的习惯、偏好和事实由 Dream 每晚[从这些经历沉淀](memory-v2.md#从经历沉淀)，去重、合并、重组和冲突整理也由 Dream 处理。Main 可按 fact ID 纠正或失效。恢复等操作查[变更合同](memory-change.md#创建与指定事实变更)及对应管理入口。
 
+## 运行设置
+
+超级管理员用 `/ai admin config search self_reflection` 查询时段、时区、空闲等待、积压条件、单批输入、每日请求上限、输出预算、超时和工具回执保留设置。它们是全局启动设置，重启后生效。每日调用按自省时区归日，切换时区不改写已经登记的请求。
+
 ## 结构化生成
 
 `memory_self_reflection` 使用独立模型任务；结构化输出格式由当前绑定的 Profile 决定，

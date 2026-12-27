@@ -36,8 +36,6 @@ keywords: 部署设置, 环境变量, .env, 时区, 代理, 翻墙, 端口, 内�
 
 ## 其他
 
-- `MEMORY_SELF_REFLECTION_SCHEDULE_HOURS`：每天几点自省。
-- `SUBAGENT_CONCURRENCY`：同时跑几个子任务，默认 2。
 - `PLUGIN_DIRECT_COMMAND_BINDINGS`：给插件命令设短写法。
 - `SNOWLUMA_RESTART_INTERVAL_HOURS`：QQ 网关隔多久自动重启，默认 0，不重启。
 - `LOG_LEVEL`：程序日志的详细程度。

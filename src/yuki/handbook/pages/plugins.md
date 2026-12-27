@@ -2,7 +2,7 @@
 name: plugins
 kind: feature
 summary: 插件：给她加新能力，怎么安装、批准、启用、排错，以及插件命令怎么用。
-keywords: 插件, 扩展, 装插件, 加功能, 开发插件, 插件市场, 插件安全吗, 能不能放心装插件, 养鲲, 权限批准, plugin, extension, plugins.enabled, /ai plugin run
+keywords: 插件, 扩展, 装插件, 加功能, 开发插件, 插件市场, 插件安全吗, 能不能放心装插件, 养鲲, 权限批准, plugin, extension, plugins.enabled, /ai plugin run, 插件会话历史, 插件历史条数, 插件 AI 会话
 ---
 ## 做什么
 
@@ -35,6 +35,10 @@ keywords: 插件, 扩展, 装插件, 加功能, 开发插件, 插件市场, 插�
 - 插件和她在同一个程序里运行，权限批准管的是接口，不是隔离。只装你看过、信得过的代码。
 - 插件的说明文件一变，比如升级了版本，就会停下，要重新批准和启用。
 - 默认不启用插件系统。总开关是 `plugins.enabled`，目录是 `plugins.directory`，都要重启生效。看全部：`/ai admin config list plugins`。
+
+## 插件会话历史
+
+插件可以有自己独立的 AI 会话。超级管理员用 `/ai admin config set plugins.ai_session_max_history_messages 100` 调整每次请求最多读取的历史消息条数，重启后生效。改小这个值不会删除历史。
 
 ## 开发
 

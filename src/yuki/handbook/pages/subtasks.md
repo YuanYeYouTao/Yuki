@@ -2,7 +2,7 @@
 name: subtasks
 kind: feature
 summary: 子任务：她把一件大事拆成几份，派给自己的分身同时做，再汇总。
-keywords: 子任务, 分身, 并行, 同时做, 拆任务, 分工, 后台做, subagent, start_subtask, message_task
+keywords: 子任务, 分身, 并行, 同时做, 拆任务, 分工, 后台做, subagent, start_subtask, message_task, 子任务并发, 子任务开关, 同时跑几个子任务, agent.subagent_concurrency
 ---
 ## 做什么
 
@@ -26,8 +26,13 @@ keywords: 子任务, 分身, 并行, 同时做, 拆任务, 分工, 后台做, su
 - 每个子任务都要用模型，有费用。
 - 子任务做完不会自动给你发消息，由她汇总。
 
+## 怎么调整子任务并发
+
+超级管理员可以发 `/ai admin config set agent.subagent_concurrency 4`，把她自己的子任务改成最多同时运行 4 个，默认是 2 个。模型请求的总并发还受 `global.llm_concurrency` 影响。
+
+用 `/ai admin config set agent.subagents_enabled false` 暂停派发新的子任务，改成 true 重新打开。已有任务继续处理，委派给外部编码 Agent 的工作不受影响。两项都要重启后才生效。
+
 ## 相关
 
 - 工具：`start_subtask`、`message_task`、`get_tasks`。
-- 部署时可以用 `SUBAGENTS_ENABLED` 关掉，默认开。
 - 派给你电脑上的 Codex、Claude Code，见[编码 Agent](coding-agents.md)。
