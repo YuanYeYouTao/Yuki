@@ -384,6 +384,7 @@ async def inventory(
         "shared_keys": [users for users in aliases.values() if len(users) > 1],
         "semantic": document.get("semantic_observation", {}).get("route"),
         "matches_loaded": current["matches_loaded"],
+        "missing_capabilities": current["missing_capabilities"],
         "semantic_matches_loaded": current["semantic_matches_loaded"],
         "pending_restart": current["apply_mode"] == "restart",
         "trigger": caller.actor.trigger_event_id,

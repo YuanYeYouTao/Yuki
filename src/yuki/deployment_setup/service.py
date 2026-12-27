@@ -51,7 +51,7 @@ from yuki.model_runtime.models import (
     ModelProtocol,
     ModelSearchMode,
 )
-from yuki.model_runtime.profiles import parse_model_profile_catalog
+from yuki.model_runtime.profiles import load_model_profile_catalog, parse_model_profile_catalog
 from yuki.persistence.database import Database
 from yuki.persistence.instance_lock import ApplicationAlreadyActiveError, SQLiteApplicationLock
 from yuki.plugin_host.discovery import PluginDiscovery
@@ -79,9 +79,6 @@ _FLASH_TASKS = frozenset(
         ModelTask.MEMORY_DREAM,
     }
 )
-
-
-# What a new installation assumes before its API was asked.
 
 
 class SetupValidationError(ValueError):
@@ -524,9 +521,7 @@ def build_model_profiles(
 def main_protocol(profile_path: Path, environment: Mapping[str, str]) -> str:
     if not profile_path.is_file():
         return "chat_completions"
-    catalog = parse_model_profile_catalog(
-        profile_path.read_text(encoding="utf-8"), environment=environment
-    )
+    catalog = load_model_profile_catalog(profile_path, environment=environment)
     return catalog.profiles[catalog.routes[ModelTask.CHAT_AGENT].profile_id].protocol.value
 
 
@@ -557,6 +552,7 @@ def validate_configuration(paths: SetupPaths, configuration: SetupConfiguration)
             environment=environment,
             web_mode=settings.web.mode,
             search_backend=settings.web_search_backend,
+            stored=not configuration.write_model_profiles,
         )
         if settings.web.mode is not WebMode.DISABLED:
             backend = catalog.search_backend or settings.web_search_backend

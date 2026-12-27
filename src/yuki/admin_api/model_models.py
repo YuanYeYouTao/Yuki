@@ -124,6 +124,7 @@ class _ModelBundleMetadata(BaseModel):
     revision: int
     apply_mode: Literal["hot_reload", "restart"]
     matches_loaded: bool | None
+    missing_capabilities: dict[str, list[ModelCapability]]
     semantic_matches_loaded: bool | None
     semantic_valid: bool
     semantic_providers: list[SemanticProviderPreset]

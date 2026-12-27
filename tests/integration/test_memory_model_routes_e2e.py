@@ -204,3 +204,70 @@ async def test_missing_key_cold_start_and_search_no_dispatch(database, tmp_path,
         ]
         assert recorded == [("memory", 0, False), ("spare", 1, True)]
         RESULTS["missing_key"] = recorded
+
+
+async def test_legacy_memory_routes_remain_repairable_without_silent_changes(database, tmp_path):
+    """An older deployment can have both memory tasks on a tool-less function_tool
+    profile of any name. It must still start, report and preserve the original routes,
+    and refuse both requests before HTTP. An unrelated edit may proceed, but assigning
+    another incompatible profile must fail. A normal text_json edit must restore both.
+    """
+    tasks = (REFLECT, DREAM)
+    name, other = "notebook", "archive"
+    async with ManageScene(database, tmp_path, names=("main", name, other)) as scene:
+        await scene.close()
+        old = tomllib.loads(scene.profiles.read_text())
+        for profile in (name, other):
+            old["profiles"][profile].update(structured_output_mode="function_tool", capabilities=[])
+        old["routes"].update({task.value: name for task in tasks})
+        original = tomlkit.dumps(old).encode()
+        scene.profiles.write_bytes(original)
+        await scene.start()
+        (inventory,) = await scene.say("检查现有的记忆设置", ["model inventory"])
+        missing = inventory["missing_capabilities"]
+        assert missing == {task.value: ["tools"] for task in tasks}
+        saved = inventory["saved"][f"model.{name}"]
+        assert saved["structured_output_mode"] == "function_tool" and saved["capabilities"] == []
+        for task in tasks:
+            assert inventory["routes"][task.value] == name
+            assert inventory["running"]["routes"][task.value] == [name]
+        assert scene.profiles.read_bytes() == original
+
+        before = len(scene.vendor.requests)
+        for task in tasks:
+            with pytest.raises(ValueError, match="tools"):
+                await _run(scene.app.models, task)
+        assert len(scene.vendor.requests) == before
+
+        await scene.admin("model edit main timeout_seconds 12")
+        edited = scene.profiles.read_bytes()
+        profiles = tomllib.loads(edited.decode())["profiles"]
+        assert profiles["main"]["timeout_seconds"] == 12
+        assert profiles[name] == old["profiles"][name]
+        for task in tasks:
+            await scene.admin(f"model route {task.value} {other}")
+            assert scene.profiles.read_bytes() == edited
+
+        await scene.admin(f"model edit {name} structured_output_mode text_json")
+        fixed = tomllib.loads(scene.profiles.read_text())
+        assert fixed["profiles"][name] == {
+            **old["profiles"][name],
+            "structured_output_mode": "text_json",
+        }
+        assert fixed["routes"] == old["routes"]
+        scene.models[f"{name}-model"] = _reply
+        for task in tasks:
+            await _run(scene.app.models, task)
+        requests = [(r["body"]["model"], _mode(r["body"])) for r in scene.vendor.requests[before:]]
+        assert requests == [(f"{name}-model", "text_json")] * 2
+        (repaired,) = await scene.say("再次检查记忆设置", ["model inventory"])
+        assert repaired["missing_capabilities"] == {}
+        RESULTS["legacy_memory_repair"] = {
+            "missing_before": missing,
+            "missing_after": repaired["missing_capabilities"],
+            "original": saved["structured_output_mode"],
+            "undispatched": [task.value for task in tasks],
+            "unrelated_timeout": profiles["main"]["timeout_seconds"],
+            "rejected_destination": other,
+            "repaired": dict(zip(tasks, requests, strict=True)),
+        }

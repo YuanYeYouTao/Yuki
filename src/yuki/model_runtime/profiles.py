@@ -102,6 +102,31 @@ class ModelProfileCatalog(BaseModel):
             return "env"
         return self.profiles[name].reasoning_effort
 
+    def missing_capabilities(self) -> dict[str, list[str]]:
+        return {
+            task.value: sorted(cap.value for cap in missing)
+            for task, route in self.routes.items()
+            if (
+                missing := route.required_capabilities
+                - self.profiles[route.profile_id].capabilities
+            )
+        }
+
+    def validate_changes(self, previous: ModelProfileCatalog | None = None) -> None:
+        """Reject new mismatches, while keeping unrelated edits and partial repairs possible."""
+        old = previous.missing_capabilities() if previous else {}
+        for name, missing in self.missing_capabilities().items():
+            task = ModelTask(name)
+            if (
+                previous
+                and old.get(name) == missing
+                and previous.routes[task].profile_id == self.routes[task].profile_id
+            ):
+                continue
+            raise ModelRuntimeConfigurationError(
+                f"model route {name} requires unsupported capabilities: {', '.join(missing)}"
+            )
+
     @model_validator(mode="after")
     def _validate_routes(self) -> ModelProfileCatalog:  # noqa: C901, PLR0912
         if self.search_connection is not None and self.search_connection not in self.profiles:
@@ -137,7 +162,9 @@ class ModelProfileCatalog(BaseModel):
                     f"model route {task.value} references unknown profile {route.profile_id}"
                 )
             unavailable = route.required_capabilities.difference(profile.capabilities)
-            if unavailable:
+            # A stored structured-output mismatch is local to its consumer. The
+            # router enforces the original requirement before sending a request.
+            if unavailable and task not in _MEMORY_TASKS:
                 names = ", ".join(sorted(item.value for item in unavailable))
                 raise ValueError(
                     f"model route {task.value} requires unsupported capabilities: {names}"
@@ -204,9 +231,12 @@ _DEFAULT_REQUIREMENTS: dict[ModelTask, frozenset[ModelCapability]] = {
 _RETIRED_ROUTES = frozenset({"conversation_compaction", "memory_extraction", "utility_structured"})
 
 
+_MEMORY_TASKS = frozenset({ModelTask.MEMORY_DREAM, ModelTask.MEMORY_SELF_REFLECTION})
+
+
 def route_requirements(task: ModelTask, profile: ModelProfile | None) -> frozenset[ModelCapability]:
     required = _DEFAULT_REQUIREMENTS[task]
-    if task in {ModelTask.MEMORY_DREAM, ModelTask.MEMORY_SELF_REFLECTION} and profile:
+    if task in _MEMORY_TASKS and profile:
         if profile.structured_output_mode is StructuredOutputMode.FUNCTION_TOOL:
             return frozenset({ModelCapability.TOOLS})
         if profile.structured_output_mode is StructuredOutputMode.JSON_SCHEMA:
@@ -232,7 +262,11 @@ def load_model_profile_catalog(
     except OSError as exc:
         raise ModelRuntimeConfigurationError("cannot read model profile configuration") from exc
     return parse_model_profile_catalog(
-        content, environment=environment, web_mode=web_mode, search_backend=search_backend
+        content,
+        environment=environment,
+        web_mode=web_mode,
+        search_backend=search_backend,
+        stored=True,
     )
 
 
@@ -280,8 +314,9 @@ def parse_model_profile_catalog(
     environment: Mapping[str, str] | None = None,
     web_mode: WebMode = WebMode.NATIVE,
     search_backend: str = "model",
+    stored: bool = False,
 ) -> ModelProfileCatalog:
-    """Validate the same document for startup and management, without file I/O."""
+    """Parse a stored catalog or validate a proposed one, without file I/O."""
     try:
         raw = normalize_model_profile_document(
             tomllib.loads(content),
@@ -335,6 +370,8 @@ def parse_model_profile_catalog(
             asr=document.asr,
             search=document.search,
         )
+        if not stored:
+            catalog.validate_changes()
         catalog._environment_fields = {
             name: frozenset(
                 field for field in ("model", "reasoning_effort") if f"{field}_env" in profile

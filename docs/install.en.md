@@ -81,3 +81,13 @@ Copy the [installation prompt](install-with-ai.en.md) into an AI assistant that 
 ## Upgrade
 
 Before upgrading from 4.1.0, back up your deployment and read the [4.2 upgrade guide](upgrade-4.2.0.en.md), then run the 4.2.0 installer in the existing directory. Coming from 4.0.2, also read the [4.1 upgrade guide](upgrade-4.1.0.en.md) for platform settings and the device protocol. For 3.9.0 or older, start with the [4.0 upgrade guide](upgrade-4.0.2.en.md).
+
+### Profiles created by older installers
+
+Check the saved routes and fallbacks in `webui-config/model_profiles.toml` before upgrading. Keep a backup. The installer preserves explicit settings.
+
+- From 3.5.3 through 4.2.0 the wizard could select `function_tool` for a Flash memory profile without declaring `tools`. Chat can still start. Check `missing_capabilities` in `/ai admin model inventory`. Affected memory requests fail before dispatch. If every connection in the chain supports returning JSON as text, edit that profile's `structured_output_mode` to `"text_json"`. Otherwise use connections with the actual required capabilities.
+- Earlier installers defaulted Responses to DeepSeek. New custom Responses connections default to `openai_compatible`. Change a saved `provider` only after checking the actual endpoint.
+- From 4.0.0 through 4.2.0 the wizard persisted automatic search choices. A profile's saved `search_connection` overrides the global setting. Use `/ai admin model route search auto` to clear that override on the current chat profile.
+
+Run `yuki model routes` to check the selected profiles offline. Verify self-reflection and Dream separately after startup.

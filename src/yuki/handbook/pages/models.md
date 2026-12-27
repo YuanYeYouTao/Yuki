@@ -49,6 +49,8 @@ keywords: 模型参数, 恢复模型默认值, 模型协议, 模型能力, 新�
 
 超级管理员可私聊用 `/ai admin model inventory` 查看保存和生效情况。`/ai admin model apply <JSON>` 按指定字段保存。日常直接说需求即可，Yuki 使用同一入口。可以问“哪些已经生效”。改独立连接可能让模型目录等到重启后才加载，语义接话单独看结果。已经开始的工作沿用原请求。保存成功不代表业务已验证。
 
+旧版向导创建的记忆配置有时要求调用工具，却没声明工具能力。可以请 Yuki 检查自省和 Dream 缺少哪些能力。若主备都支持用普通文本返回 JSON，可按实际配置名使用 `/ai admin model edit nightly structured_output_mode text_json`。也可以换用已具备所需能力的配置。修复前对应记忆请求会在发送前报错，其他用途可以继续运行。
+
 ## 怎么新增供应商
 
 超级管理员私聊用 `/ai admin model provider` 看供应商预设。服务器已有预设密钥时，用 `/ai admin model provider fast openai <模型ID>` 建配置，沿用预设地址和默认密钥名。首次接入可以在下面的私聊命令中同时填写密钥。使用自己的兼容接口时，用 `/ai admin model provider local custom <模型ID> chat_completions <接口地址>`，地址里不能放认证信息。这条连接初始不带密钥。需要认证时可以私聊填入。新连接按需要声明能力，新增不切换聊天。
