@@ -34,7 +34,7 @@ keywords: 独立识图连接, 独立看图服务, 停用识图, model connection
 
 超级管理员用 `/ai admin model connection` 看已保存的独立连接。从已有 API 配置创建时沿用它的地址和密钥。修改后要重启。主模型能否直接看图仍由主模型决定。
 
-要求她把[主会话以外的用途](models.md)换到新供应商时，独立识图需要兼容的 Chat Completions 接口并通过看图试连。已停用的连接保持停用。
+需要更换独立识图时，明确告诉她要改哪条连接，确认服务提供兼容的 Chat Completions 接口。只添加供应商会保留已有设置。
 
 想给独立识图换密钥，超级管理员本人私聊发 `/ai secret connection vision <密钥>`，请及时撤回平台原消息。
 

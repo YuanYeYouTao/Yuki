@@ -5,13 +5,19 @@ from uuid import uuid4
 
 from yuki.admin.operations.models import ModelOperations
 from yuki.model_runtime.connections import CONNECTION_MODELS
+from yuki.model_runtime.models import ModelProtocol
 from yuki.services.commands.family import CommandRefused, UsageProblem
-from yuki.services.commands.model_settings import api_provider, check_base_url
+from yuki.services.commands.model_settings import api_provider, check_base_url, custom_endpoint
 from yuki.services.commands.results import Caller
 
+_PROVIDER_GUIDE = (
+    "手动预设用 /ai secret provider <新配置名> <供应商> <型号> <密钥>。"
+    "自定义地址用 /ai secret provider <新配置名> custom <型号> <协议> <地址> <密钥>。"
+    "协议可选 " + "、".join(ModelProtocol) + "。"
+)
 _GUIDE = (
     "超管私聊可直接提供地址、模型和密钥，普通正文进入对话和历史。model apply 只引用原文。"
-    "手动预设用 /ai secret provider <新配置名> <供应商> <型号> <密钥>。"
+    f"{_PROVIDER_GUIDE}"
     "换密钥用 /ai secret model <配置名> <密钥>、"
     "/ai secret connection <embedding|vision|asr|search> <密钥> 或 "
     "/ai secret semantic <连接名> <密钥>。新建兼容向量连接用 "
@@ -55,12 +61,10 @@ def key_status(current: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _new_embedding(document: dict[str, Any], parts: list[str]) -> str:
+def _new_embedding(document: dict[str, Any], parts: list[str]) -> None:
     if "embedding" in document:
         raise UsageProblem("已有向量连接。换密钥请用 /ai secret connection embedding <密钥>。")
-    if len(parts) != 5:
-        raise UsageProblem(_GUIDE)
-    _, url, model, dimensions, key = parts
+    _, url, model, dimensions, _ = parts
     check_base_url(url)
     document["embedding"] = {
         "base_url": url,
@@ -68,45 +72,48 @@ def _new_embedding(document: dict[str, Any], parts: list[str]) -> str:
         "dimensions": dimensions,
         "provider": "openai_compatible",
     }
-    return key
 
 
-def _submission(document: dict[str, Any], argument: str) -> tuple[str, str, str]:
-    parts = argument.split()
-    kind = parts[0].casefold()
-    if kind == "embedding":
-        value = _new_embedding(document, parts)
-        kind, name = "connection", "embedding"
-    elif kind == "provider":
-        if len(parts) != 5:
-            raise UsageProblem(_GUIDE)
-        edit = api_provider(parts[1:-1])
-        edit.apply(document)
-        kind, name, value = "model", parts[1], parts[-1]
-    elif kind in {"model", "semantic", "connection"} and len(parts) == 3:
-        name, value = parts[1:]
+def _target(action: str, parts: list[str]) -> tuple[str, str]:
+    """Identify the original command without consulting today's file or presets."""
+    if action == "embedding" and len(parts) == 5:
+        return "connection", "embedding"
+    if action == "provider" and (len(parts) == 5 or (len(parts) == 7 and parts[2] == "custom")):
+        return "model", parts[1]
+    if action == "auto" and len(parts) == 4:
+        return "model", "custom" if "://" in parts[1] else parts[1]
+    if action in {"model", "semantic", "connection"} and len(parts) == 3:
+        return action, parts[1]
+    raise UsageProblem(_GUIDE)
+
+
+def _provider(action: str, parts: list[str], name: str) -> list[str]:
+    if action == "auto":
+        _, address, model, _ = parts
+        if "://" not in address:
+            return [name, address, model]
+        protocol = None
+    elif len(parts) == 5:
+        return parts[1:-1]
     else:
-        raise UsageProblem(_GUIDE)
+        _, _, _, model, protocol, address, _ = parts
 
-    return kind, name, value
+    try:
+        protocol, root = custom_endpoint(address, model, protocol)
+    except UsageProblem as exc:
+        raise UsageProblem(exc.message + _PROVIDER_GUIDE) from None
+    return [name, "custom", model, protocol, root]
 
 
-async def save_model_key(operations: ModelOperations, caller: Caller, argument: str) -> str:
-    if not caller.superuser:
-        return "配置模型密钥只限超级管理员本人私聊。"
-    current = await operations.files.read()
-    if not current["valid"]:
-        return "当前模型配置有误，未保存。"
-    document = current["document"]
-    kind, name, value = _submission(document, argument)
+def _key_slot(document: dict[str, Any], kind: str, name: str) -> str:
     targets = _targets(document)
     target = targets[kind].get(name)
     if target is None:
-        return "没有这项配置。请先用 /ai admin model keys 查看可选名称。"
+        raise UsageProblem("没有这项配置。请先用 /ai admin model keys 查看可选名称。")
     if target.get("oauth_account"):
-        return "订阅配置使用已登录账户，未保存密钥。"
+        raise UsageProblem("订阅配置使用已登录账户，未保存密钥。")
     field = _field(kind, name)
-    alias = target.get(field, "")
+    alias: str = target.get(field, "")
     # A clone can share its parent's alias. Only rotate a private, exclusive slot in place.
     references = sum(
         item.get(_field(group, label)) == alias
@@ -115,25 +122,33 @@ async def save_model_key(operations: ModelOperations, caller: Caller, argument: 
     )
     if not alias.startswith("YUKI_PRIVATE_") or references > 1:
         alias = target[field] = "YUKI_PRIVATE_" + uuid4().hex.upper()
-
-    return await save_model_bundle(
-        operations, caller, current, api_keys={alias: value}, kind=kind, name=name
-    )
+    return alias
 
 
-async def save_model_bundle(
-    operations: ModelOperations,
-    caller: Caller,
-    current: dict[str, Any],
-    *,
-    api_keys: dict[str, str] | None = None,
-    kind: str,
-    name: str,
-    summary: str = "密钥",
-) -> str:
-    """Commit the credential and profile together, excluding the key from receipts."""
+async def save_model_key(operations: ModelOperations, caller: Caller, argument: str) -> str:
+    if not caller.superuser:
+        return "配置模型密钥只限超级管理员本人私聊。"
+    parts = argument.split()
+    action = parts[0].casefold()
+    kind, name = _target(action, parts)
+    spec: dict[str, Any] = {}
 
     async def revision() -> int:
+        current = await operations.files.read()
+        if not current["valid"]:
+            raise UsageProblem("当前模型配置有误，未保存。")
+        document = current["document"]
+        if action == "embedding":
+            _new_embedding(document, parts)
+        elif action in {"provider", "auto"}:
+            params = _provider(action, parts, name)
+            try:
+                edit = api_provider(params)
+            except UsageProblem:
+                raise UsageProblem(_PROVIDER_GUIDE) from None
+            edit.apply(document)
+        alias = _key_slot(document, kind, name)
+        spec.update(document=document, api_keys={alias: parts[-1]})
         return int(current["revision"])
 
     command = await operations.executor.prepare_chat_command(
@@ -143,17 +158,15 @@ async def save_model_bundle(
             "action": "set_key",
             "kind": kind,
             "name": name,
-            **({"key_event_id": caller.actor.trigger_event_id} if api_keys else {}),
+            "key_event_id": caller.actor.trigger_event_id,
         },
         revision=revision,
     )
-    result = await operations.apply_models(
-        caller.person, command, {"document": current["document"], "api_keys": api_keys or {}}
-    )
+    result = await operations.apply_models(caller.person, command, spec)
     if not result.success:
         if caller.actor.call_id:
             raise CommandRefused("operation_unconfirmed", "保存结果尚未确认，请先查看操作记录。")
         return "保存结果尚未确认。请先查看 /ai admin model keys 和操作记录。"
     if result.effective_state["status"] == "saved_pending_restart":
-        return f"{summary}已保存，重启后生效。"
-    return f"{summary}已保存，配置已加载。"
+        return "密钥已保存，重启后生效。"
+    return "密钥已保存，配置已加载。"

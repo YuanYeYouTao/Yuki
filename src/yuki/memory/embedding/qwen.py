@@ -67,6 +67,7 @@ class QwenDashScopeEmbeddingProvider:
             raise ValueError("MEMORY_EMBEDDING_QUERY_INSTRUCT cannot be empty")
         if http_concurrency <= 0:
             raise ValueError("MEMORY_EMBEDDING_HTTP_CONCURRENCY must be positive")
+        base_url = base_url.rstrip("/").removesuffix(_EMBEDDING_PATH)
         identity = _endpoint_identity(base_url)
         self._url = f"{base_url.rstrip('/')}{_EMBEDDING_PATH}"
         self._api_key = api_key

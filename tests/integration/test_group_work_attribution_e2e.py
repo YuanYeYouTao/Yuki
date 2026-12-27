@@ -3,6 +3,10 @@
 Failure cases before implementation:
 * A stale direct turn dispatches Y, a quoted X changes its author, an accepted
   root is dropped, or two explicit starts cannot deliver independently.
+* A long quotation cached at ingress reappears after its target stops being a keeper
+  or is edited during group debounce. An outside-ledger snapshot must survive, the
+  short answer must still be admitted once, and a suppressed target must not contribute
+  its attachment metadata.
 * A bystander's repeated name calls take over an earlier request, disappear,
   hide its original event or cause a second delivery.
 * A photo/observer consumes another direct turn, the open group or a disabled
@@ -36,7 +40,7 @@ from tests.integration.test_turn_drop_e2e import _replies
 from tests.support.canonical_identity import ensure_person, ensure_presence, ensure_space
 from tests.support.model_profiles import write_fake_profiles
 from tests.support.social_identity_cases import social_env
-from tests.unit.test_auto_reply_merge import _wait_for_worker
+from tests.unit.test_auto_reply_merge import _hold_worker_window, _wait_for_worker
 from tests.unit.test_normalizer import group_event
 
 from yuki.adapters.onebot.normalizer import normalize_event
@@ -193,6 +197,8 @@ async def room(database, tmp_path, monkeypatch, request):
     if hasattr(env, "app"):
         assert not await env.app.lifecycle._close_entries(env.app.lifecycle._entries)
     data = dict(messages=history, tools=calls, replies=_replies(env), platform_calls=env.bot.calls)
+    if hasattr(env, "submitted_quote"):
+        data["submitted_quote"] = env.submitted_quote
     for table in (
         OrdinaryTurnAdmissionModel.__table__,
         work,
@@ -764,3 +770,57 @@ async def test_length_limit_counts_only_new_reply(room, oversized):
         assert result == "chat" and admission is not None
         submitted = scene._plain(provider.requests[0])
         assert body in submitted and quote in submitted
+
+
+@pytest.mark.parametrize("change", ["hidden", "edited", "live", "outside"])
+async def test_deferred_quote_reads_original_event_at_preparation(
+    database, room, monkeypatch, change
+):
+    provider = scene.ScriptedProvider(lambda _: "done")
+    app = await room.start(provider, opened=True, max_input_characters=24)
+    worker = app.autonomous_groups
+    release = _hold_worker_window(worker, monkeypatch)
+    original = "稿一未发布" * 14
+    revised = "稿二已确认" * 14
+    try:
+        if change != "outside":
+            first = _qq(1, 10001, original, photo=True)
+            first.time -= 2
+            assert await room.receive(first) == "ordinary_deferred"
+        assert (
+            await room.receive(_qq(2, 10002, "继续", quote=(1, 10001, original)))
+            == "ordinary_deferred"
+        )
+        quote_id = room.events[2].reply_to_event_id
+        assert quote_id == (None if change == "outside" else room.events[1].id)
+        if change in {"hidden", "edited"}:
+            async with database.immediate_session() as writer:
+                changed = (
+                    {"suppression_status": "duplicate", "utterance_fingerprint": "f" * 64}
+                    if change == "hidden"
+                    else {"content": revised}
+                )
+                await writer.execute(
+                    update(ChatEventModel).where(ChatEventModel.id == quote_id).values(**changed)
+                )
+        assert not provider.requests
+        key = next(iter(worker._states))
+    finally:
+        release.set()
+    await asyncio.wait_for(_wait_for_worker(worker, key), 10)
+    assert len(provider.requests) == 1
+    assert await app.processor.ordinary_admissions.get(room.events[2].id)
+    submitted = scene._plain(provider.requests[0])
+    room.submitted_quote = {
+        "trigger": room.events[2].id,
+        "original": quote_id,
+        "has_initial_text": original in submitted,
+        "has_edited_text": revised in submitted,
+        "has_attachment": '"source":"reply"' in submitted,
+        "has_current_body": "继续" in submitted,
+    }
+    assert "继续" in submitted
+    assert (original in submitted) == (change in {"live", "outside"})
+    assert (revised in submitted) == (change == "edited")
+    assert ('"source":"reply"' in submitted) == (change in {"live", "edited"})
+    assert ("[回复的消息]" in submitted) == (change != "hidden")

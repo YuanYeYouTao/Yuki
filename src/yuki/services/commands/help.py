@@ -5,7 +5,7 @@ SELF_HELP = """Yuki 命令：
 /ai new | compact [重点] | stop（当前会话；群内 new/compact 需要管理员资格）
 /ai link [code]（私聊配对或关联本人账号）
 /ai forgetme（另发一条消息确认后删除本人数据）
-/ai secret set|model|provider|connection|semantic|embedding（私聊，发后撤回）
+/ai secret set|model|provider|auto|connection|semantic|embedding（私聊，发后撤回）
   超管可直接私聊说服务商和用途，附上 API Key=<值>。也可用 auto <密钥>。试连可能收费。
   个人命令密钥用 set <名称> <值>。
 /ai memory list|add|update|delete|evidence|show|explain|history|conflicts|correct|invalidate|restore

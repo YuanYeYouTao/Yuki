@@ -442,7 +442,7 @@ def main_provider_for(protocol: str, provider: str | None) -> str:
     return (
         provider
         or {
-            "responses": "deepseek",
+            "responses": "openai_compatible",
             "chat_completions": "openai_compatible",
             "anthropic_messages": "anthropic",
             "gemini": "gemini",

@@ -8,6 +8,8 @@ Failure inventory before changes:
   moving from a Responses head to a Chat Completions backup across protocols.
 - A missing key blocks application startup, unrelated edits or an unauthenticated local
   model. Search dispatches without a declared key or changes to an unselected backend.
+- Memory's emit_result tool is mistaken for a chat search consumer. An unused Chat
+  Completions bridge then blocks startup even though search belongs only to Main or SDK.
 - A head with no credentials charges a physical request or never reaches its backup.
 """
 
@@ -165,6 +167,7 @@ async def test_missing_key_cold_start_and_search_no_dispatch(database, tmp_path,
         head = doc["profiles"]["memory"]
         head.update(api_key_env="UNCONFIGURED_MEMORY_KEY")
         doc["profiles"]["lookup"] = {**head, "protocol": "responses", "model": "search-model"}
+        head["search_mode"] = "bridge"
         doc["profiles"]["main"]["search_connection"] = "lookup"
         doc["search"] = {"mode": "native"}
         doc["routes"][REFLECT.value] = "memory"

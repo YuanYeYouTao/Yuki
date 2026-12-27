@@ -146,7 +146,8 @@ class JSONHTTPProvider(LLMProvider):
         """
         ...
 
-    def _path(self, request: ChatRequest) -> str:
+    @staticmethod
+    def request_path(model: str) -> str:
         return "chat/completions"
 
     async def _authorize(self, request: httpx.Request) -> None:
@@ -244,7 +245,7 @@ class JSONHTTPProvider(LLMProvider):
                 headers["x-session-id"] = request.provider_session_id
             prepared = self._client.build_request(
                 "POST",
-                self._path(request),
+                self.request_path(request.model),
                 headers=headers,
                 json=payload,
                 timeout=self._timeout,

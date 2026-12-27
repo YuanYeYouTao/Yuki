@@ -38,6 +38,8 @@ S17 a waiting Work wakes on the new route, loses its original fallback or repeat
     earlier tool after a switch and restart, or ordinary chat inherits the old route.
 S18 a removed or edited profile is resurrected from a checkpoint or the change of
     route goes unexplained when the previous provider contract is gone.
+S19 an intervening profile or key change redirects a paid test, live edit, switch or
+    later fallback probe to a different connection, or replay pays for a rejected probe.
 
 Reproduce: ``uv run pytest -q tests/integration/test_yuki_model_switch_e2e.py``.
 """
@@ -217,6 +219,75 @@ async def test_a_file_changed_during_the_check_is_kept(scene):
     assert scene.profiles.read_text(encoding="utf-8").endswith("# edited elsewhere\n")
     assert _routing(scene) == ("main", [])
     RESULTS["S5_changed_meanwhile"] = {"message": refused["message"]}
+
+
+@pytest.mark.parametrize(
+    ("command", "target", "key_only", "expected_probes"),
+    [
+        ("model test second", "second", False, []),
+        ("model test second", "second", True, []),
+        ("model use second", "second", False, []),
+        ("model fallback second third", "third", False, ["second-model"]),
+        ("model edit main model next-model", "main", False, []),
+    ],
+)
+async def test_probe_uses_the_original_bundle_revision(
+    scene, monkeypatch, command, target, key_only, expected_probes
+):
+    from yuki.capabilities.invocation import current_invocation
+
+    management = scene.app.command_service.management
+    files = management.commands.models._operations.files
+    if key_only:
+        initial = await files.read()
+        initial["document"]["profiles"][target]["api_key_env"] = "TEST_ONLY"
+        await files.save(
+            initial["revision"],
+            {"document": initial["document"], "api_keys": {"TEST_ONLY": "synthetic-a"}},
+        )
+    snapshot = await files.read()
+    original = scene.profiles.read_bytes()
+    read = files.model_connection
+    revisions = []
+
+    async def change_before_read(profile_id, *args, **kwargs):
+        if profile_id == target and not revisions:
+            spec = {"document": snapshot["document"]}
+            if key_only:
+                spec["api_keys"] = {"TEST_ONLY": "synthetic-b"}
+            else:
+                spec["document"]["profiles"][target]["model"] = "swapped-id"
+            revisions.append(await files.save(snapshot["revision"], spec))
+        return await read(profile_id, *args, **kwargs)
+
+    execute = management.execute
+    calls = []
+
+    async def recorded(name, arguments, runtime):
+        calls.append((name, arguments, runtime, current_invocation.get()))
+        return await execute(name, arguments, runtime)
+
+    monkeypatch.setattr(files, "model_connection", change_before_read)
+    monkeypatch.setattr(management, "execute", recorded)
+    (refused,) = await scene.say("检查一下模型", [command])
+    assert [p["model"] for p in scene.probes] == expected_probes
+    assert refused["error"] == "version_conflict"
+    name, arguments, runtime, context = calls[0]
+    token = current_invocation.set(context)
+    try:
+        replayed = await execute(name, arguments, runtime)
+    finally:
+        current_invocation.reset(token)
+    assert replayed.error_code == "version_conflict"
+    assert [p["model"] for p in scene.probes] == expected_probes
+    assert (await files.read())["revision"] == revisions[0] != snapshot["revision"]
+    assert (scene.profiles.read_bytes() == original) is key_only
+    assert _routing(scene) == ("main", [])
+    RESULTS[f"S19_{command}_{'key' if key_only else 'profile'}"] = {
+        "error": refused["error"],
+        "replay": replayed.error_code,
+        "probes": expected_probes,
+    }
 
 
 @pytest.mark.parametrize(

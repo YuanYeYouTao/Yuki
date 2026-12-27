@@ -24,7 +24,7 @@ keywords: 画图, 画画, 画一张, 生图, 生成图片, P 图, 改图, 修图
 
 ## 怎么打开
 
-没有指定画图模型时，Yuki 会从已配置的连接中自动选择支持画图的服务商。只说[添加供应商](models.md)会保留已指定的画图模型和备用顺序。若要求切换主会话以外的用途，Yuki 会检查新服务商的画图预设。接入时不会试画，能否生成图片还取决于服务商给这把密钥开通的权限。
+没有指定画图模型时，Yuki 会从参与自动画图的连接中选择。单独[添加供应商](models.md)会保留原来的选择和备用顺序。接入时不试画，能否出图取决于所选地址、模型和服务商给这把密钥的权限。
 
 支持 OpenAI、Azure、阿里云百炼、智谱、火山方舟、MiniMax、OpenRouter、硅基流动、xAI、Gemini 和 Vertex。只有 DeepSeek、Kimi、Groq 或 Claude 的密钥时画不了，要再加一个。
 
@@ -48,7 +48,7 @@ keywords: 画图, 画画, 画一张, 生图, 生成图片, P 图, 改图, 修图
 假设画图用的 API 配置叫 paint。超级管理员可以单独修改下面几项。
 
 - `/ai admin model edit paint model <生图型号>` 选择文生图模型。要是在聊天里也用 paint，修改这一项也会更换聊天模型。
-- `/ai admin model edit paint image_edit_model <改图型号>` 只在有参考图时使用这个型号。生图和改图共用服务商和密钥。
+- `/ai admin model edit paint image_edit_model <改图型号>` 只在有参考图时使用这个型号。生图和改图沿用同一条连接的地址和密钥，包括你指定的网关路径。
 - `/ai admin model edit paint image_aspect portrait` 默认画竖图。方图用 square，横图用 landscape。
 - `/ai admin model edit paint image_format webp` 设置默认格式，也可以填 png 或 jpeg。
 - `/ai admin model unset paint image_edit_model` 恢复原来的改图方式。用 `/ai admin model unset paint image_aspect` 清除比例，用 `/ai admin model unset paint image_format` 清除格式。
@@ -63,7 +63,7 @@ keywords: 画图, 画画, 画一张, 生图, 生成图片, P 图, 改图, 修图
 
 - 每次按张付费，次数记在[用量](usage.md)里。ChatGPT 订阅不能用来画图。
 - 画一张可能要一两分钟，她可以先做别的。
-- 断线后不知道画没画成时，不会自动重画，免得付两次钱。
+- 已经报告用量或费用，或断线后不知道画没画成时，不会自动重画，免得付两次钱。
 - 内容被服务商拒绝时，她会说明原因，不会换一家再试。
 - 有的服务商会带水印，有的不能改图。
 - 画真人要给照片，她不会凭印象猜长相。不能画动图。

@@ -10,7 +10,9 @@ yuki memory hygiene apply <fingerprint> --database-url <database-url>
 yuki memory hygiene rebuild-fts <fingerprint> --database-url <database-url>
 ```
 
-apply 和全量 FTS 重建是明确的维护动作；先查 scan，再核对原指纹和备份。不要通过清库、重置预算或重新调用模型掩盖已提交效果和历史缺链。
+执行 apply 或全量 FTS 重建前，先查 scan，再核对原指纹和备份。不要通过清库、重置预算或重新调用模型掩盖已提交效果和历史缺链。
+
+向量补排按当前部署启用的连接、模板和文本长度匹配索引指纹。回退配置会沿用原索引，即使数据库中另有更晚创建的索引。当前未启用、凭据缺失或尚未建立匹配索引时，维护命令跳过向量补排。切换索引后须重新 scan。
 
 自省和 Dream 的请求登记发生在实际 HTTP 派发前。payload 构造失败不产生请求计数，HTTP 重试逐次登记，累计请求账本不因重启重置。
 自省只从本批新事件和工具回执写经历，不加载旧事实或裁决 SELF 候选；

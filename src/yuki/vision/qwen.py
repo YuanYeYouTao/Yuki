@@ -36,7 +36,7 @@ class QwenVisionProvider:
             raise VisionConfigurationError("not_configured", "视觉服务配置不完整")
         if timeout_seconds <= 0 or global_concurrency <= 0 or max_output_tokens <= 0:
             raise ValueError("vision provider numeric settings must be positive")
-        self._base_url = base_url.rstrip("/") + "/"
+        self._base_url = base_url.rstrip("/").removesuffix("/chat/completions") + "/"
         self._api_key = api_key
         self._model = model
         self._timeout_seconds = timeout_seconds

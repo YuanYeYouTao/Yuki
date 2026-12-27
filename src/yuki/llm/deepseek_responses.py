@@ -54,7 +54,8 @@ class DeepSeekResponsesProvider(JSONHTTPProvider):
         # The Profile's wire options; ``tool_image_detail`` marks tool screenshots.
         self.options = wire_options(self.provider_name, options)
 
-    def _path(self, request: ChatRequest) -> str:
+    @staticmethod
+    def request_path(model: str) -> str:
         return "/responses"
 
     def _video_part(self, video: ChatVideo) -> dict[str, Any]:

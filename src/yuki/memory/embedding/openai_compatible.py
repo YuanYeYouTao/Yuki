@@ -33,15 +33,16 @@ class OpenAICompatibleEmbeddingProvider:
         http_concurrency: int = 2,
         client: httpx.AsyncClient | None = None,
     ) -> None:
+        root = base_url.rstrip("/").removesuffix("/embeddings")
         self._profile = EmbeddingProviderProfile(
             provider_id="openai_compatible",
             model_id=model,
             dimensions=dimensions,
             document_template_version=document_template_version,
             max_characters=max_characters,
-            endpoint_identity=_endpoint_identity(base_url),
+            endpoint_identity=_endpoint_identity(root),
         )
-        self._url = f"{base_url.rstrip('/')}/embeddings"
+        self._url = f"{root}/embeddings"
         self._api_key = api_key
         self._client = client or httpx.AsyncClient(timeout=timeout_seconds)
         self._semaphore = asyncio.Semaphore(http_concurrency)

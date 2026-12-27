@@ -436,15 +436,15 @@ class ModelCommands:
     async def _use(self, caller: Caller, name: str) -> str:
         route = ChatRoute(name, ())
         refused: tuple[str, ...] = ()
-        same = False
 
         async def revision() -> int:
-            nonlocal route, refused, same
+            nonlocal route, refused
             catalog, version = await self._operations.files.saved_route_snapshot()
             self._chat_profile(catalog, name)
             current = catalog.routes[ModelTask.CHAT_AGENT]
-            same = current.profile_id == name
-            if not same:
+            if current.profile_id == name:
+                route = ChatRoute(name, current.fallback_profile_ids)
+            else:
                 order = tuple(item for item in current.chain if item != name)
                 kept, refused = self._split(catalog, name, order)
                 route = ChatRoute(name, kept)
@@ -456,8 +456,6 @@ class ModelCommands:
             payload={"action": "use", "profile": name},
             revision=revision,
         )
-        if same:
-            return f"{name} 已经是主模型，没有修改。"
         result = await self._operations.set_chat_route(
             caller.person, command, route, check=(name,), tools=self._tools
         )
@@ -532,6 +530,8 @@ class ModelCommands:
             )
         change: Any = result.effective_state["change"]
         before, after = change["before"], change["after"]
+        if result.effective_state["status"] == "unchanged":
+            return f"{after['profile']} 已经是主模型，备用顺序不变，没有修改。"
         order = "、".join(after["fallbacks"]) or "无"
         lines = [f"主模型：{before['profile']} → {after['profile']}"]
         if before["profile"] == after["profile"]:

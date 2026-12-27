@@ -8,7 +8,7 @@ keywords: 模型参数, 恢复模型默认值, 模型协议, 模型能力, 新�
 
 她本身不带模型，用的是部署者配置的连接。可以给不同用途选不同模型：聊天、自省、夜间整理、插件会话、[画图](drawing.md)。每个用途还能排几个备用，前面的用不了就换下一个。
 
-看图、看视频、听语音、联网搜索，先看主模型和同一把密钥能不能做。
+看图和看视频要在主模型里声明相应能力。听语音用转写连接，搜索按选定的服务和连接执行。
 
 ## 怎么说
 
@@ -51,7 +51,7 @@ keywords: 模型参数, 恢复模型默认值, 模型协议, 模型能力, 新�
 
 ## 怎么新增供应商
 
-超级管理员私聊用 `/ai admin model provider` 看供应商预设。服务器已有预设密钥时，用 `/ai admin model provider fast openai <模型ID>` 建配置，沿用预设地址和默认密钥名。首次接入可以在下面的私聊命令中同时填写密钥。使用自己的兼容接口时，用 `/ai admin model provider local custom <模型ID> chat_completions <接口地址>`，地址里不能放认证信息。这条连接初始不带密钥。需要认证时可以私聊填入。新增不切换聊天。
+超级管理员私聊用 `/ai admin model provider` 看供应商预设。服务器已有预设密钥时，用 `/ai admin model provider fast openai <模型ID>` 建配置，沿用预设地址和默认密钥名。首次接入可以在下面的私聊命令中同时填写密钥。使用自己的兼容接口时，用 `/ai admin model provider local custom <模型ID> chat_completions <接口地址>`，地址里不能放认证信息。这条连接初始不带密钥。需要认证时可以私聊填入。新连接按需要声明能力，新增不切换聊天。
 
 ## 怎么查密钥状态、私聊换模型的 API key
 
@@ -60,6 +60,8 @@ keywords: 模型参数, 恢复模型默认值, 模型协议, 模型能力, 新�
 已有可用连接时，直接让她复用连接、选型号和安排用途，无须再发密钥。要手动指定密钥的目标，请本人在私聊里发对应命令，替换尖括号里的内容。
 
 - `/ai secret provider <新配置名> <供应商> <模型ID> <密钥>` 用供应商预设新建配置并保存密钥，不会覆盖同名配置，也不会切换聊天模型。
+- `/ai secret provider <新配置名> custom <模型ID> <协议> <地址> <密钥>` 在自定义地址新建配置。协议可填 `responses`、`chat_completions`、`anthropic_messages` 或 `gemini`。地址可以是带路径前缀的基础地址。例如 `/ai secret provider night custom example responses https://example.org/api/v3 <密钥>`。也可以填对应的完整端点，Gemini 地址中的型号要与填写的型号一致，地址里请勿带认证信息、查询参数或片段。
+- 旧命令 `/ai secret auto <供应商预设或完整端点> <模型ID> <密钥>` 仍可用。预设以供应商名建配置。地址以 /responses、/chat/completions、/messages 或 /models/<模型ID>:generateContent 结尾时，按对应协议建立名为 `custom` 的配置。只有基础地址或名称已占用时，用上面的 `provider` 命令明确指定协议和新名称。每条命令独立处理，不暂存密钥。保存不会自动试连。
 - `/ai secret model <配置名> <密钥>` 给已有 API 配置填密钥，包括[画图](drawing.md)、夜间整理和自省用的配置。比如刚建的 fast 就填 fast。
 - `/ai secret connection <embedding|vision|asr|search> <密钥>` 给已有独立连接换密钥。四选一，依次是记忆向量、识图、语音识别和 Tavily 搜索。
 - `/ai secret semantic <连接名> <密钥>` 给已有的[语义接话](group-participation.md)连接换密钥。
@@ -93,7 +95,7 @@ API 和 [ChatGPT 订阅](chatgpt-plan.md) 用同一套命令。省略配置名�
 
 ## 在聊天里换
 
-1. `/ai admin model use <模型配置名>`：换主模型，只能选已经配置好的。她先带着工具真的请求一次，不通就不改。原来的主模型自动排到备用第一位，接口不同接不上的，她会说明。
+1. `/ai admin model use <模型配置名>`：换主模型，只能选已经配置好的。她先带上完整的工具声明发一次请求，不通就不改。服务接受声明不保证实际调用成功。原来的主模型自动排到备用第一位，接口不同接不上的，她会说明。
 2. `/ai admin model fallback <模型配置名…>`：排备用顺序。
 3. `/ai admin model test <模型配置名>`：只试一下，不改，有一点费用。
 4. `/ai admin model rollback`：换回去。模型全都用不了时，直接发这条命令也有效。

@@ -15,8 +15,11 @@ from sqlalchemy import select
 from tests.integration.test_current_material_main_contract import _catalog, _deployment, _profile
 from tests.integration.test_embedding_connection_bundle import embedding_http as embedding_http
 from tests.support.model_profiles import write_fake_profiles
+from tests.support.one_api_vendor import OneApiVendor
 
 from yuki.admin.config_files import ConfigFileService
+from yuki.application.lifecycle import LifecycleRegistry
+from yuki.application.modules.asr import build_asr
 from yuki.config import Settings
 from yuki.domain.messages import ChatMessage, ChatRequest
 from yuki.identity.db_models import CanonicalPersonModel
@@ -165,6 +168,76 @@ async def test_offline_migration_preserves_effective_sources_and_is_repeatable(
             "upstream_requests": 0,
         },
     )
+
+
+@pytest.mark.parametrize("source", ["environment", "override", "disabled", "independent"])
+async def test_migrate_legacy_asr_from_previous_chat_connection(database, tmp_path, source):
+    """A new install must not infer ASR from the chat name. An old one must not lose
+    its last working source, reactivate a disabled service or replace an explicit
+    endpoint. Migration itself must not send audio, expose a key or change on retry.
+    """
+    with OneApiVendor({"/audio/transcriptions": lambda _: (200, {"text": "旧连接"})}) as wire:
+        directory = tmp_path / "deployment"
+        path, _, values = deployment(database, directory, wire.base_url)
+        values.update(
+            VISION_BASE_URL="",
+            VISION_API_KEY="",
+            LLM_MODEL="other" if source == "override" else "Qwen-Plus",
+            LLM_BASE_URL=wire.base_url + "/original",
+            LLM_API_KEY="synthetic-chat",
+            ASR_ENABLED="false" if source == "disabled" else "true",
+        )
+        if source == "override":
+            await override(database, "llm.model", "qwen-plus", mode="restart_required")
+        if source == "independent":
+            values.update(ASR_BASE_URL=wire.base_url + "/independent", ASR_API_KEY="synthetic-asr")
+        (directory / ".env").write_text(
+            "\n".join(f"{k}={json.dumps(v)}" for k, v in values.items()), encoding="utf-8"
+        )
+        settings = Settings(_env_file=directory / ".env")
+        for label in ("qwen-plus", "NOT-qwen"):
+            fresh = settings.model_copy(update={"llm_model": label})
+            assert fresh.asr_credentials[0] == values["ASR_BASE_URL"]
+        files = ConfigFileService(settings)
+        result = await migrate(directory, values, (await files.read())["revision"])
+        assert result.returncode == 0, result.stderr
+        assert "synthetic-" not in path.read_text() + result.stdout + result.stderr
+        saved = await files.read()
+        selected = saved["document"]["asr"]
+        assert selected["enabled"] is (source != "disabled")
+        repeated = await migrate(directory, {**values, "LLM_MODEL": "other"}, saved["revision"])
+        assert repeated.returncode == 0 and (await files.read())["revision"] == saved["revision"]
+        assert not wire.requests
+        if selected["enabled"]:
+            independent = source == "independent"
+            expected = values["ASR_BASE_URL" if independent else "LLM_BASE_URL"]
+            assert selected["base_url"] == expected
+            catalog = load_model_profile_catalog(path, web_mode=settings.web.mode)
+            service = build_asr(
+                settings.model_copy(update={"llm_model": "other"}),
+                LifecycleRegistry(),
+                connection=catalog.asr,
+                api_key=read_model_secrets(path)[1][selected["api_key_env"]],
+            )
+            try:
+                assert await service._provider.transcribe(b"sample") == "旧连接"
+            finally:
+                await service.close()
+            (request,) = wire.requests
+            assert request["path"] == expected.removeprefix(wire.origin) + "/audio/transcriptions"
+            assert (
+                request["authorization"]
+                == "Bearer " + values["ASR_API_KEY" if independent else "LLM_API_KEY"]
+            )
+        evidence(
+            "asr-source-" + source,
+            {
+                "enabled": selected["enabled"],
+                "revision": saved["revision"],
+                "paths": [row["path"] for row in wire.requests],
+                "migration_requests": 0,
+            },
+        )
 
 
 @pytest.mark.parametrize("mode", ["native", "tavily", "both"])

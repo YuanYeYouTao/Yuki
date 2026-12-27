@@ -68,6 +68,8 @@ sh install.sh --yes --profile lite --owner-name "你的名字" --answers model.j
 
 `model.json` 写模型连接：`{"protocol": "chat_completions", "base_url": "...", "api_key": "...", "model": "..."}`，`protocol` 取 `chat_completions`、`responses`、`anthropic_messages` 或 `gemini`。装完删除这个文件。
 
+使用 `responses` 或 `chat_completions` 时，省略 `provider` 会采用通用 OpenAI 兼容适配器。若使用 DeepSeek 专用接口，在 `model.json` 中加上 `"provider": "deepseek"`。
+
 初装会发送一次可能计费的纯文字请求。主模型要支持工具调用，向导声明 `tools`，不测试调用效果。看图和直接看视频可按服务支持情况在 `model.json` 中加入 `"capabilities": ["image_input", "video_input"]`。语音和向量检索需另行配置。
 
 ### 让 AI 帮你安装

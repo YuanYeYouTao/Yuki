@@ -209,10 +209,15 @@ jobs:
         run: test "$(ls test-results/memory-stock-cleanup/X*.json | wc -l)" -eq 8
       - name: Memory distilled from episodes E2E artifacts (D1-D24)
         if: matrix.suite == 'integration'
-        run: test "$(ls test-results/memory-distill/D*.json | wc -l)" -eq 24
+        run: |
+          for case in D{1..24}; do
+            test -s "test-results/memory-distill/$case.json"
+          done
       - name: Self-reflection one-episode E2E artifacts (P2.1 §8, §14.1)
         if: matrix.suite == 'integration'
-        run: test "$(ls test-results/self-reflection-one-episode/*.json | wc -l)" -eq 2
+        run: |
+          test -s test-results/self-reflection-one-episode/instruction-and-metric.json
+          test -s test-results/self-reflection-one-episode/offline-replay.json
       - name: ACP connector delegation E2E artifact (steer, resume cwd)
         if: matrix.suite == 'integration'
         run: test -s test-results/acp-connector-delegation/run.json

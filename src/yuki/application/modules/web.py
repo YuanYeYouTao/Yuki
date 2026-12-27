@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from yuki.application.lifecycle import LifecycleRegistry
 from yuki.llm.base import LLMProvider
 from yuki.model_runtime.models import (
-    ModelCapability,
     ModelProfile,
     ModelSearchMode,
     ModelTask,
@@ -243,10 +242,9 @@ class WebModule:
         bridge_profiles: dict[ModelTask, ModelProfile] = {}
         needs_default = catalog is None and settings.mode is not WebMode.NATIVE
         if catalog is not None:
-            for task, route in catalog.routes.items():
-                if ModelCapability.TOOLS not in route.required_capabilities:
-                    continue
-                profile = catalog.profiles[route.profile_id]
+            # The structured emit_result tool is not a web-search consumer.
+            for task in (ModelTask.CHAT_AGENT, ModelTask.PLUGIN_AGENT_SESSION):
+                profile = catalog.profiles[catalog.routes[task].profile_id]
                 if profile.search_mode is ModelSearchMode.BRIDGE or (
                     profile.search_connection is not None
                     and profile.search_mode is not ModelSearchMode.NATIVE

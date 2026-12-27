@@ -80,14 +80,8 @@ class SecretCommands:
     ) -> str:
         try:
             caller = await self._caller(message, identity)
-            parts = argument.split()
-            if parts[0].casefold() in {"auto", "use", "cancel"}:
-                if parts[0].casefold() == "cancel":
-                    return "没有暂存的密钥。"
-                if parts[0].casefold() != "auto" or len(parts) != 4:
-                    return "请用 /ai secret provider <新配置名> <预设> <型号> <密钥>。"
-                _, vendor, model, value = parts
-                argument = f"provider {vendor} {vendor} {model} {value}"
+            if argument.split()[0].casefold() == "cancel":
+                return "没有暂存的密钥。"
             return await save_model_key(self.models, caller, argument)
         except ControlPrincipalLookupError:
             return "身份不可用，未保存。"

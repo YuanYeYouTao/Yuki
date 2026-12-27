@@ -153,6 +153,7 @@ async def test_connection(files: ConfigFileService, source: ModelTestInput) -> M
 async def check_chat_profile(
     files: ConfigFileService,
     profile_id: str,
+    expected_revision: int,
     tools: tuple[ChatTool, ...],
     changes: dict[str, str] | None = None,
 ) -> None:
@@ -160,7 +161,7 @@ async def check_chat_profile(
 
     The short check above cannot see a model that refuses tool declarations.
     """
-    profile, secrets = await files.model_connection(profile_id)
+    profile, secrets = await files.model_connection(profile_id, expected_revision=expected_revision)
     if changes:
         try:
             profile = ModelProfile.model_validate({**dict(profile), **changes})

@@ -9,6 +9,7 @@ from yuki.admin.config_files import ConfigFileService
 from yuki.deployment_setup import service
 from yuki.deployment_setup.desktop import DesktopConfiguration, configure
 from yuki.deployment_setup.service import EnvironmentDocument, SetupPaths
+from yuki.model_runtime.profiles import parse_model_profile_catalog
 
 pytestmark = pytest.mark.usefixtures("no_vendor_is_asked")
 
@@ -90,8 +91,10 @@ def test_desktop_setup_installs_the_full_yuki(
     environment = EnvironmentDocument.load(paths).values()
     assert environment["AUTOMATION_ENABLED"] == environment["SUBAGENTS_ENABLED"] == "true"
     assert environment["WEB_MODE"] == "native"
-    main = tomllib.loads(paths.model_profiles.read_text("utf-8"))["profiles"]["primary_agent"]
-    assert main.get("search_mode") == search
+    text = paths.model_profiles.read_text("utf-8")
+    assert "search_mode" not in tomllib.loads(text)["profiles"]["primary_agent"]
+    catalog = parse_model_profile_catalog(text, environment=environment)
+    assert catalog.profiles["primary_agent"].search_mode == search
 
 
 @pytest.mark.parametrize("interrupted_file", ["model_profiles.toml", ".env"])

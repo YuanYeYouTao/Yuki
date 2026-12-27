@@ -7,6 +7,8 @@ Failure cases, written before the change:
   F1  a vendor's preset with the defaults setup writes refuses its own first request
       (Moonshot, Zhipu and MiniMax have no reasoning effort, setup asked for one);
   F2  the OpenAI preset picks an interface on which its current models refuse tools;
+  F3  a custom Responses endpoint silently inherits DeepSeek's tool restrictions,
+      or an explicit DeepSeek selection loses its adapter;
   I1  a text answer, a keyword or an accepted field invents visual support;
   I2  a model that refuses pictures is declared to read them, and every message with a
       picture fails;
@@ -32,6 +34,7 @@ Facts go to ``test-results/one-api-full-ability/<case>.json`` without ports or t
 
 from __future__ import annotations
 
+import asyncio
 import json
 import tomllib
 from pathlib import Path
@@ -279,6 +282,45 @@ _MESSAGE = {
     "role": "assistant",
     "content": [{"type": "output_text", "text": "found", "annotations": []}],
 }
+
+
+@pytest.mark.parametrize(
+    ("connection", "expected", "tool_choice"),
+    [({}, "openai_compatible", "auto"), ({"provider": "deepseek"}, "deepseek", None)],
+)
+async def test_responses_relay_keeps_the_selected_adapter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, connection, expected, tool_choice
+) -> None:
+    """F3: install from the answers document, reload and send a tool request."""
+    reply = {"id": "r", "status": "completed", "output": [_MESSAGE]}
+    with OneApiVendor({"/responses": lambda _: (200, reply)}) as vendor:
+        _, catalog = await asyncio.to_thread(
+            _install,
+            tmp_path,
+            monkeypatch,
+            protocol="responses",
+            base_url=vendor.origin + "/team/private/v2",
+            **connection,
+        )
+        main = _main(catalog)
+        provider = create_model_provider(main, KEY)
+        try:
+            await provider.complete(
+                ChatRequest(
+                    model=main.model,
+                    messages=(ChatMessage(role="user", content="hello"),),
+                    tools=(TOOL,),
+                    tool_choice="auto",
+                )
+            )
+        finally:
+            await provider.close()
+    requests = [{"path": r["path"], "body": r["body"]} for r in vendor.requests]
+    _save(f"setup-responses-{expected}", {"provider": main.provider, "requests": requests})
+    assert [r["path"] for r in requests] == ["/team/private/v2/responses"] * 2
+    assert requests[-1]["body"]["tools"][0]["name"] == TOOL.name
+    assert requests[-1]["body"].get("tool_choice") == tool_choice
+    assert main.provider == expected
 
 
 def _searched(action: dict[str, Any], **extra: Any) -> dict[str, Any]:

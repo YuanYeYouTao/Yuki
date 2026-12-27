@@ -26,6 +26,7 @@ from yuki.admin.config_service import ConfigRegistry
 from yuki.config import Settings
 from yuki.domain.messages import ChatTool
 from yuki.handbook import HandbookPage
+from yuki.model_runtime.models import ModelProtocol
 from yuki.plugin_host.discovery import PluginDiscovery
 from yuki.services.commands.catalog import FAMILIES
 from yuki.services.commands.group import GROUP_SWITCH
@@ -193,6 +194,8 @@ class LiveProduct:
             return {f"setting {span}"}
         if span in self.plugins:
             return {f"plugin {span}"}
+        if span in ModelProtocol:
+            return set()
         if span in self.categories:  # named only; the list command explains it
             return set()
         if words[0] in {"sh", "python"} and len(words) > 1:

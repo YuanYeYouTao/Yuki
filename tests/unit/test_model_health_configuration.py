@@ -80,17 +80,26 @@ async def test_flat_values_can_be_empty_when_the_actual_profile_is_configured(
         await model.executor.close()
 
 
-async def test_missing_profile_key_keeps_the_actual_startup_error(database, tmp_path, monkeypatch):
+async def test_missing_profile_key_shows_in_health_and_fails_at_first_use(
+    database, tmp_path, monkeypatch
+):
     path = keyed_profiles(tmp_path / "models.toml")
     monkeypatch.delenv("PROFILE_HEALTH_TEST_KEY", raising=False)
     settings = make_settings(database.url, model_profiles_file=path)
-    with pytest.raises(LLMConfigurationError, match="PROFILE_HEALTH_TEST_KEY"):
-        ModelRuntimeModule(
-            settings.model_runtime,
-            settings_catalog(settings),
-            database,
-            lifecycle=LifecycleRegistry(),
-        ).build()
+    model = ModelRuntimeModule(
+        settings.model_runtime,
+        settings_catalog(settings),
+        database,
+        lifecycle=LifecycleRegistry(),
+    ).build()
+    container = health_container(database, None)
+    container.settings, container.models = settings, model.executor
+    try:
+        assert not (await build_health_payload(container))["llm_configured"]
+        with pytest.raises(LLMConfigurationError, match="PROFILE_HEALTH_TEST_KEY"):
+            model.clients.get(model.profiles.profiles["main"])
+    finally:
+        await model.executor.close()
 
 
 async def test_configured_projection_reads_the_current_pool_even_inside_an_old_request_pin(

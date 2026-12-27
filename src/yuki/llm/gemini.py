@@ -50,8 +50,9 @@ class GeminiProvider(JSONHTTPProvider):
         super().__init__(**kwargs)
         self.options = wire_options("gemini", options)
 
-    def _path(self, request: ChatRequest) -> str:
-        return f"models/{quote(request.model.removeprefix('models/'), safe='')}:generateContent"
+    @staticmethod
+    def request_path(model: str) -> str:
+        return f"models/{quote(model.removeprefix('models/'), safe='')}:generateContent"
 
     def _request_headers(self) -> dict[str, str]:
         return {**self._headers, **({"x-goog-api-key": self._api_key} if self._api_key else {})}

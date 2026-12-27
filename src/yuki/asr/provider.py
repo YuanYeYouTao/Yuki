@@ -58,7 +58,7 @@ class HTTPASRProvider:
             else _UPLOAD_PATHS.get(protocol, "/chat/completions")
         )
         self.container = audio_container(protocol)
-        self._url = base_url.rstrip("/") + endpoint
+        self._url = base_url.rstrip("/").removesuffix(endpoint) + endpoint
         self._protocol = protocol
         self._api_key = api_key
         self._model = model

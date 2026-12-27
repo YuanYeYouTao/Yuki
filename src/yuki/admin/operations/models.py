@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from yuki.admin.authority.command_types import (
     CommandOperation,
@@ -101,6 +101,7 @@ class ModelOperations:
         self,
         principal: ControlPrincipal,
         profile_id: str,
+        expected_revision: int,
         tools: Callable[[], Awaitable[tuple[ChatTool, ...]]],
         changes: dict[str, str] | None = None,
     ) -> str | None:
@@ -112,7 +113,9 @@ class ModelOperations:
         await check()
         try:
             with model_dispatch_guard(check):
-                await check_chat_profile(self.files, profile_id, await tools(), changes)
+                await check_chat_profile(
+                    self.files, profile_id, expected_revision, await tools(), changes
+                )
         except LLMInvalidRequestError:
             return "服务商拒绝了带工具的请求"
         except LLMError as exc:
@@ -125,10 +128,11 @@ class ModelOperations:
         self,
         principal: ControlPrincipal,
         profile_id: str,
+        expected_revision: int,
         tools: Callable[[], Awaitable[tuple[ChatTool, ...]]],
         changes: dict[str, str] | None = None,
     ) -> None:
-        reason = await self.check_chat(principal, profile_id, tools, changes)
+        reason = await self.check_chat(principal, profile_id, expected_revision, tools, changes)
         if reason is not None:
             raise ControlCommandError(
                 Problem(
@@ -209,7 +213,9 @@ class ModelOperations:
                     edit.field == "model" and "model_env" in previous
                 ):
                     candidate = {edit.field: updated.get(edit.field, "chat_completions")}
-                    await self._require_chat(principal, edit.name, tools, candidate)
+                    await self._require_chat(
+                        principal, edit.name, command.expected_revision, tools, candidate
+                    )
             await self._authorize_save(principal)
             try:
                 saved = await self.files.save(
@@ -249,9 +255,7 @@ class ModelOperations:
         operation = CommandOperation.MODEL_TEST.value
 
         async def effect() -> CommandSuccess:
-            current = await self.files.read()
-            revision(current["revision"], command.expected_revision)
-            await self._require_chat(principal, profile, tools)
+            await self._require_chat(principal, profile, command.expected_revision, tools)
             return outcome(profile, command.expected_revision, "answered", operation)
 
         return await self.executor.external_command(
@@ -276,11 +280,27 @@ class ModelOperations:
                 raise fail(ProblemCode.VERSION_CONFLICT)
             if not current["valid"]:
                 raise fail(ProblemCode.PRECONDITION_FAILED)
+            before = chat_route(current["document"])
+            if route == before:
+                state_same: dict[str, JsonValue] = {
+                    "resource": CHAT_ROUTE,
+                    "revision": command.expected_revision,
+                    "status": "unchanged",
+                    "change": {"before": before.view(), "after": before.view()},
+                }
+                return CommandSuccess(
+                    CHAT_ROUTE,
+                    command.expected_revision,
+                    "model",
+                    CHAT_ROUTE,
+                    {},
+                    state_same,
+                    state_same,
+                )
             for profile_id in check:
-                await self._require_chat(principal, profile_id, tools)
+                await self._require_chat(principal, profile_id, command.expected_revision, tools)
             await self._authorize_save(principal)
             document = current["document"]
-            before = chat_route(document)
             document["routes"][CHAT_ROUTE] = route.profile
             document["fallbacks"] = {
                 **document["fallbacks"],
@@ -318,6 +338,8 @@ class ModelOperations:
                     AdminOperationEventModel.target_type == "model",
                     AdminOperationEventModel.target_id == CHAT_ROUTE,
                     AdminOperationEventModel.operation == CommandOperation.MODEL_ROUTE.value,
+                    func.json_extract(AdminOperationEventModel.after_json, "$.status")
+                    != "unchanged",
                     AdminOperationEventModel.success.is_(True),
                 )
                 .order_by(AdminOperationEventModel.id.desc())
@@ -407,12 +429,22 @@ class ModelOperations:
             if change is None:
                 return outcome("model_profiles", saved, status, operation)
             detail = {**change, "consumers": applied}
+            if status == "applied":
+                detail.setdefault("effective", "已保存并加载，未验证业务请求")
             if status == "saved_pending_restart":
                 detail["effective"] = (
-                    "语义连接已加载，其他模型设置待重启"
+                    "语义连接已立即加载，其他模型设置待重启"
                     if applied["semantic"] and command.payload.get("action") == "semantic"
                     else "已保存，重启后生效"
                 )
+            args = command.payload.get("args")
+            if (
+                command.payload.get("action") == "connection"
+                and isinstance(args, tuple)
+                and args[:2] == ("edit", "embedding")
+                and change.get("from") != change.get("to")
+            ):
+                detail["effective"] += "。向量模型或维度变化会使用独立索引，保留原有向量。"
             state: dict[str, JsonValue] = {
                 "resource": "model_profiles",
                 "revision": saved,

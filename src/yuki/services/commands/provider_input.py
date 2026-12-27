@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
+from contextlib import suppress
 from typing import Any
-from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import func, or_, select
@@ -22,9 +22,10 @@ from yuki.runtime.work_schema_v1 import inputs
 from yuki.runtime.work_wait import wait_conditions
 from yuki.runtime.work_wait_schema import waits
 from yuki.services.commands.family import CommandRefused, UsageProblem
-from yuki.services.commands.model_secrets import _field, _targets
-from yuki.services.commands.model_settings import api_provider, check_base_url
+from yuki.services.commands.model_secrets import _field, _key_slot, _targets
+from yuki.services.commands.model_settings import api_provider, check_base_url, custom_endpoint
 from yuki.services.commands.results import Caller, result_view
+from yuki.web.models import WebMode
 
 
 class _Source(BaseModel):
@@ -137,7 +138,11 @@ def _source(messages: dict[int, str], event: int | None) -> str:
 
 def _destination(text: str, value: str) -> bool:
     # Do not accept a host/path prefix of a different URL or a URL inside a redirect.
-    before, found, after = text.partition(value)
+    before, found, after = (
+        text.casefold().partition(value.casefold()) if "://" not in value else text.partition(value)
+    )
+    if "://" in value and before.endswith("=") and "://" in before.split()[-1]:
+        return False
     return bool(found) and all(
         not ch or not ch.isascii() or ch.isspace() or ch in "\"'<>[]()="
         for ch in (before[-1:], after[:1])
@@ -152,22 +157,16 @@ def _profile(name: str, fields: dict[str, Any], text: str) -> dict[str, Any]:
     if url:
         if preset or not _destination(text, url):
             raise UsageProblem("请引用本人指定的完整接收地址。")
-        check_base_url(url)
-        # The adapters append these protocol paths to the configured service root.
-        endpoint = {
-            ModelProtocol.RESPONSES: "/responses",
-            ModelProtocol.CHAT_COMPLETIONS: "/chat/completions",
-            ModelProtocol.ANTHROPIC_MESSAGES: "/messages",
-        }.get(protocol)
-        root = url.rstrip("/")
-        if endpoint:
-            root = root.removesuffix(endpoint)
+        protocol, root = custom_endpoint(url, model, protocol)
         params = [name, fields.pop("provider", "custom"), model, protocol.value, root]
     else:
         if not preset or not any(
             p.provider == preset
             and p.protocol == protocol
-            and any(v and v.casefold() in text.casefold() for v in (preset, p.display_name))
+            and any(
+                _destination(text, v)
+                for v in (preset, *p.display_name.partition(" · ")[0].split(" / "))
+            )
             for p in PROVIDER_PRESETS
         ):
             raise UsageProblem("请使用本人明确选择的预设或地址。")
@@ -179,8 +178,8 @@ def _profile(name: str, fields: dict[str, Any], text: str) -> dict[str, Any]:
 
 
 def _connection(
-    document: dict[str, Any], name: str, fields: dict[str, Any], text: str, selection: Any
-) -> dict[str, Any]:
+    document: dict[str, Any], name: str, fields: dict[str, Any], text: str, *, has_key: bool
+) -> None:
     target: dict[str, Any] = document.setdefault(name, {})
     if fields.keys() - (
         set(CONNECTION_MODELS[name].model_fields)
@@ -191,12 +190,23 @@ def _connection(
         check_base_url(fields["base_url"])
         if not _destination(text, fields["base_url"]):
             raise UsageProblem("请引用本人指定的连接地址。")
-        if target and target.get("api_key_env") and not selection:
+        if target.get("api_key_env") and not has_key:
             raise UsageProblem("更换接收地址请指定新密钥来源。")
-    if "base_url" in fields:
         target.pop("base_url_env", None)
+    elif has_key:
+        # The search credential belongs to Tavily even when the search mode is "both".
+        _require_destination(
+            text,
+            name if target else None,
+            target.get("base_url"),
+            WebMode.TAVILY if name == "search" else None,
+        )
     target.update(fields)
-    return target
+
+
+def _require_destination(text: str, *choices: str | None) -> None:
+    if not any(value and _destination(text, value) for value in choices):
+        raise UsageProblem("请本人明确接收密钥的配置名、地址或预设。")
 
 
 def _prepare(
@@ -215,18 +225,17 @@ def _prepare(
             text = _source(messages, fields.pop("destination_event", source))
             target = targets[kind].get(name)
             if kind == "model" and target is None:
-                target = document["profiles"][name] = _profile(name, fields, text)
+                document["profiles"][name] = _profile(name, fields, text)
             elif kind == "connection" and name in CONNECTION_MODELS:
-                target = _connection(document, name, fields, text, selection)
-            elif not target or fields or not selection:
+                _connection(document, name, fields, text, has_key=selection is not None)
+            elif not target or fields or selection is None:
                 raise UsageProblem("已有模型或语义连接只在这里换密钥，修改参数请用对应编辑命令。")
+            else:
+                _require_destination(text, name, target.get("base_url"))
             if selection is not None:
-                if target.get("oauth_account"):
-                    raise UsageProblem("订阅不接收 API 密钥。")
                 ref = _Source.model_validate(selection)
                 value = ref.read(_source(messages, ref.event if ref.event is not None else source))
-                alias = "YUKI_PRIVATE_" + uuid4().hex.upper()
-                target[_field(kind, name)] = alias
+                alias = _key_slot(document, kind, name)
                 keys[alias] = value
     for section, updates in (("routes", changes.routes), ("fallbacks", changes.fallbacks)):
         if CHAT_ROUTE in updates:
@@ -321,7 +330,6 @@ async def inventory(
                     "enabled",
                     "provider",
                     "protocol",
-                    "base_url",
                     "model",
                     "capabilities",
                     "structured_output_mode",
@@ -330,6 +338,11 @@ async def inventory(
                 )
                 if k in item
             }
+            # Files written outside chat may carry credentials inside the URL.
+            if url := item.get("base_url"):
+                with suppress(UsageProblem):
+                    check_base_url(url)
+                    saved[label]["base_url"] = url
             if item.get("oauth_account"):
                 saved[label]["subscription"] = True
     catalog = operations.files.catalog
@@ -346,12 +359,9 @@ async def inventory(
             }
             for name, p in catalog.profiles.items()
         }
-        for name in CONNECTION_MODELS:
-            connection = getattr(catalog, name)
-            if connection:
-                running[name] = connection.model_dump(
-                    mode="json", include={"model", "enabled", "provider", "protocol", "mode"}
-                )
+        running.update(operations.files.loaded_connections())
+        if not catalog.vision:
+            running["vision"] = {"enabled": settings.vision_enabled, "model": settings.vision_model}
         if not catalog.asr:
             running["asr"] = {
                 "enabled": settings.asr_enabled and bool(settings.asr_credentials[0]),
@@ -362,7 +372,7 @@ async def inventory(
             "main"
             if running["main_image_input"]
             else "vision"
-            if catalog.vision and catalog.vision.enabled
+            if running["vision"]["enabled"]
             else "unconfigured"
         )
     return {

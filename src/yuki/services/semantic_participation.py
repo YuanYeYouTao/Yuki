@@ -243,6 +243,25 @@ class SemanticParticipationService:
 
         return lookup
 
+    def _semantic_fields(
+        self, section: Mapping[str, Any] | None, keys: Mapping[str, str]
+    ) -> dict[str, Any] | None:
+        return runtime_connection(
+            section,
+            environment_model=self.settings.semantic_participation_model,
+            lookup=self._semantic_lookup(keys),
+        )
+
+    def semantic_key_matches(
+        self, section: Mapping[str, Any] | None, keys: Mapping[str, str]
+    ) -> bool:
+        fields = self._semantic_fields(section, keys)
+        if fields is None:
+            return not self._observation_ready()
+        return (
+            self._observer is not None and self._observer.connection_revision == fields["revision"]
+        )
+
     async def apply_configuration(
         self,
         section: Mapping[str, Any] | None,
@@ -253,15 +272,7 @@ class SemanticParticipationService:
         """Install the connection selected by the current model file. No provider I/O."""
 
         self._loaded_semantic = section if usable else INVALID
-        fields = (
-            runtime_connection(
-                section,
-                environment_model=self.settings.semantic_participation_model,
-                lookup=self._semantic_lookup(keys),
-            )
-            if usable
-            else None
-        )
+        fields = self._semantic_fields(section, keys) if usable else None
         if fields is None:
             if self._observer is not None:
                 self._observer.replace_connection(

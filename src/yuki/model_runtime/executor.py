@@ -328,6 +328,13 @@ class TaskModelExecutor:
     def router(self) -> ModelRouter:
         return self._router
 
+    def matches_profile_keys(self, saved: ModelClientPool) -> bool:
+        return all(
+            self._pool.api_key_for(profile) == saved.api_key_for(profile)
+            for profile in self._router.catalog.profiles.values()
+            if profile.api_key_env
+        )
+
     def configured(self, task: ModelTask) -> bool:
         """Report current route/credential configuration without probing a provider."""
         _route, profile = self._router.route(task)
