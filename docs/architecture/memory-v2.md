@@ -89,7 +89,7 @@ SELF kind/category/key 不设固定标签白名单；私聊资料向 global 传�
 - **输入**是未读经历、它们引用的人和角色的原始消息、同一会话里相关的较早经历，以及已经记住的事实和偏好
   （涉及的人物、本群、SELF）。总长不超过 `memory_dream_max_input_characters`，每条消息至多
   `memory_dream_evidence_excerpt_characters` 字；已有记忆至多占一半，按与新经历的相似度取，没有向量时按文字；
-  从最早的经历开始装，装不下的由下一次请求接着读。没有真人说话的经历不发请求，直接记为已读。
+  按时间顺序先装入整条经历和全部消息摘录，去重共享消息，再用剩余空间放已有记忆和较早经历。单条放不下时保留未读，继续试后面的经历。没有真人说话的经历可直接记为已读。没有可发送的材料就不发请求。
 - **可见范围由来源决定。** 群的请求里只有群里本来就看得到的记忆，私聊的请求里只有该私聊看得到的，用的是常驻段和画像的同一套证据判定。
 - **结果**只能引用输入里的消息别名。写某个人的事必须有这个人自己说的话，写入归真实发言人，转述不算；
   群成员的事默认归 Person，只对本群成立的归 PersonGroup；新的 SELF 内容沿用所在会话的可见范围。
@@ -240,10 +240,8 @@ Dream 每日批次在全部簇处理完后对到期主人运行一次挑选步�
 
 ## 人物画像
 
-每个人物根至多两份画像（`memory/profiles.py`，schema `0164`）：公共画像与私人画像，各至多 10 条、
-每条正文至多 40 字（连续空白折成一个空格后计数），小节可选（身份 / 关系 / 兴趣 / 做事方式 / 相处），
-每条带全部依据 fact ID。每份另有至多 4 个**可查话题**（schema `0166`，每个至多 8 字、各带依据 fact ID）：
-条目没写到、但依据事实里还记着的具体话题，提示模型遇到相关话题时值得 `search_memory`。画像只引用该人物（按根，含并入的人物）的 **person** 事实，共同条件同常驻段；
+每个人物根至多两份画像（`memory/profiles.py`，schema `0164`）：公共画像与私人画像，每条有正文、可选小节和全部依据 fact ID。
+每份还可有带依据 fact ID 的**可查话题**（schema `0166`）。这些话题来自画像正文未展开的事实，模型可按需用 `search_memory` 查阅。画像只引用该人物（按根，含并入的人物）的 **person** 事实，共同条件同常驻段；
 person_group 事实与经历不进画像。
 
 **可见条件**（`memory/resident.py`，每轮与每次维护重新判定）：
@@ -282,11 +280,10 @@ person_group 事实与经历不进画像。
    与 Dream 簇处理、群核心集挑选和经历比较相同，输出未通过结构校验时带校验错误重试一次（第二次请求同样计入
    `model_calls` 与模型请求记录，仍只占一个主人名额），程序不截断模型输出。
 4. 调用：公共输入只有 `cur_N`（现有条目）、`current_topics`（现有话题）与全部公共可用事实 `f_N`；私人输入另有
-   只作参考的 `ref_N`（本人明确事实与本轮之后的公共画像条目）。输出 `entries`（结构化约束：至多 10 条、正文至多
-   40 字、小节枚举、facts 至少 1 个）、`topics`（至多 4 个、每个至多 8 字、facts 至少 1 个）与 `reason`，重试后仍
-   违反结构约束整份作废。程序再校验正文非空无换行、话题不重复、facts 不重复且都是本次 `f_N`、不引用 `ref_N`、
-   reason 非空，并在 reader 里按渲染规则复核条目与话题；任一不满足整份作废，只写尝试时间，
-   记 `memory_profile_rejected code=…`。提交事务比对调用开始时的版本号与锁，所有者在调用期间改动或锁定时
+   只作参考的 `ref_N`（本人明确事实与本轮之后的公共画像条目）。完整更新给出 `entries` 与 `topics`，理由可省略。小节自由命名，排版空白合并，条数与字数不影响写入。
+   每项引用本次提供的 `f_N`，不能引用 `ref_N`。在 reader 复核来源可见性。部分来源无效或缺项时，只补充有效结果，
+   保留原条目与话题，不推进整份已处理签名。两列都明确提交时可用空列表清空。整份无法使用时只记尝试。
+   提交事务比对调用开始时的版本号与锁，所有者在调用期间改动或锁定时
    放弃写入（`memory_profile_abandoned`），保持到期。条目与当前相同只更新签名与尝试时间。
 `DreamHealth.resident_pending_owners` 与 `resident_oldest_pending_at` 同时计入到期画像。
 
@@ -308,8 +305,8 @@ system 消息末尾的“经历目录”（`memory.episode_index`，静态贡献
 渲染失败时 `ContextAssembler` 记录 `memory_episode_index_render_failed`，本轮省略该目录。
 
 **标题**存于 `memory_facts.title`（schema `0163`，只有 episode 使用）。由写这条经历的那次模型调用给出：
-自省 `episodes[].title` 必填；Dream recompose
-的 episode 输出取该输出的 `focus`，synthesize 沿用锚点标题；Main `save_memory` 不带标题。空标题按无标题存 NULL，
+自省 `episodes[].title` 可选。Dream recompose
+的 episode 按输出位置取可选的 `focus`，synthesize 沿用锚点标题；Main `save_memory` 不带标题。空标题按无标题存 NULL，
 不会让整次输出校验失败（缺标题不是准入条件）。
 标题不进入 FTS5 trigram 索引、Embedding 文档或 Dream 事实签名，但参与[短词扫描与词法打分](memory-v2-retrieval.md#词法打分)。
 
@@ -323,7 +320,7 @@ system 消息末尾的“经历目录”（`memory.episode_index`，静态贡献
   至少一条证据，且每条都直接指向 G 的聊天事件（工具回执证据不算）。群里不列 person 范围的经历。
 
 **存储**：`memory_episode_indexes`（schema `0165`）每个会话受众一行（私聊按对方人物根，群按 space；两条部分唯一索引），
-存“最近”列表（按排序键升序）、至多 10 条长期印象（`fact_id`、进入时间 `since`、来源 `dream`／`owner`）、
+存“最近”列表（按排序键升序）、长期印象（展示前 10 条，超出部分计入月份，`fact_id`、进入时间 `since`、来源 `dream`／`owner`）、
 按月计数、`through_fact_id`（这一行整理到的最大 fact ID）、`locked` 与每次写入加一的 `revision`。
 行是派生数据，只存 fact ID；删掉整张表不丢事实，下一次 Dream 收尾或 `generate` 可重建。
 私聊行随人物遗忘级联删除；人物合并后按根取行，被并入者的旧行不再读到，其早于 `through` 的经历只计入月份。
@@ -350,7 +347,7 @@ system 消息末尾的“经历目录”（`memory.episode_index`，静态贡献
 - 有可进池的离开者且未锁定：一次 `memory_dream` 结构化调用（温度 0.1；结构校验失败时带错误重试一次）。候选池 `c_N` = 现有可见长期印象 ∪ 可见离开者，
   按排序键编号，每条只有 `ref`、`title`、`content`、`date`，不标新旧、不给 importance、进入时间或任何次数；
   超过 `memory_dream_max_input_characters` 时离开者只给放得下的前缀（至少一条），其余留在列表前部、不渲染、计入月份，
-  下次再比。输出 `selected`（至多 10 个别名）与 `reason`；别名未知、重复、超过 10 个或 reason 为空即整次作废，
+  下次再比。输出 `selected` 与可选的 `reason`。别名未知、重复时整次作废，
   这一行完全不动（记 `memory_episode_memorable_rejected`）。池里没选上的都归档，以后不再进任何比较输入；
   新选上的 `since` 为本次，留任的不变。空位不从归档回填。
 - 锁定的受众不调模型，离开者直接归档；没有离开者的不调模型。需要调用而没轮到的受众这一轮完全不变。
@@ -358,7 +355,7 @@ system 消息末尾的“经历目录”（`memory.episode_index`，静态贡献
   写入两个列表、月份计数、`through`（本次读到的最大 fact ID）、`as_of`、`revision+1`；内容没变的行只把 `through`
   推进（按主键的 UPDATE，不加 `revision`，目录字节不变）。事务内不等模型、不查证据、不扫描历史。
 - 被想起不等于更重要：聊天提到、`search_memory` 读到都不写任何东西；归档的经历不会回到窗口；Dream 把重提
-  合并回原条时原条 ID 不变（merge、synthesize、recompose 的锚点不由模型选：来源里有显式记忆时取它，否则取 ID 最小的一条），合并出的新版本按根判断不算新经历。
+  合并回原条时原条 ID 不变（merge 与 resolve 使用模型指定的来源锚点，显式记忆仍受原保护。synthesize 和 recompose 不要求提供锚点，分别取参与合成或每项重组的来源中 ID 最小的一条），合并出的新版本按根判断不算新经历。
   Dream 指令写明“后来重提、回忆或复述一件已有记忆的经历……merge 到原条”，比较指令写明重提不因此更值得记得。
 
 所有者通过 `yuki memory episodes` 子命令渲染、检查、查看／改写／锁定长期印象、生成与写入首版、回填与改写标题、

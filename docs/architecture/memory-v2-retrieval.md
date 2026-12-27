@@ -26,7 +26,7 @@ key 或 content 与查询全等的排最前；不按向量相似度分档，不�
 0.18 / 1 / 1.25；紧挨中日韩字的单个字母或数字并入该段，如“B站”），其他文字的连续段两字以上成一个词（1.1）。三字及以上的词走 FTS5 trigram 索引，二字词走
 一条扫描（content、key、category、标题；整句没有二字及以上的词时才扫单字），按命中词长之和降序取候选窗口；
 词出现在某人的显示名、并入人物或别名里时，这一人族的事实也进扫描窗口；群名同理，但只带 group 事实（person_group 事实的主人是人，不是群）。两条语句各取
-`lexical_candidate_limit`，任一截断即报告 truncated。参与 SQL 的词按 `query_term_limit` 各取前若干个。
+`lexical_candidate_limit`，任一截断即报告 truncated。全部词参与检索。FTS 按 `query_term_limit` 分批，按事实合计各批的 BM25 再取窗口。短词和实体名用 SQLite 的 `json_each` 查询词集合，SQL 结构不随词数增长。
 
 候选池（词法 ∪ 向量）里的每条事实在 Python 里打分：每个查询词若出现在某字段，加“查询权重 × IDF × 该词所在
 最高字段权重”；IDF 只按本次候选池统计（`log(1 + (N+1)/(df+1))`），不建常驻索引或词典。字段权重：主人名字

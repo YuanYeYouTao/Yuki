@@ -78,7 +78,7 @@ episodes 是创建 Episode 的唯一输出位置，记录你在当前群聊或�
 同一天、同一群或都是自己参与，不足以合并为一条。
 Episode 的类别、范围和来源由后端确定。每条由 passages 组成：每段先选直接支持本段的
 event_N/tool_N 作为 evidence_refs，再写 content；后端按顺序连接各段，不另写总述。
-每条另给 title：用一句不超过 20 字的话概括这件事，不写日期。提问与
+可给 title，用一句话概括这件事，不写日期。提问与
 回答各用自己的来源，只选问题不能证明回答，聊天中声称查过不能证明工具确实执行；整个输入窗口
 不是每条 Episode 的证据，也不要把 context_events 重新总结进正文。
 别人说的长期要求、计划、近况和设备情况，只要以后可能用到，就在正文里写清是谁说的、具体内容是什么，
@@ -346,6 +346,9 @@ class SelfReflectionService:
             events_by_id=events_by_id,
             tool_map=tool_map,
         )
+        occurred_at = (primary_tool.occurred_at if primary_tool is not None else None) or (
+            anchor.occurred_at if anchor is not None else batch.occurred_at
+        )
         source_key = (
             f"initiative:{batch.initiative_run_id}:{batch.first_receipt_id}:{batch.last_receipt_id}:{index}"
             if batch.initiative_run_id
@@ -363,7 +366,7 @@ class SelfReflectionService:
                 ),
                 visibility=SelfMemoryVisibilityMode.CURRENT_SCOPE,
                 new_content=proposal.content,
-                title=proposal.title,
+                title=(proposal.title or "").strip() or None,
                 memory_key=memory_key,
                 category="self_episode",
                 kind=MemoryKind.EPISODE,
@@ -375,9 +378,7 @@ class SelfReflectionService:
                     if primary_tool is not None
                     else self._event_evidence_text(anchor)
                 ),
-                valid_from=utc_iso(
-                    batch.events[0].occurred_at if batch.events else batch.occurred_at
-                ),
+                valid_from=utc_iso(occurred_at),
             ),
             MemoryMutationContext(
                 event=anchor,
@@ -393,7 +394,7 @@ class SelfReflectionService:
                 ),
                 executed_by_bot_user_id=anchor.bot_user_id if anchor else batch.state.bot_user_id,
                 initiative_run_id=batch.initiative_run_id,
-                source_occurred_at=batch.occurred_at,
+                source_occurred_at=occurred_at,
                 source_group_id=batch.state.external_space_id,
                 evidence_tool_receipt_id=(primary_tool.id if primary_tool is not None else None),
                 operation_id=f"reflection:{batch.run_id}:episode:{index}",

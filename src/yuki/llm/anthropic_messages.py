@@ -49,7 +49,8 @@ class AnthropicMessagesProvider(JSONHTTPProvider):
         super().__init__(**kwargs)
         self.options = wire_options("anthropic", options)
 
-    def _path(self, request: ChatRequest) -> str:
+    @staticmethod
+    def request_path(model: str) -> str:
         return "messages"
 
     def _request_headers(self) -> dict[str, str]:

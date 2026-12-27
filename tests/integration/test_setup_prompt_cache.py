@@ -1,8 +1,7 @@
 """Setup -> persisted profile -> provider HTTP, with no external model calls.
 
-Failure cases fixed before implementation: missing defaults on supported official
-Responses models; leaking OpenAI fields into older/unknown models, Chat, proxies,
-or other providers; overwriting an existing opt-out during setup or upgrade.
+The model name or endpoint must never enable breakpoints; an explicit declaration
+must reach the adapter, and an existing installation must keep its choice.
 """
 
 import asyncio
@@ -27,12 +26,13 @@ ROOT = Path(__file__).resolve().parents[2]
 @pytest.mark.parametrize(
     "overrides,existing,enabled",
     [
-        pytest.param({"model": "gpt-5.6"}, False, True, id="first-supported-model"),
-        pytest.param({"model": "gpt-6-sol"}, False, True, id="integer-major-version"),
+        pytest.param({"capabilities": ["prompt_cache_breakpoints"]}, False, True, id="declared"),
+        pytest.param({"model": "gpt-5.6"}, False, False, id="version"),
+        pytest.param({"model": "gpt-6-sol"}, False, False, id="integer-major-version"),
         pytest.param(
             {"base_url": "https://api.openai.com/v1/"},
             False,
-            True,
+            False,
             id="current-model-trailing-slash",
         ),
         pytest.param({"model": "gpt-5.5"}, False, False, id="older-model"),
@@ -68,6 +68,7 @@ async def test_setup_cache_default_reaches_http_without_changing_existing_profil
     tmp_path,
     monkeypatch,
     tool_delivery_evidence,
+    no_vendor_is_asked,
     overrides,
     existing,
     enabled,

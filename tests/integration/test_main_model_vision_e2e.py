@@ -175,8 +175,9 @@ async def _collect(database: Any, tmp_path: Path, monkeypatch: Any, profiles: Pa
         await app.emoji_library.rebuild(platform="qq")
         (asset,) = await app.emoji_library.search("橘猫", platform="qq", limit=5) or (None,)
     finally:
+        await app.model_invocations.writer.close()
         await asyncio.wait_for(app.close(), 5)
-    # Usage rows are written in batches; closing the container flushes them.
+    # The diagnostic writer was started independently of the lifecycle.
     with sqlite3.connect(str(make_url(database.url).database)) as saved:
         recorded = saved.execute(
             "SELECT task, profile_id, success FROM model_invocations"

@@ -22,6 +22,15 @@ USAGE_FIELDS = (
 )
 
 
+def has_positive_usage(value: object) -> bool:
+    """A reported component can establish usage even when the total is missing."""
+    if isinstance(value, dict):
+        return any(has_positive_usage(item) for item in value.values())
+    if isinstance(value, list):
+        return any(has_positive_usage(item) for item in value)
+    return type(value) is int and value > 0
+
+
 @dataclass(slots=True)
 class ProviderAttemptCounter:
     """Count dispatched HTTP requests, including retries and provider continuations.

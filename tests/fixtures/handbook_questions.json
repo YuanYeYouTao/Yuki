@@ -264,7 +264,7 @@
   {"question": "丢一把key让Yuki自己配置", "page": "models"},
   {"question": "只给你一个 API key 能自动接入吗", "page": "models"},
   {"question": "怎么补充供应商地址不用再发密钥", "page": "models"},
-  {"question": "怎样取消暂存的密钥", "page": "models"},
+  {"question": "如何私聊补充模型协议和型号", "page": "models"},
   {"question": "自动接入会换掉我的主模型吗", "page": "models"},
   {"question": "不打命令能不能把密钥和要求一起发给你", "page": "models"},
   {"question": "除了主会话其他功能都换这个 key 行吗", "page": "models"},

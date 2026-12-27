@@ -20,8 +20,10 @@ from yuki.model_runtime.models import (
     CreditRates,
     ModelCapability,
     ModelProfile,
+    ModelProtocol,
     wire_choices,
 )
+from yuki.model_runtime.pool import protocol_endpoint
 from yuki.model_runtime.profiles import ModelProfileCatalog
 from yuki.model_runtime.provider_presets import PROVIDER_PRESETS, chatgpt_plan_profiles
 from yuki.services.commands.family import UsageProblem
@@ -136,6 +138,20 @@ def check_base_url(url: str) -> None:
         raise UsageProblem("请使用不含认证信息、查询参数或片段的 HTTP(S) 地址。") from None
 
 
+def custom_endpoint(address: str, model: str, protocol: str | None) -> tuple[ModelProtocol, str]:
+    check_base_url(address)
+    root = address.rstrip("/")
+    endpoint = protocol_endpoint(urlsplit(root).path, model)
+    if endpoint:
+        wire, suffix = endpoint
+        if protocol is not None and protocol != wire:
+            raise UsageProblem("协议与完整地址不一致。")
+        return wire, root.removesuffix(suffix)
+    if protocol is None or protocol not in ModelProtocol:
+        raise UsageProblem("请指定协议和基础地址。")
+    return ModelProtocol(protocol), root
+
+
 def api_provider(parts: list[str]) -> ProfileEdit:
     if not 3 <= len(parts) <= 5:
         raise UsageProblem()
@@ -168,7 +184,7 @@ def api_provider(parts: list[str]) -> ProfileEdit:
             preset.default_base_url,
             preset.api_key_env_suggestion,
         )
-    profile = dict(
+    profile: dict[str, Any] = dict(
         provider=vendor,
         protocol=protocol,
         model=model,
@@ -178,7 +194,9 @@ def api_provider(parts: list[str]) -> ProfileEdit:
         max_retries=2,
         default_temperature=0.7,
         default_max_output_tokens=8192,
-        capabilities=["tools", "structured_output"],
+        capabilities=[],
+        image_auto=False,
+        structured_output_mode="text_json",
     )
     return ProfileEdit(name, "provider", profile)
 

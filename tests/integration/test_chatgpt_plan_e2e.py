@@ -487,6 +487,8 @@ class _OpenAI:
             self.cached_items.append(self.cache.read(self.sessions[-1], self.bodies[-1]))
         self.received.set()
         answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, tuple) and isinstance(answer[1], dict):
+            return answer
         if isinstance(answer, tuple):
             return answer[0], {"error": {"code": answer[1], "message": "x", "param": "tools"}}
         return 200, _sse(answer) if isinstance(answer, list) else answer
@@ -881,6 +883,30 @@ async def test_failed_refresh_uses_the_fallback_without_a_request(
         "status": view.status,
         "plan_requests": len(server.bodies),
         "backup_requests": backup.requests,
+    }
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {"total_tokens": 44},
+        {"output_tokens_details": {"reasoning_tokens": 2}},
+        {"input_tokens_details": {"cached_tokens": 10}},
+        {"breakdown": [{"reasoning_tokens": 8}]},
+    ],
+)
+async def test_unauthorized_but_metered(database, monkeypatch, tmp_path, usage):
+    rejection = (401, {"error": {"code": "rejected"}, "usage": usage})
+    async with _openai(monkeypatch, rejection, _answer(_message("repeat"))) as server:
+        accounts = await _signed_in(server, tmp_path)
+        executor = _executor(database, accounts, _plan(server))
+        error, _ = await _outcome(executor)
+        await executor.close()
+    assert isinstance(error, LLMAuthenticationError)
+    assert len(server.bearers) == 1
+    RESULTS[f"B6_metered_{next(iter(usage))}"] = {
+        "attempts": len(server.bearers),
+        "reported": usage,
     }
 
 

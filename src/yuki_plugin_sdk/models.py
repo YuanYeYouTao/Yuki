@@ -91,15 +91,6 @@ class PromptFragment(StrictModel):
     source: str = Field(default="plugin", min_length=1, max_length=128)
 
 
-class AdmissionSignal(StrictModel):
-    source_plugin_id: str
-    score_delta: int = Field(ge=-10, le=10)
-    reason_code: str = Field(pattern=r"^[a-z][a-z0-9_.-]{0,63}$")
-    summary: str = Field(min_length=1, max_length=500)
-    confidence: float = Field(ge=0, le=1)
-    expires_at: datetime | None = None
-
-
 class CanonicalIdentityProjection(StrictModel):
     """Canonical identity projection stamped by the host when applicable."""
 
@@ -134,15 +125,6 @@ class CurrentMessage(CanonicalIdentityProjection):
     content: str | None = None
     mentions: tuple[dict[str, JsonValue], ...] = ()
     received_at: datetime
-
-
-class AdmissionSignalContext(CanonicalIdentityProjection):
-    """Current trusted envelope plus untrusted message text for one signal callback."""
-
-    conversation_key: str = Field(min_length=1, max_length=256)
-    origin: TurnOrigin
-    current: CurrentMessage
-    text_is_untrusted: bool = True
 
 
 class PluginResourceLimits(StrictModel):

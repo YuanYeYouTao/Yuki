@@ -1,4 +1,4 @@
-"""Network-free reference plugin for Yuki Plugin API 9.0."""
+"""Network-free reference plugin for Yuki Plugin API 10.0."""
 
 from __future__ import annotations
 

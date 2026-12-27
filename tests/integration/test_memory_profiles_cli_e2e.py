@@ -282,7 +282,7 @@ class _ProfileModel:
             {"section": None, "text": row["content"][:40], "facts": [row["ref"]]}
             for row in payload["facts"]
         ]
-        return json.dumps({"entries": entries, "reason": "首版"}, ensure_ascii=False)
+        return json.dumps({"entries": entries, "topics": [], "reason": "首版"}, ensure_ascii=False)
 
 
 async def _generate(scene: ProfileScene, model, out: Path, capsys, **target):

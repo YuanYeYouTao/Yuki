@@ -502,7 +502,7 @@ async def test_k05_pool_interleaves_impressions_and_leavers_by_date(scene):
 
 # ------------------------------------------------------------------------ K6
 async def test_k06_invalid_outputs_void_the_whole_result(scene, caplog):
-    """K6: unknown, duplicate, too many, empty reason: the row does not move at all."""
+    """K6: unknown or duplicate aliases: the row does not move at all."""
     ids = await _seeded(scene, "space:G", 16, keep=(0,))
     new = await _fill(scene, "space:G", 1, start="2026-10-01", prefix="n")
     stable = await scene.index_row("space:G")
@@ -511,8 +511,6 @@ async def test_k06_invalid_outputs_void_the_whole_result(scene, caplog):
     for code, reply in (
         ("unknown_alias", memorable_reply(["c_1", "c_9"])),
         ("duplicate_alias", memorable_reply(["c_1", "c_1"])),
-        ("too_many", memorable_reply([f"c_{n}" for n in range(1, 12)])),
-        ("empty_reason", memorable_reply(["c_1"], reason="  ")),
     ):
         scene.memorable_responder = lambda request, reply=reply: reply
         caplog.clear()
@@ -1867,4 +1865,21 @@ async def test_k34_new_selection_stays_out_of_the_prompt_until_finalization(scen
             "during": render_record(during[0]),
             "after": render_record(after),
         },
+    )
+
+
+@pytest.mark.parametrize("reason", [None, "", "好"])
+async def test_k06_optional_reason_and_display_limit(scene, reason):
+    ids = await _fill(scene, "space:G", 26, start="2026-08-01", prefix="overflow")
+    output = {"selected": [f"c_{i}" for i in range(1, 12)]}
+    if reason is not None:
+        output["reason"] = reason
+    scene.memorable_responder = lambda _: json.dumps(output)
+    await _run(scene)
+    rendered = await scene.render("space:G")
+    assert len(rendered.memorable_fact_ids) == 10
+    assert set(rendered.memorable_fact_ids) <= set(ids[:11])
+    assert sum(month_counts(rendered.index_text).values()) == 1
+    scene.write_memorable(
+        f"K06-reason-{reason}", {"input": output, "render": render_record(rendered)}
     )

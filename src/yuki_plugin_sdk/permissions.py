@@ -50,7 +50,6 @@ class PluginPermission(StrEnum):
     NOTIFICATION_PUBLISH = "notification.publish"
     NOTIFICATION_AGENT = "notification.agent"
     STORAGE_PRIVATE = "storage.private"
-    ADMISSION_SIGNAL_REGISTER = "admission.signal.register"
 
 
 HIGH_RISK_PERMISSIONS: frozenset[PluginPermission] = frozenset(

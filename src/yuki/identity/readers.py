@@ -39,5 +39,4 @@ async def canonical_group_policy(
     return EffectiveGroupPolicy(
         enabled=bool(space.enabled),
         require_mention=bool(space.require_mention),
-        autonomous_enabled=bool(space.autonomous_enabled),
     )

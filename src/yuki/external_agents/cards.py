@@ -110,6 +110,9 @@ def external_agent_card(
             "run_id": run_id,
             "session_id": session_id,
             "execution_id": execution_id,
+            "execution_status": payload.get("execution_status")
+            if relationship == "observe"
+            else None,
             "device_id": device_id,
             "status": status,
             "reason": payload.get("reason") if isinstance(payload.get("reason"), str) else None,

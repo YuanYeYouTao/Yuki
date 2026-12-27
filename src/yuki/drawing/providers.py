@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import base64
 import math
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -17,6 +16,7 @@ import httpx
 
 from yuki.drawing.tools import ASPECTS
 from yuki.model_runtime.image_routes import ImageConnection
+from yuki.model_runtime.request_accounting import has_positive_usage
 
 UNKNOWN = "draw_outcome_unknown"
 DETAILS = {
@@ -51,24 +51,41 @@ NOT_DRAWN = frozenset(
         "key_rejected",
     }
 )
-# Published error codes. A dotted code also counts by its first part.
+# Numeric codes are local to the provider that defined them.
+_NUMERIC_CODES = {
+    "zhipu": {
+        "1113": "quota_exhausted",
+        "1211": "model_unavailable",
+        "1220": "model_not_activated",
+        "1301": "content_refused",
+    },
+    "minimax": {
+        "1008": "quota_exhausted",
+        "1026": "content_refused",
+        "1027": "content_refused",
+        "2022": "model_unavailable",
+        "2053": "quota_exhausted",
+        "2067": "quota_exhausted",
+        "2068": "model_not_activated",
+    },
+    "siliconflow": {"20012": "model_unavailable"},
+}
 _CODES = {
     "content_refused": {
         *("moderation_blocked", "content_policy_violation", "contentFilter", "refusal"),
         *("DataInspectionFailed", "data_inspection_failed"),
         *("InputTextSensitiveContentDetected", "InputImageSensitiveContentDetected"),
-        *("OutputImageSensitiveContentDetected", "1301", "1026", "1027"),
+        "OutputImageSensitiveContentDetected",
     },
     "quota_exhausted": {
         *("insufficient_quota", "credit_balance_exhausted", "organization_spend_limit_exceeded"),
         *("project_spend_limit_exceeded", "api_key_spend_limit_exceeded", "openrouter_key_limit"),
         *("Arrearage", "AllocationQuota", "Throttling.AllocationQuota", "AccountOverdueError"),
-        *("QuotaExceeded", "1113", "1008", "2053", "2067"),
+        "QuotaExceeded",
     },
-    "model_not_activated": {"AccessDenied.Unpurchased", "ModelNotOpen", "1220", "2068"},
+    "model_not_activated": {"AccessDenied.Unpurchased", "ModelNotOpen"},
     "model_unavailable": {
         *("model_not_found", "ModelNotFound", "DeploymentNotFound", "InvalidEndpointOrModel"),
-        *("1211", "2022", "20012"),
     },
 }
 _STATUSES = {
@@ -112,7 +129,7 @@ class DrawFailure(Exception):
     def can_switch(self) -> bool:
         return (
             self.code in NOT_DRAWN
-            and not _positive_count(self.usage)
+            and not has_positive_usage(self.usage)
             and not (self.reported_cost is not None and self.reported_cost > 0)
         )
 
@@ -228,7 +245,7 @@ def _build(
     return client.build_request("POST", url, headers=headers, timeout=timeout, json=body)
 
 
-def _failure(status: int, error: dict[str, Any]) -> DrawFailure:
+def _failure(status: int, error: dict[str, Any], provider: str) -> DrawFailure:
     """A timeout cannot establish a refusal, even if the gateway includes an error code."""
     if _STATUSES.get(status) == UNKNOWN:
         return DrawFailure(UNKNOWN, category=f"HTTP{status}")
@@ -240,39 +257,23 @@ def _failure(status: int, error: dict[str, Any]) -> DrawFailure:
         for value in (
             *(error.get(key) for key in ("code", "type", "status")),
             *(metadata.get(key) for key in ("error_type", "limit_source")),
-            # MiniMax may write its code only at the end of the message.
-            *re.findall(r"\((\d{4})\)\s*$", message),
         )
         if isinstance(value, str | int)
     }
-    codes |= {code.partition(".")[0] for code in codes}
+    if provider in {"doubao", "qwen"}:
+        codes |= {code.partition(".")[0] for code in codes}
     category = f"HTTP{status}" if status >= 400 else ""
+    numeric = _NUMERIC_CODES.get(provider, {}).get(str(error.get("code")))
+    if numeric:
+        return DrawFailure(numeric, category=category)
     for name, known in _CODES.items():
         if codes & known:
-            return DrawFailure(name, category=category)
-    lowered = message.casefold()
-    for words, name in (
-        ("must be verified", "organization_unverified"),
-        ("not activated", "model_not_activated"),
-        # Google and xAI answer a wrong key with 400.
-        ("api key", "key_rejected"),
-    ):
-        if words in lowered:
             return DrawFailure(name, category=category)
     name = _STATUSES.get(status, "provider_failed" if status >= 500 else "request_refused")
     detail = DETAILS[name]
     if message and name in {"provider_failed", "request_refused"}:
         detail += f"。供应商的说明：{message[:300]}"
     return DrawFailure(name, detail, category=category)
-
-
-def _positive_count(value: object) -> bool:
-    """Even a single reported breakdown counts, without inferring a total from it."""
-    if isinstance(value, dict):
-        return any(_positive_count(item) for item in value.values())
-    if isinstance(value, list):
-        return any(_positive_count(item) for item in value)
-    return type(value) is int and value > 0
 
 
 def _tokens(usage: dict[str, Any]) -> dict[str, int]:
@@ -313,7 +314,7 @@ def _gemini_pictures(payload: dict[str, Any]) -> tuple[list[Picture], int]:
     return pictures, 0
 
 
-def _image_pictures(payload: dict[str, Any]) -> tuple[list[Picture], int]:
+def _image_pictures(payload: dict[str, Any], provider: str) -> tuple[list[Picture], int]:
     items = payload.get("data") or payload.get("images") or []
     pictures = [
         _decoded(item["b64_json"]) if item.get("b64_json") else Picture(url=str(item["url"]))
@@ -323,18 +324,25 @@ def _image_pictures(payload: dict[str, Any]) -> tuple[list[Picture], int]:
     # A vendor may answer 200 and put the refusal where the picture would be.
     errors = [item["error"] for item in (*items, payload) if item.get("error")]
     if errors and not pictures:
-        raise _failure(200, errors[0])
+        raise _failure(200, errors[0], provider)
     return pictures, len(errors)
 
 
-def _pictures(status: int, payload: dict[str, Any], gemini: bool) -> tuple[list[Picture], int]:
+def _pictures(
+    status: int, payload: dict[str, Any], connection: ImageConnection
+) -> tuple[list[Picture], int]:
+    provider = connection.profile.provider.casefold()
     if status != 200:
         error = payload.get("error")
         if not isinstance(error, dict):  # xAI and SiliconFlow answer without a nested object
             error = {**payload, "message": error or payload.get("message")}
-        raise _failure(status, error)
+        raise _failure(status, error, provider)
     try:
-        pictures, missing = (_gemini_pictures if gemini else _image_pictures)(payload)
+        pictures, missing = (
+            _gemini_pictures(payload)
+            if connection.defaults.adapter == "gemini"
+            else _image_pictures(payload, provider)
+        )
     except (AttributeError, KeyError, TypeError) as exc:
         raise DrawFailure("no_image") from exc
     if not pictures:
@@ -370,7 +378,7 @@ async def request_drawing(
         cost if cost is not None and type(cost) in {float, int} and math.isfinite(cost) else None
     )
     try:
-        pictures, missing = _pictures(response.status_code, payload, gemini)
+        pictures, missing = _pictures(response.status_code, payload, connection)
     except DrawFailure as exc:
         # A rejection or an empty result can still carry the vendor's usage receipt.
         exc.usage, exc.reported_cost = usage, reported

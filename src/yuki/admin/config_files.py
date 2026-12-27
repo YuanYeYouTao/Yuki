@@ -164,12 +164,11 @@ class ConfigFileService:
 
     def _connection_identity(
         self, catalog: ModelProfileCatalog | None, keys: Mapping[str, str]
-    ) -> tuple[Any, ...]:
-        identity: list[Any] = []
+    ) -> dict[str, tuple[Any, str | None]]:
+        identity: dict[str, tuple[Any, str | None]] = {}
         for name in CONNECTION_MODELS:
             connection = getattr(catalog, name) if catalog else None
             if connection is None:
-                identity.append(None)
                 continue
             alias = (
                 connection.tavily_api_key_env
@@ -179,8 +178,20 @@ class ConfigFileService:
             key = keys.get(
                 alias, model_secret_environment(self._settings).get(alias, os.getenv(alias, ""))
             )
-            identity.extend((connection, hashlib.sha256(key.encode()).hexdigest()))
-        return tuple(identity)
+            identity[name] = (connection, hashlib.sha256(key.encode()).hexdigest() if key else None)
+        return identity
+
+    def loaded_connections(self) -> dict[str, Any]:
+        """Startup consumers retain their connection and key until restart."""
+        result = {}
+        for name, (connection, fingerprint) in self._loaded_connection_identity.items():
+            item = connection.model_dump(
+                mode="json", include={"model", "enabled", "provider", "protocol", "mode"}
+            )
+            if getattr(connection, "api_key_env", "") and not fingerprint:
+                item.update(enabled=False, reason="missing_key")
+            result[name] = item
+        return result
 
     @staticmethod
     def _semantic_from_raw(raw: Mapping[str, Any]) -> tuple[dict[str, Any] | None, bool]:
@@ -191,7 +202,9 @@ class ConfigFileService:
         except SemanticConfigError:
             return None, False
 
-    def _semantic_matches(self, section: dict[str, Any] | None, *, valid: bool) -> bool | None:
+    def _semantic_matches(
+        self, section: dict[str, Any] | None, keys: Mapping[str, str], *, valid: bool
+    ) -> bool | None:
         runtime = self._semantic
         if runtime is None:
             return None
@@ -200,7 +213,13 @@ class ConfigFileService:
             return None
         if not valid:
             return loaded is INVALID
-        return bool(loaded == section)
+        return bool(loaded == section and runtime.semantic_key_matches(section, keys))
+
+    def _make_pool(self, keys: Mapping[str, str]) -> ModelClientPool:
+        return ModelClientPool(
+            accounts=self.oauth_accounts,
+            secret_overrides={**model_secret_environment(self._settings), **keys},
+        )
 
     def _catalog_from(self, content: str) -> ModelProfileCatalog:
         settings = self._settings
@@ -215,24 +234,37 @@ class ConfigFileService:
         async with self._lock:
             return await self._read_snapshot()
 
-    async def saved_catalog(self) -> ModelProfileCatalog:
-        """The validated file as saved, which a running process may not have loaded."""
+    async def saved_route_snapshot(self) -> tuple[ModelProfileCatalog, int]:
+        """Use a single file revision for both the decision and the compare-and-swap."""
         async with self._lock:
-            content = await asyncio.to_thread(_read, self._settings.model_profiles_file.absolute())
+            content, revision = await asyncio.to_thread(
+                read_model_bundle, self._settings.model_profiles_file.absolute()
+            )
             try:
                 if content is None:
                     raise ConfigFileError("validation_error")
-                return self._catalog_from(content.decode("utf-8"))
+                return self._catalog_from(content.decode("utf-8")), revision
             except ValueError:
                 raise ConfigFileError("validation_error") from None
 
-    async def model_connection(self, profile_id: str) -> tuple[ModelProfile, dict[str, str]]:
-        """Read saved connection material for a one-shot check without changing the bundle."""
+    async def saved_catalog(self) -> ModelProfileCatalog:
+        """The validated file as saved, which a running process may not have loaded."""
+        return (await self.saved_route_snapshot())[0]
+
+    async def model_connection(
+        self, profile_id: str, *, expected_revision: int | None = None
+    ) -> tuple[ModelProfile, dict[str, str]]:
+        """Resolve the probe from the same profile and key bytes whose revision we check."""
         async with self._lock:
             path = self._settings.model_profiles_file.absolute()
             try:
-                _, secrets = await asyncio.to_thread(read_model_secrets, path)
+                secret_bytes, secrets = await asyncio.to_thread(read_model_secrets, path)
                 content = await asyncio.to_thread(_read, path)
+                if (
+                    expected_revision is not None
+                    and _bundle_revision(content, secret_bytes) != expected_revision
+                ):
+                    raise ConfigFileError("version_conflict")
                 if content is None:
                     raise ConfigFileError("validation_error")
                 profile = self._catalog_from(content.decode("utf-8")).profiles.get(profile_id)
@@ -328,7 +360,7 @@ class ConfigFileService:
                 result["document"]["semantic_observation"] = semantic_section
             result["semantic_valid"] = semantic_valid
             result["semantic_matches_loaded"] = self._semantic_matches(
-                semantic_section, valid=semantic_valid
+                semantic_section, saved_keys, valid=semantic_valid
             )
             result["saved_semantic_keys"] = [
                 name
@@ -362,7 +394,17 @@ class ConfigFileService:
                 saved = self._catalog_from(text)
                 if self._connection_identity(saved, saved_keys) != self._loaded_connection_identity:
                     result["apply_mode"] = "restart"
-                result["matches_loaded"] = saved == self._catalog if self._catalog else None
+                if self._catalog:
+                    result["matches_loaded"] = (
+                        saved == self._catalog
+                        and result["apply_mode"] == "hot_reload"
+                        and (
+                            self._model_executor is None
+                            or self._model_executor.matches_profile_keys(
+                                self._make_pool(saved_keys)
+                            )
+                        )
+                    )
         except (UnicodeError, ValueError, ModelRuntimeConfigurationError):
             # Do not reflect parser errors containing input, headers, URLs or host paths.
             result["valid"] = False
@@ -375,6 +417,7 @@ class ConfigFileService:
         spec: Mapping[str, Any],
         *,
         clone_headers: tuple[str, str] | None = None,
+        applied: dict[str, Any] | None = None,
     ) -> int:
         async with self._lock:
             path = self._settings.model_profiles_file.absolute()
@@ -480,19 +523,7 @@ class ConfigFileService:
                 if len(content) > MAX_CONFIG_BYTES:
                     raise ValueError("file too large")
                 if self._model_executor is not None:
-                    pending_pool = ModelClientPool(
-                        accounts=self.oauth_accounts,
-                        secret_overrides={
-                            **model_secret_environment(self._settings),
-                            **saved_keys,
-                        },
-                    )
-                    # Startup builds every profile, even when another change prevents hot reload.
-                    try:
-                        for profile in pending_catalog.profiles.values():
-                            pending_pool.get(profile)
-                    except Exception:  # noqa: BLE001
-                        raise ValueError("model connection unavailable") from None
+                    pending_pool = self._make_pool(saved_keys)
                 if pending_pool is not None and (
                     self._connection_identity(pending_catalog, saved_keys)
                     != self._loaded_connection_identity
@@ -566,6 +597,11 @@ class ConfigFileService:
                             semantic_section,
                             saved_keys,
                             usable=semantic_usable,
+                        )
+                    if applied is not None:
+                        applied["models"] = "applied" if pending_pool else "saved_pending_restart"
+                        applied["semantic"] = self._semantic_matches(
+                            semantic_section, saved_keys, valid=semantic_usable
                         )
                     return revision
                 except BaseException:

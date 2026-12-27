@@ -195,6 +195,7 @@ class ModelProfile(_FrozenModel):
     oauth_account: str = ""
     credit_rates: CreditRates | None = None
     model: str = Field(min_length=1)
+    image_auto: bool = True
     image_edit_model: str | None = Field(default=None, min_length=1)
     image_aspect: ImageAspect | None = None
     image_format: ImageFormat | None = None

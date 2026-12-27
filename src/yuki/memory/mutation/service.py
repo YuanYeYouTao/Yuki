@@ -129,7 +129,7 @@ class DreamRecomposePlan:
     source_facts: tuple[MemoryFact, ...]
     content: str
     importance: int
-    focus: str  # becomes the title of an episode output (memory layering P2)
+    focus: str | None  # becomes the title of an episode output (memory layering P2)
 
 
 @dataclass(frozen=True, slots=True)

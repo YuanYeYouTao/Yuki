@@ -44,7 +44,8 @@ MANAGEMENT_TOOL = ChatTool(
         "技能是你记下的做事方法：对方要求记下、你被纠正后新做法成功、同一类事第二次做时，"
         "用 skill new 记；有相近的就改旧的。不写密钥或私聊内容。安装前向对方展示来源和全文。"
         "预览和导出用结果里的 action.send 参数调用 send 发文件。\n"
-        "新密钥用 model onboard，已有配置切非聊天用 model secondary。不可传密钥。\n"
+        "私聊配置模型先查 model inventory 和 help model apply，按本人原文引用密钥，"
+        "只改选中用途，保留其余主备。参数和回复不可写密钥。\n"
         "修改只按对方本人发来的消息执行，做完把“从什么改到什么、是否生效、怎么撤回”告诉对方。"
         "需确认时说明影响和确认方法，对方回复后由 Bot 执行。"
     ),
@@ -247,7 +248,6 @@ class ManagementTool:
                         call_id=call_id,
                     ),
                     principal,
-                    request_text=own_text(event),
                 )
         space_id = runtime.space_id if inbound is None else inbound.space_id
         if isinstance(source, AutomationWorkSource):

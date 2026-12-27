@@ -61,8 +61,8 @@ default_temperature = 0.1
 default_max_output_tokens = 4096
 thinking_mode = "enabled"
 reasoning_effort = "medium"
-structured_output_mode = "function_tool"
-capabilities = ["structured_output", "reasoning"]
+structured_output_mode = "text_json"
+capabilities = []
 
 [routes]
 chat_agent = "primary_agent"

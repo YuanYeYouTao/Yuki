@@ -33,17 +33,17 @@ keywords: 管理记忆, 别人的记忆, 合并记忆, 记忆冲突, 重建索�
 
 用 `/ai admin model show` 看夜间整理和自省分别用哪个配置。若沿用已有 API，直接让 Yuki 帮你切换。超级管理员也可以在私聊[接入新供应商](models.md)，再让她只切换夜间整理和自省的模型。
 
-想手动填密钥，先建独立的 API 配置，例如 nightly。超级管理员本人私聊发 `/ai secret model nightly <密钥>`，再让她把夜间整理切到 nightly。也可以直接发 `/ai admin model route memory_dream nightly`，自省用 `/ai admin model route memory_self_reflection nightly`。共用 nightly 的用途都会使用这把密钥。详见[模型](models.md)。
+想手动填密钥，先建独立的 API 配置，例如 nightly。超级管理员本人私聊发 `/ai secret model nightly <密钥>`，再让她把夜间整理切到 nightly。也可以直接发 `/ai admin model route memory_dream nightly`，自省用 `/ai admin model route memory_self_reflection nightly`。共用 nightly 的用途都会使用这把密钥。自省和夜间整理都要求模型能返回 JSON。普通文本模式可用 `/ai admin model edit nightly structured_output_mode text_json` 设置。使用函数工具或 JSON Schema 时，需要分别声明工具调用或结构化输出能力。备用也要能处理主模型发出的同一种请求。详见[模型](models.md)。
 
 ## 怎么新建记忆向量连接，记忆向量的 key 怎么填
 
 记忆向量用来按意思找记忆。先让她查有没有独立连接，或用 `/ai admin model connection` 自己看。已有可用的 API 配置时，告诉她用哪个配置、哪个向量型号和多少维即可。
 
-- 想给一把 key 自动配记忆向量，超级管理员本人私聊发 `/ai secret auto <密钥>`。[自动接入](models.md)会试连聊天和向量服务，可能收费。两项试连都通过且尚无向量连接时才会新增，已停用的连接也会保留。夜间整理和自省用的模型仍按原设置。
+- 超管本人可私聊给出向量服务地址、模型、维度与新值，见[直接接入](models.md)。普通正文进入聊天模型和历史。要隐藏原值时用 `/ai secret embedding`。
 - 首次接入新的 OpenAI 兼容服务，超级管理员本人私聊发 `/ai secret embedding <基础地址> <模型名> <维度> <密钥>`。填服务商给的 API 基础地址和向量模型实际输出的维度。这条命令不会覆盖已有连接。
 - 只换已有连接的密钥，超级管理员本人私聊发 `/ai secret connection embedding <密钥>`。不会更改原先共用密钥的聊天配置。
 
-如果要求她把主会话以外能用的功能都换到新配置，夜间整理和自省也会一起换。已启用的向量连接要等新服务试连通过才会替换，停用的保持停用。换了向量模型后，重启会改用对应的索引。只换密钥不需要重建索引。
+夜间整理、自省和向量检索可以分别切换。说清要改哪些连接、是否也换备用。只添加供应商会保留原设置。换了向量模型后，重启会改用对应的索引。只换密钥不需要重建索引。
 
 发过密钥请及时撤回平台原消息。重启后用 `/ai admin memory embedding status` 查看状态。要验证服务能否返回向量，用 `/ai admin memory embedding doctor`，会实际请求接口，可能收费。
 

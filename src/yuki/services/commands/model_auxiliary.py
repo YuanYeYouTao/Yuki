@@ -234,43 +234,33 @@ def _semantic(document: dict[str, Any], parts: list[str], prefix: str) -> dict[s
 
 
 async def auxiliary(operations: ModelOperations, caller: Caller, action: str, argument: str) -> Any:
-    current = await operations.files.read()
-    if not current["valid"] or (action == "semantic" and not current["semantic_valid"]):
-        raise CommandRefused("invalid_configuration", "当前模型配置有误，未修改。")
-    document = current["document"]
     parts = argument.split()
     if not parts or parts == ["show"]:
-        saved = _show(action, document)
+        current = await operations.files.read()
+        if not current["valid"] or (action == "semantic" and not current["semantic_valid"]):
+            raise CommandRefused("invalid_configuration", "当前模型配置有误。")
+        saved = _show(action, current["document"])
         if action == "semantic":
             return {**saved, "matches_loaded": current["semantic_matches_loaded"]}
         return {**saved, "saved_pending_restart": current["apply_mode"] == "restart"}
 
+    change: dict[str, Any] | None = None
+    document: dict[str, Any] = {}
+
     async def revision() -> int:
+        nonlocal document, change
+        current = await operations.files.read()
+        if not current["valid"] or (action == "semantic" and not current["semantic_valid"]):
+            raise CommandRefused("invalid_configuration", "当前模型配置有误，未修改。")
+        document = current["document"]
+        apply = {"search": _search, "connection": _connection, "semantic": _semantic}[action]
+        change = apply(document, parts, caller.prefix)
         return int(current["revision"])
 
     command = await operations.executor.prepare_chat_command(
         caller.person, caller.actor, payload={"action": action, "args": parts}, revision=revision
     )
-    # A repeat after a successful add/delete needs its original receipt, not fresh validation
-    # against a different document. The shared writer checks the revision before any save.
-    change = None
-    if command.expected_revision == current["revision"]:
-        apply = {"search": _search, "connection": _connection, "semantic": _semantic}[action]
-        change = apply(document, parts, caller.prefix)
-    result = await operations.apply_models(caller.person, command, {"document": document})
-    if result.success and change and result.effective_state["status"] == "saved_pending_restart":
-        # The observer always receives its configuration independently of the chat pool.
-        effective = (
-            "语义连接已立即生效。其他模型设置待重启。"
-            if action == "semantic"
-            else "已保存，重启后生效"
-        )
-        if (
-            action == "connection"
-            and parts[:2] == ["edit", "embedding"]
-            and parts[2] in {"model", "provider", "dimensions"}
-            and change["from"] != change["to"]
-        ):
-            effective += "。向量配置变化会使用独立索引，保留原有向量。"
-        change["effective"] = effective
-    return result_view(result, change)
+    result = await operations.apply_models(
+        caller.person, command, {"document": document}, change=change
+    )
+    return result_view(result)

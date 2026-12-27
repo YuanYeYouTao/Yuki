@@ -32,10 +32,17 @@ class MemoryProvenanceHygiene:
     def __init__(
         self,
         database: Database,
+        *,
+        profile: EmbeddingProviderProfile | None = None,
     ) -> None:
         self._database = database
+        self._profile = profile
 
     async def scan(self) -> HygienePlan:
+        plan, _ = await self._scan()
+        return plan
+
+    async def _scan(self) -> tuple[HygienePlan, MemoryEmbeddingProfileRecord | None]:
         audit = await MemoryProductionQualityAudit(self._database).run()
         async with self._database.read_session() as session:
             invalid_rows: list[int] = []
@@ -68,13 +75,17 @@ class MemoryProvenanceHygiene:
                 invalid_rows.extend(item for item in candidates if item not in valid)
                 last_id = candidates[-1]
             invalid = tuple(invalid_rows[:500])
-            latest_profile = await session.execute(
-                text(
-                    "SELECT id, document_template_version FROM memory_embedding_profiles "
-                    "ORDER BY id DESC LIMIT 1"
+            profile = None
+            if self._profile is not None:
+                row = await session.scalar(
+                    select(MemoryEmbeddingProfileModel).where(
+                        MemoryEmbeddingProfileModel.fingerprint == self._profile.fingerprint
+                    )
                 )
-            )
-            profile = latest_profile.first()
+                if row is not None:
+                    profile = MemoryEmbeddingProfileRecord(
+                        id=row.id, created_at=row.created_at, profile=self._profile
+                    )
             missing_embeddings: tuple[int, ...] = ()
             if profile is not None:
                 vectors = vector_table(int(profile.id)).name
@@ -109,6 +120,7 @@ class MemoryProvenanceHygiene:
             "issue_counts": issue_counts,
             "invalid_fact_ids": invalid,
             "rebuild_fts": rebuild_fts,
+            "embedding_profile_id": profile.id if profile else None,
             "enqueue_embedding_fact_ids": missing_embeddings,
         }
         fingerprint = hashlib.sha256(
@@ -122,44 +134,24 @@ class MemoryProvenanceHygiene:
             invalid_fact_ids=invalid,
             rebuild_fts=rebuild_fts,
             enqueue_embedding_fact_ids=missing_embeddings,
-        )
+        ), profile
 
     async def apply(self, fingerprint: str) -> HygienePlan:
-        current = await self.scan()
+        current, profile = await self._scan()
         if current.fingerprint != fingerprint:
             raise RuntimeError("memory hygiene fingerprint changed; run scan again")
         for offset in range(0, len(current.invalid_fact_ids), 128):
             await self._invalidate_page(current.invalid_fact_ids[offset : offset + 128])
-        async with self._database.read_session() as reader:
-            profile = await reader.scalar(
-                select(MemoryEmbeddingProfileModel)
-                .order_by(MemoryEmbeddingProfileModel.id.desc())
-                .limit(1)
-            )
         if profile is not None:
-            record = MemoryEmbeddingProfileRecord(
-                id=profile.id,
-                created_at=profile.created_at,
-                profile=EmbeddingProviderProfile(
-                    provider_id=profile.provider_id,
-                    model_id=profile.model_id,
-                    dimensions=profile.dimensions,
-                    output_type=profile.output_type,
-                    document_template_version=profile.document_template_version,
-                    endpoint_identity=profile.endpoint_identity,
-                    fingerprint=profile.fingerprint,
-                ),
-            )
             jobs = MemoryEmbeddingJobRepository(
                 self._database,
-                profile=record,
+                profile=profile,
                 documents=EmbeddingDocumentBuilder(
-                    template_version=profile.document_template_version, max_characters=4000
+                    template_version=profile.profile.document_template_version,
+                    max_characters=profile.profile.max_characters,
                 ),
             )
-            await jobs.enqueue_facts(
-                current.enqueue_embedding_fact_ids, only_if_latest_profile=True
-            )
+            await jobs.enqueue_facts(current.enqueue_embedding_fact_ids)
         # FTS work remains visible in the returned plan and has its own explicit window.
         return current
 

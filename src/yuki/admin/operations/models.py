@@ -7,8 +7,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel, SecretStr
-from sqlalchemy import select
+from pydantic import BaseModel
+from sqlalchemy import func, select
 
 from yuki.admin.authority.command_types import (
     CommandOperation,
@@ -30,14 +30,11 @@ from yuki.admin.model_connections import (
 )
 from yuki.admin.operations.base import CommandExecutor, authorize_current, fail, outcome, revision
 from yuki.admin.operations.model_profiles import ProfileEdit
-from yuki.admin.operations.provider_setup import probe_provider
-from yuki.deployment_setup.connection_check import ConnectionFacts
 from yuki.domain.messages import ChatTool
-from yuki.execution_trace.recorder import current_trace
 from yuki.llm.base import LLMError, LLMInvalidRequestError
 from yuki.llm.failure_words import failure_words
 from yuki.model_runtime.dispatch_guard import model_dispatch_guard
-from yuki.model_runtime.models import ModelProfile, ModelTask
+from yuki.model_runtime.models import ModelTask
 from yuki.model_runtime.oauth_accounts import OAuthAccountError, OAuthAccountView
 from yuki.model_runtime.plan_usage import PlanUsage, plan_usage
 from yuki.model_runtime.repository import ModelInvocationRepository
@@ -100,35 +97,11 @@ class ModelOperations:
         with model_dispatch_guard(check):
             return await test_connection(self.files, source)
 
-    async def probe_provider(
-        self,
-        principal: ControlPrincipal,
-        profile: ModelProfile,
-        *,
-        model: str | None,
-        api_key: SecretStr,
-        embedding: bool,
-        asr: bool,
-    ) -> tuple[str, ConnectionFacts]:
-        async def check() -> None:
-            await authorize_current(self.database, principal, "control.config.file.mutate")
-
-        await check()
-        # Even an HTTP error body can echo the submitted key. Keep the private check
-        # out of chat traces, just like the incoming private input.
-        token = current_trace.set(None)
-        try:
-            with model_dispatch_guard(check):
-                return await probe_provider(
-                    self.files, profile, model=model, api_key=api_key, embedding=embedding, asr=asr
-                )
-        finally:
-            current_trace.reset(token)
-
     async def check_chat(
         self,
         principal: ControlPrincipal,
         profile_id: str,
+        expected_revision: int,
         tools: Callable[[], Awaitable[tuple[ChatTool, ...]]],
         changes: dict[str, str] | None = None,
     ) -> str | None:
@@ -140,7 +113,9 @@ class ModelOperations:
         await check()
         try:
             with model_dispatch_guard(check):
-                await check_chat_profile(self.files, profile_id, await tools(), changes)
+                await check_chat_profile(
+                    self.files, profile_id, expected_revision, await tools(), changes
+                )
         except LLMInvalidRequestError:
             return "服务商拒绝了带工具的请求"
         except LLMError as exc:
@@ -153,10 +128,11 @@ class ModelOperations:
         self,
         principal: ControlPrincipal,
         profile_id: str,
+        expected_revision: int,
         tools: Callable[[], Awaitable[tuple[ChatTool, ...]]],
         changes: dict[str, str] | None = None,
     ) -> None:
-        reason = await self.check_chat(principal, profile_id, tools, changes)
+        reason = await self.check_chat(principal, profile_id, expected_revision, tools, changes)
         if reason is not None:
             raise ControlCommandError(
                 Problem(
@@ -237,7 +213,9 @@ class ModelOperations:
                     edit.field == "model" and "model_env" in previous
                 ):
                     candidate = {edit.field: updated.get(edit.field, "chat_completions")}
-                    await self._require_chat(principal, edit.name, tools, candidate)
+                    await self._require_chat(
+                        principal, edit.name, command.expected_revision, tools, candidate
+                    )
             await self._authorize_save(principal)
             try:
                 saved = await self.files.save(
@@ -267,6 +245,23 @@ class ModelOperations:
             effect,
         )
 
+    async def test_chat_once(
+        self,
+        principal: ControlPrincipal,
+        command: ControlCommand,
+        profile: str,
+        tools: Callable[[], Awaitable[tuple[ChatTool, ...]]],
+    ) -> ControlResult:
+        operation = CommandOperation.MODEL_TEST.value
+
+        async def effect() -> CommandSuccess:
+            await self._require_chat(principal, profile, command.expected_revision, tools)
+            return outcome(profile, command.expected_revision, "answered", operation)
+
+        return await self.executor.external_command(
+            principal, command, operation, "control.config.file.mutate", profile, "test", effect
+        )
+
     async def set_chat_route(
         self,
         principal: ControlPrincipal,
@@ -285,11 +280,27 @@ class ModelOperations:
                 raise fail(ProblemCode.VERSION_CONFLICT)
             if not current["valid"]:
                 raise fail(ProblemCode.PRECONDITION_FAILED)
+            before = chat_route(current["document"])
+            if route == before:
+                state_same: dict[str, JsonValue] = {
+                    "resource": CHAT_ROUTE,
+                    "revision": command.expected_revision,
+                    "status": "unchanged",
+                    "change": {"before": before.view(), "after": before.view()},
+                }
+                return CommandSuccess(
+                    CHAT_ROUTE,
+                    command.expected_revision,
+                    "model",
+                    CHAT_ROUTE,
+                    {},
+                    state_same,
+                    state_same,
+                )
             for profile_id in check:
-                await self._require_chat(principal, profile_id, tools)
+                await self._require_chat(principal, profile_id, command.expected_revision, tools)
             await self._authorize_save(principal)
             document = current["document"]
-            before = chat_route(document)
             document["routes"][CHAT_ROUTE] = route.profile
             document["fallbacks"] = {
                 **document["fallbacks"],
@@ -299,7 +310,7 @@ class ModelOperations:
                 saved = await self.files.save(command.expected_revision, {"document": document})
             except ConfigFileError as exc:
                 raise fail(ProblemCode(exc.category)) from None
-            hot = (await self.files.read())["apply_mode"] == "hot_reload"
+            hot = current["apply_mode"] == "hot_reload"
             state: dict[str, JsonValue] = {
                 "resource": CHAT_ROUTE,
                 "revision": saved,
@@ -327,6 +338,8 @@ class ModelOperations:
                     AdminOperationEventModel.target_type == "model",
                     AdminOperationEventModel.target_id == CHAT_ROUTE,
                     AdminOperationEventModel.operation == CommandOperation.MODEL_ROUTE.value,
+                    func.json_extract(AdminOperationEventModel.after_json, "$.status")
+                    != "unchanged",
                     AdminOperationEventModel.success.is_(True),
                 )
                 .order_by(AdminOperationEventModel.id.desc())
@@ -393,7 +406,12 @@ class ModelOperations:
         return OAuthResult(ok=True, revocation_confirmed=confirmed)
 
     async def apply_models(
-        self, principal: ControlPrincipal, command: ControlCommand, spec: dict[str, Any]
+        self,
+        principal: ControlPrincipal,
+        command: ControlCommand,
+        spec: dict[str, Any],
+        *,
+        change: dict[str, Any] | None = None,
     ) -> ControlResult:
         operation = CommandOperation.CONFIG_FILE_SAVE.value
 
@@ -403,15 +421,38 @@ class ModelOperations:
                 if "document" not in selected:
                     current = await self.files.read()
                     selected = {"document": current["document"], **spec}
-                saved = await self.files.save(command.expected_revision, selected)
+                applied: dict[str, Any] = {}
+                saved = await self.files.save(command.expected_revision, selected, applied=applied)
             except ConfigFileError as exc:
                 raise fail(ProblemCode(exc.category)) from None
-            apply_mode = (await self.files.read())["apply_mode"]
-            return outcome(
-                "model_profiles",
-                saved,
-                "applied" if apply_mode == "hot_reload" else "saved_pending_restart",
-                operation,
+            status = applied["models"]
+            if change is None:
+                return outcome("model_profiles", saved, status, operation)
+            detail = {**change, "consumers": applied}
+            if status == "applied":
+                detail.setdefault("effective", "已保存并加载，未验证业务请求")
+            if status == "saved_pending_restart":
+                detail["effective"] = (
+                    "语义连接已立即加载，其他模型设置待重启"
+                    if applied["semantic"] and command.payload.get("action") == "semantic"
+                    else "已保存，重启后生效"
+                )
+            args = command.payload.get("args")
+            if (
+                command.payload.get("action") == "connection"
+                and isinstance(args, tuple)
+                and args[:2] == ("edit", "embedding")
+                and change.get("from") != change.get("to")
+            ):
+                detail["effective"] += "。向量模型或维度变化会使用独立索引，保留原有向量。"
+            state: dict[str, JsonValue] = {
+                "resource": "model_profiles",
+                "revision": saved,
+                "status": status,
+                "change": detail,
+            }
+            return CommandSuccess(
+                "model_profiles", saved, "config", "model_profiles", {}, state, state
             )
 
         return await self.executor.external_command(

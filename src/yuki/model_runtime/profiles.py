@@ -156,7 +156,9 @@ class ModelProfileCatalog(BaseModel):
                     )
                 if task is ModelTask.IMAGE_GENERATION:
                     continue  # Pictures use none of the chat protocol or its capabilities.
-                problem = fallback_problem(profile, fallback, route.required_capabilities)
+                problem = fallback_problem(
+                    profile, fallback, route.required_capabilities, task=task
+                )
                 if problem == "protocol":
                     raise ValueError(
                         f"model route {task.value} fallback {fallback_id} uses chat_completions "
@@ -170,25 +172,24 @@ class ModelProfileCatalog(BaseModel):
 
 
 def fallback_problem(
-    head: ModelProfile, fallback: ModelProfile, required: frozenset[ModelCapability]
+    head: ModelProfile,
+    fallback: ModelProfile,
+    required: frozenset[ModelCapability],
+    *,
+    task: ModelTask = ModelTask.CHAT_AGENT,
 ) -> str | None:
     """Why this profile cannot follow the head: ``protocol`` or the capabilities it lacks."""
     if (
-        fallback.protocol is ModelProtocol.CHAT_COMPLETIONS
+        task in {ModelTask.CHAT_AGENT, ModelTask.PLUGIN_AGENT_SESSION}
+        and fallback.protocol is ModelProtocol.CHAT_COMPLETIONS
         and head.protocol is not ModelProtocol.CHAT_COMPLETIONS
     ):
         # Plain Chat tool calls carry no continuation, so the chain's next
         # request would return to a head that cannot replay that history.
         return "protocol"
-    # Requests are built for the head's structured mode, so every fallback must
-    # accept it. Native search is not required: a request carrying provider-native
-    # tools skips a fallback without them at run time.
-    needed = set(required)
-    if head.structured_output_mode is StructuredOutputMode.FUNCTION_TOOL:
-        needed.add(ModelCapability.TOOLS)
-    elif head.structured_output_mode is StructuredOutputMode.JSON_SCHEMA:
-        needed.add(ModelCapability.STRUCTURED_OUTPUT)
-    lacking = needed.difference(fallback.capabilities)
+    # The route carries the head's request requirements. A fallback does not
+    # rebuild a structured request in its own preferred output mode.
+    lacking = required.difference(fallback.capabilities)
     return ", ".join(sorted(item.value for item in lacking)) or None
 
 
@@ -201,6 +202,16 @@ _DEFAULT_REQUIREMENTS: dict[ModelTask, frozenset[ModelCapability]] = {
 }
 # Deleted tasks that deployed TOML files may still route or chain.
 _RETIRED_ROUTES = frozenset({"conversation_compaction", "memory_extraction", "utility_structured"})
+
+
+def route_requirements(task: ModelTask, profile: ModelProfile | None) -> frozenset[ModelCapability]:
+    required = _DEFAULT_REQUIREMENTS[task]
+    if task in {ModelTask.MEMORY_DREAM, ModelTask.MEMORY_SELF_REFLECTION} and profile:
+        if profile.structured_output_mode is StructuredOutputMode.FUNCTION_TOOL:
+            return frozenset({ModelCapability.TOOLS})
+        if profile.structured_output_mode is StructuredOutputMode.JSON_SCHEMA:
+            return frozenset({ModelCapability.STRUCTURED_OUTPUT})
+    return required
 
 
 def load_model_profile_catalog(
@@ -232,7 +243,7 @@ def normalize_model_profile_document(
     web_mode: WebMode = WebMode.NATIVE,
     search_backend: str = "model",
 ) -> dict[str, Any]:
-    """Prepare the same complete search configuration for every model entry point."""
+    """Validate the stored choices. Runtime-only search defaults are derived on load."""
     document = dict(document)
     document.pop("semantic_observation", None)
     validated = _ProfileDocument.model_validate(document)
@@ -260,14 +271,7 @@ def normalize_model_profile_document(
         del normalized["fallbacks"]
     if not normalized["oauth_accounts"]:
         del normalized["oauth_accounts"]
-    return normalize_model_search_document(
-        normalized,
-        environment=environment,
-        web_mode=validated.search.mode
-        if validated.search is not None and validated.search.mode is not None
-        else web_mode,
-        search_backend=search_backend,
-    )
+    return normalized
 
 
 def parse_model_profile_catalog(
@@ -283,6 +287,12 @@ def parse_model_profile_catalog(
             tomllib.loads(content),
             environment=environment,
             web_mode=web_mode,
+            search_backend=search_backend,
+        )
+        raw = normalize_model_search_document(
+            raw,
+            environment=environment,
+            web_mode=WebMode(raw.get("search", {}).get("mode", web_mode)),
             search_backend=search_backend,
         )
         # An auxiliary connection copied from a profile keeps the same address
@@ -304,7 +314,9 @@ def parse_model_profile_catalog(
             ModelTask(task_name): ModelRoute(
                 task=ModelTask(task_name),
                 profile_id=profile_id,
-                required_capabilities=_DEFAULT_REQUIREMENTS[ModelTask(task_name)],
+                required_capabilities=route_requirements(
+                    ModelTask(task_name), profiles.get(profile_id)
+                ),
                 fallback_profile_ids=tuple(document.fallbacks.get(task_name, ())),
             )
             for task_name, profile_id in document.routes.items()

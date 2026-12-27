@@ -86,8 +86,9 @@ class SelfEpisodePassage(_Contract):
 
 
 class SelfEpisodeProposal(_Contract):
-    title: str = Field(
-        description="一句不超过 20 字的话概括这件事，不写日期；用于经历目录。",
+    title: str | None = Field(
+        default=None,
+        description="可选，经历目录的一句标题，不写日期。",
     )
     passages: tuple[SelfEpisodePassage, ...] = Field(
         min_length=1,

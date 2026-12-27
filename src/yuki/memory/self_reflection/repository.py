@@ -702,22 +702,18 @@ class SelfReflectionRepository:
                                     ChatEventModel.id > owned.last_event_id,
                                 )
                             )
-                    event_query = event_query.limit(max_events)
+                        event_query = event_query.limit(max_events)
                     candidates = tuple(await reader.scalars(event_query))
-                    renderer = ChatEventPromptRenderer(
-                        self_name=self_name,
-                        timezone=timezone,
-                    )
-                    selected: list[ChatEventModel] = []
-                    characters = 0
-                    for item in candidates:
-                        size = len(renderer.render_event(_event_record(item)))
-                        if characters + size > max_characters:
-                            if not selected:
-                                selected.append(item)
-                            break
-                        selected.append(item)
-                        characters += size
+                    # A retry owns the original range. Only a new run chooses a prefix.
+                    selected = list(candidates)
+                    if retry is None:
+                        renderer = ChatEventPromptRenderer(self_name=self_name, timezone=timezone)
+                        characters = 0
+                        for index, item in enumerate(candidates):
+                            characters += len(renderer.render_event(_event_record(item)))
+                            if characters > max_characters:
+                                selected = selected[: max(index, 1)]
+                                break
                     if not selected and outstanding:
                         continue
                     advance = None

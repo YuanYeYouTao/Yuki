@@ -26,8 +26,6 @@ class Caller:
     principal: ControlPrincipal | None
     # Commands named in a reply are written the way this caller types them.
     prefix: str = ""
-    # Only the caller's own words can designate a destination for a pending key.
-    request_text: str = ""
 
     @property
     def superuser(self) -> bool:
@@ -55,6 +53,10 @@ def result_view(value: Any, change: Mapping[str, object] | None = None) -> Any:
         if reference is not None and operation is not None:
             operation["created_at"] = reference.created_at.isoformat()
             operation["updated_at"] = reference.updated_at.isoformat()
+        if change is None and value.resource_id == "model_profiles":
+            detail = value.effective_state.get("change")
+            if isinstance(detail, Mapping) and "consumers" in detail:
+                change = {k: thaw_json_value(v) for k, v in detail.items()}
         value = {
             "success": value.success,
             "resource_id": value.resource_id,

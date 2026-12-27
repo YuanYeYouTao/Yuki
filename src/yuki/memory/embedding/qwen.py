@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from yuki.config import DEFAULT_EMBEDDING_MAX_CHARACTERS
 from yuki.memory.embedding.models import (
     EmbeddingBatchResult,
     EmbeddingProviderCapabilities,
@@ -45,7 +46,8 @@ class QwenDashScopeEmbeddingProvider:
         model: str = "qwen3.7-text-embedding",
         dimensions: int = 1024,
         output_type: str = "dense",
-        document_template_version: int = 1,
+        document_template_version: int = 2,
+        max_characters: int = DEFAULT_EMBEDDING_MAX_CHARACTERS,
         query_instruct: str = (
             "Retrieve personal memory facts relevant to the conversational query."
         ),
@@ -65,6 +67,7 @@ class QwenDashScopeEmbeddingProvider:
             raise ValueError("MEMORY_EMBEDDING_QUERY_INSTRUCT cannot be empty")
         if http_concurrency <= 0:
             raise ValueError("MEMORY_EMBEDDING_HTTP_CONCURRENCY must be positive")
+        base_url = base_url.rstrip("/").removesuffix(_EMBEDDING_PATH)
         identity = _endpoint_identity(base_url)
         self._url = f"{base_url.rstrip('/')}{_EMBEDDING_PATH}"
         self._api_key = api_key
@@ -77,6 +80,7 @@ class QwenDashScopeEmbeddingProvider:
             dimensions=dimensions,
             output_type=output_type,
             document_template_version=document_template_version,
+            max_characters=max_characters,
             endpoint_identity=identity,
         )
 

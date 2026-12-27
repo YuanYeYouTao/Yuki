@@ -1782,16 +1782,6 @@ async def _turn_fence_category(
         or not suppression_is_canonical_live(source.suppression_status)
     ):
         return TURN_ERROR_SUPERSEDED_COVERED
-    if job.work_id is not None:
-        # An admitted Work owns this event now. New input reaches its mailbox;
-        # coverage/later-human staleness only filters new opportunities.
-        return None
-    if await _has_later_human_message(
-        session,
-        source=source,
-        through_event_id=int(conversation.last_event_id),
-    ):
-        return TURN_ERROR_LATER_HUMAN
     return None
 
 

@@ -10,10 +10,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import unquote
 
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.sqlite import insert
@@ -21,15 +23,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.admin.authority.command_types import CommandOperation, ControlCommandError
 from yuki.admin.authority.problems import Problem, ProblemCode
+from yuki.admin.config_files import ConfigFileService
 from yuki.admin.operations.base import CommandExecutor
+from yuki.config import Settings
 from yuki.identity.authority import person_is_superuser
 from yuki.identity.person_identity import person_enabled_condition, same_person_id
+from yuki.model_runtime.connections import CONNECTION_MODELS, SearchConnection
+from yuki.model_runtime.secrets import model_secret_environment, read_model_secrets
 from yuki.persistence.command_receipts import CommandSuccess
+from yuki.sandbox.command_secrets import CommandSecrets
 from yuki.services.commands.confirmation import Confirmable
 from yuki.services.commands.family import CommandRefused, UsageProblem
 from yuki.services.commands.lookup import Entry, Section, entry, pieces, rank
 from yuki.services.commands.results import PAGE, Caller, others_refused
-from yuki.settings_domains import WebSettings
 from yuki.skills import packages
 from yuki.skills.db_models import SkillInstallModel, SkillModel, SkillVersionModel
 from yuki.skills.directory import BUILT_IN, SkillDirectory
@@ -44,7 +50,6 @@ from yuki.skills.store import (
     skill_name,
 )
 from yuki.time.formatting import local_datetime
-from yuki.tool_results.redaction import redact_sensitive_text
 from yuki.workspace.store import WorkspaceStore
 
 NOTE = (
@@ -85,13 +90,6 @@ def _purpose(text: str) -> str:
     return purpose
 
 
-def _without_secrets(purpose: str, body: str) -> tuple[str, str, str]:
-    """Reuse the redaction of tool results; a skill is read in every chat."""
-    kept = redact_sensitive_text(purpose), redact_sensitive_text(body)
-    note = "里面像密钥或密码的内容已换成 [redacted]。" if kept != (purpose, body) else ""
-    return *kept, note
-
-
 def _entry(skill: Skill, *, body: bool = True) -> Entry:
     """Found by its body too, but the body itself is read with ``skill show``."""
     row = skill.row
@@ -115,16 +113,46 @@ class SkillCommands:
         executor: CommandExecutor,
         store: SkillStore,
         directory: SkillDirectory,
-        timezone: str,
-        web: WebSettings,
+        settings: Settings,
+        config: ConfigFileService,
+        secrets: CommandSecrets,
         workspace: WorkspaceStore,
     ) -> None:
         self._executor = executor
         self._store = store
         self._directory = directory
-        self._timezone = timezone
-        self._web = web
+        self._timezone = settings.memory_dream_timezone
+        self._settings = settings
+        self._config = config
+        self._secrets = secrets
         self._workspace = workspace
+
+    async def _check_private(self, *fields: str) -> None:
+        """Never rewrite the original. Compare against actual private sources before sharing."""
+        text = "\n".join(fields)
+        settings = self._settings
+        catalog = self._config.catalog
+        values = set(model_secret_environment(settings).values())
+        if catalog:
+            aliases = {profile.api_key_env for profile in catalog.profiles.values()}
+            for name in CONNECTION_MODELS:
+                connection = getattr(catalog, name)
+                if connection:
+                    aliases.add(
+                        connection.tavily_api_key_env
+                        if isinstance(connection, SearchConnection)
+                        else connection.api_key_env
+                    )
+            values.update(os.getenv(name, "") for name in aliases if name)
+
+        def contains_secret() -> bool:
+            values.update(read_model_secrets(settings.model_profiles_file)[1].values())
+            return any(value and value in text for value in values) or self._secrets.contains_value(
+                text
+            )
+
+        if await asyncio.to_thread(contains_secret):
+            raise CommandRefused("sensitive", "技能含有已保存的私人密钥，请移除后再提交。")
 
     async def run(self, caller: Caller, action: str, argument: str) -> Any:
         handlers = {
@@ -278,17 +306,16 @@ class SkillCommands:
             raise UsageProblem(f"名称只能用文字、数字、- 和 _，最多 {MAX_NAME} 字。")
         if name in BUILT_IN:
             raise CommandRefused("name_taken", f"已经有内置的“{name}”，换一个名称。")
-        purpose, body, masked = _without_secrets(_purpose(when), body)
-        return await self._create(caller, name, purpose, body, masked)
+        return await self._create(caller, name, _purpose(when), body)
 
     async def _preview(self, caller: Caller, argument: str) -> Confirmable:
         url, _, shorter = argument.partition(" ")
         if not url:
             raise UsageProblem("缺少公开链接。")
-        package = await packages.download(url, self._web)
+        await self._check_private(url, unquote(url))
+        package = await packages.download(url, self._settings.web)
         purpose = _purpose(shorter.strip() or package.purpose)
-        if purpose != redact_sensitive_text(purpose):
-            raise CommandRefused("sensitive", "请先从用途中移除凭据。")
+        await self._check_private(package.text, purpose, package.body)
         if package.name in BUILT_IN:
             raise CommandRefused("name_taken", "不能替换内置技能。")
         owner = caller.person.principal_id.text
@@ -332,10 +359,11 @@ class SkillCommands:
             item = await session.get(SkillInstallModel, key)
         if item is None or item.person_id != caller.person.principal_id.text:
             raise CommandRefused("not_found", "没有这份待安装的技能。")
-        return await self._create(caller, item.name, item.purpose, item.body, "", install=item)
+        return await self._create(caller, item.name, item.purpose, item.body, install=item)
 
     async def _export(self, caller: Caller, argument: str) -> str | dict[str, Any]:
         skill = await self._wanted(caller, argument)
+        await self._check_private(skill.row.name, skill.purpose, skill.body)
         text = packages.export(skill.row.name, skill.purpose, skill.body)
         if caller.prefix:
             return text
@@ -349,10 +377,10 @@ class SkillCommands:
         name: str,
         purpose: str,
         body: str,
-        masked: str,
         *,
         install: SkillInstallModel | None = None,
     ) -> str:
+        await self._check_private(name, purpose, body, install.source_url if install else "")
         person = caller.person.principal_id.text
 
         async def create(session: AsyncSession) -> tuple[SkillModel, Facts]:
@@ -398,7 +426,7 @@ class SkillCommands:
         payload = {"install": install.digest} if install else {"new": purpose, "body": body}
         done = await self._commit(caller, name, payload, 0, create)
         similar = await self._similar(caller, name, purpose)
-        return "\n".join(part for part in (done, f"用途「{purpose}」", masked, similar) if part)
+        return "\n".join(part for part in (done, f"用途「{purpose}」", similar) if part)
 
     async def _similar(self, caller: Caller, name: str, purpose: str) -> str:
         others = [
@@ -421,9 +449,9 @@ class SkillCommands:
         if not number.isdecimal() or not (when or body):
             raise UsageProblem("缺少名称、现在的版本，或要改的内容。")
         skill = await self._wanted(caller, name)
-        purpose, body, masked = _without_secrets(
-            _purpose(when) if when else skill.purpose, body or skill.body
-        )
+        purpose = _purpose(when) if when else skill.purpose
+        body = body or skill.body
+        await self._check_private(skill.row.name, purpose, body)
 
         async def edit(session: AsyncSession, row: SkillModel) -> Facts:
             before = row.version
@@ -435,15 +463,15 @@ class SkillCommands:
                 )
             return await self._next(session, row, purpose, body, caller)
 
-        done = await self._change(
+        return await self._change(
             caller, skill, {"edit": purpose, "body": body}, edit, version=int(number)
         )
-        return "\n".join(part for part in (done, masked) if part)
 
     async def _rollback(self, caller: Caller, argument: str) -> str:
         name, _, number = argument.partition(" ")
         skill = await self._wanted(caller, name)
         old = await self._version(skill.row, number)
+        await self._check_private(skill.row.name, old.purpose, old.body)
 
         async def again(session: AsyncSession, row: SkillModel) -> Facts:
             return await self._next(session, row, old.purpose, old.body, caller)
@@ -533,9 +561,10 @@ class SkillCommands:
                 "undo": f"skill approve {row.name}" + (" off" if on else ""),
             }
 
-        return await self._change(
-            caller, await self._wanted(caller, name), {"common": on}, approve, owner_only=True
-        )
+        skill = await self._wanted(caller, name)
+        if on:
+            await self._check_private(skill.row.name, skill.purpose, skill.body)
+        return await self._change(caller, skill, {"common": on}, approve, owner_only=True)
 
     async def _delete(self, caller: Caller, argument: str) -> str:
         name, _, reviewed = argument.partition(" ")

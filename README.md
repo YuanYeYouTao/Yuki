@@ -113,7 +113,7 @@ Windows 服务器、无人值守安装、她的电脑选多大、接入聊天平
 ### 开始之前
 
 - **群友之间能互相问到。** 和你同在一个群的人，可以通过 Yuki 查到她记住的关于你的事，包括你在私聊里告诉她的。邀请别人之前，请先让大家知道。
-- **填一个模型 API 就能用全。** 联网搜索、记忆、人物画像、夜间整理、定时任务和子任务装好就有。看图、看视频和听语音跟着模型走：模型会，她就会。画图也用这把 key，前提是服务商有画图接口（DeepSeek、Kimi、Claude 没有）。少数服务商没有联网搜索接口，那时她只能读网页。
+- **主模型需要支持工具调用。** 初装只试一次文字连接。看图、看视频、听语音和向量检索按实际服务配置。画图和搜索需要支持相应接口的服务。详见[安装与升级](docs/install.md)。
 - **你的电脑默认不开放。** 完整访问要在那台电脑上由你亲自打开。
 
 ## 文档
@@ -126,7 +126,7 @@ Windows 服务器、无人值守安装、她的电脑选多大、接入聊天平
 | [本机连接器](docs/operations/local-agent-connector.zh-CN.md) | 连接你的电脑、屏幕与浏览器、编码 Agent |
 | [她的电脑](docs/operations/persistent-environment.zh-CN.md) | 档位、资源、快照和迁移；[桌面环境](docs/operations/desktop-computer.zh-CN.md) |
 | 聊天平台 | [Telegram](docs/operations/telegram.zh-CN.md) · [飞书与 Lark](docs/operations/feishu.zh-CN.md) · [QQ（SnowLuma）](docs/deployment/snowluma.md) · [QQ 官方 Bot](docs/operations/qq-official-bot.zh-CN.md) |
-| [Plugin API 9.0](docs/plugin-development/index.md) | 插件开发与 SDK |
+| [Plugin API 10.0](docs/plugin-development/index.md) | 插件开发与 SDK |
 | [架构索引](docs/architecture/README.md) | 现行架构文档入口 |
 | [评测报告](docs/benchmarks/2026-10-20-yuki-flash-1017/README.md) | 2026 年 10 月在 4.0 之前的架构上完成，待用新架构重测 |
 | [CHANGELOG](CHANGELOG.md) | 历史版本变化 |

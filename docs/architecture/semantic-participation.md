@@ -47,16 +47,15 @@ Host 从同一原 segments 复制窄 `EventMention` 到 `ScopedEvent.mentions`�
 不补采停机期间的机会，也不延续旧代次待接纳 proposal。
 
 `AutonomyBinding` 持久保存 master/external 开关、唯一有效 owner、controller_epoch 和
-revision。有效 owner 只有 off、legacy、semantic：总开关关闭始终 off；显式关闭
-外部控制器时使用 legacy；开启时由 semantic 接纳新机会。Jev 健康只控制观测退避，
+revision。群自主提议只有 `off` 和 `semantic` 两种状态。总开关、本群自主资格与语义参与
+全部开启时由 `semantic` 接纳新机会，其他情况为 `off`。Jev 健康只控制观测退避，
 不切换 proposer 或阻断无来源苏醒；缺凭据时没有新观测，仍可使用真实活动与已有反馈。
 暂时评分失败、合法 unknown 和群聊安静不是同一种状态。
 
 已停用的Space不再读取需要在线身份的群运行配置；Host沿原binding同步off。停用期间不调用观测或主模型，已接纳的Work和迟到效果仍按原ID及回执收尾。重新启用后读取原群配置，不为停用状态另建执行或关闭链。
 
-原 `AutonomousGroupService` 保留本地机会评分，经同一 selector 和 `accept_legacy`
-登记自主工作；不再把最新真人的 profile/权限交给 `ChatService.respond()` 冒充发起者。
-两种 proposer 共用同一接纳合同，相同 proposal 重放返回原 run。已有 queued/running Work
+`AutonomousGroupService` 合并未开始的普通群接话，并向语义参与服务传递真实观察。
+普通接话沿真人来源，自主提议沿 SELF 来源。已有 queued/running Work
 不封住真实新提议，执行容量沿原 Work 调度处理；等待和暂停继续保留原恢复身份。
 
 群里叫角色名字是明确呼叫，与原生 `@`、回复 Yuki、前缀和命令同属直接入口（#653），
@@ -162,7 +161,7 @@ WorkScheduler 调用 `generate_self_initiative`，随后仍经过 `MainAgentTurn
 ### 定时唤醒与无群场景（#541）
 
 所有自主唤醒共用这条链：同一 `autonomy_initiative_runs` 接纳行、`initiative:<run_id>` SELF Work、
-固定工具、共同目标选择、授权与回执。除语义参与控制器（semantic/legacy）给出的群机会外，
+固定工具、共同目标选择、授权与回执。除语义参与控制器给出的群机会外，
 宿主每次推进还检查一个按显式节奏的定时触发（`services/self_wakeup.py`）：
 `conversation.self_wakeup_interval_seconds`（全局，默认 0 关闭）大于 0，且全局
 `conversation.autonomous_enabled` 与 `conversation.proactive_wakeup_enabled` 都开着时，
@@ -245,7 +244,7 @@ call ID，避免不同响应重复使用 `call_0` 被误合并；Provider 请求
 详见 [Self Reflection](self-reflection.md)。
 
 主入口使用同一固定提示词、工具顺序和参数 schema。run ID、资料、时间与状态在固定部分
-之后；不根据 legacy/semantic 或场景动态裁剪工具声明。唯一随开关装配的是【参与状态】段，见下文自报合同。Work journal 保存实际请求和 Provider
+之后；不根据参与开关或场景动态裁剪工具声明。唯一随开关装配的是【参与状态】段，见下文自报合同。Work journal 保存实际请求和 Provider
 continuation；已配对的根 Work 续跑从当前公共组合开新链，等待期间的新聊天已在组合中，观察边界只用于同一激活的后续请求；尚未结清调用的恢复与 Provider 暂停重放沿原链追加，并经观察边界补入新聊天（2026-12-02 [Work 唤醒公共前缀重组](../history/2026-12/Yuki-Work唤醒公共前缀重组任务书-2026-12-02.md)）。
 `initiative:<run_id>` 防止将变化后的 brief、short_state 或记忆当作新的发起事实；私有尾部退出或
 整理采用明确新链，公共聊天无需清空，预算与效果不清零。具体边界见[主 Agent 合同](main-agent-runtime.md)。
@@ -284,7 +283,7 @@ Jev 固定问句使用 `{{name}}`，实际新请求沿当前 CharacterIdentity �
 
 ## 配置与验证方式
 
-两种 proposer 均使用持久 Work 调度。WorkScheduler 始终启动，既有已接纳工作和 SELF
+语义自主提议和定时唤醒均使用持久 Work 调度。WorkScheduler 始终启动，既有已接纳工作和 SELF
 工作必须继续恢复；`RUNTIME_WORK_ENABLED` 只控制普通聊天新工作接纳，不是恢复停机开关。
 SubagentScheduler 同样持续接管已接纳的子任务；子任务接纳开关不取消原父子执行关系。
 Jev 密钥不得写入公开配置、提示词或验收记录。
@@ -294,10 +293,10 @@ Jev 密钥不得写入公开配置、提示词或验收记录。
 
 | 配置 | 默认值 / 含义 |
 | --- | --- |
-| `conversation.auto_reply_enabled` / `CONVERSATION_AUTO_REPLY_ENABLED` | 默认 true；只控制新 group_open、语义邀请/续聊及 conversation SELF/legacy 机会 |
+| `conversation.auto_reply_enabled` / `CONVERSATION_AUTO_REPLY_ENABLED` | 默认 true；只控制新 group_open、语义邀请/续聊及 conversation SELF 机会 |
 | `conversation.proactive_wakeup_enabled` / `CONVERSATION_PROACTIVE_WAKEUP_ENABLED` | 默认 true。控制群内新 intrinsic 机会，全局值还参与定时唤醒判定 |
 | `conversation.autonomous_enabled` / `CONVERSATION_AUTONOMOUS_ENABLED` | 保留 SELF 总开关及群 Space 的 enabled/autonomous_enabled；普通真人接话独立 |
-| `conversation.semantic_participation_enabled` / `CONVERSATION_SEMANTIC_PARTICIPATION_ENABLED` | 默认 false；开启使用 semantic，显式关闭使用 legacy；观测故障不自动回退 |
+| `conversation.semantic_participation_enabled` / `CONVERSATION_SEMANTIC_PARTICIPATION_ENABLED` | 默认 false；关闭时群自主提议为 off，普通接话按本群设置处理。观测故障不切换控制器 |
 | `conversation.self_wakeup_interval_seconds` / `CONVERSATION_SELF_WAKEUP_INTERVAL_SECONDS` | 默认 0（关闭）；只有全局作用域，热生效。SELF 定时唤醒的节奏，见上文“定时唤醒与无群场景” |
 | `SEMANTIC_PARTICIPATION_API_KEY` | 默认空。没有 `semantic_observation` 段时，这是 Jev 观测凭据；未配置时不产生新语义观测，不改变 proposer 归属 |
 | `SEMANTIC_PARTICIPATION_MODEL` | 默认 `jev-1.13.0`，只在文件没有语义段时作为请求模型和响应修订。语义段里的模型名以文件为准 |
@@ -323,15 +322,14 @@ Host 在原推进边界刷新 scene/runtime，按 auto_reply 允许 conversation
   新群消息不标记后台待办；启动和发现不加载该 scope 控制器；已加载的控制器每次推进只同步 binding owner/epoch，
   不读历史、不同步效果、不观察、不推进或保存快照。重新开启后的首次推进按新 epoch 重置抽样，不把停用期间当作已流逝的机会；
   冷加载沿原 restore 不补抽。
-- auto_reply 关闭：非呼叫群消息照常入账并先交给原 Work/wait，然后不做隐式续接分类、不排队 group_open 或 legacy 评分。
+- auto_reply 关闭：非呼叫群消息照常入账并先交给原 Work/wait，然后不做隐式续接分类、不排队 group_open。
 - 两者都不清空已保存的单元、hint、来源或反馈，不伪造 quiet 或完成，不取消已接纳 Work、不重置预算；
   已接纳 run 的对账与派发每 tick 照常执行。可见发送与最终正文继续剥离控制尾段，旧响应和在途响应不会泄漏标记。
   在途 Main 按本轮开始时的运行配置判断是否消费自报，热变更从下一次请求生效。
 
 参与库的确切版本以 `pyproject.toml`、`uv.lock` 与实际安装一致的修订为准。
 早期接入与当时 pin 见 [#268 实施记录](../operations/issue-268-implementation-20261013.md)，不作为当前依赖声明。
-当前没有名为 `shadow` 的运行配置开关；
-关闭 semantic 表示恢复 legacy，**不等于影子 Jev 仍在后台评分**。影子对照应使用隔离的
+关闭语义参与后，Jev 不在后台观测。影子对照应使用隔离的
 事件重放和观测流程，不提交 proposal、不调用 QQ 发送，不能把它描述成现网已启用模式。
 
 ## 迁移与验收边界
@@ -339,9 +337,11 @@ Host 在原推进边界刷新 scene/runtime，按 auto_reply 允许 conversation
 迁移链从 `0064` 接到 `0066`，后者为 autonomy selector/run/
 反馈，`0067` 为 SELF 工具来源与自省回执水位，`0068` 为接入时解析的内部引用事件，
 `0069` 将 Social 回执关联至内部事件，`0070` 持久化自主触发类型与讨论 thread。
-没有修改已发布迁移来加入新行为；
-当前升级清退辅助 `autonomy_source_claims`，保原 run、来源和反馈回执。
-新增表默认不会开启 semantic，也不会恢复被用户关闭的自主总开关。
+[0186](../../migrations/versions/0186_retire_group_scoring.py) 仅把当前绑定中的 `legacy` 改为 `off`，
+递增这些行的 controller_epoch 和 revision。保留两个开关、Conversation generation、原 run、
+Work、计量、历史审计和回执，清退评分门槛、批次上限与存在感窗口的覆盖值。已接纳的
+`legacy` 仍按原 ID 恢复并结算。0185 无法表示总开关开、提议关闭的绑定，存在这类行时
+不能降级，保留现库用兼容 0186 的代码修复。见[升级与插件验收](../../tests/integration/test_group_scoring_retirement_e2e.py)。
 
 旧控制器读取在严格校验前清退 seed 正文、未接纳候选及其派生游标/claim，不清空整个控制器，
 不把旧 seed 搬入后续 Jev context。旧已接纳 recall/contact run 及普通 binding 保留原执行身份与来源，

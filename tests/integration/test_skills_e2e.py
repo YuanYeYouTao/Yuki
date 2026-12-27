@@ -19,7 +19,8 @@ K5  (7) an edit made from an old version overwrites a newer one;
 K6  an edit loses the old text, or a rollback removes a version instead of adding one;
 K7  a valid Agent Skills description is rejected, a longer one is cut silently, or a line
     break in "when to use" makes a second line in the directory;
-K8  (12) a password or token reaches the store, the audit, a receipt or the log;
+K8  (12) an actual private value is shared or a token count/placeholder is destroyed
+    by creation, editing, installation or export; a new prompt guesses effect or backup facts;
 K9  the same call delivered twice makes two versions;
 K10 a change does not say from, to, when it takes effect and how to undo it;
 
@@ -91,6 +92,7 @@ from tests.support.person_forget import NO_NATIVE_TASKS
 from tests.support.person_merge import merge_persons
 
 from yuki.capabilities.invocation import ToolInvocationContext, current_invocation
+from yuki.model_runtime.secrets import encode_model_secrets, model_secrets_path
 from yuki.persistence.models import AdminOperationEventModel
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_source import MessageWorkSource
@@ -289,19 +291,52 @@ async def _count(scene: ManageScene) -> int:
         return await session.scalar(select(func.count(SkillModel.id))) or 0
 
 
+def save_private_key(scene, value):
+    path = model_secrets_path(scene.profiles)
+    path.write_bytes(encode_model_secrets({"TEST_API_KEY": value}))
+    path.chmod(0o600)
+
+
 async def test_a_secret_is_not_kept(scene, caplog):
-    secret = "sk-stored-skill-key-900"
+    secret = "private-value-with-no-prefix-900"
+    save_private_key(scene, secret)
     with caplog.at_level("DEBUG", logger="yuki"):
-        (saved,) = await scene.say(
-            "记成技能", [f"skill new 上传 要上传文件时\n用 api_key={secret} 登录。"]
+        (denied,) = await scene.say(
+            "记成技能", [f"skill new 上传 要上传文件时\n用 {secret} 登录。"]
         )
-    assert "密钥" in saved["output"] and secret not in saved["output"]
-    assert secret not in json.dumps(await texts(scene, "上传"))
+    assert denied["error"] == "sensitive" and secret not in str(denied)
+    assert not await _count(scene)
     for row in (*await scene.receipts(), *await scene.audits()):
         values = {item.name: str(getattr(row, item.name)) for item in row.__table__.columns}
         assert secret not in json.dumps(values)
         assert "登录" not in json.dumps(values, ensure_ascii=False)
-    RESULTS["K8_secret"] = {"saved": saved["output"]}
+    RESULTS["K8_secret"] = denied["error"]
+
+
+async def test_skill_examples_round_trip_and_common_prompt(scene, public_file):
+    example = "max_tokens=4096\nprompt_tokens: 320\napi_key=<YOUR_KEY>"
+    (created,) = await scene.say("记下来", [f"skill new samples max_tokens=4096\n{example}"])
+    (edited,) = await scene.say("更新", [f"skill edit samples 1 prompt_tokens: 320\n{example}!"])
+    (exported,) = await scene.say("导出", ["skill export samples"])
+    assert await texts(scene, "samples") == [
+        (1, "max_tokens=4096", example),
+        (2, "prompt_tokens: 320", example + "!"),
+    ]
+    assert exported["output"].endswith(example + "!\n")
+    public_file["document"] = exported["output"].replace("name: samples", "name: installed")
+    (preview,) = await scene.say("装上", [f"skill install {RAW}"])
+    await scene.say(f"确认 {preview['confirm']}")
+    (installed,) = await scene.say("导出", ["skill export installed"])
+    assert installed["output"] == public_file["document"]
+    prompt = await system(scene)
+    assert "看不出成功就当作没成功" not in prompt and "每天自动一份" not in prompt
+    assert "正文不写 emoji 字符" in prompt and "同名默认选择目标会话最近发言的账号" in prompt
+    RESULTS["K8_examples"] = {
+        "created": created["output"],
+        "edited": edited["output"],
+        "installed": installed["output"],
+        "screen": prompt.split("【操作电脑界面】")[1].split("【本人电脑】")[0],
+    }
 
 
 # -------------------------------------------------------------------- who may do what
@@ -860,6 +895,7 @@ async def test_install_uses_only_the_exact_text_the_owner_was_shown(scene, publi
 
 async def test_install_does_not_truncate_or_admit_a_secret_or_malformed_file(scene, public_file):
     command = f"skill install {RAW}"
+    save_private_key(scene, "not-for-the-model")
     for document in (
         "no header",
         "---\nname: weekly\n---\nBody",

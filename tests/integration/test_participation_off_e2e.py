@@ -9,7 +9,7 @@ and ``conversation.auto_reply_enabled``.
 Who consumes daily participation intent: own ``join/stay/quiet`` reports, ordinary unit
 bindings, participation feedback and the background Controller upkeep are only read by
 the semantic proposer (semantic invitations/continuation, Jev snapshots, SELF
-proposals). Implicit follow-up classification and legacy scoring only produce
+proposals). Implicit follow-up classification produces
 conversation opportunities, which ``auto_reply_enabled`` owns.
 
 Failure cases, written before the implementation:
@@ -23,7 +23,7 @@ F3  semantic off: the explicit call does no participation binding and its tail d
     the admission carries no binding.
 F4  semantic off: the background tick does not read new history into a loaded
     Controller, does not advance its clock and does not save its snapshot; the
-    binding moves to legacy with a new controller epoch.
+    binding moves to off with a new controller epoch.
 F5  semantic off: neither startup nor discovery loads a scope Controller; with
     semantic on startup still loads it (control).
 F6  semantic on again: the next tick reads the new history and advances again; the
@@ -32,7 +32,7 @@ F6  semantic on again: the next tick reads the new history and advances again; t
 F7  semantic off: accepted-run reconciliation still runs every tick.
 F8  auto_reply off (semantic on or off): a non-call group message is only recorded
     and offered to the original Work/wait; no implicit continuation classification,
-    no group_open/legacy queueing, no model call. An explicit call is still answered.
+    no group_open queueing, no model call. An explicit call is still answered.
 F9  switching off erases nothing: the unit and own hint saved while on stay in the
     persisted snapshot; no quiet or completion is invented.
 
@@ -45,12 +45,12 @@ a test clock that is moved past the idle interval before the off ticks and befor
 re-enable tick; whichever of P1/P2 wall time yields must reach the same facts:
 
 P1  an idle scope (observation already consumed) is switched off: its due advance moves the
-    binding to legacy with controller epoch + 1 (F4).
+    binding to off with controller epoch + 1 (F4).
 P2  a non-idle scope (observation still queued) is switched off: the same (F4). That such a
     scope advances every tick is idle-wake e2e case 3.
 P3  re-enabled inside the idle window with no new input: owner/epoch follow at the scope's
     next advance, not at the switch. Not frozen here: the re-enable tick is due.
-P4  the due advance while off moves the binding to legacy and steps the epoch by one (F4).
+P4  the due advance while off moves the binding to off and steps the epoch by one (F4).
 P5  the first advance after re-enabling adopts the new epoch with no pending proposal (F6).
 
 Facts go to ``test-results/participation-off-e2e.json``. Statement counts per tick are
@@ -372,7 +372,7 @@ async def test_semantic_off_stops_state_prompt_binding_and_scope_upkeep(
     assert not facts["F4_off_tick_advanced_clock"]
     assert not facts["F4_off_tick_saved_snapshot"]
     assert not facts["F4_off_tick_read_new_history"]
-    assert facts["F4_binding_owner_on_off"] == ["semantic", "legacy"]
+    assert facts["F4_binding_owner_on_off"] == ["semantic", "off"]
     assert facts["F4_binding_epoch_step_off"] == 1
     assert facts["F6_binding_owner_again"] == "semantic"
     assert facts["F6_controller_epoch_matches"]
@@ -409,7 +409,7 @@ async def test_auto_reply_off_skips_implicit_classification_and_keeps_explicit_c
         "F8_recorded_inbound_events": len(inbound),
         "F8_model_requests_for_chatter": implicit_requests,
         "F8_implicit_classifications": classified.count,
-        "F8_queued_implicit_or_legacy": queued.count,
+        "F8_queued_implicit": queued.count,
         "F8_explicit_sends": sends,
     }
     RESULTS[f"auto_reply_off_{'semantic_on' if semantic else 'semantic_off'}"] = facts
@@ -417,7 +417,7 @@ async def test_auto_reply_off_skips_implicit_classification_and_keeps_explicit_c
     assert facts["F8_recorded_inbound_events"] == 2
     assert facts["F8_model_requests_for_chatter"] == 0
     assert facts["F8_implicit_classifications"] == 0
-    assert facts["F8_queued_implicit_or_legacy"] == 0
+    assert facts["F8_queued_implicit"] == 0
     assert facts["F8_explicit_sends"] == ["TG reply"]
 
 
@@ -463,3 +463,27 @@ async def test_startup_and_discovery_load_scopes_only_with_semantic_on(
         "F5_loaded_at_start": expected,
         "F5_loaded_after_discovery": expected,
     }
+
+
+async def test_semantic_off_has_no_proposer_even_with_auto_reply(telegram_env, database, tmp_path):
+    env = telegram_env
+    host, processor, _, config = await _wire(
+        env, database, tmp_path, conversation_semantic_participation_enabled=False
+    )
+    await _switch(config, "auto_reply_enabled", True)
+    await _group(database, "-10053", require_mention=True)
+    queued = Calls(processor._autonomous, "observe", replace=True)
+    for number, body in enumerate(
+        ("请帮我看图片，你觉得不对吗？我很难过", "What do you think?"), 1
+    ):
+        await env.gateway.receive(_message(number, -10053, body))
+        await drain(env)
+    await host.tick()
+    facts = {
+        "recorded": len(await _event_ids(database)),
+        "queued": queued.count,
+        "main_requests": len(env.model.requests),
+        "runs": len(await host.repository.list_active()),
+    }
+    RESULTS["semantic_off_auto_reply_on"] = facts
+    assert facts == {"recorded": 2, "queued": 0, "main_requests": 0, "runs": 0}

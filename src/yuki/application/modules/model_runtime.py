@@ -6,13 +6,11 @@ from dataclasses import dataclass
 
 from yuki.application.lifecycle import LifecycleRegistry
 from yuki.execution_trace.recorder import TraceRecorder
-from yuki.llm.base import LLMProvider
 from yuki.model_runtime import (
     ModelClientPool,
     ModelInvocationRepository,
     ModelProfileCatalog,
     ModelRouter,
-    ModelTask,
     TaskModelExecutor,
 )
 from yuki.model_runtime.oauth_accounts import OAuthAccounts, oauth_accounts_path
@@ -30,7 +28,6 @@ class ModelRuntimeBundle:
     router: ModelRouter
     executor: TaskModelExecutor
     accounts: OAuthAccounts
-    chat_provider: LLMProvider
 
 
 class ModelRuntimeModule:
@@ -67,8 +64,6 @@ class ModelRuntimeModule:
         )
         invocations = ModelInvocationRepository(self._database, writer=diagnostics)
         router = ModelRouter(profiles)
-        for profile in profiles.profiles.values():
-            clients.get(profile)
         executor = TaskModelExecutor(
             router=router,
             pool=clients,
@@ -84,7 +79,6 @@ class ModelRuntimeModule:
             self_reflection_quiet_seconds=settings.memory_self_reflection_quiet_seconds,
         )
         self._lifecycle.register("model_runtime", close=executor.close)
-        _route, chat_profile = router.route(ModelTask.CHAT_AGENT)
         return ModelRuntimeBundle(
             profiles,
             clients,
@@ -92,5 +86,4 @@ class ModelRuntimeModule:
             router,
             executor,
             accounts,
-            clients.get(chat_profile),
         )

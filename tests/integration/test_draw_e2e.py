@@ -34,6 +34,9 @@ Failure cases, written before the code:
   D25 a switch is missing from usage or the watchdog, a separate call counts as a switch,
       or the recovered head never clears the alert.
 
+  D26 a numeric code defined for another protocol or a dotted suffix causes a second purchase;
+  D27 a custom address is replaced before generation or editing, or a selected workspace is lost.
+
 Facts go to ``test-results/draw-e2e/<case>.json`` without IDs or timings.
 """
 
@@ -314,12 +317,19 @@ ENDINGS = {
     "model": (failed(404, "model_not_found"), "model_unavailable", True),
     "verification": (
         failed(403, "", "Your organization must be verified to use the model"),
-        "organization_unverified",
+        "key_rejected",
         True,
     ),
     "overloaded": (failed(503, "server_is_overloaded"), "provider_overloaded", True),
     "key": (failed(401, "invalid_api_key"), "key_rejected", True),
     "request": (failed(400, "invalid_value", "size is not supported"), "request_refused", False),
+    "support": (
+        failed(500, "server_error", "Contact support with your API key identifier (1008)"),
+        "provider_failed",
+        False,
+    ),
+    "foreign_quota": (failed(500, "1008"), "provider_failed", False),
+    "foreign_model": (failed(400, "1211"), "request_refused", False),
     "server": (failed(500, "server_error"), "provider_failed", False),
     "gateway_timeout": (failed(504, ""), "draw_outcome_unknown", False),
     "gateway_conflict": (failed(504, "insufficient_quota"), "draw_outcome_unknown", False),
@@ -401,7 +411,7 @@ async def test_failed_drawing_keeps_its_usage_without_buying_a_second_picture(
         art = (
             profile(first.origin + "/v1beta", "gemini", protocol="gemini")
             if gemini
-            else profile(first.base_url)
+            else profile(first.base_url, "minimax" if case == "embedded" else "openai")
         )
         profiles = {"art": art, "spare": profile(spare.base_url)}
         async with drawing_scene(
@@ -936,3 +946,66 @@ async def test_workspace_endpoint_keeps_the_configured_host(database, tmp_path, 
             result = await scene.draw({"prompt": "天空"})
     save("qwen-workspace", {"addresses": addresses})
     assert result.get("seen") == ["blue"] and addresses == [base + "/images/generations"]
+
+
+@pytest.mark.parametrize(
+    ("label", "address", "provider", "protocol", "edit"),
+    [
+        ("custom", "/team-a/private/v2", "openai", "anthropic_messages", "edits"),
+        ("gateway", "/team-a/private/v2", "openai_compatible", "chat_completions", "edits"),
+        (
+            "ark",
+            "https://ark.cn-beijing.volces.com/api/v3",
+            "doubao",
+            "chat_completions",
+            "generations",
+        ),
+        (
+            "workspace",
+            "https://fixture.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+            "qwen",
+            "chat_completions",
+            "generations",
+        ),
+    ],
+)
+async def test_configured_roots_for_generation_and_edit(
+    database, tmp_path, monkeypatch, label, address, provider, protocol, edit
+):
+    import httpx
+
+    send = httpx.AsyncClient.send
+    addresses = []
+
+    def answer(_):
+        return drawn(picture(BLUE))
+
+    with OneApiVendor({"/images/generations": answer, "/images/edits": answer}) as vendor:
+        base = address if address.startswith("https") else vendor.origin + address
+
+        async def loopback(client, request, **kwargs):
+            if "/images/" in request.url.path:
+                addresses.append(str(request.url))
+                request.url = httpx.URL(vendor.origin + request.url.path)
+            return await send(client, request, **kwargs)
+
+        monkeypatch.setattr(httpx.AsyncClient, "send", loopback)
+        profiles = {
+            "main": profile(vendor.base_url, "openai_compatible"),
+            "art": profile(base, provider, protocol=protocol, capabilities=[]),
+        }
+        async with drawing_scene(
+            database, tmp_path, monkeypatch, profiles, route=["art"], started=False
+        ) as scene:
+            scene.file("/workspace/a.png").write_bytes(picture(RED))
+            prompt = await scene.draw({"prompt": "雨"}, "generation")
+            edited = await scene.draw(
+                {"prompt": "雪", "references": [{"what": "原图", "path": "/workspace/a.png"}]},
+                "edit",
+            )
+    save(
+        "configured-roots-" + label,
+        {"addresses": [a.replace(vendor.origin, "<loopback>") for a in addresses]},
+    )
+    assert prompt["seen"] == edited["seen"] == ["blue"]
+    assert addresses == [base + "/images/generations", base + "/images/" + edit]

@@ -32,6 +32,7 @@ from yuki.deployment_setup.service import (
     prepare_operator_configuration,
     validate_configuration,
 )
+from yuki.model_runtime.models import ModelCapability
 from yuki.web.models import WebMode
 
 
@@ -42,6 +43,7 @@ class DesktopConfiguration(BaseModel):
     api_key: SecretStr = SecretStr("")
     model: str
     provider: str | None = None
+    capabilities: tuple[ModelCapability, ...] = ()
 
 
 def configure(paths: SetupPaths, body: DesktopConfiguration) -> dict[str, object]:
@@ -64,22 +66,24 @@ def configure(paths: SetupPaths, body: DesktopConfiguration) -> dict[str, object
     )
     operator = prepare_operator_configuration(paths, environment)
     saved_profiles, model_revision = read_model_bundle(paths.model_profiles)
+    facts = None
     if saved_profiles is not None:
         profiles = saved_profiles.decode("utf-8")
     else:
         api_key_env = "LLM_API_KEY" if body.api_key.get_secret_value() else ""
+        facts = check_main_model(
+            environment,
+            protocol=body.protocol,
+            provider=main_provider_for(body.protocol, body.provider),
+            api_key_env=api_key_env,
+        )
         profiles = build_model_profiles(
             main_protocol=body.protocol,
             main_provider=body.provider,
             flash_enabled=False,
             environment=environment,
             main_api_key_env=api_key_env,
-            facts=check_main_model(
-                environment,
-                protocol=body.protocol,
-                provider=main_provider_for(body.protocol, body.provider),
-                api_key_env=api_key_env,
-            ),
+            capabilities=body.capabilities,
         )
     configuration = SetupConfiguration(
         environment,
@@ -98,7 +102,11 @@ def configure(paths: SetupPaths, body: DesktopConfiguration) -> dict[str, object
         (paths.root / directory).mkdir(parents=True, exist_ok=True)
     initialize_soul(paths)
     commit_configuration(paths, document, configuration, settings)
-    return {"configured": True, "version": __version__}
+    return {
+        "configured": True,
+        "version": __version__,
+        "connection_check": facts.public() if facts else None,
+    }
 
 
 class DesktopPairing(BaseModel):

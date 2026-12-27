@@ -1,0 +1,160 @@
+路径,行号,定位方式,调用,审查方向
+packages/yuki-agent-connector/src/yuki_agent_connector/actions.py,37,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+packages/yuki-agent-connector/src/yuki_agent_connector/cdp.py,210,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+packages/yuki-agent-connector/src/yuki_agent_connector/discovery.py,102,re,sub,显式语法或文本解析。优先现有解析器，保持兼容样本
+packages/yuki-agent-connector/src/yuki_agent_connector/discovery.py,129,re,findall,显式语法或文本解析。优先现有解析器，保持兼容样本
+packages/yuki-agent-connector/src/yuki_agent_connector/drivers/claude.py,299,re,match,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+packages/yuki-agent-connector/src/yuki_agent_connector/scope.py,24,re,compile,核已有命令授权范围，语法不得改变授权
+packages/yuki-agent-connector/src/yuki_agent_connector/screen_macos.py,259,re,sub,显式语法或文本解析。优先现有解析器，保持兼容样本
+packages/yuki-agent-connector/src/yuki_agent_connector/screen_macos.py,310,re,search,显式语法或文本解析。优先现有解析器，保持兼容样本
+packages/yuki-agent-connector/src/yuki_agent_connector/service.py,354,re,search,显式语法或文本解析。优先现有解析器，保持兼容样本
+packages/yuki-agent-connector/src/yuki_agent_connector/service.py,371,re,search,显式语法或文本解析。优先现有解析器，保持兼容样本
+plugins/subscription-monitor/subscription_monitor/config.py,27,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/adapters/onebot/message_id.py,7,re,fullmatch,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/adapters/onebot/social.py,35,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/adapters/onebot/social.py,193,re,match,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/admin/authority/capabilities.py,10,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/admin/authority/operations.py,15,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/admin/authority/operations.py,16,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/admin/authority/operators.py,32,re,fullmatch,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/admin/authority/principal.py,17,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/admin/operations/provider_setup.py,96,re,split,01–03 删除普通正文识别和去向猜测
+src/yuki/admin_api/http.py,619,pattern,PathParameter,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/application/watchdog.py,780,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/capabilities/catalog.py,12,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/client_api/http.py,399,pattern,Query,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/client_api/models.py,14,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/client_api/models.py,15,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/client_api/version.py,15,re,fullmatch,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/conversation/participation.py,56,re,compile,17 随旧群聊评分整体删除
+src/yuki/deployment_setup/profile_defaults.py,28,re,match,06 删除按型号推定能力
+src/yuki/deployment_setup/service.py,66,re,compile,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/deployment_setup/service.py,67,re,compile,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/deployment_setup/service.py,800,re,split,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/deployment_setup/service.py,818,re,fullmatch,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/domain/identity.py,16,re,compile,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/domain/messages.py,21,re,compile,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/domain/profiles.py,11,re,compile,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/domain/profiles.py,12,re,compile,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/drawing/providers.py,244,re,findall,08–09 去除依文案判重发，明确的协议事实归对应适配器
+src/yuki/emoji/media.py,49,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/emoji/media.py,50,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/emoji/media.py,51,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/emoji/media.py,52,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/emoji/sticker_index.py,36,re,split,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/emoji/sticker_index.py,42,re,findall,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/gateway/provider.py,18,re,fullmatch,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/gateway/provider.py,25,re,fullmatch,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/gateway/providers/feishu_ingress.py,99,escape,escape,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/gateway/providers/feishu_ingress.py,100,re,finditer,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/gateway/providers/feishu_social.py,28,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/gateway/providers/qq_official_ingress.py,69,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/gateway/providers/qq_official_ingress.py,70,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/gateway/providers/qq_official_ingress.py,71,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/gateway/providers/qq_official_social.py,47,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/gateway/providers/qq_official_social.py,51,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/gateway/providers/telegram_social.py,33,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/handbook/__init__.py,20,re,compile,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/handbook/__init__.py,21,re,compile,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/handbook/__init__.py,74,re,split,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/handbook/__init__.py,75,re,split,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/handbook/__init__.py,91,re,split,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/llm/chatgpt_plan.py,45,re,compile,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/llm/http_errors.py,21,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/llm/http_errors.py,34,re,compile,08–09 去除依文案判重发，明确的协议事实归对应适配器
+src/yuki/llm/openai_responses.py,27,re,compile,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/memory/dream/models.py,73,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/memory/embedding/text.py,11,re,compile,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/memory/embedding/text.py,12,re,compile,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/memory/embedding/text.py,13,re,compile,14 去除按数字长度猜身份
+src/yuki/memory/lexical.py,27,re,compile,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/memory/lexical.py,28,re,compile,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/memory/mutation/models.py,82,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/memory/partition.py,33,re,compile,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/memory/quality/models.py,16,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/memory/quality/task_scoped.py,36,re,compile,仅历史统计。查无消费者时删除，不作为失效证据
+src/yuki/memory/query.py,20,re,compile,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/memory/self_reflection/models.py,21,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/memory/self_reflection/models.py,23,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/memory/self_reflection/models.py,29,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/memory/self_reflection/models.py,31,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/memory/self_reflection/models.py,37,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/memory/validation.py,24,re,compile,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/model_runtime/models.py,189,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/model_runtime/secrets.py,17,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/model_runtime/semantic_observation.py,33,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/operations/reset_conversations.py,26,re,fullmatch,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/persistence/people_repository.py,770,re,compile,核原隐私删除和历史格式，禁止用文本反向决定归属
+src/yuki/persistence/people_repository.py,772,escape,escape,核原隐私删除和历史格式，禁止用文本反向决定归属
+src/yuki/persistence/people_repository.py,804,re,compile,核原隐私删除和历史格式，禁止用文本反向决定归属
+src/yuki/persistence/people_repository.py,806,escape,escape,核原隐私删除和历史格式，禁止用文本反向决定归属
+src/yuki/persistence/people_repository.py,1015,re,match,核原隐私删除和历史格式，禁止用文本反向决定归属
+src/yuki/plugin_host/extension_registry.py,233,re,fullmatch,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/plugin_host/extension_registry.py,279,re,sub,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/plugin_host/facades.py,166,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/plugin_host/facades.py,167,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/plugin_host/facades.py,168,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/plugin_host/manifest.py,26,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/plugin_host/manifest.py,27,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/plugin_host/manifest.py,31,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/plugin_host/manifest.py,32,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/plugin_host/media_artifacts.py,31,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/plugin_host/models.py,31,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/plugin_host/notification_manifest.py,18,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/plugin_host/secrets.py,11,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/plugin_host/secrets.py,37,re,sub,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/runtime/work_repository.py,93,re,fullmatch,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/sandbox/environment_supervisor.py,61,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/sandbox/persistent.py,150,re,fullmatch,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/sandbox/yuki_computer.py,286,re,findall,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/sandbox/yuki_computer.py,292,re,findall,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/sandbox/yuki_computer.py,293,re,findall,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/sandbox/yuki_computer.py,723,re,search,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/sandbox/yuki_computer.py,852,re,findall,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/services/agent_tools.py,137,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/services/commands/confirmation.py,25,re,compile,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/services/commands/lookup.py,34,re,compile,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/services/commands/lookup.py,115,re,split,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/services/commands/ops_changes.py,643,re,fullmatch,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/services/commands/provider_input.py,44,re,fullmatch,01–03 删除普通正文识别和去向猜测
+src/yuki/services/commands/provider_input.py,81,re,compile,01–03 删除普通正文识别和去向猜测
+src/yuki/services/commands/provider_input.py,104,escape,escape,01–03 删除普通正文识别和去向猜测
+src/yuki/services/commands/provider_input.py,104,re,search,01–03 删除普通正文识别和去向猜测
+src/yuki/services/commands/secrets.py,34,re,compile,01–03 删除普通正文识别和去向猜测
+src/yuki/services/contact_query.py,18,pattern,Field,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/services/history_query.py,47,pattern,Field,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/services/message_splitter.py,13,re,compile,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/services/message_splitter.py,14,re,compile,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/services/message_splitter.py,15,re,compile,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/services/message_splitter.py,46,re,finditer,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/services/message_splitter.py,63,re,finditer,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/services/message_splitter.py,230,re,finditer,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/services/policies.py,153,re,search,17 直接呼叫独立保留，按角色别名和原生位置核等价语法
+src/yuki/services/policies.py,155,escape,escape,17 直接呼叫独立保留，按角色别名和原生位置核等价语法
+src/yuki/services/renderer.py,12,re,compile,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/services/renderer.py,54,re,split,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/settings_domains.py,16,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/settings_domains.py,17,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/settings_domains.py,227,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/skills/packages.py,24,re,compile,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/skills/packages.py,25,re,compile,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/skills/packages.py,102,re,sub,显式语法或文本解析。优先现有解析器，保持兼容样本
+src/yuki/skills/store.py,23,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki/social/content.py,18,re,compile,13 保留用户选择的同名行为与显式提及语法
+src/yuki/social/content.py,20,re,compile,13 保留用户选择的同名行为与显式提及语法
+src/yuki/tool_results/redaction.py,8,re,compile,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/tool_results/redaction.py,9,re,compile,格式、检索或展示。核原文、索引与输出等价后简化
+src/yuki/tool_results/redaction.py,10,re,compile,16 退出正文编辑和导入裁决，单查展示用途
+src/yuki_plugin_sdk/api.py,8,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki_plugin_sdk/models.py,84,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki_plugin_sdk/models.py,97,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki_plugin_sdk/models.py,131,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki_plugin_sdk/models.py,199,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki_plugin_sdk/namespace.py,10,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki_plugin_sdk/namespace.py,11,re,compile,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki_plugin_sdk/registrar.py,41,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki_plugin_sdk/registrar.py,84,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki_plugin_sdk/registrar.py,87,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki_plugin_sdk/registrar.py,92,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki_plugin_sdk/registrar.py,99,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法
+src/yuki_plugin_sdk/results.py,13,pattern,Field,格式或协议候选。核具体约束与调用者，删除重复，单点保留必要语法

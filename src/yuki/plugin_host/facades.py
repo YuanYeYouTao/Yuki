@@ -1751,7 +1751,7 @@ class _VisionFacade:
         try:
             observation = await service.analyze(
                 inbound,
-                question=_bounded_optional_text(question, maximum=1_000),
+                question=question,
                 runtime=runtime.vision,
                 gateway=invocation.gateway,
                 source_event_id=invocation.source_event_id,

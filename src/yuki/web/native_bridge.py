@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from urllib.parse import urlsplit
 
@@ -53,7 +54,7 @@ class NativeSearchBridge:
         *,
         profile: ModelProfile,
         credential: str,
-        provider: LLMProvider,
+        provider: LLMProvider | Callable[[], LLMProvider],
         state: BridgeState,
         extractor: WebPageExtractor,
         invocations: ModelInvocationRepository | None = None,
@@ -104,6 +105,8 @@ class NativeSearchBridge:
         return result
 
     async def _search(self, request: WebSearchRequest) -> WebSearchResponse:  # noqa: C901, PLR0912
+        if callable(self.provider):
+            self.provider = self.provider()
         started = time.perf_counter()
         control = current_work_control.get()
         provider_session_id = None
@@ -343,7 +346,7 @@ class NativeSearchBridge:
         errors: list[BaseException] = []
         closed: set[int] = set()
         for resource in (self.provider, self.extractor):
-            if id(resource) in closed:
+            if callable(resource) or id(resource) in closed:
                 continue
             closed.add(id(resource))
             try:

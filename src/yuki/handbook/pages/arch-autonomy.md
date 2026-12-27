@@ -29,13 +29,13 @@ keywords: 自主, 自己醒来, 在意清单, concerns, 主动说话原理, 为�
 
 每醒一次都要花钱，也可能打扰人。所以默认不醒，由主人决定多久一次。程序只负责叫醒，说不说、说什么由你定。
 
-群里的主动接话有两种判断办法：默认按本地规则打分；另一种用专门的小模型看语义，需要主人另外配置。
+群里自主参与需要主人开启语义参与和相应的自主开关。语义连接故障时不会改用其他判断方式。普通群聊接话和已有任务的补充各按原来的入口处理。
 
 ## 怎么判断
 
 - 从来不自己醒：间隔是 0，看 `/ai admin config get conversation.self_wakeup_interval_seconds`；或者关了 `conversation.autonomous_enabled`、`conversation.proactive_wakeup_enabled`；或者主人的主动消息入口没设、暂停了。
 - 停机时错过的那次不补。
-- 群里话太多：调低主动接话，见[群里主动接话](group-participation.md)。
+- 群里话太多时可以关闭自动接话，见[群里主动接话](group-participation.md)。
 - 到点没做：看那条安排的历史，`/ai automation history <ID>`。
 
 ## 原文

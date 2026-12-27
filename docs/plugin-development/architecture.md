@@ -1,6 +1,6 @@
 # 架构
 
-Plugin API 9.0 把“可声明的扩展”和“可使用的运行时服务”分开：
+Plugin API 10.0 把“可声明的扩展”和“可使用的运行时服务”分开：
 
 ```text
 plugin.toml
@@ -28,7 +28,7 @@ plugin.toml
 
 [聊天策略](../../src/yuki/services/policies.py)先核入口与群聊是否启用。获准的私聊、群里提及或回复 Yuki、按角色名或别名直接呼叫等都可直接触发。开放群还可接纳普通消息。直接准入不意味着立即取得会话锁，后续还要处理[答复和插话归属](../architecture/main-agent-runtime.md#直接请求与插话归属)。
 
-自主参与由[当前控制器](../architecture/semantic-participation.md)决定。插件的 [`AdmissionSignal`](admission-signals.md) 只进入 legacy 本地评分。它不能否决直接请求、改变工具声明或授予执行权限。确定性 `/ai` 命令独立处理。
+群聊自主提议由[语义参与控制器](../architecture/semantic-participation.md)处理。插件不能给群消息打分、否决直接请求、改变工具声明或授予执行权限。确定性 `/ai` 命令独立处理。
 
 ## 独立插件 AI 会话
 

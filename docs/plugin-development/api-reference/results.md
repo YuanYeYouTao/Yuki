@@ -87,6 +87,6 @@ class AgentSessionRunResult(StrictModel):
 
 结果没有 `reasoning_content` 字段；隐藏推理不会跨 Plugin API 边界。
 
-## AdmissionSignal / PromptFragment
+## PromptFragment
 
-`AdmissionSignal.score_delta` 为 `-10..10`、`confidence` 为 `0..1`；`PromptFragment.content` 保留完整内容，最终模型请求沿原容量检查。详细规则见 [AdmissionSignal](../admission-signals.md) 与 [Prompt](../prompts.md)。
+`PromptFragment.content` 保留完整内容，最终模型请求沿原容量检查。详细规则见 [Prompt](../prompts.md)。

@@ -15,8 +15,7 @@ Failure cases, written before the change:
   N5  a model without the ability is sent the recording;
   N6  the extra request is missing from the usage records;
   N7  a recording uploaded for one question stays at the vendor, also when it failed;
-  N8  setup declares the ability for a model that refuses video or silently ignores it, or
-      tries it on a model that does not even read pictures;
+  N8  installation declares or probes video without a choice (test_one_api_full_ability_e2e);
   N9  a recording longer than the configured limit is paid for;
   N10 an empty answer is passed on as what the video shows;
   N11 pictures wait until a long recording has been watched;
@@ -39,7 +38,6 @@ import shutil
 import sqlite3
 import subprocess
 import threading
-import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -52,8 +50,6 @@ from tests.support.one_api_vendor import OneApiVendor, chat_answer, refusal
 from tests.support.social_identity_cases import social_env
 
 from yuki.container import ApplicationContainer
-from yuki.deployment_setup.desktop import DesktopConfiguration, configure
-from yuki.deployment_setup.service import SetupPaths
 from yuki.domain.conversations import ConversationScope, ScopeType
 from yuki.domain.messages import InboundMessage, SenderIdentity
 from yuki.model_runtime.dispatch_guard import model_dispatch_guard
@@ -579,44 +575,3 @@ async def test_pictures_do_not_wait_for_a_recording(database, tmp_path, monkeypa
         await _closed(app, database)
     _save("no-waiting", {"picture": seen, "video": watched})
     assert seen["mode"] == "image" and watched["mode"] == "video"
-
-
-@pytest.mark.parametrize("case", ["watches", "refuses", "ignores", "text_only"])
-def test_setup_declares_video_only_for_a_model_that_saw_it(case, tmp_path):
-    def reply(body: dict[str, Any]) -> Any:
-        if _sent_video(body):
-            if case == "refuses":
-                return refusal(400, "unknown content type")
-            # A model that never got the recording may still name some colour.
-            return chat_answer("Orange." if case == "watches" else "It looks blue.")
-        if case == "text_only" and "data:image/" in json.dumps(body):
-            return refusal()
-        return chat_answer("OK")
-
-    (tmp_path / "config").mkdir()
-    (tmp_path / ".env.example").write_bytes((ROOT / ".env.example").read_bytes())
-    (tmp_path / "config/SOUL.md").write_text("Test persona", encoding="utf-8")
-    paths = SetupPaths(tmp_path)
-    with OneApiVendor({"/chat/completions": reply}) as vendor:
-        configure(
-            paths,
-            DesktopConfiguration(
-                protocol="chat_completions",
-                provider="openai_compatible",
-                base_url=vendor.base_url,
-                api_key=KEY,
-                model="vendor-model",
-            ),
-        )
-    document = tomllib.loads(paths.model_profiles.read_text(encoding="utf-8"))
-    capabilities = document["profiles"]["primary_agent"]["capabilities"]
-    facts = {
-        "image_input": "image_input" in capabilities,
-        "video_input": "video_input" in capabilities,
-        "videos_sent": sum(bool(_sent_video(item["body"])) for item in vendor.requests),
-        "largest_video": max(len(_sent_video(item["body"])) for item in vendor.requests),
-    }
-    _save(f"setup-{case}", facts)
-    assert facts["video_input"] == (case == "watches"), facts  # N8
-    assert facts["videos_sent"] == (0 if case == "text_only" else 1), facts  # N8
-    assert facts["largest_video"] < 10_000, facts

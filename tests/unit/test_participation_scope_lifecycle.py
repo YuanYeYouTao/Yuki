@@ -1,4 +1,4 @@
-"""Host scope ownership across real async tick/legacy interleaving."""
+"""Host scope ownership across real async tick and observation interleaving."""
 
 import asyncio
 import json
@@ -70,7 +70,6 @@ async def test_tick_keeps_held_scopes_and_admits_another_without_duplicate_contr
         assert all(item.pins == 1 for item in originals.values())
         fresh = await _event_and_route(database, host.ledger, group="2999")
         message = _message(fresh)
-        await host.legacy_allowed(message)
         current = await host._session(await host._scene(fresh.canonical_conversation_id))
         host.observe_context(message, direct=False)
         assert all(host._sessions[key] is item for key, item in originals.items())
@@ -208,11 +207,6 @@ async def test_disabled_scope_uses_real_global_policy_to_retire_selector_and_ori
         assert not current_item.observation.queue.in_flight
         assert (await host.repository.get_run(run_id)).state == "interrupted"
         assert await host.work.by_source(f"initiative:{run_id}") is None
-        # A delayed legacy envelope from before disable follows the same actual
-        # metadata read and cannot reopen a proposer or invoke an Agent.
-        message = _message(event)
-        assert not await host.legacy_allowed(message)
-        assert not await host.accept_legacy(message)
         await host.tick()
         assert not host._observer.calls
         assert all(group is None for group in requested_groups)

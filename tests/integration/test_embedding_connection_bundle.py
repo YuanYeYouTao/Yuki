@@ -94,7 +94,7 @@ async def test_bundle_sidecar_and_compatible_embedding_real_http(tmp_path, embed
     assert after["valid"]
     assert document["embedding"].items() <= after["document"]["embedding"].items()
     assert after["document"]["embedding"]["output_type"] == "dense"
-    assert after["document"]["embedding"]["document_template_version"] == 1
+    assert after["document"]["embedding"]["document_template_version"] == 2
     assert after["apply_mode"] == "restart"
     assert "fixture-private-key" not in json.dumps(after)
     assert "fixture-private-key" not in path.read_text()

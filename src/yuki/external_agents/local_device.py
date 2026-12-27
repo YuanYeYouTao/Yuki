@@ -24,7 +24,7 @@ from yuki.external_agents.transport import DeviceOffline
 from yuki.identity.credentials import require_person
 from yuki.identity.person_identity import person_family_condition, same_person_id
 from yuki.sandbox.db_models import SandboxTaskRunModel
-from yuki.sandbox.task_repository import canonical_json
+from yuki.sandbox.task_repository import LOCAL_PROCESS_MISSING, canonical_json, legacy_local_cleanup
 from yuki.workspace.store import WorkspaceError
 
 if TYPE_CHECKING:
@@ -35,12 +35,17 @@ if TYPE_CHECKING:
 FIRST_RESULT_SECONDS = 4.5
 # What the exec answer itself established; the first read reports later facts only.
 ADMISSION = ("run_id", "request_id", "admitted", "shell", "cwd")
-# The connected computer's own answers that it has no such process, now or later.
-GONE = ("run_not_found", "process_owner_lost")
 
 
 def terminal_target(row: SandboxTaskRunModel) -> dict[str, Any] | None:
     return cast(dict[str, Any] | None, json.loads(row.source_json).get("terminal_target"))
+
+
+def _terminal_receipt(row: SandboxTaskRunModel) -> dict[str, Any]:
+    result: dict[str, Any] = json.loads(row.completion_json or row.progress_json)
+    if legacy_local_cleanup(result):
+        return {**result, "status": "unknown", "uncertain": True}
+    return result
 
 
 class LocalDeviceService:
@@ -244,12 +249,11 @@ class LocalDeviceService:
                 {"request_id": row.request_id, "run_id": row.run_id, "result": completion}
             )
             return
-        # A later status replaces the earlier one, never the choice made at the start.
-        chosen = {
-            key: value
-            for key, value in json.loads(row.progress_json).items()
-            if key == "terminal_on_finish"
-        }
+        # A later status does not replace cleanup or the choice made at the start.
+        previous = json.loads(row.progress_json)
+        if "cleanup" in previous:
+            return
+        chosen = {key: value for key, value in previous.items() if key == "terminal_on_finish"}
         encoded = json.dumps({**result, **chosen}, ensure_ascii=False, sort_keys=True)
         if row.status == "completed" or row.progress_json == encoded:
             return
@@ -260,6 +264,7 @@ class LocalDeviceService:
                     SandboxTaskRunModel.request_id == row.request_id,
                     SandboxTaskRunModel.status == "waiting",
                     SandboxTaskRunModel.progress_json != encoded,
+                    func.json_extract(SandboxTaskRunModel.progress_json, "$.cleanup").is_(None),
                 )
                 .values(progress_json=encoded, updated_at=datetime.now(UTC))
             )
@@ -282,7 +287,7 @@ class LocalDeviceService:
             target = terminal_target(row)
             assert target is not None
             return {
-                **json.loads(row.completion_json or "{}"),
+                **_terminal_receipt(row),
                 "request_id": row.request_id,
                 "device_id": target["device_id"],
                 "output_unavailable": True,
@@ -318,7 +323,7 @@ class LocalDeviceService:
                 run_id=run_id,
             )
             if row.status == "completed":
-                return cast(dict[str, Any], json.loads(row.completion_json or "{}"))
+                return _terminal_receipt(row)
             command = (
                 {
                     "type": "command",
@@ -455,6 +460,8 @@ class LocalDeviceService:
             or (isinstance(error, dict) and error.get("executed") is False)
         ):
             code = error["code"] if isinstance(error, dict) else str(error)
+            if command["action"] in {"get", "read"}:
+                return self.unavailable(row, code)
             result = {
                 **result,
                 "status": "failed",
@@ -462,7 +469,7 @@ class LocalDeviceService:
                 "error": code,
                 "error_details": error,
             }
-            if name == "terminal_exec" or command["action"] == "get":
+            if command["action"] == "exec":
                 result["completion"] = {
                     "run_id": row.run_id,
                     "status": "failed",
@@ -472,19 +479,18 @@ class LocalDeviceService:
                 }
         if result.get("status") == "unknown":
             result = {**result, "pending": True, "uncertain": True}
-        gone = next((r for r in (result.get("error"), result.get("reason")) if r in GONE), None)
-        if gone and command["action"] in {"cancel", "close"} and row.status == "waiting":
-            # Nothing is left to stop and no event will follow: this answer ends the run.
+        gone = next(
+            (r for r in (result.get("error"), result.get("reason")) if r in LOCAL_PROCESS_MISSING),
+            None,
+        )
+        if gone and command["action"] in {"cancel", "close"} and not result.get("completion"):
+            # The device has nothing left to stop. Keep the original run open to
+            # late evidence, and retire only this cleanup from the maintenance scan.
             result = {
-                **result,
-                "pending": False,
-                "completion": {
-                    "run_id": row.run_id,
-                    "status": "cancelled",
-                    "pending": False,
-                    "error": gone,
-                },
+                **self.unavailable(row, gone),
+                "cleanup": {"action": command["action"], "reason": gone},
             }
+            await self._record(row, result)
         if name in {"terminal_exec", "get_code_run_by_request"} or isinstance(
             result.get("completion"), dict
         ):
@@ -509,7 +515,7 @@ class LocalDeviceService:
     def view(row: SandboxTaskRunModel) -> dict[str, Any]:
         target = terminal_target(row)
         assert target is not None
-        receipt = json.loads(row.completion_json or row.progress_json)
+        receipt = _terminal_receipt(row)
         return {
             "request_id": row.request_id,
             "run_id": row.run_id,

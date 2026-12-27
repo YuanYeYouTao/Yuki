@@ -40,6 +40,7 @@ from yuki.gateway.providers.snowluma import SNOWLUMA_PROVIDER_ID
 from yuki.gateway.registry import GatewayConnectionRegistry
 from yuki.http_environment import load_http_environment
 from yuki.identity.routing import PresenceRouter
+from yuki.memory.embedding.runtime import MemoryEmbeddingRuntime
 from yuki.memory.episode_index import (
     EpisodeIndex,
     _watermark,
@@ -111,6 +112,7 @@ from yuki.model_runtime.executor import ModelExecutor
 from yuki.model_runtime.legacy_migration import run_migration_command
 from yuki.model_runtime.models import ModelStats
 from yuki.model_runtime.profiles import model_profile_environment
+from yuki.model_runtime.secrets import model_secret_environment, read_model_secrets
 from yuki.model_runtime.structured import StructuredTaskError
 from yuki.persistence.database import Database
 from yuki.persistence.models import MemoryFactModel
@@ -648,7 +650,21 @@ async def _memory_command(settings: Settings, args: argparse.Namespace) -> int:
     if action == "hygiene":
         database = Database(str(args.database_url))
         try:
-            hygiene = MemoryProvenanceHygiene(database)
+            connection = (
+                _model_catalog(settings).embedding
+                if settings.model_profiles_file.is_file()
+                else None
+            )
+            key = ""
+            if connection and connection.enabled and connection.api_key_env:
+                alias = connection.api_key_env
+                secrets = {
+                    **model_secret_environment(settings),
+                    **read_model_secrets(settings.model_profiles_file)[1],
+                }
+                key = secrets.get(alias, os.getenv(alias, ""))
+            profile = await MemoryEmbeddingRuntime.check_connection(settings, connection, key)
+            hygiene = MemoryProvenanceHygiene(database, profile=profile)
             result = (
                 await hygiene.scan()
                 if args.hygiene_command == "scan"

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 from yuki.model_runtime.models import ModelProfile, ModelProtocol, ModelTask
 from yuki.model_runtime.pool import ModelClientPool
@@ -76,12 +76,6 @@ def _connection(
         # Another host the operator chose: only what every host of this protocol takes.
         defaults = _CUSTOM_GEMINI if native else ImageDefaults()
     base_url = profile.base_url
-    if vendor is not None and profile.protocol is ModelProtocol.ANTHROPIC_MESSAGES:
-        # The same host and key; only the Claude-style path in front differs.
-        host = urlsplit(base_url)
-        base_url = urlunsplit(
-            (host.scheme, host.netloc, urlsplit(vendor.default_base_url).path, "", "")
-        )
     if not routed:
         if not defaults.model:
             return None
@@ -143,7 +137,10 @@ def image_route(catalog: ModelProfileCatalog, pool: ModelClientPool) -> ImageRou
         profiles = [catalog.profiles[identity] for identity in route.chain]
     else:
         main = catalog.routes[ModelTask.CHAT_AGENT].profile_id
-        profiles = sorted(catalog.profiles.values(), key=lambda profile: profile.id != main)
+        profiles = sorted(
+            (profile for profile in catalog.profiles.values() if profile.image_auto),
+            key=lambda profile: profile.id != main,
+        )
         profiles.extend(_auxiliary_profiles(catalog))
     found = (_connection(profile, pool, routed=route is not None) for profile in profiles)
     return ImageRoute(

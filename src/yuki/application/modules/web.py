@@ -10,8 +10,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 from yuki.application.lifecycle import LifecycleRegistry
+from yuki.llm.base import LLMProvider
 from yuki.model_runtime.models import (
-    ModelCapability,
     ModelProfile,
     ModelSearchMode,
     ModelTask,
@@ -226,7 +226,7 @@ class WebModule:
         if provider is not None:
             await provider.close()
 
-    def prepare(  # noqa: C901, PLR0912
+    def prepare(  # noqa: C901
         self,
         catalog: ModelProfileCatalog | None,
         clients: ModelClientPool | None,
@@ -242,10 +242,9 @@ class WebModule:
         bridge_profiles: dict[ModelTask, ModelProfile] = {}
         needs_default = catalog is None and settings.mode is not WebMode.NATIVE
         if catalog is not None:
-            for task, route in catalog.routes.items():
-                if ModelCapability.TOOLS not in route.required_capabilities:
-                    continue
-                profile = catalog.profiles[route.profile_id]
+            # The structured emit_result tool is not a web-search consumer.
+            for task in (ModelTask.CHAT_AGENT, ModelTask.PLUGIN_AGENT_SESSION):
+                profile = catalog.profiles[catalog.routes[task].profile_id]
                 if profile.search_mode is ModelSearchMode.BRIDGE or (
                     profile.search_connection is not None
                     and profile.search_mode is not ModelSearchMode.NATIVE
@@ -268,17 +267,8 @@ class WebModule:
             and catalog.search_connection is not None
         ):
             selected_default = effective_search_profile(catalog, backend)
-        selected_profiles = [*bridge_profiles.values()]
-        if selected_default is not None:
-            selected_profiles.append(selected_default)
-        if selected_profiles:
-            if clients is None:
-                raise ValueError("Native search requires a configured model connection")
-            for profile in selected_profiles:
-                if not clients.configured(profile):
-                    raise ValueError("Selected native search connection has no API key")
-        if backend == "tavily" and needs_default and not settings.tavily_api_key:
-            raise ValueError("Tavily search credentials are required")
+        if clients is None and (bridge_profiles or selected_default is not None):
+            raise ValueError("Native search requires a configured model connection")
         by_profile: dict[str, NativeSearchBridge] = {}
 
         def bridge(profile: ModelProfile) -> NativeSearchBridge:
@@ -312,12 +302,18 @@ class WebModule:
     def _native_bridge(self, profile: ModelProfile, clients: ModelClientPool) -> NativeSearchBridge:
         settings = self._settings
         key = clients.api_key_for(profile)
+
+        def provider() -> LLMProvider:
+            if profile.api_key_env and not key:
+                raise WebSearchError("search_unavailable", "当前搜索连接缺少密钥，未发出请求")
+            return create_model_provider(
+                profile.model_copy(update={"max_retries": 0}), key, accounts=clients.accounts
+            )
+
         return NativeSearchBridge(
             profile=profile,
             credential=key,
-            provider=create_model_provider(
-                profile.model_copy(update={"max_retries": 0}), key, accounts=clients.accounts
-            ),
+            provider=provider,
             state=BridgeState(settings.web_search_bridge_state_path),
             extractor=DirectPageExtractor(
                 state=BridgeState(settings.web_search_bridge_state_path),

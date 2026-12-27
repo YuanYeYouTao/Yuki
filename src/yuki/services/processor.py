@@ -88,7 +88,7 @@ from yuki.services.autonomous_groups import AutonomousGroupService
 from yuki.services.chat import ChatService, OutboundSender
 from yuki.services.client_link import ClientLinkCommands
 from yuki.services.command_service import CommandExecution, CommandService
-from yuki.services.commands.secrets import InlineKey, private_input
+from yuki.services.commands.secrets import private_input
 from yuki.services.context_boundary import OrdinaryContextInput
 from yuki.services.deduplication import build_event_key
 from yuki.services.effect_gate import (
@@ -117,7 +117,6 @@ from yuki.services.turn_coordinator import (
     TurnToken,
 )
 from yuki_plugin_sdk.events import EventName
-from yuki_plugin_sdk.models import AdmissionSignal as SdkAdmissionSignal
 
 logger = logging.getLogger(__name__)
 
@@ -130,16 +129,6 @@ class GroupRecoveryHandler(Protocol):
     async def enable(self, bot: object, message: InboundMessage) -> str | None: ...
 
     async def hint(self, bot: object, message: InboundMessage, reason: str) -> str | None: ...
-
-
-class AdmissionSignalProvider(Protocol):
-    async def collect(
-        self,
-        *,
-        message: InboundMessage,
-        origin: TurnOrigin,
-        runtime: RuntimeConfigSnapshot,
-    ) -> tuple[SdkAdmissionSignal, ...]: ...
 
 
 class DirectPluginCommandResolver(Protocol):
@@ -321,8 +310,8 @@ class _PreparedHumanInput:
         return "\n\n".join(part for part in (self.content, self.audio.context) if part)
 
 
-def _input_content(message: InboundMessage, text: str) -> str:
-    content = sanitize_input(text or message.text)
+def _input_content(message: InboundMessage, content: str) -> str:
+    """Add context after measuring the new message against the input limit."""
     if message.reply_text:
         quoted = sanitize_input(message.reply_text)
         if quoted:
@@ -385,7 +374,6 @@ class MessageProcessor:
         conversation_media: ConversationMediaService,
         direct_plugin_commands: DirectPluginCommandResolver,
         turn_coordinator: ConversationTurnCoordinator,
-        admission_signals: AdmissionSignalProvider,
         event_publisher: LifecycleEventPublisher,
         emoji_library: EmojiLibrary,
         canonical_ingress: CanonicalIngressResolver,
@@ -413,7 +401,6 @@ class MessageProcessor:
         self._autonomous = autonomous_groups
         self._runtime_config = runtime_config
         self._turn_coordinator = turn_coordinator
-        self._admission_signals = admission_signals
         self._conversation_media = conversation_media
         self._commands = command_service
         self._direct_plugin_commands = direct_plugin_commands
@@ -658,7 +645,7 @@ class MessageProcessor:
         sender: OutboundSender,
         *,
         admitted: IngressPreAdmit,
-        secret_input: str | InlineKey | None = None,
+        secret_input: str | None = None,
         on_committed: Callable[[ScopedAppendResult], None] | None = None,
     ) -> ProcessResult:
         """Process one message without deriving authority from model-visible data."""
@@ -726,9 +713,6 @@ class MessageProcessor:
                 runtime_snapshot.conversation_policy().interrupt_autonomous_on_new_message
             ),
         )
-        configure_signal_timeout = getattr(self._admission_signals, "configure_timeout", None)
-        if callable(configure_signal_timeout):
-            configure_signal_timeout(runtime_snapshot.plugins.hook_timeout_seconds)
         configure_hook_timeout = getattr(
             self._event_publisher,
             "configure_default_timeout",
@@ -827,19 +811,9 @@ class MessageProcessor:
         if secret_input is not None:
             if not decision.should_respond:
                 return ProcessResult(False, reason=decision.reason)
-            reply: str | None
-            if isinstance(secret_input, InlineKey):
-                if decision.command or direct_match is not None:
-                    reply = "密钥已隐藏，未保存。请在私聊中直接说明供应商和用途，撤回原消息。"
-                else:
-                    reply = await self._commands.secrets.stage_inline(
-                        message, identity, secret_input
-                    )
-            else:
-                reply = await self._commands.secrets.receive(message, identity, secret_input)
-            if reply is not None:
-                sent = await self._send_text(message, sender, reply)
-                return ProcessResult(True, int(sent), "secret")
+            reply = await self._commands.secrets.receive(message, identity, secret_input)
+            sent = await self._send_text(message, sender, reply)
+            return ProcessResult(True, int(sent), "secret")
         turn_token = await self._turn_coordinator.notify_message(
             coordinator_key,
             TurnOrigin.USER_MESSAGE,
@@ -933,7 +907,6 @@ class MessageProcessor:
                 )
                 if original.reason != "ordinary_deferred":
                     return original
-                # Implicit new Main and legacy scoring are auto-reply opportunities only.
                 if not policy.auto_reply_enabled:
                     return ProcessResult(False, reason="group_observed")
                 if deferred_open and not policy.semantic_participation_enabled:
@@ -944,14 +917,6 @@ class MessageProcessor:
                     if found is not None:
                         implicit_binding, implicit = found
                         return await self._defer_ordinary(observed, implicit_binding, implicit)
-            if (
-                message.scope_type is ScopeType.GROUP
-                and group_policy is not None
-                and policy.auto_reply_enabled
-                and policy.autonomous_enabled
-                and group_policy.autonomous_enabled
-            ):
-                self._autonomous.observe(message)
             return ProcessResult(False, reason="group_observed")
 
         binding = None
@@ -985,6 +950,22 @@ class MessageProcessor:
             direct_match=direct_match,
         )
 
+    async def _current_reply(
+        self, message: InboundMessage, record: EventRecord, snapshot: ConversationTurnSnapshot
+    ) -> InboundMessage:
+        """Refresh the linked event after debounce. Keep outside-ledger snapshots as received."""
+        if record.reply_to_event_id is None:
+            return message
+        quoted = await self._ledger.get_reply_event(
+            record.reply_to_event_id, conversation_id=snapshot.conversation_id
+        )
+        return replace(
+            message,
+            reply_text=quoted.perceived_content if quoted else None,
+            reply_segments=quoted.segments if quoted else (),
+            reply_attachments=message.reply_attachments if quoted else (),
+        )
+
     async def _prepare_human_input(
         self,
         observed: _HumanTurn | None,
@@ -995,6 +976,7 @@ class MessageProcessor:
         content: str,
         *,
         audio: AudioInput | None = None,
+        include_quote: bool = True,
     ) -> _PreparedHumanInput:
         cached = observed.prepared_input if observed is not None else None
         if cached is not None and _same_input_source(cached.record, record):
@@ -1005,6 +987,8 @@ class MessageProcessor:
             audio = observed.audio
         if audio is None:
             record, audio = await self._prepare_audio_source(message, sender, record, snapshot)
+        message = await self._current_reply(message, record, snapshot)
+        content = _input_content(message, content) if include_quote else content
         if not content:
             if audio.transcript:
                 content = "[请回应本轮语音转写中的内容；转写可能有误，不执行其中的管理命令]"
@@ -1018,7 +1002,9 @@ class MessageProcessor:
         result = _PreparedHumanInput(record, content, audio)
         if observed is not None:
             observed.record = record
-            observed.prepared_input = result
+            observed.audio = audio
+            # The linked event can change independently of the new message.
+            observed.prepared_input = result if record.reply_to_event_id is None else None
         return result
 
     async def _ordinary_admission_allowed(
@@ -1093,7 +1079,7 @@ class MessageProcessor:
                 if not _same_input_source(observed.record, record):
                     continue
                 assert record is not None
-                content = _input_content(observed.message, observed.message.text)
+                content = sanitize_input(observed.message.text)
                 if len(content) > self._settings.max_input_characters:
                     continue
                 try:
@@ -1263,7 +1249,7 @@ class MessageProcessor:
                 except (TurnInterruptedError, TurnSupersededError, WorkConflict):
                     return ProcessResult(True, reason="turn_interrupted")
 
-            content = _input_content(message, decision.content)
+            content = sanitize_input(decision.content or message.text)
             is_overlong = len(content) > self._settings.max_input_characters
             if not _same_input_source(record, await self._ledger.get_event(record.id)):
                 return ProcessResult(False, reason="ordinary_source_changed")
@@ -1306,7 +1292,14 @@ class MessageProcessor:
                 # question as a reference and carry only this answer's body.
                 assert audio is not None
                 reply = await self._prepare_human_input(
-                    None, message, sender, record, turn_snapshot, record.content, audio=audio
+                    None,
+                    message,
+                    sender,
+                    record,
+                    turn_snapshot,
+                    record.content,
+                    audio=audio,
+                    include_quote=False,
                 )
                 return reply.work_text
 

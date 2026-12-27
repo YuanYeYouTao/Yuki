@@ -137,8 +137,8 @@ def hot_config_specs() -> tuple[ConfigSpec, ...]:
         ),
         _spec(
             "memory.query_term_limit",
-            "记忆查询词项上限",
-            "后端安全构造 FTS 查询时最多保留的词项数。",
+            "记忆查询每批词数",
+            "FTS 每批处理的词项数，所有词都会参与查询。",
             value_type="integer",
             scopes=_GGU,
             getter=_field("memory_query_term_limit"),

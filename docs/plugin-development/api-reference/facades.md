@@ -45,12 +45,12 @@ memory.delete(memory_id) -> PluginResult
 
 ```
 
-`memory.search()` 在 Plugin API 9.0 内部复用主程序的 `MemoryRetriever`：插件作用域校验先确定
+`memory.search()` 在 Plugin API 10.0 内部复用主程序的 `MemoryRetriever`：插件作用域校验先确定
 真实人物或群，随后 FTS 与可选 Embedding 都只在该 SQL 硬过滤范围内召回，并由确定性 RRF
 融合。插件不能选择 Provider/profile、获取原始向量、提交 FTS 语法、通过关键词改变
 `subject_id`，也不会在无匹配时回退加载全部事实。返回记录只包含有界的
 `retrieval_reason`；`list_person()` / `list_group()` 仍用于确定性列表。Embedding 关闭或故障时
-自动保持词法行为；当前 Plugin API 版本由 SDK 的 `PLUGIN_API_VERSION` 定义，为 `9.0`。
+自动保持词法行为；当前 Plugin API 版本由 SDK 的 `PLUGIN_API_VERSION` 定义，为 `10.0`。
 
 返回记录的 `user_id` / `subject_user_id` 表示内部 Person，`group_id` 表示内部 Space；
 不适用的主体字段为 `None`。这些值可以直接交回同一授权范围的 `list_person()`、
@@ -80,7 +80,7 @@ SDK Fake 现在使用相同的 `person:<int>` / 结果 shape；修正创建新 I
 superseded，不原地改写旧正文；`memory.delete()` 会以
 `plugin_explicit_invalidation` 将事实标记为 invalidated，不物理删除事实、证据或状态历史。
 插件不能设置 authority、status、conflict_state、supersedes_id，也不能跨人物/群合并或解决
-冲突。这些写入语义保留在当前 Plugin API 9.0 中，不代表 Host 兼容旧 1.x 插件。
+冲突。这些写入语义保留在当前 Plugin API 10.0 中，不代表 Host 兼容旧 1.x 插件。
 
 Yuki 3.0.0 对 MemoryFacade 做了正式 contract freeze：稳定方法为 `list_person`、`list_group`、
 `search`、`add`、`update`、`delete`。插件不能访问原始向量、历史 rebuild、质量 fixture、全局
@@ -139,6 +139,7 @@ notifications.status() -> Mapping[str, int]
 后台发布不需要伪造当前用户调用，但只能投向 Host 已授权目标。外部事件以 canonical
 `external_event` 进入 EventLedger。直投文字与媒体由持久 Outbox 发送。`ask_agent` 启动独立的
 后台 Job，由 Yuki 使用 `send` 发送，私聊可[选择同一收件人的其他入口](../background-services.md#私聊通知的投递入口)。
+后到的真人消息不会取消通知。若处理中需要让位，原 Job 延后处理，Yuki 决定是否仍需回应。接纳和发送继续核对原来源、当前授权、代次和显式取消。旧版已存的 agent_reply 投递仍受原发送资格约束。
 当前通知只在其后台 turn 的 current input 出现一次，
 常规会话不自动附加旧外部事件摘要；需要历史事实时由 Agent 显式检索。Grant 的增删要求原 actor Person 的当前有效超管资格。
 

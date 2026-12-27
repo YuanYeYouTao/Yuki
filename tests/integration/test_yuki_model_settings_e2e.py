@@ -136,6 +136,8 @@ async def test_new_vendor_presets_and_keyless_local_endpoint(database, tmp_path,
         assert new["success"] and scene.vendor.base_url not in str(new)
         local = document(scene)["profiles"]["local"]
         assert not local.get("api_key_env") and not local.get("headers")
+        assert not local["capabilities"]
+        await scene.admin("model edit local capabilities tools")
         await scene.admin("model test local")
         assert scene.probes[-1]["model"] == "test"
         (added,) = await scene.say("接入预设", ["model provider extra openai sample"])
@@ -278,5 +280,5 @@ async def test_reset_rates_and_audit_while_connection_restart_is_pending(
             monkeypatch.delenv("OPENAI_API_KEY", raising=False)
             before = scene.profiles.read_bytes()
             await scene.admin("model provider fail openai example")
-            assert scene.profiles.read_bytes() == before and not server.bodies
-            save("rate-card", preset=preset["credit_rates"], missing_key_saved=False)
+            assert scene.profiles.read_bytes() != before and not server.bodies
+            save("rate-card", preset=preset["credit_rates"], missing_key_saved=True)

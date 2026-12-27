@@ -39,6 +39,7 @@ class ModelProfileDocument(TypedDict, total=False):
     credit_rates: CreditRates | None
     model: str
     model_env: str
+    image_auto: bool
     image_edit_model: str | None
     image_aspect: ImageAspect | None
     image_format: ImageFormat | None

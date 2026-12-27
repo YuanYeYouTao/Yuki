@@ -35,6 +35,7 @@ PROFILE_PARAMETERS = (
     "timeout_seconds",
     "connect_timeout_seconds",
     "max_retries",
+    "image_auto",
     "image_edit_model",
     "image_aspect",
     "image_format",

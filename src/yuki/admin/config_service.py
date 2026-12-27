@@ -1968,13 +1968,6 @@ def _conversation_policy(value: Callable[[str], ConfigValue]) -> ConversationRun
         autonomous_debounce_seconds=float(
             cast(float | int, value("conversation.autonomous_debounce_seconds"))
         ),
-        autonomous_admission_threshold=int(
-            cast(int, value("conversation.autonomous_admission_threshold"))
-        ),
-        autonomous_batch_limit=int(cast(int, value("conversation.autonomous_batch_limit"))),
-        autonomous_presence_window_seconds=int(
-            cast(int, value("conversation.autonomous_presence_window_seconds"))
-        ),
         interrupt_autonomous_on_new_message=bool(
             value("conversation.interrupt_autonomous_on_new_message")
         ),

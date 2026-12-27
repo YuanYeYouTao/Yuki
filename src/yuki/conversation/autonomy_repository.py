@@ -588,7 +588,7 @@ class AutonomyRepository:
                                 CanonicalSpaceModel.enabled.is_(True),
                                 CanonicalSpaceModel.autonomous_enabled.is_(True),
                             ),
-                            AutonomyBindingModel.effective_owner.in_(("legacy", "semantic")),
+                            AutonomyBindingModel.effective_owner == "semantic",
                         ),
                     )
                     .order_by(CanonicalConversationModel.id)

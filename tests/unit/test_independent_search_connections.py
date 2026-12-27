@@ -211,19 +211,26 @@ def test_legacy_deepseek_setting_translates_search_only():
 
 @pytest.mark.parametrize("search_mode", [None, ModelSearchMode.EXTERNAL])
 @pytest.mark.parametrize("backend_source", ["catalog", "environment"])
-def test_tavily_credentials_are_checked_after_catalog_selection(
-    tmp_path, search_mode, backend_source
-):
+async def test_tavily_credentials_are_checked_on_first_use(tmp_path, search_mode, backend_source):
     main = profile("main", ModelProtocol.CHAT_COMPLETIONS, search_mode=search_mode)
     configuration = settings(
         tmp_path, web_search_backend="tavily" if backend_source == "environment" else "model"
     )
     module = WebModule(configuration.web, lifecycle=LifecycleRegistry())
-    with pytest.raises(ValueError, match="Tavily search credentials"):
-        module.prepare(
-            catalog(main, backend="tavily" if backend_source == "catalog" else None),
-            ModelClientPool(),
-        )
+    routed = module.prepare(
+        catalog(main, backend="tavily" if backend_source == "catalog" else None),
+        ModelClientPool(),
+    )
+    try:
+        for action in (
+            routed.search(WebSearchRequest("query")),
+            routed.extract("https://example.com/", "query"),
+        ):
+            with pytest.raises(WebSearchError, match="未发出请求") as failure:
+                await action
+            assert failure.value.code == "search_unavailable"
+    finally:
+        await routed.close()
 
 
 @pytest.mark.parametrize("tavily_key", ["", "unused-tavily-secret"])
@@ -387,7 +394,8 @@ async def test_search_backend_round_trips_through_management(tmp_path):
     snapshot["document"]["search_connection"] = None
     await service.save(snapshot["revision"], {"document": snapshot["document"]})
     saved = tomllib.loads(path.read_text())
-    assert saved["search_backend"] == "model" and "search_connection" not in saved
+    assert "search_backend" not in saved and "search_connection" not in saved
+    assert parse_model_profile_catalog(path.read_text()).search_backend == "model"
 
 
 async def test_hot_search_change_preserves_pinned_runner():

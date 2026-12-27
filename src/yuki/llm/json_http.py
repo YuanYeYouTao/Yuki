@@ -44,6 +44,7 @@ from yuki.model_runtime.request_accounting import (
     after_provider_request,
     before_provider_request,
     current_provider_attempts,
+    has_positive_usage,
 )
 from yuki.runtime.work_activation import current_work_control
 
@@ -145,7 +146,8 @@ class JSONHTTPProvider(LLMProvider):
         """
         ...
 
-    def _path(self, request: ChatRequest) -> str:
+    @staticmethod
+    def request_path(model: str) -> str:
         return "chat/completions"
 
     async def _authorize(self, request: httpx.Request) -> None:
@@ -243,7 +245,7 @@ class JSONHTTPProvider(LLMProvider):
                 headers["x-session-id"] = request.provider_session_id
             prepared = self._client.build_request(
                 "POST",
-                self._path(request),
+                self.request_path(request.model),
                 headers=headers,
                 json=payload,
                 timeout=self._timeout,
@@ -302,10 +304,8 @@ class JSONHTTPProvider(LLMProvider):
                     diagnostics = self._usage_diagnostics(data)
                     usage = diagnostics.get("usage")
                     positive_usage = any(
-                        type(value) is int and value > 0
+                        has_positive_usage(counts)
                         for counts in (data.get("usage"), data.get("usageMetadata"), usage)
-                        if isinstance(counts, dict)
-                        for value in counts.values()
                     )
                     if isinstance(usage, dict) and (
                         positive_usage

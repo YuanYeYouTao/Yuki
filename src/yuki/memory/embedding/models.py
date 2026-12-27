@@ -10,6 +10,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from yuki.config import DEFAULT_EMBEDDING_MAX_CHARACTERS
 from yuki.memory.models import MemoryEntityTarget
 
 
@@ -24,6 +25,7 @@ class EmbeddingProviderProfile(_EmbeddingModel):
     output_type: str = "dense"
     document_template_version: int = Field(gt=0)
     endpoint_identity: str = Field(min_length=1, max_length=512)
+    max_characters: int = Field(default=DEFAULT_EMBEDDING_MAX_CHARACTERS, gt=0)
     fingerprint: str = ""
 
     @model_validator(mode="after")
@@ -36,6 +38,12 @@ class EmbeddingProviderProfile(_EmbeddingModel):
             "document_template_version": self.document_template_version,
             "endpoint_identity": self.endpoint_identity,
         }
+        # The original v1 fingerprint denotes the original default projection.
+        if (
+            self.document_template_version != 1
+            or self.max_characters != DEFAULT_EMBEDDING_MAX_CHARACTERS
+        ):
+            identity["max_characters"] = self.max_characters
         expected = hashlib.sha256(
             json.dumps(identity, ensure_ascii=True, sort_keys=True).encode("utf-8")
         ).hexdigest()

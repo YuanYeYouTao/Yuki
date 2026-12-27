@@ -7,7 +7,6 @@ register_tool(ToolRegistration) -> None
 register_command(CommandRegistration) -> None
 register_event_hook(EventHookRegistration) -> None
 register_prompt_fragment(PromptFragment) -> None
-register_admission_signal(AdmissionSignalRegistration) -> None
 register_config_schema(type[BaseModel]) -> None
 register_background_service(BackgroundServiceRegistration) -> None
 ```
@@ -61,7 +60,6 @@ output实例不再dump后重复解析。TRUSTED/MODERATOR仍是未指派的保�
 - `ToolRegistration(metadata, input_model, output_model, handler)`
 - `CommandRegistration(metadata, argument_model, handler)`
 - `EventHookRegistration(metadata, handler)`
-- `AdmissionSignalRegistration(name, provider)`
 - `BackgroundServiceRegistration(metadata, runner)`
 
 所有输入/输出/参数/配置 Schema 必须是 Pydantic 模型并设置 `extra='forbid'`。推荐继承 `StrictModel`。

@@ -22,6 +22,20 @@ from yuki.model_runtime.models import ModelCapability, ModelProfile, ModelProtoc
 from yuki.model_runtime.oauth_accounts import OAuthAccounts
 
 
+def protocol_endpoint(path: str, model: str) -> tuple[ModelProtocol, str] | None:
+    """Recognize only the exact request path the adapter will append for this model."""
+    for adapter in (
+        OpenAICompatibleProvider,
+        OpenAICompatibleResponsesProvider,
+        AnthropicMessagesProvider,
+        GeminiProvider,
+    ):
+        suffix = "/" + adapter.request_path(model).lstrip("/")
+        if path.endswith(suffix):
+            return ModelProtocol(adapter.protocol), suffix
+    return None
+
+
 def create_model_provider(
     profile: ModelProfile,
     api_key: str,

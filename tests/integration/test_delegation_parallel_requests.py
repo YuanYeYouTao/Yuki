@@ -1,12 +1,11 @@
-"""A parent never waits on a delegation that is waiting on the parent (2026-11-20).
+"""A parent needs an independent way out while a delegation waits on it (2026-11-20).
 
 Production 06:41 UTC: two parallel permission cards reached the parent in one model
 request; it answered one, then registered ``wait(run)`` and both sides waited three
 hours. Failure cases written before the implementation (taskbook
 ``Yuki-委派权限卡并行处理与等待死锁任务书-2026-11-20`` §4):
 - W1: with one of two parallel cards still unanswered, ``wait(run)`` registers and
-  blocks (the incident); or the refusal depends on ``mode`` any/all, a deadline or the
-  other conditions; or a wait that does not target the run is refused;
+  blocks (the incident); or an independent wake or deadline is refused;
 - W2: with every card answered, ``wait(run)`` is still refused, or the registered wait
   is not woken when the delegation completes;
 - W3: a card already consumed (but unanswered) no longer blocks the wait;
@@ -30,6 +29,7 @@ hours. Failure cases written before the implementation (taskbook
 
 import json
 
+import pytest
 from sqlalchemy import select, update
 from tests.integration.test_external_agent_bridge import (
     NativeComputer,
@@ -151,23 +151,40 @@ async def test_w1_w2_wait_on_a_run_that_waits_for_you_is_refused_with_each_reque
         await computer.close()
 
 
-# W1: any / all / deadline mixtures are all checked; a wait not on the run is not.
-async def test_w1_refusal_is_independent_of_mode_and_other_conditions(bridge):
+@pytest.mark.parametrize(
+    ("every", "message", "deadline", "allowed"),
+    [
+        (False, True, False, True),
+        (True, True, False, False),
+        (False, False, True, True),
+        (True, True, True, True),
+    ],
+)
+async def test_w1_only_refuse_an_inescapable_wait(
+    bridge, every, message, deadline, allowed, tool_delivery_evidence
+):
     computer = await _computer(bridge).start()
     try:
         instance, session_id = await directory(bridge)
         async with accepted_work(bridge) as control:
             identity, _, _ = await _requests(bridge, computer, control, instance, session_id)
-            for key, args in (
-                ("any", {"for": [{"run": identity}, {"message": True}]}),
-                ("all", {"for": [{"run": identity}, {"message": True}], "all": True}),
-                ("deadline", {"for": [{"run": identity}], "deadline": "2099-01-01T00:00:00Z"}),
-            ):
-                refused = await control.tool_outcome("wait", args, f"wait-{key}")
-                assert not refused.ok and refused.error_code == "run_waiting_for_you", key
-            assert await _active_waits(bridge, control.current["id"]) == []
-            unrelated = await control.tool_outcome("wait", {"for": [{"message": True}]}, "wait-m")
-            assert unrelated.ok, unrelated
+            args = {"for": [{"run": identity}], "all": every}
+            if message:
+                args["for"].append({"message": True})
+            if deadline:
+                args["deadline"] = "2020-01-01T00:00:00Z"
+            result = await control.tool_outcome("wait", args, "wait-mixed")
+            active = await _active_waits(bridge, control.current["id"])
+            tool_delivery_evidence[1].update(args=args, ok=result.ok, active=len(active))
+            assert result.ok is allowed
+            assert len(active) == int(allowed)
+            if not allowed:
+                assert result.error_code == "run_waiting_for_you"
+            if deadline:
+                repo = WorkWaitRepository(control.repository)
+                assert await repo.deliver_due() == 1
+                assert await repo.deliver_due() == 0
+            assert not any(command["action"] == "respond" for command in computer.commands)
     finally:
         await computer.close()
 

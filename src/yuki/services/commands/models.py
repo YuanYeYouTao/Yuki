@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from yuki.admin.authority.commands import ControlResult
 from yuki.admin.operations.model_profiles import ProfileEdit, deletable, thinking_parameters
-from yuki.admin.operations.models import CHAT_ROUTE, ChatRoute, chat_route
+from yuki.admin.operations.models import CHAT_ROUTE, ChatRoute
 from yuki.config import Settings
 from yuki.domain.messages import ChatTool
 from yuki.model_runtime.health import model_fallback_facts
@@ -25,12 +25,12 @@ from yuki.services.commands.model_discovery import discover_models
 from yuki.services.commands.model_images import image_status
 from yuki.services.commands.model_secrets import key_status
 from yuki.services.commands.model_settings import describe, providers, setting
+from yuki.services.commands.provider_input import apply_changes, inventory
 from yuki.services.commands.results import Caller, changed, result_view
 
 if TYPE_CHECKING:
     from yuki.admin.operations.models import ModelOperations
     from yuki.model_runtime.executor import TaskModelExecutor
-    from yuki.services.commands.provider_input import ProviderInput
 
 
 class ModelCommands:
@@ -41,20 +41,18 @@ class ModelCommands:
         operations: ModelOperations,
         executor: TaskModelExecutor,
         tools: Callable[[], Awaitable[tuple[ChatTool, ...]]],
-        provider: ProviderInput,
     ) -> None:
         self._settings = settings
-        self._provider = provider
         self._model_invocations = invocations
         self._operations, self._executor, self._tools = operations, executor, tools
 
     async def run(self, caller: Caller, action: str, argument: str) -> Any:
         if action in {"show", "list", "inspect", "options", "image", "plan", "stats", "keys"}:
             return await self._read(caller, action, argument)
-        if action == "onboard":
-            return await self._provider.onboard(caller, argument.split())
-        if action == "secondary":
-            return await self._provider.secondary(caller, argument.strip())
+        if action == "inventory":
+            return await inventory(self._operations, caller, self._settings)
+        if action == "apply":
+            return await apply_changes(self._operations, caller, argument)
         if action in {"search", "connection", "semantic"}:
             return await auxiliary(self._operations, caller, action, argument)
         if action == "provider" and not argument:
@@ -110,10 +108,20 @@ class ModelCommands:
         return await self._fallback(caller, () if names == ["none"] else tuple(names))
 
     async def _test(self, caller: Caller, name: str) -> str:
-        self._chat_profile(await self._saved(), name)
-        reason = await self._operations.check_chat(caller.person, name, self._tools)
-        if reason is not None:
-            raise CommandRefused("model_test_failed", f"{name} 试连失败：{reason}。")
+        async def revision() -> int:
+            catalog, version = await self._operations.files.saved_route_snapshot()
+            self._chat_profile(catalog, name)
+            return version
+
+        command = await self._operations.executor.prepare_chat_command(
+            caller.person,
+            caller.actor,
+            payload={"action": "test", "profile": name},
+            revision=revision,
+        )
+        result = await self._operations.test_chat_once(caller.person, command, name, self._tools)
+        if not result.success:
+            raise CommandRefused("operation_unconfirmed", "试连结果未知，请先查原操作。")
         return f"{name} 可用：带全部工具的请求得到了正常回答。没有修改任何配置。"
 
     async def show(self) -> dict[str, Any]:
@@ -307,16 +315,18 @@ class ModelCommands:
         if len(parts) < 2:
             raise UsageProblem()
         key, *values = parts
-        current = await self._operations.files.read()
-        if not current["valid"]:
-            raise CommandRefused("invalid_configuration", "当前模型配置有误，未修改。")
-        document = current["document"]
-        if action == "route":
-            change = self._route(document, key, values, caller.prefix)
-        else:
-            change = self._limit(document, key, values, caller.prefix)
+        document: dict[str, Any] = {}
+        change: dict[str, Any] | None = None
 
         async def revision() -> int:
+            nonlocal document, change
+            current = await self._operations.files.read()
+            if not current["valid"]:
+                raise CommandRefused("invalid_configuration", "当前模型配置有误，未修改。")
+            document = current["document"]
+            change = (self._route if action == "route" else self._limit)(
+                document, key, values, caller.prefix
+            )
             return int(current["revision"])
 
         command = await self._operations.executor.prepare_chat_command(
@@ -325,10 +335,10 @@ class ModelCommands:
             payload={"action": action, "key": key, "values": values},
             revision=revision,
         )
-        result = await self._operations.apply_models(caller.person, command, {"document": document})
-        if result.success and result.effective_state["status"] == "saved_pending_restart":
-            change["effective"] = "已保存，重启后生效"
-        return result_view(result, change)
+        result = await self._operations.apply_models(
+            caller.person, command, {"document": document}, change=change
+        )
+        return result_view(result)
 
     @staticmethod
     def _route(
@@ -390,10 +400,6 @@ class ModelCommands:
             "每周额度", before, value, undo=f"{prefix}model limit {key} {before or 'none'}"
         )
 
-    async def _saved(self) -> ModelProfileCatalog:
-        """The saved file is what a switch edits; a running process may lag behind it."""
-        return await self._operations.files.saved_catalog()
-
     @staticmethod
     def _chat_profile(catalog: ModelProfileCatalog, name: str) -> None:
         profile = catalog.profiles.get(name)
@@ -428,14 +434,21 @@ class ModelCommands:
         return tuple(kept), tuple(refused)
 
     async def _use(self, caller: Caller, name: str) -> str:
-        catalog = await self._saved()
-        self._chat_profile(catalog, name)
-        seen: list[ChatRoute] = []
+        route = ChatRoute(name, ())
+        refused: tuple[str, ...] = ()
 
         async def revision() -> int:
-            current = await self._operations.files.read()
-            seen.append(chat_route(current["document"]))
-            return int(current["revision"])
+            nonlocal route, refused
+            catalog, version = await self._operations.files.saved_route_snapshot()
+            self._chat_profile(catalog, name)
+            current = catalog.routes[ModelTask.CHAT_AGENT]
+            if current.profile_id == name:
+                route = ChatRoute(name, current.fallback_profile_ids)
+            else:
+                order = tuple(item for item in current.chain if item != name)
+                kept, refused = self._split(catalog, name, order)
+                route = ChatRoute(name, kept)
+            return version
 
         command = await self._operations.executor.prepare_chat_command(
             caller.person,
@@ -443,36 +456,31 @@ class ModelCommands:
             payload={"action": "use", "profile": name},
             revision=revision,
         )
-        # A redelivered call reads nothing here: its receipt already holds the outcome.
-        route = ChatRoute(name, ())
-        refused: tuple[str, ...] = ()
-        if seen:
-            if seen[0].profile == name:
-                return f"{name} 已经是主模型，没有修改。"
-            order = (seen[0].profile, *(item for item in seen[0].fallbacks if item != name))
-            kept, refused = self._split(catalog, name, order)
-            route = ChatRoute(name, kept)
         result = await self._operations.set_chat_route(
             caller.person, command, route, check=(name,), tools=self._tools
         )
         return self._changed(caller, result, refused)
 
     async def _fallback(self, caller: Caller, names: tuple[str, ...]) -> str:
-        catalog = await self._saved()
-        main = catalog.routes[ModelTask.CHAT_AGENT].profile_id
-        for name in names:
-            self._chat_profile(catalog, name)
-        if main in names:
-            raise UsageProblem(f"{main} 是主模型，不能同时当兜底。")
-        if len(set(names)) != len(names):
-            raise UsageProblem("同一个模型写了两次。")
-        _, refused = self._split(catalog, main, names)
-        if refused:
-            raise CommandRefused("fallback_incompatible", "；".join(refused) + "。没有修改。")
-        known = catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids
+        main = ""
+        known: tuple[str, ...] = ()
 
         async def revision() -> int:
-            return int((await self._operations.files.read())["revision"])
+            nonlocal main, known
+            catalog, version = await self._operations.files.saved_route_snapshot()
+            main = catalog.routes[ModelTask.CHAT_AGENT].profile_id
+            for name in names:
+                self._chat_profile(catalog, name)
+            if main in names:
+                raise UsageProblem(f"{main} 是主模型，不能同时当兜底。")
+            if len(set(names)) != len(names):
+                raise UsageProblem("同一个模型写了两次。")
+            _, refused = self._split(catalog, main, names)
+            if refused:
+                raise CommandRefused("fallback_incompatible", "；".join(refused) + "。没有修改。")
+            known = catalog.routes[ModelTask.CHAT_AGENT].fallback_profile_ids
+
+            return version
 
         command = await self._operations.executor.prepare_chat_command(
             caller.person,
@@ -491,12 +499,18 @@ class ModelCommands:
 
     async def _rollback(self, caller: Caller) -> str:
         """Back to the route before the latest change; the last resort asks no model."""
-        previous = await self._operations.previous_chat_route()
-        if previous is None:
-            raise CommandRefused("nothing_to_roll_back", "还没有用命令切换过模型，没有可撤回的。")
+        previous = ChatRoute("", ())
 
         async def revision() -> int:
-            return int((await self._operations.files.read())["revision"])
+            nonlocal previous
+            version = int((await self._operations.files.read())["revision"])
+            route = await self._operations.previous_chat_route()
+            if route is None:
+                raise CommandRefused(
+                    "nothing_to_roll_back", "还没有用命令切换过模型，没有可撤回的。"
+                )
+            previous = route
+            return version
 
         command = await self._operations.executor.prepare_chat_command(
             caller.person, caller.actor, payload={"action": "rollback"}, revision=revision
@@ -516,6 +530,8 @@ class ModelCommands:
             )
         change: Any = result.effective_state["change"]
         before, after = change["before"], change["after"]
+        if result.effective_state["status"] == "unchanged":
+            return f"{after['profile']} 已经是主模型，备用顺序不变，没有修改。"
         order = "、".join(after["fallbacks"]) or "无"
         lines = [f"主模型：{before['profile']} → {after['profile']}"]
         if before["profile"] == after["profile"]:

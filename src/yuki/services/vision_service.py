@@ -28,18 +28,13 @@ from yuki.vision.base import VisionError, VisionProvider
 from yuki.vision.models import (
     MediaReference,
     PreparedVisualInput,
-    VisionAnalysisMode,
     VisionAnalysisOptions,
     VisualObservation,
 )
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_VISUAL_QUESTION = (
-    "请描述图片主要内容并尝试辨认其中的动漫、游戏、虚拟人物、吉祥物或网络表情角色；"
-    "若是表情包，说明角色、情绪和常见使用语境；若包含文字，提取清晰可见的文字。"
-)
-VISION_PROMPT_VERSION = "vision-observation-v4"
+VISION_PROMPT_VERSION = "vision-observation-v5"
 
 
 class VisionProcessingError(RuntimeError):
@@ -307,20 +302,13 @@ class VisionService:
         if not references:
             raise VisionProcessingError("no_images", "当前消息没有可分析的图片")
 
-        normalized_question = " ".join(question.split())[:2000]
-        effective_question = normalized_question or DEFAULT_VISUAL_QUESTION
-        mode = _analysis_mode(normalized_question, references)
-        cache_mode = "question" if mode == "character" else mode
+        cache_mode = "question" if question else "general"
         cache_prompt_version = _cache_prompt_version(
             self._prompt_version,
             runtime,
             references,
         )
-        question_hash = (
-            hashlib.sha256(normalized_question.encode("utf-8")).hexdigest()
-            if normalized_question
-            else ""
-        )
+        question_hash = hashlib.sha256(question.encode("utf-8")).hexdigest() if question else ""
         started = time.perf_counter()
         prepared: list[PreparedVisualInput] = []
         prepared_references: list[MediaReference] = []
@@ -435,9 +423,8 @@ class VisionService:
                 try:
                     observation = await self._provider.analyze(
                         tuple(prepared),
-                        effective_question,
+                        question,
                         options=VisionAnalysisOptions(
-                            analysis_mode=mode,
                             thinking_enabled=runtime.thinking_enabled,
                             thinking_budget=runtime.thinking_budget,
                         ),
@@ -573,41 +560,6 @@ def _media_reference(
         emoji_id=attachment.emoji_id,
         emoji_package_id=attachment.emoji_package_id,
     )
-
-
-def _analysis_mode(question: str, references: tuple[MediaReference, ...]) -> VisionAnalysisMode:
-    lowered = question.casefold()
-    if not lowered:
-        if any(
-            reference.emoji_id or reference.emoji_package_id or reference.summary
-            for reference in references
-        ):
-            return "meme"
-        return "general"
-    if any(token in lowered for token in ("ocr", "文字", "写了什么", "什么字", "截图里的字")):
-        return "ocr"
-    if any(
-        token in lowered
-        for token in (
-            "这是谁",
-            "是谁",
-            "什么角色",
-            "哪个角色",
-            "叫什么",
-            "人物",
-            "角色",
-            "认得",
-            "认识",
-            "来自哪部",
-            "哪个作品",
-            "奶龙",
-            "水上由岐",
-        )
-    ):
-        return "character"
-    if any(token in lowered for token in ("表情", "情绪", "这个梗", "什么意思")):
-        return "meme"
-    return "question"
 
 
 def _aggregate_hash(hashes: tuple[str, ...]) -> str:

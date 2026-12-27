@@ -190,6 +190,7 @@ def _serialized_profile(profile: ModelProfile) -> dict[str, Any]:
         "connect_timeout_seconds",
         "credit_rates",
         # Image requests are independent of a chat continuation on the same profile.
+        "image_auto",
         "image_edit_model",
         "image_aspect",
         "image_format",
@@ -326,6 +327,13 @@ class TaskModelExecutor:
     @property
     def router(self) -> ModelRouter:
         return self._router
+
+    def matches_profile_keys(self, saved: ModelClientPool) -> bool:
+        return all(
+            self._pool.api_key_for(profile) == saved.api_key_for(profile)
+            for profile in self._router.catalog.profiles.values()
+            if profile.api_key_env
+        )
 
     def configured(self, task: ModelTask) -> bool:
         """Report current route/credential configuration without probing a provider."""

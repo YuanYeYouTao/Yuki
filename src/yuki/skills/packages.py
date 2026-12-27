@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from tempfile import TemporaryFile
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 from uuid import NAMESPACE_URL, uuid5
 
 import yaml
@@ -13,7 +13,7 @@ import yaml
 from yuki.media.resolver import MediaResolutionError
 from yuki.settings_domains import WebSettings
 from yuki.skills.store import one_line, skill_name
-from yuki.tool_results.redaction import redact_sensitive_text
+from yuki.tool_results.redaction import is_sensitive_key
 from yuki.vision.models import MediaReference
 from yuki.web.base import WebSearchError, normalize_public_url
 from yuki.web.bridge_state import BridgeState
@@ -72,7 +72,7 @@ async def download(url: str, settings: WebSettings) -> Package:
         source = normalize_public_url(url)
     except WebSearchError as exc:
         raise ValueError(exc.detail) from exc
-    if source != redact_sensitive_text(source):
+    if any(is_sensitive_key(key) and value for key, value in parse_qsl(urlsplit(source).query)):
         raise ValueError("请使用不带凭据的公开链接。")
     reader = DirectPageExtractor(
         state=BridgeState(settings.web_search_bridge_state_path),
@@ -86,8 +86,6 @@ async def download(url: str, settings: WebSettings) -> Package:
         raise ValueError("没有取得公开的 UTF-8 文本，请核对 SKILL.md 链接。") from exc
     finally:
         await reader.close()
-    if text != redact_sensitive_text(text):
-        raise ValueError("技能文件中疑似包含凭据，移除后再安装。")
     parts = _DOCUMENT.fullmatch(text)
     if not parts or not parts[2].strip():
         raise ValueError("SKILL.md 应包含由 --- 分隔的 YAML 和 Markdown 正文。")

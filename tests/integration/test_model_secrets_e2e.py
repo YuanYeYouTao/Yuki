@@ -10,15 +10,26 @@ Failures to cover before implementation:
   reaching the endpoint. Personal key listing or model status exposes credentials.
 * Auxiliary connection keys are confused with profile keys, Tavily or semantic settings.
 
+* An explicit protocol endpoint is rejected, duplicated, sent to a preset, probed
+  without permission or interpreted as chat by default. An ambiguous address cannot
+  be completed with a named private command. An automatic name overwrites a profile.
+* Replaying an admitted private event after restart checks today's name, regenerates
+  a key slot, reports today's status or repeats a write despite the original receipt.
+
 Reproduce with pytest tests/integration/test_model_secrets_e2e.py.
 """
 
 import json
 import tomllib
 
+import pytest
 from tests.integration.test_command_secrets_e2e import FIRST, SECOND, _artifact, _clean
+from tests.integration.test_native_video_e2e import _answers
 from tests.support.manage_scene import MEMBER, OWNER, YUKI, ManageScene
 
+from yuki.admin.authority.command_types import CommandOperation, bind_command_hash
+from yuki.admin.model_connections import SavedModelConnection
+from yuki.admin.model_connections import test_connection as check_connection
 from yuki.model_runtime.secrets import model_secrets_path, read_model_secrets
 
 
@@ -166,3 +177,149 @@ async def test_native_mention_in_quoted_private_input(database, tmp_path, caplog
         )
         _clean(database, scene, caplog.text)
         _artifact("model-mention", {"quoted": True, "redacted": True})
+
+
+@pytest.mark.parametrize(
+    ("protocol", "endpoint"),
+    [
+        ("chat_completions", "/chat/completions"),
+        ("responses", "/responses"),
+        ("anthropic_messages", "/messages"),
+    ],
+)
+async def test_private_auto_endpoint_and_explicit_custom_profile(
+    database, tmp_path, caplog, protocol, endpoint
+):
+    async with ManageScene(database, tmp_path) as scene:
+        root = scene.vendor.base_url + "/tenant-a/api/v3"
+        before = tomllib.loads(scene.profiles.read_text())
+        address = root + endpoint
+        reply = await _private(scene, f"auto {address}/ demo {FIRST}")
+        assert "已保存" in reply
+        created = tomllib.loads(scene.profiles.read_text())
+        (name,) = created["profiles"].keys() - before["profiles"].keys()
+        assert created["routes"] == before["routes"]
+        profile = created["profiles"][name]
+        assert profile["base_url"] == root and profile["protocol"] == protocol
+        assert read_model_secrets(scene.profiles)[1][profile["api_key_env"]] == FIRST
+        assert "已保存" not in await _private(scene, f"auto {address} other {SECOND}")
+        for target, url in (("second", root), ("third", address)):
+            command = f"provider {target} custom other {protocol} {url} {SECOND}"
+            assert "已保存" in await _private(scene, command)
+        assert not scene.vendor.requests
+        scene.answers.update(_answers("OK"))
+        for target, key in ((name, FIRST), ("second", SECOND), ("third", SECOND)):
+            result = await check_connection(
+                scene.app.command_service.secrets.models.files,
+                SavedModelConnection(profile_id=target),
+            )
+            assert result.ok, result
+            request = scene.vendor.requests[-1]
+            assert request["path"] == "/v1/tenant-a/api/v3" + endpoint
+            assert request["authorization"] == (
+                key if protocol == "anthropic_messages" else "Bearer " + key
+            )
+        assert len(scene.vendor.requests) == 3
+        _clean(database, scene, caplog.text)
+        _artifact(
+            "model-private-" + protocol,
+            {
+                "protocol": protocol,
+                "save_calls": 0,
+                "checks": [r["path"] for r in scene.vendor.requests],
+            },
+        )
+
+
+async def test_private_auto_asks_for_protocol_and_keeps_explicit_preset(database, tmp_path, caplog):
+    async with ManageScene(database, tmp_path) as scene:
+        root = scene.vendor.base_url + "/unknown"
+        before = scene.profiles.read_bytes()
+        for line in (
+            f"auto {root} m {FIRST}",
+            f"auto {root}/responses-other m {FIRST}",
+            f"auto {FIRST}",
+            f"use {root} m",
+        ):
+            reply = await _private(scene, line)
+            assert "/ai secret provider <新配置名> custom" in reply and "<协议>" in reply
+        for line in (
+            f"provider p custom m responses {root}?value={FIRST} {SECOND}",
+            f"provider p custom m responses {root}/chat/completions {SECOND}",
+            f"provider p custom m invalid {root} {SECOND}",
+        ):
+            assert "已保存" not in await _private(scene, line)
+        assert (
+            before == scene.profiles.read_bytes()
+            and not model_secrets_path(scene.profiles).exists()
+        )
+        assert "已保存" in await _private(scene, f"auto openai demo {FIRST}")
+        doc = tomllib.loads(scene.profiles.read_text())
+        assert doc["profiles"]["openai"]["model"] == "demo"
+        assert not scene.vendor.requests
+        _clean(database, scene, caplog.text)
+        _artifact("model-private-auto", {"preset": "openai", "ambiguous_writes": 0, "probes": 0})
+
+
+@pytest.mark.parametrize(
+    ("action", "kind", "name"),
+    [
+        ("provider", "model", "new"),
+        ("embedding", "connection", "embedding"),
+        ("model", "model", "old"),
+    ],
+)
+async def test_private_original_receipt_after_restart(
+    database, tmp_path, caplog, monkeypatch, action, kind, name
+):
+    async with ManageScene(database, tmp_path, names=("main", "old")) as scene:
+        commands = scene.app.command_service.secrets
+        receive = commands.receive
+        calls = []
+
+        async def recorded(*args):
+            calls.append(args)
+            return await receive(*args)
+
+        monkeypatch.setattr(commands, "receive", recorded)
+        line = {
+            "embedding": f"embedding {scene.vendor.base_url} mem 8",
+            "provider": "provider new openai m",
+            "model": "model old",
+        }[action]
+        original = await _private(scene, f"{line} {FIRST}")
+        assert "已保存" in original
+        (args,) = calls
+        (row,) = await scene.receipts()
+        assert row.source_event_id == args[0].source_event_id
+        assert row.payload_hash == bind_command_hash(
+            operation=CommandOperation.CONFIG_FILE_SAVE.value,
+            target_id="model_profiles",
+            expected_revision=row.expected_revision,
+            payload={
+                "action": "set_key",
+                "kind": kind,
+                "name": name,
+                "key_event_id": row.source_event_id,
+            },
+        )
+        if action == "model":
+            current = await commands.models.files.read()
+            current["document"]["profiles"].pop(name)
+            await commands.models.files.save(current["revision"], {"document": current["document"]})
+        else:
+            assert "已保存" in await _private(scene, f"{kind} {name} {SECOND}")
+        await scene.close()
+        await scene.start()
+        before = scene.profiles.read_bytes(), read_model_secrets(scene.profiles)[0]
+        receipts = [r.audit_id for r in await scene.receipts()]
+        replay = await scene.app.command_service.secrets.receive(*args)
+        assert replay == original
+        assert before == (scene.profiles.read_bytes(), read_model_secrets(scene.profiles)[0])
+        assert receipts == [r.audit_id for r in await scene.receipts()]
+        assert not scene.vendor.requests
+        _clean(database, scene, caplog.text)
+        _artifact(
+            "model-private-replay-" + action,
+            {"target": name, "reply": replay, "replayed_writes": 0, "probes": 0},
+        )

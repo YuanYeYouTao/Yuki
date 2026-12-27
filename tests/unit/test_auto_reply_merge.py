@@ -38,9 +38,6 @@ def _policy(*, debounce: float, autonomous: bool = False) -> ConversationRuntime
     return ConversationRuntimeConfig(
         autonomous_enabled=autonomous,
         autonomous_debounce_seconds=debounce,
-        autonomous_admission_threshold=100,
-        autonomous_batch_limit=1,
-        autonomous_presence_window_seconds=0,
         interrupt_autonomous_on_new_message=True,
     )
 
@@ -69,10 +66,7 @@ def _message(event_id: int, *, group: str = "20001") -> InboundMessage:
 
 def _service(policy: ConversationRuntimeConfig) -> AutonomousGroupService:
     return AutonomousGroupService(
-        settings=SimpleNamespace(),  # type: ignore[arg-type]
-        admission_features=SimpleNamespace(),  # type: ignore[arg-type]
         runtime_config=_Runtime(policy),  # type: ignore[arg-type]
-        event_publisher=None,
     )
 
 
@@ -138,8 +132,6 @@ async def test_worker_window_zero_runs_ordinary_even_without_autonomy() -> None:
     message = _message(7)
     service.observe(message, ordinary_attempt=attempt)
     service.observe(_message(8, group="20002"), ordinary_attempt=other)
-    # Legacy observation without an attempt still needs autonomy and stays idle.
-    service.observe(_message(9, group="20003"))
     await _wait_for_worker(service, _key(message))
     await _wait_for_worker(service, _key(_message(8, group="20002")))
 
@@ -167,10 +159,7 @@ async def _open_group_scene(database, tmp_path, provider, *, debounce: float, **
     )
     processor = harness.processor
     autonomous = AutonomousGroupService(
-        settings=harness.settings,
-        admission_features=SimpleNamespace(),  # type: ignore[arg-type]
         runtime_config=processor._runtime_config,
-        event_publisher=None,
     )
     processor._autonomous = autonomous
 

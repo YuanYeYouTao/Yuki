@@ -15,9 +15,7 @@ Failure cases, written before the implementation:
      the grounding rule does not mention them.
   T2 a group renders a private-profile topic (private-chat source), another person's
      private chat renders B's topics, or B's private chat misses either profile's topics.
-  T3 a void topic output is stored: an alias not offered to this call, a ``ref_N``, a
-     duplicate topic, a topic of nine characters, five topics, an empty or multi-line
-     topic; a void output writes a version instead of only the attempt time.
+  T3 a bad citation destroys valid entries, advances the signature or leaks an invalid topic.
   T4 a topic whose fact becomes unavailable still renders, takes the profile's entries
      with it, or survives the next cleanup (which must write a ``program`` version).
   T5 a version written before topics existed (``topics_json`` NULL) is never maintained
@@ -224,13 +222,10 @@ async def test_t1_t2_topics_render_at_system_end_change_only_at_dream_and_stay_i
         ("unknown_alias", [("考研", ["f_99"])], "unknown_alias"),
         ("reference_alias", [("考研", ["ref_1"])], "reference_alias"),
         ("duplicate_topic", [("塞尔达", ["zelda"]), ("塞尔达", ["hike"])], "duplicate_topic"),
-        ("nine_characters", [("塞尔达传说旷野之息", ["zelda"])], None),
-        ("five_topics", [(f"话题{index}", ["zelda"]) for index in range(5)], None),
         ("empty_topic", [(" ", ["zelda"])], "empty_topic"),
-        ("multiline_topic", [("塞尔\n达", ["zelda"])], "multiline_topic"),
     ],
 )
-async def test_t3_void_topic_outputs_store_nothing(scene, caplog, case, topics, code):
+async def test_t3_bad_topics_keep_verified_entries_pending(scene, caplog, case, topics, code):
     facts = await _base(scene)
 
     def respond(payload, request):
@@ -256,10 +251,13 @@ async def test_t3_void_topic_outputs_store_nothing(scene, caplog, case, topics, 
         if "memory_profile_rejected" in record.getMessage()
     ]
 
-    assert public == [], public
-    assert rejected, case
-    if code is not None:
-        assert any(f"code={code}" in message for message in rejected), rejected
+    assert len(public) == 1, public
+    snapshot = await scene.profiles.load(scene.persons["B"], "public")
+    assert snapshot.considered_signature is None
+    assert [entry.text for entry in snapshot.entries] == ["周末常去爬山"]
+    assert not snapshot.topics
+    assert not rejected
+    write_artifact(f"T3-{case}", {"versions": stored, "invalid": code}, scene.labels())
     async with scene.database.read_session() as reader:
         attempted = await reader.scalar(
             text(
@@ -469,19 +467,17 @@ async def test_t8_rollback_to_a_version_without_topics_drops_the_current_topics(
 
 # -------------------------------------------------------------------------------- T9
 async def test_t9_schema_invalid_topics_get_the_same_repair_request(scene):
-    """T9: topics share the profile call's structured output, so a topic over 8
-    characters gets the one repair request carrying the validation error (like an
-    over-long entry); a compliant repair writes the topics, both requests paid."""
+    """Missing citations still require repair. A long topic needs no shortening."""
     facts = await _base(scene)
     replies = iter(
         [
             lambda o: reply(
                 [("兴趣", "周末常去爬山", [o[facts["hike"]]])],
-                [("塞尔达传说旷野之息", [o[facts["zelda"]]])],
+                [("塞尔达传说旷野之息", [])],
             ),
             lambda o: reply(
                 [("兴趣", "周末常去爬山", [o[facts["hike"]]])],
-                [("塞尔达", [o[facts["zelda"]]])],
+                [("塞尔达传说旷野之息", [o[facts["zelda"]]])],
             ),
         ]
     )
@@ -504,5 +500,5 @@ async def test_t9_schema_invalid_topics_get_the_same_repair_request(scene):
     assert len(public_requests) == 2
     repair = json.loads(public_requests[-1].messages[-1].content)["repair_request"]
     assert repair["reason_code"] == "schema_validation"
-    assert "max_length=8" in repair["detail"]
-    assert topic_lines(group.segment) == {MEMBERS_TITLE: [f"{TOPICS}塞尔达"]}
+    assert "facts" in repair["detail"]
+    assert topic_lines(group.segment) == {MEMBERS_TITLE: [f"{TOPICS}塞尔达传说旷野之息"]}

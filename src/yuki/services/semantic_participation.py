@@ -243,6 +243,25 @@ class SemanticParticipationService:
 
         return lookup
 
+    def _semantic_fields(
+        self, section: Mapping[str, Any] | None, keys: Mapping[str, str]
+    ) -> dict[str, Any] | None:
+        return runtime_connection(
+            section,
+            environment_model=self.settings.semantic_participation_model,
+            lookup=self._semantic_lookup(keys),
+        )
+
+    def semantic_key_matches(
+        self, section: Mapping[str, Any] | None, keys: Mapping[str, str]
+    ) -> bool:
+        fields = self._semantic_fields(section, keys)
+        if fields is None:
+            return not self._observation_ready()
+        return (
+            self._observer is not None and self._observer.connection_revision == fields["revision"]
+        )
+
     async def apply_configuration(
         self,
         section: Mapping[str, Any] | None,
@@ -253,15 +272,7 @@ class SemanticParticipationService:
         """Install the connection selected by the current model file. No provider I/O."""
 
         self._loaded_semantic = section if usable else INVALID
-        fields = (
-            runtime_connection(
-                section,
-                environment_model=self.settings.semantic_participation_model,
-                lookup=self._semantic_lookup(keys),
-            )
-            if usable
-            else None
-        )
+        fields = self._semantic_fields(section, keys) if usable else None
         if fields is None:
             if self._observer is not None:
                 self._observer.replace_connection(
@@ -1519,7 +1530,7 @@ class SemanticParticipationService:
             span.result = await self._admit_proposal(item, binding, proposal)
 
     async def _admission_allowed(
-        self, session: AsyncSession, space_id: str, kind: CandidateKind, *, legacy: bool = False
+        self, session: AsyncSession, space_id: str, kind: CandidateKind
     ) -> bool:
         flag = (
             "auto_reply_enabled"
@@ -1535,11 +1546,7 @@ class SemanticParticipationService:
             scope=MemoryConfigScope(space_id=space_id),
             session=session,
         )
-        return bool(
-            master.effective.value
-            and product.effective.value
-            and (not semantic.effective.value if legacy else semantic.effective.value)
-        )
+        return bool(master.effective.value and product.effective.value and semantic.effective.value)
 
     async def _admit_proposal(  # noqa: C901
         self, item: ScopeSession, binding: AutonomyBinding, proposal: Proposal
@@ -1666,72 +1673,6 @@ class SemanticParticipationService:
             "outcome": result.outcome,
             "run_id": result.run.run_id if result.run is not None else None,
         }
-
-    async def legacy_allowed(self, message: InboundMessage) -> bool:
-        if not message.conversation_id or self._store is None:
-            return False
-        async with self._lock:
-            scene = await self._scene(message.conversation_id)
-            if scene is None:
-                return False
-            item = await self._session(scene)
-            item.pins += 1
-            try:
-                await sync_scope_effects(self.database, item)
-                await self._hydrate(item)
-                await self._validate_boundaries(item)
-                binding = await self._binding(item)
-                await self._save(item)
-                return binding.effective_owner is AutonomyOwner.LEGACY
-            finally:
-                item.pins -= 1
-
-    async def accept_legacy(self, message: InboundMessage) -> bool:
-        """Local scoring supplies only an opportunity; it never supplies a human principal."""
-        if not message.conversation_id or not message.source_event_id:
-            return False
-        async with self._lock:
-            scene = await self._scene(message.conversation_id)
-            if scene is None:
-                return False
-            item = await self._session(scene)
-            item.pins += 1
-            try:
-                await sync_scope_effects(self.database, item)
-                await self._hydrate(item)
-                await self._validate_boundaries(item)
-                binding = await self._binding(item)
-                event = item.controller.state.events.get(f"event:{message.source_event_id}")
-                if (
-                    binding.effective_owner is not AutonomyOwner.LEGACY
-                    or event is None
-                    or not item.controller.legacy_source_allowed(event)
-                    or not (await sources_current(self.database, item, (event.ref,)))[event.ref]
-                ):
-                    return False
-                result = await self.repository.accept_host_proposal(
-                    proposal_id=f"legacy:{message.source_event_id}:{event.ref.revision}",
-                    binding=binding,
-                    owner=AutonomyOwner.LEGACY,
-                    space_id=scene.space_id,
-                    presence_id=scene.presence_id,
-                    sources=(frozen_source(item, event.ref),),
-                    source_guard=(frozen_source(item, event.ref),),
-                    admission_allowed=lambda session: self._admission_allowed(
-                        session, scene.space_id, CandidateKind.CONVERSATION, legacy=True
-                    ),
-                )
-                if result.run is not None:
-                    item.controller.set_state_entry(
-                        "consumed", event.ref.event_id, event.ref.revision
-                    )
-                    await self._save(item)
-                    await self._dispatch(result.run)
-                    return True
-                await self._save(item)
-                return False
-            finally:
-                item.pins -= 1
 
     async def _dispatch(self, run: AcceptedInitiative) -> None:
         source_key = f"initiative:{run.run_id}"
@@ -1900,7 +1841,6 @@ class SemanticParticipationService:
     async def tick(self) -> None:  # noqa: C901, PLR0912
         self._refresh_model_parameters()
         # One tick owns all references it will advance, including semaphore waiters.
-        # Legacy admission may run concurrently, but cannot evict those controllers.
         await self._retire_stale_sessions()
         if time.time() - self._last_discovery_at >= 10:
             self._last_discovery_at = time.time()

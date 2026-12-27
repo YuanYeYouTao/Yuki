@@ -38,6 +38,8 @@ S17 a waiting Work wakes on the new route, loses its original fallback or repeat
     earlier tool after a switch and restart, or ordinary chat inherits the old route.
 S18 a removed or edited profile is resurrected from a checkpoint or the change of
     route goes unexplained when the previous provider contract is gone.
+S19 an intervening profile or key change redirects a paid test, live edit, switch or
+    later fallback probe to a different connection, or replay pays for a rejected probe.
 
 Reproduce: ``uv run pytest -q tests/integration/test_yuki_model_switch_e2e.py``.
 """
@@ -135,7 +137,7 @@ async def test_switching_checks_with_the_real_tools_then_saves_and_can_go_back(s
     ("case", "answer", "said"),
     [
         ("no-tools", lambda _: refusal(400, "tools are not supported by this model"), "拒绝"),
-        ("no-model", lambda _: refusal(404, "The model `second-model` does not exist"), "不存在"),
+        ("no-model", lambda _: (404, {"error": {"code": "model_not_found"}}), "不存在"),
         ("down", lambda _: refusal(503, "overloaded"), "不可用"),
         ("bad-key", lambda _: refusal(401, "invalid api key"), "认证"),
     ],
@@ -220,12 +222,79 @@ async def test_a_file_changed_during_the_check_is_kept(scene):
 
 
 @pytest.mark.parametrize(
+    ("command", "target", "key_only", "expected_probes"),
+    [
+        ("model test second", "second", False, []),
+        ("model test second", "second", True, []),
+        ("model use second", "second", False, []),
+        ("model fallback second third", "third", False, ["second-model"]),
+        ("model edit main model next-model", "main", False, []),
+    ],
+)
+async def test_probe_uses_the_original_bundle_revision(
+    scene, monkeypatch, command, target, key_only, expected_probes
+):
+    from yuki.capabilities.invocation import current_invocation
+
+    management = scene.app.command_service.management
+    files = management.commands.models._operations.files
+    if key_only:
+        initial = await files.read()
+        initial["document"]["profiles"][target]["api_key_env"] = "TEST_ONLY"
+        await files.save(
+            initial["revision"],
+            {"document": initial["document"], "api_keys": {"TEST_ONLY": "synthetic-a"}},
+        )
+    snapshot = await files.read()
+    original = scene.profiles.read_bytes()
+    read = files.model_connection
+    revisions = []
+
+    async def change_before_read(profile_id, *args, **kwargs):
+        if profile_id == target and not revisions:
+            spec = {"document": snapshot["document"]}
+            if key_only:
+                spec["api_keys"] = {"TEST_ONLY": "synthetic-b"}
+            else:
+                spec["document"]["profiles"][target]["model"] = "swapped-id"
+            revisions.append(await files.save(snapshot["revision"], spec))
+        return await read(profile_id, *args, **kwargs)
+
+    execute = management.execute
+    calls = []
+
+    async def recorded(name, arguments, runtime):
+        calls.append((name, arguments, runtime, current_invocation.get()))
+        return await execute(name, arguments, runtime)
+
+    monkeypatch.setattr(files, "model_connection", change_before_read)
+    monkeypatch.setattr(management, "execute", recorded)
+    (refused,) = await scene.say("检查一下模型", [command])
+    assert [p["model"] for p in scene.probes] == expected_probes
+    assert refused["error"] == "version_conflict"
+    name, arguments, runtime, context = calls[0]
+    token = current_invocation.set(context)
+    try:
+        replayed = await execute(name, arguments, runtime)
+    finally:
+        current_invocation.reset(token)
+    assert replayed.error_code == "version_conflict"
+    assert [p["model"] for p in scene.probes] == expected_probes
+    assert (await files.read())["revision"] == revisions[0] != snapshot["revision"]
+    assert (scene.profiles.read_bytes() == original) is key_only
+    assert _routing(scene) == ("main", [])
+    RESULTS[f"S19_{command}_{'key' if key_only else 'profile'}"] = {
+        "error": refused["error"],
+        "replay": replayed.error_code,
+        "probes": expected_probes,
+    }
+
+
+@pytest.mark.parametrize(
     ("case", "status", "message"),
     [
-        ("404", 404, "The model `second-model` does not exist"),
-        ("400-not-exist", 400, "Model Not Exist"),
-        ("400-chinese", 400, "模型不存在，请检查模型代码。"),
-        ("400-invalid-id", 400, "second-model is not a valid model ID"),
+        ("404", 404, "model_not_found"),
+        ("400", 400, "1211"),
         ("403-no-access", 403, "Project does not have access to model `second-model`"),
     ],
 )
@@ -233,7 +302,7 @@ async def test_a_main_model_that_disappeared_is_answered_by_the_fallback(
     scene, case, status, message
 ):
     await scene.say("换成 second", ["model use second"])
-    scene.models["second-model"] = lambda _body: refusal(status, message)
+    scene.models["second-model"] = lambda _body: (status, {"error": {"code": message}})
     before = len(scene.chats)
     await scene.say("你好")
     assert [body["model"] for body in scene.chats[before:]] == ["second-model", "main-model"]
@@ -250,6 +319,8 @@ async def test_a_main_model_that_disappeared_is_answered_by_the_fallback(
 @pytest.mark.parametrize(
     "message",
     [
+        "模型输入中引用的附件不存在",
+        "You have access to the model, but input must be a string",
         "This model does not support image input",
         "messages: text content blocks must be non-empty",
         "tool_choice is not supported for this model",
@@ -403,7 +474,9 @@ async def test_search_and_embedding_use_their_existing_connections(database, tmp
         assert current["main"]["profile"] == "main"
         back, restored = await scene.say("撤销", [selected["change"]["undo"], "model show"])
         assert back["change"]["to"] == selected["change"]["from"]
-        assert restored["connections"]["search"]["profile"] == selected["change"]["from"]
+        assert selected["change"]["from"] == "auto"
+        assert restored["connections"]["search"]["profile"] == "main_search"
+        assert "main_search" not in scene.profiles.read_text()
         edited, live = await scene.say("换向量模型", ["model route embedding larger", "model show"])
         assert "重启" in edited["change"]["effective"]
         assert live["connections"]["embedding"] == "smaller"
@@ -452,7 +525,7 @@ async def test_waiting_work_keeps_its_model_order(database, tmp_path, case, capl
         assert scene.chats[-1]["model"] == "second-model"
         before = len(scene.chats)
         posted = len(scene.bot.calls)
-        scene.models["main-model"] = lambda _: refusal(404, "The model does not exist")
+        scene.models["main-model"] = lambda _: (404, {"error": {"code": "model_not_found"}})
         scene.batches = [[("manage_task", {"action": "finish"})]]
         assert await scene.app.work_scheduler._waits.deliver_due(time.time() + 7200) == 1
         await scene.app.work_scheduler.drain_once()

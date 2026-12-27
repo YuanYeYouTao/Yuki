@@ -63,6 +63,12 @@ class CommandSecrets:
         finally:
             self.lock.release(descriptor)
 
+    def contains_value(self, text: str) -> bool:
+        """Check publication without giving the caller a private value or its owner."""
+        raw = read_private_file(self.path)
+        entries: Entries = json.loads(raw) if raw else {}
+        return any(item["value"] in text for owner in entries.values() for item in owner.values())
+
     async def _owners(self, person: str) -> tuple[str, ...]:
         async with self.database.read_session() as session:
             if not await session.scalar(select(person_enabled_condition(person))):

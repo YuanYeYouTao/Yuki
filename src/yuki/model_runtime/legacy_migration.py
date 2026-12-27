@@ -259,6 +259,14 @@ async def migrate_legacy(  # noqa: C901, PLR0912
             migrated.append("vision")
         if "asr" not in document:
             base_url, key = active.asr_credentials
+            # Reproduce the old install's last fallback once, before retiring llm.model.
+            # Runtime and new profiles must never infer ASR from a chat model name.
+            if (
+                active.asr_enabled
+                and not (base_url or key)
+                and "qwen" in active.llm_model.casefold()
+            ):
+                base_url, key = active.llm_base_url.strip(), active.llm_api_key.strip()
             document["asr"] = ASRConnection(
                 enabled=bool(active.asr_enabled and base_url),
                 base_url=base_url,

@@ -232,7 +232,7 @@ class EpisodeIndex:
             row = await load_index_row(session, owner, published=True)
             if row is None:
                 return EpisodeIndexRender(index_text="", index_fact_ids=(), through_fact_id=0)
-            memorable = row.memorable_ids
+            memorable = row.memorable_ids[:MAX_EPISODE_MEMORABLE]
             window = row.window
             listed = (*memorable, *window)
             facts = await load_episodes(

@@ -3,6 +3,10 @@
 Failure cases before implementation:
 * A stale direct turn dispatches Y, a quoted X changes its author, an accepted
   root is dropped, or two explicit starts cannot deliver independently.
+* A long quotation cached at ingress reappears after its target stops being a keeper
+  or is edited during group debounce. An outside-ledger snapshot must survive, the
+  short answer must still be admitted once, and a suppressed target must not contribute
+  its attachment metadata.
 * A bystander's repeated name calls take over an earlier request, disappear,
   hide its original event or cause a second delivery.
 * A photo/observer consumes another direct turn, the open group or a disabled
@@ -36,7 +40,7 @@ from tests.integration.test_turn_drop_e2e import _replies
 from tests.support.canonical_identity import ensure_person, ensure_presence, ensure_space
 from tests.support.model_profiles import write_fake_profiles
 from tests.support.social_identity_cases import social_env
-from tests.unit.test_auto_reply_merge import _wait_for_worker
+from tests.unit.test_auto_reply_merge import _hold_worker_window, _wait_for_worker
 from tests.unit.test_normalizer import group_event
 
 from yuki.adapters.onebot.normalizer import normalize_event
@@ -133,7 +137,7 @@ async def room(database, tmp_path, monkeypatch, request):
 
     monkeypatch.setattr(AgentRunner, "_execute_tool_batch", trace)
 
-    async def start(provider, *, enabled=True, opened=False):
+    async def start(provider, *, enabled=True, opened=False, **overrides):
         settings = make_settings(
             database.url,
             model_profiles_file=write_fake_profiles(tmp_path / "models.toml"),
@@ -146,6 +150,7 @@ async def room(database, tmp_path, monkeypatch, request):
             conversation_auto_reply_enabled=opened,
             subagents_enabled=True,
             conversation_autonomous_debounce_seconds=0,
+            **overrides,
         )
         app = ApplicationContainer(settings, database=database)
         env.app = app
@@ -192,6 +197,8 @@ async def room(database, tmp_path, monkeypatch, request):
     if hasattr(env, "app"):
         assert not await env.app.lifecycle._close_entries(env.app.lifecycle._entries)
     data = dict(messages=history, tools=calls, replies=_replies(env), platform_calls=env.bot.calls)
+    if hasattr(env, "submitted_quote"):
+        data["submitted_quote"] = env.submitted_quote
     for table in (
         OrdinaryTurnAdmissionModel.__table__,
         work,
@@ -636,11 +643,13 @@ async def test_mixed_quote_during_all_wait(database, room, monkeypatch, interrup
     from yuki.runtime.work_repository import WorkRepository
     from yuki.runtime.work_wait import WorkWaitRepository
 
+    # The quoted question exceeds the deployed limit. Only the new answer counts.
+    question = "A 要保留调试包吗？" + "这是构建说明。" * 8
     script = [
         _start("B"),
         scene._call("wait", {"for": [{"seconds": 86400}]}, "hold"),
         _start("A"),
-        scene._call("send", {"text": "A 要保留调试包吗"}, "ask"),
+        scene._call("send", {"text": question}, "ask"),
     ]
     facts = []
 
@@ -658,7 +667,7 @@ async def test_mixed_quote_during_all_wait(database, room, monkeypatch, interrup
         return "done"
 
     provider = scene.ScriptedProvider(respond)
-    app = await room.start(provider)
+    app = await room.start(provider, max_input_characters=32)
     await room.receive(_qq(1, 10001, " 构建 B", at=True))
     await room.receive(_qq(2, 10001, " 构建 A", at=True))
     a, b = sorted(await scene._rows(database, work), key=lambda row: row["goal"])
@@ -668,9 +677,7 @@ async def test_mixed_quote_during_all_wait(database, room, monkeypatch, interrup
             select(ChatEventModel.native_message_id).where(ChatEventModel.id == facts[0])
         )
     await room.receive(_qq(3, 10002, "构建清单：调试包 9173 字节"))
-    inbound = _qq(
-        4, 10001, " 要，B 先停，包多大", at=True, quote=(int(native), 80001, "A 要保留调试包吗")
-    )
+    inbound = _qq(4, 10001, " 要，B 先停，包多大", at=True, quote=(int(native), 80001, question))
     script.extend(
         [
             scene._call("manage_task", {"action": "pause", "id": b["id"]}, "pause-b"),
@@ -729,5 +736,91 @@ async def test_mixed_quote_during_all_wait(database, room, monkeypatch, interrup
     assert (await repo.get(b["id"]))["state"] == "suspended"
     assert "另行处理" in scene._plain(provider.requests[-1])
     assert "要，B 先停，包多大" in scene._plain(provider.requests[-1])
-    assert sorted(_replies(room)) == ["A 要保留调试包吗", "B 已暂停调度，调试包 9173 字节"]
+    assert sorted(_replies(room)) == [question, "B 已暂停调度，调试包 9173 字节"]
     assert [t["id"] for t in room.tools].count("answer") == 1
+
+
+@pytest.mark.parametrize("oversized", [False, True])
+async def test_length_limit_counts_only_new_reply(room, oversized):
+    """The original quotation stays visible, while oversized new input stays out."""
+    provider = scene.ScriptedProvider(lambda _: "done")
+    app = await room.start(provider, max_input_characters=24)
+
+    async def feedback(*, event, message):
+        return await room.bot.call_api(
+            "send_group_msg",
+            group_id=event.group_id,
+            message=[{"type": message.type, "data": message.data}],
+        )
+
+    room.bot.send = feedback
+    quote = "上一段的结尾" * 20
+    first = _qq(1, 10001, quote)
+    first.time -= 2
+    assert await room.receive(first) == "group_observed"
+    body = "继续" * (16 if oversized else 1)
+    answer = _qq(2, 10001, body, at=True, quote=(1, 10001, quote))
+    result = await room.receive(answer)
+    assert room.events[2].reply_to_event_id == room.events[1].id
+    admission = await app.processor.ordinary_admissions.get(room.events[2].id)
+    if oversized:
+        assert result == "input_too_long" and admission is None and not provider.requests
+        assert "消息过长" in _replies(room)[-1]
+    else:
+        assert result == "chat" and admission is not None
+        submitted = scene._plain(provider.requests[0])
+        assert body in submitted and quote in submitted
+
+
+@pytest.mark.parametrize("change", ["hidden", "edited", "live", "outside"])
+async def test_deferred_quote_reads_original_event_at_preparation(
+    database, room, monkeypatch, change
+):
+    provider = scene.ScriptedProvider(lambda _: "done")
+    app = await room.start(provider, opened=True, max_input_characters=24)
+    worker = app.autonomous_groups
+    release = _hold_worker_window(worker, monkeypatch)
+    original = "稿一未发布" * 14
+    revised = "稿二已确认" * 14
+    try:
+        if change != "outside":
+            first = _qq(1, 10001, original, photo=True)
+            first.time -= 2
+            assert await room.receive(first) == "ordinary_deferred"
+        assert (
+            await room.receive(_qq(2, 10002, "继续", quote=(1, 10001, original)))
+            == "ordinary_deferred"
+        )
+        quote_id = room.events[2].reply_to_event_id
+        assert quote_id == (None if change == "outside" else room.events[1].id)
+        if change in {"hidden", "edited"}:
+            async with database.immediate_session() as writer:
+                changed = (
+                    {"suppression_status": "duplicate", "utterance_fingerprint": "f" * 64}
+                    if change == "hidden"
+                    else {"content": revised}
+                )
+                await writer.execute(
+                    update(ChatEventModel).where(ChatEventModel.id == quote_id).values(**changed)
+                )
+        assert not provider.requests
+        key = next(iter(worker._states))
+    finally:
+        release.set()
+    await asyncio.wait_for(_wait_for_worker(worker, key), 10)
+    assert len(provider.requests) == 1
+    assert await app.processor.ordinary_admissions.get(room.events[2].id)
+    submitted = scene._plain(provider.requests[0])
+    room.submitted_quote = {
+        "trigger": room.events[2].id,
+        "original": quote_id,
+        "has_initial_text": original in submitted,
+        "has_edited_text": revised in submitted,
+        "has_attachment": '"source":"reply"' in submitted,
+        "has_current_body": "继续" in submitted,
+    }
+    assert "继续" in submitted
+    assert (original in submitted) == (change in {"live", "outside"})
+    assert (revised in submitted) == (change == "edited")
+    assert ('"source":"reply"' in submitted) == (change in {"live", "edited"})
+    assert ("[回复的消息]" in submitted) == (change != "hidden")

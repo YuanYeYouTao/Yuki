@@ -1,8 +1,4 @@
-"""E2E: one configured model API gives a new installation everything Yuki can do.
-
-Both setups used to write a reduced Yuki: pictures were dropped, search and page reading
-were off at most vendors, long replies were cut, and with several vendors the very first
-message could not be sent at all.
+"""E2E: saved declarations and observed requests for a new deployment.
 
 The real ``yuki setup desktop-configure`` over a loopback vendor that knows one key, the
 real provider presets, catalog, adapters and search bridge.
@@ -11,23 +7,25 @@ Failure cases, written before the change:
   F1  a vendor's preset with the defaults setup writes refuses its own first request
       (Moonshot, Zhipu and MiniMax have no reasoning effort, setup asked for one);
   F2  the OpenAI preset picks an interface on which its current models refuse tools;
-  I1  pictures are dropped although the configured model reads them;
+  F3  a custom Responses endpoint silently inherits DeepSeek's tool restrictions,
+      or an explicit DeepSeek selection loses its adapter;
+  I1  a text answer, a keyword or an accepted field invents visual support;
   I2  a model that refuses pictures is declared to read them, and every message with a
       picture fails;
   I3  an address that does not answer during setup decides the ability, or stops setup;
   I4  a rejected key is mistaken for a model without pictures;
   I5  setup sends more than a few tiny requests, or a real picture or name of the user;
   L1  a new installation keeps the smaller output limit and the shorter timeout;
-  L2  a model with a lower output limit refuses every request because of the larger one;
+  L2  a rejection or missing usage leads to another paid attempt or guessed capacity;
   W1  search or page reading is off because the address is a relay;
   W2  a relay that cannot search breaks the chat request itself;
   W3  page reading disappears because the model searches on its own;
   Q1  a vendor's own search is asked in a form its documentation does not accept, or its
       documented reply gives no source;
   Q2  a vendor without any search gets a connection that can only fail;
-  E1  recall by meaning stays off although the same key offers embeddings;
+  E1  setup tests or assigns embeddings without a selected connection;
   E2  an embedding or speech model the account does not have is written down anyway;
-  S1  voice messages stay unread although the same key transcribes;
+  S1  setup sends a sample transcription without a selected connection;
   K1  the key is sent to a host other than the one the user entered;
   U1  a saved explicit search choice changes on upgrade.
 
@@ -36,6 +34,7 @@ Facts go to ``test-results/one-api-full-ability/<case>.json`` without ports or t
 
 from __future__ import annotations
 
+import asyncio
 import json
 import tomllib
 from pathlib import Path
@@ -43,18 +42,21 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
+from pydantic import BaseModel
 from tests.support.one_api_vendor import OneApiVendor, chat_answer, has_image, refusal
 
 from yuki.config import Settings
 from yuki.deployment_setup.desktop import DesktopConfiguration, configure
 from yuki.deployment_setup.service import EnvironmentDocument, SetupPaths, build_model_profiles
 from yuki.domain.messages import ChatMessage, ChatRequest, ChatTool
-from yuki.model_runtime.executor import profile_request
+from yuki.model_runtime.executor import TaskModelExecutor, profile_request
 from yuki.model_runtime.models import ModelCapability, ModelProfile, ModelTask
 from yuki.model_runtime.pool import ModelClientPool, create_model_provider
 from yuki.model_runtime.profiles import ModelProfileCatalog, parse_model_profile_catalog
 from yuki.model_runtime.provider_presets import PROVIDER_PRESETS, ProviderPreset
+from yuki.model_runtime.routes import ModelRouter
 from yuki.model_runtime.search_defaults import normalize_model_search_document
+from yuki.model_runtime.structured import StructuredTaskRunner
 from yuki.web.bridge_state import BridgeState
 from yuki.web.models import WebMode, WebSearchRequest
 from yuki.web.native_bridge import NativeSearchBridge
@@ -75,7 +77,11 @@ def _save(case: str, facts: dict[str, Any]) -> None:
 
 
 def _install(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **connection: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    result: dict[str, Any] | None = None,
+    **connection: str,
 ) -> tuple[dict[str, str], ModelProfileCatalog]:
     """Run the one-click setup in a fresh deployment directory and load what it wrote."""
     (tmp_path / ".env.example").write_bytes((ROOT / ".env.example").read_bytes())
@@ -84,7 +90,10 @@ def _install(
     monkeypatch.chdir(tmp_path)
     paths = SetupPaths(tmp_path)
     body = {"protocol": "chat_completions", "api_key": KEY, "model": "vendor-model", **connection}
-    assert configure(paths, DesktopConfiguration.model_validate(body))["configured"] is True
+    configured = configure(paths, DesktopConfiguration.model_validate(body))
+    assert configured["configured"] is True
+    if result is not None:
+        result.update(configured)
     environment = EnvironmentDocument.load(paths).values()
     catalog = parse_model_profile_catalog(
         paths.model_profiles.read_text("utf-8"),
@@ -136,86 +145,107 @@ def test_openai_uses_the_interface_that_accepts_tools() -> None:
     assert (first.protocol, first.display_name) == ("responses", "OpenAI")
 
 
-def _only_text(body: dict[str, Any]) -> Any:
-    return refusal() if has_image(body) else chat_answer("OK")
-
-
-def _small_output(body: dict[str, Any]) -> Any:
-    if body["max_tokens"] > 8192:
-        return refusal(message="max_tokens must be at most 8192")
-    return chat_answer("OK")
-
-
 @pytest.mark.parametrize(
-    "case,answer,pictures,output",
+    ("case", "answer", "answered", "total"),
     [
-        ("reads_pictures", lambda _body: chat_answer("OK"), True, 32768),
-        ("text_only", _only_text, False, 32768),
+        ("ignored", chat_answer("OK"), True, 15),
+        ("not_orange", chat_answer("NOT orange"), True, 15),
         (
-            "text_only_as_server_error",
-            lambda b: _only_text(b) if not has_image(b) else refusal(500),
-            False,
-            32768,
+            "missing_usage",
+            (200, {k: v for k, v in chat_answer("OK")[1].items() if k != "usage"}),
+            True,
+            None,
         ),
-        ("small_output_limit", _small_output, True, 8192),
-        ("rejected_key", lambda _body: refusal(401, "invalid api key"), True, 32768),
-        ("rate_limited", lambda _body: refusal(429, "slow down"), True, 32768),
-        ("refuses_everything", lambda _body: refusal(400, "no such model"), True, 32768),
+        ("small_output_limit", refusal(message="max_tokens must be at most 8192"), False, None),
+        ("refused", refusal(401), False, None),
+        ("unavailable", refusal(500), False, None),
     ],
 )
-def test_setup_learns_from_one_tiny_request(
-    case: str, answer: Any, pictures: bool, output: int, tmp_path: Path, monkeypatch: Any
+def test_setup_records_only_observed_response(
+    case: str, answer: Any, answered: bool, total: int | None, tmp_path: Path, monkeypatch: Any
 ) -> None:
-    with OneApiVendor({"/chat/completions": answer}) as vendor:
-        environment, catalog = _install(tmp_path, monkeypatch, base_url=vendor.base_url)
-        asked = [item for item in vendor.requests if item["path"].endswith("completions")]
-    # The one that shows a video has its cases in test_native_video_e2e.py.
-    sent = [item for item in asked if "data:video/" not in json.dumps(item["body"])]
+    result: dict[str, Any] = {}
+    with OneApiVendor({"/chat/completions": lambda _: answer}) as vendor:
+        _, catalog = _install(tmp_path, monkeypatch, base_url=vendor.base_url, result=result)
     main = _main(catalog)
-    facts = {
-        "videos": len(asked) - len(sent),
-        "requests": [
-            {
-                "picture": has_image(item["body"]),
-                "max_tokens": item["body"].get("max_tokens"),
-                "tools": len(item["body"].get("tools", [])),
-                "characters": sum(
-                    len(part.get("text", ""))
-                    for message in item["body"]["messages"]
-                    for part in (
-                        message["content"]
-                        if isinstance(message["content"], list)
-                        else [{"text": message["content"]}]
-                    )
-                ),
-            }
-            for item in sent
-        ],
-        "image_input": ModelCapability.IMAGE_INPUT in main.capabilities,
-        "max_output_tokens": main.default_max_output_tokens,
-        "timeout_seconds": main.timeout_seconds,
-        "web_mode": environment["WEB_MODE"],
-    }
-    _save(f"setup-{case}", facts)
-    assert facts["image_input"] is pictures, facts  # I1, I2, I4
-    assert facts["max_output_tokens"] == output, facts  # L1, L2
-    assert facts["timeout_seconds"] == 600, facts  # L1
-    assert 1 <= len(sent) <= 4 and facts["videos"] <= 1, facts  # I5
-    assert all(item["characters"] < 40 for item in facts["requests"]), facts  # I5
-    assert {item["authorization"] for item in sent} == {f"Bearer {KEY}"}  # K1
-    # The check is the request a chat would send, or it proves nothing about the chat.
-    assert all(item["tools"] == 1 for item in facts["requests"]), facts
-    assert _first_request(main)["max_tokens"] == output
+    bodies = [item["body"] for item in vendor.requests]
+    _save(
+        f"setup-{case}",
+        {"checks": result, "requests": bodies, "declared": sorted(main.capabilities)},
+    )
+    assert result["connection_check"]["answered"] is answered
+    assert result["connection_check"]["total_tokens"] == total
+    assert main.capabilities == {ModelCapability.TOOLS}
+    assert not any(
+        has_image(body) or "data:video" in json.dumps(body) or body.get("tools") for body in bodies
+    )
+    assert [item["path"] for item in vendor.requests] == ["/v1/chat/completions"]
+    assert vendor.requests[0]["authorization"] == f"Bearer {KEY}"
+    assert _first_request(main)["max_tokens"] == 32768
 
 
-def test_setup_without_an_answer_keeps_every_ability(tmp_path: Path, monkeypatch: Any) -> None:
-    """I3: nobody listens at the address while the desktop installs."""
+def test_setup_without_an_answer_does_not_invent_abilities(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
     with OneApiVendor({}) as vendor:
         address = vendor.base_url
     _environment, catalog = _install(tmp_path, monkeypatch, base_url=address)
-    main = _main(catalog)
-    assert ModelCapability.IMAGE_INPUT in main.capabilities
-    assert main.default_max_output_tokens == 32768
+    assert _main(catalog).capabilities == {ModelCapability.TOOLS}
+
+
+async def test_flash_profile_reaches_self_reflection_and_dream():
+    class Result(BaseModel):
+        ok: bool
+
+    def answer(_):
+        return 200, {
+            "id": "r",
+            "status": "completed",
+            "output": [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": '{"ok":true}'}],
+                }
+            ],
+        }
+
+    with OneApiVendor({"/responses": answer}) as vendor:
+        environment = {
+            "LLM_BASE_URL": vendor.base_url,
+            "LLM_MODEL": "main",
+            "LLM_FLASH_BASE_URL": vendor.base_url,
+            "LLM_FLASH_MODEL": "flash",
+        }
+        text = build_model_profiles(
+            main_protocol="responses",
+            main_provider="openai",
+            flash_enabled=True,
+            environment=environment,
+        )
+        catalog = parse_model_profile_catalog(text, environment=environment)
+        executor = TaskModelExecutor(
+            router=ModelRouter(catalog),
+            pool=ModelClientPool(secret_overrides={"LLM_FLASH_API_KEY": KEY}),
+        )
+        try:
+            for task in (ModelTask.MEMORY_SELF_REFLECTION, ModelTask.MEMORY_DREAM):
+                result = await StructuredTaskRunner(executor).run(
+                    task=task,
+                    instruction="Return a JSON object",
+                    structured_input={"task": task},
+                    output_model=Result,
+                )
+                assert result.ok
+        finally:
+            await executor.close()
+    _save("setup-flash", {"requests": [r["body"] for r in vendor.requests], "profiles": text})
+    assert all(
+        item["path"] == "/v1/responses"
+        and item["body"]["model"] == "flash"
+        and not item["body"].get("tools")
+        for item in vendor.requests
+    )
 
 
 @pytest.mark.parametrize(
@@ -252,6 +282,45 @@ _MESSAGE = {
     "role": "assistant",
     "content": [{"type": "output_text", "text": "found", "annotations": []}],
 }
+
+
+@pytest.mark.parametrize(
+    ("connection", "expected", "tool_choice"),
+    [({}, "openai_compatible", "auto"), ({"provider": "deepseek"}, "deepseek", None)],
+)
+async def test_responses_relay_keeps_the_selected_adapter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, connection, expected, tool_choice
+) -> None:
+    """F3: install from the answers document, reload and send a tool request."""
+    reply = {"id": "r", "status": "completed", "output": [_MESSAGE]}
+    with OneApiVendor({"/responses": lambda _: (200, reply)}) as vendor:
+        _, catalog = await asyncio.to_thread(
+            _install,
+            tmp_path,
+            monkeypatch,
+            protocol="responses",
+            base_url=vendor.origin + "/team/private/v2",
+            **connection,
+        )
+        main = _main(catalog)
+        provider = create_model_provider(main, KEY)
+        try:
+            await provider.complete(
+                ChatRequest(
+                    model=main.model,
+                    messages=(ChatMessage(role="user", content="hello"),),
+                    tools=(TOOL,),
+                    tool_choice="auto",
+                )
+            )
+        finally:
+            await provider.close()
+    requests = [{"path": r["path"], "body": r["body"]} for r in vendor.requests]
+    _save(f"setup-responses-{expected}", {"provider": main.provider, "requests": requests})
+    assert [r["path"] for r in requests] == ["/team/private/v2/responses"] * 2
+    assert requests[-1]["body"]["tools"][0]["name"] == TOOL.name
+    assert requests[-1]["body"].get("tool_choice") == tool_choice
+    assert main.provider == expected
 
 
 def _searched(action: dict[str, Any], **extra: Any) -> dict[str, Any]:
@@ -387,7 +456,7 @@ def _vector(body: dict[str, Any]) -> Any:
     return 200, {"data": [{"index": 0, "embedding": [1.0] + [0.0] * (size - 1)}]}
 
 
-def test_setup_connects_embeddings_and_speech_the_key_offers(
+def test_setup_does_not_probe_unrequested_embeddings_and_speech(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     """E1 and S1 at a relay: nothing about it is known before asking."""
@@ -401,23 +470,10 @@ def test_setup_connects_embeddings_and_speech_the_key_offers(
         _environment, catalog = _install(tmp_path, monkeypatch, base_url=vendor.base_url)
         paths = [item["path"] for item in vendor.requests]
         keys = {item["authorization"] for item in vendor.requests}
-        address = vendor.base_url
-    assert sorted(set(paths)) == [
-        "/v1/audio/transcriptions",
-        "/v1/chat/completions",
-        "/v1/embeddings",
-    ]
+    assert paths == ["/v1/chat/completions"]
     assert keys == {f"Bearer {KEY}"}
-    assert catalog.embedding is not None and catalog.asr is not None
-    for connection in (catalog.embedding, catalog.asr):
-        assert (connection.base_url, connection.api_key_env) == (address, "LLM_API_KEY")
-    _save(
-        "same-key-connections",
-        {
-            "embedding": catalog.embedding.model_dump(mode="json", exclude={"base_url"}),
-            "asr": catalog.asr.model_dump(mode="json", exclude={"base_url"}),
-        },
-    )
+    assert catalog.embedding is None and catalog.asr is None
+    _save("only-requested-chat", {"requests": paths})
 
 
 def test_setup_leaves_out_what_the_key_does_not_offer(tmp_path: Path, monkeypatch: Any) -> None:
@@ -443,3 +499,33 @@ def test_saved_search_choices_stay(mode: str) -> None:
     saved = normalize_model_search_document(document)["profiles"]["main"]
     assert saved["search_mode"] == mode
     assert tomllib.loads(f'mode = "{saved["search_mode"]}"') == {"mode": mode}
+
+
+@pytest.mark.parametrize("declared", [False, True])
+def test_setup_video_is_an_explicit_declaration(declared, tmp_path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / ".env.example").write_bytes((ROOT / ".env.example").read_bytes())
+    (tmp_path / "config/SOUL.md").write_text("Test persona", encoding="utf-8")
+    paths = SetupPaths(tmp_path)
+    with OneApiVendor({"/chat/completions": lambda _: chat_answer("NOT orange")}) as vendor:
+        configure(
+            paths,
+            DesktopConfiguration(
+                protocol="chat_completions",
+                provider="openai_compatible",
+                base_url=vendor.base_url,
+                api_key=KEY,
+                model="vendor-model",
+                **({"capabilities": ["image_input", "video_input"]} if declared else {}),
+            ),
+        )
+    document = tomllib.loads(paths.model_profiles.read_text(encoding="utf-8"))
+    capabilities = document["profiles"]["primary_agent"]["capabilities"]
+    facts = {
+        "image_input": "image_input" in capabilities,
+        "video_input": "video_input" in capabilities,
+        "videos_sent": sum("data:video" in json.dumps(item["body"]) for item in vendor.requests),
+    }
+    _save(f"setup-declared-{declared}", facts)
+    assert facts["video_input"] is declared and facts["image_input"] is declared, facts
+    assert facts["videos_sent"] == 0

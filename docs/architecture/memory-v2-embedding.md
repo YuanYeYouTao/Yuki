@@ -17,9 +17,8 @@ Embedding 是事实库的可选派生索引；`memory_facts`、真实证据和 c
 
 ## 文档模板与隐私
 
-文档模板 v1 投影 `kind`、`category`、`memory_key` 和 `content`，不另取 owner ID、
-证据正文、聊天历史、系统提示词或管理员权限。正文可能含真实姓名；当前投影会用 `[id]`
-替换匹配的数字 ID，并按 `MEMORY_EMBEDDING_MAX_TEXT_CHARACTERS` 限制发给 Embedding
+文档模板投影 `kind`、`category`、`memory_key` 和 `content`，不另取 owner ID、
+证据正文、聊天历史、系统提示词或管理员权限。正文可能含真实姓名；默认模板 v2 保留金额、日期、订单号等自由文本中的数字，不推断账号。明确选择 v1 时，文档和查询都沿用旧的 5 到 20 位数字遮盖。两版都按 `MEMORY_EMBEDDING_MAX_TEXT_CHARACTERS` 限制发给 Embedding
 的文档和查询，不修改事实正文。该投影上限与主检索 query 不截断是不同环节。
 日志、健康检查和指标只记录数量、耗时、错误类别、profile 指纹等无正文元数据。
 
@@ -27,7 +26,7 @@ Embedding 是事实库的可选派生索引；`memory_facts`、真实证据和 c
 维度、`api_key_env` 别名与 `enabled`。段存在时以段为准；`enabled=false` 明确关闭，不回退到
 旧设置。段尚不存在的部署暂沿 `MEMORY_EMBEDDING_*` 初始化，迁移退出条件见模型配置升级说明。
 密钥由同目录 `model_profiles.secrets.json` 或所引用的进程环境变量提供，不进入可读配置、profile、
-数据库、日志、命令输出或健康响应。profile 指纹保持现有 provider、端点、模型、维度和模板身份。
+数据库、日志、命令输出或健康响应。profile 指纹区分 provider、端点、模型、维度、模板和投影长度。v1 默认长度沿用原指纹。切换模板或长度后按新指纹补排，不覆盖旧向量或事实。
 
 非聊天连接变化及其密钥轮换按 `apply_mode=restart` 报告。重启后按新配置匹配不可变 profile。只换密钥不改变指纹，指纹变化才使用另一份 profile，保留旧向量。聊天连接的原热应用
 路径保留。OpenAI 兼容端点使用 `/embeddings`，真实协议错误只按类别报告，不尝试另一种协议或端点。
@@ -81,7 +80,7 @@ MEMORY_EMBEDDING_API_KEY=
 MEMORY_EMBEDDING_MODEL=qwen3.7-text-embedding
 MEMORY_EMBEDDING_DIMENSIONS=1024
 MEMORY_EMBEDDING_OUTPUT_TYPE=dense
-MEMORY_EMBEDDING_DOCUMENT_TEMPLATE_VERSION=1
+MEMORY_EMBEDDING_DOCUMENT_TEMPLATE_VERSION=2
 MEMORY_EMBEDDING_QUERY_INSTRUCT=Retrieve personal memory facts relevant to the conversational query.
 MEMORY_EMBEDDING_REQUEST_TIMEOUT_SECONDS=20
 MEMORY_EMBEDDING_MAX_TEXT_CHARACTERS=4000

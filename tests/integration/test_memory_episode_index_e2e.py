@@ -1701,3 +1701,74 @@ async def test_g24_writers_store_titles_before_dream_lists_them(database, tmp_pa
             "titles": {str(key): value for key, value in sorted(titles.items())},
         },
     )
+
+
+@pytest.mark.parametrize(
+    "missing", [{}, {"focus": ""}, {"focus": " "}], ids=["omitted", "empty", "blank"]
+)
+async def test_g23_focus_keeps_its_position_and_synthesis_needs_no_anchor(scene, missing):
+    """Do not give the first output its neighbour's title or mark an empty backfill as done."""
+    from tests.support.model_executor import InjectedModelExecutor
+
+    from yuki.concurrency import ConcurrencyManager
+    from yuki.memory.episode_titles import EpisodeTitles
+
+    event = await scene.event("private:A", "A", "去杭州和苏州，也看电影", key="trip")
+    for key in ("杭州", "苏州", "电影", "老片"):
+        last = await scene.episode(key, "A", "周末" + key, title=key, evidence=(event,))
+    refs = ["memory_1", "memory_2"]
+
+    def respond(request):
+        if "周末杭州" in request_text(request):
+            action = {
+                "operation": "recompose",
+                "source_refs": refs,
+                "outputs": [
+                    {**missing, "source_refs": refs, "content": "去杭州", "importance": 3},
+                    {
+                        "focus": "苏州园林",
+                        "source_refs": refs,
+                        "content": "去苏州",
+                        "importance": 3,
+                    },
+                ],
+            }
+        else:
+            action = {
+                "operation": "synthesize",
+                "source_refs": refs,
+                "content": "看老电影",
+                "importance": 3,
+            }
+        return json.dumps({"actions": [action]}, ensure_ascii=False)
+
+    scene.dream_responder = respond
+    run = await scene.dream_run((("杭州", "苏州"), ("电影", "老片")))
+    assert run.status.value == "completed"
+    ids = await scene.fact_ids_after(last)
+    by_text = {(await scene.fact_row(i))["content"]: i for i in ids}
+    titles = await scene.titles(ids)
+    assert titles[by_text["去杭州"]] is None
+    assert titles[by_text["去苏州"]] == "苏州园林"
+    assert titles[by_text["看老电影"]] == "电影"
+    await scene.set_fact(by_text["去苏州"], title=None)
+    offered = []
+
+    def title(request):
+        offered.extend(json.loads(request.messages[-1].content)["episodes"])
+        return json.dumps({"items": [{"ref": "episode_1", "title": " "}]})
+
+    scene.responder = title
+    backfill = EpisodeTitles(
+        settings=scene.settings,
+        database=scene.database,
+        models=InjectedModelExecutor(scene.provider),
+        concurrency=ConcurrencyManager(),
+    )
+    result = await backfill.backfill(dry_run=False, limit=None)
+    assert [(item.fact_id, item.title) for item in result.items] == [
+        (by_text["去苏州"], "苏州园林")
+    ]
+    assert [row["content"] for row in offered] == ["去杭州"]
+    assert await scene.titles(ids) == titles
+    scene.write(f"G23-{len(str(missing))}", {"titles": titles, "offered": offered})

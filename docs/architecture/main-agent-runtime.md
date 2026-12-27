@@ -15,8 +15,10 @@ Runtime 不持有单一当前 Conversation；每次调用仍显式传递其原�
 Chat 在构造时持有该固定合同及实际 short_state、参与反馈和响应观察依赖；Workspace、媒体、
 Sandbox、Social 与 Emoji 依真实依赖顺序构造，不依赖启动后的 None 槽回填。
 Participation 接收实际领域服务与 bound method，各领域事务和生命周期仍归原 owner。
-legacy/semantic 自主机会均以正式 SELF 来源进入这条执行链；
+语义自主提议和定时唤醒以正式 SELF 来源进入这条执行链，
 真实 QQ 小范围社交效果验收仍需单独记录。
+
+`MAX_INPUT_CHARACTERS` 只计算本次新发的正文，直接入口、群聊合并和原 Work 补充共用这一口径。引用沿原来源加入上下文，完整请求仍受模型实际容量约束。
 
 完全缺少正文、当前附件、Bot 提及及引用内容或引用 ID 的平台输入在 Processor 入口静默返回，不固定模型、不入账、不通知当前轮，也不接纳 Work 或启动 JEV。正常纯媒体、只提及 Bot 和真实引用仍按原来源处理；准备后没有可处理内容时只清理本次未就绪输入，不发送固定的“请输入内容”提示，不撤销原 Work。真实语音或视觉失败继续保留已有错误事实。
 
@@ -194,7 +196,7 @@ Conversation、Presence 和群绑定或私聊入口（在私聊里创建的安�
 固定工具声明不随主体改动，执行处拒绝不获准的能力；详见 [语义参与接入](semantic-participation.md)。
 
 模型侧只用 `send` 发送可见内容：省略 target 时发到当前群或私聊，显式 target 可指定
-其他人或群，后端选择私聊或群聊路由。表情、附件和引用由同一工具的参数表达；提及直接在正文原位置写 `@名字`，同名时复制 `@{account:UUID}`；语音合成与发送已退出；
+其他人或群，后端选择私聊或群聊路由。表情、附件和引用由同一工具的参数表达；提及直接在正文原位置写 `@名字`，同名默认选当前会话最近实际发言的账号，均无记录时按 Account ID 稳定选择，指定账号时复制 `@{account:UUID}`；语音合成与发送已退出；
 真实网关发送和持久回执组成普通工具结果，`uncertain` 不自动重试。一次循环可按实际需要多次发送，也可
 完全不发送；模型最终正文交回原调用方，不会自动作为平台聊天消息发送。
 发往触发会话以外的消息是**转达**：由真人消息直接触发的执行（`trigger_event_id`）把消息发进另一个 Conversation 时，
@@ -378,14 +380,14 @@ Host 自动接纳只对 `user_message`。目录工具在 `MainAgentBackend.execu
 这一轮以 SELF 身份运行，读取范围不限于对方能看的内容，所以执行时只放行 `send`（`ToolRuntime.send_only`）。工具声明与系统提示不变。
 管理动作只在主人随后的普通轮里以主人自己的授权执行。本回合不建 Work、不写协议检查点，
 因此在协议存储满时仍能发出消息。失败回合由调用方在一个检查周期后重试一次；进程丢失时按
-Social 回执（`send_message` 等）结算：已成功发送算已告知，有发送记录但结果未知记 unknown、不重发，没有发送记录算失败；正常结束的回合同样按回执判断，没有成功发送（只写最终正文或发送被拒）不算已告知。路由解析只认路由设置的 Presence，失效时不改用同一 Binding 的其他 Presence。遗忘人物时一并删除其 `proactive_turns` 与 `watchdog_issues`。主动回合不写工具回执（Memory 证据只认触发事件、SELF initiative 或 SELF 定时执行三种来源，与没有触发事件的人物轮次相同）。
+Social 回执结算。正常收尾和进程恢复都按每次 `send` 的原计划、父子段和回执分别记录完整、部分、未知或失败。独立完整成功的发送可证明已经告知。只有部分送达或仍有未知时保留 `unknown` 和各段证据，禁止整批重发。没有实际投递或全部拒绝的，按失败处理。路由解析只认路由设置的 Presence，失效时不改用同一 Binding 的其他 Presence。遗忘人物时一并删除其 `proactive_turns` 与 `watchdog_issues`。主动回合不写工具回执（Memory 证据只认触发事件、SELF initiative 或 SELF 定时执行三种来源，与没有触发事件的人物轮次相同）。
 
 ## 所有者与恢复
 
 | 来源 | 恢复所有者 | 交付所有者 |
 | --- | --- | --- |
 | 用户消息 | WorkScheduler 选择，WorkResumer 恢复原 work/generation | Agent 显式 `send` |
-| SELF 自主群聊（legacy/semantic） | Host 接纳记录 → WorkScheduler 选择、WorkResumer 恢复原 initiative/work/generation | Agent 显式 `send`；允许 `NO_REPLY` |
+| SELF 自主群聊（semantic） | Host 接纳记录 → WorkScheduler 选择、WorkResumer 恢复原 initiative/work/generation | Agent 显式 `send`；允许 `NO_REPLY` |
 | 定时 Main 发生 | AutomationWorker 保存唯一 run；实际 Work/派生目标由 WorkScheduler 交给共同 Main 入口 | Agent 显式 `send`，原 Social 回执不重发 |
 | 插件通知自主轮 | PluginBackgroundTurnWorker 保留原 job/event；尚存 Work 由 WorkScheduler 交回原 Host 入口 | Agent 显式 `send`；插件自己的通知 outbox 独立 |
 | 真实 actor/source 的 SDK 主调用 | Host 持有正在运行的协程，后续由 WorkScheduler 选择并交回插件 Host 恢复；无消息来源保原 run/执行编号 | 原调用方查询结果 |
@@ -623,7 +625,7 @@ SubagentScheduler 同样启动以恢复原子任务；新子任务接纳关闭�
 
 能续接一条委派的 Work 就能 `wait(for=[{"run": id}])` 等它（同一人、同会话同代），不必是它的父 Work（#844）。能不能等只在登记时核对，到期只读运行状态，所以归属转移不影响已登记的等待。结果卡片、提问和离线提示只给当前父 Work；其他 Work 等到的是结束信号，正文用 `get_tasks(id)` 读。
 
-父 Work 不等正在等它的委派（[等待死锁任务书](../history/2026-11/Yuki-委派权限卡并行处理与等待死锁任务书-2026-11-20.md)）。`wait` 的条件中有 `run` 指向委派记录，而该记录有父 Work 可回答的未答请求（`answer_at` 为 `yuki_or_user` 或 `deny_only`；观察记录的 `native_terminal` 不算）时，拒绝登记并返回 `run_waiting_for_you`，逐条列出 `permission_id`、类型、工具与收到时间：先逐个回答，再等待。核验与 any／all、期限和其他条件无关，读事件与回答操作的事实，不看卡片输入是否已消费；核验与登记之间到达的卡片仍是待处理输入，进入下一步模型请求并撤销刚登记的等待。`message_task` 的回答结果附 `remaining`，即该记录其余仍待父 Work 回答的请求，不提供批量回答。一次回答在回执到达前与回执确认 `response_submitted` 时算已答；回执为 `request_resolved`（该回调已不在）时请求已结束；其他 unknown 或失败回执下该请求仍待回答，可再次回答，是否仍可回答由原生持有者裁决。无主等待的拒绝按其会话计入。Yuki 自己的子 Work 不适用此核验。委派的发言和时间线独立翻页，不用 Work 步骤的游标。
+父 Work 等待委派时，仅在没有截止时间且必须由该父项答复才能解除等待时，返回 `run_waiting_for_you` 和相应待答请求。`all` 有任一必需的委派在等它，或 `any` 所有候选都在等它时需先作答。`any` 能由另一条消息等条件唤醒、已设截止时间、答复属于其他父项或只可在原生终端答复时，仍可登记。核验时读事件与回答操作的事实，不看卡片输入是否已消费；核验与登记之间到达的卡片仍是待处理输入，进入下一步模型请求并撤销刚登记的等待。`message_task` 的回答结果附 `remaining`，即该记录其余仍待父 Work 回答的请求，不提供批量回答。一次回答在回执到达前与回执确认 `response_submitted` 时算已答；回执为 `request_resolved`（该回调已不在）时请求已结束；其他 unknown 或失败回执下该请求仍待回答，可再次回答，是否仍可回答由原生持有者裁决。无主等待的拒绝按其会话计入。Yuki 自己的子 Work 不适用此核验。委派的发言和时间线独立翻页，不用 Work 步骤的游标。
 
 **授权实例上的委派**。机主（任何拥有已配对设备的 Person）可在桌面端把自己的任一实例授权给另一个 Person（[Client API · 授权他人使用我的 Agent](client-api.md#授权他人使用我的-agent)）。授权不绑定群或会话：被授权人在私聊、任意群、App 或 ACP 的 Work 里，用 `get_tasks(agents={})` 的 `shared[].agent`（授权 ID）作 `start_subtask` 的 `executor.agent`，与机主本人一样新建委派（省略 scope 为完全权限，可收窄；cwd、模型、fork 照常可选），也可用授权 ID 列出、读取实例上的会话并带 `session` 接续。接续的会话保持原权限：scope 取该会话最近一次 Yuki 输入的 scope（没有则为完全权限），不按接续者重算，被授权人显式指定 scope 只能收窄（`session_scope_exceeds`）。机主省略 scope 也沿用原值，显式指定时可另定，见 [作用域选择](../../src/yuki/external_agents/subtasks.py)。会话占用沿用 `session_owner`：原记录仍在运行时接续返回冲突。观察会话只由机主发起（`share_observe_owner_only`），设备工具不随授权开放，[和电脑互传文件](client-api.md#让别人和我的电脑互传文件)是另一种授权。编码 Agent 读不到 Yuki 环境里的 `/workspace` 与 `/inputs`，文件先复制到它所在的电脑再写进委派；它做好的文件要存进那台电脑的 `Yuki-Received`，被授权人才能取回。被授权人发起的委派记录与 Work 归被授权人，executor 记 `grant_id`；原记录、操作、回执与 scope 不改写。之后每个新输入与读取（prompt/queue/steer/respond、list/get）在执行处和写出前按授权、设备与实例重核，cancel/detach 只要求记录经过该授权。原生 `permission` 是机主资源上的审批，`answer_at: resource_owner`，不唤醒父 Work、不进入 `run_waiting_for_you`，只由机主在桌面端回答；`question` 仍交被授权人的父 Work。撤销后被授权人的新输入返回 `share_revoked`，机主本人不受影响；迟到结果与归属见 Client API 文档。机主本人使用自己实例的路径不变。
 

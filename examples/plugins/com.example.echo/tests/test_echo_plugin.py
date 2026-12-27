@@ -16,7 +16,6 @@ from yuki_plugin_sdk.events import EventEnvelope, EventName
 from yuki_plugin_sdk.models import CurrentMessage, PromptFragment, PromptStage
 from yuki_plugin_sdk.plugin import Plugin
 from yuki_plugin_sdk.registrar import (
-    AdmissionSignalRegistration,
     BackgroundServiceRegistration,
     CommandRegistration,
     EventHookRegistration,
@@ -35,7 +34,6 @@ class RecordingRegistrar:
         self.commands: list[CommandRegistration] = []
         self.event_hooks: list[EventHookRegistration] = []
         self.prompt_fragments: list[PromptFragment] = []
-        self.admission_signals: list[AdmissionSignalRegistration] = []
         self.config_schemas: list[type[BaseModel]] = []
         self.background_services: list[BackgroundServiceRegistration] = []
 
@@ -50,9 +48,6 @@ class RecordingRegistrar:
 
     def register_prompt_fragment(self, fragment: PromptFragment) -> None:
         self.prompt_fragments.append(fragment)
-
-    def register_admission_signal(self, registration: AdmissionSignalRegistration) -> None:
-        self.admission_signals.append(registration)
 
     def register_config_schema(self, schema: type[BaseModel]) -> None:
         self.config_schemas.append(schema)

@@ -89,6 +89,8 @@ class MediaModule:
         settings: VisionSettings, *, connection: VisionConnection | None = None, api_key: str = ""
     ) -> VisionProvider | None:
         if connection is not None:
+            if connection.api_key_env and not api_key:
+                return None
             settings = settings.model_copy(
                 update={
                     "vision_enabled": connection.enabled,

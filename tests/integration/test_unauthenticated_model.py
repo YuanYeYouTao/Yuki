@@ -2,20 +2,25 @@
 
 import asyncio
 import json
+from pathlib import Path
 
 import pytest
+from tests.support.one_api_vendor import OneApiVendor, chat_answer
 
 from yuki.deployment_setup.service import (
     SetupConfiguration,
     SetupPaths,
-    SetupValidationError,
     build_model_profiles,
     validate_configuration,
 )
 from yuki.domain.messages import ChatMessage, ChatRequest
 from yuki.llm.base import LLMConfigurationError
-from yuki.model_runtime.models import ModelProfile
+from yuki.model_runtime.models import ModelProfile, ModelTask
 from yuki.model_runtime.pool import ModelClientPool, create_model_provider
+from yuki.model_runtime.profiles import parse_model_profile_catalog
+from yuki.web.models import WebMode
+
+RESULTS = Path(__file__).resolve().parents[2] / "test-results/one-api-full-ability"
 
 
 def profile(base_url, key_env=""):
@@ -86,26 +91,53 @@ async def test_declared_missing_secret_still_fails_before_http(monkeypatch):
         await pool.close()
 
 
-def test_setup_uses_the_primary_profile_credential_declaration(tmp_path):
+async def test_setup_uses_the_primary_profile_credential_declaration(tmp_path):
+    """Both configurations validate. Only the explicitly keyless one can dispatch."""
     (tmp_path / "character").mkdir()
     (tmp_path / "character/SOUL.md").write_text("Local test", encoding="utf-8")
-    environment = {
-        "LLM_BASE_URL": "http://127.0.0.1:11434/v1",
-        "LLM_MODEL": "local-model",
-        "LLM_API_KEY": "",
-        "WEB_MODE": "disabled",
-        "COMPOSE_PROFILES": "",
-    }
-    for key_env in ("", "LLM_API_KEY"):
-        models = build_model_profiles(
-            main_protocol="chat_completions", flash_enabled=False, main_api_key_env=key_env
-        )
-        configuration = SetupConfiguration(environment, models, None)
-        if key_env:
-            with pytest.raises(SetupValidationError, match="LLM_API_KEY"):
-                validate_configuration(SetupPaths(tmp_path), configuration)
-        else:
-            validate_configuration(SetupPaths(tmp_path), configuration)
+    evidence = []
+    with OneApiVendor({"/chat/completions": lambda _: chat_answer("local response")}) as vendor:
+        environment = {
+            "LLM_BASE_URL": vendor.base_url,
+            "LLM_MODEL": "local-model",
+            "LLM_API_KEY": "",
+            "WEB_MODE": "disabled",
+            "COMPOSE_PROFILES": "",
+        }
+        for key_env in ("LLM_API_KEY", ""):
+            models = build_model_profiles(
+                main_protocol="chat_completions", flash_enabled=False, main_api_key_env=key_env
+            )
+            validate_configuration(
+                SetupPaths(tmp_path), SetupConfiguration(environment, models, None)
+            )
+            catalog = parse_model_profile_catalog(
+                models, environment=environment, web_mode=WebMode.DISABLED
+            )
+            selected = catalog.profiles[catalog.routes[ModelTask.CHAT_AGENT].profile_id]
+            assert selected.api_key_env == key_env
+            pool = ModelClientPool(secret_overrides={"LLM_API_KEY": ""})
+            try:
+                if key_env:
+                    with pytest.raises(LLMConfigurationError, match="LLM_API_KEY"):
+                        pool.get(selected)
+                    assert not vendor.requests
+                else:
+                    result = await pool.get(selected).complete(
+                        ChatRequest(
+                            model=selected.model,
+                            messages=(ChatMessage(role="user", content="hello"),),
+                        )
+                    )
+                    assert result.content == "local response"
+                    assert len(vendor.requests) == 1 and not vendor.requests[0]["authorization"]
+                evidence.append({"alias": selected.api_key_env, "requests": len(vendor.requests)})
+            finally:
+                await pool.close()
+    RESULTS.mkdir(parents=True, exist_ok=True)
+    (RESULTS / "setup-auth.json").write_text(
+        json.dumps(evidence, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 async def test_direct_factory_preserves_declared_secret_failure_at_dispatch():

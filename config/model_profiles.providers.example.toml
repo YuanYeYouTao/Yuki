@@ -62,8 +62,8 @@ default_temperature = 0.1
 default_max_output_tokens = 8192
 thinking_mode = "enabled"
 reasoning_effort = "medium"
-structured_output_mode = "function_tool"
-capabilities = ["structured_output", "reasoning"]
+structured_output_mode = "text_json"
+capabilities = []
 # Select a Qwen model that supports non-streaming thinking and function calling.
 
 [profiles.self_reflection]

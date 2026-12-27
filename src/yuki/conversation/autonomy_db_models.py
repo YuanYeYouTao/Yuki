@@ -23,12 +23,10 @@ class AutonomyBindingModel(Base):
     __tablename__ = "autonomy_bindings"
     __table_args__ = (
         CheckConstraint("generation >= 1 AND controller_epoch >= 0 AND revision >= 1"),
-        CheckConstraint("effective_owner IN ('off', 'legacy', 'semantic')"),
         CheckConstraint(
-            "(master_enabled = 0 AND effective_owner = 'off') OR "
-            "(master_enabled = 1 AND effective_owner IN ('legacy', 'semantic'))"
+            "effective_owner = 'off' OR "
+            "(effective_owner = 'semantic' AND master_enabled = 1 AND external_enabled = 1)"
         ),
-        CheckConstraint("effective_owner != 'semantic' OR external_enabled = 1"),
     )
 
     conversation_id: Mapped[str] = mapped_column(

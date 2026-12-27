@@ -29,7 +29,7 @@ registrar.register_event_hook(
 
 需要 `event.subscribe`。
 
-当前准入、自主拒绝和回合结束使用 `turn.admitted`、`turn.rejected`、`turn.autonomous_declined`、`turn.closed`；回复发送通知使用 `reply.sent`。当前 API 不声明没有 Host 发布点的事件，完整清单见 [Event Catalog](api-reference/events.md)，升级方式见 [API 7.0 迁移](api-7.0-migration.md)。通知只携带各发布点明确提供的元数据。
+当前准入和回合结束使用 `turn.admitted`、`turn.rejected`、`turn.closed`；回复发送通知使用 `reply.sent`。当前 API 不声明没有 Host 发布点的事件，完整清单见 [Event Catalog](api-reference/events.md)，升级方式见 [API 10.0 迁移](api-10.0-migration.md)。通知只携带各发布点明确提供的元数据。
 
 ## 执行语义
 
@@ -42,7 +42,7 @@ registrar.register_event_hook(
   在途 Hook，失效订阅不会继续消费旧通知，重新启动的同名 Hook 也不接收旧快照。
 - 超时、异常和慢 Hook 记录脱敏日志；队满、字节超限、关闭和失效订阅导致的丢弃计数可由
   `plugin_events` 生命周期 health 查看。关闭时最多等待消费者取消 2 秒，并丢弃剩余通知。
-- SDK `ctx.events.publish()` 仍等待该事件的 Hook 完成或超时。准入信号、Prompt 贡献及权限核验使用各自的原有接口，不从通知队列获取决策结果。
+- SDK `ctx.events.publish()` 仍等待该事件的 Hook 完成或超时。Prompt 贡献及权限核验使用各自的原有接口，不从通知队列获取决策结果。
 - 通知不属于领域事务，不保证投递；必须容忍丢失、重复和进程重启。已提交的发送、事实和任务回执
   不依赖通知成功，也不会因通知丢弃而重新执行。
 - 不要在 Hook 中执行长耗时工作；将短任务交给 `ctx.scheduler`，持久任务交给 Automation。

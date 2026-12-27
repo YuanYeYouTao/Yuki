@@ -240,7 +240,7 @@ async def test_missing_raw_value_is_visible_to_audit_hygiene_and_original_job(da
         issue.issue_code == "embedding_dimension_mismatch" and issue.count == 1
         for issue in report.issues
     )
-    plan = await MemoryProvenanceHygiene(database).scan()
+    plan = await MemoryProvenanceHygiene(database, profile=jobs.profile.profile).scan()
     assert plan.enqueue_embedding_fact_ids == (fact.id,)
     health = await MemoryEmbeddingRepository(database).local_health(
         current_profile_id=jobs.profile.id, documents=jobs.documents

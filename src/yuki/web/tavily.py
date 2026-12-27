@@ -29,12 +29,10 @@ class TavilyWebSearchProvider:
         global_concurrency: int = 4,
         client: httpx.AsyncClient | None = None,
     ) -> None:
-        if not api_key:
-            raise ValueError("TAVILY_API_KEY is required")
         self._search_depth = search_depth
         self._max_retries = min(max(0, max_retries), 1)
         self._semaphore = asyncio.Semaphore(global_concurrency)
-        self._authorization_header = f"Bearer {api_key}"
+        self._authorization_header = f"Bearer {api_key}" if api_key else None
         self._client = client or httpx.AsyncClient(
             base_url="https://api.tavily.com",
             timeout=timeout_seconds,
@@ -175,6 +173,8 @@ class TavilyWebSearchProvider:
         return sources
 
     async def _post_json(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:  # noqa: C901
+        if self._authorization_header is None:
+            raise WebSearchError("search_unavailable", "Tavily 缺少密钥，未发出请求")
         for attempt in range(self._max_retries + 1):
             try:
                 async with self._semaphore:

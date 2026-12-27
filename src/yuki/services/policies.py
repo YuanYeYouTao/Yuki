@@ -50,7 +50,6 @@ class EffectiveGroupPolicy:
 
     enabled: bool
     require_mention: bool = True
-    autonomous_enabled: bool = True
 
 
 @dataclass(frozen=True, slots=True)
