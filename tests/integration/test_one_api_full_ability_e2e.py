@@ -27,13 +27,16 @@ Failure cases, written before the change:
   E2  an embedding or speech model the account does not have is written down anyway;
   S1  setup sends a sample transcription without a selected connection;
   K1  the key is sent to a host other than the one the user entered;
-  U1  a saved explicit search choice changes on upgrade.
+  U1  a saved explicit search choice changes on upgrade;
+  U2  an older Flash declaration blocks an unrelated offline upgrade, is silently
+      rewritten, or stops being reported by strict setup validation.
 
 Facts go to ``test-results/one-api-full-ability/<case>.json`` without ports or timings.
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
 import tomllib
@@ -46,8 +49,17 @@ from pydantic import BaseModel
 from tests.support.one_api_vendor import OneApiVendor, chat_answer, has_image, refusal
 
 from yuki.config import Settings
+from yuki.deployment_setup.command import run_setup_command
 from yuki.deployment_setup.desktop import DesktopConfiguration, configure
-from yuki.deployment_setup.service import EnvironmentDocument, SetupPaths, build_model_profiles
+from yuki.deployment_setup.service import (
+    EnvironmentDocument,
+    SetupConfiguration,
+    SetupPaths,
+    SetupValidationError,
+    build_model_profiles,
+    main_protocol,
+    validate_configuration,
+)
 from yuki.domain.messages import ChatMessage, ChatRequest, ChatTool
 from yuki.model_runtime.executor import TaskModelExecutor, profile_request
 from yuki.model_runtime.models import ModelCapability, ModelProfile, ModelTask
@@ -191,6 +203,90 @@ def test_setup_without_an_answer_does_not_invent_abilities(
         address = vendor.base_url
     _environment, catalog = _install(tmp_path, monkeypatch, base_url=address)
     assert _main(catalog).capabilities == {ModelCapability.TOOLS}
+
+
+def test_offline_upgrade_keeps_legacy_flash_but_validate_reports_missing_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """U2: a v4.2 Flash profile is carried forward unchanged until explicitly repaired."""
+    monkeypatch.chdir(tmp_path)
+    paths = SetupPaths(tmp_path)
+    paths.soul_template.parent.mkdir()
+    paths.soul_template.write_text("Local upgrade", encoding="utf-8")
+    paths.model_profiles.parent.mkdir()
+    original = """schema_version = 3
+
+[profiles.primary_agent]
+provider = "openai_compatible"
+protocol = "chat_completions"
+base_url_env = "LLM_BASE_URL"
+api_key_env = "LLM_API_KEY"
+model_env = "LLM_MODEL"
+timeout_seconds = 600.0
+max_retries = 2
+default_temperature = 0.7
+default_max_output_tokens = 32768
+thinking_mode = "enabled"
+reasoning_effort = "medium"
+reasoning_effort_env = "LLM_REASONING_EFFORT"
+structured_output_mode = "function_tool"
+capabilities = ["tools", "structured_output", "long_context", "reasoning", "image_input"]
+
+[profiles.background_tasks]
+provider = "openai_compatible"
+protocol = "chat_completions"
+base_url_env = "LLM_FLASH_BASE_URL"
+api_key_env = "LLM_FLASH_API_KEY"
+model_env = "LLM_FLASH_MODEL"
+timeout_seconds = 600.0
+max_retries = 1
+default_temperature = 0.1
+default_max_output_tokens = 8192
+thinking_mode = "enabled"
+reasoning_effort = "medium"
+structured_output_mode = "function_tool"
+capabilities = ["structured_output", "reasoning"]
+
+[routes]
+chat_agent = "primary_agent"
+memory_self_reflection = "background_tasks"
+memory_dream = "background_tasks"
+plugin_agent_session = "primary_agent"
+"""
+    paths.model_profiles.write_text(original, encoding="utf-8")
+    with OneApiVendor({}) as vendor:
+        paths.env_example.write_text(
+            (ROOT / ".env.example").read_text("utf-8")
+            + f"\nLLM_FLASH_BASE_URL={vendor.base_url}\nLLM_FLASH_MODEL=legacy-flash\n",
+            encoding="utf-8",
+        )
+        body = DesktopConfiguration(
+            protocol="chat_completions", base_url=vendor.base_url, model="local"
+        )
+        result = configure(paths, body)
+        assert result["configured"] and result["connection_check"] is None
+        environment = EnvironmentDocument.load(paths).values()
+        protocol = main_protocol(paths.model_profiles, environment)
+        assert protocol == body.protocol
+        check = argparse.Namespace(setup_action="validate", deployment_root=tmp_path, no_color=True)
+        assert run_setup_command(check) == 1
+        with pytest.raises(SetupValidationError, match="tools"):
+            validate_configuration(paths, SetupConfiguration(environment, original, None))
+        assert paths.model_profiles.read_bytes() == original.encode()
+        primary, section, flash = original.partition("[profiles.background_tasks]")
+        repaired = primary + section + flash.replace('"function_tool"', '"text_json"')
+        paths.model_profiles.write_text(repaired, encoding="utf-8")
+        assert run_setup_command(check) == 0
+        assert not vendor.requests
+    _save(
+        "legacy-flash-upgrade",
+        {
+            "before": original,
+            "after_explicit_repair": repaired,
+            "protocol": protocol,
+            "requests": vendor.requests,
+        },
+    )
 
 
 async def test_flash_profile_reaches_self_reflection_and_dream():

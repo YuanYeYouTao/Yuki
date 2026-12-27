@@ -4,6 +4,8 @@
 
 ### 新功能 / New
 
+- 升级时保留原有记忆模型设置。旧配置缺少结构化请求所需能力时，聊天可以启动，模型目录按用途列出缺项。
+- Chat can start with an older memory profile missing a required capability. Model inventory reports the affected tasks without changing their settings.
 - 超级管理员可以在私聊中直接提供地址、密钥和型号，让 Yuki 只改指定服务，保留其他主备和独立连接。普通明文进入聊天模型和历史。需要入站隐藏时请使用 `/ai secret`。保存和试连分别处理。
 - In private chat, superusers can provide an endpoint, key and model and switch only selected services. Plain messages enter the model context and history. Use `/ai secret` for hidden input. Saving and testing are separate.
 - 移除旧群聊接话评分，保留语义接话、直接呼叫和同名选择。Plugin API 10.0 移除了评分接口，旧插件需适配并重新批准。升级前请阅读迁移指南 `docs/plugin-development/api-10.0-migration.md`。

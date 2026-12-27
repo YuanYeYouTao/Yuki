@@ -228,6 +228,7 @@ class ConfigFileService:
             environment=model_profile_environment(settings),
             web_mode=settings.web.mode,
             search_backend=settings.web_search_backend,
+            stored=True,
         )
 
     async def read(self) -> dict[str, Any]:
@@ -284,6 +285,7 @@ class ConfigFileService:
             "apply_mode": "hot_reload" if self._model_executor else "restart",
             "valid": True,
             "matches_loaded": None,
+            "missing_capabilities": {},
             "semantic_matches_loaded": None,
             "semantic_valid": True,
             "semantic_providers": provider_catalog(),
@@ -392,6 +394,7 @@ class ConfigFileService:
                         result["saved_connection_keys"].append(name)
             if content is not None:
                 saved = self._catalog_from(text)
+                result["missing_capabilities"] = saved.missing_capabilities()
                 if self._connection_identity(saved, saved_keys) != self._loaded_connection_identity:
                     result["apply_mode"] = "restart"
                 if self._catalog:
@@ -519,6 +522,10 @@ class ConfigFileService:
                     document["semantic_observation"] = _plain(semantic_to_write)
                 text = tomlkit.dumps(document)
                 pending_catalog = self._catalog_from(text)
+                if pending_catalog.missing_capabilities():
+                    pending_catalog.validate_changes(
+                        self._catalog_from(original.decode("utf-8")) if original else None
+                    )
                 content = text.encode("utf-8")
                 if len(content) > MAX_CONFIG_BYTES:
                     raise ValueError("file too large")

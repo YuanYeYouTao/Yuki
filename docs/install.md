@@ -85,3 +85,20 @@ sh install.sh --yes --profile lite --owner-name "你的名字" --answers model.j
 ## 升级
 
 从 4.1.0 升级前，请先备份并阅读 [4.2 升级指南](upgrade-4.2.0.md)，再用 4.2.0 安装器升级原目录。从 4.0.2 升级还要处理平台配置和设备协议，请先看 [4.1 升级指南](upgrade-4.1.0.md)。3.9.0 及更早的部署先按 [4.0 升级指南](upgrade-4.0.2.md)处理旧数据和宿主 Manager。
+
+### 旧向导生成的模型配置
+
+升级会保留 `webui-config/model_profiles.toml` 里已有的供应商和搜索绑定。先备份，再按实际服务核对以下设置。
+
+- **Flash。** 3.5.3 至 4.2.0 的向导给 Flash 写入了 `function_tool`，却未声明 `tools`。这类配置仍能启动，但自省和 Dream 会在发请求前失败。查看 `[routes]` 中 `memory_self_reflection`、`memory_dream` 指向的档案和 `[fallbacks]` 中的备用。若 `[profiles.background_tasks]` 专供这两项使用，且主备都能以普通文本返回 JSON，将该段的 `structured_output_mode` 改为 `"text_json"`，保留原协议和主备顺序。继续使用 `function_tool` 需要主备都支持并声明 `tools`。新建 Flash 沿用主模型协议，使用 `text_json`。
+- **Responses。** 3.5.3 至 4.2.0 的向导在未指定供应商时使用 DeepSeek。旧档案中的 `provider = "deepseek"` 仍会省略 `tool_choice`。确认连接实际使用通用 Responses 网关后，可只改该档案的 `provider` 为 `"openai_compatible"`。
+- **搜索。** 4.0.0 至 4.2.0 的向导会把派生的搜索连接写入文件。已有档案的 `search_connection` 优先于全局选择。若要当前聊天模型恢复自动选择，超级管理员可私聊发送 `/ai admin model route search auto`。保留其他用途仍在使用的连接。
+
+在部署目录用目标版本离线检查主备顺序和能力要求。以下命令不调用模型，第二条会严格检查旧档案中的能力缺项。
+
+```sh
+docker compose run --rm --no-deps --entrypoint yuki bot model routes
+docker compose run --rm --no-deps --entrypoint yuki -v "$PWD:/deploy:ro" bot setup validate --deployment-root /deploy
+```
+
+源码部署可运行 `yuki model routes` 和 `yuki setup validate`。启动后由超级管理员私聊发送 `/ai admin model inventory`，核对实际加载的连接、搜索绑定和 `missing_capabilities`。修复后，自省和 Dream 应从缺项中消失，调用效果以各自的执行结果为准。
