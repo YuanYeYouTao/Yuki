@@ -11,7 +11,15 @@ from typing import Literal, Self
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AliasChoices, Field, PrivateAttr, SecretStr, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    Field,
+    PrivateAttr,
+    SecretStr,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from yuki.domain.audio import ASRProtocol
@@ -343,24 +351,16 @@ class Settings(BaseSettings):
             raise ValueError("WEB_SEARCH_DEPTH must be basic or advanced")
         return normalized
 
-    @field_validator("default_timezone")
+    @field_validator("default_timezone", "memory_self_reflection_timezone", "memory_dream_timezone")
     @classmethod
-    def _valid_default_timezone(cls, value: str) -> str:
+    def _valid_timezone(cls, value: str, info: ValidationInfo) -> str:
         normalized = value.strip()
         try:
             ZoneInfo(normalized)
         except (ZoneInfoNotFoundError, ValueError) as exc:
-            raise ValueError("DEFAULT_TIMEZONE must be a valid IANA timezone") from exc
-        return normalized
-
-    @field_validator("memory_dream_timezone")
-    @classmethod
-    def _valid_memory_dream_timezone(cls, value: str) -> str:
-        normalized = value.strip()
-        try:
-            ZoneInfo(normalized)
-        except (ZoneInfoNotFoundError, ValueError) as exc:
-            raise ValueError("MEMORY_DREAM_TIMEZONE must be a valid IANA timezone") from exc
+            raise ValueError(
+                f"{str(info.field_name).upper()} must be a valid IANA timezone"
+            ) from exc
         return normalized
 
     @field_validator("plugin_directory")

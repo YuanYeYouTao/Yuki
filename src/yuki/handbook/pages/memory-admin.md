@@ -2,7 +2,7 @@
 name: memory-admin
 kind: feature
 summary: 记忆管理：超级管理员查看和修正任何人的记忆、处理冲突、跑整理和重建索引。
-keywords: 管理记忆, 别人的记忆, 合并记忆, 记忆冲突, 重建索引, 向量, embedding, 回滚整理, 记忆体检, /ai admin memory, memory.retrieval_enabled
+keywords: 管理记忆, 别人的记忆, 合并记忆, 记忆冲突, 重建索引, 向量, embedding, 回滚整理, 记忆体检, /ai admin memory, memory.retrieval_enabled, 向量索引并发, 向量查询缓存, 向量索引重试, 后台向量索引
 ---
 ## 做什么
 
@@ -32,6 +32,10 @@ keywords: 管理记忆, 别人的记忆, 合并记忆, 记忆冲突, 重建索�
 ## 今天记了什么
 
 在私聊中用 `yuki("memory list")` 看最近写入的记忆，追加日期可查某天。超级管理员可用 `yuki("memory list all")` 查看所有人的记录。日期看实际写入时间，夜里整理昨天的对话时，新记忆算在整理那天。
+
+## 向量索引怎么调
+
+用 `/ai admin config search embedding` 查后台索引开关、每批任务数、重试间隔、文本长度、请求超时、并发和查询向量缓存。超级管理员可以用 `/ai admin config set memory.embedding_http_concurrency 3` 把并发数调到 3。缓存能用多久看 `memory.embedding_query_cache_ttl_seconds`，能放多少条看 `memory.embedding_query_cache_max_entries`。这些全局设置重启后生效。
 
 ## 画像和常驻记忆
 

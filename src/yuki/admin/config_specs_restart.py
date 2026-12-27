@@ -8,6 +8,32 @@ from yuki.admin.config_spec_helpers import (
     _spec,
 )
 from yuki.admin.models import ConfigApplyMode, ConfigSpec
+from yuki.config import Settings
+
+_SCALAR_TYPES: dict[object, str] = {int: "integer", float: "number", bool: "boolean", str: "string"}
+
+
+def _startup(
+    key: str,
+    title: str,
+    description: str,
+    *,
+    field: str | None = None,
+    choices: tuple[str, ...] = (),
+) -> ConfigSpec:
+    """Explicit global keys backed by one scalar declared on Settings."""
+    name = field or key.replace(".", "_")
+    return _spec(
+        key,
+        title,
+        description,
+        value_type="enum" if choices else _SCALAR_TYPES[Settings.model_fields[name].annotation],
+        choices=choices,
+        mode=ConfigApplyMode.RESTART_REQUIRED,
+        getter=_field(name),
+        settings_fields=(name,),
+        category=key.partition(".")[0],
+    )
 
 
 def restart_config_specs() -> tuple[ConfigSpec, ...]:
@@ -235,7 +261,7 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "memory.self_reflection_enabled",
             "Self Reflection 开关",
-            "重启后按每日三个固定时段运行有界 SELF 反思；首次启用不会回看历史聊天。",
+            "在每天设定的整点运行自省。首次启用不会回看历史聊天。",
             aliases=("自省开关",),
             value_type="boolean",
             scopes=_G,
@@ -256,47 +282,225 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
             settings_fields=("memory_dream_enabled",),
             category="memory",
         ),
-        *(
-            _spec(
-                key,
-                display,
-                description,
-                value_type=value_type,
-                scopes=_G,
-                mode=ConfigApplyMode.RESTART_REQUIRED,
-                getter=_field(field_name),
-                settings_fields=(field_name,),
-                category="memory",
-            )
-            for key, display, description, value_type, field_name in (
-                (
-                    "memory.dream_schedule_hour",
-                    "Dream 调度小时",
-                    "Memory Dream 在配置时区内每日运行的小时。",
-                    "integer",
-                    "memory_dream_schedule_hour",
-                ),
-                (
-                    "memory.dream_max_clusters_per_run",
-                    "Dream 每轮簇上限",
-                    "夜间增量 Dream 每轮最多尝试的候选簇数；默认与调用上限相同。",
-                    "integer",
-                    "memory_dream_max_clusters_per_run",
-                ),
-                (
-                    "memory.dream_max_model_calls_per_run",
-                    "Dream 每轮调用上限",
-                    "所有实际 HTTP 请求（包括格式修复与传输重试）共用本轮调用预算。",
-                    "integer",
-                    "memory_dream_max_model_calls_per_run",
-                ),
-                (
-                    "memory.dream_similarity_threshold",
-                    "Dream 相似度阈值",
-                    "构造分区内候选相似图的余弦阈值。",
-                    "number",
-                    "memory_dream_similarity_threshold",
-                ),
-            )
+        _startup(
+            "agent.subagents_enabled",
+            "允许派发子任务",
+            "关闭后暂停派发新的 Yuki 子任务。已接收的任务继续执行，外部委派不受影响。",
+            field="subagents_enabled",
+        ),
+        _startup(
+            "agent.subagent_concurrency",
+            "子任务并发数",
+            "同时运行的子任务数量。全局模型并发和单批工具并发分别设置。",
+            field="subagent_concurrency",
+        ),
+        _startup(
+            "agent.recent_history_tool_limit",
+            "近期聊天记录默认条数",
+            "读取近期聊天记录时，未指定条数采用这个值。",
+            field="recent_history_tool_limit",
+        ),
+        _startup(
+            "conversation.history_around_context",
+            "消息前后默认条数",
+            "围绕一条消息读聊天记录时，前后各取多少条。",
+        ),
+        _startup(
+            "diagnostics.model_stats_recent_error_limit",
+            "最近模型错误条数",
+            "管理员查询模型统计时附带的最近错误数量。",
+            field="model_stats_recent_error_limit",
+        ),
+        _startup(
+            "plugins.ai_session_max_history_messages",
+            "插件 AI 会话历史条数",
+            "插件独立 AI 会话每次请求最多读取多少条历史消息。",
+            field="plugin_ai_session_max_history_messages",
+        ),
+        _startup(
+            "web.search_depth",
+            "Tavily 搜索深度",
+            "仅 Tavily 搜索使用，basic 为基础搜索，advanced 为深入搜索。",
+            choices=("basic", "advanced"),
+        ),
+        _startup(
+            "web.timeout_seconds",
+            "网页请求超时",
+            "网页读取和 Tavily 请求的超时秒数。模型搜索使用所选模型的超时。",
+        ),
+        _startup(
+            "web.max_retries",
+            "Tavily 重试次数",
+            "Tavily 请求失败后的最多重试次数，0 表示不重试。",
+        ),
+        _startup("vision.max_download_bytes", "图片下载大小", "单张图片下载的最大字节数。"),
+        _startup(
+            "vision.max_prepared_bytes",
+            "视觉输入大小",
+            "预处理后的图片和视频帧送入视觉模型时允许的字节数。",
+        ),
+        _startup("vision.max_dimension", "图片最长边", "视觉预处理后的最长边像素数。"),
+        _startup("vision.max_pixels", "图片总像素数", "视觉预处理后每张图片的总像素上限。"),
+        _startup(
+            "memory.self_reflection_schedule_hours",
+            "自省时间",
+            "每天在哪些整点自省。小时为 0 到 23，用英文逗号分隔，例如 4,12,20。",
+        ),
+        _startup(
+            "memory.self_reflection_timezone",
+            "自省时区",
+            "自省时间和每日请求统计采用的 IANA 时区，例如 Asia/Shanghai。",
+        ),
+        _startup(
+            "memory.self_reflection_poll_seconds",
+            "自省调度检查间隔",
+            "检查自省计划和未完成批次的间隔秒数。",
+        ),
+        _startup(
+            "memory.self_reflection_quiet_seconds",
+            "自省前等待时间",
+            "前台空闲多少秒后开始准备下一批自省。0 表示空闲后不额外等待。",
+        ),
+        _startup(
+            "memory.self_reflection_max_batches_per_run",
+            "自省每轮批次上限",
+            "一轮自省最多尝试处理多少批事件。",
+        ),
+        _startup(
+            "memory.self_reflection_max_daily_calls",
+            "自省每日调用上限",
+            "按自省时区累计每天发出的模型请求，重试也计入。",
+        ),
+        _startup(
+            "memory.self_reflection_event_threshold",
+            "自省待处理事件数",
+            "会话积累多少条新事件可以纳入自省。",
+        ),
+        _startup(
+            "memory.self_reflection_character_threshold",
+            "自省待处理字符数",
+            "会话积累多少字符的新内容可以纳入自省。",
+        ),
+        _startup(
+            "memory.self_reflection_max_wait_seconds",
+            "自省最长等待时间",
+            "会话积压达到多少秒后，即使条数或字符数较少也可以纳入自省。",
+        ),
+        _startup("memory.self_reflection_max_events", "自省单批事件数", "一批最多读取多少条事件。"),
+        _startup(
+            "memory.self_reflection_max_characters",
+            "自省单批字符数",
+            "一批事件的文本字符预算。",
+        ),
+        _startup(
+            "memory.self_reflection_max_output_tokens",
+            "自省模型输出预算",
+            "一次自省请求允许模型输出的最大 token 数。",
+        ),
+        _startup(
+            "memory.self_reflection_timeout_seconds",
+            "自省模型超时",
+            "自省模型请求的超时秒数。",
+        ),
+        _startup(
+            "memory.self_reflection_tool_receipt_characters",
+            "自省工具回执摘录长度",
+            "为自省保留的每条工具回执摘录的字符上限。",
+        ),
+        _startup(
+            "memory.self_reflection_tool_receipt_retention_days",
+            "自省工具回执保留时间",
+            "为自省保留工具回执的天数。",
+        ),
+        _startup(
+            "memory.dream_schedule_hour", "Dream 调度小时", "夜间整理在指定时区内的启动小时。"
+        ),
+        _startup(
+            "memory.dream_timezone", "Dream 时区", "夜间整理使用的 IANA 时区，例如 Asia/Shanghai。"
+        ),
+        _startup("memory.dream_poll_seconds", "Dream 检查间隔", "检查夜间整理计划的间隔秒数。"),
+        _startup(
+            "memory.dream_max_clusters_per_run",
+            "Dream 每轮簇上限",
+            "夜间增量整理每轮最多尝试的候选簇数。",
+        ),
+        _startup(
+            "memory.dream_max_model_calls_per_run",
+            "Dream 每轮调用上限",
+            "提炼和合并的实际请求共用本轮预算，包括格式修复与传输重试。",
+        ),
+        _startup(
+            "memory.dream_similarity_threshold",
+            "Dream 相似度阈值",
+            "构造分区内候选相似图的余弦阈值。",
+        ),
+        _startup("memory.dream_max_cluster_size", "Dream 每簇大小", "一簇最多一起整理多少条记忆。"),
+        _startup(
+            "memory.dream_max_input_characters",
+            "Dream 输入预算",
+            "每次夜间整理的模型输入材料字符预算。",
+        ),
+        _startup(
+            "memory.dream_max_output_tokens",
+            "Dream 模型输出预算",
+            "每次夜间整理请求的模型输出 token 上限，包括收尾时的挑选。",
+        ),
+        _startup(
+            "memory.dream_evidence_per_fact",
+            "Dream 每条记忆的依据数",
+            "整理一条记忆时最多带入几条依据。",
+        ),
+        _startup(
+            "memory.dream_evidence_excerpt_characters",
+            "Dream 依据摘录长度",
+            "每条依据的摘录字符上限。",
+        ),
+        _startup(
+            "memory.resident_max_selections_per_run",
+            "Dream 收尾挑选次数",
+            "每次收尾更新常驻记忆、画像和经历目录时共用的挑选次数上限。",
+        ),
+        _startup(
+            "memory.embedding_request_timeout_seconds",
+            "向量请求超时",
+            "记忆向量服务的 HTTP 请求超时秒数。",
+        ),
+        _startup(
+            "memory.embedding_max_text_characters", "向量文本长度", "记忆向量化前的文本字符上限。"
+        ),
+        _startup(
+            "memory.embedding_worker_enabled",
+            "后台向量索引开关",
+            "有向量连接时，是否在后台处理记忆向量索引任务。",
+        ),
+        _startup(
+            "memory.embedding_worker_interval_seconds",
+            "向量索引检查间隔",
+            "后台检查向量索引任务的间隔秒数。",
+        ),
+        _startup(
+            "memory.embedding_worker_claim_limit",
+            "向量索引每批任务数",
+            "后台一次最多领取多少条向量索引任务。",
+        ),
+        _startup(
+            "memory.embedding_retry_initial_seconds",
+            "向量索引首次重试等待",
+            "向量索引任务失败后，首次重试前等待的秒数。",
+        ),
+        _startup(
+            "memory.embedding_http_concurrency",
+            "向量请求并发数",
+            "同时请求向量服务的 HTTP 请求数量上限。",
+        ),
+        _startup(
+            "memory.embedding_query_cache_ttl_seconds",
+            "查询向量缓存有效期",
+            "相同查询的向量在内存中可复用的秒数。",
+        ),
+        _startup(
+            "memory.embedding_query_cache_max_entries",
+            "查询向量缓存容量",
+            "内存中最多缓存多少条查询向量。",
         ),
     )

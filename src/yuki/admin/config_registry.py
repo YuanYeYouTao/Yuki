@@ -25,14 +25,14 @@ _DECLARATIONS: tuple[type[BaseModel], ...] = (Settings, *DomainSettings.__subcla
 
 # What each category is about, for the one-line directory of ``config list``.
 CATEGORY_NAMES = {
-    "agent": "工具结果长度",
+    "agent": "子任务、历史与工具结果",
     "app": "服务地址和端口",
     "asr": "语音识别",
     "automation": "定时任务",
     "context": "上下文和压缩",
     "conversation": "主动说话和接话",
     "database": "数据库",
-    "diagnostics": "执行记录保留",
+    "diagnostics": "执行记录和模型错误",
     "global": "模型并发",
     "groups": "启动默认群",
     "memory": "记忆",

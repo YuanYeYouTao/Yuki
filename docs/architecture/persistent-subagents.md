@@ -264,6 +264,8 @@ SDK child 使用原 plugin_invocation 来源，并核当前 live Host 的批准�
 
 ## 配置、验证与回退
 
+超级管理员可以用 `config set agent.subagents_enabled false` 暂停接纳新子任务，用 `config set agent.subagent_concurrency 4` 调整并发。两项都是全局设置，重启后生效。
+
 `SUBAGENTS_ENABLED` 默认打开，仅控制 [SubagentRepository.start](../../src/yuki/runtime/subagent_repository.py) 对新 Yuki 工作者的接纳。
 关闭后原调用重放仍返回原 child ID，已接纳任务继续执行。外部委派、接手与观察走 [start_external](../../src/yuki/external_agents/subtasks.py)，
 独立核对真实人物、设备与原生实例，不经该开关。

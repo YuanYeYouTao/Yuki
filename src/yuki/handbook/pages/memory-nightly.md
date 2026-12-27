@@ -2,12 +2,12 @@
 name: memory-nightly
 kind: feature
 summary: 夜间整理和自省：她每天自己写下经历，夜里把经历沉淀成记忆、更新人物画像。
-keywords: 做梦, dream, 夜间整理, 自省, 反思, 日记, 经历, 人物画像, 画像, 睡觉, self-reflection, memory.dream_enabled
+keywords: 做梦, dream, 夜间整理, 自省, 反思, 日记, 经历, 人物画像, 画像, 睡觉, self-reflection, memory.dream_enabled, 自省时间, 自省时区, 自省预算, 夜间整理输出预算, memory.self_reflection_schedule_hours
 ---
 ## 做什么
 
-- **自省**：每天 4 点、12 点、20 点，她回看这段时间，把值得留下的写成经历。
-- **夜间整理（Dream）**：每天 5 点以后运行一次。从经历里提炼事实和偏好，合并重复的，更新人物画像、群里的常用记忆和经历目录。
+- **自省**：默认每天 4 点、12 点、20 点，她回看这段时间，把值得留下的写成经历。
+- **夜间整理（Dream）**：默认每天 5 点以后运行一次。从经历里提炼事实和偏好，合并重复的，更新人物画像、群里的常用记忆和经历目录。
 
 整理完，新的内容才会出现在她随时记得的部分。
 
@@ -29,4 +29,10 @@ keywords: 做梦, dream, 夜间整理, 自省, 反思, 日记, 经历, 人物画
 
 ## 相关设置
 
-`memory.self_reflection_enabled`、`memory.dream_enabled`、`memory.dream_schedule_hour`、`memory.dream_max_model_calls_per_run`，改完要重启。更细的管理见[记忆管理](memory-admin.md)。
+超级管理员能修改以下全局设置，重启后生效。
+
+- `/ai admin config set memory.self_reflection_schedule_hours 5,17` 改成每天 5 点和 17 点自省。填 0 到 23 的整点，用英文逗号隔开。自省时区用 `memory.self_reflection_timezone`，每天的请求数按这个时区统计。
+- `/ai admin config search self_reflection` 查自省开关、前台空闲多久再开始、每批处理量、工具回执保留和输出预算。用 `memory.self_reflection_max_daily_calls` 调每天的请求上限。
+- `/ai admin config search dream` 查夜间整理开关、时区、整点、每组记忆的数量、依据和输入输出预算。用 `memory.dream_max_model_calls_per_run` 调提炼和合并的调用上限，收尾挑选次数由 `memory.resident_max_selections_per_run` 控制。
+
+查看进度和手动运行见[记忆管理](memory-admin.md)。

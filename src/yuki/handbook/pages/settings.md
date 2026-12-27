@@ -2,7 +2,7 @@
 name: settings
 kind: feature
 summary: 设置：查看和修改她的运行设置，全局、单个群或单个人，改错了怎么退回。
-keywords: 设置, 配置, 参数, 改设置, 在哪里改设置, 配置入口, 怎么关掉, 怎么打开, 开关, 恢复默认, 撤销修改, 重启生效, config, settings, /ai admin config
+keywords: 设置, 配置, 参数, 改设置, 在哪里改设置, 配置入口, 怎么关掉, 怎么打开, 开关, 恢复默认, 撤销修改, 重启生效, config, settings, /ai admin config, 搜索深度, 网页请求超时, 视觉图片大小, 聊天记录默认条数
 ---
 ## 做什么
 
@@ -24,11 +24,19 @@ keywords: 设置, 配置, 参数, 改设置, 在哪里改设置, 配置入口, �
 ## 有哪些类别
 
 - 说话：`reply` 分条和间隔，`conversation` 主动接话和定时醒来，`rate_limit` 条数限制，`context` 会话长度。
-- 能力：`web` 搜索，`vision` 看图，`asr` 听语音，`memory` 记忆，`automation` 定时安排，`plugins` 插件，`agent` 和 `tooling` 工具结果。
+- 能力：`web` 搜索，`vision` 看图，`asr` 听语音，`memory` 记忆，`automation` 定时安排，`plugins` 插件，`agent` 子任务和历史读取，`tooling` 工具并发和结果。
 - 运行：`watchdog` 看门狗，`storage` 执行记录占多少磁盘，`diagnostics` 执行过程保留多久，`global` 同时请求数。
 - 只能看：`secret` 密钥有没有配，`app` 监听地址，`database` 数据库，`groups` 启动默认。
 
-每项的说明见对应功能页。
+## 常用运行设置
+
+以下设置由超级管理员全局修改，重启后生效。
+
+- `/ai admin config list agent` 能看到[子任务](subtasks.md)的开关和并发数。`agent.recent_history_tool_limit` 决定查近期记录默认取几条，`conversation.history_around_context` 决定读一条消息时默认取前后各几条。
+- `/ai admin config set web.search_depth basic` 把 Tavily 搜索深度改为基础，也可填 advanced。`web.max_retries` 控制 Tavily 重试次数，0 表示不重试。`web.timeout_seconds` 设置网页读取和 Tavily 请求超时。模型搜索的超时看模型配置。
+- 图片下载和预处理后的字节数分别用 `vision.max_download_bytes`、`vision.max_prepared_bytes` 调整。最长边和总像素上限分别用 `vision.max_dimension`、`vision.max_pixels`。
+- `diagnostics.model_stats_recent_error_limit` 控制管理员查询模型统计时看到的最近错误条数。
+- 更多例子见[自省与夜间整理](memory-nightly.md)、[向量索引](memory-admin.md)和[插件会话](plugins.md)。
 
 ## 谁能用
 

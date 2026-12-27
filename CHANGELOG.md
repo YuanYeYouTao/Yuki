@@ -18,6 +18,8 @@
 - You can let another person put files on your computer and take files back from the same folder, without lending them an agent. It covers `Yuki-Received` in your home folder only: no other file can be read and nothing can be run. Names never overwrite each other, you can revoke it at any time, and turning off full access stops it. It needs connector 0.10.13; older ones still connect but cannot give files back.
 - 任务意外停下时，发起它的人也会收到 Yuki 的私聊，说明哪件事停了、能不能接着做、在哪里说“继续”。此前只告诉超级管理员。每次通知通常多 2 次模型请求。
 - When a task stops unexpectedly, the person who started it now hears from Yuki in private which one stopped, whether it can go on and where to say "continue". Until now only a superuser was told. A notice usually costs two extra model requests.
+- 超级管理员可以在聊天里调整子任务并发、自省时间和预算、夜间整理、向量索引、插件会话历史、看图和联网请求等运行设置。例如，用 `/ai admin config search 子任务` 找到相关设置，保存后重启生效。
+- Superusers can configure subtask concurrency, reflection schedules and budgets, nightly memory processing, embedding jobs, plugin session history, image processing and web requests in chat. Use `/ai admin config search subagent` to find subtask settings. Restart the bot to apply changes.
 
 ### 任务和委派 / Tasks and delegation
 
