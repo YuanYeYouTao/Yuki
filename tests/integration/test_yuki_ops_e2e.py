@@ -91,6 +91,7 @@ from yuki.model_runtime.db_models import ModelInvocationModel
 from yuki.persistence.models import AdminOperationEventModel
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_schema_v1 import work
+from yuki.runtime.work_wait_schema import waits
 
 ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT = ROOT / "test-results" / "yuki-ops-e2e.json"
@@ -678,26 +679,35 @@ async def test_trace_of_a_work_that_waited_and_of_a_running_one(scene, running_s
     running = await scene.admin(f"trace {number}")
     assert "现在" in running and "请求模型 main" in running.split("现在", 1)[1], running
 
-    async def sent() -> bool:
+    async def finished() -> bool:
+        entry = ExecutionTraceEntryModel
+        sent = select(entry.turn_id).where(
+            entry.kind == "social_delivery", entry.delivered_event_id.is_not(None)
+        )
         async with scene.database.read_session() as session:
             return bool(
                 await session.scalar(
-                    select(ExecutionTraceEntryModel.delivered_event_id)
-                    .where(ExecutionTraceEntryModel.kind == "social_delivery")
-                    .limit(1)
+                    select(entry.id).where(entry.kind == "turn_end", entry.turn_id.in_(sent))
                 )
             )
 
-    await until(sent)
-    await asyncio.sleep(0.5)
+    await until(finished)
     await _flush(scene)
     done = await scene.admin(f"trace {number}")
     line = next(row for row in _rows(done) if "等待 到时间" in row)
-    assert re.search(r" 1\.[4-9] 秒| 2\.\d 秒", line), line
+    # A busy scheduler can wake after the deadline. The timeline must report the actual wait.
+    async with scene.database.read_session() as session:
+        started, delivered = (
+            await session.execute(select(waits.c.created, waits.c.delivered))
+        ).one()
+    elapsed = delivered - started
+    assert line.endswith(f"  {elapsed:.1f} 秒"), line
     assert "现在" not in done and "已送达" in done, done
     total, parts = _seconds(done)
     assert total > 2.5 and abs(total - parts) < 0.05, done
     RESULTS["T3_T6_waited"] = {
+        "elapsed_seconds": elapsed,
+        "reported": line,
         "waiting": _shape(waiting).splitlines()[-2:],
         "running": _shape(running).splitlines()[-2:],
         "done": _shape(done).splitlines(),

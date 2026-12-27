@@ -1,8 +1,6 @@
-"""Public health and privileged detailed embedding status on real local SQLite."""
+"""Lightweight health, local embedding counts and protected checks on real SQLite."""
 
 from __future__ import annotations
-
-from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event, select
@@ -22,6 +20,7 @@ from yuki.identity.db_models import CanonicalPersonModel
 from yuki.memory.embedding.fake import FakeEmbeddingProvider
 from yuki.memory.embedding.runtime import MemoryEmbeddingRuntime
 from yuki.memory.repository import MemoryFactRepository
+from yuki.memory.service import MemoryFactService
 from yuki.persistence.models import MemoryFactModel
 from yuki.persistence.repositories import EventLedgerRepository
 from yuki.services.admin.memory_admin import MemoryAdminService
@@ -57,7 +56,7 @@ async def test_public_health_does_not_scan_embedding_details_but_authorized_stat
     public_scans = len(calls)
     admin = MemoryAdminService(
         settings=settings,
-        memories=SimpleNamespace(repository=MemoryFactRepository(database)),
+        memories=MemoryFactService(MemoryFactRepository(database)),
         audit=None,
         mutations=None,
         ledger=EventLedgerRepository(database),
@@ -73,13 +72,22 @@ async def test_public_health_does_not_scan_embedding_details_but_authorized_stat
             person_id=person_id,
         )
 
-    with pytest.raises(PermissionError):
-        await admin.embedding_status(actor(ordinary))
+    member = actor(ordinary)
+    member_detail = await admin.embedding_status(member)
+    member_scans = len(calls) - public_scans
     detailed = await admin.embedding_status(actor(root))
-    authorized_scans = len(calls) - public_scans
+    authorized_scans = len(calls) - public_scans - member_scans
+    assert member_detail == detailed
     assert detailed.active_fact_count == 5 and detailed.ready_embedding_count == 3
     assert detailed.coverage_ratio == 0.6
     assert detailed.pending_job_count == detailed.failed_job_count == 0
+    # Counts are public. The provider probe and someone else's actual memory are not.
+    with pytest.raises(PermissionError, match="超级管理员"):
+        await admin.embedding_doctor(member)
+    with pytest.raises(PermissionError, match="本人"):
+        await admin.show_fact(member, facts[0].id)
+    assert (await admin.show_fact(actor(root), facts[0].id)).content == facts[0].content
+    assert facts[0].content not in member_detail.model_dump_json()
     assert provider.document_requests == provider.query_requests == 0
 
     def broken_ping(_connection, _cursor, statement, _parameters, _context, _many):
@@ -99,15 +107,18 @@ async def test_public_health_does_not_scan_embedding_details_but_authorized_stat
     stopped = await build_health_payload(app)
     latency_evidence.update(
         boundary=(
-            "real public health, MemoryEmbeddingRuntime, privileged admin and SQLite; "
+            "real public health, MemoryEmbeddingRuntime, member and admin reads on SQLite, "
             "fake local provider"
         ),
         public_embedding_detail_scans=public_scans,
+        member_detail_scans=member_scans,
         authorized_detail_scans=authorized_scans,
         detail_active=detailed.active_fact_count,
         detail_ready=detailed.ready_embedding_count,
         detail_coverage=detailed.coverage_ratio,
-        unprivileged_denied=True,
+        member_coverage=member_detail.coverage_ratio,
+        member_provider_probe_denied=True,
+        member_other_person_fact_denied=True,
         reader_after_close=stopped["database_read"],
         writer_after_close=stopped["database_writer"],
         injected_ping_failure_read=reader_failed["database_read"],
@@ -119,4 +130,4 @@ async def test_public_health_does_not_scan_embedding_details_but_authorized_stat
     assert public["memory_embedding_configured"] is True
     assert stopped["database_read"] == "ok" and stopped["database_writer"] == "stopped"
     assert stopped["status"] == "degraded"
-    assert public_scans == 0, "public health scanned privileged embedding details"
+    assert public_scans == 0, "public health scanned detailed embedding counts"

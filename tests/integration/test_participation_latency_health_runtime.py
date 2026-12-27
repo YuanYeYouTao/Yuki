@@ -1,4 +1,4 @@
-"""Real ASGI health and authorized diagnostic paths with controlled history barriers."""
+"""Real ASGI health, public aggregate commands and protected history with barriers."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from tests.support.model_profiles import write_fake_profiles
 from tests.unit.test_admin_operator_access import operator_file
 
 import yuki.main as main
+from yuki.admin.control_resolution import ControlAccess
 from yuki.admin.models import AdminActor
 from yuki.admin_api.http import attach_admin_api
 from yuki.container import ApplicationContainer
@@ -32,6 +33,8 @@ from yuki.persistence.models import (
     MemorySelfReflectionRunModel,
     MemorySelfReflectionStateModel,
 )
+from yuki.services.commands.family import CommandRefused
+from yuki.services.commands.results import Caller
 
 HEALTH_TOKEN = "synthetic-health-operator-" + "x" * 48
 
@@ -228,13 +231,32 @@ async def test_public_health_does_not_wait_for_authorized_history_detail(
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=http_app), base_url="http://local-health-test"
         ) as client:
-            with pytest.raises(PermissionError):
-                await app.memory_admin.self_reflection_health(ordinary)
-            with pytest.raises(PermissionError):
-                await app.memory_admin.consistency_health(ordinary)
+            # The public command reports aggregates. A particular run still needs a
+            # superuser, including when a stale actor flag says otherwise.
+            commands = app.command_service.management.commands
+            principal = await ControlAccess(database).principal_for_person(ordinary.person_id)
+            member = Caller(ordinary, principal, prefix="/ai admin ")
+            report = await commands.answer("memory doctor", member)
+            assert "Memory V2" in report and "今日请求 1/2" in report
+            embedding = await commands.answer("memory embedding status", member)
+            assert "覆盖" in embedding and "等待" in embedding
+            assert not any(
+                marker in report or marker in embedding
+                for marker in ("synthetic local", "synthetic-health-", "1001", "2001", HEALTH_TOKEN)
+            )
+            with pytest.raises(CommandRefused, match="超级管理员"):
+                await commands.answer("memory embedding doctor", member)
+            with pytest.raises(CommandRefused, match="超级管理员"):
+                await commands.answer("memory self-reflection status", member)
+            with pytest.raises(PermissionError, match="超级管理员"):
+                await app.memory_admin.self_reflection_status(ordinary, None)
+            member_reflection = await app.memory_admin.self_reflection_health(ordinary)
+            member_audit = await app.memory_admin.consistency_health(ordinary)
             detailed_reflection = await app.memory_admin.self_reflection_health(root)
             detailed_audit = await app.memory_admin.consistency_health(root)
+            assert member_audit == detailed_audit
             assert detailed_reflection is not None and detailed_reflection["calls_today"] == 1
+            assert member_reflection["calls_today"] == detailed_reflection["calls_today"]
             assert detailed_reflection["enabled"] is enabled
             assert any(
                 item["attempt_kind"] == "initial"
@@ -302,14 +324,18 @@ async def test_public_health_does_not_wait_for_authorized_history_detail(
             latency_evidence.update(
                 boundary=(
                     "actual ASGI /healthz and /livez, real ApplicationContainer, SQLite, "
-                    "reflection worker and authorized MemoryAdmin; fake model profile"
+                    "reflection worker, aggregate commands, protected reports, fake model profile"
                 ),
                 target=target,
                 reflection_enabled=enabled,
                 public_completed_before_release=public_finished_before_release,
                 public_entered_detail=public_entered.is_set(),
                 admin_entered_and_waited=True,
-                unauthorized_detail_denied=True,
+                member_doctor=report,
+                member_embedding_status=embedding,
+                member_calls_today=member_reflection["calls_today"],
+                member_active_contested_count=member_audit.active_contested_count,
+                member_run_report_denied=True,
                 authorized_calls_today=detailed_reflection["calls_today"],
                 authorized_active_contested_count=detailed_audit.active_contested_count,
                 authorized_superseded_without_chain_count=(
