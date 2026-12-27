@@ -26,14 +26,14 @@ When it finishes, Yuki Desktop connects by itself and you can start talking.
 The server needs Docker with the Compose plugin only (Linux containers, amd64 or arm64).
 
 ```sh
-curl -fsSLO https://github.com/YuanYeYouTao/Yuki/releases/download/v4.2.0/install.sh
+curl -fsSLO https://github.com/YuanYeYouTao/Yuki/releases/download/v4.2.1/install.sh
 sh install.sh
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
-Invoke-WebRequest https://github.com/YuanYeYouTao/Yuki/releases/download/v4.2.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://github.com/YuanYeYouTao/Yuki/releases/download/v4.2.1/install.ps1 -OutFile install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
@@ -80,7 +80,7 @@ Copy the [installation prompt](install-with-ai.en.md) into an AI assistant that 
 
 ## Upgrade
 
-Before upgrading from 4.1.0, back up your deployment and read the [4.2 upgrade guide](upgrade-4.2.0.en.md), then run the 4.2.0 installer in the existing directory. Coming from 4.0.2, also read the [4.1 upgrade guide](upgrade-4.1.0.en.md) for platform settings and the device protocol. For 3.9.0 or older, start with the [4.0 upgrade guide](upgrade-4.0.2.en.md).
+To upgrade from 4.2.0, follow the [4.2.1 upgrade guide](upgrade-4.2.1.en.md) to back up your deployment and review plugin permissions and file sharing. Run the 4.2.1 installer in the existing directory. From 4.1.0, also read the [4.2.0 upgrade guide](upgrade-4.2.0.en.md). Coming from 4.0.2, also read the [4.1 upgrade guide](upgrade-4.1.0.en.md) for platform settings and the device protocol. For 3.9.0 or older, start with the [4.0 upgrade guide](upgrade-4.0.2.en.md).
 
 ### Profiles created by older installers
 

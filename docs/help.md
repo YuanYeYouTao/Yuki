@@ -4,11 +4,11 @@
 
 当前源码 Alembic head 为 `0186`，Plugin API 为 `10.0`。
 人物、账号、空间与会话的关系见[当前架构](architecture/canonical-runtime.md)，
-版本迁移见 [4.2 升级指南](upgrade-4.2.0.md)。
+版本迁移见 [4.2.1 升级指南](upgrade-4.2.1.md)。
 
 ## 安装与启动
 
-用 [4.2.0 Release](https://github.com/YuanYeYouTao/Yuki/releases/tag/v4.2.0) 的 `install.sh`（Windows 为 `install.ps1`）安装：宿主只需 Docker 与 Compose，安装器配置角色和模型、选沙箱档位并启动全部服务，见[安装说明](install.md)。在原目录重新运行即升级；从 3.9 迁移见 [4.0 指南](upgrade-4.0.2.md)。
+用 [4.2.1 Release](https://github.com/YuanYeYouTao/Yuki/releases/tag/v4.2.1) 的 `install.sh`（Windows 为 `install.ps1`）安装：宿主只需 Docker 与 Compose，安装器配置角色和模型、选沙箱档位并启动全部服务，见[安装说明](install.md)。在原目录重新运行即升级；从 3.9 迁移见 [4.0 指南](upgrade-4.0.2.md)。
 
 源码开发先安装 Python 3.12、uv 和 C 编译器，Python 的 SQLite 须支持扩展加载；平台要求见 [README](../README.md#参与开发)。
 
@@ -67,14 +67,16 @@ API Base URL、模型与任务路由，通过 `yuki admin model apply` 保存。
 新增密钥使用 `yuki admin model secret set`，密钥进入服务器私有文件，不回显。
 连接配置与命令见[管理 API](architecture/admin-api.md)。
 
-超级管理员可用 `/ai admin model provider` 查看预设并在私聊创建连接，已有连接可以直接添加型号、调节思考程度或指定画图和改图模型。用 `/ai admin help model` 查看命令，例子见[模型手册](../src/yuki/handbook/pages/models.md)。
+超级管理员可以直接私聊说明要换哪些用途，例如“把自省和夜间整理的主用换到 night，保留备用，聊天不动”。新连接可在同一任务里补充地址、协议、型号和密钥。普通私聊正文会进入模型和历史，需要隐藏原值时请用私聊 `/ai secret` 专用命令，保存后撤回平台原消息。
+
+用 `/ai admin model inventory` 核对已保存和运行中的配置、缺失能力及重启要求。用 `/ai admin model provider` 查预设，已有连接可以添加型号、调节思考程度或指定画图和改图模型。用 `/ai admin help model` 查看命令，例子见[模型手册](../src/yuki/handbook/pages/models.md)。
 
 用 ChatGPT 订阅代替 API Key 见[手册的 ChatGPT 订阅](../src/yuki/handbook/pages/chatgpt-plan.md)。登录后在私聊用 `/ai admin model provider plan subscription <型号> <账户>` 配置首个模型，
 字段见[ChatGPT 订阅连接](architecture/model-providers.md#chatgpt-订阅连接)。
 
-画图不用另外配置：已有的 key 属于 OpenAI、Gemini、通义千问、智谱、火山方舟、MiniMax、OpenRouter、硅基流动或 xAI 时就能画，
-所有能和 Yuki 说话的人都可以用，按张向那家供应商付费。想指定模型或备用供应商，用 `/ai admin model route image_generation <配置名> [备用配置名…]`，
-Azure 必须这样写；ChatGPT 订阅不能画图。见[画图](architecture/drawing.md)。
+画图可以复用参与自动选择的 API 连接。用 `/ai admin model image` 查看当前选择和备用，实际能否出图取决于接口、型号和密钥权限。单独添加供应商会保留原来的画图选择。
+所有能和 Yuki 聊天的人都可以用，费用以供应商账单为准。指定模型或备用供应商时，用 `/ai admin model route image_generation <配置名> [备用配置名…]`。
+Azure 需要显式指定，只有 ChatGPT 订阅无法画图。见[画图](architecture/drawing.md)。
 
 语义观察不是聊天模型。`yuki admin model show` 会列出 `jev`、`tencent_jev`、`aliyun_decision` 和 `custom`。用 `yuki admin model semantic use` 选定一条连接；需要新钥匙时加 `--from-env`，连接和钥匙同一次保存。没有语义段时仍使用 `SEMANTIC_PARTICIPATION_API_KEY` 和 `SEMANTIC_PARTICIPATION_MODEL`。省略该段的模型保存会留下原段，提交空段才回到这两个环境变量。模型名和地址按所填的保存，程序不另设版本。保存不请求供应商。
 
@@ -131,7 +133,7 @@ compact 检查点、raw history、本轮资料、Prompt compiler、工具合同�
 
 源码升级到 `0186` 后，未开启语义参与的群不再产生自主提议。开放群的普通接话、明确呼叫、已有任务和定时 SELF 按原设置处理。原选择、历史回执与回退边界见[语义参与迁移](architecture/semantic-participation.md#迁移与验收边界)。
 
-4.2.0 发布时的 Alembic head 为 `0181`。检出源码的版本见[架构索引](architecture/README.md#版本与升级)。从 4.1.0 的 `0174` 升级共 7 步，设备协议仍为 5，详见 [4.2 升级指南](upgrade-4.2.0.md)。从 4.0.2 升级还要更新本机连接器和平台配置，见 [4.1 升级指南](upgrade-4.1.0.md)。
+从 4.2.0 到 4.2.1，数据库从 `0181` 经 5 步迁移到 `0186`，设备协议仍为 5。独立插件需要适配 [Plugin API 10.0](plugin-development/api-10.0-migration.md) 并重新批准。检出源码的版本见[架构索引](architecture/README.md#版本与升级)。从 4.1.0 升级请先读 [4.2.0 升级指南](upgrade-4.2.0.md)。从 4.0.2 升级还要更新本机连接器和平台配置，见 [4.1 升级指南](upgrade-4.1.0.md)。
 
 历史 `0048` bridge 仍按数据库真实来源处理，不能通过手工 stamp 跳过。`0097` 退役 Genie 表前需保全原 Work、发送回执及被引用音频；这些材料不是可随意删除的缓存。
 
@@ -145,7 +147,7 @@ compact 检查点、raw history、本轮资料、Prompt compiler、工具合同�
 
 `0097` 与 `0102` 明确拒绝丢失事实的 downgrade，优先向前修补。换回旧镜像不会恢复已删事实；恢复历史
 快照也不能覆盖升级后新消息、文件和回执。不要手工 stamp revision 或只恢复主 DB。
-备份、切换和核对步骤见 [4.2 升级指南](upgrade-4.2.0.md)。
+备份、切换和核对步骤见 [4.2.1 升级指南](upgrade-4.2.1.md)。
 
 ## 故障排查
 
@@ -192,4 +194,4 @@ historical 0048 bridge。pre-3.8 数据库不能通过关闭检查强行启动�
 
 ## 发布与版本
 
-当前版本见 [4.2.0 说明](releases/v4.2.0.md)。正式发布流程见 [版本化 Docker Release](operations/versioned-docker-release.md)：tag 流水线核对版本身份及 main 祖先关系，构建后验证镜像、部署包与 release smoke；PR 的 Quality 检查验证源码与测试。
+当前版本见 [4.2.1 说明](releases/v4.2.1.md)。正式发布流程见 [版本化 Docker Release](operations/versioned-docker-release.md)：tag 流水线核对版本身份及 main 祖先关系，构建后验证镜像、部署包与 release smoke；PR 的 Quality 检查验证源码与测试。

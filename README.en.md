@@ -1,4 +1,4 @@
-<!-- release-baseline: version=4.2.0 schema=0181 -->
+<!-- release-baseline: version=4.2.1 schema=0186 -->
 
 [中文](README.md) · English
 
@@ -11,13 +11,13 @@
 <p><b>A superagent that gets work done, and a real colleague and friend</b></p>
 
 <p>
-  <a href="https://github.com/YuanYeYouTao/Yuki/releases/tag/v4.2.0"><img src="https://img.shields.io/badge/Stable-4.2.0-blue" alt="Yuki 4.2.0 stable"></a>
+  <a href="https://github.com/YuanYeYouTao/Yuki/releases/tag/v4.2.1"><img src="https://img.shields.io/badge/Stable-4.2.1-blue" alt="Yuki 4.2.1 stable"></a>
   <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12">
   <a href="https://github.com/YuanYeYouTao/Yuki/actions/workflows/quality.yml"><img src="https://github.com/YuanYeYouTao/Yuki/actions/workflows/quality.yml/badge.svg" alt="Quality"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue" alt="AGPL-3.0-only License"></a>
 </p>
 
-[Install](#install) · [Desktop client](https://github.com/Institute-of-Agent-Life/Yuki-Desktop) · [Help (Chinese)](docs/help.md) · [What's new in 4.2.0](docs/releases/v4.2.0.en.md)
+[Install](#install) · [Desktop client](https://github.com/Institute-of-Agent-Life/Yuki-Desktop) · [Help (Chinese)](docs/help.md) · [What's new in 4.2.1](docs/releases/v4.2.1.en.md)
 
 </div>
 
@@ -104,7 +104,7 @@ Real numbers from my own Yuki, 23 July to 23 December 2026:
 | Keep her online around the clock on a server | Run the installer below, then connect Yuki Desktop with the pairing code it prints |
 
 ```sh
-curl -fsSLO https://github.com/YuanYeYouTao/Yuki/releases/download/v4.2.0/install.sh
+curl -fsSLO https://github.com/YuanYeYouTao/Yuki/releases/download/v4.2.1/install.sh
 sh install.sh
 ```
 

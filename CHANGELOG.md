@@ -1,6 +1,10 @@
 # 更新日志
 
-## 未发布
+## 4.2.1
+
+从 4.2.0 到本版的 [24 个 PR 与功能说明](docs/releases/v4.2.1.md) 涵盖私聊配置模型和密钥、画图与改图、技能和随包手册、电脑文件互传、任务续接与夜间记忆整理。数据库从 `0181` 升至 `0186`。升级前请按[升级指南](docs/upgrade-4.2.1.md)备份，核对文件共享权限，并为 Plugin API 10.0 准备兼容插件。
+
+The [4.2.1 release notes](docs/releases/v4.2.1.en.md) cover all 24 PRs since 4.2.0, including model setup in chat, drawing and editing, skills, the built-in handbook, file sharing, task recovery and nightly memory. See the [upgrade guide](docs/upgrade-4.2.1.en.md) for the migration from `0181` to `0186`, file permissions and Plugin API 10.0.
 
 ### 新功能 / New
 

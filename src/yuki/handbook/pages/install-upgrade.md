@@ -38,4 +38,4 @@ keywords: 安装, 部署, 升级, 更新, 新版本, 怎么装, 搭一个, 自�
 
 ## 相关
 
-详细步骤在 `docs/install.md` 和 `docs/upgrade-4.2.0.md`。重新配置：`yuki setup`。每一版改了什么，见[更新日志](changelog.md)。
+详细步骤在 `docs/install.md` 和 `docs/upgrade-4.2.1.md`。重新配置：`yuki setup`。每一版改了什么，见[更新日志](changelog.md)。

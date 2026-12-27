@@ -34,4 +34,4 @@ keywords: 备份, 迁移, 搬家, 换服务器, 数据在哪, 丢数据, 恢复�
 
 ## 相关
 
-升级时的完整步骤在 `docs/upgrade-4.2.0.md`，任务记录的备份说明在 `docs/operations/work-evidence-backup.md`。
+升级时的完整步骤在 `docs/upgrade-4.2.1.md`，任务记录的备份说明在 `docs/operations/work-evidence-backup.md`。

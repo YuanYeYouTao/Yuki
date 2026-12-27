@@ -26,14 +26,14 @@
 服务器只需要 Docker 和 Compose 插件（Linux 容器，amd64 或 arm64）。
 
 ```sh
-curl -fsSLO https://github.com/YuanYeYouTao/Yuki/releases/download/v4.2.0/install.sh
+curl -fsSLO https://github.com/YuanYeYouTao/Yuki/releases/download/v4.2.1/install.sh
 sh install.sh
 ```
 
 Windows 用 PowerShell：
 
 ```powershell
-Invoke-WebRequest https://github.com/YuanYeYouTao/Yuki/releases/download/v4.2.0/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://github.com/YuanYeYouTao/Yuki/releases/download/v4.2.1/install.ps1 -OutFile install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
@@ -84,7 +84,7 @@ sh install.sh --yes --profile lite --owner-name "你的名字" --answers model.j
 
 ## 升级
 
-从 4.1.0 升级前，请先备份并阅读 [4.2 升级指南](upgrade-4.2.0.md)，再用 4.2.0 安装器升级原目录。从 4.0.2 升级还要处理平台配置和设备协议，请先看 [4.1 升级指南](upgrade-4.1.0.md)。3.9.0 及更早的部署先按 [4.0 升级指南](upgrade-4.0.2.md)处理旧数据和宿主 Manager。
+从 4.2.0 升级请先按 [4.2.1 升级指南](upgrade-4.2.1.md) 备份，核对插件权限与电脑文件共享范围，再用 4.2.1 安装器升级原目录。从 4.1.0 升级请一并阅读 [4.2.0 升级指南](upgrade-4.2.0.md)。从 4.0.2 升级还要处理平台配置和设备协议，请先看 [4.1 升级指南](upgrade-4.1.0.md)。3.9.0 及更早的部署先按 [4.0 升级指南](upgrade-4.0.2.md)处理旧数据和宿主 Manager。
 
 ### 旧向导生成的模型配置
 

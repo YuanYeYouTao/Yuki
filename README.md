@@ -1,4 +1,4 @@
-<!-- release-baseline: version=4.2.0 schema=0181 -->
+<!-- release-baseline: version=4.2.1 schema=0186 -->
 
 中文（默认） · [English](README.en.md)
 
@@ -11,13 +11,13 @@
 <p><b>一个工作能力很强的 superagent，也是真实的同事和朋友</b></p>
 
 <p>
-  <a href="https://github.com/YuanYeYouTao/Yuki/releases/tag/v4.2.0"><img src="https://img.shields.io/badge/Stable-4.2.0-blue" alt="Yuki 4.2.0 stable"></a>
+  <a href="https://github.com/YuanYeYouTao/Yuki/releases/tag/v4.2.1"><img src="https://img.shields.io/badge/Stable-4.2.1-blue" alt="Yuki 4.2.1 stable"></a>
   <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12">
   <a href="https://github.com/YuanYeYouTao/Yuki/actions/workflows/quality.yml"><img src="https://github.com/YuanYeYouTao/Yuki/actions/workflows/quality.yml/badge.svg" alt="Quality"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue" alt="AGPL-3.0-only License"></a>
 </p>
 
-[安装](#安装) · [桌面客户端](https://github.com/Institute-of-Agent-Life/Yuki-Desktop) · [使用帮助](docs/help.md) · [4.2.0 更新说明](docs/releases/v4.2.0.md)
+[安装](#安装) · [桌面客户端](https://github.com/Institute-of-Agent-Life/Yuki-Desktop) · [使用帮助](docs/help.md) · [4.2.1 更新说明](docs/releases/v4.2.1.md)
 
 </div>
 
@@ -104,7 +104,7 @@ Gemini 会低一些，大概 75%。他们的缓存是官方尽力而为，不保
 | 放在服务器上 24 小时在线 | 运行下面的安装器，再用它给出的配对码连接 Yuki Desktop |
 
 ```sh
-curl -fsSLO https://github.com/YuanYeYouTao/Yuki/releases/download/v4.2.0/install.sh
+curl -fsSLO https://github.com/YuanYeYouTao/Yuki/releases/download/v4.2.1/install.sh
 sh install.sh
 ```
 
