@@ -242,9 +242,8 @@ Gemini 组装一次请求时转换一次基础历史，并在该 payload 内按�
 将工具回执接回原生名称、ID 和签名。索引不跨请求保存，不重新解释已付 continuation，
 不改变 opaque parts、回执顺序或模型实际收到的历史字节。
 
-`headers` 支持 OpenRouter 的站点标识、Anthropic beta 等非鉴权 Header；不能覆盖认证字段，
-不能放换行或把密钥写入 TOML。`api_key_env` 是密钥引用；可读取进程环境变量，或由管理 API
-将 operator 输入的 API Key 保存在模型文件同目录的私有 `model_profiles.secrets.json` 中。
+`headers` 支持 OpenRouter 的站点标识、Anthropic beta 等非鉴权 Header，不能覆盖认证字段，
+不能放换行或把密钥写入 TOML。`api_key_env` 是密钥引用，值来自进程环境变量或模型文件同目录的私有 `model_profiles.secrets.json`。
 显式 `api_key_env = ""` 表示该连接无需鉴权；Pool 允许调用，HTTP 不添加空 Bearer／原生 API Key Header。有声明的密钥环境变量仍必须提供真实值，缺失时在请求前报错。不按本机地址、Provider 名称或模型内容推断鉴权方式，也不填写伪造 Key。
 管理查询不会回传密钥，也不回传 `base_url_env/model_env/reasoning_effort_env` 解析出的值，只显示变量名；
 管理端草稿探测只用请求里原样给出的密钥；客户端不跨供应商或密钥来源共享。
@@ -266,6 +265,20 @@ OpenAI／兼容 Responses 的函数工具显式发送 `strict: false`，保留�
 等字段变成必填；模型因此填入的空字符串会改变真实目标选择。工具执行仍沿现有
 schema 校验与授权，不将空设备号改路由到沙箱；原生工具不添加函数专属字段。
 DeepSeek Responses 与其他协议保留各自的声明方式。
+
+### 按配置填写密钥
+
+超管本人在聊天平台私聊用 `/ai admin model keys` 查绑定状态，填值走[专用命令](control-plane-foundation.md)。保存沿用模型文件服务的 revision、私有密钥文件和生效方式，不在 TOML、回执或模型请求正文里写入原值。
+
+| 私聊命令 | 目标 |
+| --- | --- |
+| `/ai secret provider <新配置名> <供应商> <模型ID> <密钥>` | 按供应商预设建新的 API Profile，与密钥一同保存。保留已有路由。 |
+| `/ai secret model <配置名> <密钥>` | 已建的 API Profile，包括画图、记忆整理和自省使用的配置。订阅沿用账户登录。 |
+| `/ai secret connection <embedding\|vision\|asr\|search> <密钥>` | 已建的独立连接。search 只更新 Tavily 密钥，保留联网模式和搜索后端。 |
+| `/ai secret semantic <连接名> <密钥>` | 已建的语义接话连接，保留当前选择。 |
+| `/ai secret embedding <基础地址> <模型名> <维度> <密钥>` | 一次新建 OpenAI 兼容的记忆向量连接和凭据。已有 `[embedding]` 时保留原连接，换密钥用 `/ai secret connection embedding`。 |
+
+私聊命令只更新点名的配置，其他配置仍使用原来共享的密钥引用。多条路由指向同一 Profile 时共同使用更新后的凭据。管理员命令行按别名轮换密钥时，所有使用该别名的配置一起受影响。保存成功不代表已通过上游验证。
 
 ## ChatGPT 订阅连接
 

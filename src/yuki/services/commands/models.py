@@ -23,6 +23,7 @@ from yuki.services.commands.confirmation import Confirmable
 from yuki.services.commands.model_auxiliary import auxiliary, profile_search
 from yuki.services.commands.model_discovery import discover_models
 from yuki.services.commands.model_images import image_status
+from yuki.services.commands.model_secrets import key_status
 from yuki.services.commands.model_settings import describe, providers, setting
 from yuki.services.commands.results import Caller, changed, result_view
 
@@ -47,6 +48,10 @@ class ModelCommands:
     async def run(self, caller: Caller, action: str, argument: str) -> Any:
         if action in {"show", "list", "inspect", "options", "image", "plan", "stats"}:
             return await self._read(caller, action, argument)
+        if action == "keys":
+            if argument:
+                raise UsageProblem()
+            return key_status(await self._operations.files.read())
         if action in {"search", "connection", "semantic"}:
             return await auxiliary(self._operations, caller, action, argument)
         if action == "provider" and not argument:

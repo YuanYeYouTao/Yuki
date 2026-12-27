@@ -39,6 +39,8 @@ keywords: 画图, 画画, 画一张, 生图, 生成图片, P 图, 改图, 修图
 3. 用 `/ai admin model route image_generation paint` 选中它。要加备用，按顺序把备用配置名写在 paint 后面。
 4. 用 `/ai admin model edit paint model <新型号>` 改型号。用 `/ai admin model route image_generation auto` 清除指定顺序，恢复自动选择。
 
+想单独给画图模型换密钥，超级管理员本人私聊发 `/ai secret model paint <密钥>`。只改 paint，原来借用的配置不变。请及时撤回平台原消息，详见[模型密钥](models.md)。
+
 已保存的设置从下一次画图起生效。正在画的图继续用原来的选择。
 
 ## 怎么分别设置生图和改图模型、默认比例和格式

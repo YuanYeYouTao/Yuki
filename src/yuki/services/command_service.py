@@ -131,7 +131,11 @@ class CommandService:
             lookup=Lookup(runtime_config.registry),
         )
         # The model's one management tool runs exactly the commands typed as /ai admin.
-        self.secrets = SecretCommands(CommandSecrets(people.database, settings.model_profiles_file))
+        self.secrets = SecretCommands(
+            CommandSecrets(people.database, settings.model_profiles_file),
+            self._control,
+            admin_operations.model,
+        )
         self._admin.attach(SECRET, self.secrets.run)
         self.management = ManagementTool(self._admin, self._control)
 

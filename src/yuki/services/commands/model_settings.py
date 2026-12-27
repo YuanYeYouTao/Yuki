@@ -118,10 +118,25 @@ def _provider(parts: list[str]) -> ProfileEdit:
             plan = {k: v for k, v in plans[0].items() if k != "credit_rates"}
             plan["model"] = model
         return ProfileEdit(name, "provider", {**plan, "oauth_account": alias})
-    return _api_provider(parts)
+    return api_provider(parts)
 
 
-def _api_provider(parts: list[str]) -> ProfileEdit:
+def check_base_url(url: str) -> None:
+    try:
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError
+    except ValueError:
+        raise UsageProblem("请使用不含认证信息、查询参数或片段的 HTTP(S) 地址。") from None
+
+
+def api_provider(parts: list[str]) -> ProfileEdit:
     if not 3 <= len(parts) <= 5:
         raise UsageProblem()
     name, vendor, model, *options = parts
@@ -129,18 +144,7 @@ def _api_provider(parts: list[str]) -> ProfileEdit:
     if len(options) == 2:
         # A custom host never inherits credentials, headers or aliases from a preset.
         url = options[1]
-        try:
-            parsed = urlsplit(url)
-            if (
-                parsed.scheme not in {"http", "https"}
-                or not parsed.hostname
-                or parsed.username is not None
-                or parsed.query
-                or parsed.fragment
-            ):
-                raise ValueError
-        except ValueError:
-            raise UsageProblem("请使用不含认证信息、查询参数或片段的 HTTP(S) 地址。") from None
+        check_base_url(url)
         alias = ""
         if vendor == "custom":
             vendor = "openai_compatible"

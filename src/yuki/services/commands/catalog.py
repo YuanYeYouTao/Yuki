@@ -104,6 +104,12 @@ MODEL = Family(
         Command("show", "主模型、各用途、备用顺序和思考设置", who="everyone"),
         Command("list", "已有配置、协议、思考开关和档位", who="everyone"),
         Command(
+            "keys",
+            "查密钥状态和私聊填写方法",
+            private=True,
+            details="只查绑定状态。只让本人用 /ai secret 私聊写入，不把值传给模型或工具。",
+        ),
+        Command(
             "inspect",
             "查看运行中配置的参数和协议选项",
             "<配置名>",
@@ -218,7 +224,7 @@ MODEL = Family(
             "fast main new-model",
             "沿用连接和参数，不改当前用途。用 model test 试连或 model use 切换。"
             "末尾加 image_generation 建专用画图配置，再用 model route image_generation <配置名>。"
-            "用 model provider 新增服务商，密钥在桌面端配置。",
+            "用 model provider 新增服务商，model keys 查看私聊填密钥的方法。",
             changes=True,
         ),
         Command(

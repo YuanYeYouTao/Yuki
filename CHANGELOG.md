@@ -4,6 +4,8 @@
 
 ### 新功能 / New
 
+- 超级管理员可以私聊用 `/ai admin model keys` 查看密钥配置状态，用 `/ai secret` 单独更新模型、记忆向量、识图、语音转写、Tavily 搜索和语义接话的密钥。新接入 OpenAI 兼容的记忆向量服务时，一条命令就能填好地址、模型、维度和密钥。密钥不会交给模型，保存后请撤回平台原消息。
+- Superusers can check key status with `/ai admin model keys` and use `/ai secret` in private chat to update a single model, memory embedding, vision, transcription, Tavily search or semantic participation connection. One command sets up a new OpenAI-compatible embedding service with its base URL, model, dimensions and key. Keys stay out of model prompts. Recall the original message on the chat platform after saving.
 - 可以直接问 Yuki 现在用哪个模型、哪天花了多少、刚才慢在哪，也能让她修改有权限的设置。通过聊天切换主模型时，先带着实际工具试用，成功才保存。删除人物、转移账号、授予管理员等操作要另发消息确认。
 - Ask Yuki which model she uses, how much she spent or where a turn took time. She can change settings within your permissions. Before saving a new main model, she tests it with the actual tools. Deleting a person, transferring accounts and granting administrator access require a separate confirmation.
 - 超级管理员可以在聊天里查看或恢复单个模型参数、调整协议与能力、联网、语义接话和独立连接。私聊可创建供应商配置、换订阅账户、调整本地计费周和费率。画图和改图可以分别指定型号并记住比例和格式。

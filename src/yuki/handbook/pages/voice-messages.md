@@ -28,6 +28,7 @@ keywords: 语音转写协议, 独立语音连接, 语音配置重启, model conn
 
 超级管理员用 `/ai admin model connection add asr main <模型ID>` 沿用已有 API 配置 main 的地址和密钥。用 `/ai admin model connection edit asr model <模型ID>` 换型号。
 
+- 单独给语音转写换密钥，超级管理员本人私聊发 `/ai secret connection asr <密钥>`，请及时撤回平台原消息。重启后生效。
 - `/ai admin model connection edit asr protocol audio_transcriptions` 选择音频转写接口。用 `/ai admin model connection edit asr protocol chat_completions` 选聊天音频接口。其他选项有 deepseek、minimax、xai、gemini，按服务商要求填写。
 - `/ai admin model connection disable asr` 停用，改成 enable 再开。用 `/ai admin model connection delete asr` 移除独立连接，保留密钥并恢复原语音设置。
 - `/ai admin model connection show` 查看已保存的设置。独立连接的开关、型号和协议优先于对应的全局设置，重启后生效。
