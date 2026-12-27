@@ -168,7 +168,7 @@ def api_provider(parts: list[str]) -> ProfileEdit:
             preset.default_base_url,
             preset.api_key_env_suggestion,
         )
-    profile = dict(
+    profile: dict[str, Any] = dict(
         provider=vendor,
         protocol=protocol,
         model=model,
@@ -178,7 +178,9 @@ def api_provider(parts: list[str]) -> ProfileEdit:
         max_retries=2,
         default_temperature=0.7,
         default_max_output_tokens=8192,
-        capabilities=["tools", "structured_output"],
+        capabilities=[],
+        image_auto=False,
+        structured_output_mode="text_json",
     )
     return ProfileEdit(name, "provider", profile)
 

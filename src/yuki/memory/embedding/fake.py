@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 
+from yuki.config import DEFAULT_EMBEDDING_MAX_CHARACTERS
 from yuki.memory.embedding.models import (
     EmbeddingBatchResult,
     EmbeddingProviderCapabilities,
@@ -18,6 +19,8 @@ class FakeEmbeddingProvider:
         self,
         *,
         dimensions: int = 4,
+        document_template_version: int = 2,
+        max_characters: int = DEFAULT_EMBEDDING_MAX_CHARACTERS,
         vectors: dict[str, tuple[float, ...]] | None = None,
         error: Exception | None = None,
     ) -> None:
@@ -26,7 +29,8 @@ class FakeEmbeddingProvider:
             model_id="fake-embedding",
             dimensions=dimensions,
             output_type="dense",
-            document_template_version=1,
+            document_template_version=document_template_version,
+            max_characters=max_characters,
             endpoint_identity="local-test",
         )
         self._capabilities = EmbeddingProviderCapabilities(

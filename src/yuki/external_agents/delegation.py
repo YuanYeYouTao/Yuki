@@ -1207,7 +1207,9 @@ async def release_answer(reader: AsyncSession, row: AgentOperationModel) -> bool
     return release is not None and release.id == json.loads(row.source_json)["release_operation_id"]
 
 
-async def waiting_on_parent(reader: AsyncSession, work_id: str) -> list[dict[str, Any]]:
+async def waiting_on_parent(
+    reader: AsyncSession, work_id: str, *, parent_id: str | None = None
+) -> list[dict[str, Any]]:
     """Requests a live delegation record is waiting on its parent to answer (or deny).
 
     Read from facts (events and answers), never from whether a card was consumed. An
@@ -1224,7 +1226,10 @@ async def waiting_on_parent(reader: AsyncSession, work_id: str) -> list[dict[str
         executor = await executor_of(reader, record)
     if executor is None or executor["relationship"] == "observe":
         return []
-    state = await reader.scalar(select(work.c.state).where(work.c.id == work_id))
+    query = select(work.c.state).where(work.c.id == work_id)
+    if parent_id is not None:
+        query = query.where(work.c.parent_work_id == parent_id)
+    state = await reader.scalar(query)
     if state is None or state in TERMINAL:
         return []
     return [

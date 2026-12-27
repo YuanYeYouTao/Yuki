@@ -190,6 +190,7 @@ def _serialized_profile(profile: ModelProfile) -> dict[str, Any]:
         "connect_timeout_seconds",
         "credit_rates",
         # Image requests are independent of a chat continuation on the same profile.
+        "image_auto",
         "image_edit_model",
         "image_aspect",
         "image_format",

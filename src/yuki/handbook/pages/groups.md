@@ -27,9 +27,9 @@ keywords: 群, 启用群, 拉进群, 新群没反应, 禁言, 让她闭嘴, 关�
 
 ## 只改这个群的设置
 
-很多设置能只对一个群生效，在命令后面加“group current”。例如让她在这个群少插话：
+很多设置能只对一个群生效，在命令后面加“group current”。例如关闭这个群的自动接话：
 
-`/ai admin config set conversation.autonomous_enabled false group current`
+`/ai admin config set conversation.auto_reply_enabled false group current`
 
 ## 限制
 

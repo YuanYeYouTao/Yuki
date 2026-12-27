@@ -1,6 +1,6 @@
 # Plugin API 2.0 历史迁移
 
-> 本页保留该版本的历史变更；当前开发和部署使用 [Plugin API 9.0](api-9.0-migration.md)。
+> 本页保留该版本的历史变更；当前开发和部署使用 [Plugin API 10.0](api-10.0-migration.md)。
 > 本页记录当时从 1.x 迁移到 2.0 的变更，不代表当前 Host 的兼容策略。当前 Host
 
 Plugin API `2.0` 是破坏性升级。Host 在导入插件代码前校验 `plugin_api` 主版本；声明 `1.0` 或 `1.1` 的插件会被拒绝，不会半加载。
@@ -40,7 +40,7 @@ yuki_requires = ">=3.5.3,<4.0"
 
 ## AdmissionSignal
 
-群自主插话评分可以接收有界加分/减分；私聊、@、回复机器人仍由 Host 直接准入，插件不能 veto。信号不能改权限、不能改工具排序、不能驱动发送。完整规则见 [AdmissionSignal](admission-signals.md)。
+群自主插话评分可以接收有界加分/减分；私聊、@、回复机器人仍由 Host 直接准入，插件不能 veto。信号不能改权限、不能改工具排序、不能驱动发送。此接口已在 [Plugin API 10.0](api-10.0-migration.md) 移除。
 
 ## 工具元数据
 

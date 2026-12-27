@@ -22,7 +22,6 @@ from yuki.persistence.database import Database
 from yuki.persistence.models import (
     MemoryEmbeddingJobModel,
     MemoryEmbeddingModel,
-    MemoryEmbeddingProfileModel,
     MemoryFactModel,
 )
 from yuki.persistence.unit_of_work import next_updated_at
@@ -134,7 +133,6 @@ class MemoryEmbeddingJobRepository:
         rows: tuple[Row[Any], ...],
         *,
         force: bool = False,
-        only_if_latest_profile: bool = False,
         actor_person_id: str | None = None,
     ) -> int:
         candidates = []
@@ -179,14 +177,6 @@ class MemoryEmbeddingJobRepository:
                         )
                     ),
                 ]
-                if only_if_latest_profile:
-                    conditions.append(
-                        ~exists(
-                            select(MemoryEmbeddingProfileModel.id).where(
-                                MemoryEmbeddingProfileModel.id > self.profile.id
-                            )
-                        )
-                    )
                 statement = insert(MemoryEmbeddingJobModel).from_select(
                     list(values),
                     select(*(literal(value) for value in values.values())).where(*conditions),
@@ -224,14 +214,11 @@ class MemoryEmbeddingJobRepository:
         fact_ids: tuple[int, ...],
         *,
         force: bool = False,
-        only_if_latest_profile: bool = False,
     ) -> int:
         created = 0
         for offset in range(0, len(fact_ids), 128):
             rows = await self._prepare_page(ids=fact_ids[offset : offset + 128])
-            created += await self._enqueue_prepared(
-                rows, force=force, only_if_latest_profile=only_if_latest_profile
-            )
+            created += await self._enqueue_prepared(rows, force=force)
         return created
 
     async def reconcile(self, *, force: bool = False, actor_person_id: str | None = None) -> int:

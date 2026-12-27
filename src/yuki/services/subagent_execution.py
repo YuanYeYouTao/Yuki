@@ -96,6 +96,7 @@ class SubagentExecution:
             .join(work, work.c.id == func.json_extract(task.source_json, "$.work_id"))
             .where(
                 task.status == "waiting",
+                func.json_extract(task.progress_json, "$.cleanup").is_(None),
                 or_(
                     work.c.state.in_(("failed", "cancelled")),
                     and_(work.c.state == "completed", close),

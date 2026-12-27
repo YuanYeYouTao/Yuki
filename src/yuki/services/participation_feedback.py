@@ -262,7 +262,7 @@ async def sync_scope_effects(  # noqa: C901, PLR0912
     rows: list[SocialOperationModel] | None = None,
     apply_committed: bool = True,
 ) -> None:
-    """Call once per active scope/tick, including legacy-only scopes, before rate integration."""
+    """Project confirmed effects into the active scope before rate integration."""
     if rows is None:
         rows = await scope_social_rows(database, item.scene.conversation_id)
     current = [

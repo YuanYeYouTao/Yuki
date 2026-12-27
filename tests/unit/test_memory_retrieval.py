@@ -268,8 +268,8 @@ async def test_short_query_and_unsafe_symbols_stay_inside_subject(database: Data
     short = await retriever.retrieve(_query("杭州"[:2], _target("1001")))
     assert [hit.fact.id for hit in short.hits] == [expected.id]
     safe = lexical_terms('杭州" OR * (秘密) NEAR', term_limit=4)
-    assert "*" not in safe.fts_expression
-    assert "(" not in safe.fts_expression
+    assert all("*" not in expression for expression in safe.fts_expressions)
+    assert all("(" not in expression for expression in safe.fts_expressions)
     assert len(safe.index_terms) <= 4 and len(safe.scan_terms) <= 4
 
 

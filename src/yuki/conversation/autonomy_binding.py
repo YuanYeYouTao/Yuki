@@ -13,7 +13,7 @@ from typing import Literal
 
 class AutonomyOwner(StrEnum):
     OFF = "off"
-    LEGACY = "legacy"
+    LEGACY = "legacy"  # Historical accepted runs only.
     SEMANTIC = "semantic"
     # The explicit-cadence wake; it has no group controller or binding row.
     TIMER = "timer"
@@ -73,13 +73,7 @@ class AutonomyBinding:
         external_enabled: bool,
     ) -> AutonomyBinding:
         """Explicit policy selects the proposer; observer health never changes ownership."""
-        owner = (
-            AutonomyOwner.OFF
-            if not master_enabled
-            else AutonomyOwner.SEMANTIC
-            if external_enabled
-            else AutonomyOwner.LEGACY
-        )
+        owner = AutonomyOwner.SEMANTIC if master_enabled and external_enabled else AutonomyOwner.OFF
         changed = (
             master_enabled != self.master_enabled
             or external_enabled != self.external_enabled

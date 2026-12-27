@@ -64,7 +64,7 @@ python scripts/verify_resident_check.py --database <sqlite-file> --check check.j
 ```
 
 - 挑选沿用 `memory_dream` 模型路由。[挑选流程](../../src/yuki/memory/resident_selection.py)为需要模型判断的每个主人发起一次结构化调用。
-  与 Dream 簇处理相同，输出未通过结构校验（如画像条目超过 40 字）时带校验错误重试一次，两次请求都计入调用次数，
+  与 Dream 簇处理相同，输出未通过结构校验（如条目缺少来源编号）时带校验错误重试一次，两次请求都计入调用次数，
   每次运行共享 `MEMORY_RESIDENT_MAX_SELECTIONS_PER_RUN` 个名额（默认 24）。先按已看水位与群 ID 处理群核心集，再让需要[经历比较](../architecture/memory-v2.md#经历目录)的受众占用名额，剩余名额按上次尝试时间等顺序用于[人物画像](../architecture/memory-v2.md#人物画像)。
   没轮到的留到下次。调用次数单独计数写进 `memory_resident_selection_finished` 日志（同时记名单窗口、
   更新名单的群数、程序清理版本数、到期与作废画像数及按 code 的作废计数、推迟的画像），不占 Dream 簇的
@@ -89,7 +89,7 @@ python scripts/verify_resident_check.py --database <sqlite-file> --check check.j
 ```bash
 yuki memory episodes render <会话>              # 已发布的目录、各部分 fact ID 与 through
 yuki memory episodes show <会话> [--content]    # 长期印象：编号、经历日期、进入时间、来源；锁定与修订号
-yuki memory episodes set <会话> --facts 1203,4012   # 改写长期印象并锁定（source=owner），至多 10 条
+yuki memory episodes set <会话> --facts 1203,4012   # 改写长期印象并锁定（source=owner），显示前 10 条
 yuki memory episodes lock <会话>                # 不调模型，离开者直接归档，窗口照常前进
 yuki memory episodes unlock <会话>              # 交还 Dream 比较
 yuki memory episodes generate --all --out plan.json   # 从历史生成目录计划，暂不修改目录
@@ -118,7 +118,7 @@ python scripts/verify_episode_check.py --database <sqlite-file> --check episodes
 - 连续作废（日志 `memory_episode_memorable_rejected` 的 `code`）时先 `lock` 解卡（不调模型、离开者直接归档），
   查明后 `unlock`。不加自动降级。
 - `render`、`show --content`、`--dry-run` 与计划文件含记忆派生内容，只在部署环境内查看，不贴进仓库或 issue。
-- `backfill-titles`：Dream recompose 产生的经历直接取 focus，不调模型；其余按 fact ID 升序、按
+- `backfill-titles`：Dream recompose 有非空 focus 的经历按原输出位置直接取标题。其余按 fact ID 升序、按
   `MEMORY_DREAM_MAX_INPUT_CHARACTERS` 分批走 `memory_dream` 模型路由，模型只能引用本批别名。修改 `title` 时以 `prompt_before_title` 保留发布前的标题，
   不改 `updated_at` 与正文，所以不会把这些事实重新排进 Dream。`--dry-run` 也会真实调用模型。
 - `check` 只对全部会话各渲染两次，输出列出的 fact ID 和不稳定的会话；可见范围的独立复核在
@@ -154,14 +154,13 @@ yuki memory profile status
   （装配方式同 `resident select`）。`--displayed` 取最近一次已收尾 Dream 运行的窗口（上一次已收尾运行的
   `started_at` 至该次 `started_at`；只有一次时取其前 24 小时）里的维护集合：各群名单（所有者固定的群用固定名单，
   窗口内没人发言的群沿用已存名单）与窗口内私聊过的人都生成公共画像，私聊过的人另生成私人画像，同一人公共在前。
-  `--person` 省略 `--audience` 时两份都生成。可用事实为空的画像不调用，列在 `skipped`；输出违反 §8.4 的
-  （未知别名、引用 `ref_N`、超长、空正文等）整份作废，列在 `rejected`，退出码 1。
+  `--person` 省略 `--audience` 时两份都生成。可用事实为空的画像不调用，列在 `skipped`；无可用结果的错误输出列在 `rejected`，退出码 1。部分结果只补充有依据的内容。
 - 计划文件每份画像记录 `base_version`（生成时的当前版本号）、`signature`（可用事实签名）、`reason`、
-  `generated` 与 `entries`、`generated_topics` 与 `topics`（可查话题，至多 4 个、每个至多 8 字）；所有者直接改
+  `generated` 与 `entries`、`generated_topics` 与 `topics`（可查话题）与 `complete`（是否完整）；所有者直接改
   `entries` / `topics`（或删掉整份）后再 `apply`。计划含正文派生内容，只在部署环境内
   查看与编辑，不贴进仓库或 issue。
 - `apply` 逐份校验：当前版本号变了拒绝 `version_changed`，可用事实签名变了拒绝 `signature_changed`，结构或
-  编号校验不过拒绝（列出失效编号）；其余照常写入，一份被拒不影响其他份。写入是 `source=owner` 的新版本并记下签名；
+  编号校验不过拒绝（列出失效编号）；其余照常写入，一份被拒不影响其他份。写入是 `source=owner` 的新版本，完整提案才记下已处理签名；
   `entries` 与 `generated`（或 `topics` 与 `generated_topics`）不同的那份自动锁定，相同的不改锁定状态；与当前条目相同的不加版本。有拒绝时退出码 1，
   重新 `generate` 后再 `apply`。同一份计划再次应用时，上次写了新版本的那份拒绝 `version_changed`，与当前条目相同的那份仍是空操作。
 - `members --pin` 写所有者名单（`source=owner`，最多 5 人，按根去重），Dream 收尾不再重算该群；`--unpin`

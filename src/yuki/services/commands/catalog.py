@@ -107,26 +107,27 @@ MODEL = Family(
             "keys",
             "查密钥状态和私聊填写方法",
             private=True,
-            details="只查状态。超管私聊提供密钥后用 model onboard 接入。工具参数不填密钥。",
+            details="只查状态。超管私聊直接提供新值后用 model apply。工具参数不填密钥。",
         ),
         Command(
-            "onboard",
-            "接入本人私聊暂存的新模型密钥",
-            "[供应商或基础地址 [型号]] [--secondary] | cancel",
-            "siliconflow --secondary",
-            "不要填写密钥。只用本人指定的供应商。缺信息直接问本人，补充后再调用。"
-            "会真实试连。默认新增，--secondary 同时改可用非聊天用途，保留主聊天和备用。"
-            "cancel 清除暂存。提醒撤回含密钥的消息。",
+            "inventory",
+            "私聊查看已存和运行中的模型、用途、主备、连接和本人输入编号",
             private=True,
-            changes=True,
             message_only=True,
         ),
         Command(
-            "secondary",
-            "改用已有 API 配置处理非聊天用途",
-            "<配置名>",
-            "nightly",
-            "真实试连，保留聊天和备用。按结果说明更改、跳过和重启，不传密钥。",
+            "apply",
+            "按本人私聊指定的目的地新增模型、换密钥、修改指定用途",
+            "<JSON>",
+            '{"profiles":{"night":{"base_url":"https://host/api/v3/responses","protocol":"responses","model":"example","key":{"line":2},"structured_output_mode":"text_json"}},"routes":{"memory_dream":"night"}}',
+            "先查 model inventory。profiles 以配置名为键，"
+            "新增需明确 protocol、model 与 base_url 或 preset，"
+            "只声明已知 capabilities。已有配置可单换 key。key 只引用本人原文，event 默认原委托，"
+            "可指定本工作补充事件号，line 从 1 开始，after 和 before 可选取行内两侧的原文。"
+            "地址在补充时用 destination_event。connections 以独立连接名为键。"
+            "routes 只改指定主用，fallbacks 指定完整备用数组，互不清空。"
+            "聊天切换仍用 use 和 fallback。"
+            "不试连，不传密钥原值。缺信息时问本人并在原工作等补充。",
             private=True,
             changes=True,
             message_only=True,
@@ -314,7 +315,13 @@ MODEL = Family(
             changes=True,
         ),
         Command("rollback", "撤回上一次切换，不请求模型", changes=True),
-        Command("test", "带工具真实请求一次，不改任何东西", "<模型配置名>", "deepseek_flash"),
+        Command(
+            "test",
+            "带工具真实请求一次，可能收费，不改配置",
+            "<模型配置名>",
+            "deepseek_flash",
+            message_only=True,
+        ),
     ),
     ("模型", "换模型", "主模型", "兜底", "备用", "思考程度", "推理强度", "LLM"),
 )

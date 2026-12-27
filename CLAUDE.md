@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-项目级硬约束在 AGENTS.md（删除优先、禁止防御性编程、身份/授权/回执规则、测试方式），必须遵守：
+项目级硬约束在 AGENTS.md（删除优先、禁止防御性编程、无必要禁止硬编码和正则、身份/授权/回执规则、测试方式），必须遵守：
 
 @AGENTS.md
 

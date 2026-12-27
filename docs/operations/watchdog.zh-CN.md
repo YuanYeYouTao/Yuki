@@ -59,15 +59,15 @@ SELECT id, person_id, state, reason, attempts, datetime(started, 'unixepoch')
 
 ## 回合状态
 
-只有 `send` 真正发出才算告知。通知回合运行资料末尾的 `reply_hint` 和本轮指令都要求用 `send` 告诉对方；模型只写最终正文时对方收不到，记 `no_delivery`。
+每次 `send` 依原计划和各段回执单独结算，明细在 `proactive_turns.result_json` 的 `deliveries`。独立发送有一条完整送达即算告知，另一条的部分送达或失败仍保留。通知回合运行资料末尾的 `reply_hint` 和本轮指令都要求用 `send` 告诉对方；模型只写最终正文时对方收不到，记 `no_delivery`。
 
 | state | 含义 |
 |---|---|
 | pending | 等待送达：路由缺失／暂停、会话正忙或未到最小间隔（`reason` 说明） |
 | running | 正在运行；进程中止后启动时按 Social 回执结算 |
 | finished | 已结束；`reason=cleared_before_start` 表示问题在开口前已恢复，没有发消息；`recipient_not_superuser`、`recipient_disabled` 表示收件人已不符合条件，没有发消息 |
-| failed | 模型或网关失败，或回合结束却没有成功发送（`no_delivery`）；`attempts=1` 时会在一个检查周期后（且满足最小间隔）重试一次，`attempts=2` 后等下一批新问题一起说 |
-| unknown | 进程中止时已有发送记录但结果未知；不重发 |
+| failed | 模型或网关失败，或回合结束却没有投递且无未知结果（`no_delivery`）；`attempts=1` 时会在一个检查周期后（且满足最小间隔）重试一次，`attempts=2` 后等下一批新问题一起说 |
+| unknown | 正常或中断后结算时，仅有部分送达（`partial_delivery`）或结果不明（`delivery_unknown`），不重发 |
 
 ## 它不会做的事
 

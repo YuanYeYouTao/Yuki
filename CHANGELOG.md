@@ -4,10 +4,13 @@
 
 ### 新功能 / New
 
-- 超级管理员可以在同一条私聊里写明供应商、API Key 和要求，让 Yuki 自动接入。也可以请她保留主聊天和备用模型，把记忆整理、自省、插件会话等用途换到新供应商或已有配置。她会说明哪些已改、哪些保留、是否需要重启。试连可能收费，请及时撤回平台原消息。
-- Superusers can name a provider, include its API key and describe what to change in one private message. Yuki can switch memory consolidation, reflection, plugin sessions and other supported uses to a new or existing provider while keeping the main chat model and its fallbacks. She reports what changed, what stayed and whether a restart is needed. Tests may incur charges. Recall the original message on the chat platform.
-- 超级管理员私聊发 `/ai secret auto <密钥>`，Yuki 会试连并新增模型，补上能用的记忆向量和语音转写连接。需要补充服务商或型号时，用 `/ai secret use` 回答，无须重发密钥。原有连接和指定的模型不变。试连可能收费，发完请撤回平台原消息。
-- Superusers can send `/ai secret auto <key>` in private chat. Yuki tests the provider, adds a model and sets up missing memory embedding and speech transcription connections that pass their checks. If asked for a provider or model, reply with `/ai secret use` without resending the key. Existing connections and model choices stay in place. Tests may incur charges. Recall the original message on the chat platform.
+- 超级管理员可以在私聊中直接提供地址、密钥和型号，让 Yuki 只改指定服务，保留其他主备和独立连接。普通明文进入聊天模型和历史。需要入站隐藏时请使用 `/ai secret`。保存和试连分别处理。
+- In private chat, superusers can provide an endpoint, key and model and switch only selected services. Plain messages enter the model context and history. Use `/ai secret` for hidden input. Saving and testing are separate.
+- 移除旧群聊接话评分，保留语义接话、直接呼叫和同名选择。Plugin API 10.0 移除了评分接口，旧插件需适配并重新批准。升级前请阅读[迁移指南](docs/plugin-development/api-10.0-migration.md)。
+- Group conversations retain semantic participation and direct mentions. Plugin API 10.0 removes scoring hooks. Update and reapprove existing plugins before resuming their use.
+- 修正记忆批次恢复、证据时间、长查询、通知部分送达与外部执行状态。仅凭错误文案或会话空闲不再切换模型或宣告完成。
+- Memory recovery preserves the original batch and evidence times. Partial delivery and unresolved external runs remain distinguishable. A provider error message alone no longer triggers a retry.
+
 - 超级管理员可以私聊用 `/ai admin model keys` 查看密钥配置状态，用 `/ai secret` 单独更新模型、记忆向量、识图、语音转写、Tavily 搜索和语义接话的密钥。新接入 OpenAI 兼容的记忆向量服务时，一条命令就能填好地址、模型、维度和密钥。密钥不会交给模型，保存后请撤回平台原消息。
 - Superusers can check key status with `/ai admin model keys` and use `/ai secret` in private chat to update a single model, memory embedding, vision, transcription, Tavily search or semantic participation connection. One command sets up a new OpenAI-compatible embedding service with its base URL, model, dimensions and key. Keys stay out of model prompts. Recall the original message on the chat platform after saving.
 - 可以直接问 Yuki 现在用哪个模型、哪天花了多少、刚才慢在哪，也能让她修改有权限的设置。通过聊天切换主模型时，先带着实际工具试用，成功才保存。删除人物、转移账号、授予管理员等操作要另发消息确认。

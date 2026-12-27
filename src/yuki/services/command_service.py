@@ -123,7 +123,6 @@ class CommandService:
             CommandSecrets(people.database, settings.model_profiles_file),
             self._control,
             admin_operations.model,
-            settings,
         )
         self._admin = AdminChatCommands(
             operations=admin_operations,
@@ -137,7 +136,6 @@ class CommandService:
                 admin_operations.model,
                 model_executor,
                 chat_tools,
-                self.secrets.provider,
             ),
             lookup=Lookup(runtime_config.registry),
         )

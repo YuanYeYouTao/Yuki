@@ -44,7 +44,6 @@ from yuki.deployment_setup.connection_check import (
     ConnectionFacts,
     check_connection,
 )
-from yuki.deployment_setup.profile_defaults import chat_capabilities
 from yuki.model_runtime import ModelCapability, ModelTask
 from yuki.model_runtime.models import (
     OPTIONAL_TASKS,
@@ -53,8 +52,6 @@ from yuki.model_runtime.models import (
     ModelSearchMode,
 )
 from yuki.model_runtime.profiles import parse_model_profile_catalog
-from yuki.model_runtime.search_defaults import normalize_model_search_document
-from yuki.model_runtime.secrets import read_model_secrets
 from yuki.persistence.database import Database
 from yuki.persistence.instance_lock import ApplicationAlreadyActiveError, SQLiteApplicationLock
 from yuki.plugin_host.discovery import PluginDiscovery
@@ -85,7 +82,6 @@ _FLASH_TASKS = frozenset(
 
 
 # What a new installation assumes before its API was asked.
-_UNASKED = ConnectionFacts()
 
 
 class SetupValidationError(ValueError):
@@ -421,9 +417,9 @@ class EnvironmentDocument:
 def check_main_model(
     environment: dict[str, str], *, protocol: str, provider: str, api_key_env: str = "LLM_API_KEY"
 ) -> ConnectionFacts:
-    """Ask the entered API what it can do, and keep background requests within its limit."""
+    """Check the chosen text endpoint once without changing the configuration."""
     api_key = environment["LLM_API_KEY"] if api_key_env else ""
-    facts = asyncio.run(
+    return asyncio.run(
         check_connection(
             ModelProfile(
                 id="setup",
@@ -440,10 +436,6 @@ def check_main_model(
             api_key,
         )
     )
-    if facts.max_output_tokens < FULL_OUTPUT_TOKENS:
-        for name in ("MEMORY_DREAM", "MEMORY_SELF_REFLECTION"):
-            environment[f"{name}_MAX_OUTPUT_TOKENS"] = str(facts.max_output_tokens)
-    return facts
 
 
 def main_provider_for(protocol: str, provider: str | None) -> str:
@@ -468,19 +460,15 @@ def build_model_profiles(
     environment: Mapping[str, str] | None = None,
     web_mode: WebMode = WebMode.NATIVE,
     search_backend: str = "model",
-    facts: ConnectionFacts = _UNASKED,
+    capabilities: tuple[ModelCapability, ...] = (),
 ) -> str:
     if main_protocol not in {"chat_completions", "responses", "anthropic_messages", "gemini"}:
         raise SetupValidationError("主模型协议无效")
     provider = main_provider_for(main_protocol, main_provider)
-    main_capabilities = chat_capabilities(
-        facts,
-        provider,
-        main_protocol,
-        (environment or {}).get("LLM_BASE_URL", ""),
-        (environment or {}).get("LLM_MODEL", ""),
-        main_search_mode,
-    )
+    # Agent routes require tools. The text connection check never proves tool use.
+    main_capabilities = dict.fromkeys((ModelCapability.TOOLS, *capabilities))
+    if main_search_mode in {ModelSearchMode.NATIVE, ModelSearchMode.BOTH}:
+        main_capabilities[ModelCapability.NATIVE_WEB_SEARCH] = None
     lines = [
         "schema_version = 3",
         "",
@@ -494,12 +482,12 @@ def build_model_profiles(
         "timeout_seconds = 600.0",
         "max_retries = 2",
         "default_temperature = 0.7",
-        f"default_max_output_tokens = {facts.max_output_tokens}",
+        f"default_max_output_tokens = {FULL_OUTPUT_TOKENS}",
         'thinking_mode = "enabled"',
         'reasoning_effort = "medium"',
         'reasoning_effort_env = "LLM_REASONING_EFFORT"',
         'structured_output_mode = "function_tool"',
-        f"capabilities = {json.dumps(main_capabilities)}",
+        f"capabilities = {json.dumps(list(main_capabilities))}",
         *([f'search_mode = "{main_search_mode.value}"'] if main_search_mode is not None else []),
     ]
     if flash_enabled:
@@ -507,8 +495,8 @@ def build_model_profiles(
             (
                 "",
                 "[profiles.background_tasks]",
-                'provider = "openai_compatible"',
-                'protocol = "chat_completions"',
+                f'provider = "{provider}"',
+                f'protocol = "{main_protocol}"',
                 'base_url_env = "LLM_FLASH_BASE_URL"',
                 'api_key_env = "LLM_FLASH_API_KEY"',
                 'model_env = "LLM_FLASH_MODEL"',
@@ -518,8 +506,8 @@ def build_model_profiles(
                 "default_max_output_tokens = 8192",
                 'thinking_mode = "enabled"',
                 'reasoning_effort = "medium"',
-                'structured_output_mode = "function_tool"',
-                'capabilities = ["structured_output", "reasoning"]',
+                'structured_output_mode = "text_json"',
+                "capabilities = []",
             )
         )
     lines.extend(("", "[routes]"))
@@ -528,18 +516,9 @@ def build_model_profiles(
             continue
         profile = "background_tasks" if flash_enabled and task in _FLASH_TASKS else "primary_agent"
         lines.append(f'{task.value} = "{profile}"')
-    document = tomllib.loads("\n".join(lines))
-    for name, connection in (("embedding", facts.embedding), ("asr", facts.asr)):
-        if connection is not None:
-            document[name] = connection.model_dump(mode="json", exclude_none=True)
-    return tomlkit.dumps(
-        normalize_model_search_document(
-            document,
-            environment=environment,
-            web_mode=web_mode,
-            search_backend=search_backend,
-        )
-    )
+    if search_backend == "tavily":
+        lines.insert(1, 'search_backend = "tavily"')
+    return "\n".join(lines) + "\n"
 
 
 def main_protocol(profile_path: Path, environment: Mapping[str, str]) -> str:
@@ -581,21 +560,16 @@ def validate_configuration(paths: SetupPaths, configuration: SetupConfiguration)
         )
         if settings.web.mode is not WebMode.DISABLED:
             backend = catalog.search_backend or settings.web_search_backend
-            _, secrets = read_model_secrets(paths.model_profiles)
             tool_profiles = [
-                catalog.profiles[route.profile_id]
-                for route in catalog.routes.values()
-                if ModelCapability.TOOLS in route.required_capabilities
+                catalog.profiles[catalog.routes[task].profile_id]
+                for task in (ModelTask.CHAT_AGENT, ModelTask.PLUGIN_AGENT_SESSION)
             ]
-            search_profiles = [
-                effective_search_profile(catalog, backend, profile)
-                for profile in tool_profiles
-                if profile.search_mode is ModelSearchMode.BRIDGE
-                or (
+            for profile in tool_profiles:
+                if profile.search_mode is ModelSearchMode.BRIDGE or (
                     profile.search_connection is not None
                     and profile.search_mode is not ModelSearchMode.NATIVE
-                )
-            ]
+                ):
+                    effective_search_profile(catalog, backend, profile)
             needs_default = any(
                 profile.search_connection is None
                 and profile.search_mode in {None, ModelSearchMode.EXTERNAL, ModelSearchMode.BOTH}
@@ -606,23 +580,9 @@ def validate_configuration(paths: SetupPaths, configuration: SetupConfiguration)
                 and catalog.search_connection
                 and backend in {"model", "deepseek_anthropic"}
             ):
-                search_profiles.append(effective_search_profile(catalog, backend))
-            for profile in search_profiles:
-                if profile.api_key_env and not _configured_value(
-                    secrets.get(profile.api_key_env, environment.get(profile.api_key_env, ""))
-                ):
-                    raise SetupValidationError("独立搜索连接缺少 API Key")
-            if (
-                backend == "tavily"
-                and needs_default
-                and not _configured_value(settings.tavily_api_key or "")
-            ):
-                raise SetupValidationError("外部搜索需要 Tavily 密钥")
-        _validate_credentials_and_endpoints(
+                effective_search_profile(catalog, backend)
+        _validate_endpoints(
             environment,
-            main_api_key_env=catalog.profiles[
-                catalog.routes[ModelTask.CHAT_AGENT].profile_id
-            ].api_key_env,
             flash_enabled=any(
                 marker in configuration.model_profiles
                 for marker in ("[profiles.background_tasks]", "[profiles.flash]")
@@ -1142,13 +1102,12 @@ def _split_env_comment(value: str) -> tuple[str, str]:
     return value, ""
 
 
-def _validate_credentials_and_endpoints(
+def _validate_endpoints(
     environment: Mapping[str, str],
     *,
     flash_enabled: bool,
-    main_api_key_env: str,
 ) -> None:
-    required = ("LLM_BASE_URL", "LLM_MODEL", *((main_api_key_env,) if main_api_key_env else ()))
+    required = ("LLM_BASE_URL", "LLM_MODEL")
     missing = [name for name in required if not _configured_value(environment.get(name, ""))]
     if missing:
         raise SetupValidationError("基础配置本地验证失败，缺少：" + ", ".join(missing))
@@ -1156,7 +1115,7 @@ def _validate_credentials_and_endpoints(
     if flash_enabled:
         missing_flash = [
             name
-            for name in ("LLM_FLASH_BASE_URL", "LLM_FLASH_API_KEY", "LLM_FLASH_MODEL")
+            for name in ("LLM_FLASH_BASE_URL", "LLM_FLASH_MODEL")
             if not _configured_value(environment.get(name, ""))
         ]
         if missing_flash:
@@ -1167,7 +1126,6 @@ def _validate_credentials_and_endpoints(
             name
             for name in (
                 "MEMORY_EMBEDDING_BASE_URL",
-                "MEMORY_EMBEDDING_API_KEY",
                 "MEMORY_EMBEDDING_MODEL",
             )
             if not _configured_value(environment.get(name, ""))
@@ -1180,7 +1138,7 @@ def _validate_credentials_and_endpoints(
     if environment.get("VISION_ENABLED", "false").casefold() == "true":
         missing_vision = [
             name
-            for name in ("VISION_BASE_URL", "VISION_API_KEY", "VISION_MODEL")
+            for name in ("VISION_BASE_URL", "VISION_MODEL")
             if not _configured_value(environment.get(name, ""))
         ]
         if missing_vision:

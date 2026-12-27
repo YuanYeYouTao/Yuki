@@ -6,7 +6,7 @@ keywords: 语义接话模型, 语义接话超时, 语义接话密钥, 语义连�
 ---
 ## 做什么
 
-群启用后，她会看没有点名她的群消息，觉得有话可说就接一句，也可能什么都不说。刚聊完时更容易继续接话。
+群里没有点名她时，开放接话的群可以把几条消息合起来处理。开启语义参与后，她会根据对话判断是否有人在邀请她、是否该继续聊。旧任务的补充和答复会先交给原任务。
 
 ## 怎么说
 
@@ -18,10 +18,10 @@ keywords: 语义接话模型, 语义接话超时, 语义接话密钥, 语义连�
 超级管理员可以按全局或按群设置：
 
 - `conversation.autonomous_enabled`：她自己主动说话的总开关。全局关掉以后，[定时醒来](self-wakeup.md)也停。
-- `conversation.auto_reply_enabled`：允许群里开放接话。
-- `conversation.autonomous_admission_threshold`：本地评分的门槛，默认 80。越高越安静，0 几乎每次都插话。
+- `conversation.auto_reply_enabled` 控制开放群的自动接话、语义邀请和续聊。
+- `conversation.autonomous_debounce_seconds` 设置合并普通接话时等待的秒数。
 - `conversation.interrupt_autonomous_on_new_message`：有新消息时，放弃还没发出去的主动接话。
-- `conversation.semantic_participation_enabled`：改用语义判断，需要另配一条语义连接，默认关。
+- `conversation.semantic_participation_enabled` 默认关。关闭时没有群自主提议，开放群仍按自己的设置接话。开启后需要配置语义连接才能取得新观察。
 
 例子：`/ai admin config set conversation.autonomous_enabled false group current`。看全部：`/ai admin config list conversation`。
 

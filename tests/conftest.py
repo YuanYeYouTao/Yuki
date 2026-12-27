@@ -152,11 +152,10 @@ class _ImmediateOrdinaryInput:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    def observe(self, message, *, ordinary_attempt=None):
-        if ordinary_attempt is not None:
-            task = asyncio.create_task(ordinary_attempt())
-            self.tasks.add(task)
-            task.add_done_callback(self.tasks.discard)
+    def observe(self, message, *, ordinary_attempt):
+        task = asyncio.create_task(ordinary_attempt())
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
 
     def observe_context(self, message, *, direct):
         return None
@@ -303,7 +302,6 @@ def build_harness(
     from yuki.memory.claim_processor import MemoryClaimProcessor
     from yuki.memory.mutation.service import MemoryMutationService
     from yuki.model_runtime.repository import ModelInvocationRepository
-    from yuki.plugin_host.admission_adapter import PluginAdmissionSignalAdapter
     from yuki.plugin_host.command_adapter import PluginCommandAdapter
     from yuki.plugin_host.direct_command_router import DirectCommandRouter
     from yuki.plugin_host.discovery import PluginDiscovery
@@ -445,7 +443,6 @@ def build_harness(
         command_service=command_service,
         direct_plugin_commands=direct_plugin_commands or plugin_direct_commands,
         turn_coordinator=turn_coordinator,
-        admission_signals=PluginAdmissionSignalAdapter(extensions),
         event_publisher=plugin_events,
         emoji_library=SimpleNamespace(submit=lambda message, *, source_event_id: None),
         group_recovery=_AbsentGroupRecovery(),

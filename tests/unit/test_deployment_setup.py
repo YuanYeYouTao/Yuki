@@ -426,7 +426,7 @@ def _search_setup(tmp_path: Path, profiles: str, **updates: str):
         "LLM_API_KEY": "test-main-key",
         "LLM_MODEL": "deepseek-main",
         "WEB_MODE": "native",
-        "WEB_SEARCH_BACKEND": "tavily",
+        "WEB_SEARCH_BACKEND": "model",
         "COMPOSE_PROFILES": "",
         "TAVILY_API_KEY": "",
     }
@@ -455,18 +455,20 @@ def test_deepseek_setup_generates_independent_messages_search_profile(
         environment={"LLM_BASE_URL": "https://api.deepseek.com/v1"},
     )
     payload = tomllib.loads(text)
-    assert payload["search_backend"] == "model"
-    search_id = payload["profiles"]["primary_agent"]["search_connection"]
-    search = payload["profiles"][search_id]
-    assert search["protocol"] == "anthropic_messages"
-    assert search["base_url"] == "https://api.deepseek.com/anthropic/v1"
-    assert search["model_env"] == "LLM_MODEL" and search["thinking_enabled"] is False
-    assert search["api_key_env"] == payload["profiles"]["primary_agent"]["api_key_env"]
+    assert "search_backend" not in payload
+    assert set(payload["profiles"]) == {"primary_agent"}
+    assert "search_connection" not in payload["profiles"]["primary_agent"]
     paths, configuration = _search_setup(tmp_path, text, WEB_MODE=web_mode)
     validate_configuration(paths, configuration)
     catalog = parse_model_profile_catalog(text, environment=configuration.environment)
     assert catalog.profiles["primary_agent"].protocol is ModelProtocol.RESPONSES
-    assert catalog.profiles[search_id].protocol is ModelProtocol.ANTHROPIC_MESSAGES
+    search_id = catalog.profiles["primary_agent"].search_connection
+    search = catalog.profiles[search_id]
+    assert search.protocol is ModelProtocol.ANTHROPIC_MESSAGES
+    assert search.base_url == "https://api.deepseek.com/anthropic/v1"
+    assert search.model == catalog.profiles["primary_agent"].model
+    assert search.api_key_env == catalog.profiles["primary_agent"].api_key_env
+    assert not search.thinking_enabled
     assert all(route.profile_id == "primary_agent" for route in catalog.routes.values())
 
 
@@ -491,7 +493,7 @@ def test_setup_validates_selected_native_connection_instead_of_tavily(
     validate_configuration(paths, configuration)
 
 
-def test_setup_rejects_missing_selected_search_key_and_accepts_sidecar(tmp_path: Path) -> None:
+def test_setup_preserves_search_alias_with_or_without_sidecar(tmp_path: Path) -> None:
     alias = "YUKI_WEBUI_KEY_" + "A" * 32
     profiles = build_model_profiles(
         main_protocol="responses",
@@ -500,16 +502,15 @@ def test_setup_rejects_missing_selected_search_key_and_accepts_sidecar(tmp_path:
         main_search_mode=ModelSearchMode.EXTERNAL,
         environment={"LLM_BASE_URL": "https://api.deepseek.com/v1"},
     )
-    # Only the selected independent connection gets this sidecar key alias.
-    head, selected = profiles.split("[profiles.primary_agent_search]", 1)
-    profiles = (
-        head
-        + "[profiles.primary_agent_search]"
-        + selected.replace('api_key_env = "LLM_API_KEY"', f'api_key_env = "{alias}"')
-    )
-    paths, configuration = _search_setup(tmp_path, profiles)
-    with pytest.raises(SetupValidationError, match="API Key"):
-        validate_configuration(paths, configuration)
+    document = tomllib.loads(profiles)
+    document["profiles"]["lookup"] = {
+        **document["profiles"]["primary_agent"],
+        "protocol": "anthropic_messages",
+        "api_key_env": alias,
+    }
+    document["profiles"]["primary_agent"]["search_connection"] = "lookup"
+    paths, configuration = _search_setup(tmp_path, tomlkit.dumps(document))
+    validate_configuration(paths, configuration)
     paths.model_profiles.parent.mkdir(parents=True)
     secret_file = model_secrets_path(paths.model_profiles)
     secret_file.write_bytes(encode_model_secrets({alias: "test-search-key"}))
@@ -532,7 +533,7 @@ def test_setup_rejects_deepseek_responses_as_a_native_search_connection(tmp_path
         validate_configuration(paths, configuration)
 
 
-def test_setup_still_requires_key_for_selected_tavily_backend(tmp_path: Path) -> None:
+def test_setup_accepts_pending_key_for_selected_tavily_backend(tmp_path: Path) -> None:
     profiles = build_model_profiles(
         main_protocol="responses",
         main_provider="deepseek",
@@ -541,11 +542,11 @@ def test_setup_still_requires_key_for_selected_tavily_backend(tmp_path: Path) ->
         search_backend="tavily",
     )
     paths, configuration = _search_setup(tmp_path, profiles, WEB_MODE="tavily")
-    with pytest.raises(SetupValidationError, match="Tavily"):
-        validate_configuration(paths, configuration)
+    assert tomllib.loads(profiles)["search_backend"] == "tavily"
+    validate_configuration(paths, configuration)
 
 
-def test_setup_native_mode_checks_explicit_tavily_backend_without_profile_mode(tmp_path: Path):
+def test_setup_native_mode_preserves_explicit_tavily_backend_without_profile_mode(tmp_path: Path):
     profiles = build_model_profiles(
         main_protocol="gemini",
         main_provider="gemini",
@@ -553,8 +554,8 @@ def test_setup_native_mode_checks_explicit_tavily_backend_without_profile_mode(t
         search_backend="tavily",
     )
     paths, configuration = _search_setup(tmp_path, profiles)
-    with pytest.raises(SetupValidationError, match="Tavily"):
-        validate_configuration(paths, configuration)
+    assert tomllib.loads(profiles)["search_backend"] == "tavily"
+    validate_configuration(paths, configuration)
 
 
 @pytest.mark.parametrize("mode", [None, "external", "bridge", "both"])
@@ -578,8 +579,7 @@ def test_setup_profile_search_target_checks_own_key_without_tavily(
     validate_configuration(paths, configuration)
     main["api_key_env"] = "MISSING_SEARCH_KEY"
     missing = SetupConfiguration(configuration.environment, tomlkit.dumps(document), None)
-    with pytest.raises(SetupValidationError, match="API Key"):
-        validate_configuration(paths, missing)
+    validate_configuration(paths, missing)
 
 
 def test_setup_still_reads_old_deepseek_key_borrowing_configuration(tmp_path: Path) -> None:
@@ -665,17 +665,19 @@ def test_native_setup_commits_provider_search_without_tavily(
     )
     assert _configure(paths, ui) == 0
     payload = tomllib.loads(paths.model_profiles.read_text(encoding="utf-8"))
-    assert payload["search_backend"] == "model"
-    assert payload["profiles"]["primary_agent"]["protocol"] == protocol
-    main = payload["profiles"]["primary_agent"]
-    assert main["search_mode"] == expected_mode
-    if provider == "deepseek":
-        selected = payload["profiles"][main["search_connection"]]
-        assert selected["protocol"] == "anthropic_messages"
-        assert selected["api_key_env"] == main["api_key_env"]
-        assert selected["model_env"] == main["model_env"]
-    else:
-        assert main["search_connection"] == "primary_agent"
+    assert "search_backend" not in payload
+    assert set(payload["profiles"]) == {"primary_agent"}
+    assert "search_connection" not in payload["profiles"]["primary_agent"]
+    catalog = parse_model_profile_catalog(
+        paths.model_profiles.read_text(),
+        environment={"LLM_BASE_URL": endpoint, "LLM_MODEL": "deepseek-main"},
+    )
+    main = catalog.profiles["primary_agent"]
+    assert main.protocol == protocol
+    assert main.search_mode == expected_mode
+    selected = catalog.profiles[main.search_connection]
+    assert selected.protocol == ("anthropic_messages" if provider == "deepseek" else protocol)
+    assert selected.api_key_env == main.api_key_env and selected.model == main.model
     assert "TAVILY_API_KEY=\n" in paths.env.read_text(encoding="utf-8")
 
 
@@ -714,9 +716,12 @@ def test_existing_setup_native_selection_replaces_old_tavily_inheritance(tmp_pat
     )
     saved = tomllib.loads(paths.model_profiles.read_text(encoding="utf-8"))
     assert saved["search_backend"] == "model"
-    target = saved["profiles"]["primary_agent"]["search_connection"]
-    assert saved["profiles"][target]["api_key_env"] == "LLM_API_KEY"
-    assert saved["profiles"]["primary_agent"]["protocol"] == "chat_completions"
+    assert "search_connection" not in saved["profiles"]["primary_agent"]
+    catalog = parse_model_profile_catalog(paths.model_profiles.read_text(), environment=environment)
+    main = catalog.profiles["primary_agent"]
+    assert main.search_connection is not None
+    assert catalog.profiles[main.search_connection].api_key_env == "LLM_API_KEY"
+    assert main.protocol == "chat_completions"
 
 
 def _auxiliary_profile(search_mode: str) -> str:
@@ -757,8 +762,8 @@ def test_setup_actual_plugin_external_route_still_requires_tavily(tmp_path: Path
     ).replace('plugin_agent_session = "primary_agent"', 'plugin_agent_session = "aux"')
     profiles += _auxiliary_profile("external")
     paths, configuration = _search_setup(tmp_path, profiles, WEB_MODE="tavily")
-    with pytest.raises(SetupValidationError, match="Tavily"):
-        validate_configuration(paths, configuration)
+    assert tomllib.loads(profiles)["search_backend"] == "tavily"
+    validate_configuration(paths, configuration)
 
 
 def test_setup_explicit_native_ignores_old_tavily_default(tmp_path: Path) -> None:

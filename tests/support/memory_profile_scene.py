@@ -62,6 +62,7 @@ def profile_reply(entries: list[tuple[str | None, str, list[str]]], reason: str 
                 for section, text, facts in entries
             ],
             "reason": reason,
+            "topics": [],
         },
         ensure_ascii=False,
     )

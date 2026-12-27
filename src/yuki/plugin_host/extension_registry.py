@@ -14,7 +14,6 @@ from yuki_plugin_sdk.errors import PluginPermissionError, RegistrationError
 from yuki_plugin_sdk.models import PromptFragment, PromptStage, TrustedLevel
 from yuki_plugin_sdk.permissions import PluginPermission
 from yuki_plugin_sdk.registrar import (
-    AdmissionSignalRegistration,
     BackgroundServiceRegistration,
     CommandRegistration,
     EventHookRegistration,
@@ -48,7 +47,6 @@ class ExtensionKind(StrEnum):
     COMMAND = "command"
     EVENT_HOOK = "event_hook"
     PROMPT_FRAGMENT = "prompt_fragment"
-    ADMISSION_SIGNAL = "admission_signal"
     CONFIG_SCHEMA = "config_schema"
     BACKGROUND_SERVICE = "background_service"
 
@@ -226,17 +224,6 @@ class BoundPluginRegistrar(PluginRegistrar):
             kind=ExtensionKind.PROMPT_FRAGMENT,
             local_name=normalized.id,
             registration=normalized,
-        )
-
-    def register_admission_signal(self, registration: AdmissionSignalRegistration) -> None:
-        self._require(PluginPermission.ADMISSION_SIGNAL_REGISTER)
-        if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", registration.name) is None:
-            raise RegistrationError("invalid admission signal name")
-        self._registry._add(
-            plugin_id=self._plugin_id,
-            kind=ExtensionKind.ADMISSION_SIGNAL,
-            local_name=registration.name,
-            registration=registration,
         )
 
     def register_config_schema(self, schema: type[BaseModel]) -> None:

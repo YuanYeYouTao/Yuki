@@ -143,7 +143,9 @@ class ChatGPTPlanProvider(OpenAIResponsesProvider):
         try:
             return await super()._post(prepared, retry=retry)
         except LLMAuthenticationError as exc:
-            if exc.diagnostics.get("http_status") != 401:
+            if exc.diagnostics.get("http_status") != 401 or exc.diagnostics.get(
+                "rejection_reported_usage"
+            ):
                 raise
         # OpenAI may revoke a token before it expires. One refresh settles whether the
         # account is still signed in; a second refusal is final.

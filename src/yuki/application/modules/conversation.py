@@ -13,7 +13,6 @@ from yuki.application.modules.persistence import PersistenceBundle
 from yuki.capabilities import ToolArtifactWriter
 from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
-from yuki.conversation.features import AdmissionFeatureBuilder
 from yuki.external_agents.service import ExternalAgentService
 from yuki.memory.claim_processor import MemoryClaimProcessor
 from yuki.memory.dream.repository import DreamRepository
@@ -48,7 +47,6 @@ from yuki.workspace.short_state import ShortState
 @dataclass(frozen=True, slots=True)
 class ConversationBundle:
     prompt_registry: PromptRegistry
-    admission_features: AdmissionFeatureBuilder
     rate_limiter: SlidingWindowRateLimiter
     agent_tools: AgentToolService
     chat: ChatService
@@ -113,9 +111,6 @@ class ConversationModule:
         persistence = self._persistence
         models = self._model_runtime.executor
         prompt_registry = PromptRegistry()
-        admission_features = AdmissionFeatureBuilder(
-            ledger=persistence.ledger,
-        )
         rate_limiter = SlidingWindowRateLimiter(
             per_user=settings.per_user_requests_per_minute,
             per_group=settings.per_group_requests_per_minute,
@@ -207,7 +202,6 @@ class ConversationModule:
         )
         return ConversationBundle(
             prompt_registry,
-            admission_features,
             rate_limiter,
             agent_tools,
             chat,

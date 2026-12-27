@@ -28,19 +28,6 @@ QUOTA_CODES = frozenset(
     }
 )
 
-# "The model `x` does not exist", "Model Not Exist", "x is not a valid model ID", "模型不存在".
-# At most the model's own name may stand between the noun and the verdict.
-_MODEL_NAME = r"""(?:[`'"][^`'"]{1,120}[`'"]|[\w./:@-]*[\d./:@-][\w./:@-]*)?"""
-_MODEL_MISSING = re.compile(
-    rf"\bmodel\b[\s:]*{_MODEL_NAME}\s*"
-    r"(?:does not exist|not exist|(?:is )?not found|is not available)"
-    # The ChatGPT plan's wording for a model outside the plan.
-    r"|\bmodel is not supported when using\b"
-    r"|not a valid model\b|\binvalid model (?:id|name)\b"
-    r"|\b(?:access to|access) (?:the )?(?:requested )?model\b"
-    r"|模型[^，。,.]{0,60}(?:不存在|未找到)|(?:没有权限|无权)(?:访问|使用|调用)[^，。,.]{0,60}模型",
-    re.IGNORECASE,
-)
 # OpenAI-compatible services and Zhipu name the missing model by code.
 _MODEL_CODES = frozenset({"model_not_found", "1211"})
 
@@ -49,14 +36,7 @@ def _names_missing_model(status: int, body: object) -> bool:
     if status not in {400, 404} or not isinstance(body, dict):
         return False
     error = body.get("error")
-    code, message = (
-        (error.get("code"), error.get("message"))
-        if isinstance(error, dict)
-        else (None, body.get("detail"))
-    )
-    return str(code) in _MODEL_CODES or (
-        isinstance(message, str) and _MODEL_MISSING.search(message) is not None
-    )
+    return isinstance(error, dict) and str(error.get("code")) in _MODEL_CODES
 
 
 def provider_error_details(response: httpx.Response, error: object) -> dict[str, object]:

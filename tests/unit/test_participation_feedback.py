@@ -37,9 +37,16 @@ async def setup(database, *, owner=AutonomyOwner.SEMANTIC):
     scene = await _scene(database)
     repository = AutonomyRepository(database)
     binding = await _enable(repository, scene)
-    if owner is AutonomyOwner.LEGACY:
-        binding = await repository.transition(binding, master_enabled=True, external_enabled=False)
     run = (await _accept(repository, scene, binding)).run
+    if owner is AutonomyOwner.LEGACY:
+        # Seed a historical receipt directly. New selectors can no longer admit it.
+        async with database.immediate_session() as writer:
+            await writer.execute(
+                update(InitiativeRunModel)
+                .where(InitiativeRunModel.id == run.run_id)
+                .values(owner="legacy")
+            )
+        run = await repository.get_run(run.run_id)
     now = time.time()
     scope = Scope(conversation_id=scene.conversation, generation=1)
     controller = Controller(scope, now)

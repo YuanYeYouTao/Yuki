@@ -47,14 +47,9 @@ from yuki.persistence.models import (
 from yuki.persistence.unit_of_work import optional_session
 from yuki.time.formatting import stored_utc
 
-MAX_PROFILE_ENTRIES = 10  # entries per profile
-MAX_PROFILE_ENTRY_CHARS = 40  # characters per entry after folding whitespace
 MAX_PROFILE_RENDERED_IDS = 2  # fact IDs shown per rendered entry; every ID is checked
 MAX_SPACE_MEMBERS = 5  # displayed members per group
 MAX_GROUP_MEMBER_ENTRIES = 5  # entries per member in a group (P4-Q1); private chats show all
-MAX_PROFILE_TOPICS = 4  # topics per profile (记忆意图召回评估 §2)
-MAX_PROFILE_TOPIC_CHARS = 8  # characters per topic after folding whitespace
-PROFILE_SECTIONS = ("身份", "关系", "兴趣", "做事方式", "相处")
 TOPICS_LINE = "- 可查话题："
 
 ProfileAudience = Literal["public", "private"]
@@ -84,7 +79,7 @@ class ProfileConflict(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class ProfileEntry:
-    section: str | None  # one of PROFILE_SECTIONS, or None
+    section: str | None
     text: str
     fact_ids: tuple[int, ...]  # every supporting fact, in the entry's own order
 
@@ -189,49 +184,26 @@ def profile_signature(fact_ids: Iterable[int]) -> str:
 
 
 def validate_entries(entries: Sequence[ProfileEntry]) -> tuple[ProfileEntry, ...]:
-    """Structural rules (§7.1, §8.4); returns the entries with whitespace folded."""
-    if len(entries) > MAX_PROFILE_ENTRIES:
-        raise ProfileValidationError("too_many_entries", str(len(entries)))
+    """Preserve cited facts and fold formatting for the prompt."""
     checked: list[ProfileEntry] = []
     for entry in entries:
-        if "\n" in entry.text or "\r" in entry.text:
-            raise ProfileValidationError("multiline_text")
         text = " ".join(entry.text.split())
         if not text:
             raise ProfileValidationError("empty_text")
-        if len(text) > MAX_PROFILE_ENTRY_CHARS:
-            raise ProfileValidationError("text_too_long", text)
-        if entry.section is not None and entry.section not in PROFILE_SECTIONS:
-            raise ProfileValidationError("unknown_section", entry.section)
         if not entry.fact_ids:
             raise ProfileValidationError("empty_facts", text)
         if len(set(entry.fact_ids)) != len(entry.fact_ids):
             raise ProfileValidationError("duplicate_facts", text)
-        checked.append(ProfileEntry(entry.section, text, tuple(entry.fact_ids)))
+        section = " ".join((entry.section or "").split()) or None
+        checked.append(ProfileEntry(section, text, tuple(entry.fact_ids)))
     return tuple(checked)
 
 
 def validate_topics(topics: Sequence[ProfileEntry]) -> tuple[ProfileEntry, ...]:
-    """Topic rules; returns the topics with whitespace folded and no section."""
-    if len(topics) > MAX_PROFILE_TOPICS:
-        raise ProfileValidationError("too_many_topics", str(len(topics)))
-    checked: list[ProfileEntry] = []
-    for topic in topics:
-        if "\n" in topic.text or "\r" in topic.text:
-            raise ProfileValidationError("multiline_topic")
-        text = " ".join(topic.text.split())
-        if not text:
-            raise ProfileValidationError("empty_topic")
-        if len(text) > MAX_PROFILE_TOPIC_CHARS:
-            raise ProfileValidationError("topic_too_long", text)
-        if text in {item.text for item in checked}:
-            raise ProfileValidationError("duplicate_topic", text)
-        if not topic.fact_ids:
-            raise ProfileValidationError("empty_facts", text)
-        if len(set(topic.fact_ids)) != len(topic.fact_ids):
-            raise ProfileValidationError("duplicate_facts", text)
-        checked.append(ProfileEntry(None, text, tuple(topic.fact_ids)))
-    return tuple(checked)
+    checked = validate_entries(topics)
+    if len({topic.text for topic in checked}) != len(checked):
+        raise ProfileValidationError("duplicate_topic")
+    return tuple(replace(topic, section=None) for topic in checked)
 
 
 def topics_line(topics: Sequence[ProfileEntry]) -> str:
@@ -633,7 +605,7 @@ class ProfileStore:
         entries: Sequence[ProfileEntry],
         *,
         source: ProfileSource,
-        reason: str,
+        reason: str = "",
         expected_version: int,
         topics: Sequence[ProfileEntry] | None = None,
         signature: str | None = None,
@@ -656,8 +628,6 @@ class ProfileStore:
         """
         checked = validate_entries(entries)
         checked_topics = None if topics is None else validate_topics(topics)
-        if not reason.strip():
-            raise ProfileValidationError("empty_reason")
         async with optional_session(self._database, writer, write=False) as reader:
             root = await person_root(reader, person_id)
         now = datetime.now(UTC)

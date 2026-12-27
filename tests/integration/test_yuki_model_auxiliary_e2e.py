@@ -63,7 +63,24 @@ async def test_search_defaults_and_named_profile_survive_restart(database, tmp_p
         assert shown["profiles"]["spare"] == {"connection": "wide", "mode": "bridge"}
         doc = _saved(scene)
         assert doc["profiles"]["spare"]["search_connection"] == "wide"
-        assert doc["profiles"]["main"].get("search_connection") == main_search
+        assert main_search and main_search not in doc["profiles"]
+        assert "search_connection" not in doc["profiles"]["main"]
+        assert scene.app.models.router.catalog.search_connection == "wide"
+        for _ in range(2):
+            await scene.admin("model search profile main auto")
+            assert set(_saved(scene)["profiles"]) == {"main", "wide", "spare"}
+        await scene.admin("model search default auto")
+        assert scene.app.models.router.catalog.profiles["main"].search_connection == main_search
+        await scene.admin("model search default wide")
+        await scene.admin("model edit spare timeout_seconds 11")
+        assert _saved(scene)["profiles"]["spare"]["timeout_seconds"] == 11
+        await scene.close()
+        await scene.start()
+        catalog = scene.app.models.router.catalog
+        assert catalog.search_connection == "wide"
+        assert catalog.profiles["main"].search_connection is None
+        assert catalog.profiles["spare"].search_connection == "wide"
+        assert set(catalog.profiles) == {"main", "spare", "wide"}
         assert doc["routes"]["chat_agent"] == "main"
         edited = await scene.say(
             "关闭联网，切换默认后端",
@@ -122,9 +139,9 @@ async def test_independent_connections_restart_edit_disable_and_remove(
             assert saved[kind]["base_url_env"] == "AUX_PRIVATE_ENDPOINT"
         assert edits[-1]["vision"]["enabled"] is False
         assert edits[-1]["embedding"]["query_instruct"] == "find useful facts"
-        assert saved["embedding"]["document_template_version"] == 1
+        assert saved["embedding"]["document_template_version"] == 2
         assert "索引" in str(edits[5]["change"])
-        for invalid in ("document_template_version 2", "provider qwen_dashscope", "dimensions 0"):
+        for invalid in ("document_template_version 3", "provider qwen_dashscope", "dimensions 0"):
             await scene.admin(f"model connection edit embedding {invalid}")
             assert _saved(scene) == saved
         assert scene.app.models.router.catalog.vision is None
@@ -263,11 +280,15 @@ async def test_missing_credentials_cannot_prevent_restart(database, tmp_path):
         assert before["search_backend"] == "tavily"
         await scene.admin("model connection edit embedding provider qwen_dashscope")
         await scene.admin("model search mode tavily")
-        assert _saved(scene) == before
+        after = _saved(scene)
+        assert after["embedding"]["provider"] == "qwen_dashscope"
+        assert after["search"]["mode"] == "tavily"
         await scene.close()
         await scene.start()
         assert scene.app.models.router.catalog.embedding.model == "index"
-        RESULTS["restart"] = {"missing_keys_refused": True}
+        assert scene.app.memory_embeddings.provider is None
+        assert scene.app.models.router.catalog.search.mode == "tavily"
+        RESULTS["restart"] = {"saved_without_keys": True, "embedding_dispatched": False}
 
 
 async def test_pending_restart_does_not_mask_bad_search_route(database, tmp_path):

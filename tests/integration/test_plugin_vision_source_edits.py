@@ -53,7 +53,7 @@ async def plugin_vision(database, native_media_env):
         vision=service,
     )
 
-    async def analyze(raw, event):
+    async def analyze(raw, event, question="describe the current image"):
         runtime = await env.harness.processor._runtime_config.snapshot(
             user_id=event.author_person_id, group_id=None
         )
@@ -76,12 +76,12 @@ async def plugin_vision(database, native_media_env):
                 gateway=env.media_gateway,
             )
         ):
-            result = await context.vision.analyze_current_media("describe the current image")
+            result = await context.vision.analyze_current_media(question)
         assert result.ok, result
         return result.data["observation"]["overall_description"]
 
     try:
-        yield SimpleNamespace(analyze=analyze, provider=provider)
+        yield SimpleNamespace(analyze=analyze, provider=provider, service=service)
     finally:
         await context.close_host_resources()
         await service.close()
@@ -161,3 +161,29 @@ async def test_distinct_native_events_reuse_the_same_content_hash_observation(
     assert results == [hashlib.sha256(env.contents["old-photo"]).hexdigest()] * 2
     assert len(plugin_vision.provider.requests) == 1
     assert env.downloads == ["old-photo", "old-photo"]
+
+
+async def test_question_and_media_reach_vision_without_guessed_modes(
+    database, native_media_env, plugin_vision, tool_delivery_evidence
+):
+    env = native_media_env
+    original = telegram_update()
+    add_photo(original["message"])
+    await env.gateway.receive(original)
+    await drain_native_turns(env)
+    source = await source_record(database)
+    questions = ["不用看文字，只看颜色", "不关心奶龙，只看背景", "No OCR.\n  Only colours.", ""]
+    service = plugin_vision.service
+    current = service._prompt_version
+    service._prompt_version = "vision-observation-v4"
+    await plugin_vision.analyze(original["message"], source, "")
+    service._prompt_version = current
+    for question in questions:
+        await plugin_vision.analyze(original["message"], source, question)
+    await plugin_vision.analyze(original["message"], source, questions[0])
+    provider = plugin_vision.provider
+    asked = [question for _, question in provider.requests[1:]]
+    options = [item.model_dump() for item in provider.request_options[1:]]
+    tool_delivery_evidence[1].update(questions=questions, requested=asked, options=options)
+    assert asked == questions
+    assert all(item.get("analysis_mode") not in {"ocr", "character", "meme"} for item in options)

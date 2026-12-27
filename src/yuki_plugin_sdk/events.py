@@ -19,7 +19,6 @@ class EventName(StrEnum):
     MESSAGE_TRIGGERED = "message.triggered"
     TURN_ADMITTED = "turn.admitted"
     TURN_REJECTED = "turn.rejected"
-    AUTONOMOUS_DECLINED = "turn.autonomous_declined"
     TURN_CLOSED = "turn.closed"
     REPLY_SENT = "reply.sent"
 

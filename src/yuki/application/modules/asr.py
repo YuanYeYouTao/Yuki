@@ -37,7 +37,9 @@ def build_asr(
             protocol=selected.asr_protocol,
             timeout_seconds=settings.asr_timeout_seconds,
         )
-        if selected.asr_enabled and base_url
+        if selected.asr_enabled
+        and base_url
+        and (not connection or not connection.api_key_env or api_key)
         else None
     )
     service = ASRService(

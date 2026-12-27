@@ -25,9 +25,7 @@ Failure cases, written before the implementation:
   H23/H33/H12 a write rewrites an earlier version; a stale expected version or a lock
        taken after the read still writes; identical entries write a version or a reorder
        does not; the private profile shares the public one's versions.
-  H10/H11 malformed entries are stored: eleven entries, 41 characters after whitespace
-       folding, empty text, a newline, an unknown section, no facts, duplicate facts, an
-       empty reason, an unknown person.
+  H10/H11 empty text, missing or duplicate fact IDs, or an unknown person are stored.
   H1/H2/H5/H6/H31/H34/H32 the available sets admit: a private-only fact into public, a
        fact with someone else's private evidence (or an untraceable row) into either, a
        person_group fact, an evidence-less fact into public, a non-public explicit fact
@@ -455,10 +453,8 @@ async def test_h12_h23_h33_versions_append_compare_and_lock(scene):
 
 # -------------------------------------------------------------------- H10 H11
 async def test_h10_h11_malformed_entries_are_never_stored(scene):
-    """Every structural rule of §7.1/§8.4 rejects the whole write; nothing is stored."""
+    """Empty text, invalid references or unknown owners cannot create an entry."""
     from yuki.memory.profiles import (
-        MAX_PROFILE_ENTRIES,
-        MAX_PROFILE_ENTRY_CHARS,
         ProfileValidationError,
     )
 
@@ -467,14 +463,9 @@ async def test_h10_h11_malformed_entries_are_never_stored(scene):
     store, person = scene.profiles, scene.persons["B"]
     ok = scene.entry("喜欢下围棋", f1)
     cases = {
-        "too_many_entries": ((ok,) * (MAX_PROFILE_ENTRIES + 1), "r", person),
-        "text_too_long": ((scene.entry("棋" * (MAX_PROFILE_ENTRY_CHARS + 1), f1),), "r", person),
         "empty_text": ((scene.entry("   ", f1),), "r", person),
-        "multiline_text": ((scene.entry("喜欢\n下围棋", f1),), "r", person),
-        "unknown_section": ((scene.entry("喜欢下围棋", f1, section="爱好"),), "r", person),
         "empty_facts": ((scene.entry("喜欢下围棋"),), "r", person),
         "duplicate_facts": ((scene.entry("喜欢下围棋", f1, f1),), "r", person),
-        "empty_reason": ((ok,), " ", person),
         "unknown_person": ((ok,), "r", "00000000-0000-4000-8000-000000000000"),
     }
     codes = {}
@@ -485,13 +476,12 @@ async def test_h10_h11_malformed_entries_are_never_stored(scene):
             )
         codes[code] = rejected.value.code
     tables = await scene.profile_tables()
-    # Whitespace folds before counting: 40 characters plus doubled spaces still fit.
+    # New headings, line breaks, long text and omitted reasons survive the write.
     folded = await store.commit(
         person,
         "public",
-        (scene.entry("  " + "棋" * 20 + "   " + "棋" * 19 + " ", f1),),
+        (scene.entry("  " + "棋" * 20 + "\n   " + "棋" * 24 + " ", f1, section="爱好"),) * 11,
         source="owner",
-        reason="边界",
         expected_version=0,
     )
 
@@ -501,7 +491,8 @@ async def test_h10_h11_malformed_entries_are_never_stored(scene):
         "memory_profile_versions": [],
         "memory_space_members": [],
     }
-    assert folded.profile.entries[0].text == "棋" * 20 + " " + "棋" * 19
+    assert len(folded.profile.entries) == 11
+    assert folded.profile.entries[0].text == "棋" * 20 + " " + "棋" * 24
     scene.write("H10-H11-malformed", {"codes": codes, "tables": await scene.profile_tables()})
 
 

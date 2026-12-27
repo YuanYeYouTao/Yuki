@@ -80,7 +80,7 @@ _INSTRUCTION = """\
 - synthesize：多条确属同一个稳定事实、偏好或经历的互补表达，输出合成后的 content。
 - recompose：材料中有多个能够独立回忆和召回的中心事实或事件，或碎片需要重新分组；可以拆分
   混合记忆、合并碎片或重新分组，通过 outputs 给出最终记忆。memory_N 是来源容器，同一条若含
-  多个独立经历，可被多个 output 共同引用。focus 用于决策与审计，不进入正文。
+  多个独立经历，可被多个 output 共同引用。focus 可选，重组经历时用作标题，不进入正文。
 - keep：相互独立且已经清楚的记忆。多条可放进同一个 keep，表示已审查并保持原样。
 - contest：evidence 冲突且暂时无法判断。
 - resolve：已有争议且证据足以确定可信锚点。
@@ -94,10 +94,10 @@ _INSTRUCTION = """\
 不靠日期、参与者或概括句的措辞判断是否属于同一经历。省去没有长期价值的重复和旁支，
 不为缩短正文删去会改变原意的细节。
 
-只能引用 memory_N 别名，不能输出数据库 ID 或改变 scope/kind/key/category。merge、synthesize、
-resolve 必须提供属于 source_refs 的 anchor_ref；keep、contest、recompose 省略 anchor_ref。
+只能引用 memory_N 别名，不能输出数据库 ID 或改变 scope/kind/key/category。merge、resolve
+必须提供属于 source_refs 的 anchor_ref，其余操作省略 anchor_ref。
 content 只用于 synthesize；importance 只用于 synthesize 和 recompose 的每个 output；outputs
-只用于 recompose，每个 output 给出 focus、source_refs、content 和 importance。不同 action
+只用于 recompose，每个 output 给出 source_refs、content 和 importance。不同 action
 实际处理的来源不能重叠；recompose 只处理其 outputs 实际引用的来源。
 
 source_type=explicit 或 authority=explicit 的记忆是不可变锚点：不能被 synthesize、recompose、
@@ -567,8 +567,9 @@ class DreamService:
         if ready is None:
             payload, refs = await self._distiller.input(cluster)
             if payload is None:
-                async with self._repository.database.immediate_session() as writer:
-                    await self._repository.close_pending(refs.episode_ids, session=writer)
+                if refs.episode_ids:
+                    async with self._repository.database.immediate_session() as writer:
+                        await self._repository.close_pending(refs.episode_ids, session=writer)
                 return 0, 0, True
             output, calls = await self._decide(
                 DISTILL_INSTRUCTION, payload, DistillOutput, run=run, cluster=cluster

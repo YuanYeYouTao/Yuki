@@ -1302,7 +1302,7 @@ class DreamRepository:
         source_facts: tuple[MemoryFact, ...],
         anchor_fact_id: int | None,
         session: AsyncSession,
-        decision_focuses: tuple[str, ...] = (),
+        decision_focuses: tuple[str | None, ...] = (),
         public_id: str | None = None,
     ) -> MemoryDreamOperationModel:
         now = datetime.now(UTC)

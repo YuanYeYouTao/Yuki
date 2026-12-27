@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel
 from sqlalchemy import select
 
 from yuki.admin.authority.command_types import (
@@ -30,14 +30,11 @@ from yuki.admin.model_connections import (
 )
 from yuki.admin.operations.base import CommandExecutor, authorize_current, fail, outcome, revision
 from yuki.admin.operations.model_profiles import ProfileEdit
-from yuki.admin.operations.provider_setup import probe_provider
-from yuki.deployment_setup.connection_check import ConnectionFacts
 from yuki.domain.messages import ChatTool
-from yuki.execution_trace.recorder import current_trace
 from yuki.llm.base import LLMError, LLMInvalidRequestError
 from yuki.llm.failure_words import failure_words
 from yuki.model_runtime.dispatch_guard import model_dispatch_guard
-from yuki.model_runtime.models import ModelProfile, ModelTask
+from yuki.model_runtime.models import ModelTask
 from yuki.model_runtime.oauth_accounts import OAuthAccountError, OAuthAccountView
 from yuki.model_runtime.plan_usage import PlanUsage, plan_usage
 from yuki.model_runtime.repository import ModelInvocationRepository
@@ -99,31 +96,6 @@ class ModelOperations:
         await check()
         with model_dispatch_guard(check):
             return await test_connection(self.files, source)
-
-    async def probe_provider(
-        self,
-        principal: ControlPrincipal,
-        profile: ModelProfile,
-        *,
-        model: str | None,
-        api_key: SecretStr,
-        embedding: bool,
-        asr: bool,
-    ) -> tuple[str, ConnectionFacts]:
-        async def check() -> None:
-            await authorize_current(self.database, principal, "control.config.file.mutate")
-
-        await check()
-        # Even an HTTP error body can echo the submitted key. Keep the private check
-        # out of chat traces, just like the incoming private input.
-        token = current_trace.set(None)
-        try:
-            with model_dispatch_guard(check):
-                return await probe_provider(
-                    self.files, profile, model=model, api_key=api_key, embedding=embedding, asr=asr
-                )
-        finally:
-            current_trace.reset(token)
 
     async def check_chat(
         self,
@@ -267,6 +239,25 @@ class ModelOperations:
             effect,
         )
 
+    async def test_chat_once(
+        self,
+        principal: ControlPrincipal,
+        command: ControlCommand,
+        profile: str,
+        tools: Callable[[], Awaitable[tuple[ChatTool, ...]]],
+    ) -> ControlResult:
+        operation = CommandOperation.MODEL_TEST.value
+
+        async def effect() -> CommandSuccess:
+            current = await self.files.read()
+            revision(current["revision"], command.expected_revision)
+            await self._require_chat(principal, profile, tools)
+            return outcome(profile, command.expected_revision, "answered", operation)
+
+        return await self.executor.external_command(
+            principal, command, operation, "control.config.file.mutate", profile, "test", effect
+        )
+
     async def set_chat_route(
         self,
         principal: ControlPrincipal,
@@ -299,7 +290,7 @@ class ModelOperations:
                 saved = await self.files.save(command.expected_revision, {"document": document})
             except ConfigFileError as exc:
                 raise fail(ProblemCode(exc.category)) from None
-            hot = (await self.files.read())["apply_mode"] == "hot_reload"
+            hot = current["apply_mode"] == "hot_reload"
             state: dict[str, JsonValue] = {
                 "resource": CHAT_ROUTE,
                 "revision": saved,
@@ -393,7 +384,12 @@ class ModelOperations:
         return OAuthResult(ok=True, revocation_confirmed=confirmed)
 
     async def apply_models(
-        self, principal: ControlPrincipal, command: ControlCommand, spec: dict[str, Any]
+        self,
+        principal: ControlPrincipal,
+        command: ControlCommand,
+        spec: dict[str, Any],
+        *,
+        change: dict[str, Any] | None = None,
     ) -> ControlResult:
         operation = CommandOperation.CONFIG_FILE_SAVE.value
 
@@ -403,15 +399,28 @@ class ModelOperations:
                 if "document" not in selected:
                     current = await self.files.read()
                     selected = {"document": current["document"], **spec}
-                saved = await self.files.save(command.expected_revision, selected)
+                applied: dict[str, Any] = {}
+                saved = await self.files.save(command.expected_revision, selected, applied=applied)
             except ConfigFileError as exc:
                 raise fail(ProblemCode(exc.category)) from None
-            apply_mode = (await self.files.read())["apply_mode"]
-            return outcome(
-                "model_profiles",
-                saved,
-                "applied" if apply_mode == "hot_reload" else "saved_pending_restart",
-                operation,
+            status = applied["models"]
+            if change is None:
+                return outcome("model_profiles", saved, status, operation)
+            detail = {**change, "consumers": applied}
+            if status == "saved_pending_restart":
+                detail["effective"] = (
+                    "语义连接已加载，其他模型设置待重启"
+                    if applied["semantic"] and command.payload.get("action") == "semantic"
+                    else "已保存，重启后生效"
+                )
+            state: dict[str, JsonValue] = {
+                "resource": "model_profiles",
+                "revision": saved,
+                "status": status,
+                "change": detail,
+            }
+            return CommandSuccess(
+                "model_profiles", saved, "config", "model_profiles", {}, state, state
             )
 
         return await self.executor.external_command(

@@ -46,7 +46,7 @@ class EpisodeTitleItemOutput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     ref: str = Field(min_length=1)
-    title: str = Field(min_length=1)
+    title: str | None = None
 
 
 class EpisodeTitleOutput(BaseModel):
@@ -165,7 +165,9 @@ class EpisodeTitles:
         if len(set(named)) != len(named) or any(ref not in refs for ref in named):
             raise EpisodeTitleRejected("unknown_or_duplicate_ref")
         return [
-            EpisodeTitleItem(refs[item.ref], item.title, "model") for item in output.items
+            EpisodeTitleItem(refs[item.ref], title, "model")
+            for item in output.items
+            if (title := (item.title or "").strip())
         ], calls
 
     async def _write(self, items: list[EpisodeTitleItem]) -> None:
@@ -229,4 +231,8 @@ async def _recompose_focuses(session: AsyncSession, fact_ids: list[int]) -> dict
             operation.status == "committed",
         )
     )
-    return {fact_id: json.loads(focuses)[position] for fact_id, position, focuses in rows}
+    return {
+        fact_id: title
+        for fact_id, position, focuses in rows
+        if (title := (json.loads(focuses)[position] or "").strip())
+    }

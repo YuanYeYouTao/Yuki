@@ -36,7 +36,6 @@ from yuki.identity.ingress import resolve_canonical_reply
 from yuki.persistence.models import AutomationModel, AutomationVersionModel
 from yuki.services.processor import MessageProcessor
 from yuki.social.models import SocialError
-from yuki_plugin_sdk.api import PLUGIN_API_VERSION
 from yuki_plugin_sdk.models import CurrentMessage
 
 
@@ -334,7 +333,6 @@ def test_sdk_current_native_reference_is_nullable_and_not_a_business_key(native)
         scope_type="private",
         received_at=datetime.now(UTC),
     )
-    assert PLUGIN_API_VERSION == "9.0"
     assert current.native_message_id == native and current.event_id == 19
     assert "message_id" not in current.model_dump()
     assert "platform_message_id" not in {field.name for field in fields(ToolActor)}

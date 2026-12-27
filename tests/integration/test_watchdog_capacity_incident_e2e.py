@@ -106,6 +106,7 @@ from yuki.external_agents.db_models import (
     AgentInstanceModel,
     AgentOperationModel,
 )
+from yuki.gateway.social import TransportEffectError
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.llm.base import LLMUnavailableError
 from yuki.llm.fake import FakeLLMProvider
@@ -784,7 +785,7 @@ async def test_lost_turn_is_settled_from_its_receipts(database, tmp_path):
     now = time.time()
     ids = {}
     async with database.immediate_session() as writer:
-        for label in ("sent", "claimed", "none"):
+        for label in ("sent", "claimed", "none", "missing_plan"):
             ids[label] = str(uuid.uuid4())
             await writer.execute(
                 proactive_turns.insert().values(
@@ -800,11 +801,18 @@ async def test_lost_turn_is_settled_from_its_receipts(database, tmp_path):
                     updated=now,
                 )
             )
-        for label, status in (("sent", "succeeded"), ("claimed", "executing")):
+        for label, status in (
+            ("sent", "succeeded"),
+            ("claimed", "executing"),
+            ("missing_plan", "succeeded"),
+        ):
             writer.add(
                 SocialOperationModel(
                     id=str(uuid.uuid4()),
                     source_turn_id=turn_source_key(conversation, ids[label]),
+                    prepared_json=None
+                    if label == "missing_plan"
+                    else json.dumps({"parts": [{"text": "notice", "media": None}]}),
                     tool_call_id="c",
                     source_conversation_id=conversation,
                     action="send_message",
@@ -821,7 +829,12 @@ async def test_lost_turn_is_settled_from_its_receipts(database, tmp_path):
         label: (await scene.rows(proactive_turns, proactive_turns.c.id == identity))[0]["state"]
         for label, identity in ids.items()
     }
-    assert states == {"sent": "finished", "claimed": "unknown", "none": "failed"}
+    assert states == {
+        "sent": "finished",
+        "claimed": "unknown",
+        "none": "failed",
+        "missing_plan": "unknown",
+    }
     RESULTS["S6_recover"] = states
 
 
@@ -1417,3 +1430,68 @@ async def test_every_read_tool_and_a_sticker_send_work_in_a_proactive_turn(
             for name, value in sorted(results.items())
         },
     }
+
+
+@pytest.mark.parametrize("failure", ["unknown", "failed"])
+@pytest.mark.parametrize("also_complete", [False, True])
+async def test_split_send_settlement_and_restart(
+    database, tmp_path, monkeypatch, failure, also_complete
+):
+    scene = await _scene(database, tmp_path)
+    bot = scene.env.bot
+    original = bot.call_api
+    physical = []
+    monkeypatch.setattr("yuki.social.service.random.uniform", lambda low, high: 0)
+
+    async def call_api(action, **params):
+        if action == "send_private_msg":
+            text = str(params["message"])
+            physical.append(text)
+            if "LOSE" in text:
+                raise TransportEffectError("fixture_error", uncertain=failure == "unknown")
+        return await original(action, **params)
+
+    bot.call_api = call_api
+
+    def respond(request):
+        scene.notice_requests.append(request)
+        count = sum(message.role == "tool" for message in request.messages)
+        if also_complete and count == 0:
+            return _call("send", {"text": "FULL"}, "whole")
+        if count == int(also_complete):
+            text = "FIRST\nLOSE" + ("\nLAST" if failure == "unknown" else "")
+            return _call("send", {"text": text}, "parts")
+        return "说完了"
+
+    scene.provider._responder = respond
+    scene.loops = {"runtime_work": {"running": False, "errors": {}}}
+    expected = "finished" if also_complete else "unknown"
+    assert await scene.tick() == [expected]
+    [turn] = await scene.rows(proactive_turns)
+    if not also_complete:
+        assert turn["reason"] == "partial_delivery"
+    sends = json.loads(turn["result_json"])["deliveries"]
+    [partial] = [item for item in sends if item["status"] == "partial"]
+    assert [item["status"] for item in partial["parts"]] == (
+        ["succeeded", "unknown", "not_sent"] if failure == "unknown" else ["succeeded", "failed"]
+    )
+    assert len(sends) == 1 + int(also_complete)
+    async with database.immediate_session() as writer:
+        await writer.execute(
+            update(proactive_turns)
+            .where(proactive_turns.c.id == turn["id"])
+            .values(state="running", reason=None, result_json=None)
+        )
+    await scene.turns.recover()
+    await scene.turns.recover()
+    [recovered] = await scene.rows(proactive_turns)
+    assert recovered["state"] == expected
+    assert json.loads(recovered["result_json"])["deliveries"] == sends
+    assert await scene.tick(MIN_INTERVAL) == []
+    assert len(physical) == 2 + int(also_complete)
+    scene.provider._responder = scene.respond
+    scene.loops["maintenance"] = {"running": False, "errors": {}}
+    assert await scene.tick(MIN_INTERVAL) == ["finished"]
+    context = _runtime_context(scene.notice_requests[-2])
+    assert [issue["key"] for issue in context["watchdog"]["issues"]] == ["loop_stopped:maintenance"]
+    RESULTS[f"split_{failure}_{also_complete}"] = {"physical": physical, "sends": sends}

@@ -1,5 +1,7 @@
 # Plugin API 9.0 消息身份合同迁移
 
+> 本页记录 9.0 的历史变更。当前合同见 [Plugin API 10.0](api-10.0-migration.md)。
+
 9.0 删除 `CurrentMessage.message_id`，改为 `native_message_id: str | None`。它只表示真实的平台消息引用；App/ACP 和没有原生消息号的事件返回 `None`，不再塞入请求键或内部事件号。字段不再有 128 字符上限。
 
 插件的任务归属、回复与历史关联继续使用内部 `event_id`、Person 和 Conversation。入站去重用的 `ingress_key` 与原信封 `origin_key` 不对插件公开，不能拿原生消息号恢复已有事件或业务所有权。`MESSAGE_NORMALIZED` 仍在首次入账之前触发，此时 `event_id` 可以为空；`MESSAGE_TRIGGERED` 保留原触发时点，通知资料中的原生字段也统一叫 `native_message_id`；`REPLY_SENT` 用 `trigger_event_id` 表达原触发事件，原生回执字段为可空 `native_message_id`。

@@ -1,4 +1,4 @@
-"""Plugin API v5 host application module."""
+"""Plugin host application module."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from yuki.application.lifecycle import LifecycleRegistry
 from yuki.concurrency import ConcurrencyManager
 from yuki.model_runtime.executor import ModelExecutor
 from yuki.persistence.database import Database
-from yuki.plugin_host.admission_adapter import PluginAdmissionSignalAdapter
 from yuki.plugin_host.audit import PluginAuditService
 from yuki.plugin_host.capability_adapter import PluginCapabilityAdapter
 from yuki.plugin_host.command_adapter import PluginCommandAdapter
@@ -56,7 +55,6 @@ class PluginBundle:
     tools: PluginCapabilityAdapter
     direct_commands: DirectCommandRouter
     commands: PluginCommandAdapter
-    admission_signals: PluginAdmissionSignalAdapter
 
 
 class PluginModule:
@@ -72,7 +70,6 @@ class PluginModule:
         prompt_registry: PromptRegistry,
         context_factory: Callable[..., Any],
         plugin_invocation_scope: InvocationScope,
-        signal_invocation_scope: InvocationScope,
         on_activated: Callable[..., Any],
         on_deactivated: Callable[..., Any],
     ) -> None:
@@ -85,7 +82,6 @@ class PluginModule:
         self._prompt_registry = prompt_registry
         self._context_factory = context_factory
         self._plugin_invocation_scope = plugin_invocation_scope
-        self._signal_invocation_scope = signal_invocation_scope
         self._on_activated = on_activated
         self._on_deactivated = on_deactivated
 
@@ -150,11 +146,6 @@ class PluginModule:
             invocation_scope=self._plugin_invocation_scope,
             direct_commands=direct_commands,
         )
-        admission_signals = PluginAdmissionSignalAdapter(
-            extensions,
-            timeout_seconds=settings.plugin_hook_timeout_seconds,
-            invocation_scope=self._signal_invocation_scope,
-        )
         return PluginBundle(
             installations=installations,
             config_values=config_values,
@@ -171,7 +162,6 @@ class PluginModule:
             tools=tools,
             direct_commands=direct_commands,
             commands=commands,
-            admission_signals=admission_signals,
         )
 
     @staticmethod

@@ -1861,24 +1861,25 @@ class WorkControl:
             )
         return found is not None
 
-    async def _refuse_waiting_on_self(self, conditions: list[dict[str, Any]]) -> None:
-        """A run waiting on this Work's answer never completes while this Work waits.
-
-        Checked from facts (unanswered requests of the delegation), whatever the wait's
-        mode or other conditions, and whether or not their cards were consumed.
-        """
+    async def _refuse_waiting_on_self(
+        self, conditions: list[dict[str, Any]], *, every: bool
+    ) -> None:
+        """Refuse only when this parent's answer is necessary for every way out."""
         from yuki.external_agents.delegation import waiting_on_parent
         from yuki.external_agents.errors import ExternalAgentArgumentError
 
+        assert self.current is not None
         blocked = []
         async with self.repository.database.read_session() as reader:
             for condition in conditions:
                 if condition["kind"] != "owned_run":
                     continue
-                requests = await waiting_on_parent(reader, condition["run_id"])
+                requests = await waiting_on_parent(
+                    reader, condition["run_id"], parent_id=self.current["id"]
+                )
                 if requests:
                     blocked.append((condition["run_id"], requests))
-        if not blocked:
+        if not blocked or (not every and len(blocked) < len(conditions)):
             return
         lines = [
             f"子任务 {run} 正在等你回答："
@@ -1956,7 +1957,8 @@ class WorkControl:
                 owned = await self._may_wait(identity)
             if not owned:
                 raise ValueError("waiting_requires_owned_execution")
-        await self._refuse_waiting_on_self(normalized)
+        if deadline is None:
+            await self._refuse_waiting_on_self(normalized, every=every)
         # A root task waiting only for the next message is waiting for its user:
         # entries that end a turn on a question (ACP, Client) read waiting_user.
         action = (

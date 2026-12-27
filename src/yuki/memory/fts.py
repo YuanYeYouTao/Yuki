@@ -11,6 +11,7 @@ group's group-scope facts. Both statements keep
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -38,7 +39,7 @@ from yuki.memory.temporal_filter import strict_time_conditions
 from yuki.persistence.database import Database
 from yuki.persistence.models import MemoryFactModel, PersonAliasModel
 
-_FTS = table("memory_facts_fts", column("rowid"))
+_FTS = table("memory_facts_fts", column("rowid"), column("rank"))
 _ENTITY_WEIGHT = 2  # a name hit weighs like one two-character term in the scan order
 
 
@@ -221,14 +222,21 @@ async def _candidates(
     found: list[int] = []
     truncated = False
     if terms.index_terms:
+        # One fixed-shape statement. Combine rank contributions before taking the
+        # global window, so an early batch cannot use up the remaining terms' slots.
+        batches = func.json_each(json.dumps(terms.fts_expressions)).table_valued("value")
         rows = list(
             await session.scalars(
                 select(fact.id)
-                .select_from(_FTS.join(fact, fact.id == _FTS.c.rowid))
-                .where(*conditions, text("memory_facts_fts MATCH :fts_query"))
-                .order_by(text("bm25(memory_facts_fts, 1.0, 4.0, 2.0)"), fact.id)
-                .limit(limit + 1),
-                {"fts_query": terms.fts_expression},
+                .select_from(
+                    batches.join(_FTS, column("memory_facts_fts").match(batches.c.value)).join(
+                        fact, fact.id == _FTS.c.rowid
+                    )
+                )
+                .where(*conditions, _FTS.c.rank.match("bm25(1.0, 4.0, 2.0)"))
+                .group_by(fact.id)
+                .order_by(func.sum(_FTS.c.rank), fact.id)
+                .limit(limit + 1)
             )
         )
         truncated = len(rows) > limit
@@ -237,11 +245,14 @@ async def _candidates(
     if terms.scan_terms or names:
         fields = (fact.normalized_content, fact.memory_key, fact.category, fact.title)
         score: Any = literal(0)
-        for term in terms.scan_terms:
-            pattern = _pattern(term)
-            score = score + case(
-                (or_(*(field.like(pattern, escape="\\") for field in fields)), len(term)),
-                else_=0,
+        if terms.scan_terms:
+            words = func.json_each(json.dumps(terms.scan_terms)).table_valued("value")
+            score = (
+                select(func.coalesce(func.sum(func.length(words.c.value)), 0))
+                .select_from(words)
+                .where(or_(*(func.instr(func.lower(field), words.c.value) > 0 for field in fields)))
+                .correlate(fact)
+                .scalar_subquery()
             )
         if names:
             score = (
@@ -297,12 +308,13 @@ def _named_spaces(names: tuple[str, ...]) -> Any:
 
 
 def _contains(field: Any, names: tuple[str, ...]) -> Any:
-    return or_(*(field.like(_pattern(name), escape="\\") for name in names))
-
-
-def _pattern(term: str) -> str:
-    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
+    terms = func.json_each(json.dumps(names)).table_valued("value")
+    return (
+        select(1)
+        .select_from(terms)
+        .where(func.instr(func.lower(field), terms.c.value) > 0)
+        .exists()
+    )
 
 
 async def _target_conditions(session: AsyncSession, target: MemoryEntityTarget) -> list[Any]:

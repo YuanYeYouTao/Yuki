@@ -115,9 +115,6 @@ class ConversationSettings(DomainSettings):
     conversation_proactive_wakeup_enabled: bool = True
     conversation_autonomous_enabled: bool
     conversation_autonomous_debounce_seconds: float = Field(ge=0)
-    conversation_autonomous_admission_threshold: int = Field(ge=0)
-    conversation_autonomous_batch_limit: int = Field(gt=0)
-    conversation_autonomous_presence_window_seconds: int = Field(gt=0)
     conversation_interrupt_autonomous_on_new_message: bool
     conversation_effect_gate_timeout_seconds: float = Field(gt=0)
     conversation_history_around_context: int = Field(ge=0)

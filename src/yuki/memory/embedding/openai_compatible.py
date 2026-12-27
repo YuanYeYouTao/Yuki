@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 
+from yuki.config import DEFAULT_EMBEDDING_MAX_CHARACTERS
 from yuki.memory.embedding.models import (
     EmbeddingBatchResult,
     EmbeddingProviderCapabilities,
@@ -26,7 +27,8 @@ class OpenAICompatibleEmbeddingProvider:
         api_key: str,
         model: str,
         dimensions: int,
-        document_template_version: int = 1,
+        document_template_version: int = 2,
+        max_characters: int = DEFAULT_EMBEDDING_MAX_CHARACTERS,
         timeout_seconds: float = 20,
         http_concurrency: int = 2,
         client: httpx.AsyncClient | None = None,
@@ -36,6 +38,7 @@ class OpenAICompatibleEmbeddingProvider:
             model_id=model,
             dimensions=dimensions,
             document_template_version=document_template_version,
+            max_characters=max_characters,
             endpoint_identity=_endpoint_identity(base_url),
         )
         self._url = f"{base_url.rstrip('/')}/embeddings"

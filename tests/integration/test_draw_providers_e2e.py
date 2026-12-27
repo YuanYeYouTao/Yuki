@@ -360,7 +360,7 @@ ERRORS: dict[str, dict[str, tuple[Any, str]]] = {
         "not_bought": (_error(403, "AccessDenied.Unpurchased"), "model_not_activated"),
         "not_activated": (
             _error(400, "invalid_parameter_error", "The product is not activated, please check"),
-            "model_not_activated",
+            "request_refused",
         ),
         "rate": (_error(429, "Throttling.RateQuota"), "rate_limited"),
         "quota": (_error(429, "Throttling.AllocationQuota"), "quota_exhausted"),
@@ -394,7 +394,7 @@ ERRORS: dict[str, dict[str, tuple[Any, str]]] = {
         ),
         "code_in_message": (
             _error(422, "unprocessable", "input new_sensitive (1026)"),
-            "content_refused",
+            "request_refused",
         ),
         "balance": (_error(402, "1008"), "quota_exhausted"),
         "plan": (_error(402, "2068"), "model_not_activated"),
@@ -425,7 +425,7 @@ ERRORS: dict[str, dict[str, tuple[Any, str]]] = {
     "xai": {
         "wrong_key": (
             (400, {"code": "invalid argument", "error": "Incorrect API key provided"}),
-            "key_rejected",
+            "request_refused",
         ),
         "slow_down": (_error(429, "slow_down"), "rate_limited"),
     },
@@ -453,7 +453,7 @@ ERRORS: dict[str, dict[str, tuple[Any, str]]] = {
         "no_model": (_error(404, 404, status="NOT_FOUND"), "model_unavailable"),
         "wrong_key": (
             _error(400, 400, "API key not valid. Please pass a valid API key."),
-            "key_rejected",
+            "request_refused",
         ),
         "region": (
             _error(400, 400, "User location is not supported", status="FAILED_PRECONDITION"),

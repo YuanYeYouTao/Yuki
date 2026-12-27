@@ -50,13 +50,8 @@ async def test_restart_recovers_only_committed_direct_work(database, tmp_path):
         restored = await _item(restarted, handled)
         assert restarted._dirty == {}
         assert restored.controller.state.consumed == {f"event:{handled.id}": 1}
-        assert not restored.controller.legacy_source_allowed(
-            restored.controller.state.events[f"event:{handled.id}"]
-        )
         for event in (pending, untouched):
-            assert restored.controller.legacy_source_allowed(
-                restored.controller.state.events[f"event:{event.id}"]
-            )
+            assert f"event:{event.id}" in restored.controller.state.events
         async with database.read_session() as session:
             assert (
                 await session.scalar(select(inputs.c.state).where(inputs.c.event_id == pending.id))

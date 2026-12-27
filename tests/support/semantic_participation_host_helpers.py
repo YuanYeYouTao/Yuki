@@ -140,9 +140,6 @@ async def _host(database, tmp_path, *, observer=True, clock=time.time):
 
     policy = ConversationRuntimeConfig(
         autonomous_debounce_seconds=3,
-        autonomous_admission_threshold=1,
-        autonomous_batch_limit=64,
-        autonomous_presence_window_seconds=300,
         interrupt_autonomous_on_new_message=True,
         autonomous_enabled=True,
         semantic_participation_enabled=True,

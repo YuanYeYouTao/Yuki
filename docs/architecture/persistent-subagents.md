@@ -144,9 +144,10 @@ SDK owner、原操作补齐运行中的执行或队列 ID，或原操作在拒�
 [清理回环](../../tests/integration/test_external_retire_e2e.py) 使用真实 SQLite、TLS WebSocket 和协议 5 测试设备。
 各阶段的原操作、run、实际命令、控制与回执见 `test-results/external-retire/*.json`。
 
-本人电脑上的命令随 Work 结束时发 `cancel` 或 `close`。电脑明确回答没有这条命令（`run_not_found`）
-或已失去它的进程（`process_owner_lost`）时，这个回答就地结清原 run，不再重发；电脑离线不算回答，
-原 run 继续等待。由[取消归属回环](../../tests/integration/test_subagent_cancel_ownership.py)覆盖。
+本人电脑上的命令随 Work 结束时发 `cancel` 或 `close`。设备明确回答 `run_not_found` 或
+`process_owner_lost`，只结清本次清理。原进程的结果仍未知，保留原操作和清理回执，停止循环取件。
+设备离线或查询遭拒不能证明进程已退出。迟到的真实终态沿原 ID 记账，不唤醒已结束的 Work。
+旧版合成的取消仅按当时保存的原始拒绝证据复核，不能覆盖真实退出结果。由[取消归属回环](../../tests/integration/test_subagent_cancel_ownership.py)覆盖。
 
 ## 工具与授权
 
@@ -289,4 +290,4 @@ SDK child 使用原 plugin_invocation 来源，并核当前 live Host 的批准�
 恢复镜像必须兼容当前存储合同，不能用旧数据库覆盖上线后的写入；迁移 downgrade
 也不等于旧代码兼容承诺。按目标版本查[升级入口](README.md#版本与升级)。
 
-命令清理按索引查询 waiting 且 run_id 已知的执行。对明确声明随任务关闭却丢失启动回执的命令，另按原 request_id 查回运行，已结束的只存回执，未确认的不重发启动。失败或取消时沿原 run ID 取消。正常完成时，仅对本 Work 明确指定 `on_finish=close` 的命令按原 ID 关闭，含本人电脑上的命令。保留的终端可以继续运行，不阻止子任务提交原结果或父任务收尾。显式等待仍由原回执兑现。Client 保存真实终态后，下一轮不再选中该命令。工作者可看子树事实，自己的租约只核销自己的调用。
+命令清理按索引查询 waiting 且 run_id 已知的执行。对明确声明随任务关闭却丢失启动回执的命令，另按原 request_id 查回运行，已结束的只存回执，未确认的不重发启动。失败或取消时沿原 run ID 取消。正常完成时，仅对本 Work 明确指定 `on_finish=close` 的命令按原 ID 关闭，含本人电脑上的命令。保留的终端可以继续运行，不阻止子任务提交原结果或父任务收尾。显式等待仍由原回执兑现。Client 保存真实终态或已取得清理结束的明确回执后，下一轮不再选中该命令。工作者可看子树事实，自己的租约只核销自己的调用。

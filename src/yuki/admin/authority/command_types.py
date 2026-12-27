@@ -44,6 +44,7 @@ class CommandOperation(StrEnum):
     PLUGIN_CONFIGURE = "control.plugin.configure"
     CONFIG_FILE_SAVE = "control.config.file.save"
     CONFIG_MUTATE = "control.config.mutate"
+    MODEL_TEST = "control.model.test"
     MODEL_ROUTE = "control.model.route"
     MODEL_PROFILE = "control.model.profile"
     GROUP_MUTATE = "control.group.mutate"
@@ -181,7 +182,11 @@ def project_replayed_result(  # noqa: C901, PLR0912
         state = _object(raw_state, {"resource", "revision", "status", "diagnostics"})
         if state["resource"] != resource_id or resource_id != semantic_target_id:
             raise _error()
-    elif operation in {
+    elif (
+        operation == CommandOperation.CONFIG_FILE_SAVE
+        and isinstance(raw_state, Mapping)
+        and "change" in raw_state
+    ) or operation in {
         CommandOperation.CONFIG_MUTATE,
         CommandOperation.EMOJI_MUTATE,
         CommandOperation.MODEL_ROUTE,
@@ -334,6 +339,7 @@ def failure_audit_target_type(operation: str) -> str:
         CommandOperation.PLUGIN_CONFIGURE: "plugin",
         CommandOperation.CONFIG_FILE_SAVE: "config",
         CommandOperation.CONFIG_MUTATE: "config",
+        CommandOperation.MODEL_TEST: "model",
         CommandOperation.MODEL_ROUTE: "model",
         CommandOperation.MODEL_PROFILE: "model",
         CommandOperation.GROUP_MUTATE: "group",

@@ -47,6 +47,7 @@ from yuki.runtime.proactive_schema import proactive_turns
 from yuki.services.reply_hint import reply_hint
 from yuki.services.turn_coordinator import TurnSupersededError
 from yuki.social.db_models import SocialOperationModel
+from yuki.social.repository import SocialOperationRepository, part_views, sequence_prefix
 
 if TYPE_CHECKING:
     from yuki.admin.config_service import RuntimeConfigService
@@ -177,13 +178,7 @@ class ProactivePrivateTurns:
         for row in rows:
             if row["id"] in active:
                 continue
-            sent, claimed = await self._receipts(row["conversation_id"], row["id"])
-            if sent:
-                await self._settle(row["id"], "finished", "recovered_sent", None, expect="running")
-            elif claimed:
-                await self._settle(row["id"], "unknown", "delivery_unknown", None, expect="running")
-            else:
-                await self._settle(row["id"], "failed", "process_lost", None, expect="running")
+            await self._finish(row["id"], row["conversation_id"], "process_lost")
 
     async def due(self, now: float, *, min_interval: float, retry_after: float) -> list[str]:
         """Pending or once-failed turns whose person is past the minimum interval."""
@@ -302,7 +297,7 @@ class ProactivePrivateTurns:
                         row, source, material, identity, state, key, token, resolved
                     )
                 except TurnSupersededError:
-                    return await self._fail(turn_id, conversation.id, "superseded")
+                    return await self._finish(turn_id, conversation.id, "superseded")
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(
                         "proactive_turn_failed turn=%s category=%s",
@@ -310,7 +305,7 @@ class ProactivePrivateTurns:
                         type(exc).__name__,
                         exc_info=exc,
                     )
-                    return await self._fail(turn_id, conversation.id, type(exc).__name__)
+                    return await self._finish(turn_id, conversation.id, type(exc).__name__)
         failure = result.outcome.failure if result.outcome is not None else None
         summary = {
             "model_requests": result.model_requests,
@@ -319,7 +314,7 @@ class ProactivePrivateTurns:
         }
         # Told only by a real delivery: a final text without send, or a refused send,
         # leaves the issue untold (retried once, then merged into the next batch).
-        return await self._fail(
+        return await self._finish(
             turn_id,
             conversation.id,
             failure.code if failure is not None else "no_delivery",
@@ -442,41 +437,81 @@ class ProactivePrivateTurns:
                 .values(attempts=proactive_turns.c.attempts + 1, started=now, updated=now)
             )
 
-    async def _fail(
+    async def _finish(
         self,
         turn_id: str,
-        conversation_id: str,
+        conversation_id: str | None,
         code: str,
         summary: dict[str, Any] | None = None,
     ) -> str:
-        """Settle a turn by its real Social receipts, whatever its run reported."""
-        sent, claimed = await self._receipts(conversation_id, turn_id)
-        if sent:
-            # Told; a later failure does not make it untold.
-            reason = None if code == "no_delivery" else code
-            await self._settle(turn_id, "finished", reason, summary, expect="running")
-            return "finished"
-        if claimed:
-            # A send was claimed with an unknown result: never resent.
-            await self._settle(turn_id, "unknown", code, summary, expect="running")
-            return "unknown"
-        await self._settle(turn_id, "failed", code, summary, expect="running")
-        return "failed"
+        """A complete independent send stands. Never retry a partially delivered plan."""
+        sends = await self._receipts(conversation_id, turn_id) if conversation_id else []
+        statuses = {send["status"] for send in sends}
+        reason: str | None = code
+        if "succeeded" in statuses:
+            state = "finished"
+            if code == "process_lost":
+                reason = "recovered_sent"
+            elif code == "no_delivery":
+                reason = None
+        elif "partial" in statuses:
+            state, reason = "unknown", "partial_delivery"
+        elif "unknown" in statuses:
+            state, reason = "unknown", "delivery_unknown"
+        else:
+            state = "failed"
+        await self._settle(
+            turn_id, state, reason, {**(summary or {}), "deliveries": sends}, expect="running"
+        )
+        return state
 
-    async def _receipts(self, conversation_id: str | None, turn_id: str) -> tuple[bool, bool]:
-        if conversation_id is None:
-            return False, False
+    async def _receipts(self, conversation_id: str, turn_id: str) -> list[dict[str, Any]]:
+        """Keep each original send and its ordered receipt IDs, without copying text."""
         async with self.database.read_session() as reader:
-            statuses = set(
+            rows = list(
                 await reader.scalars(
-                    select(SocialOperationModel.status).where(
+                    select(SocialOperationModel)
+                    .where(
                         SocialOperationModel.source_turn_id
                         == turn_source_key(conversation_id, turn_id),
+                        SocialOperationModel.source_conversation_id == conversation_id,
                         SocialOperationModel.action.in_(_SEND_ACTIONS),
                     )
+                    .order_by(SocialOperationModel.created_at, SocialOperationModel.id)
                 )
             )
-        return "succeeded" in statuses, bool(statuses - {"failed"})
+            children = tuple(
+                sequence_prefix(row.tool_call_id)
+                for row in rows
+                if row.action == "send_message_sequence"
+            )
+            sends = []
+            for row in rows:
+                if row.action == "send_message" and row.tool_call_id.startswith(children):
+                    continue
+                facts = await SocialOperationRepository.delivery_facts(
+                    reader,
+                    row.id,
+                    conversation_id=conversation_id,
+                    tool_call_id=row.tool_call_id,
+                    planned_file_parts=None,
+                )
+                assert facts is not None
+                parts = part_views(facts.get("parts", [facts]))
+                statuses = {item["status"] for item in parts}
+                status = (
+                    "succeeded"
+                    if facts["status"] == "succeeded"
+                    else "unknown"
+                    if statuses == {"succeeded"}
+                    else "partial"
+                    if "succeeded" in statuses
+                    else "unknown"
+                    if "unknown" in statuses
+                    else "failed"
+                )
+                sends.append({"operation_id": row.id, "status": status, "parts": parts})
+        return sends
 
     async def _note(self, turn_id: str, reason: str) -> str:
         """Leave the turn pending with why it could not start; write only on change."""

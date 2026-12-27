@@ -21,6 +21,7 @@ import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import batched
 
 from yuki.memory.query import normalize_query_text
 
@@ -53,9 +54,14 @@ class LexicalTerms:
     scan_terms: tuple[str, ...]  # shorter terms: the LIKE scan
     has_word: bool  # some term is longer than one character
 
+    batch_size: int
+
     @property
-    def fts_expression(self) -> str:
-        return " OR ".join(f'"{term}"' for term in self.index_terms)
+    def fts_expressions(self) -> tuple[str, ...]:
+        return tuple(
+            " OR ".join(f'"{term}"' for term in batch)
+            for batch in batched(self.index_terms, self.batch_size)
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,9 +125,9 @@ def lexical_terms(value: str, *, term_limit: int) -> LexicalTerms:  # noqa: C901
                     scan_terms.append(piece[index : index + 2])
                 if index + 3 <= len(piece):
                     index_terms.append(piece[index : index + 3])
-    index_terms = list(dict.fromkeys(index_terms))[:term_limit]
-    scan_terms = list(dict.fromkeys(scan_terms))[:term_limit]
-    unigrams = list(dict.fromkeys(unigrams))[:term_limit]
+    index_terms = list(dict.fromkeys(index_terms))
+    scan_terms = list(dict.fromkeys(scan_terms))
+    unigrams = list(dict.fromkeys(unigrams))
     has_word = bool(index_terms or scan_terms)
     if not has_word:
         scan_terms = unigrams
@@ -140,6 +146,7 @@ def lexical_terms(value: str, *, term_limit: int) -> LexicalTerms:  # noqa: C901
         index_terms=tuple(index_terms),
         scan_terms=tuple(scan_terms),
         has_word=has_word,
+        batch_size=term_limit,
     )
 
 

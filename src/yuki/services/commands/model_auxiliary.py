@@ -257,7 +257,9 @@ async def auxiliary(operations: ModelOperations, caller: Caller, action: str, ar
     if command.expected_revision == current["revision"]:
         apply = {"search": _search, "connection": _connection, "semantic": _semantic}[action]
         change = apply(document, parts, caller.prefix)
-    result = await operations.apply_models(caller.person, command, {"document": document})
+    result = await operations.apply_models(
+        caller.person, command, {"document": document}, change=change
+    )
     if result.success and change and result.effective_state["status"] == "saved_pending_restart":
         # The observer always receives its configuration independently of the chat pool.
         effective = (

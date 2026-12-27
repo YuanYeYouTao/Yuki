@@ -126,7 +126,7 @@ Windows servers, unattended installs, the size of her computer and chat platform
 | [Connector (Chinese)](docs/operations/local-agent-connector.zh-CN.md) | Connecting your computers, screen and browser, coding agents |
 | [Her computer](docs/operations/persistent-environment.md) | Sizes, resources, snapshots and migration |
 | Chat platforms (Chinese) | [Telegram](docs/operations/telegram.zh-CN.md) · [Feishu and Lark](docs/operations/feishu.zh-CN.md) · [QQ (SnowLuma)](docs/deployment/snowluma.md) · [Official QQ Bot](docs/operations/qq-official-bot.zh-CN.md) |
-| [Plugin API 9.0](docs/plugin-development/index.md) | Writing plugins and the SDK |
+| [Plugin API 10.0](docs/plugin-development/index.md) | Writing plugins and the SDK |
 | [Architecture index](docs/architecture/README.md) | Where the current architecture documents start |
 | [Benchmark report](docs/benchmarks/2026-10-20-yuki-flash-1017/README.md) | Run in October 2026 on the architecture before 4.0; to be repeated on the current one |
 | [CHANGELOG](CHANGELOG.md) | Earlier versions |

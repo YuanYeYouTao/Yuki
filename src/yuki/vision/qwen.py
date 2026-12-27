@@ -119,7 +119,7 @@ class QwenVisionProvider:
                         "image_url": {"url": _validated_data_url(frame.data_url)},
                     }
                 )
-        content.append({"type": "text", "text": observation_task(question, options)})
+        content.append({"type": "text", "text": observation_task(question)})
         payload: dict[str, Any] = {
             "model": self._model,
             "temperature": 0.1,

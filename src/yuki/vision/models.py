@@ -7,7 +7,6 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 MediaSource = Literal["current", "reply"]
-VisionAnalysisMode = Literal["general", "meme", "ocr", "question", "character"]
 
 
 class _FrozenModel(BaseModel):
@@ -64,7 +63,6 @@ class PreparedVisualInput(_FrozenModel):
 class VisionAnalysisOptions(_FrozenModel):
     """Per-request controls for dynamic visual reasoning."""
 
-    analysis_mode: VisionAnalysisMode = "general"
     thinking_enabled: bool = True
     thinking_budget: int = Field(default=6144, gt=0, le=32768)
 

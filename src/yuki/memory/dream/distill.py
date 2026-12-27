@@ -181,7 +181,7 @@ class EpisodeDistiller:
     async def input(self, cluster: DreamCluster) -> tuple[dict[str, Any] | None, DistillRefs]:
         """One request: what fits of the pending episodes; the rest wait for the next night.
 
-        No payload when no person spoke in any of them: they only have to be closed.
+        Only silent episodes can be closed without a payload.
         """
 
         async with self._repository.database.read_session() as session:
@@ -195,16 +195,20 @@ class EpisodeDistiller:
             if not episodes:
                 return None, DistillRefs(episode_ids=silent)
             scope = await self._scope(episodes[0], session)
-            names = {
-                item.speaker: item.event.sender_display_name
-                for fact in episodes
-                for item in messages[fact.id]
-                if item.speaker is not None
+            payload: dict[str, Any] = {
+                "self_name": self._settings.character_identity.display_name,
+                "conversation": "private" if scope.private else "group",
+                "people": [],
+                "new_episodes": [],
+                "messages": [],
+                "earlier_episodes": [],
+                "memories": [],
             }
-            people = {root: f"person_{index}" for index, root in enumerate(names, 1)}
+            new, aliases, people = self._new_material(payload, episodes, messages)
+            if not new:
+                return None, DistillRefs(episode_ids=silent)
             known = await self._known(scope, people, session)
             earlier = await self._earlier(scope, cluster.fact_ids, session)
-            new = {fact.id: fact.content for fact in episodes}
             candidates = {
                 **{item.fact.id: item.fact.content for item in known},
                 **{row.id: row.content for row in earlier},
@@ -216,49 +220,29 @@ class EpisodeDistiller:
                 session=session,
             )
         scores = await asyncio.to_thread(self._relevance, new, candidates, vectors)
-        payload: dict[str, Any] = {
-            "self_name": self._settings.character_identity.display_name,
-            "conversation": "private" if scope.private else "group",
-            "people": [{"ref": alias, "name": names[root]} for root, alias in people.items()],
-            "new_episodes": [],
-            "messages": [],
-            "earlier_episodes": [],
-            "memories": [],
-        }
-        room = self._settings.memory_dream_max_input_characters - _size(payload)
-        # What is already remembered takes at most half, the new episodes all that is left.
+        # Optional context uses the space left by complete source material.
+        maximum = self._settings.memory_dream_max_input_characters
+        room = maximum - _size(payload)
         kept = _fit(
             sorted(known, key=lambda item: (-scores[item.fact.id], -item.fact.id)),
-            lambda item: _memory_row("memory_000", item),
-            room // 2,
+            lambda item, index: _memory_row(f"memory_{index}", item),
+            min(room, maximum // 2),
         )
         memories = {
             f"memory_{index}": item
             for index, item in enumerate(sorted(kept, key=lambda row: row.fact.id), 1)
         }
         payload["memories"] = [_memory_row(alias, item) for alias, item in memories.items()]
-        room = self._settings.memory_dream_max_input_characters - _size(payload)
-        shown = self._new_material(episodes, messages, people, room)
-        cited = sorted(
-            {item.event.id: item for items in shown.values() for item in items}.values(),
-            key=lambda item: (item.event.occurred_at, item.event.id),
-        )
-        aliases = {item.event.id: f"event_{index}" for index, item in enumerate(cited, 1)}
-        payload["messages"] = [_message_row(aliases[m.event.id], m, people) for m in cited]
-        payload["new_episodes"] = [
-            {**self._episode_row(fact), "messages": [aliases[m.event.id] for m in shown[fact.id]]}
-            for fact in episodes
-            if fact.id in shown
-        ]
-        room = self._settings.memory_dream_max_input_characters - _size(payload)
         related = _fit(
-            sorted(earlier, key=lambda row: (-scores[row.id], -row.id)), self._episode_row, room
+            sorted(earlier, key=lambda row: (-scores[row.id], -row.id)),
+            lambda row, _: self._episode_row(row),
+            maximum - _size(payload),
         )
         payload["earlier_episodes"] = [
             self._episode_row(row) for row in sorted(related, key=lambda row: row.id)
         ]
         return payload, DistillRefs(
-            episode_ids=(*shown, *silent),
+            episode_ids=(*new, *silent),
             events={alias: event_id for event_id, alias in aliases.items()},
             people={alias: root for root, alias in people.items()},
             memories={
@@ -549,35 +533,63 @@ class EpisodeDistiller:
 
     def _new_material(
         self,
+        payload: dict[str, Any],
         episodes: list[MemoryFact],
         messages: dict[int, tuple[_Message, ...]],
-        people: dict[str, str],
-        room: int,
-    ) -> dict[int, list[_Message]]:
-        """The oldest episodes that fit, with their messages.
-
-        The first one always goes in; what people said in it comes before her own words.
-        """
-
-        shown: dict[int, list[_Message]] = {}
-        seen: set[int] = set()
+    ) -> tuple[dict[int, str], dict[int, str], dict[str, str]]:
+        """Charge the exact rows and separators, sharing people and messages across episodes."""
+        room = self._settings.memory_dream_max_input_characters - _size(payload)
+        shown: dict[int, str] = {}
+        aliases: dict[int, str] = {}
+        people: dict[str, str] = {}
+        cited: dict[int, _Message] = {}
         for fact in episodes:
-            left = room - _size({**self._episode_row(fact), "messages": []}) - 2
-            cited = sorted(messages[fact.id], key=lambda item: item.speaker is None)
-            fitting = []
-            for item in cited:
-                left -= _size("event_000") + 2
-                if item.event.id not in seen:
-                    left -= _size(_message_row("event_000", item, people)) + 2
-                if left < 0:
-                    break
-                fitting.append(item)
-            if shown and len(fitting) < len(cited):
-                break
-            shown[fact.id] = fitting
-            seen.update(item.event.id for item in fitting)
-            room = left
-        return shown
+            sources = messages[fact.id]
+            added = {item.event.id: item for item in sources if item.event.id not in aliases}
+            names = {
+                item.speaker: item.event.sender_display_name
+                for item in added.values()
+                if item.speaker is not None and item.speaker not in people
+            }
+            speakers = {
+                root: f"person_{index}" for index, root in enumerate(names, len(people) + 1)
+            }
+            events = {
+                identity: f"event_{index}" for index, identity in enumerate(added, len(aliases) + 1)
+            }
+            episode = {
+                **self._episode_row(fact),
+                "messages": [aliases.get(m.event.id) or events[m.event.id] for m in sources],
+            }
+            rows = [{"ref": alias, "name": names[root]} for root, alias in speakers.items()]
+            cost = _size(episode) + bool(shown)
+            if rows:
+                cost += _size(rows) - 2 + bool(people)
+            if added:
+                cost += (
+                    _size(
+                        [
+                            _message_row(events[key], item, speakers | people)
+                            for key, item in added.items()
+                        ]
+                    )
+                    - 2
+                    + bool(cited)
+                )
+            if cost > room:
+                continue
+            room -= cost
+            shown[fact.id] = fact.content
+            payload["new_episodes"].append(episode)
+            payload["people"].extend(rows)
+            people.update(speakers)
+            aliases.update(events)
+            cited.update(added)
+        payload["messages"] = [
+            _message_row(aliases[item.event.id], item, people)
+            for item in sorted(cited.values(), key=lambda m: (m.event.occurred_at, m.event.id))
+        ]
+        return shown, aliases, people
 
     async def _known(
         self, scope: DistillScope, people: dict[str, str], session: AsyncSession
@@ -809,15 +821,15 @@ def _memory_row(alias: str, item: _Known) -> dict[str, Any]:
 
 
 def _size(value: object) -> int:
-    return len(json.dumps(value, ensure_ascii=False))
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
 
-def _fit[T](rows: list[T], render: Callable[[T], object], room: int) -> list[T]:
+def _fit[T](rows: list[T], render: Callable[[T, int], object], room: int) -> list[T]:
     """The leading rows whose JSON fits ``room``."""
 
     kept: list[T] = []
     for row in rows:
-        room -= _size(render(row)) + 2
+        room -= _size(render(row, len(kept) + 1)) + bool(kept)
         if room < 0:
             break
         kept.append(row)

@@ -60,7 +60,7 @@ class MainModelVisionProvider:
             f"{picture_label(index, item)}：{len(item.frames)} 帧"
             for index, item in enumerate(inputs, start=1)
         ]
-        task = observation_task(question, options or VisionAnalysisOptions())
+        task = observation_task(question)
         frames = tuple(ChatImage(frame.data_url) for item in inputs for frame in item.frames)
         try:
             response = await self._models.execute(

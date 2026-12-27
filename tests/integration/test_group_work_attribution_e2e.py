@@ -133,7 +133,7 @@ async def room(database, tmp_path, monkeypatch, request):
 
     monkeypatch.setattr(AgentRunner, "_execute_tool_batch", trace)
 
-    async def start(provider, *, enabled=True, opened=False):
+    async def start(provider, *, enabled=True, opened=False, **overrides):
         settings = make_settings(
             database.url,
             model_profiles_file=write_fake_profiles(tmp_path / "models.toml"),
@@ -146,6 +146,7 @@ async def room(database, tmp_path, monkeypatch, request):
             conversation_auto_reply_enabled=opened,
             subagents_enabled=True,
             conversation_autonomous_debounce_seconds=0,
+            **overrides,
         )
         app = ApplicationContainer(settings, database=database)
         env.app = app
@@ -636,11 +637,13 @@ async def test_mixed_quote_during_all_wait(database, room, monkeypatch, interrup
     from yuki.runtime.work_repository import WorkRepository
     from yuki.runtime.work_wait import WorkWaitRepository
 
+    # The quoted question exceeds the deployed limit. Only the new answer counts.
+    question = "A 要保留调试包吗？" + "这是构建说明。" * 8
     script = [
         _start("B"),
         scene._call("wait", {"for": [{"seconds": 86400}]}, "hold"),
         _start("A"),
-        scene._call("send", {"text": "A 要保留调试包吗"}, "ask"),
+        scene._call("send", {"text": question}, "ask"),
     ]
     facts = []
 
@@ -658,7 +661,7 @@ async def test_mixed_quote_during_all_wait(database, room, monkeypatch, interrup
         return "done"
 
     provider = scene.ScriptedProvider(respond)
-    app = await room.start(provider)
+    app = await room.start(provider, max_input_characters=32)
     await room.receive(_qq(1, 10001, " 构建 B", at=True))
     await room.receive(_qq(2, 10001, " 构建 A", at=True))
     a, b = sorted(await scene._rows(database, work), key=lambda row: row["goal"])
@@ -668,9 +671,7 @@ async def test_mixed_quote_during_all_wait(database, room, monkeypatch, interrup
             select(ChatEventModel.native_message_id).where(ChatEventModel.id == facts[0])
         )
     await room.receive(_qq(3, 10002, "构建清单：调试包 9173 字节"))
-    inbound = _qq(
-        4, 10001, " 要，B 先停，包多大", at=True, quote=(int(native), 80001, "A 要保留调试包吗")
-    )
+    inbound = _qq(4, 10001, " 要，B 先停，包多大", at=True, quote=(int(native), 80001, question))
     script.extend(
         [
             scene._call("manage_task", {"action": "pause", "id": b["id"]}, "pause-b"),
@@ -729,5 +730,37 @@ async def test_mixed_quote_during_all_wait(database, room, monkeypatch, interrup
     assert (await repo.get(b["id"]))["state"] == "suspended"
     assert "另行处理" in scene._plain(provider.requests[-1])
     assert "要，B 先停，包多大" in scene._plain(provider.requests[-1])
-    assert sorted(_replies(room)) == ["A 要保留调试包吗", "B 已暂停调度，调试包 9173 字节"]
+    assert sorted(_replies(room)) == [question, "B 已暂停调度，调试包 9173 字节"]
     assert [t["id"] for t in room.tools].count("answer") == 1
+
+
+@pytest.mark.parametrize("oversized", [False, True])
+async def test_length_limit_counts_only_new_reply(room, oversized):
+    """The original quotation stays visible, while oversized new input stays out."""
+    provider = scene.ScriptedProvider(lambda _: "done")
+    app = await room.start(provider, max_input_characters=24)
+
+    async def feedback(*, event, message):
+        return await room.bot.call_api(
+            "send_group_msg",
+            group_id=event.group_id,
+            message=[{"type": message.type, "data": message.data}],
+        )
+
+    room.bot.send = feedback
+    quote = "上一段的结尾" * 20
+    first = _qq(1, 10001, quote)
+    first.time -= 2
+    assert await room.receive(first) == "group_observed"
+    body = "继续" * (16 if oversized else 1)
+    answer = _qq(2, 10001, body, at=True, quote=(1, 10001, quote))
+    result = await room.receive(answer)
+    assert room.events[2].reply_to_event_id == room.events[1].id
+    admission = await app.processor.ordinary_admissions.get(room.events[2].id)
+    if oversized:
+        assert result == "input_too_long" and admission is None and not provider.requests
+        assert "消息过长" in _replies(room)[-1]
+    else:
+        assert result == "chat" and admission is not None
+        submitted = scene._plain(provider.requests[0])
+        assert body in submitted and quote in submitted

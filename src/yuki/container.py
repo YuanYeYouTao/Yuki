@@ -6,7 +6,6 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import BaseModel
@@ -19,7 +18,7 @@ from yuki.adapters.onebot.lifecycle import (
 )
 from yuki.admin.config_files import ConfigFileService
 from yuki.admin.config_service import RuntimeConfigService
-from yuki.admin.models import RuntimeConfigSnapshot, VisionRuntimeConfig
+from yuki.admin.models import VisionRuntimeConfig
 from yuki.admin.platform_files import PlatformConfig
 from yuki.application.lifecycle import LifecycleRegistry
 from yuki.application.modules import (
@@ -53,7 +52,6 @@ from yuki.concurrency import ConcurrencyManager
 from yuki.config import Settings
 from yuki.conversation.media_service import ConversationMediaService
 from yuki.conversation.uploads import ConversationUploads
-from yuki.domain.messages import InboundMessage
 from yuki.drawing.service import DrawingService
 from yuki.emoji.library import EmojiLibrary
 from yuki.external_agents.service import ExternalAgentService
@@ -95,7 +93,6 @@ from yuki.plugin_host.notification_repository import PluginNotificationRepositor
 from yuki.plugin_host.secrets import BoundSecretsFacade
 from yuki.plugin_host.session_facade import BoundAgentSessionFacade
 from yuki.plugin_host.storage import BoundStorageFacade
-from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_scheduler import SubagentScheduler
 from yuki.runtime.work_repository import WorkRepository
@@ -526,7 +523,6 @@ class ApplicationContainer:
             prompt_registry=conversation.prompt_registry,
             context_factory=self._create_plugin_context,
             plugin_invocation_scope=self._plugin_invocation_scope,
-            signal_invocation_scope=self._plugin_signal_scope,
             on_activated=self._activate_plugin_extensions,
             on_deactivated=self._deactivate_plugin_extensions,
         )
@@ -575,11 +571,7 @@ class ApplicationContainer:
         self.chat.set_plugin_tools(plugins.tools)
 
         self.autonomous_groups = AutonomousGroupService(
-            settings=settings,
             runtime_config=self.runtime_config,
-            admission_features=conversation.admission_features,
-            event_publisher=self.plugin_events,
-            admission_signals=plugins.admission_signals,
             participation=self.semantic_participation,
         )
         self.command_service = CommandService(
@@ -624,8 +616,9 @@ class ApplicationContainer:
             commands.operations.executor,
             SkillStore(self.database),
             self.skill_directory,
-            settings.memory_dream_timezone,
-            settings.web,
+            settings,
+            self.config_files,
+            self.command_service.secrets.store,
             store,
         )
         commands.attach(SKILL, skills.run, impact=skills.impact, entries=skills.entries)
@@ -661,7 +654,6 @@ class ApplicationContainer:
             runtime_config=self.runtime_config,
             command_service=self.command_service,
             direct_plugin_commands=plugins.direct_commands,
-            admission_signals=plugins.admission_signals,
             turn_coordinator=self.turn_coordinator,
             event_publisher=self.plugin_events,
             emoji_library=self.emoji_library,
@@ -867,27 +859,6 @@ class ApplicationContainer:
         return context.invocation_scope(
             plugin_id,
             runtime,
-        )
-
-    def _plugin_signal_scope(
-        self,
-        plugin_id: str,
-        message: InboundMessage,
-        origin: TurnOrigin,
-        runtime: RuntimeConfigSnapshot,
-    ) -> AbstractContextManager[object] | AbstractAsyncContextManager[object]:
-        context = self._plugin_contexts.get(plugin_id)
-        if context is None:
-            raise RuntimeError("plugin is not running")
-        return context.bind(
-            PluginInvocation.from_inbound(
-                message,
-                plugin_id=plugin_id,
-                origin=origin,
-                actor_user_id=message.sender.user_id,
-                bot_user_id=message.bot_user_id or "unknown-bot",
-                runtime_config=runtime,
-            )
         )
 
     def _activate_plugin_extensions(self, manifest: PluginManifest) -> None:

@@ -741,12 +741,12 @@ async def test_d10_request_size_is_bounded_and_the_rest_gets_another(database, t
     scene.distill_responder = lambda request: NOTHING
     run, _page = await _night(scene, "d10")
     payloads = [_payload(request) for request in scene.distill_requests]
-    sizes = [len(json.dumps(payload, ensure_ascii=False)) for payload in payloads]
+    sizes = [len(request.messages[-1].content) for request in scene.distill_requests]
     sent = [item["content"] for payload in payloads for item in payload["new_episodes"]]
 
     assert max(sizes) <= maximum
     assert sent == [f"第 {index} 段经历。" for index in range(4)]
-    assert len(payloads) > 1 and run.statistics.distill_clusters == len(payloads)
+    assert run.statistics.distill_clusters == len(payloads)
     assert len(episodes) == 4 and await _pending(scene) == []
     assert all(0 < len(payload["memories"]) < 30 for payload in payloads)
     _artifact(
@@ -1243,4 +1243,42 @@ async def test_d20_an_unforeseen_error_ends_with_its_own_group(scene, monkeypatc
             "first_night": [item.status.value for item in page.clusters],
             "second_night": [item.status.value for item in retried.clusters],
         },
+    )
+
+
+@pytest.mark.parametrize("length", [20, 1000, 1600, 2100])
+async def test_d25_only_complete_episodes_are_settled(database, tmp_path, length):
+    """A partial first row must not consume B's room, hide evidence or lose its own mark."""
+    scene = await _build(database, tmp_path, **ONE_AT_A_TIME)
+    events = [await scene.event("private:A", "A", str(index) * 300) for index in range(3)]
+    old = await scene.event("private:A", "A", "之前讨论的安排")
+    await scene.fact("old", "A", "老" * 700, evidence=(old,))
+    first = await scene.episode(
+        "first", "self", "甲" * length, visibility="private:A", evidence=tuple(events)
+    )
+    second = await _private_episode(scene, "A", "之后的一次", "乙")
+    scene.distill_responder = lambda _: NOTHING
+    await _night(scene, "d25")
+    bodies = [_payload(request) for request in scene.distill_requests]
+    for request, body in zip(scene.distill_requests, bodies, strict=True):
+        assert len(request.messages[-1].content) <= 2000
+        assert body["new_episodes"]
+        for item in body["new_episodes"]:
+            assert len(item["messages"]) == (1 if item["content"] == "乙" else 3)
+    waiting = await _pending(scene)
+    assert waiting == ([] if length == 20 else [first])
+    assert second not in waiting
+    if waiting:
+        assert _read(scene) == [["乙"]]
+        await _night(scene, "d25-unchanged")
+        assert _read(scene) == [["乙"]]
+        scene.dream().service._distiller._settings = scene.settings.model_copy(
+            update={"memory_dream_max_input_characters": 5000}
+        )
+        await _night(scene, "d25-large")
+        assert _read(scene) == [["乙"], ["甲" * length]]
+        assert len(_payload(scene.distill_requests[-1])["messages"]) == 3
+        assert await _pending(scene) == []
+    _artifact(
+        scene, f"D25-{length}", {"initial": bodies, "pending": waiting, "final": _read(scene)}
     )

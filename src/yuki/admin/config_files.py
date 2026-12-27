@@ -215,16 +215,22 @@ class ConfigFileService:
         async with self._lock:
             return await self._read_snapshot()
 
-    async def saved_catalog(self) -> ModelProfileCatalog:
-        """The validated file as saved, which a running process may not have loaded."""
+    async def saved_route_snapshot(self) -> tuple[ModelProfileCatalog, int]:
+        """Use a single file revision for both the decision and the compare-and-swap."""
         async with self._lock:
-            content = await asyncio.to_thread(_read, self._settings.model_profiles_file.absolute())
+            content, revision = await asyncio.to_thread(
+                read_model_bundle, self._settings.model_profiles_file.absolute()
+            )
             try:
                 if content is None:
                     raise ConfigFileError("validation_error")
-                return self._catalog_from(content.decode("utf-8"))
+                return self._catalog_from(content.decode("utf-8")), revision
             except ValueError:
                 raise ConfigFileError("validation_error") from None
+
+    async def saved_catalog(self) -> ModelProfileCatalog:
+        """The validated file as saved, which a running process may not have loaded."""
+        return (await self.saved_route_snapshot())[0]
 
     async def model_connection(self, profile_id: str) -> tuple[ModelProfile, dict[str, str]]:
         """Read saved connection material for a one-shot check without changing the bundle."""
@@ -375,6 +381,7 @@ class ConfigFileService:
         spec: Mapping[str, Any],
         *,
         clone_headers: tuple[str, str] | None = None,
+        applied: dict[str, Any] | None = None,
     ) -> int:
         async with self._lock:
             path = self._settings.model_profiles_file.absolute()
@@ -487,12 +494,6 @@ class ConfigFileService:
                             **saved_keys,
                         },
                     )
-                    # Startup builds every profile, even when another change prevents hot reload.
-                    try:
-                        for profile in pending_catalog.profiles.values():
-                            pending_pool.get(profile)
-                    except Exception:  # noqa: BLE001
-                        raise ValueError("model connection unavailable") from None
                 if pending_pool is not None and (
                     self._connection_identity(pending_catalog, saved_keys)
                     != self._loaded_connection_identity
@@ -566,6 +567,11 @@ class ConfigFileService:
                             semantic_section,
                             saved_keys,
                             usable=semantic_usable,
+                        )
+                    if applied is not None:
+                        applied["models"] = "applied" if pending_pool else "saved_pending_restart"
+                        applied["semantic"] = self._semantic_matches(
+                            semantic_section, valid=semantic_usable
                         )
                     return revision
                 except BaseException:

@@ -10,8 +10,6 @@ from pydantic import BaseModel, Field, field_validator
 
 from yuki_plugin_sdk.events import EventName, NotificationHandler
 from yuki_plugin_sdk.models import (
-    AdmissionSignal,
-    AdmissionSignalContext,
     PermissionLevel,
     PromptFragment,
     RestartPolicy,
@@ -27,10 +25,6 @@ from yuki_plugin_sdk.results import CommandResult, ToolResult
 
 ToolHandler = Callable[[BaseModel], Awaitable[ToolResult | BaseModel]]
 CommandHandler = Callable[[BaseModel], Awaitable[CommandResult]]
-AdmissionSignalProvider = (
-    Callable[[AdmissionSignalContext], Awaitable[AdmissionSignal | None]]
-    | Callable[[], Awaitable[AdmissionSignal | None]]
-)
 BackgroundRunner = Callable[[], Awaitable[None]]
 
 _MAX_TOOL_LABELS = 8
@@ -125,12 +119,6 @@ class EventHookRegistration:
 
 
 @dataclass(frozen=True, slots=True)
-class AdmissionSignalRegistration:
-    name: str
-    provider: AdmissionSignalProvider
-
-
-@dataclass(frozen=True, slots=True)
 class BackgroundServiceRegistration:
     metadata: BackgroundServiceMetadata
     runner: BackgroundRunner
@@ -146,8 +134,6 @@ class PluginRegistrar(Protocol):
     def register_event_hook(self, registration: EventHookRegistration) -> None: ...
 
     def register_prompt_fragment(self, fragment: PromptFragment) -> None: ...
-
-    def register_admission_signal(self, registration: AdmissionSignalRegistration) -> None: ...
 
     def register_config_schema(self, schema: type[BaseModel]) -> None: ...
 

@@ -99,10 +99,15 @@ class DreamInput(_DreamModel):
 
 class DreamRecomposeOutput(_DreamModel):
     model_config = ConfigDict(extra="ignore", frozen=True)
-    focus: str = Field(min_length=1)
+    focus: str | None = None
     source_refs: tuple[str, ...] = Field(min_length=1)
     content: str = Field(min_length=1)
     importance: int = Field(ge=1, le=5)
+
+    @field_validator("focus")
+    @classmethod
+    def _title(cls, value: str | None) -> str | None:
+        return (value or "").strip() or None
 
     @field_validator("source_refs")
     @classmethod
@@ -134,7 +139,6 @@ class DreamAction(_DreamModel):
     def _shape(self) -> DreamAction:
         if self.operation in {
             DreamOperationType.MERGE,
-            DreamOperationType.SYNTHESIZE,
             DreamOperationType.RESOLVE,
         }:
             if self.anchor_ref not in self.source_refs:

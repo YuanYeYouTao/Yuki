@@ -870,3 +870,53 @@ async def test_f11_start_receipt_keeps_real_dispatch_pending_apart_from_its_own_
         "F11d_operation_receipt_rewritten": native.get("pending") is not answer["pending"],
     }
     assert not any(failures.values()), (failures, measured)
+
+
+async def test_observed_empty_turn_status_is_distinct_from_idle_session(
+    bridge, tool_delivery_evidence
+):
+    computer = await NativeComputer(bridge).start()
+    try:
+        instance, session_id = await directory(bridge)
+        async with accepted_work(bridge) as control:
+            control.current = None
+            outcome = await _start(
+                control,
+                executor={"agent": instance},
+                session=session_id,
+                relationship="observe",
+                notify_turn_end=True,
+            )
+            assert outcome.ok, outcome
+            await settled(bridge)
+            identity = outcome.data["id"]
+            [operation] = await _operations(bridge, identity)
+            await computer.event(operation.id, "progress", {"status": "idle"})
+            for status in ("completed", "failed"):
+                computer.native_execution = str(uuid4())
+                event_id = str(uuid4())
+                for _ in range(2):
+                    await computer.event(
+                        operation.id,
+                        "progress",
+                        {"status": "idle", "execution_status": status},
+                        event_id=event_id,
+                    )
+            async with bridge.database.read_session() as reader:
+                notices = list(
+                    await reader.scalars(
+                        select(work.c.id).where(
+                            work.c.source_key.like(f"observe-notice:{identity}%")
+                        )
+                    )
+                )
+            cards = []
+            for notice in notices:
+                for item in await _inputs(bridge, notice):
+                    cards.append(json.loads(json.loads(item["payload_json"])["text"]))
+            tool_delivery_evidence[1].update(cards=cards)
+            assert len(cards) == 2 and all(card["status"] == "idle" for card in cards)
+            assert {card["execution_status"] for card in cards} == {"completed", "failed"}
+            assert len({card["execution_id"] for card in cards}) == 2
+    finally:
+        await computer.close()

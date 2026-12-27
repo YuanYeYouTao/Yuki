@@ -31,7 +31,7 @@ from yuki.external_agents.transport import DeviceConnection
 from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.work_schema_v1 import work
 from yuki.sandbox.client import SandboxClient
-from yuki.sandbox.db_models import SandboxTaskContinuationModel
+from yuki.sandbox.db_models import SandboxTaskContinuationModel, SandboxTaskRunModel
 from yuki.services.subagent_execution import SubagentExecution
 
 
@@ -147,7 +147,7 @@ async def test_local_shell_without_native_operation_still_cancels_original_proce
 
 @pytest.mark.parametrize("case", ["never_arrived", "owner_lost", "close_after_finish"])
 async def test_a_command_the_computer_does_not_have_is_settled_once(
-    bridge, tmp_path, monkeypatch, case
+    bridge, tmp_path, monkeypatch, case, tool_delivery_evidence
 ):
     tasks = bridge.service.tasks
     device = bridge.device["device_id"]
@@ -207,10 +207,11 @@ async def test_a_command_the_computer_does_not_have_is_settled_once(
         action = "close" if finish else "cancel"
         settled_row = await tasks.get("lost-command")
         assert sent == [action], sent
-        assert settled_row.status == "completed" and settled_row.run_id == row.run_id
-        completion = json.loads(settled_row.completion_json)
-        assert completion["status"] == "cancelled" and completion["pending"] is False
-        assert completion["error"] == (
+        assert settled_row.run_id == row.run_id
+        observed = bridge.service.local_devices.view(settled_row)
+        tool_delivery_evidence[1].update(control=sent, observed=observed)
+        assert observed["status"] == "unknown" and observed["uncertain"] is True
+        assert observed["error"] == (
             "process_owner_lost" if case == "owner_lost" else "run_not_found"
         )
         async with bridge.database.read_session() as reader:
@@ -223,5 +224,103 @@ async def test_a_command_the_computer_does_not_have_is_settled_once(
                         SandboxTaskContinuationModel.request_id == "lost-command"
                     )
                 )
-                == "blocked"
+                != "ready"
             )
+        result = {"status": "succeeded", "pending": False, "run_id": row.run_id, "exit_code": 0}
+        event = {"request_id": row.request_id, "run_id": row.run_id, "result": result}
+        await bridge.service.local_devices.receive(device, event)
+        await bridge.service.local_devices.receive(device, event)
+        final = await tasks.get(row.request_id)
+        assert json.loads(final.completion_json) == result
+        tool_delivery_evidence[1].update(late=json.loads(final.completion_json))
+        async with bridge.database.read_session() as reader:
+            assert await reader.scalar(
+                select(work.c.state).where(work.c.id == control.current["id"])
+            ) == ("completed" if finish else "cancelled")
+            assert (
+                await reader.scalar(
+                    select(SandboxTaskContinuationModel.state).where(
+                        SandboxTaskContinuationModel.request_id == row.request_id
+                    )
+                )
+                != "ready"
+            )
+
+
+async def test_get_refusal_cannot_settle_an_original_execution(
+    bridge, monkeypatch, tool_delivery_evidence
+):
+    tasks = bridge.service.tasks
+    device = bridge.device["device_id"]
+    async with accepted_work(bridge) as control:
+        row = await tasks.prepare(
+            "query-refused",
+            {"tool": "terminal_exec", "arguments": {"command": "serve"}},
+            {
+                **bridge.source,
+                "work_id": control.current["id"],
+                "conversation_id": control.lease.conversation_id,
+                "generation": control.lease.generation,
+                "terminal_target": {"device_id": device, "command": "serve"},
+            },
+            run_id=str(uuid4()),
+        )
+
+    async def refused(command):
+        assert command["action"] == "get"
+        return {"error": {"code": "denied", "executed": False}}
+
+    monkeypatch.setattr(
+        type(bridge.service.connections),
+        "get",
+        lambda self, device: SimpleNamespace(request=refused),
+    )
+    result = await bridge.service.local_devices.execute(
+        "get_code_run_by_request",
+        {"request_id": row.request_id},
+        request_id="lookup",
+        source=bridge.source,
+    )
+    tool_delivery_evidence[1].update(lookup=result)
+    assert result["status"] == "unknown" and result["uncertain"]
+    assert (await tasks.get(row.request_id)).completion_json is None
+
+
+async def test_legacy_cleanup_only_yields_to_real_evidence(bridge, tool_delivery_evidence):
+    tasks = bridge.service.tasks
+    device = bridge.device["device_id"]
+    async with accepted_work(bridge) as control:
+        row = await tasks.prepare(
+            "legacy-cleanup",
+            {"tool": "terminal_exec", "arguments": {"command": "serve"}},
+            {
+                **bridge.source,
+                "work_id": control.current["id"],
+                "conversation_id": control.lease.conversation_id,
+                "generation": control.lease.generation,
+                "terminal_target": {"device_id": device, "command": "serve"},
+            },
+            run_id=str(uuid4()),
+        )
+    await stop_work(bridge, control.current["id"])
+    legacy = {
+        "status": "cancelled",
+        "run_id": row.run_id,
+        "pending": False,
+        "error": "process_owner_lost",
+    }
+    async with bridge.database.immediate_session() as writer:
+        saved = await writer.get(SandboxTaskRunModel, row.request_id)
+        saved.status = "completed"
+        saved.completion_json = json.dumps(legacy, sort_keys=True)
+    local = bridge.service.local_devices
+    before = local.view(await tasks.get(row.request_id))
+    assert before["status"] == "unknown" and before["uncertain"]
+    assert json.loads((await tasks.get(row.request_id)).completion_json) == legacy
+    result = {"status": "failed", "run_id": row.run_id, "pending": False, "exit_code": 42}
+    event = {"request_id": row.request_id, "run_id": row.run_id, "result": result}
+    await local.receive(device, event)
+    assert json.loads((await tasks.get(row.request_id)).completion_json) == result
+    with pytest.raises(ValueError, match="conflicting_task_completion"):
+        await local.receive(device, {**event, "result": {**result, "status": "succeeded"}})
+    tool_delivery_evidence[1].update(legacy=legacy, before=before, late=result)

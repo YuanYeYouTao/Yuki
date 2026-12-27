@@ -21,10 +21,13 @@ from yuki.plugin_host.db_models import (
     PluginNotificationOutboxModel,
 )
 from yuki.plugin_host.notification_repository import (
-    TURN_ERROR_LATER_HUMAN,
     TURN_ERROR_SUPERSEDED_COVERED,
     PluginNotificationRepository,
+    admit_background_turn_work,
 )
+from yuki.runtime.origin import TurnOrigin
+from yuki.runtime.work_repository import WorkRepository
+from yuki.runtime.work_source import PluginBackgroundWorkSource
 from yuki_plugin_sdk.api import PLUGIN_API_VERSION
 from yuki_plugin_sdk.models import NotificationTarget, PublishNotificationRequest
 
@@ -143,24 +146,72 @@ async def test_reset_source_is_terminal_before_claim(database: Database) -> None
 
 
 @pytest.mark.asyncio
-async def test_later_human_message_is_terminal_before_claim(database: Database) -> None:
-    repository, _source_id, _conversation_id = await _seed_job(database)
-    await seed_event(
-        EventLedgerRepository(database),
-        bot_user_id="8000",
-        origin_key="human-after-external",
-        scope_type=ScopeType.PRIVATE,
-        sender_user_id="1001",
-        private_peer_user_id="1001",
-        direction="inbound",
-        content="human message",
+@pytest.mark.parametrize("when", ["before_claim", "after_claim", "bound"])
+async def test_later_human_message_preserves_job_and_work(
+    database: Database, when, tool_delivery_evidence
+) -> None:
+    repository, source_id, conversation = await _seed_job(database)
+
+    async def unrelated():
+        await seed_event(
+            EventLedgerRepository(database),
+            bot_user_id="8000",
+            origin_key="human-after-external",
+            scope_type=ScopeType.PRIVATE,
+            sender_user_id="1001",
+            private_peer_user_id="1001",
+            direction="inbound",
+            content="下午吃什么",
+        )
+
+    if when == "before_claim":
+        await unrelated()
+    job = await repository.claim_turn()
+    assert job is not None
+    if when == "after_claim":
+        await unrelated()
+    works = WorkRepository(database)
+    lease = await works.acquire(conversation, job.generation)
+    source = PluginBackgroundWorkSource(
+        owner="plugin_background",
+        origin=TurnOrigin.PLUGIN_BACKGROUND,
+        plugin_id=job.plugin_id,
+        trigger_event_id=source_id,
+        generation=job.generation,
+        conversation_id=conversation,
+        presence_id=job.canonical_presence_id,
+        bot_user_id=job.bot_user_id,
+        actor_person_id=job.canonical_target_person_id,
     )
-    assert await repository.claim_turn() is None
-    async with database.read_session() as session:
-        row = await session.scalar(select(PluginBackgroundTurnJobModel))
-        assert row is not None
-        assert row.status == "cancelled"
-        assert row.last_error_category == TURN_ERROR_LATER_HUMAN
+    try:
+
+        async def admit():
+            return await admit_background_turn_work(
+                database,
+                lease,
+                job_id=job.id,
+                attempt=job.attempts,
+                generation=job.generation,
+                source_key=f"plugin:{job.id}",
+                source=source,
+                goal="check",
+            )
+
+        admitted = await admit()
+        if when == "bound":
+            await unrelated()
+        await repository.validate_turn_attempt(
+            job.id, attempt=job.attempts, generation=job.generation
+        )
+        assert (await admit())["id"] == admitted["id"]
+        async with database.read_session() as reader:
+            row = await reader.get(PluginBackgroundTurnJobModel, job.id)
+            assert row.status == "processing" and row.work_id == admitted["id"]
+            tool_delivery_evidence[1].update(
+                when=when, source_event=source_id, job=job.id, work=row.work_id, status=row.status
+            )
+    finally:
+        await works.release(lease)
 
 
 @pytest.mark.asyncio

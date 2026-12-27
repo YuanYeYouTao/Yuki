@@ -8,7 +8,7 @@ from yuki.config import Settings
 from yuki.memory.embedding.health import MemoryEmbeddingHealthService
 from yuki.memory.embedding.jobs import MemoryEmbeddingJobRepository
 from yuki.memory.embedding.metrics import MemoryEmbeddingMetrics
-from yuki.memory.embedding.models import MemoryEmbeddingHealth
+from yuki.memory.embedding.models import EmbeddingProviderProfile, MemoryEmbeddingHealth
 from yuki.memory.embedding.openai_compatible import OpenAICompatibleEmbeddingProvider
 from yuki.memory.embedding.provider import EmbeddingProvider
 from yuki.memory.embedding.query_cache import QueryEmbeddingCache
@@ -42,16 +42,20 @@ class MemoryEmbeddingRuntime:
         self._facts = facts
         self._retriever = retriever
         self.repository = MemoryEmbeddingRepository(database)
+        self.provider = provider or self._build_provider(settings, connection, api_key)
+        projection = self.provider.profile if self.provider else connection
         self.documents = EmbeddingDocumentBuilder(
-            template_version=connection.document_template_version
-            if connection
+            template_version=projection.document_template_version
+            if projection
             else settings.memory_embedding_document_template_version,
-            max_characters=settings.memory_embedding_max_text_characters,
+            max_characters=self.provider.profile.max_characters
+            if self.provider
+            else settings.memory_embedding_max_text_characters,
         )
         self.queries = EmbeddingQueryBuilder(
-            max_characters=settings.memory_embedding_max_text_characters
+            template_version=self.documents.template_version,
+            max_characters=self.documents.max_characters,
         )
-        self.provider = provider or self._build_provider(settings, connection, api_key)
         self.metrics = MemoryEmbeddingMetrics()
         self.query_cache = QueryEmbeddingCache(
             ttl_seconds=settings.memory_embedding_query_cache_ttl_seconds,
@@ -64,11 +68,13 @@ class MemoryEmbeddingRuntime:
     @classmethod
     async def check_connection(
         cls, settings: Settings, connection: EmbeddingConnection | None, api_key: str
-    ) -> None:
-        """Check the startup adapter's actual requirements without sending a request."""
+    ) -> EmbeddingProviderProfile | None:
+        """Resolve the startup adapter's exact index identity without sending a request."""
         provider = cls._build_provider(settings, connection, api_key)
-        if provider is not None:
-            await provider.close()
+        if provider is None:
+            return None
+        await provider.close()
+        return provider.profile
 
     @staticmethod
     def _build_provider(
@@ -92,12 +98,15 @@ class MemoryEmbeddingRuntime:
             api_key = settings.memory_embedding_api_key
         if not connection.enabled:
             return None
+        if not api_key and (connection.api_key_env or connection.provider == "qwen_dashscope"):
+            return None
         common: dict[str, Any] = dict(
             base_url=connection.base_url,
             api_key=api_key,
             model=connection.model,
             dimensions=connection.dimensions,
             document_template_version=connection.document_template_version,
+            max_characters=settings.memory_embedding_max_text_characters,
             timeout_seconds=settings.memory_embedding_request_timeout_seconds,
             http_concurrency=settings.memory_embedding_http_concurrency,
         )

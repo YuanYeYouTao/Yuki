@@ -41,6 +41,8 @@ from yuki.settings_domains import (
 from yuki.skills import DEFAULT_SKILL_SEATS
 from yuki.web.models import WebMode
 
+DEFAULT_EMBEDDING_MAX_CHARACTERS = 4000
+
 
 def _csv_set(value: str) -> frozenset[str]:
     return frozenset(item.strip() for item in value.split(",") if item.strip())
@@ -216,12 +218,12 @@ class Settings(BaseSettings):
     memory_embedding_model: str = "qwen3.7-text-embedding"
     memory_embedding_dimensions: int = 1024
     memory_embedding_output_type: str = "dense"
-    memory_embedding_document_template_version: int = 1
+    memory_embedding_document_template_version: int = 2
     memory_embedding_query_instruct: str = (
         "Retrieve personal memory facts relevant to the conversational query."
     )
     memory_embedding_request_timeout_seconds: float = 20.0
-    memory_embedding_max_text_characters: int = 4000
+    memory_embedding_max_text_characters: int = DEFAULT_EMBEDDING_MAX_CHARACTERS
     memory_embedding_worker_enabled: bool = True
     memory_embedding_worker_interval_seconds: float = 5.0
     memory_embedding_worker_claim_limit: int = 100
@@ -263,9 +265,6 @@ class Settings(BaseSettings):
     subagents_enabled: bool = True
     subagent_concurrency: int = Field(default=2, ge=1)
     conversation_autonomous_debounce_seconds: float = 3.0
-    conversation_autonomous_admission_threshold: int = 80
-    conversation_autonomous_batch_limit: int = 8
-    conversation_autonomous_presence_window_seconds: int = 300
     conversation_interrupt_autonomous_on_new_message: bool = True
     conversation_effect_gate_timeout_seconds: float = Field(default=30.0, gt=0)
     conversation_history_around_context: int = Field(default=6, ge=0)
@@ -523,8 +522,6 @@ class Settings(BaseSettings):
         if self.vision_provider.casefold() == "qwen":
             if self.vision_base_url.strip() and self.vision_api_key.strip():
                 return self.vision_base_url.strip(), self.vision_api_key.strip()
-        if "qwen" in self.llm_model.casefold():
-            return self.llm_base_url.strip(), self.llm_api_key.strip()
         return "", ""
 
     @cached_property

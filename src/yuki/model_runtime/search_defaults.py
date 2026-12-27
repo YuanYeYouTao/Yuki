@@ -49,7 +49,7 @@ def normalize_model_search_document(  # noqa: C901
 ) -> dict[str, Any]:
     """Fill missing search choices without changing explicit connections or protocols.
 
-    Called before catalog validation and persistence, never while dispatching a request.
+    Apply only to the runtime catalog. Never persist generated connections.
     """
     result = deepcopy(document)
     backend = result.get("search_backend") or search_backend

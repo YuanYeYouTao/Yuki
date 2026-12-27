@@ -9,13 +9,14 @@ _CAMEL_CASE_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _NON_IDENTIFIER = re.compile(r"[^a-z0-9]+")
 _SENSITIVE_TEXT = re.compile(
     r"""(?ix)
+    (?<![\w-])
     (?P<prefix>
         ["']?
         (?:
             api[_-]?key|authorization|bearer[_-]?token|client[_-]?secret|
             access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|
             password|passwd|passphrase|private[_-]?key|secret|set[_-]?cookie|
-            cookies?|tokens?
+            cookies?|token
         )
         ["']?\s*[:=]\s*
     )

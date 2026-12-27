@@ -135,7 +135,7 @@ async def test_switching_checks_with_the_real_tools_then_saves_and_can_go_back(s
     ("case", "answer", "said"),
     [
         ("no-tools", lambda _: refusal(400, "tools are not supported by this model"), "拒绝"),
-        ("no-model", lambda _: refusal(404, "The model `second-model` does not exist"), "不存在"),
+        ("no-model", lambda _: (404, {"error": {"code": "model_not_found"}}), "不存在"),
         ("down", lambda _: refusal(503, "overloaded"), "不可用"),
         ("bad-key", lambda _: refusal(401, "invalid api key"), "认证"),
     ],
@@ -222,10 +222,8 @@ async def test_a_file_changed_during_the_check_is_kept(scene):
 @pytest.mark.parametrize(
     ("case", "status", "message"),
     [
-        ("404", 404, "The model `second-model` does not exist"),
-        ("400-not-exist", 400, "Model Not Exist"),
-        ("400-chinese", 400, "模型不存在，请检查模型代码。"),
-        ("400-invalid-id", 400, "second-model is not a valid model ID"),
+        ("404", 404, "model_not_found"),
+        ("400", 400, "1211"),
         ("403-no-access", 403, "Project does not have access to model `second-model`"),
     ],
 )
@@ -233,7 +231,7 @@ async def test_a_main_model_that_disappeared_is_answered_by_the_fallback(
     scene, case, status, message
 ):
     await scene.say("换成 second", ["model use second"])
-    scene.models["second-model"] = lambda _body: refusal(status, message)
+    scene.models["second-model"] = lambda _body: (status, {"error": {"code": message}})
     before = len(scene.chats)
     await scene.say("你好")
     assert [body["model"] for body in scene.chats[before:]] == ["second-model", "main-model"]
@@ -250,6 +248,8 @@ async def test_a_main_model_that_disappeared_is_answered_by_the_fallback(
 @pytest.mark.parametrize(
     "message",
     [
+        "模型输入中引用的附件不存在",
+        "You have access to the model, but input must be a string",
         "This model does not support image input",
         "messages: text content blocks must be non-empty",
         "tool_choice is not supported for this model",
@@ -403,7 +403,9 @@ async def test_search_and_embedding_use_their_existing_connections(database, tmp
         assert current["main"]["profile"] == "main"
         back, restored = await scene.say("撤销", [selected["change"]["undo"], "model show"])
         assert back["change"]["to"] == selected["change"]["from"]
-        assert restored["connections"]["search"]["profile"] == selected["change"]["from"]
+        assert selected["change"]["from"] == "auto"
+        assert restored["connections"]["search"]["profile"] == "main_search"
+        assert "main_search" not in scene.profiles.read_text()
         edited, live = await scene.say("换向量模型", ["model route embedding larger", "model show"])
         assert "重启" in edited["change"]["effective"]
         assert live["connections"]["embedding"] == "smaller"
@@ -452,7 +454,7 @@ async def test_waiting_work_keeps_its_model_order(database, tmp_path, case, capl
         assert scene.chats[-1]["model"] == "second-model"
         before = len(scene.chats)
         posted = len(scene.bot.calls)
-        scene.models["main-model"] = lambda _: refusal(404, "The model does not exist")
+        scene.models["main-model"] = lambda _: (404, {"error": {"code": "model_not_found"}})
         scene.batches = [[("manage_task", {"action": "finish"})]]
         assert await scene.app.work_scheduler._waits.deliver_due(time.time() + 7200) == 1
         await scene.app.work_scheduler.drain_once()

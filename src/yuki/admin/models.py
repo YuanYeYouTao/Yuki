@@ -187,9 +187,6 @@ class ConversationRuntimeConfig:
 
     autonomous_enabled: bool
     autonomous_debounce_seconds: float
-    autonomous_admission_threshold: int
-    autonomous_batch_limit: int
-    autonomous_presence_window_seconds: int
     interrupt_autonomous_on_new_message: bool
     semantic_participation_enabled: bool = False
     auto_reply_enabled: bool = True

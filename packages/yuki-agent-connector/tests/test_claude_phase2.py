@@ -262,7 +262,8 @@ async def test_observe_watch_of_a_terminal_session_follows_the_session_registry(
         assert kind == "progress" and resolved["payload"]["permission_resolved"] == "terminal:3"
         registry(tmp_path, os.getpid(), "terminal", "idle", updated=5)
         kind, idle = await until(events, lambda kind, value: True)
-        assert kind == "progress" and idle["payload"]["execution_status"] == "completed"
+        assert kind == "progress" and idle["payload"]["status"] == "idle"
+        assert "execution_status" not in idle["payload"]
         row.unlink()
         kind, gone = await until(events, lambda kind, value: True)
         assert kind == "progress" and gone["payload"]["status"] == "unknown"

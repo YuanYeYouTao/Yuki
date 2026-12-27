@@ -30,8 +30,7 @@ Failure cases are the §13 list, written before the implementation:
   H8/H24 cleanup leaves failing entries, calls a model, skips locked profiles, or a locked
          profile gets a model call;
   H9     a superseded ID keeps rendering before Dream or cleanup misses the successor;
-  H10/H11 eleven entries, 41 characters, an unknown alias, empty facts, a duplicate alias,
-         a ``ref_N`` citation, an unknown section, a newline or an empty reason is stored
+  H10/H11 an unknown alias, empty facts, a duplicate alias or a ``ref_N`` citation is stored
          (or not recorded as an attempt with its code); a schema-invalid output is voided
          without one repair request carrying the validation error, or a compliant repair
          is not written, or the repair request is not counted as a model call;
@@ -399,16 +398,9 @@ async def test_h10_h11_h12_void_outputs_unchanged_and_reordered(scene, caplog):
     p2 = await scene.fact("p2", "B", "平时写代码", evidence=(g1,))
     store, person = scene.profiles, scene.persons["B"]
     cases = {
-        "schema_validation:too_many": lambda o: profile_reply(
-            [(None, f"条目 {index}", [o[p1]]) for index in range(11)]
-        ),
-        "schema_validation:too_long": lambda o: profile_reply([(None, "长" * 41, [o[p1]])]),
         "unknown_alias": lambda o: profile_reply([(None, "周末爬山", ["f_99"])]),
         "schema_validation:empty_facts": lambda o: profile_reply([(None, "周末爬山", [])]),
         "duplicate_alias": lambda o: profile_reply([(None, "周末爬山", [o[p1], o[p1]])]),
-        "schema_validation:section": lambda o: profile_reply([("爱好", "周末爬山", [o[p1]])]),
-        "multiline_text": lambda o: profile_reply([(None, "周末\n爬山", [o[p1]])]),
-        "empty_reason": lambda o: profile_reply([(None, "周末爬山", [o[p1]])], reason=" "),
     }
     attempts = []
     caplog.set_level(logging.WARNING, logger="yuki.memory.profile_selection")
@@ -469,7 +461,7 @@ async def test_h10_h11_h12_void_outputs_unchanged_and_reordered(scene, caplog):
 
 # ------------------------------------------------------------------------ H10 retry
 async def test_h10_schema_failure_is_retried_once_with_the_error(scene, caplog):
-    """A schema-invalid output (41 characters) gets one repair request carrying the
+    """A schema-invalid output (missing citations) gets one repair request carrying the
     validation error, like the Dream cluster call: a compliant second output writes a
     version (two paid calls); two invalid outputs void the profile, keep the old
     version and still move the attempt time. Entries are never truncated."""
@@ -494,7 +486,7 @@ async def test_h10_schema_failure_is_retried_once_with_the_error(scene, caplog):
     p2 = await scene.fact("p2", "B", "平时写代码", evidence=(g1,))
     replies = iter(
         [
-            lambda o: profile_reply([("兴趣", "长" * 41, [o[p1]])]),
+            lambda o: profile_reply([("兴趣", "周末爬山", [])]),
             lambda o: profile_reply(
                 [("兴趣", "周末常去爬山", [o[p1]]), (None, "平时写代码", [o[p2]])]
             ),
@@ -510,9 +502,7 @@ async def test_h10_schema_failure_is_retried_once_with_the_error(scene, caplog):
     recovered_logs = [record.getMessage() for record in caplog.records]
 
     await scene.fact("p3", "B", "喜欢猫", evidence=(g1,))
-    scene.profile_responder = lambda payload, request: profile_reply(
-        [("兴趣", "猫" * 41, [scene.offered(payload)[p1]])]
-    )
+    scene.profile_responder = lambda payload, request: profile_reply([("兴趣", "喜欢猫", [])])
     start = len(scene.profile_requests)
     caplog.clear()
     await scene.dream_run()
@@ -524,7 +514,7 @@ async def test_h10_schema_failure_is_retried_once_with_the_error(scene, caplog):
     assert len(recovered_requests) == 2 and recovered_calls == [2]
     repair = json.loads(recovered_requests[-1].messages[-1].content)["repair_request"]
     assert repair["reason_code"] == "schema_validation"
-    assert "string_too_long" in repair["detail"] and "max_length=40" in repair["detail"]
+    assert "facts" in repair["detail"]
     assert any("structured_task_validation_recovered" in text for text in recovered_logs)
     assert not any("memory_profile_rejected" in text for text in recovered_logs)
     assert recovered.current_version == 2
@@ -1185,4 +1175,55 @@ async def test_resolved_profile_fact_returns_only_after_dream(scene):
     scene.write(
         "profile-resolved-after-dream",
         {"published": published, "contested": hidden, "resolved": resolved, "next_dream": restored},
+    )
+
+
+@pytest.mark.parametrize("reason", [None, "", "好"])
+async def test_h10_flexible_text_pending_sources_and_omitted_topics(scene, reason):
+    """A bad source cannot clear the profile, discard usable peers or settle the full signature."""
+    event = await scene.event("space:G", "B", "喜欢围棋和旅行", key="move")
+    first = await scene.fact("board", "B", "喜欢围棋", evidence=(event,))
+    person = scene.persons["B"]
+
+    def long_text(payload, _request):
+        ref = scene.offered(payload)[first]
+        output = {
+            "entries": [{"section": "旅行路线", "text": "长" * 60 + "\n路线", "facts": [ref]}],
+            "topics": [{"text": "旅行路线中的围棋社团" + str(i), "facts": [ref]} for i in range(5)],
+        }
+        if reason is not None:
+            output["reason"] = reason
+        return json.dumps(output)
+
+    scene.profile_responder = long_text
+    await scene.dream_run()
+    before = await scene.profiles.load(person, "public")
+    assert before.considered_signature and len(before.topics) == 5
+    group = await scene.turn("B", "最近呢", group="G")
+    assert "[旅行路线] " + "长" * 60 + " 路线" in group.segment
+    assert before.topics[4].text in group.segment
+    second = await scene.fact("travel", "B", "喜欢旅行", evidence=(event,))
+    scene.profile_responder = lambda payload, _: json.dumps(
+        {
+            "entries": [
+                {"text": "喜欢旅行", "facts": [scene.offered(payload)[second]]},
+                {"text": "不存在", "facts": ["f_777"]},
+            ]
+        }
+    )
+    await scene.dream_run()
+    pending = await scene.profiles.load(person, "public")
+    assert pending.considered_signature == before.considered_signature
+    assert pending.topics == before.topics
+    assert {row.text for row in pending.entries} == {before.entries[0].text, "喜欢旅行"}
+    scene.profile_responder = lambda payload, _: json.dumps({"entries": []})
+    await scene.dream_run()
+    assert (await scene.profiles.load(person, "public")).entries == pending.entries
+    scene.profile_responder = lambda payload, _: json.dumps({"entries": [], "topics": []})
+    await scene.dream_run()
+    final = await scene.profiles.load(person, "public")
+    assert final.entries == final.topics == ()
+    assert final.considered_signature != before.considered_signature
+    scene.write(
+        f"H10-flexible-{reason}", {"group": group.segment, "tables": await scene.profile_tables()}
     )

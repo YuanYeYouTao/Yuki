@@ -15,6 +15,35 @@ from sqlalchemy.exc import IntegrityError
 from yuki.persistence.database import Database
 from yuki.sandbox.db_models import SandboxTaskContinuationModel, SandboxTaskRunModel
 
+LOCAL_PROCESS_MISSING = ("run_not_found", "process_owner_lost")
+
+
+def legacy_local_cleanup(result: dict[str, Any]) -> bool:
+    """Old Host receipts synthesized cancellation from exactly these two replies."""
+    return (
+        result.get("status") == "cancelled"
+        and result.get("error") in LOCAL_PROCESS_MISSING
+        and set(result) == {"run_id", "status", "pending", "error"}
+    )
+
+
+def _merge_redelivery(existing: SandboxTaskRunModel, run_id: str, payload: str) -> None:
+    if existing.run_id != run_id:
+        raise ValueError("conflicting_task_completion")
+    if existing.completion_json == payload:
+        return
+    old = json.loads(existing.completion_json or "{}")
+    if not (
+        legacy_local_cleanup(old)
+        and old["run_id"] == run_id
+        and "terminal_target" in json.loads(existing.source_json)
+    ):
+        raise ValueError("conflicting_task_completion")
+    # Keep the original cleanup receipt even when the real process exit arrives later.
+    existing.progress_json = json.dumps({**json.loads(existing.progress_json), "cleanup": old})
+    existing.completion_json = payload
+    existing.updated_at = datetime.now(UTC)
+
 
 def canonical_json(value: Any, *, limit: int) -> str:
     serialized = json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
@@ -338,12 +367,15 @@ class SandboxTaskRepository:
             )
             ended = changed.first()
             if ended is not None:
+                reason = "task_cancelled" if result["status"] == "cancelled" else None
+                if "cleanup" in json.loads(ended.progress_json):
+                    reason = "terminal_cleanup"
                 session.add(
                     SandboxTaskContinuationModel(
                         request_id=request_id,
-                        state="blocked" if result["status"] == "cancelled" else "ready",
+                        state="blocked" if reason else "ready",
                         attempts=0,
-                        reason="task_cancelled" if result["status"] == "cancelled" else None,
+                        reason=reason,
                         updated_at=datetime.now(UTC),
                     )
                 )
@@ -357,8 +389,7 @@ class SandboxTaskRepository:
                 existing = await session.get(SandboxTaskRunModel, request_id)
                 if existing is None:
                     raise ValueError("unknown_task_completion")
-                if existing.run_id != run_id or existing.completion_json != payload:
-                    raise ValueError("conflicting_task_completion")
+                _merge_redelivery(existing, run_id, payload)
                 progress = existing.progress_json
         # A terminal may outlive every activation. Redelivery after a crash
         # between these commits must still settle the original step before ack.

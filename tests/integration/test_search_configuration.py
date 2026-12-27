@@ -25,7 +25,7 @@ from yuki.web.route_context import current_web_model_task
         ("anthropic", "anthropic_messages", "https://claude.example/v1"),
     ],
 )
-async def test_admin_apply_persists_native_defaults_and_dispatches_original_provider(
+async def test_admin_apply_derives_native_defaults_and_dispatches_original_provider(
     admin, monkeypatch, tmp_path, vendor, protocol, endpoint
 ):
     client, api, _, models, profiles_path = admin
@@ -160,6 +160,7 @@ async def test_admin_apply_persists_native_defaults_and_dispatches_original_prov
             search_backend=files._settings.web_search_backend,
         )
         assert restarted == catalog
+        assert "main_search" not in profiles_path.read_text()
         assert secret not in profiles_path.read_text()
         assert secret not in (await client.get("/admin/v1/models")).text
         assert not sent  # Applying/replaying configuration performs no provider call.

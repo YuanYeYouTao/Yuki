@@ -10,9 +10,7 @@ from yuki.services.commands.model_settings import api_provider, check_base_url
 from yuki.services.commands.results import Caller
 
 _GUIDE = (
-    "超管本人私聊直接说供应商、用途，附上 API Key: <值>。用 model onboard 接入暂存的密钥。"
-    "也支持 /ai secret auto <密钥>。可指定供应商或基础地址，"
-    "会向对应服务商试连，可能收费。发后请撤回。"
+    "超管私聊可直接提供地址、模型和密钥，普通正文进入对话和历史。model apply 只引用原文。"
     "手动预设用 /ai secret provider <新配置名> <供应商> <型号> <密钥>。"
     "换密钥用 /ai secret model <配置名> <密钥>、"
     "/ai secret connection <embedding|vision|asr|search> <密钥> 或 "
@@ -85,7 +83,7 @@ def _submission(document: dict[str, Any], argument: str) -> tuple[str, str, str]
         edit = api_provider(parts[1:-1])
         edit.apply(document)
         kind, name, value = "model", parts[1], parts[-1]
-    elif len(parts) == 3:
+    elif kind in {"model", "semantic", "connection"} and len(parts) == 3:
         name, value = parts[1:]
     else:
         raise UsageProblem(_GUIDE)
@@ -131,7 +129,6 @@ async def save_model_bundle(
     api_keys: dict[str, str] | None = None,
     kind: str,
     name: str,
-    source_event_id: int | None = None,
     summary: str = "密钥",
 ) -> str:
     """Commit the credential and profile together, excluding the key from receipts."""
@@ -143,14 +140,10 @@ async def save_model_bundle(
         caller.person,
         caller.actor,
         payload={
-            "action": "set_key" if api_keys else "secondary",
+            "action": "set_key",
             "kind": kind,
             "name": name,
-            **(
-                {"key_event_id": source_event_id or caller.actor.trigger_event_id}
-                if api_keys
-                else {}
-            ),
+            **({"key_event_id": caller.actor.trigger_event_id} if api_keys else {}),
         },
         revision=revision,
     )

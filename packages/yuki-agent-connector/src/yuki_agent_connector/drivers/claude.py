@@ -1196,9 +1196,7 @@ class ClaudeDriver:
             if key and key != was:
                 await waiting(current, key)
             elif now == "idle" and before != "idle":
-                await emit(
-                    "progress", {"status": "idle", "execution_status": "completed", "pending": True}
-                )
+                await emit("progress", {"status": "idle", "pending": True})
             elif now == "busy" and before == "idle":
                 await emit("progress", {"status": "running", "pending": True})
             previous = current

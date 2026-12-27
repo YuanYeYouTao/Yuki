@@ -17,7 +17,7 @@ class Plugin:
 
 ## `register`
 
-只声明工具、命令、通知 Hook、Prompt Fragment、自动化 Action、AdmissionSignal、配置 Schema 和后台服务。不得在此阶段：
+只声明工具、命令、通知 Hook、Prompt Fragment、自动化 Action、配置 Schema 和后台服务。不得在此阶段：
 
 - 使用 LLM、网络、QQ、用户资料或 KV；
 - 启动 `asyncio.Task`；

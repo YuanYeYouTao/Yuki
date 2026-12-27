@@ -130,6 +130,7 @@ class PlannedProfile:
     entries: tuple[ProfileEntry, ...]
     generated_topics: tuple[ProfileEntry, ...]
     topics: tuple[ProfileEntry, ...]
+    complete: bool = True
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -137,6 +138,7 @@ class PlannedProfile:
             "audience": self.audience,
             "base_version": self.base_version,
             "signature": self.signature,
+            "complete": self.complete,
             "reason": self.reason,
             "generated": [entry.to_json() for entry in self.generated],
             "entries": [entry.to_json() for entry in self.entries],
@@ -154,7 +156,8 @@ class PlannedProfile:
             audience=audience,
             base_version=int(value["base_version"]),
             signature=str(value["signature"]),
-            reason=str(value["reason"]),
+            reason=str(value.get("reason") or ""),
+            complete=value.get("complete", True),
             generated=tuple(ProfileEntry.from_json(item) for item in value["generated"]),
             entries=tuple(ProfileEntry.from_json(item) for item in value["entries"]),
             generated_topics=tuple(_topic(item) for item in value["generated_topics"]),
@@ -272,6 +275,7 @@ class ProfileGeneration:
                     audience=audience,
                     base_version=proposal.base_version,
                     signature=proposal.signature,
+                    complete=proposal.complete,
                     reason=proposal.reason,
                     generated=proposal.entries,
                     entries=proposal.entries,
@@ -342,7 +346,7 @@ async def apply_plan(
                 source="owner",
                 reason=f"owner apply{' (edited)' if edited else ''}: {item.reason}",
                 expected_version=version,
-                signature=item.signature,
+                signature=item.signature if item.complete else None,
                 lock=True if edited else None,
             )
         except (ProfileConflict, ProfileValidationError) as exc:

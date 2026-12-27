@@ -202,38 +202,6 @@ class EventLedgerRepository:
             ).all()
             return version, tuple(_event_record(row) for row in rows)
 
-    async def list_recent_activity(
-        self,
-        scope: ConversationScope,
-        *,
-        conversation_id: str | None = None,
-        limit: int,
-    ) -> tuple[tuple[str, str | None, datetime], ...]:
-        """Read the same recent keeper window without bodies or attachment JSON."""
-
-        query = (
-            select(
-                ChatEventModel.event_kind, ChatEventModel.author_kind, ChatEventModel.occurred_at
-            )
-            .join(
-                CanonicalConversationModel,
-                CanonicalConversationModel.id == ChatEventModel.canonical_conversation_id,
-            )
-            .where(
-                keeper_event_clause(),
-                ChatEventModel.id > CanonicalConversationModel.starts_after_event_id,
-            )
-        )
-        async with self._database.read_session() as session:
-            conversation_id = conversation_id or await _conversation_id_for_scope(session, scope)
-            query = query.where(CanonicalConversationModel.id == conversation_id)
-            rows = (
-                (await session.execute(query.order_by(ChatEventModel.id.desc()).limit(limit)))
-                .tuples()
-                .all()
-            )
-        return tuple(reversed(rows))
-
     async def list_scope_before(
         self,
         scope: ConversationScope,

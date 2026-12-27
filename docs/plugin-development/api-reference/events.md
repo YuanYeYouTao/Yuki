@@ -21,7 +21,6 @@ SDK `ctx.events.publish()` 仍等待 Hook；事件名中的 `before`、`collecti
 
 - `turn.admitted`
 - `turn.rejected`
-- `turn.autonomous_declined`
 - `turn.closed`
 
 ## 回复

@@ -1,396 +1,383 @@
-"""Private, incremental provider setup. Only the owner can complete a pending input."""
+"""Select exact private inputs and apply named model changes to one saved revision."""
 
 from __future__ import annotations
 
-import asyncio
-import re
-from dataclasses import dataclass
+import json
 from typing import Any
 from uuid import uuid4
 
-from pydantic import SecretStr
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import func, or_, select
 
-from yuki.admin.operations.models import ModelOperations
-from yuki.admin.operations.provider_setup import ProviderSetupError
+from yuki.admin.operations.model_profiles import PROFILE_PARAMETERS
+from yuki.admin.operations.models import CHAT_ROUTE, ModelOperations
 from yuki.config import Settings
-from yuki.deployment_setup.connection_check import ConnectionFacts
-from yuki.deployment_setup.profile_defaults import chat_capabilities
-from yuki.model_runtime.models import ModelProfile
-from yuki.model_runtime.pool import ModelClientPool
+from yuki.identity.canonical_repository import find_identity_binding
+from yuki.model_runtime.connections import CONNECTION_MODELS
+from yuki.model_runtime.models import ModelCapability, ModelProtocol, ModelTask
 from yuki.model_runtime.provider_presets import PROVIDER_PRESETS
+from yuki.persistence.models import ChatEventModel
+from yuki.runtime.work_activation import current_work_control
+from yuki.runtime.work_schema_v1 import inputs
+from yuki.runtime.work_wait import wait_conditions
+from yuki.runtime.work_wait_schema import waits
 from yuki.services.commands.family import CommandRefused, UsageProblem
-from yuki.services.commands.model_discovery import DISCOVERY_FAILURES
-from yuki.services.commands.model_secrets import save_model_bundle
-from yuki.services.commands.model_settings import api_provider
-from yuki.services.commands.results import Caller
-from yuki.services.commands.secondary_routes import apply_secondary, available_name, service_enabled
-
-# Generic sk- and Google API keys do not identify a model service.
-_PREFIXES = {
-    "sk-proj-": "openai",
-    "sk-ant-api": "anthropic",
-    "sk-or-v1-": "openrouter",
-    "gsk_": "groq",
-    "xai-": "xai",
-}
-KEY_STARTS = (*_PREFIXES, "sk-", "AIza")
-_ASK = "请在私聊告诉我供应商或基础地址，也可发 /ai secret use <供应商或基础地址> [型号]。"
-_MODEL = "可直接在本私聊告诉我型号。也可发 /ai secret use <型号>，沿用刚才的服务商。"
-_USAGE = "用法：/ai secret auto [供应商或基础地址 [型号]] <密钥>。"
-_WAIT = "密钥只在内存暂存 10 分钟，发 /ai secret cancel 可清除。"
+from yuki.services.commands.model_secrets import _field, _targets
+from yuki.services.commands.model_settings import api_provider, check_base_url
+from yuki.services.commands.results import Caller, result_view
 
 
-def standalone_key(text: str) -> bool:
-    return text.startswith(KEY_STARTS) and re.fullmatch(r"[a-zA-Z0-9._~+/=-]+", text) is not None
+class _Source(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    event: int | None = None
+    line: int | None = Field(None, ge=1)
+    after: str = ""
+    before: str = ""
+
+    def read(self, text: str) -> str:
+        if self.line:
+            lines = text.splitlines()
+            if self.line > len(lines):
+                raise UsageProblem("本人原文没有这一行。")
+            text = lines[self.line - 1]
+        if self.after:
+            if text.count(self.after) != 1:
+                raise UsageProblem("请指定原文中唯一的起始分隔。")
+            text = text.partition(self.after)[2]
+        if self.before:
+            if self.before not in text:
+                raise UsageProblem("找不到结束分隔。")
+            text = text.partition(self.before)[0]
+        value = text.strip()
+        if not value or not value.isprintable() or not value.isascii():
+            raise UsageProblem("请选取能作为请求头发送的一段本人原文。")
+        return value
 
 
-@dataclass(slots=True)
-class _Pending:
-    key: SecretStr
-    event_id: int
-    target: str | None
-    timer: asyncio.TimerHandle
+class _Changes(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    profiles: dict[str, dict[str, Any]] = {}
+    connections: dict[str, dict[str, Any]] = {}
+    semantic: dict[str, dict[str, Any]] = {}
+    routes: dict[ModelTask, str] = {}
+    fallbacks: dict[ModelTask, list[str]] = {}
+    revision: int | None = None
 
 
-type _Scope = tuple[str, str | None, str | None, str]
-
-
-def _scope(caller: Caller) -> _Scope:
+async def _sources(operations: ModelOperations, caller: Caller) -> dict[int, str]:
     actor = caller.actor
-    return (
-        caller.person.principal_id.text,
-        actor.canonical_conversation_id,
-        actor.ingress_presence_id,
-        actor.user_id,
+    source = actor.trigger_event_id
+    if not caller.superuser or source is None or actor.space_id is not None:
+        raise CommandRefused("private_chat_required", "只接受超级管理员本人私聊。")
+    control = current_work_control.get()
+    event = ChatEventModel
+    scope = event.id == source
+    if control and control.current:
+        work_id = control.current["id"]
+        received = select(inputs.c.event_id).where(
+            inputs.c.work_id == work_id, inputs.c.state == "consumed"
+        )
+        # A message that satisfies a wait is carried by the wait, not a second
+        # foreground input. Use that Work's delivered match, never the newest chat.
+        table, condition = wait_conditions(work_id)
+        matched = (
+            select(func.json_extract(condition, "$.matched.event_id"))
+            .select_from(table)
+            .where(
+                waits.c.status == "delivered",
+            )
+        )
+        withdrawn = select(inputs.c.event_id).where(
+            inputs.c.work_id == work_id,
+            inputs.c.disposition.in_(("withdrawn", "transferred")),
+            inputs.c.event_id.is_not(None),
+        )
+        scope = or_(scope, event.id.in_(received), event.id.in_(matched)) & event.id.not_in(
+            withdrawn
+        )
+    query = select(event).where(
+        scope,
+        event.direction == "inbound",
+        event.event_kind == "message",
+        event.author_kind == "person",
+        event.scope_type == "private",
+        event.author_person_id == caller.person.principal_id.text,
+        event.canonical_conversation_id == actor.canonical_conversation_id,
+        event.ingress_presence_id == actor.ingress_presence_id,
+        event.sender_user_id == actor.user_id,
+        event.suppression_status == "keeper",
     )
-
-
-# Public names in addition to the preset's own id and display name.
-_ALIASES = {
-    "硅基流动": "siliconflow",
-    "阿里云百炼": "qwen",
-    "百炼": "qwen",
-    "通义千问": "qwen",
-    "千问": "qwen",
-    "智谱": "zhipu",
-    "月之暗面": "moonshot",
-    "深度求索": "deepseek",
-    "谷歌": "gemini",
-    "火山引擎": "doubao",
-}
-_ADDRESS = re.compile(r"""https?://[^\s，。；、！？【】（）<>"'‘’“”`]+""")
-
-
-def _provider_names() -> dict[str, str]:
-    names = dict(_ALIASES)
-    for item in PROVIDER_PRESETS:
-        if item.provider == "openai_compatible" or not item.default_base_url:
+    async with operations.database.read_session() as session:
+        binding = await find_identity_binding(session, actor.user_id, platform=actor.platform)
+        if binding is None or binding.person_id != actor.person_id:
+            raise UsageProblem("原账号已不属于委托人。")
+        rows = (await session.scalars(query)).all()
+    own = {}
+    for row in rows:
+        parts = json.loads(row.segments_json)
+        if any("platform_edit_date" in p["data"] for p in parts if p["type"] == "yuki_context"):
             continue
-        names[item.provider] = item.provider
-        for name in item.display_name.partition(" · ")[0].split(" / "):
-            names[name.casefold()] = item.provider
-    return names
+        text = (
+            "\n".join(p["data"]["text"] for p in parts if p["type"] == "text")
+            if parts
+            else row.content
+        )
+        if text.strip():
+            own[row.id] = text
+    if source not in own:
+        raise UsageProblem("原委托已变更或不属于本次私聊，请本人重新说明。")
+    return own
 
 
-def _target(text: str, inferred: str | None = None) -> str | None:
-    """Only a literal address or known provider named by the owner, never a tool guess."""
-    # A link mentioned next to a supplier can just be a reference. Never silently
-    # prefer it, or treat a provider name inside a URL as another destination.
-    urls = {url.rstrip(".,;/") for url in _ADDRESS.findall(text)}
-    words = _ADDRESS.sub(" ", text).casefold()
-    named = {
-        vendor
-        for name, vendor in _provider_names().items()
-        if re.search(r"(?<![a-z0-9_.-])" + re.escape(name) + r"(?![a-z0-9_.-])", words)
-    }
-    for item in PROVIDER_PRESETS:
-        if item.default_base_url.rstrip("/") in urls and item.provider in named:
-            urls.remove(item.default_base_url.rstrip("/"))
-    targets = urls | named
-    if not targets:
-        return inferred
-    return next(iter(targets)) if len(targets) == 1 else None
+def _source(messages: dict[int, str], event: int | None) -> str:
+    if event is None or event not in messages:
+        raise UsageProblem("只能引用本次工作已收到且仍有效的本人私聊原文。")
+    return messages[event]
 
 
-def _profile(target: str, model: str | None, profiles: dict[str, Any]) -> ModelProfile:
-    address = target.rstrip("/")
-    preset = next(
-        (
-            item
-            for item in PROVIDER_PRESETS
-            if item.default_base_url
-            and (
-                item.default_base_url == address
-                or (item.provider == target.casefold() and item.provider != "openai_compatible")
-            )
-        ),
-        None,
+def _destination(text: str, value: str) -> bool:
+    # Do not accept a host/path prefix of a different URL or a URL inside a redirect.
+    before, found, after = text.partition(value)
+    return bool(found) and all(
+        not ch or not ch.isascii() or ch.isspace() or ch in "\"'<>[]()="
+        for ch in (before[-1:], after[:1])
     )
-    if preset is not None:
-        vendor, protocol, address = preset.provider, preset.protocol, preset.default_base_url
+
+
+def _profile(name: str, fields: dict[str, Any], text: str) -> dict[str, Any]:
+    url = fields.pop("base_url", None)
+    preset = fields.pop("preset", None)
+    model = fields.pop("model")
+    protocol = ModelProtocol(fields.pop("protocol"))
+    if url:
+        if preset or not _destination(text, url):
+            raise UsageProblem("请引用本人指定的完整接收地址。")
+        check_base_url(url)
+        # The adapters append these protocol paths to the configured service root.
+        endpoint = {
+            ModelProtocol.RESPONSES: "/responses",
+            ModelProtocol.CHAT_COMPLETIONS: "/chat/completions",
+            ModelProtocol.ANTHROPIC_MESSAGES: "/messages",
+        }.get(protocol)
+        root = url.rstrip("/")
+        if endpoint:
+            root = root.removesuffix(endpoint)
+        params = [name, fields.pop("provider", "custom"), model, protocol.value, root]
     else:
-        vendor, protocol = "openai_compatible", "chat_completions"
-    name = available_name(vendor, profiles)
-    edit = api_provider([name, vendor, model or "discovery", protocol, address])
-    return ModelProfile(
-        id=name, **{**edit.value, "api_key_env": "YUKI_PRIVATE_" + uuid4().hex.upper()}
-    )
-
-
-class ProviderInput:
-    def __init__(self, operations: ModelOperations, settings: Settings) -> None:
-        self.operations = operations
-        self.settings = settings
-        self.pending: dict[_Scope, _Pending] = {}
-
-    def _forget(self, scope: _Scope) -> None:
-        if previous := self.pending.pop(scope, None):
-            previous.timer.cancel()
-
-    def _wait(self, scope: _Scope, key: SecretStr, event_id: int, target: str | None) -> str:
-        timer = asyncio.get_running_loop().call_later(600, self.pending.pop, scope, None)
-        self.pending[scope] = _Pending(key, event_id, target, timer)
-        return (_MODEL if target else _ASK) + _WAIT
-
-    def stage(self, caller: Caller, key: SecretStr, text: str) -> None:
-        event = caller.actor.trigger_event_id
-        assert event is not None
-        scope = _scope(caller)
-        self._forget(scope)
-        inferred, _, _ = _start([key.get_secret_value()])
-        self._wait(scope, key, event, _target(text, inferred))
-
-    async def onboard(self, caller: Caller, args: list[str]) -> str:
-        """A management call carries a destination and intent, never the secret."""
-        scope = _scope(caller)
-        pending = self.pending.get(scope)
-        event = caller.actor.trigger_event_id
-        if pending is None or event is None or event < pending.event_id:
-            raise CommandRefused("no_pending_key", "本次私聊没有待接入的密钥，可能已处理或过期。")
-        if args == ["cancel"]:
-            self._forget(scope)
-            return "已清除待接入的密钥。"
-        secondary = "--secondary" in args
-        if secondary:
-            args.remove("--secondary")
-        if len(args) > 2:
-            raise UsageProblem()
-        target = pending.target or _target(caller.request_text)
-        if not target:
-            raise CommandRefused(
-                "provider_required",
-                "尚未发出请求。请本人直接说出一家供应商或基础地址，不用重发密钥。",
-            )
-        if args and args[0] != "auto":
-            supplied = args[0].rstrip("/")
-            if _provider_names().get(supplied.casefold(), supplied) != target:
-                raise CommandRefused(
-                    "provider_mismatch",
-                    "只能接入本人指定的供应商或地址，未发送请求。请核对后继续。",
-                )
-        model = args[1] if len(args) == 2 else None
-        return await self._submit(
-            caller, pending.key, pending.event_id, target, model, secondary=secondary
-        )
-
-    async def receive(self, caller: Caller, action: str, args: list[str]) -> str:
-        scope = _scope(caller)
-        target: str | None
-        pending = self.pending.get(scope)
-        if not caller.superuser:
-            self._forget(scope)
-            return "配置模型密钥只限超级管理员本人私聊。"
-        if action == "cancel":
-            self._forget(scope)
-            return "已清除待接入的密钥。"
-        event = caller.actor.trigger_event_id
-        assert event is not None
-        if action == "use":
-            if pending is None:
-                return "本私聊没有待接入的密钥，请用 /ai secret auto 重新开始。"
-            key, event = pending.key, pending.event_id
-            target, model = _followup(pending.target, args)
-        else:
-            self._forget(scope)
-            target, model, key = _start(args)
-            if not target:
-                return "无法仅凭这把密钥确定服务商，尚未发送请求。" + self._wait(
-                    scope, key, event, None
-                )
-        try:
-            return await self._submit(caller, key, event, target, model, secondary=False)
-        except CommandRefused as exc:
-            return exc.message
-
-    async def _probe(
-        self,
-        caller: Caller,
-        document: dict[str, Any],
-        profile: ModelProfile,
-        key: SecretStr,
-        model: str | None,
-        *,
-        secondary: bool,
-    ) -> tuple[str, ConnectionFacts]:
-        return await self.operations.probe_provider(
-            caller.person,
-            profile,
-            model=model,
-            api_key=key,
-            embedding=service_enabled(document, "embedding", self.settings)
-            and (
-                secondary
-                or ("embedding" not in document and not self.settings.memory_embedding_configured)
-            ),
-            asr=service_enabled(document, "asr", self.settings)
-            and (secondary or ("asr" not in document and not all(self.settings.asr_credentials))),
-        )
-
-    async def secondary(self, caller: Caller, name: str) -> str:
-        """Reuse the saved endpoint and credential. No new private input is required."""
-        current = await self.operations.files.read()
-        if not current["valid"] or name not in current["document"]["profiles"]:
-            raise CommandRefused("model_not_found", "找不到有效的 API 配置，请先查 model list。")
-        profile, overrides = await self.operations.files.model_connection(name)
-        if profile.oauth_account or not profile.api_key_env:
-            raise CommandRefused("api_required", "请选择已有的 API 密钥配置。")
-        value = ModelClientPool(secret_overrides=overrides).api_key_for(profile)
-        if not value:
-            raise CommandRefused("key_required", "这项配置缺少密钥。")
-        document = current["document"]
-        try:
-            _, facts = await self._probe(
-                caller, document, profile, SecretStr(value), profile.model, secondary=True
-            )
-        except ProviderSetupError as exc:
-            raise _failure(exc) from None
-        summary = apply_secondary(document, profile, facts, self.settings)
-        return await save_model_bundle(
-            self.operations, caller, current, kind="secondary", name=name, summary=summary + "配置"
-        )
-
-    async def _submit(
-        self,
-        caller: Caller,
-        key: SecretStr,
-        event: int,
-        target: str,
-        model: str | None,
-        *,
-        secondary: bool,
-    ) -> str:
-        scope = _scope(caller)
-        pending = self.pending.get(scope)
-        if key.get_secret_value() in target or (model and key.get_secret_value() in model):
-            raise UsageProblem("请勿把密钥放进地址或型号。未发送请求。")
-        current = await self.operations.files.read()
-        if not current["valid"]:
-            raise CommandRefused("invalid_configuration", "当前模型配置有误，未保存。")
-        if self.pending.get(scope) is not pending:
-            raise CommandRefused("no_pending_key", "待接入的密钥已过期或更换，请重新查看。")
-        document = current["document"]
-        try:
-            profile = _profile(target, model, document["profiles"])
-        except UsageProblem:
-            reminder = _ASK if pending is not None else self._wait(scope, key, event, None)
-            raise CommandRefused(
-                "provider_required", "无法确定服务商，请查看可用名称。" + reminder
-            ) from None
-        self._forget(scope)
-        try:
-            selected, facts = await self._probe(
-                caller, document, profile, key, model, secondary=secondary
-            )
-        except ProviderSetupError as exc:
-            if exc.reason == "model_required" and scope not in self.pending:
-                reminder = self._wait(scope, key, event, target)
-                raise CommandRefused(
-                    "model_required", "没有找到可用的聊天型号。" + reminder
-                ) from None
-            raise _failure(exc) from None
-        summary = self._add_profile(document, profile, selected, facts, secondary=secondary)
-        return await save_model_bundle(
-            self.operations,
-            caller,
-            current,
-            api_keys={profile.api_key_env: key.get_secret_value()},
-            kind="provider_secondary" if secondary else "provider",
-            name=profile.id,
-            source_event_id=event,
-            summary=summary,
-        )
-
-    def _add_profile(
-        self,
-        document: dict[str, Any],
-        profile: ModelProfile,
-        selected: str,
-        facts: ConnectionFacts,
-        *,
-        secondary: bool,
-    ) -> str:
-        saved = profile.model_dump(mode="json", exclude_unset=True, exclude={"id", "headers"})
-        saved.update(
-            model=selected,
-            default_max_output_tokens=facts.max_output_tokens,
-            capabilities=chat_capabilities(
-                facts, profile.provider, profile.protocol.value, profile.base_url, selected
-            ),
-        )
-        document["profiles"][profile.id] = saved
-        features = ["工具调用"]
-        if facts.image_input:
-            features.append("看图")
-        if facts.video_input:
-            features.append("视频")
-        for name, connection, label in (
-            ("embedding", facts.embedding, "记忆向量"),
-            ("asr", facts.asr, "语音转写"),
+        if not preset or not any(
+            p.provider == preset
+            and p.protocol == protocol
+            and any(v and v.casefold() in text.casefold() for v in (preset, p.display_name))
+            for p in PROVIDER_PRESETS
         ):
-            if connection is not None:
-                if not secondary:
-                    document[name] = connection.model_dump(mode="json", exclude_none=True)
-                features.append(label)
-        routing = (
-            apply_secondary(
-                document, profile.model_copy(update={"model": selected}), facts, self.settings
+            raise UsageProblem("请使用本人明确选择的预设或地址。")
+        params = [name, preset, model, protocol.value]
+    if fields.keys() - set(PROFILE_PARAMETERS):
+        raise UsageProblem("请用 model options 查看可配置参数。")
+    base: dict[str, Any] = api_provider(params).value
+    return {**base, **fields}
+
+
+def _connection(
+    document: dict[str, Any], name: str, fields: dict[str, Any], text: str, selection: Any
+) -> dict[str, Any]:
+    target: dict[str, Any] = document.setdefault(name, {})
+    if fields.keys() - (
+        set(CONNECTION_MODELS[name].model_fields)
+        - {"base_url_env", "api_key_env", "tavily_api_key_env"}
+    ):
+        raise UsageProblem("独立连接字段无效。")
+    if "base_url" in fields:
+        check_base_url(fields["base_url"])
+        if not _destination(text, fields["base_url"]):
+            raise UsageProblem("请引用本人指定的连接地址。")
+        if target and target.get("api_key_env") and not selection:
+            raise UsageProblem("更换接收地址请指定新密钥来源。")
+    if "base_url" in fields:
+        target.pop("base_url_env", None)
+    target.update(fields)
+    return target
+
+
+def _prepare(
+    document: dict[str, Any], changes: _Changes, messages: dict[int, str], source: int | None
+) -> dict[str, str]:
+    keys: dict[str, str] = {}
+    targets = _targets(document)
+    for kind, items in (
+        ("model", changes.profiles),
+        ("connection", changes.connections),
+        ("semantic", changes.semantic),
+    ):
+        for name, submitted in items.items():
+            fields = submitted.copy()
+            selection = fields.pop("key", None)
+            text = _source(messages, fields.pop("destination_event", source))
+            target = targets[kind].get(name)
+            if kind == "model" and target is None:
+                target = document["profiles"][name] = _profile(name, fields, text)
+            elif kind == "connection" and name in CONNECTION_MODELS:
+                target = _connection(document, name, fields, text, selection)
+            elif not target or fields or not selection:
+                raise UsageProblem("已有模型或语义连接只在这里换密钥，修改参数请用对应编辑命令。")
+            if selection is not None:
+                if target.get("oauth_account"):
+                    raise UsageProblem("订阅不接收 API 密钥。")
+                ref = _Source.model_validate(selection)
+                value = ref.read(_source(messages, ref.event if ref.event is not None else source))
+                alias = "YUKI_PRIVATE_" + uuid4().hex.upper()
+                target[_field(kind, name)] = alias
+                keys[alias] = value
+    for section, updates in (("routes", changes.routes), ("fallbacks", changes.fallbacks)):
+        if CHAT_ROUTE in updates:
+            raise UsageProblem("主聊天和聊天备用请用 model use 或 model fallback 试连切换。")
+        document[section].update({task.value: value for task, value in updates.items()})
+    return keys
+
+
+def _summary(document: dict[str, Any], changes: _Changes) -> dict[str, Any]:
+    targets = _targets(document)
+    result: dict[str, Any] = {}
+    for kind, items in (
+        ("model", changes.profiles),
+        ("connection", changes.connections),
+        ("semantic", changes.semantic),
+    ):
+        for name in items:
+            item = targets[kind].get(name)
+            result[f"{kind}.{name}"] = (
+                None
+                if item is None
+                else {
+                    field: item[field]
+                    for field in ("enabled", "provider", "model", "protocol")
+                    if field in item
+                }
             )
-            if secondary
-            else "原有模型路由不变。"
-        )
-        return (
-            f"新增配置 {profile.id}，型号 {selected}。试连通过：{'、'.join(features)}。"
-            f"{routing}配置和密钥"
-        )
+    for task in changes.routes.keys() | changes.fallbacks.keys():
+        result[task.value] = [document["routes"].get(task), *document["fallbacks"].get(task, [])]
+    return result
 
 
-def _failure(exc: ProviderSetupError) -> CommandRefused:
-    return CommandRefused(
-        "provider_" + exc.reason, DISCOVERY_FAILURES.get(exc.reason, "模型试连失败") + "，未保存。"
+async def apply_changes(operations: ModelOperations, caller: Caller, argument: str) -> Any:
+    try:
+        changes = _Changes.model_validate_json(argument)
+    except ValidationError:
+        raise UsageProblem("请按 help model apply 提供 JSON。密钥仅传事件和片段引用。") from None
+    spec: dict[str, Any] = {}
+    change: dict[str, Any] = {}
+
+    async def revision() -> int:
+        current = await operations.files.read()
+        if not current["valid"]:
+            raise UsageProblem("已存模型配置无效。")
+        if changes.revision is not None and changes.revision != current["revision"]:
+            raise UsageProblem("目录已变更，请重新查看 model inventory。")
+        messages = await _sources(operations, caller)
+        document = current["document"]
+        change["from"] = _summary(document, changes)
+        try:
+            keys = _prepare(document, changes, messages, caller.actor.trigger_event_id)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise UsageProblem("请核对地址、协议、型号、参数和原文引用。") from None
+        spec.update(document=document, api_keys=keys)
+        change.update(
+            what="模型配置",
+            to=_summary(document, changes),
+            keys_updated=len(keys),
+            tested=False,
+            undo="按原用途和顺序恢复，密钥需本人重新提供",
+        )
+        return int(current["revision"])
+
+    command = await operations.executor.prepare_chat_command(
+        caller.person,
+        caller.actor,
+        payload={"action": "apply", "changes": changes.model_dump(mode="json", exclude_unset=True)},
+        revision=revision,
     )
+    return result_view(await operations.apply_models(caller.person, command, spec, change=change))
 
 
-def _start(args: list[str]) -> tuple[str | None, str | None, SecretStr]:
-    if not 1 <= len(args) <= 3:
-        raise UsageProblem(_USAGE)
-    value = args[-1]
-    if not value.isascii() or not value.isprintable():
-        raise UsageProblem("密钥包含不能用于请求的字符，请检查输入。")
-    if len(args) == 1:
-        target = next(
-            (vendor for prefix, vendor in _PREFIXES.items() if value.startswith(prefix)), None
+async def inventory(
+    operations: ModelOperations, caller: Caller, settings: Settings
+) -> dict[str, Any]:
+    current = await operations.files.read()
+    if not current["valid"]:
+        raise UsageProblem("已存模型配置无效。")
+    sources = await _sources(operations, caller)
+    document = current["document"]
+    aliases: dict[str, list[str]] = {}
+    saved = {}
+    for kind, items in _targets(document).items():
+        for name, item in items.items():
+            label = f"{kind}.{name}"
+            alias = item.get(_field(kind, name))
+            if alias:
+                aliases.setdefault(alias, []).append(label)
+            saved[label] = {
+                k: item[k]
+                for k in (
+                    "enabled",
+                    "provider",
+                    "protocol",
+                    "base_url",
+                    "model",
+                    "capabilities",
+                    "structured_output_mode",
+                    "image_auto",
+                    "search_connection",
+                )
+                if k in item
+            }
+            if item.get("oauth_account"):
+                saved[label]["subscription"] = True
+    catalog = operations.files.catalog
+    running: dict[str, Any] = {}
+    if catalog:
+        main = catalog.profiles[catalog.routes[ModelTask.CHAT_AGENT].profile_id]
+        running["routes"] = {k.value: list(v.chain) for k, v in catalog.routes.items()}
+        running["profiles"] = {
+            name: {
+                "provider": p.provider,
+                "protocol": p.protocol.value,
+                "model": catalog.public_model(name),
+                "search_connection": p.search_connection or catalog.search_connection,
+            }
+            for name, p in catalog.profiles.items()
+        }
+        for name in CONNECTION_MODELS:
+            connection = getattr(catalog, name)
+            if connection:
+                running[name] = connection.model_dump(
+                    mode="json", include={"model", "enabled", "provider", "protocol", "mode"}
+                )
+        if not catalog.asr:
+            running["asr"] = {
+                "enabled": settings.asr_enabled and bool(settings.asr_credentials[0]),
+                "model": settings.asr_model,
+            }
+        running["main_image_input"] = ModelCapability.IMAGE_INPUT in main.capabilities
+        running["background_vision"] = (
+            "main"
+            if running["main_image_input"]
+            else "vision"
+            if catalog.vision and catalog.vision.enabled
+            else "unconfigured"
         )
-        return target, None, SecretStr(value)
-    return args[0], args[1] if len(args) == 3 else None, SecretStr(value)
-
-
-def _followup(target: str | None, args: list[str]) -> tuple[str, str | None]:
-    if target is not None:
-        if len(args) == 1 and "://" not in args[0]:
-            return target, args[0]
-        if len(args) == 2 and args[0] == target:
-            return target, args[1]
-        raise UsageProblem(_MODEL)
-    if not 1 <= len(args) <= 2:
-        raise UsageProblem(_ASK)
-    return args[0], args[1] if len(args) == 2 else None
+    return {
+        "revision": current["revision"],
+        "saved": saved,
+        "running": running,
+        "routes": document["routes"],
+        "fallbacks": document["fallbacks"],
+        "shared_keys": [users for users in aliases.values() if len(users) > 1],
+        "semantic": document.get("semantic_observation", {}).get("route"),
+        "matches_loaded": current["matches_loaded"],
+        "semantic_matches_loaded": current["semantic_matches_loaded"],
+        "pending_restart": current["apply_mode"] == "restart",
+        "trigger": caller.actor.trigger_event_id,
+        "inputs": [
+            {"event": event, "lines": len(text.splitlines())} for event, text in sources.items()
+        ],
+    }
