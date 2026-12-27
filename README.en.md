@@ -11,13 +11,15 @@
 <p><b>A superagent that gets work done, and a real colleague and friend</b></p>
 
 <p>
-  <a href="https://github.com/YuanYeYouTao/Yuki/releases/tag/v4.2.1"><img src="https://img.shields.io/badge/Stable-4.2.1-blue" alt="Yuki 4.2.1 stable"></a>
+  <a href="https://github.com/YuanYeYouTao/Yuki/releases/latest"><img src="https://img.shields.io/github/v/release/YuanYeYouTao/Yuki?label=Stable&amp;color=blue" alt="Latest stable Yuki release"></a>
   <img src="https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white" alt="Python 3.12">
-  <a href="https://github.com/YuanYeYouTao/Yuki/actions/workflows/quality.yml"><img src="https://github.com/YuanYeYouTao/Yuki/actions/workflows/quality.yml/badge.svg" alt="Quality"></a>
+  <a href="https://github.com/YuanYeYouTao/Yuki/actions/workflows/quality.yml"><img src="https://github.com/YuanYeYouTao/Yuki/actions/workflows/quality.yml/badge.svg?branch=main" alt="Quality"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue" alt="AGPL-3.0-only License"></a>
 </p>
 
 [Install](#install) · [Desktop client](https://github.com/Institute-of-Agent-Life/Yuki-Desktop) · [Help (Chinese)](docs/help.md) · [What's new in 4.2.1](docs/releases/v4.2.1.en.md)
+
+<p>QQ group <code>1049765710</code></p>
 
 </div>
 
@@ -28,6 +30,14 @@ But don't treat her as just another multi-agent platform. Treat her as a real co
 She doesn't only live in a chat app, either. She lives in a container and has a computer of her own that she keeps using. If something restarts unexpectedly, her tasks don't disappear; she picks up from the last checkpoint and carries on. She can look after your devices as well.
 
 <p align="center"><img src="img/showcase/send.gif" alt="Sending Yuki a message in Yuki Desktop, and her reply" width="735"></p>
+
+## What’s new in 4.2.1
+
+- **Configure models in chat.** A superuser can ask “Use the new connection for nightly memory. Keep chat and its fallbacks.” Adjust reasoning for API models or a ChatGPT plan, then check which settings took effect.
+- **Draw, edit and teach.** Give Yuki reference images to edit with an image API. Show her how to write your weekly report and save the procedure as a skill. Ask about a feature and she can look it up in her own handbook.
+- **Exchange files with a computer.** Grant someone access to all files in `Yuki-Received` without sharing an agent or the rest of the computer.
+
+[All 24 PRs](docs/releases/v4.2.1.en.md) · [Upgrade from 4.2.0](docs/upgrade-4.2.1.en.md) · [Plugin API 10.0 migration](docs/plugin-development/api-10.0-migration.md)
 
 ## Work
 
@@ -101,10 +111,10 @@ Real numbers from my own Yuki, 23 July to 23 December 2026:
 | I want to… | How |
 | --- | --- |
 | Use her on my own computer, the easy way | Install Docker, open [Yuki Desktop](https://github.com/Institute-of-Agent-Life/Yuki-Desktop), choose to deploy Yuki on this computer, and follow the steps |
-| Keep her online around the clock on a server | Run the installer below, then connect Yuki Desktop with the pairing code it prints |
+| Keep her online around the clock on a server | Run the latest stable installer below, then connect Yuki Desktop with the pairing code it prints |
 
 ```sh
-curl -fsSLO https://github.com/YuanYeYouTao/Yuki/releases/download/v4.2.1/install.sh
+curl -fsSLO https://github.com/YuanYeYouTao/Yuki/releases/latest/download/install.sh
 sh install.sh
 ```
 
@@ -113,7 +123,7 @@ Windows servers, unattended installs, the size of her computer and chat platform
 ### Before you start
 
 - **People in a group can ask about each other.** Anyone who shares a group with you can learn through Yuki what she remembers about you, including things you told her in private. Let people know before you invite them.
-- **One model API is enough.** Web search, memory, profiles of people, nightly consolidation, scheduled tasks and subtasks work right after installation. Seeing pictures, watching videos and hearing voice follow the model: if it can, she can. Drawing uses the same key where the provider has a picture API (DeepSeek, Kimi and Claude have none). A few providers have no web search interface; there she can only read pages.
+- **The primary model needs tool calling.** Setup tests a text request. Image and video input, transcription and vector search depend on the configured services. Drawing and search require suitable APIs. See [Install and upgrade](docs/install.en.md).
 - **Your computers are closed by default.** You switch on full access yourself, on that computer.
 
 ## Documentation

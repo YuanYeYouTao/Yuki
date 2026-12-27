@@ -26,14 +26,14 @@ When it finishes, Yuki Desktop connects by itself and you can start talking.
 The server needs Docker with the Compose plugin only (Linux containers, amd64 or arm64).
 
 ```sh
-curl -fsSLO https://github.com/YuanYeYouTao/Yuki/releases/download/v4.2.1/install.sh
+curl -fsSLO https://github.com/YuanYeYouTao/Yuki/releases/latest/download/install.sh
 sh install.sh
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
-Invoke-WebRequest https://github.com/YuanYeYouTao/Yuki/releases/download/v4.2.1/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://github.com/YuanYeYouTao/Yuki/releases/latest/download/install.ps1 -OutFile install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 

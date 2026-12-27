@@ -8,7 +8,7 @@
 
 ## 安装与启动
 
-用 [4.2.1 Release](https://github.com/YuanYeYouTao/Yuki/releases/tag/v4.2.1) 的 `install.sh`（Windows 为 `install.ps1`）安装：宿主只需 Docker 与 Compose，安装器配置角色和模型、选沙箱档位并启动全部服务，见[安装说明](install.md)。在原目录重新运行即升级；从 3.9 迁移见 [4.0 指南](upgrade-4.0.2.md)。
+用 [最新稳定版](https://github.com/YuanYeYouTao/Yuki/releases/latest) 的 `install.sh`（Windows 为 `install.ps1`）安装：宿主只需 Docker 与 Compose，安装器配置角色和模型、选沙箱档位并启动全部服务，见[安装说明](install.md)。在原目录重新运行即升级；从 3.9 迁移见 [4.0 指南](upgrade-4.0.2.md)。
 
 源码开发先安装 Python 3.12、uv 和 C 编译器，Python 的 SQLite 须支持扩展加载；平台要求见 [README](../README.md#参与开发)。
 
