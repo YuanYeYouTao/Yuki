@@ -7,10 +7,10 @@ import json
 import logging
 import math
 from collections.abc import Iterable, Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 from uuid import uuid4
 
-from sqlalchemy import and_, func, literal_column, or_, select, tuple_, union
+from sqlalchemy import and_, func, literal_column, or_, select, tuple_, union, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.admin.authority.json_types import JsonValue
@@ -96,35 +96,30 @@ def work_access(person_id: str) -> Any:
     )
 
 
-def root_work_query(person_id: str, group: str = "active") -> Any:
+def _visible_works(person_id: str) -> Any:
     return (
         select(work)
         .join(CanonicalConversationModel, CanonicalConversationModel.id == work.c.conversation_id)
-        .where(
-            work_access(person_id),
-            # Nearly every Work is a root: likely() keeps SQLite off the parent index, which
-            # would walk the whole history, and on the state index for this group's Works.
-            func.likely(work.c.parent_work_id.is_(None)),
-            work.c.state.in_(work_statuses("terminal" if group == "ended" else "active")),
-        )
+        .where(work_access(person_id))
     )
+
+
+def _roots(person_id: str) -> Any:
+    # Nearly every Work is a root. Keep SQLite on the ordered state index.
+    return _visible_works(person_id).where(func.likely(work.c.parent_work_id.is_(None)))
+
+
+def _states(group: str) -> tuple[str, ...]:
+    return work_statuses("terminal" if group == "ended" else "active")
+
+
+def root_work_query(person_id: str, group: str = "active") -> Any:
+    return _roots(person_id).where(work.c.state.in_(_states(group)))
 
 
 async def personal_work(session: AsyncSession, person_id: str, identity: str) -> dict[str, Any]:
-    row = (
-        (
-            await session.execute(
-                select(work)
-                .join(
-                    CanonicalConversationModel,
-                    CanonicalConversationModel.id == work.c.conversation_id,
-                )
-                .where(work.c.id == identity, work_access(person_id))
-            )
-        )
-        .mappings()
-        .first()
-    )
+    query = _visible_works(person_id).where(work.c.id == identity)
+    row = (await session.execute(query)).mappings().first()
     if row is None:
         raise ClientError("not_found")
     return dict(row)
@@ -216,6 +211,11 @@ async def input_result(
         raise ClientError("not_found")
 
 
+class _EventWorks(TypedDict):
+    work_ids: list[str]
+    work_card_revisions: dict[str, int]
+
+
 class ClientWorks:
     def __init__(
         self,
@@ -237,7 +237,7 @@ class ClientWorks:
         session: AsyncSession,
         person_id: str,
         event_ids: Iterable[int],
-    ) -> dict[int, list[str]]:
+    ) -> dict[int, _EventWorks]:
         ids = tuple(event_ids)
         if not ids:
             return {}
@@ -269,7 +269,12 @@ class ClientWorks:
             ),
         ).subquery("page_work_links")
         rows = await session.execute(
-            select(links.c.event_id, work.c.id)
+            select(
+                links.c.event_id,
+                work.c.id,
+                work.c.revision,
+                func.json_extract(work.c.checkpoint_json, "$.admission"),
+            )
             .join(work, work.c.id == links.c.work_id)
             .join(
                 CanonicalConversationModel, CanonicalConversationModel.id == work.c.conversation_id
@@ -279,10 +284,15 @@ class ClientWorks:
         )
         linked = rows.all()
         answers = await temporary_answers(session, (item[1] for item in linked))
-        result: dict[int, list[str]] = {identity: [] for identity in ids}
-        for event_id, work_id in linked:
+        result: dict[int, _EventWorks] = {
+            identity: {"work_ids": [], "work_card_revisions": {}} for identity in ids
+        }
+        for event_id, work_id, revision, admission in linked:
             if event_id not in answers:
-                result[event_id].append(work_id)
+                result[event_id]["work_ids"].append(work_id)
+                # The message itself represents its implicit Host execution in chat.
+                if admission != "host_execution":
+                    result[event_id]["work_card_revisions"][work_id] = revision
         return result
 
     async def public_many(
@@ -455,6 +465,7 @@ class ClientWorks:
                 .group_by(effects.c.work_id)
             )
         }
+        cards = await Delegations(self.database).cards(session, ids)
         projections = []
         for row in rows:
             conversation = conversations[row["conversation_id"]]
@@ -533,20 +544,8 @@ class ClientWorks:
             if self.computer is not None:
                 projection["help_requested"] = self.computer.help_for(row["id"])
             projection["parent_work_id"] = row["parent_work_id"]
-            card = await Delegations(self.database).card(session, row["id"])
-            if card is not None:
-                projection["delegation"] = {
-                    key: card[key]
-                    for key in (
-                        "id",
-                        "executor",
-                        "relationship",
-                        "state",
-                        "status_line",
-                        "pending",
-                        "last_event_at",
-                    )
-                }
+            if row["id"] in cards:
+                projection["delegation"] = cards[row["id"]]
             projections.append(projection)
         return projections
 
@@ -557,11 +556,10 @@ class ClientWorks:
         async with self.database.read_session() as session:
             principal = await self.identity.require_principal(session, principal)
             query = (
-                select(work)
+                _visible_works(principal.person_id)
                 .join(executor_records, executor_records.c.work_id == work.c.id)
                 .where(
                     executor_records.c.executor_json.is_not(None),
-                    work_access(principal.person_id),
                     work.c.state.not_in(TERMINAL)
                     if group == "active"
                     else work.c.state.in_(TERMINAL),
@@ -683,7 +681,7 @@ class ClientWorks:
             raise ClientError("validation_error")
         async with self.database.read_session() as session:
             current = await self.identity.require_principal(session, principal)
-            query = root_work_query(current.person_id, group)
+            query = _roots(current.person_id)
             if origin != "all":
                 query = query.where(
                     work.c.conversation_id == current.conversation_id
@@ -701,13 +699,14 @@ class ClientWorks:
                 ):
                     raise ClientError("validation_error")
                 query = query.where(tuple_(work.c.updated, work.c.id) < tuple(value))
-            rows = list(
-                (
-                    await session.execute(
-                        query.order_by(work.c.updated.desc(), work.c.id.desc()).limit(limit + 1)
-                    )
-                ).mappings()
+            # Merge disjoint ordered state ranges so the cursor and page limit
+            # can stop the read without sorting all older Works.
+            states = _states(group)
+            roots = union_all(*(query.where(work.c.state == state) for state in states)).subquery()
+            page = (
+                select(roots).order_by(roots.c.updated.desc(), roots.c.id.desc()).limit(limit + 1)
             )
+            rows = (await session.execute(page)).mappings().all()
             selected = rows[:limit]
             return {
                 "works": await self.public_many(session, [dict(row) for row in selected]),

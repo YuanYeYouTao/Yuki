@@ -35,6 +35,7 @@ from yuki.domain.messages import (
     ResponseCitation,
     ToolCall,
 )
+from yuki.execution_trace.phases import turn_detail
 from yuki.execution_trace.tool_disposition import observed_execution
 from yuki.llm.base import (
     LLMEmptyResponseError,
@@ -606,7 +607,8 @@ class TurnExecution:
                 if self.state.control and self.state.control.session
                 else set()
             )
-            self.state.boundary = await self.runtime.observation_boundary(frozenset(known))
+            with turn_detail("turn_observation"):
+                self.state.boundary = await self.runtime.observation_boundary(frozenset(known))
             if self.state.boundary is not None:
                 for _, message in self.state.boundary.fragments:
                     self.state.transcript.append(message)
@@ -617,7 +619,8 @@ class TurnExecution:
 
     async def steer(self, request_index: int) -> End | None:
         if self.state.control is not None and not self.state.provider_pause_replay:
-            waiting = await self.take_boundary_inputs(request_index, self.state.boundary)
+            with turn_detail("turn_inputs"):
+                waiting = await self.take_boundary_inputs(request_index, self.state.boundary)
             if waiting is not None:
                 return End(waiting)
         return None
@@ -1581,8 +1584,8 @@ class TurnExecution:
             )
         )
 
-    async def admit_execution(self, response: ChatResponse) -> None:
-        """Journal the first business segment before binding any of its calls."""
+    async def admit_execution(self, response: ChatResponse) -> bool:
+        """Return whether this admission atomically published the response."""
         control = self.runtime.work_control
         if (
             control is None
@@ -1590,7 +1593,7 @@ class TurnExecution:
             or control.lease.work_id
             or self.runtime.origin is not TurnOrigin.USER_MESSAGE
         ):
-            return
+            return False
         calls = response.tool_calls
         control.admission_calls = calls
         # An explicit first start owns its paid response. A later control cannot
@@ -1602,12 +1605,12 @@ class TurnExecution:
                 except ValueError:
                     continue
                 if isinstance(args, dict) and args.get("action") in {"start", "resume"}:
-                    return
+                    return False
             if call.function.name == "start_subtask" and await self._admit_subtask(call, calls):
-                return
+                return True
             if call.function.name != "send" and call.function.name not in WORK_CONTROL_NAMES:
-                await control.admit_business_segment(self.tools, self.runtime, calls)
-                return
+                return await control.admit_business_segment(self.tools, self.runtime, calls)
+        return False
 
     async def _admit_subtask(self, call: ToolCall, calls: tuple[ToolCall, ...]) -> bool:
         control, contract = self.runtime.work_control, self.runner.main_contract
@@ -1638,12 +1641,13 @@ class TurnExecution:
                     reasoning_content=response.reasoning_content,
                 )
             )
-        await self.admit_execution(response)
+        response_saved = await self.admit_execution(response)
         tooling = self.runtime.runtime_config.tooling
         self.state.coordinated = await self.runner._execute_tool_batch(
             response.tool_calls,
             self.tools,
             self.runtime,
+            response_saved=response_saved,
             max_parallel_calls=tooling.max_parallel_calls if tooling is not None else 1,
             declared_names=frozenset(t.name for t in self.state.definitions),
             chain_id=self.state.transcript.chain_id,

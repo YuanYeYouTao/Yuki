@@ -25,6 +25,7 @@ from yuki.domain.messages import (
     ToolCall,
     ToolFunction,
 )
+from yuki.execution_trace.phases import collect_phase_metrics
 from yuki.runtime.protocol_store import ProtocolStore
 from yuki.runtime.subagent_schema import media, media_refs
 from yuki.runtime.work_media import externalize, hydrate, references
@@ -392,6 +393,7 @@ class WorkJournal:
         source_guard: WorkSourceGuard | None = None,
         source_actor_person_id: str | None = None,
     ) -> None:
+        started = time.perf_counter()
         await self.objects.refresh_policy()
         request = transcript.request()
         encoded_items: list[dict[str, Any]] = []
@@ -430,30 +432,37 @@ class WorkJournal:
         if model_route is not None:
             manifest["model_route"] = model_route
         payload = json.dumps(manifest, ensure_ascii=False, allow_nan=False)
-        # Reference extraction and JSON parsing happen before the writer begins.
-        async with self.repository.database.read_session() as reader:
-            retained = await reader.scalar(
-                select(journal.c.payload_json).where(journal.c.work_id == work_id)
-            )
-            input_media: set[str] = set()
-            for value in await reader.scalars(
-                select(inputs.c.payload_json).where(
-                    inputs.c.conversation_id == lease.conversation_id,
-                    inputs.c.generation == lease.generation,
-                    inputs.c.work_id == work_id,
-                    inputs.c.state.in_(("pending", "staged")),
+        async with self.objects.verified_files() as digests:
+            objects_ready = time.perf_counter()
+            collect_phase_metrics(journal_preparation_seconds=objects_ready - started)
+            # Sample ownership together with the journal it protects, under the
+            # same file fence as GC and other publishers. Return the connection
+            # before reading legacy manifests from disk or acquiring the writer.
+            async with self.repository.database.read_session() as reader:
+                prepared_objects = await self.objects.prepare_refs(reader, work_id, digests)
+                retained = await reader.scalar(
+                    select(journal.c.payload_json).where(journal.c.work_id == work_id)
                 )
-            ):
-                input_media.update(references(json.loads(value)))
-        prepared_media = tuple(sorted(input_media))
-        # The reference difference: objects the replaced journal read and this one
-        # does not. Media blobs keep their own owners.
-        released = (
-            await self.objects.reads(json.loads(retained)) - set(manifest["held"])
-            if retained is not None
-            else set()
-        )
-        async with self.objects.publication(work_id) as prepared_objects:
+                input_media: set[str] = set()
+                for value in await reader.scalars(
+                    select(inputs.c.payload_json).where(
+                        inputs.c.conversation_id == lease.conversation_id,
+                        inputs.c.generation == lease.generation,
+                        inputs.c.work_id == work_id,
+                        inputs.c.state.in_(("pending", "staged")),
+                    )
+                ):
+                    input_media.update(references(json.loads(value)))
+            prepared_media = tuple(sorted(input_media))
+            # The reference difference: objects the replaced journal read and this one
+            # does not. Media blobs keep their own owners.
+            released = (
+                await self.objects.reads(json.loads(retained)) - set(manifest["held"])
+                if retained is not None
+                else set()
+            )
+            preflight = time.perf_counter()
+            collect_phase_metrics(journal_preflight_seconds=preflight - objects_ready)
             async with self.repository.database.immediate_session() as session:
                 await self.repository._assert_lease(session, lease)
                 source = await session.get(CanonicalConversationModel, lease.conversation_id)
@@ -525,6 +534,11 @@ class WorkJournal:
                         set_=values,
                     )
                 )
+        finished = time.perf_counter()
+        collect_phase_metrics(
+            journal_publication_seconds=finished - preflight,
+            **{f"journal_{phase}_seconds": finished - started},
+        )
 
     async def recovered_inputs(self, lease: WorkLease, included: list[int], work_id: str) -> None:
         """The restored transcript contains staged inputs; consume without appending again."""

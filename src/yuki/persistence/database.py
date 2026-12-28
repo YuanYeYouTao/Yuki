@@ -6,7 +6,7 @@ import asyncio
 import logging
 import sqlite3
 import time
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -351,10 +351,13 @@ class Database:
             return False
 
     @asynccontextmanager
-    async def immediate_session(self) -> AsyncIterator[AsyncSession]:  # noqa: C901, PLR0912
+    async def immediate_session(  # noqa: C901, PLR0912
+        self, *, notify: Callable[[], None] | None = None
+    ) -> AsyncIterator[AsyncSession]:
         """Admit one writer before checkout; release only after its actual exit."""
         started = time.monotonic()
         committed = False
+        changed = True
         failure: BaseException | None = None
         cancellation: asyncio.CancelledError | None = None
         async with self._writer:
@@ -379,6 +382,7 @@ class Database:
                     driver = owned_driver
                 if cancellation is not None:
                     raise cancellation
+                changes_before = driver.total_changes if driver is not None else None
                 transaction_started = time.monotonic()
                 if self.url.startswith("sqlite+"):
                     await session.execute(text("BEGIN IMMEDIATE"))
@@ -388,6 +392,8 @@ class Database:
                 _, cancellation = await _complete(session.flush())
                 if cancellation is not None:
                     raise cancellation
+                if driver is not None:
+                    changed = driver.total_changes != changes_before
                 phase = "commit"
                 commit_started = time.monotonic()
                 try:
@@ -457,8 +463,8 @@ class Database:
                     )
         # This is synchronous after owner release: cancellation cannot lose a
         # successful final wakeup, and savepoint release never publishes one.
-        if committed:
-            self.commit_hints.publish()
+        if committed and changed:
+            (notify or self.commit_hints.publish)()
         if cancellation is not None:
             cancellation.add_note(f"database_write_phase:{phase}")
             if committed:

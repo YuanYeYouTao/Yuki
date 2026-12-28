@@ -13,7 +13,8 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from collections.abc import Callable, Sequence
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -26,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuki.external_agents.cards import encode_card
 from yuki.external_agents.db_models import (
     AgentEventModel,
+    AgentGrantModel,
     AgentInstanceModel,
     AgentOperationModel,
     AgentSessionModel,
@@ -33,6 +35,7 @@ from yuki.external_agents.db_models import (
 from yuki.external_agents.model_usage import ASSISTANT, ASSISTANT_FIELDS, assistant_reports
 from yuki.persistence.database import Database
 from yuki.runtime.subagent_schema import RESULT_EVENT, children, current_result, result_revision
+from yuki.runtime.work_query_schema import work_statuses
 from yuki.runtime.work_repository import (
     TERMINAL,
     WorkConflict,
@@ -106,6 +109,12 @@ def _asks_or_resolves() -> ColumnElement[bool]:
         func.json_extract(stored, "$.payload.permission_resolved").is_not(None),
         func.json_extract(stored, "$.payload.native_method") == "serverRequest/resolved",
     )
+
+
+def _ids(ids: Iterable[str]) -> Any:
+    # Home can include more IDs than SQLite accepts as bind variables.
+    values = func.json_each(json.dumps(tuple(ids))).table_valued("value")
+    return select(values.c.value)
 
 
 class Delegations:
@@ -187,20 +196,28 @@ class Delegations:
     @staticmethod
     async def session_owner(session: AsyncSession, session_id: str) -> str | None:
         """The live delegation that owns this native session, if any (a fact, not a cap)."""
-        owner = await session.scalar(
-            select(work.c.id)
+        value = await session.scalar(select(Delegations._live_owner(session_id)))
+        return str(value) if value is not None else None
+
+    @staticmethod
+    def _live_owner(session_id: Any) -> Any:
+        # Executor declarations have no session index. Read the open set once
+        # even when the caller is looking up many session waits.
+        assigned = func.json_extract(children.c.executor_json, "$.session_id")
+        declarations = (
+            select(work.c.id, assigned.label("session_id"))
             .join(children, children.c.work_id == work.c.id)
             .where(
-                work.c.state.not_in(TERMINAL),
+                work.c.state.in_(work_statuses("active")),
                 children.c.executor_json.is_not(None),
                 func.json_extract(children.c.executor_json, "$.relationship").in_(tuple(OWNING)),
-                func.json_extract(children.c.executor_json, "$.session_id") == session_id,
+                assigned.is_not(None),
             )
-            .limit(1)
+            .cte("declared_owners")
+            .prefix_with("MATERIALIZED")
         )
-        if owner is not None:
-            return str(owner)
-        bound = await session.scalar(
+        owner = select(declarations.c.id).where(declarations.c.session_id == session_id).limit(1)
+        bound = (
             select(AgentOperationModel.work_id)
             .join(children, children.c.work_id == AgentOperationModel.work_id)
             .join(work, work.c.id == AgentOperationModel.work_id)
@@ -211,7 +228,7 @@ class Delegations:
             )
             .limit(1)
         )
-        return str(bound) if bound is not None else None
+        return func.coalesce(owner.scalar_subquery(), bound.scalar_subquery())
 
     @classmethod
     async def can_follow(cls, session: AsyncSession, owner: AgentOperationModel) -> bool:
@@ -726,7 +743,7 @@ class Delegations:
 
     # ---- projection ---------------------------------------------------------------
 
-    async def card(  # noqa: C901
+    async def card(
         self,
         reader: AsyncSession,
         work_id: str,
@@ -738,169 +755,112 @@ class Delegations:
         status line says whether its native owner can still bring a next result, the
         fact a parent needs to choose ``wait(for=[{"run": id}])`` over a timer or its own watcher.
         """
-        row = (
+        cards = await self.cards(reader, (work_id,), detail=True, held_owners=held_owners)
+        return cards.get(work_id)
+
+    async def cards(
+        self,
+        reader: AsyncSession,
+        ids: Sequence[str],
+        *,
+        detail: bool = False,
+        held_owners: Callable[[str, str], frozenset[str] | None] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """Read one set of facts for all the requested records in this snapshot.
+
+        The Client API needs just the public projection. Only get_tasks reads the
+        model usage, operation receipts and live owner information for one record.
+        """
+        executor_json = children.c.executor_json
+        rows = (
             (
                 await reader.execute(
-                    select(work, children.c.executor_json)
-                    .join(children, children.c.work_id == work.c.id)
-                    .where(work.c.id == work_id, children.c.executor_json.is_not(None))
+                    select(
+                        work.c.id,
+                        work.c.state,
+                        work.c.reason,
+                        executor_json,
+                        AgentInstanceModel,
+                        AgentGrantModel.revoked_at,
+                    )
+                    .select_from(children)
+                    .join(work, work.c.id == children.c.work_id)
+                    .outerjoin(
+                        AgentInstanceModel,
+                        AgentInstanceModel.id == func.json_extract(executor_json, "$.instance_id"),
+                    )
+                    .outerjoin(
+                        AgentGrantModel,
+                        AgentGrantModel.id == func.json_extract(executor_json, "$.grant_id"),
+                    )
+                    .where(children.c.work_id.in_(_ids(ids)), executor_json.is_not(None))
                 )
             )
             .mappings()
-            .first()
+            .all()
         )
-        if row is None:
-            return None
-        executor = json.loads(row["executor_json"])
-        instance = await reader.get(AgentInstanceModel, executor.get("instance_id"))
-        catalog = json.loads(instance.catalog_json) if instance is not None else {}
-        operations = list(
-            await reader.scalars(
-                select(AgentOperationModel)
-                .where(AgentOperationModel.work_id == work_id)
-                .order_by(AgentOperationModel.created_at, AgentOperationModel.id)
-            )
+        if not rows:
+            return {}
+        executors = {r["id"]: json.loads(r["executor_json"]) for r in rows}
+        revoked = {r["id"] for r in rows if r["revoked_at"] is not None}
+        pending = await _pending(
+            reader, {k: v["relationship"] for k, v in executors.items()}, revoked
         )
-        pending = await pending_requests(reader, work_id, executor["relationship"])
-        # Task descriptions, usage and counts must respect the same event
-        # boundary as the timeline and public reports, even for late callbacks.
-        revoked_at = await _share_revoked_at(reader, work_id)
-        visible = AgentOperationModel.work_id == work_id
-        if revoked_at is not None:
-            visible = visible & (AgentEventModel.created_at <= revoked_at)
-        events, last_event = (
-            await reader.execute(
-                select(func.count(), func.max(AgentEventModel.created_at))
-                .select_from(AgentEventModel)
-                .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
-                .where(visible)
-            )
-        ).one()
-        session_id = executor.get("session_id") or next(
-            (item.session_id for item in reversed(operations) if item.session_id), None
+        boundaries = await _result_boundaries(
+            reader, [r["id"] for r in rows if r["state"] in TERMINAL]
         )
-        facts = (
-            await reader.execute(
-                select(
-                    func.json_extract(AgentEventModel.payload_json, "$.payload.native_task"),
-                    func.json_extract(AgentEventModel.payload_json, "$.payload.background_tasks"),
-                    *ASSISTANT_FIELDS,
-                )
-                .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
-                .where(
-                    visible,
-                    or_(
-                        ASSISTANT,
-                        AgentEventModel.kind == "completed",
-                        func.json_type(AgentEventModel.payload_json, "$.payload.native_task")
-                        == "object",
-                    ),
-                )
-                .order_by(AgentEventModel.id)
+        counts, facts = await _card_events(reader, executors, boundaries, detail)
+        op = AgentOperationModel
+        operations: dict[str, list[Row[Any]]] = defaultdict(list)
+        query = select(op.work_id, op.session_id, _outstanding().label("outstanding"))
+        if detail:
+            query = query.add_columns(
+                func.json_extract(op.result_json, "$.accepted_model").label("model")
             )
-        ).all()
-        background = background_tasks(facts)
-        models, usage = assistant_reports(facts)
-        accepted = {
-            model
-            for item in operations
-            if isinstance(model := json.loads(item.result_json or "{}").get("accepted_model"), str)
-        }
-        # Activity after the result the parent was given: a fact for the reader, never
-        # a gate.
-        boundary = await result_boundary(reader, work_id)
-        after_result = None
-        if row["state"] in TERMINAL and boundary is not None:
-            after_result = {
-                "events": await reader.scalar(
-                    select(func.count())
-                    .select_from(AgentEventModel)
-                    .join(
-                        AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id
-                    )
-                    .where(visible, AgentEventModel.id > boundary)
-                )
-            }
-        state = delegation_state(row["state"], row["reason"])
-        agent = catalog.get("label") or executor.get("agent_label")
-        ended = {"completed": "已完成", "failed": "已失败", "cancelled": "已结束"}
-        status_line = {
-            "running": f"{agent} 正在运行",
-            "waiting": f"{agent} 在等待回答",
-            "unknown": f"{agent} 状态未知（{row['reason']}）",
-        }.get(state, f"{agent} {ended.get(state, state)}")
-        if state == "unknown" and not await turns_out(reader, work_id):
-            status_line = (
-                f"{agent} 这一轮断了，结果未知（{row['reason']}）："
-                "没有重发，不会再有这一轮的结果，可以在原会话接着做"
-            )
-        if after_result is not None and after_result["events"]:
-            status_line = (
-                f"{agent} 本轮{ended.get(state, state)}，之后收到 {after_result['events']} 条进展"
-            )
-        if state == "cancelled" and await turns_out(reader, work_id):
-            status_line = f"{agent} 已要求停止，那台电脑还没确认停下"
-        if executor["relationship"] == "observe":
-            status_line = f"正在观察 {agent} 的会话"
-        if isinstance(background, dict) and background["open"]:
-            status_line += f"；{len(background['open'])} 个后台任务未见结束回执"
-        # A revoked share takes no new input and forwards no later result text.
-        revoked = revoked_at is not None
-        if revoked:
-            status_line += "；机主已撤销这项授权：不接受新输入，之后到达的结果正文和提问都不转交"
-        if row["reason"] == "resource_owner_approval" and row["state"] not in TERMINAL:
-            # Only the owner answers it, on their Desktop, which is not pushed to them.
-            status_line += "；在等机主审批一项资源请求（只有机主能在桌面回答，桌面不会主动提醒）"
-        if (
-            held_owners is not None
-            and instance is not None
-            and row["state"] in FOLLOWED
-            and executor["relationship"] != "observe"
+        for item in await reader.execute(
+            query.where(op.work_id.in_(_ids(executors))).order_by(op.created_at, op.id)
         ):
-            held = held_owners(instance.device_id, instance.local_id)
-            owner = await reader.scalar(native_owner(work_id))
-            follows = (
-                not revoked
-                and held is not None
-                and await holds_owner(reader, work_id, held)
-                and owner is not None
-                and await relationship_ended(reader, owner) is None
+            operations[item.work_id].append(item)
+
+        cards = {}
+        for row in rows:
+            key = row["id"]
+            executor = executors[key]
+            events, last_event, late = counts.get(key, (0, None, 0))
+            background = background_tasks(facts[key])
+            card = _summary(
+                row,
+                executor,
+                operations[key],
+                key in revoked,
+                pending[key],
+                background,
+                last_event,
+                late,
             )
-            status_line += (
-                '；已读这份结果后 wait(for=[{"run": id}]) 等它自己交回的下一份结果'
-                if follows
-                else '；它不会自己交回下一份结果，wait(for=[{"run": id}]) 按现有终态满足'
-            )
-        return {
-            "id": work_id,
-            "executor": {
-                "device_id": executor.get("device_id"),
-                "agent": executor.get("grant_id") or executor.get("instance_id"),
-                "label": agent,
-                "session": session_id,
-                # What the instance last declared (queue, steer, …); the device decides.
-                "capabilities": catalog.get("capabilities"),
-            },
-            "relationship": executor["relationship"],
-            "state": state,
-            "status_line": status_line,
-            "scope": executor.get("scope"),
-            "pending": pending,
-            "counts": {"operations": len(operations), "events": events or 0},
-            "last_event_at": last_event.replace(tzinfo=UTC).isoformat()
-            if last_event is not None
-            else None,
-            **({"after_result": after_result} if after_result is not None else {}),
-            "background": background,
-            "models": {
-                "requested": executor.get("model", "unknown"),
-                "scope": executor.get("model_scope", "unknown"),
-                "accepted": sorted(accepted) or "unknown",
-                **models,
-            },
-            "request_usage": usage,
-            "read": {"get_tasks": {"id": work_id}},
-        }
+            if detail:
+                models, usage = assistant_reports(facts[key])
+                accepted = {item.model for item in operations[key] if isinstance(item.model, str)}
+                card.update(
+                    scope=executor.get("scope"),
+                    counts={"operations": len(operations[key]), "events": events},
+                    background=background,
+                    models={
+                        "requested": executor.get("model", "unknown"),
+                        "scope": executor.get("model_scope", "unknown"),
+                        "accepted": sorted(accepted) or "unknown",
+                        **models,
+                    },
+                    request_usage=usage,
+                    read={"get_tasks": {"id": key}},
+                )
+                if key in boundaries:
+                    card["after_result"] = {"events": late}
+                await _add_owner_status(
+                    reader, card, row[AgentInstanceModel], key in revoked, held_owners
+                )
+            cards[key] = card
+        return cards
 
     async def timeline(
         self, reader: AsyncSession, work_id: str, cursor: int | None, limit: int
@@ -1016,48 +976,206 @@ def operation_entry(item: AgentOperationModel) -> dict[str, Any]:
     return {key: value for key, value in entry.items() if value is not None}
 
 
-async def result_boundary(reader: AsyncSession, work_id: str) -> int | None:
-    """The record's last event before the result its parent was given, 0 with none.
+def _summary(
+    row: Mapping[Any, Any],
+    executor: dict[str, Any],
+    operations: list[Row[Any]],
+    revoked: bool,
+    pending: list[dict[str, Any]],
+    background: dict[str, Any] | str,
+    last_event: datetime | None,
+    late: int,
+) -> dict[str, Any]:
+    work_id = row["id"]
+    instance = row[AgentInstanceModel]
+    catalog = json.loads(instance.catalog_json) if instance is not None else {}
+    session_id = executor.get("session_id") or next(
+        (item.session_id for item in reversed(operations) if item.session_id), None
+    )
+    outstanding = any(op.outstanding for op in operations)
+    state = delegation_state(row["state"], row["reason"])
+    agent = catalog.get("label") or executor.get("agent_label")
+    ended = {"completed": "已完成", "failed": "已失败", "cancelled": "已结束"}
+    status_line = {
+        "running": f"{agent} 正在运行",
+        "waiting": f"{agent} 在等待回答",
+        "unknown": f"{agent} 状态未知（{row['reason']}）",
+    }.get(state, f"{agent} {ended.get(state, state)}")
+    if state == "unknown" and not outstanding:
+        status_line = (
+            f"{agent} 这一轮断了，结果未知（{row['reason']}）："
+            "没有重发，不会再有这一轮的结果，可以在原会话接着做"
+        )
+    if late:
+        status_line = f"{agent} 本轮{ended.get(state, state)}，之后收到 {late} 条进展"
+    if state == "cancelled" and outstanding:
+        status_line = f"{agent} 已要求停止，那台电脑还没确认停下"
+    if executor["relationship"] == "observe":
+        status_line = f"正在观察 {agent} 的会话"
+    if isinstance(background, dict) and background["open"]:
+        status_line += f"；{len(background['open'])} 个后台任务未见结束回执"
+    # A revoked share takes no new input and forwards no later result text.
+    if revoked:
+        status_line += "；机主已撤销这项授权：不接受新输入，之后到达的结果正文和提问都不转交"
+    if row["reason"] == "resource_owner_approval" and row["state"] not in TERMINAL:
+        # Only the owner answers it, on their Desktop, which is not pushed to them.
+        status_line += "；在等机主审批一项资源请求（只有机主能在桌面回答，桌面不会主动提醒）"
+    return {
+        "id": work_id,
+        "executor": {
+            "device_id": executor.get("device_id"),
+            "agent": executor.get("grant_id") or executor.get("instance_id"),
+            "label": agent,
+            "session": session_id,
+            # What the instance last declared (queue, steer, …); the device decides.
+            "capabilities": catalog.get("capabilities"),
+        },
+        "relationship": executor["relationship"],
+        "state": state,
+        "status_line": status_line,
+        "pending": pending,
+        "last_event_at": last_event.replace(tzinfo=UTC).isoformat()
+        if last_event is not None
+        else None,
+    }
 
-    A result a native event settled ends at that event (``RESULT_EVENT``). One no
-    native event settled (a cancel, a refused input) ends at the last event stored
-    before its ``worker-result`` notice: that input row is written after every event
-    already stored and before any later one (one writer). None: no current result (none
-    published, or the parent ended a later round itself, as a release while it ran).
-    """
-    stored = (
-        await reader.execute(
-            select(func.json_extract(children.c.result_json, f"$.{RESULT_EVENT}"), result_revision)
-            .join(work, work.c.id == children.c.work_id)
-            .where(children.c.work_id == work_id, current_result)
+
+async def _add_owner_status(
+    reader: AsyncSession,
+    card: dict[str, Any],
+    instance: AgentInstanceModel | None,
+    revoked: bool,
+    held_owners: Callable[[str, str], frozenset[str] | None] | None,
+) -> None:
+    work_id = card["id"]
+    if (
+        held_owners is not None
+        and instance is not None
+        and card["state"] in FOLLOWED
+        and card["relationship"] != "observe"
+    ):
+        held = held_owners(instance.device_id, instance.local_id)
+        owner = await reader.scalar(native_owner(work_id))
+        follows = (
+            not revoked
+            and held is not None
+            and await holds_owner(reader, work_id, held)
+            and owner is not None
+            and await relationship_ended(reader, owner) is None
         )
-    ).first()
-    if stored is None:
-        return None
-    settled_by = await reader.scalar(
-        select(AgentEventModel.id)
-        .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
-        .where(AgentOperationModel.work_id == work_id, AgentEventModel.event_id == stored[0])
-    )
-    if settled_by is not None:
-        return int(settled_by)
-    published = await reader.scalar(
-        select(inputs.c.created).where(
-            inputs.c.source_key == f"worker-result:{work_id}:{stored[1]}"
+        card["status_line"] += (
+            '；已读这份结果后 wait(for=[{"run": id}]) 等它自己交回的下一份结果'
+            if follows
+            else '；它不会自己交回下一份结果，wait(for=[{"run": id}]) 按现有终态满足'
         )
+
+
+async def _result_boundaries(reader: AsyncSession, ids: list[str]) -> dict[str, int]:
+    """The last event before each published result. Exclude superseded results."""
+    if not ids:
+        return {}
+    op, ev = AgentOperationModel, AgentEventModel
+    settled = (
+        select(ev.id)
+        .join(op, op.id == ev.operation_id)
+        .where(
+            op.work_id == children.c.work_id,
+            ev.event_id == func.json_extract(children.c.result_json, f"$.{RESULT_EVENT}"),
+        )
+        .scalar_subquery()
     )
-    if published is None:
-        return None
-    return int(
-        await reader.scalar(
-            select(func.coalesce(func.max(AgentEventModel.id), 0))
-            .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
+    boundaries: dict[str, int] = {}
+    notices = {}
+    for key, revision, last in await reader.execute(
+        select(children.c.work_id, result_revision, settled)
+        .join(work, work.c.id == children.c.work_id)
+        .where(children.c.work_id.in_(_ids(ids)), current_result)
+    ):
+        if last is not None:
+            boundaries[key] = last
+        else:
+            notices[f"worker-result:{key}:{revision}"] = key
+    # No native event settled this result (e.g. cancel): the last event before
+    # the serialized worker-result publication is its boundary, 0 with none.
+    if notices:
+        published = {
+            # Match SQLite's stored UTC datetime text without rounding to milliseconds.
+            notices[k]: datetime.fromtimestamp(t, UTC)
+            .replace(tzinfo=None)
+            .isoformat(" ", timespec="microseconds")
+            for k, t in await reader.execute(
+                select(inputs.c.source_key, inputs.c.created).where(
+                    inputs.c.source_key.in_(_ids(notices))
+                )
+            )
+        }
+        if published:
+            times = func.json_each(json.dumps(published)).table_valued("key", "value")
+            before = (
+                select(func.coalesce(func.max(ev.id), 0))
+                .join_from(op, ev, ev.operation_id == op.id)
+                .where(op.work_id == times.c.key, ev.created_at <= times.c.value)
+                .scalar_subquery()
+            )
+            boundaries.update((await reader.execute(select(times.c.key, before))).tuples().all())
+    return boundaries
+
+
+async def _card_events(
+    reader: AsyncSession, executors: dict[str, Any], boundaries: dict[str, int], detail: bool
+) -> tuple[dict[str, tuple[int, datetime, int]], dict[str, list[Row[Any]]]]:
+    """Apply each share's own cutoff to all event-derived card fields."""
+    op, ev = AgentOperationModel, AgentEventModel
+    # Drive the lookup by Work, carrying its result boundary to the event
+    # aggregate so no event has to search the page for its cutoff.
+    records = func.json_each(
+        json.dumps({key: boundaries.get(key) for key in executors})
+    ).table_valued("key", "value")
+    visible = (
+        select(op.work_id)
+        .join_from(records, op, op.work_id == records.c.key)
+        .join(ev, ev.operation_id == op.id)
+    )
+    if any(item.get("grant_id") for item in executors.values()):
+        visible = (
+            visible.join(children, children.c.work_id == op.work_id)
+            .outerjoin(
+                AgentGrantModel,
+                AgentGrantModel.id == func.json_extract(children.c.executor_json, "$.grant_id"),
+            )
             .where(
-                AgentOperationModel.work_id == work_id,
-                AgentEventModel.created_at <= datetime.fromtimestamp(published, UTC),
+                or_(
+                    AgentGrantModel.revoked_at.is_(None),
+                    ev.created_at <= AgentGrantModel.revoked_at,
+                )
             )
         )
+    summary = visible.add_columns(
+        func.count(), func.max(ev.created_at), func.count().filter(ev.id > records.c.value)
     )
+    counts = {
+        row[0]: (row[1], row[2], row[3])
+        for row in await reader.execute(summary.group_by(op.work_id))
+    }
+    relevant = or_(
+        ev.kind == "completed", func.json_type(ev.payload_json, "$.payload.native_task") == "object"
+    )
+    query = visible.add_columns(
+        func.json_extract(ev.payload_json, "$.payload.native_task"),
+        func.json_extract(ev.payload_json, "$.payload.background_tasks"),
+    )
+    if detail:
+        relevant = or_(relevant, ASSISTANT)
+        query = query.add_columns(*ASSISTANT_FIELDS)
+    else:
+        relevant = or_(
+            relevant,
+            ASSISTANT & func.json_type(ev.payload_json, "$.payload.background_tasks").is_not(None),
+        )
+    facts: dict[str, list[Row[Any]]] = defaultdict(list)
+    for entry in await reader.execute(query.where(relevant).order_by(ev.id)):
+        facts[entry[0]].append(entry)
+    return counts, facts
 
 
 def background_tasks(facts: Sequence[Row[Any]]) -> dict[str, Any] | str:
@@ -1071,7 +1189,7 @@ def background_tasks(facts: Sequence[Row[Any]]) -> dict[str, Any] | str:
     tasks: dict[str, dict[str, Any]] = {}
     ended: set[str] = set()
     known = False
-    for native_json, listed_json, *_ in facts:
+    for _, native_json, listed_json, *_ in facts:
         if native_json is not None:
             native = json.loads(native_json)
             listed = [native]
@@ -1095,7 +1213,7 @@ def background_tasks(facts: Sequence[Row[Any]]) -> dict[str, Any] | str:
 
 
 def _session_input(
-    session_id: str, *, observations: bool = False
+    session_id: Any, *, observations: bool = False
 ) -> Select[tuple[AgentOperationModel]]:
     """The input which acquired this session. Late controls never acquire it."""
     query = (
@@ -1138,19 +1256,61 @@ async def release_in_effect(reader: AsyncSession, session_id: str) -> AgentOpera
     if live is not None and live != current.work_id:
         return None
     result: AgentOperationModel | None = await reader.scalar(
+        _release(session_id, current.work_id, current.id)
+    )
+    return result
+
+
+def _release(
+    session_id: Any, work_id: Any, operation_id: Any
+) -> Select[tuple[AgentOperationModel]]:
+    return (
         select(AgentOperationModel)
         .where(
             AgentOperationModel.session_id == session_id,
             AgentOperationModel.action == "detach",
-            AgentOperationModel.work_id == current.work_id,
+            AgentOperationModel.work_id == work_id,
             func.json_extract(AgentOperationModel.command_json, "$.arguments.release") == 1,
             func.json_extract(AgentOperationModel.command_json, "$.arguments.operation_id")
-            == current.id,
+            == operation_id,
         )
         .order_by(AgentOperationModel.created_at.desc(), AgentOperationModel.id.desc())
         .limit(1)
     )
-    return result
+
+
+async def _wait_holders(reader: AsyncSession, ids: set[str]) -> dict[str, str]:
+    """Apply last_holder and release_in_effect to the sessions with native waits."""
+    sid = AgentSessionModel.id
+    op = AgentOperationModel
+    latest = _session_input(sid)
+    last = _session_input(sid, observations=True)
+    facts = (
+        select(
+            sid.label("session_id"),
+            Delegations._live_owner(sid).label("live"),
+            last.with_only_columns(op.work_id).scalar_subquery().label("last"),
+            latest.with_only_columns(op.work_id).scalar_subquery().label("owner"),
+            latest.with_only_columns(op.id).scalar_subquery().label("input_id"),
+        )
+        .where(sid.in_(_ids(ids)))
+        .cte("waiting_sessions")
+        .prefix_with("MATERIALIZED")
+    )
+    current = facts.c
+    released = _release(current.session_id, current.owner, current.input_id).exists()
+    holder = func.coalesce(current.live, current.last)
+    # The holder must have an operation on this session even when another
+    # record in the same batch happened to bring the session into scope.
+    associated = (
+        select(op.id).where(op.work_id == holder, op.session_id == current.session_id).exists()
+    )
+    result = await reader.execute(
+        select(current.session_id, holder).where(
+            associated, or_(current.live != current.owner, ~released)
+        )
+    )
+    return {key: value for key, value in result}
 
 
 async def holds_session_wait(reader: AsyncSession, session_id: str, identity: str) -> bool:
@@ -1393,16 +1553,24 @@ async def owners_gone(
     ]
 
 
+def _outstanding() -> ColumnElement[bool]:
+    return (
+        AgentOperationModel.run_id.is_not(None)
+        & AgentOperationModel.detached_at.is_(None)
+        & (
+            func.coalesce(func.json_type(AgentOperationModel.result_json, "$.pending"), "true")
+            != "false"
+        )
+    )
+
+
 def _turn_out(work_id: str, besides: str | None = None) -> Select[tuple[str]]:
     return (
         select(AgentOperationModel.id)
         .where(
             AgentOperationModel.work_id == work_id,
             AgentOperationModel.id.is_distinct_from(besides),
-            AgentOperationModel.run_id.is_not(None),
-            AgentOperationModel.detached_at.is_(None),
-            func.coalesce(func.json_type(AgentOperationModel.result_json, "$.pending"), "true")
-            != "false",
+            _outstanding(),
         )
         .limit(1)
     )
@@ -1471,72 +1639,91 @@ async def pending_requests(
     reader: AsyncSession, work_id: str, relationship: str
 ) -> list[dict[str, Any]]:
     """Requests of this record still awaiting an answer, with who may answer them."""
-    rows = list(
-        await reader.execute(
-            select(
-                AgentEventModel.id,
-                AgentEventModel.kind,
-                AgentEventModel.payload_json,
-                AgentEventModel.created_at,
-                AgentEventModel.operation_id,
-                AgentOperationModel,
-            )
-            .join(AgentOperationModel, AgentOperationModel.id == AgentEventModel.operation_id)
-            .where(AgentOperationModel.work_id == work_id, _asks_or_resolves())
-            .order_by(AgentEventModel.id)
+    revoked = {work_id} if await _share_revoked_at(reader, work_id) is not None else set()
+    return (await _pending(reader, {work_id: relationship}, revoked))[work_id]
+
+
+async def _pending(
+    reader: AsyncSession, relationships: dict[str, str], revoked: set[str]
+) -> dict[str, list[dict[str, Any]]]:
+    from yuki.client_api.db_models import ClientDeviceModel
+    from yuki.identity.person_identity import same_person_condition
+
+    op = AgentOperationModel
+    ev = AgentEventModel
+    device = ClientDeviceModel
+    scope = op.work_id.in_(_ids(relationships))
+    rows = await reader.execute(
+        select(
+            op.work_id,
+            ev.id,
+            ev.kind,
+            ev.payload_json,
+            ev.created_at,
+            ev.operation_id,
+            func.json_extract(op.source_json, "$.grant_id"),
+            ~same_person_condition(device.person_id, op.actor_person_id),
         )
+        .select_from(ev)
+        .join(op, op.id == ev.operation_id)
+        .join(AgentInstanceModel, AgentInstanceModel.id == op.instance_id)
+        .join(device, device.id == AgentInstanceModel.device_id)
+        .where(scope, _asks_or_resolves())
+        .order_by(ev.id)
     )
-    answered = await _answered(reader, AgentOperationModel.work_id == work_id)
-    pending: dict[tuple[str, str, str], dict[str, Any]] = {}
-    owners: dict[str, bool] = {}
-    for identity, kind, payload_json, created, operation_id, operation in rows:
+    answered = await _answered(reader, op.work_id, scope)
+    pending: dict[str, dict[tuple[str, str, str], dict[str, Any]]] = {
+        key: {} for key in relationships
+    }
+    for key, identity, kind, payload_json, created, operation_id, grant, other_owner in rows:
         payload = json.loads(payload_json).get("payload") or {}
         if not isinstance(payload, dict):
             continue
         if kind in _REQUESTS:
             native = _request_identity(operation_id, payload)
-            if native in answered:
+            if native in answered[key]:
                 continue
-            if kind == "permission" and operation_id not in owners:
-                owners[operation_id] = await _resource_owner_answers(reader, operation)
-            pending[native] = {
+            pending[key][native] = {
                 "permission_id": str(identity),
                 "kind": kind,
                 "tool": payload.get("tool"),
                 "options": payload.get("options"),
                 "operation_id": operation_id,
                 "received_at": created.replace(tzinfo=UTC).isoformat(),
-                # Observation never answers: the user handles it at the native terminal.
-                # A shared instance's resource approval is its owner's, on the Desktop.
                 "answer_at": "native_terminal"
-                if relationship == "observe"
+                if relationships[key] == "observe"
                 else "resource_owner"
-                if kind == "permission" and owners[operation_id]
+                if kind == "permission" and grant and other_owner
                 else "yuki_or_user",
             }
-        elif (resolved := resolution_key(payload)) is not None:
-            for key in list(pending):
-                if (
-                    key[0] == operation_id
-                    and key[2] == resolved
-                    and ("connection_id" not in payload or key[1] == str(payload["connection_id"]))
-                ):
-                    pending.pop(key)
-    requests = list(pending.values())
-    if relationship != "observe":
-        requests.extend((await _unowned_waits(reader, work_id)).values())
-        requests = await _answerable(reader, work_id, requests)
-    return requests
+        else:
+            _resolve(pending[key], operation_id, payload)
+    owning = {key for key, relationship in relationships.items() if relationship != "observe"}
+    if eligible := owning - revoked:
+        await _unowned_waits(reader, eligible, pending)
+    # A revoked share no longer takes input. Only resource-owner approvals remain.
+    return {
+        key: [
+            item
+            for item in items.values()
+            if key not in revoked or key not in owning or item["answer_at"] == "resource_owner"
+        ]
+        for key, items in pending.items()
+    }
 
 
-async def _answerable(
-    reader: AsyncSession, work_id: str, requests: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """After a share's revocation every respond by the grantee's side is share_revoked;
-    only the owner still decides approvals on their own resource."""
-    if await _share_revoked_at(reader, work_id) is None:
-        return requests
-    return [item for item in requests if item["answer_at"] == "resource_owner"]
+def _resolve(
+    pending: dict[tuple[str, str, str], dict[str, Any]], operation_id: str, payload: dict[str, Any]
+) -> None:
+    resolved = resolution_key(payload)
+    if resolved is None:
+        return
+    if "connection_id" in payload:
+        pending.pop((operation_id, str(payload["connection_id"]), resolved), None)
+    else:
+        for key in list(pending):
+            if key[0] == operation_id and key[2] == resolved:
+                pending.pop(key)
 
 
 async def _resource_owner_answers(session: AsyncSession, operation: AgentOperationModel) -> bool:
@@ -1556,8 +1743,6 @@ async def _resource_owner_answers(session: AsyncSession, operation: AgentOperati
 
 
 async def _share_revoked_at(reader: AsyncSession, work_id: str) -> datetime | None:
-    from yuki.external_agents.db_models import AgentGrantModel
-
     executor = await executor_of(reader, work_id)
     if executor is None or not executor.get("grant_id"):
         return None
@@ -1566,8 +1751,6 @@ async def _share_revoked_at(reader: AsyncSession, work_id: str) -> datetime | No
 
 
 async def _share_ended(session: AsyncSession, grant_id: str) -> bool:
-    from yuki.external_agents.db_models import AgentGrantModel
-
     grant = await session.get(AgentGrantModel, grant_id)
     return grant is not None and grant.revoked_at is not None
 
@@ -1591,87 +1774,68 @@ def _request_identity(operation_id: str, payload: dict[str, Any]) -> tuple[str, 
     return operation_id, str(payload.get("connection_id")), str(payload.get("native_request_id"))
 
 
-async def _answered(reader: AsyncSession, scope: ColumnElement[bool]) -> set[tuple[str, str, str]]:
-    commands = await reader.scalars(
-        select(AgentOperationModel.command_json).where(
+async def _answered(
+    reader: AsyncSession, owner: Any, scope: ColumnElement[bool]
+) -> dict[str, set[tuple[str, str, str]]]:
+    commands = await reader.execute(
+        select(owner, AgentOperationModel.command_json).where(
             scope, AgentOperationModel.action == "respond", answer_taken()
         )
     )
-    return {
-        _request_identity(arguments.get("operation_id", ""), arguments)
-        for command in commands
-        for arguments in [json.loads(command).get("arguments", {})]
-    }
+    answered: dict[str, set[tuple[str, str, str]]] = defaultdict(set)
+    for key, command in commands:
+        args = json.loads(command).get("arguments", {})
+        answered[key].add(_request_identity(args.get("operation_id", ""), args))
+    return answered
 
 
 async def _unowned_waits(
-    reader: AsyncSession, work_id: str
-) -> dict[tuple[str, str, str], dict[str, Any]]:
-    """Waits no operation received on the sessions this record held (deny only).
-
-    Read through the session index (migration 0159), never by scanning payloads.
-    """
-    sessions = list(
-        (
-            await reader.execute(
-                select(
-                    AgentSessionModel.id,
-                    AgentSessionModel.instance_id,
-                    AgentSessionModel.native_id,
-                )
-                .join(AgentOperationModel, AgentOperationModel.session_id == AgentSessionModel.id)
-                .where(AgentOperationModel.work_id == work_id)
-                .distinct()
+    reader: AsyncSession,
+    work_ids: set[str],
+    pending: dict[str, dict[tuple[str, str, str], dict[str, Any]]],
+) -> None:
+    """Deny-only callbacks use the original session, never another record's operation."""
+    session = AgentSessionModel
+    op = AgentOperationModel
+    ev = AgentEventModel
+    sessions = select(op.session_id).where(op.work_id.in_(_ids(work_ids)))
+    rows = (
+        await reader.execute(
+            select(session.id, ev.id, ev.kind, ev.payload_json, ev.created_at)
+            .join(
+                ev,
+                (ev.instance_id == session.instance_id)
+                & (ev.native_session_id == session.native_id),
             )
-        ).all()
-    )
-    # The parent's deny of such a wait names the session, not one of this record's operations.
-    answered = await _answered(
-        reader, AgentOperationModel.session_id.in_([row[0] for row in sessions])
-    )
-    waits_found: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for session_id, instance_id, native_session in sessions:
-        if not await holds_session_wait(reader, session_id, work_id):
+            .where(session.id.in_(sessions), ev.operation_id.is_(None), _asks_or_resolves())
+            .order_by(ev.id)
+        )
+    ).all()
+    if not rows:
+        return
+    ids = {r[0] for r in rows}
+    holders = await _wait_holders(reader, ids)
+    answered = await _answered(reader, op.session_id, op.session_id.in_(_ids(ids)))
+    for sid, identity, kind, payload_json, created in rows:
+        holder = holders.get(sid)
+        if holder is None or holder not in work_ids:
             continue
-        rows = (
-            await reader.execute(
-                select(
-                    AgentEventModel.id,
-                    AgentEventModel.kind,
-                    AgentEventModel.payload_json,
-                    AgentEventModel.created_at,
-                )
-                .where(
-                    AgentEventModel.instance_id == instance_id,
-                    AgentEventModel.native_session_id == native_session,
-                    AgentEventModel.operation_id.is_(None),
-                    _asks_or_resolves(),
-                )
-                .order_by(AgentEventModel.id)
-            )
-        ).all()
-        for identity, kind, payload_json, created in rows:
-            payload = json.loads(payload_json).get("payload") or {}
-            if not isinstance(payload, dict):
-                continue
-            if kind in _REQUESTS and payload.get("unowned") is True:
-                native = _request_identity("", payload)
-                if native not in answered:
-                    waits_found[native] = {
-                        "permission_id": str(identity),
-                        "kind": kind,
-                        "tool": payload.get("tool"),
-                        "options": ["deny"],
-                        "received_at": created.replace(tzinfo=UTC).isoformat(),
-                        "answer_at": "deny_only",
-                    }
-            elif (resolved := resolution_key(payload)) is not None:
-                for key in list(waits_found):
-                    if key[2] == resolved and (
-                        "connection_id" not in payload or key[1] == str(payload["connection_id"])
-                    ):
-                        waits_found.pop(key)
-    return waits_found
+        payload = json.loads(payload_json).get("payload") or {}
+        if not isinstance(payload, dict):
+            continue
+        if kind in _REQUESTS and payload.get("unowned") is True:
+            native = _request_identity("", payload)
+            if native not in answered[sid]:
+                pending[holder][native] = {
+                    "permission_id": str(identity),
+                    "kind": kind,
+                    "tool": payload.get("tool"),
+                    "options": ["deny"],
+                    "received_at": created.replace(tzinfo=UTC).isoformat(),
+                    "answer_at": "deny_only",
+                }
+        else:
+            _resolve(pending[holder], "", payload)
 
 
 def card_text(card: dict[str, Any]) -> str:

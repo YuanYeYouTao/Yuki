@@ -246,7 +246,7 @@ class ClientViews:
                         "binding_id": binding.id,
                         "platform": binding.platform,
                         "created_at": fact["observed_at"],
-                        "work_ids": linked[row.id],
+                        **linked[row.id],
                     }
                     for row, fact in zip(selected, facts, strict=True)
                 ],
@@ -380,7 +380,9 @@ class ClientViews:
             return result
 
     async def stream(self, principal: ClientPrincipal) -> AsyncIterator[str]:  # noqa: C901, PLR0912
-        queue = self.database.commit_hints.subscribe()
+        hints = self.database.commit_hints
+        queue = hints.subscribe()
+        watched: set[str] = set()
         shared = self._snapshots.setdefault(principal, _SharedSnapshot())
         sequence = 0
         if self.computer is not None:
@@ -394,6 +396,14 @@ class ClientViews:
                 if fresh or shared.generation != generation:
                     shared.value = await self.sync(principal)
                     shared.generation = generation
+                conversations = {item["conversation_id"] for item in shared.value["activity"]}
+                if conversations != watched:
+                    # A first activity may have landed while discovering a new entry.
+                    if shared.generation != hints.generation and queue.empty():
+                        queue.put_nowait(True)
+                    hints.follow_activity(queue, watched, conversations)
+                    watched.clear()
+                    watched.update(conversations)
                 return shared.value
 
         def frame(kind: str, data: Any) -> str:
@@ -442,6 +452,7 @@ class ClientViews:
         except ClientError:
             return
         finally:
-            self.database.commit_hints.unsubscribe(queue)
+            hints.follow_activity(queue, watched, set())
+            hints.unsubscribe(queue)
             if self.computer is not None:
                 self.computer.device_connection(principal.device_id, -1)

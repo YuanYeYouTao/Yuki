@@ -150,6 +150,14 @@ tool_admission 计原 T2 接纳，tool_result_persistence 计正常结果原件�
 仍包含完整调用，不能重复相加，也不能把缺样的异常路径补成零。计时不改变 writer、预算、
 来源核验或回执顺序，不含正文和参数。
 
+多轮衔接也复用同一条 `phase_metrics`。计时名称以 `_seconds` 结尾，均为本轮累计值。
+`turn_observation` 是观察新增会话输入，`turn_inputs` 是取用工作输入的处理，`tool_budget_read` 是
+派发前的余额读取。每次成功保存的检查点按 `journal_response`、`journal_paired` 或 `journal_dispatched`
+累计耗时。同一保存另按阶段统计装配清单并核验协议文件的 `journal_preparation`、准备旧引用与媒体的
+`journal_preflight`、发布写入的 `journal_publication`。阶段走完才计入，中断或重试可能只记录了前几段。
+总计和嵌套分项不能相加。协议锁等待、SQLite 取得连接和事务时间可能已经包含在这些区间内。
+`provider_start` 早于 HTTP 派发准备，工具内嵌的模型请求按父操作关联，不能当作主模型下一轮。
+
 ## 离线验收
 
 真实 Runner + 隔离 SQLite + 假 Provider/网关验证完整轮次，四种 HTTP 协议验证实际请求。

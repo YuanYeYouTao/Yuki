@@ -320,6 +320,7 @@ class TraceRecorder:
                 self.database,
                 statement,
                 lambda: self._missing(coverage),
+                activity_conversation_id=values["conversation_id"],
             )
         except (Exception, asyncio.CancelledError):
             if self.writer is not None:
@@ -477,7 +478,7 @@ async def trace_span(
             origin=scope.origin,
             started_at=datetime.now(UTC),
         )
-        recorder.database.commit_hints.publish()
+        recorder.database.commit_hints.publish_activity(scope.conversation_id)
     failures_before = scope.coverage.failures
     try:
         if record_start:
@@ -516,7 +517,7 @@ async def trace_span(
     finally:
         if live:
             recorder._live_spans.pop(scope.operation_id, None)
-            recorder.database.commit_hints.publish()
+            recorder.database.commit_hints.publish_activity(scope.conversation_id)
         current_trace.reset(token)
         if metric_token is not None:
             current_metrics.reset(metric_token)

@@ -35,6 +35,7 @@ class DiagnosticWrite:
     statement: Executable
     failed: Callable[[], None] | None = None
     committed: Callable[[], None] | None = None
+    activity_conversation_id: str | None = None
 
     async def execute(self, session: AsyncSession) -> bool:
         # Cached literal INSERTs retain their first payload after the original
@@ -43,7 +44,12 @@ class DiagnosticWrite:
         return getattr(result, "rowcount", 0) != 0
 
     async def commit(self) -> bool:
-        async with self.database.immediate_session() as session:
+        # Standalone diagnostics only affect the activity of their original conversation.
+        async with self.database.immediate_session(
+            notify=lambda: self.database.commit_hints.publish_activity(
+                self.activity_conversation_id
+            )
+        ) as session:
             accepted = await self.execute(session)
         return accepted
 

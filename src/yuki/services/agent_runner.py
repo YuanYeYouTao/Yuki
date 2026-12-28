@@ -449,6 +449,8 @@ class AgentRunner:
         Older observations are replaced at request assembly, so a new result
         only has to fit beside the images that are never replaced.
         """
+        if not any(result_images(result) for _, result, _ in batch):
+            return batch
         sequence = transcript.request()
         fixed = tuple(
             image.data_url
@@ -637,6 +639,7 @@ class AgentRunner:
         chain_id: str = "",
         request_sequence: int = 0,
         batch_calls: tuple[ToolCall, ...] | None = None,
+        response_saved: bool = False,
     ) -> CoordinatedToolResult:
         """Dispatch each new call under its own identity and current authorization."""
 
@@ -656,9 +659,12 @@ class AgentRunner:
         ):
             # A preceding explicit start/resume may have failed. Never dispatch
             # the next business segment on the strength of a requested control.
-            await control.admit_business_segment(tools, runtime, batch_calls)
+            response_saved = await control.admit_business_segment(tools, runtime, batch_calls)
 
-        async def save_response() -> None:
+        async def save_response(*, after_read: bool = False) -> None:
+            # Admission published this batch. A later readonly result can change its keys.
+            if response_saved and not after_read:
+                return
             # A paid response being settled already has a durable checkpoint.
             # A second interruption must reload its original declaration.
             if session is not None and session.cutover_initial is None:
@@ -715,6 +721,7 @@ class AgentRunner:
                     chain_id=chain_id,
                     request_sequence=request_sequence,
                     batch_calls=batch_calls if batch_calls is not None else calls,
+                    response_saved=response_saved and index == 0,
                 )
                 mixed_calls.extend(part_result.calls)
                 mixed_evidence.update(part_result.evidence)
@@ -761,7 +768,7 @@ class AgentRunner:
             finally:
                 current_result_capture.reset(token)
             if readonly:
-                await save_response()
+                await save_response(after_read=True)
             fact = captured_evidence(
                 capture,
                 tool=call.function.name,

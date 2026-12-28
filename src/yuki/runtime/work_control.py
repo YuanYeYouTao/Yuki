@@ -19,6 +19,7 @@ from yuki.client_api.errors import ClientError
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.audio import transcript_context
 from yuki.domain.messages import ChatMessage, ChatTool, ToolCall
+from yuki.execution_trace.phases import turn_detail
 from yuki.identity.authority import person_is_superuser
 from yuki.identity.person_identity import same_person_condition, same_person_id
 from yuki.persistence.database import (
@@ -1154,13 +1155,18 @@ class WorkControl:
         if self.current is None:
             return None
 
-        async with self.repository.database.read_session() as reader:
-            root = await budget_root_id(reader, self.current["id"])
-            row = (
-                await reader.execute(
-                    select(budgets.c.tools, budgets.c.tool_limit).where(budgets.c.root_id == root)
-                )
-            ).first()
+        with turn_detail("tool_budget_read"):
+            async with self.repository.database.read_session() as reader:
+                root = self.current["id"]
+                if self.current["parent_work_id"] is not None:
+                    root = await budget_root_id(reader, root)
+                row = (
+                    await reader.execute(
+                        select(budgets.c.tools, budgets.c.tool_limit).where(
+                            budgets.c.root_id == root
+                        )
+                    )
+                ).first()
         if row is None or row.tool_limit is None:
             return None
         return max(0, int(row.tool_limit) - int(row.tools))
@@ -2118,12 +2124,13 @@ class WorkControl:
 
     async def admit_business_segment(
         self, tools: Any, runtime: Any, calls: tuple[ToolCall, ...]
-    ) -> None:
+    ) -> bool:
         if self.current is not None or self.handoff_work_id is not None:
-            return
+            return False
         if runtime.current_group_id is not None and not getattr(self.source, "direct", False):
-            return
+            return False
         await self._admit_dispatch(tools, runtime, calls)
+        return True
 
     async def admit_subtask(
         self, tools: Any, runtime: Any, args: dict[str, Any], calls: tuple[ToolCall, ...]
