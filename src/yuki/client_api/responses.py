@@ -241,7 +241,7 @@ class Event(PublicProjection):
     occurred_at: str | None
     created_at: str
     work_ids: list[str] = Field(default_factory=list)
-    work_card_ids: list[str] = Field(default_factory=list)
+    work_card_revisions: dict[str, int] = Field(default_factory=dict)
 
 
 class Events(PublicProjection):

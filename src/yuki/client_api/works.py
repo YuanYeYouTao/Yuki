@@ -7,7 +7,7 @@ import json
 import logging
 import math
 from collections.abc import Iterable, Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 from uuid import uuid4
 
 from sqlalchemy import and_, func, literal_column, or_, select, tuple_, union, union_all
@@ -211,6 +211,11 @@ async def input_result(
         raise ClientError("not_found")
 
 
+class _EventWorks(TypedDict):
+    work_ids: list[str]
+    work_card_revisions: dict[str, int]
+
+
 class ClientWorks:
     def __init__(
         self,
@@ -232,7 +237,7 @@ class ClientWorks:
         session: AsyncSession,
         person_id: str,
         event_ids: Iterable[int],
-    ) -> dict[int, dict[str, list[str]]]:
+    ) -> dict[int, _EventWorks]:
         ids = tuple(event_ids)
         if not ids:
             return {}
@@ -267,6 +272,7 @@ class ClientWorks:
             select(
                 links.c.event_id,
                 work.c.id,
+                work.c.revision,
                 func.json_extract(work.c.checkpoint_json, "$.admission"),
             )
             .join(work, work.c.id == links.c.work_id)
@@ -278,15 +284,15 @@ class ClientWorks:
         )
         linked = rows.all()
         answers = await temporary_answers(session, (item[1] for item in linked))
-        result: dict[int, dict[str, list[str]]] = {
-            identity: {"work_ids": [], "work_card_ids": []} for identity in ids
+        result: dict[int, _EventWorks] = {
+            identity: {"work_ids": [], "work_card_revisions": {}} for identity in ids
         }
-        for event_id, work_id, admission in linked:
+        for event_id, work_id, revision, admission in linked:
             if event_id not in answers:
                 result[event_id]["work_ids"].append(work_id)
                 # The message itself represents its implicit Host execution in chat.
                 if admission != "host_execution":
-                    result[event_id]["work_card_ids"].append(work_id)
+                    result[event_id]["work_card_revisions"][work_id] = revision
         return result
 
     async def public_many(

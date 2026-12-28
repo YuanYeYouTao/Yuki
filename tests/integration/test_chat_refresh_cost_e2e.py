@@ -2,6 +2,7 @@
 
 * A hidden host either loses its original link or still needs a detail GET to hide it.
   A regular ended Work must survive, even across pages. Unknown admission stays visible.
+* A visible Work reopens without changing the event ID or the page of messages.
 * An empty write, a zero-row update or an unrelated live/recorded trace wakes this stream.
   A relevant activity, a real update or an access change must still reach it.
 * A warmed unchanged source repeats a second read snapshot or skips a real generation change.
@@ -61,9 +62,23 @@ async def test_event_card_selection_preserves_links(app_env, database):
         (row,) = result.json()["data"]["items"]
         assert row["event_id"] == item.event.id
         assert row["work_ids"] == [item.row["id"]]
-        assert row["work_card_ids"] == (row["work_ids"] if visible else [])
-        artifacts.append({"links": len(row["work_ids"]), "cards": len(row["work_card_ids"])})
-    save("cards", artifacts)
+        revisions = row["work_card_revisions"]
+        expected = {item.row["id"]: item.row["revision"]} if visible else {}
+        assert revisions == expected
+        artifacts.append({"links": len(row["work_ids"]), "cards": len(revisions)})
+    async with database.immediate_session() as writer:
+        await writer.execute(
+            update(work)
+            .where(work.c.id == shown.row["id"])
+            .values(state="queued", revision=work.c.revision + 1)
+        )
+    page = await app_env.client.get(
+        path, headers=bearer(device["token"]), params={"after": shown.event.id - 1, "limit": 1}
+    )
+    (reopened,) = page.json()["data"]["items"]
+    assert reopened["event_id"] == shown.event.id
+    assert reopened["work_card_revisions"] == {shown.row["id"]: shown.row["revision"] + 1}
+    save("cards", {"page": artifacts, "reopened": True})
 
 
 async def test_only_local_activity_and_real_commits_wake_stream(app_env, database):
