@@ -144,7 +144,9 @@ class ConversationTurnCoordinator:
             state.protected_version = state.version if protect_from_observations else None
             token = TurnToken(conversation_key, state.version, origin)
         for task in to_cancel:
-            task.cancel()
+            # Preparation may unwind its trace before the outer admission stage
+            # translates cancellation. Carry the cause with the actual interrupt.
+            task.cancel(TurnSupersededError("superseded by a newer message"))
         if to_join:
             # Join the captured original owners, never whoever next owns this key.
             # Repeated input/caller cancellation must not interrupt their cleanup.

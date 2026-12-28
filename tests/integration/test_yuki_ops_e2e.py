@@ -39,7 +39,8 @@ T1  the timeline of a normal turn lacks a step or shows it out of order;
 T2  the parts do not add up to the total, or time without a record is hidden;
 T3  a Work that waited does not say what it waited for and how long;
 T4  a failed request, its kind, or the fallback that answered is missing;
-T5  a turn replaced by a newer message is called a failure;
+T5  a turn replaced during preparation or at the provider is called a failure or
+    a cancellation; an external task cancellation is mistaken for a new message;
 T6  a running turn does not show where it is, or a turn cut off by a crash is called running;
 T7  missing or expired records look like an instant turn;
 T8  a member reads another person's turn, or learns in a group what a step returned;
@@ -64,6 +65,7 @@ import asyncio
 import hashlib
 import json
 import re
+import threading
 import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -623,23 +625,74 @@ async def test_trace_shows_an_error_and_the_fallback(scene):
     }
 
 
-async def test_a_replaced_turn_is_not_a_failure(scene):
-    def slow(body):
-        time.sleep(0.8)
+async def _preparing_turn(scene, monkeypatch):
+    chat = scene.app.processor._chat
+    build = chat._build_messages
+    entered = asyncio.Event()
+
+    async def prepare(*args, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            await asyncio.Event().wait()  # Interrupted before any provider request.
+        return await build(*args, **kwargs)
+
+    monkeypatch.setattr(chat, "_build_messages", prepare)
+    first = asyncio.create_task(_handle(scene, "第一句"))
+    await entered.wait()
+    return first
+
+
+async def _listed_turns(scene):
+    (listed,) = await scene.say("最近", ["trace list"])
+    return [row for row in _text(listed).splitlines() if row.partition(" ")[0].isdigit()]
+
+
+@pytest.mark.parametrize("stage", ["preparation", "provider"])
+async def test_a_replaced_turn_is_not_a_failure(scene, monkeypatch, stage):
+    loop = asyncio.get_running_loop()
+    started, release = asyncio.Event(), threading.Event()
+
+    def pending(body):
+        loop.call_soon_threadsafe(started.set)
+        release.wait()
         return chat_answer("")
 
-    scene.models["main-model"] = _steps(scene, slow, [("send", {"text": "好"})])
-    first = asyncio.create_task(_handle(scene, "第一句"))
-    await asyncio.sleep(0.4)
-    await asyncio.gather(first, _handle(scene, "第二句"))
+    reply = [("send", {"text": "好"})]
+    try:
+        async with asyncio.timeout(10):
+            if stage == "preparation":
+                first = await _preparing_turn(scene, monkeypatch)
+                assert not scene.chats
+                scene.models["main-model"] = _steps(scene, reply)
+            else:
+                scene.models["main-model"] = _steps(scene, pending, reply)
+                first = asyncio.create_task(_handle(scene, "第一句"))
+                await started.wait()
+            interrupted, _ = await asyncio.gather(first, _handle(scene, "第二句"))
+    finally:
+        release.set()
+    assert interrupted.reason == "turn_interrupted"
     await _flush(scene)
     scene.models.clear()
-    (listed,) = await scene.say("最近", ["trace list"])
-    rows = [row for row in _text(listed).splitlines() if re.match(r"\d+ ", row)]
+    rows = await _listed_turns(scene)
     assert "被新消息取代" in rows[1] and "出错" not in rows[1], rows
     (shown,) = await scene.say("那一轮", [f"trace {rows[1].split()[0]}"])
     assert "被新消息取代" in _text(shown) and "出错" not in _text(shown), _text(shown)
-    RESULTS["T5_replaced"] = _shape(_text(shown)).splitlines()
+    RESULTS[f"T5_replaced_{stage}"] = _shape(_text(shown)).splitlines()
+
+
+async def test_an_external_cancellation_is_not_a_replacement(scene, monkeypatch):
+    async with asyncio.timeout(10):
+        first = await _preparing_turn(scene, monkeypatch)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+    await _flush(scene)
+    rows = await _listed_turns(scene)
+    assert "已取消" in rows[0] and "被新消息取代" not in rows[0], rows
+    (shown,) = await scene.say("那一轮", [f"trace {rows[0].split()[0]}"])
+    assert "已取消" in _text(shown) and "被新消息取代" not in _text(shown), _text(shown)
+    RESULTS["T5_external_cancellation"] = _shape(_text(shown)).splitlines()
 
 
 @pytest.fixture

@@ -485,10 +485,16 @@ async def trace_span(
         try:
             yield span
         except (Exception, asyncio.CancelledError) as exc:
+            # Keep the cancellation itself and only a typed cause, never message text.
+            cause = exc.args[0] if isinstance(exc, asyncio.CancelledError) and exc.args else None
+            cancelled_by = (
+                {"cancelled_by": type(cause).__name__} if isinstance(cause, Exception) else {}
+            )
             await record_trace(
                 f"{family}_error",
                 {
                     "error_category": type(exc).__name__,
+                    **cancelled_by,
                     "failure": asdict(classify_failure(exc)),
                     "record_failures": scope.coverage.failures - failures_before,
                     **({"result": span.result} if span.result is not None else {}),

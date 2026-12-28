@@ -63,7 +63,7 @@ def result(end: Entry | None) -> str:
         return "没有结束记录"
     info = data(end)
     error = info.get("error_category")
-    if error == "TurnSupersededError":
+    if "TurnSupersededError" in (error, info.get("cancelled_by")):
         return "被新消息取代"
     if error == "CancelledError":
         return "已取消"
