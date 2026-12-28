@@ -47,7 +47,7 @@ Connector 的 hello 与 catalog 都是当前完整实例清单：缺席的实例
 
 `GET /artifacts` 只列本人私聊或可见 Work 关联的已发布产物。目录按成功的 Social 操作或已发送的插件通知核对出站事件，保留原发布版本。按 `cursor`、`limit` 与 `kind=all|image|document|code` 筛选。正文下载另核[精确版本](#上传与原文件下载)。
 
-`GET /works` 按 `group=active|ended` 和 `origin=all|this_entry|other` 分页列出可见根 Work，默认 `active` 和 `all`。`/works/{id}/steps` 投影当前 Work 效果与等待，不恢复旧执行状态机，不返回私有工具参数或原内部调用键。每步的 `kind` 按原调用（历史名称先映射到当前工具）分类，未知工具为 `tool` 并给出 `tool` 名，不再归入“其他”；`action` 只返回外部 Agent 调用记录的协议枚举；`detail` 只含结构化公开事实（终端退出码与执行位置、文本是否送出与目标类型、记录跨度）。跨资源引用（外部 Agent 的 `operation_id`）在生成前按查看者当前对该电脑的读取权限核验，能读 Work（actor 同人物族或私聊所有者同人物族）不等于能读其设备操作。旧字段 `category`／`label` 保留给旧客户端。分类只是展示，不参与授权或 Work 完成。实际 HTTP DTO 从服务端统一导出，客户端不再维护另一份产品模型。
+`GET /works` 按 `group=active|ended` 和 `origin=all|this_entry|other` 分页列出可见根 Work，默认 `active` 和 `all`。工作详情和步骤的 `wait.conditions` 用 `question` 表示等待被问者回答，区别于等待一般消息的 `conversation`。原问题事件 ID 只用于运行时匹配。`/works/{id}/steps` 投影当前 Work 效果与等待，不恢复旧执行状态机，不返回私有工具参数或原内部调用键。每步的 `kind` 按原调用（历史名称先映射到当前工具）分类，未知工具为 `tool` 并给出 `tool` 名，不再归入“其他”；`action` 只返回外部 Agent 调用记录的协议枚举；`detail` 只含结构化公开事实（终端退出码与执行位置、文本是否送出与目标类型、记录跨度）。跨资源引用（外部 Agent 的 `operation_id`）在生成前按查看者当前对该电脑的读取权限核验，能读 Work（actor 同人物族或私聊所有者同人物族）不等于能读其设备操作。旧字段 `category`／`label` 保留给旧客户端。分类只是展示，不参与授权或 Work 完成。实际 HTTP DTO 从服务端统一导出，客户端不再维护另一份产品模型。
 
 `/stream` 只同步活动根 Work（没有父 Work、未进入终态），先过滤终态再聚合步骤提示；按状态索引只读活动 Work，历史 Work 再多也不增加每次同步读取的行。`works` 参数已从 `/stream` 删除，仍带 `works=active` 的 Desktop 按未声明的查询参数忽略，结果与不带参数相同。`home` 按需读取一次：`home?works=active` 只返回活动根 Work，省略参数返回全部可见 Work。事件页的 `work_ids` 仅按本页内部事件、原 Work 触发来源或真实已送达 Social 回执关联，再核当前 Work ACL。历史终态卡片不依赖活动 Home，当前已打开的详情与目录可由既有提交提示复读，不逐提交扫描整份历史步骤。
 

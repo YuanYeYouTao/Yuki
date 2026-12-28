@@ -97,6 +97,10 @@ class ConversationCondition(BaseModel):
     kind: Literal["conversation"]
 
 
+class QuestionCondition(BaseModel):
+    kind: Literal["question"]
+
+
 class PluginEventCondition(BaseModel):
     kind: Literal["plugin_event"]
     plugin_id: str
@@ -109,7 +113,11 @@ class OwnedRunCondition(BaseModel):
 
 
 WaitCondition = Annotated[
-    TimeDueCondition | ConversationCondition | PluginEventCondition | OwnedRunCondition,
+    TimeDueCondition
+    | ConversationCondition
+    | QuestionCondition
+    | PluginEventCondition
+    | OwnedRunCondition,
     Field(discriminator="kind"),
 ]
 
