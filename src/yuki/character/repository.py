@@ -128,6 +128,7 @@ class CharacterRepository:
                     "character_status",
                     "computer",
                     "computer_snapshots",
+                    "managed_updates",
                 ],
             }
 

@@ -9,6 +9,7 @@ L1  a help layer, the tool declaration or a search reply is over its limit;
 L2  a family has no handler or a handler no family; an irreversible command cannot say
     what it affects;
 L3  a command's own example is not understood by its own handler, or ends in a raw error;
+    an example requiring the caller's own text omits it from help or fails to commit;
 L4  a setting category has no plain name;
 L5  help or usage of one command shows the help of others;
 L6  a command open to everybody changes something, or is refused to a member.
@@ -78,6 +79,8 @@ async def test_every_layer_stays_small(scene):
         text = commands[f"{owner.name} {command.name}"]
         assert text.count("用法：") == 1 and text.count("例子：") == 1
         assert written(owner, command, command.example) in text
+        if command.example_message:
+            assert command.example_message in text
     found = await scene.say("找找", ["search 模型 记忆 插件 配置 任务 群 账号 怎么 修改 查看"])
     assert len(found[0]["output"]) <= 1200
     RESULTS["L1_sizes"] = {
@@ -124,14 +127,21 @@ async def test_every_example_runs(scene, monkeypatch):
     monkeypatch.setattr(DirectPageExtractor, "_resolve_host", public)
     monkeypatch.setattr(httpx.AsyncClient, "send", local)
     answers = {}
+    receipts = {}
     for owner, command in COMMANDS:
         line = written(owner, command, command.example)
         in_group = "current" in line
-        shown = await scene.say("试一下", [line], group=in_group)
+        shown = await scene.say(command.example_message or "试一下", [line], group=in_group)
         if in_group and not shown:
             await scene.say("开回来", [f"group {scene.space} enable"])
             continue
         (result,) = shown
+        if command.example_message:
+            assert result["success"], (line, result)
+            receipts[f"{owner.name} {command.name}"] = {
+                "resource_id": result["resource_id"],
+                "revision": result["revision"],
+            }
         error = result.get("error")
         if error == "usage":  # The example's plugin, profile or number is not in this scene.
             assert result["message"].startswith("没有"), (line, result)
@@ -143,4 +153,5 @@ async def test_every_example_runs(scene, monkeypatch):
         (result,) = await scene.say("看一下", [line], user=MEMBER, group=True)
         assert result.get("error") not in {"superuser_required", "own_message_required"}, line
     RESULTS["L3_examples"] = answers
+    RESULTS["L3_receipts"] = receipts
     RESULTS["L6_open_to_everyone"] = [f"{owner.name} {command.name}" for owner, command in opened]

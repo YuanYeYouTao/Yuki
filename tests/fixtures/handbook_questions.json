@@ -153,6 +153,8 @@
   {"question": "怎么看你健不健康", "page": "diagnostics"},
   {"question": "怎么自己部署一个你", "page": "install-upgrade"},
   {"question": "怎么升级到新版本", "page": "install-upgrade"},
+  {"question": "怎么让你一键更新桌面端和连接器", "page": "install-upgrade"},
+  {"question": "刚才的更新进度和更新回执在哪看", "page": "install-upgrade"},
   {"question": "需要多大内存的服务器", "page": "install-upgrade"},
   {"question": "怎么备份你的记忆", "page": "backup"},
   {"question": "换服务器怎么搬家", "page": "backup"},

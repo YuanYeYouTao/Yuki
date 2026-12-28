@@ -27,6 +27,9 @@ A10 The Work's own person quotes the question at home; while their message is st
     prepared the wait is registered and takes it as somebody's answer, so their instruction
     is lost (``test_work_reply_partial_e2e.py``, cases ``register`` and ``settle``).
 
+A11 A paired client cannot open a Work while it waits for an answer, the projection
+    exposes the internal event identifier, or reading the wait consumes it.
+
 Real QQ normalization, admission, Social sends, Work scheduling and SQLite in the scene; the
 scripted model fixes the choices. The other cases use the same ledger and wait code directly.
 Reproduce with ``pytest -q tests/integration/test_asked_person_answers_e2e.py``. The artifact
@@ -39,7 +42,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
+import httpx
 import pytest
+from fastapi import FastAPI
 from nonebot.adapters.onebot.v11 import Message
 from nonebot.adapters.onebot.v11.event import Sender
 from sqlalchemy import insert, select
@@ -53,6 +58,7 @@ from tests.support.work_sources import message_source
 from tests.unit.test_normalizer import private_event
 
 from yuki.capabilities.invocation import direct_invocations
+from yuki.client_api.http import attach_client_api
 from yuki.domain.conversations import ConversationScope
 from yuki.domain.messages import ToolCall, ToolFunction
 from yuki.persistence.models import ChatEventModel
@@ -483,6 +489,22 @@ async def test_the_production_case_end_to_end(database, room):
     await room.receive(_dm(3, 10002, "帮我撤掉那条审查，先问机主"))
     [asking] = await scene._rows(database, work)
     assert asking["state"] == "waiting_user", asking
+    requester = json.loads(asking["source_json"])["actor_person_id"]
+    code = await app.client_identity.issue_for_operator(requester, str(uuid4()), str(uuid4()))
+    paired = await app.client_identity.pair(code["code"], "Desktop")
+    server = FastAPI()
+    attach_client_api(server, lambda: app.client_api)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=server),
+        base_url="http://test/client/v1/",
+        headers={"Authorization": "Bearer " + paired["token"]},
+    ) as client:
+        for suffix in ("/steps", ""):
+            detail = await client.get(f"works/{asking['id']}{suffix}")
+            detail.raise_for_status()
+            conditions = detail.json()["data"]["wait"]["conditions"]
+            assert conditions == [{"kind": "question"}]
+            FACTS[suffix or "detail"] = {"status": detail.status_code, "conditions": conditions}
     async with database.read_session() as db:
         native = await db.scalar(
             select(ChatEventModel.native_message_id).where(

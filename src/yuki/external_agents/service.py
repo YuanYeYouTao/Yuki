@@ -257,12 +257,14 @@ class ExternalAgentService:
             raise ValueError("external_agent_device_mismatch")
         async with self.database.read_session() as session:
             await self.identity.require_device(session, device_id)
+        # Attaching makes this device visible immediately. Its hello already declares
+        # file transfer and other device abilities, independently of the agent catalog.
+        connection.device_capabilities = hello.get("device_capabilities") or {}
         await self.connections.attach(connection)
         if not await self.update_catalog(
             device_id,
             connection,
             hello["instances"],
-            hello.get("device_capabilities", {}),
             synchronize=True,
         ):
             return

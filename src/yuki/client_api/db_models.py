@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, Text
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from yuki.persistence.models import Base
@@ -23,6 +23,57 @@ class ClientDeviceModel(Base):
     label: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class UpdateOfferModel(Base):
+    """An installation explicitly offered by the paired installer, replaced on change."""
+
+    __tablename__ = "client_update_offers"
+    __table_args__ = (Index("ix_client_update_offers_device", "device_id"),)
+
+    token: Mapped[str] = mapped_column(String(36), primary_key=True)
+    device_id: Mapped[str] = mapped_column(ForeignKey("client_devices.id", ondelete="CASCADE"))
+    target: Mapped[dict[str, str | None]] = mapped_column(JSON)
+
+
+class UpdateOperationModel(Base):
+    """The original selection and its installer receipt outlive offers and chat devices."""
+
+    __tablename__ = "client_update_operations"
+    __table_args__ = (
+        Index("ix_client_update_operations_token", "token", "status"),
+        Index("ix_client_update_operations_device", "device_id", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    operation_id: Mapped[str] = mapped_column(String(36), unique=True)
+    person_id: Mapped[str] = mapped_column(ForeignKey("persons.id", ondelete="CASCADE"))
+    device_id: Mapped[str | None] = mapped_column(String(36))
+    token: Mapped[str] = mapped_column(Text)
+    target: Mapped[dict[str, str | None]] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(16))
+    detail: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class UpdateSelectionModel(Base):
+    """Distinct user requests can refer to the same installation in progress."""
+
+    __tablename__ = "client_update_selections"
+    __table_args__ = (
+        UniqueConstraint(
+            "person_id", "request_id", "operation_id", name="uq_client_update_selection"
+        ),
+        Index("ix_client_update_selections_person", "person_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[str] = mapped_column(Text)
+    person_id: Mapped[str] = mapped_column(ForeignKey("persons.id", ondelete="CASCADE"))
+    trigger_event_id: Mapped[int | None]
+    operation_id: Mapped[str] = mapped_column(
+        ForeignKey("client_update_operations.operation_id", ondelete="CASCADE")
+    )
 
 
 class ClientDeviceGrantModel(Base):

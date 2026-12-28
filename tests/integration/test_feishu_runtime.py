@@ -208,28 +208,30 @@ async def test_repeated_text_cannot_open_a_feishu_mention(feishu_env, database, 
 
 async def test_admission_returns_before_model_finishes(feishu_env, database, monkeypatch):
     env = feishu_env
-    entered, release = asyncio.Event(), asyncio.Event()
+    admitted = asyncio.Event()
     complete = env.model._complete
     attempts = []
+    replays = []
 
     async def blocked(request):
         attempts.append(request)
-        entered.set()
-        await release.wait()
+        if len(attempts) == 1:
+            # Replay the lost ACK while the first model request is still pending,
+            # regardless of how long preparing that request took.
+            await admitted.wait()
+            await asyncio.wait_for(env.gateway.receive(update()), 2)
+            replays.append((len(attempts), env.gateway._turns.copy()))
         return await complete(request)
 
     monkeypatch.setattr(env.model, "_complete", blocked)
     await asyncio.wait_for(env.gateway.receive(update()), 2)
-    await asyncio.wait_for(entered.wait(), 2)
-    assert env.gateway._turns
+    (turn,) = env.gateway._turns
     async with database.read_session() as session:
         event = await session.scalar(select(ChatEventModel))
         assert event is not None and event.origin_key == "om_1"
-    # Losing an ACK while this Main is still running doesn't buy another request.
-    await asyncio.wait_for(env.gateway.receive(update()), 2)
-    assert len(attempts) == 1 and len(env.gateway._turns) == 1
-    release.set()
+    admitted.set()
     await drain(env)
+    assert replays == [(1, {turn})]
 
 
 async def test_group_cold_admission_and_native_mention_keep_platform_identity(feishu_env, database):

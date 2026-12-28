@@ -26,6 +26,7 @@ keywords: 命令, 指令, 斜杠命令, 有什么命令, 命令大全, 命令列
 - 定时安排：`/ai automation`，见[定时安排](schedules.md)。
 - 插件：`/ai plugin run`，见[插件](plugins.md)。
 - 群开关：`/ai on`、`/ai off`，见[群管理](groups.md)。
+- [一键更新](install-upgrade.md)用 `/ai admin update` 查版本，在私聊用 `/ai admin update inventory` 查本人清单、`/ai admin update status` 查回执。
 - 管理：`/ai admin`，见[设置](settings.md)、[人物和账号管理](people-admin.md)、[模型](models.md)、[排查](diagnostics.md)。
 
 ## 谁能用

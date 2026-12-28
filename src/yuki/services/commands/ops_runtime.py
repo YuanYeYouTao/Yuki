@@ -10,6 +10,7 @@ from sqlalchemy import select
 from yuki.admin.audit import add_audit_event
 from yuki.admin.models import ControlAuditRef
 from yuki.automation.models import AutomationStatus
+from yuki.client_api.updates import ManagedUpdates
 from yuki.client_api.works import work_access
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.tool_actor import ToolActor
@@ -23,7 +24,7 @@ from yuki.runtime.work_query_schema import OPEN_WORK
 from yuki.runtime.work_schema_v1 import work
 from yuki.services.commands.confirmation import stable_call_id
 from yuki.services.commands.family import CommandRefused, UsageProblem
-from yuki.services.commands.ops_facts import page_number
+from yuki.services.commands.ops_facts import latest_release, page_number
 from yuki.services.commands.results import PAGE, Caller, others_refused
 from yuki.tool_results.redaction import redact_sensitive_text
 from yuki.workspace.store import WorkspaceError
@@ -81,6 +82,35 @@ def audit_ref(caller: Caller) -> ControlAuditRef:
 class RuntimeCommands:
     def __init__(self, app: ApplicationContainer) -> None:
         self.app = app
+
+    async def update(self, caller: Caller, action: str, argument: str) -> str | dict[str, object]:
+        if action in {"", "inventory"} and argument:
+            raise UsageProblem()
+        if not action:
+            return await latest_release()
+        updates = ManagedUpdates(self.app.database)
+        person_id = caller.person.principal_id.text
+        if action == "inventory":
+            targets = await updates.inventory(person_id)
+            return {
+                "targets": targets,
+                "message": (
+                    "按安装端最近的报告列出。只提交选中的项目，完成情况看 update status。"
+                    if targets
+                    else "还没有安装端为你提供更新。请在管理这套安装的桌面端开启私聊更新。"
+                ),
+            }
+        if action == "status":
+            return {"operations": await updates.status(person_id, argument or None)}
+        if not argument:
+            raise UsageProblem("先用 update inventory 查看本人可更新的项目。")
+        result = await updates.apply(
+            person_id, request_id(caller), argument.split(), audit=audit_ref(caller)
+        )
+        return {
+            "operations": result,
+            "message": "用 update status 查原请求。等待中或结果未知时不重复安装。",
+        }
 
     async def _tasks(self, caller: Caller, action: str, argument: str) -> str:
         words = argument.split()

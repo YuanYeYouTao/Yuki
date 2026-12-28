@@ -20,6 +20,27 @@ def save(result, name="notice"):
     output.write_text(json.dumps(result, indent=2))
 
 
+def _missing_model(_body):
+    return 404, {"error": {"code": "model_not_found"}}
+
+
+async def test_404_message_alone_does_not_trigger_a_fallback_notice(database, tmp_path):
+    from yuki.model_runtime.health import model_fallback_facts
+
+    async with ManageScene(database, tmp_path, names=("main", "second")) as scene:
+        await scene.admin("model use second")
+        scene.models["second-model"] = lambda _: refusal(404, "Model not found")
+        await scene.say("你好")
+        await scene.app.model_invocations.writer.drain()
+        attempted = [body["model"] for body in scene.chats]
+        assert attempted == ["second-model"]
+        assert scene.transcript[-1]["handled"] == "llm_failure"
+        assert not scene.app.watchdog.check_requested.is_set()
+        facts = await model_fallback_facts(scene.app.models, scene.app.model_invocations)
+        assert facts["model_fallback:chat_agent"]["healthy"] is None
+        save({"attempted": attempted, "facts": facts}, "uncoded")
+
+
 async def test_delayed_fallback_receipt_wakes_watchdog_only_after_commit(
     database, tmp_path, monkeypatch
 ):
@@ -28,7 +49,7 @@ async def test_delayed_fallback_receipt_wakes_watchdog_only_after_commit(
 
     async with ManageScene(database, tmp_path, names=("main", "second")) as scene:
         await scene.admin("model use second")
-        scene.models["second-model"] = lambda _: refusal(404, "Model not found")
+        scene.models["second-model"] = _missing_model
         store = scene.app.model_invocations
         prepare = store._prepare_write
         arrived, release = asyncio.Event(), asyncio.Event()
@@ -90,7 +111,7 @@ async def test_missing_head_wakes_owner_notice(database, tmp_path):
                         return tool_calls(("send", {"text": delivered}), prefix="fallback-notice")
                 return chat_answer("好了")
 
-            scene.models["second-model"] = lambda _: refusal(404, "Model not found")
+            scene.models["second-model"] = _missing_model
             scene.models["main-model"] = fallback
             await scene.say("现在请回答", user=MEMBER)
             async with asyncio.timeout(6):

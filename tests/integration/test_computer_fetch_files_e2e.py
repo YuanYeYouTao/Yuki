@@ -27,12 +27,15 @@ F10 Contract: the client API changes although what is granted there does not.
 F11 A missing file is reported as a missing computer.
 F12 The grant cannot look at a picture or send it straight to the chat; a refused send reaches
     the chat, or tells the model to check its arguments instead of what was refused.
+    The first read of a newly online device mistakes a pending agent catalog write for an
+    old Connector, even though the current connection announced file transfer in its hello.
 
 Artifact: ``test-results/computer-fetch-files-e2e.json`` (states, codes and booleans).
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import random
@@ -48,6 +51,7 @@ from tests.integration.test_local_device_transport import actual_connector
 from tests.integration.test_shared_local_agent_e2e import Peer
 from yuki_agent_connector.drivers import DriverError
 
+from yuki.client_api.version import CLIENT_API_REVISION
 from yuki.sandbox.client import SandboxClient
 from yuki.services.image_preprocessor import ImagePreprocessor
 from yuki.workspace.inspect import WorkspaceInspector
@@ -341,7 +345,7 @@ async def test_one_grant_covers_both_directions(scene, tmp_path, monkeypatch):
         "someone_else": "device_not_found",
         "owner_device_id": "device_not_found",
         "after_revoking": dict.fromkeys(("sending", "taking"), "computer_access_revoked"),
-        "revision": 20,
+        "revision": CLIENT_API_REVISION,
     }
 
 
@@ -351,6 +355,24 @@ async def test_one_grant_reads_and_takes(scene, tmp_path, monkeypatch):
     scene.put("成图.png")
     (scene.home / "secret.png").write_bytes(PICTURE)
     chat = scene.bridge.env.bot.calls
+    # Force the first granted read into the interval between going online and persisting
+    # the agent catalog. Both operations run for real, including authorization and TLS.
+    service = scene.bridge.service
+    register, granted = service.repository.register, service.local_devices.granted
+    first_read = asyncio.Event()
+
+    async def register_after_read(*args, **kwargs):
+        await first_read.wait()
+        return await register(*args, **kwargs)
+
+    async def read_while_registering(*args, **kwargs):
+        try:
+            return await granted(*args, **kwargs)
+        finally:
+            first_read.set()
+
+    monkeypatch.setattr(service.repository, "register", register_after_read)
+    monkeypatch.setattr(service.local_devices, "granted", read_while_registering)
     async with actual_connector(scene.bridge, tmp_path, monkeypatch) as connector:
         seen = await scene.view("B", grant, "成图.png")
         sent = await scene.send("B", grant, "成图.png")

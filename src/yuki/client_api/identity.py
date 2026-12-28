@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -19,6 +19,7 @@ from yuki.client_api.db_models import (
     APP_PLATFORM,
     ClientDeviceModel,
     ClientLinkCodeModel,
+    UpdateOperationModel,
 )
 from yuki.client_api.errors import ClientError
 from yuki.conversation.canonical_db_models import (
@@ -547,6 +548,15 @@ class ClientIdentityService:
             return old
         if device.revoked_at is None:
             device.revoked_at = datetime.now(UTC)
+            # An unclaimed installation can no longer start. Keep all prior dispatches intact.
+            await session.execute(
+                update(UpdateOperationModel)
+                .where(
+                    UpdateOperationModel.device_id == device.id,
+                    UpdateOperationModel.status == "pending",
+                )
+                .values(status="failed", detail="device_revoked", updated_at=device.revoked_at)
+            )
         result: dict[str, JsonValue] = {"device_id": device.id, "revoked": True}
         await self.receipts.record_personal_command(
             session,

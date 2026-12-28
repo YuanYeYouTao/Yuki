@@ -3,9 +3,19 @@
 个人入口使用原 Bot HTTP 服务的 `/client/v1`。operator 与个人设备使用不同凭据，
 聊天设备凭据解析当前 Person，保留原设备与 App 入口。角色资料与头像写入、SOUL 原文读写／重载、服务器电脑详细环境／画面／文件／控制和 SELF 安排目录要求该设备原 Person 当前为超管；公开名称／头像、本人安排和基础电脑可用性仍可读取。Person 私有资料、安排创建者、Work、Native 设备与实际电脑租约仍认原归属。超管的聊天设备 token 可访问原 `/admin/v1`，按 Person 当前能力授权；它不变成 operator 凭据，也不继承 operator 单独声明的能力。公开服务沿部署提供 HTTPS。
 
-`GET /meta` 公开当前角色名称、`api_revision`、`connector_protocol`、`server_revision` 和能力声明。当前个人 API 为 [revision 20](../../src/yuki/client_api/version.py)，`connector_protocol` 公布最高支持协议，`GET /agents/v1/devices` 同时公布最低协议。镜像构建记录完整提交，未标记的部署和源码运行返回 `server_revision=null`。相同 `server_version` 不能证明是同一构建，也不授予部署权限。请求模型与方法见[路由](../../src/yuki/client_api/http.py)。
+`GET /meta` 公开当前角色名称、`api_revision`、`connector_protocol`、`server_revision` 和能力声明。当前个人 API 为 [revision 21](../../src/yuki/client_api/version.py)，`connector_protocol` 公布最高支持协议，`GET /agents/v1/devices` 同时公布最低协议。镜像构建记录完整提交，未标记的部署和源码运行返回 `server_revision=null`。相同 `server_version` 不能证明是同一构建，也不授予部署权限。请求模型与方法见[路由](../../src/yuki/client_api/http.py)。
 
 [按人共享 Agent](#授权他人使用我的-agent)自 revision 18 引入，revision 19 的授权按实例和 Person 确定，`candidates` 替代旧 `groups`，授权不再包含 `scope`、`environment`、`group` 或 `environment_changed` 状态。revision 20 增加[让别人和我的电脑互传文件](#让别人和我的电脑互传文件)。
+
+## 由原安装端执行更新
+
+revision 21 在 `GET /meta` 声明 `managed_updates`。安装端沿本人已配对的聊天设备身份交接更新。只上报自己能核实的本机信息，旧设备不声明的能力保持未知。安装方持有真实安装渠道、部署授权和本地开关。服务端不持有安装端的登录凭据，不下发下载地址或脚本。
+
+- `POST /updates/sync` 提交 `targets`，每项包括本机 `id`、`scope`（`device` 或 `deployment`）、`label`、`current`、`available`、`reference` 和 `detail`。`available=null` 只供说明，`reference` 标识安装端选定的构建。空清单撤下本机候选。返回 `pending`，包含本机待领和执行中的原操作，含 `operation_id`、`target`、`status`。
+- `POST /updates/claim` 携带 `operation_id`。安装端仅在本次收到 `claimed=true` 后执行。每个操作只能领取一次。另一台电脑、不同的人、已撤销的来源和失效的目标不可领取。部署更新要求当前超管。
+- `POST /updates/result` 按原 `operation_id` 回报 `status` 和 `detail`，响应 `recorded`。安装端核验实际运行后报 `succeeded`，确认失败报 `failed`，无法判断时保留 `unknown`，拿到原操作的真实结果可继续核对。重连通过原操作查证，不重复安装。
+
+聊天入口、执行人和请求编号见[管理控制面](control-plane-foundation.md#一键更新)。协议不改变连接器的配对关系和原授权。
 
 ## 本机 Agent 设备
 
@@ -37,7 +47,7 @@ Connector 的 hello 与 catalog 都是当前完整实例清单：缺席的实例
 
 `GET /artifacts` 只列本人私聊或可见 Work 关联的已发布产物。目录按成功的 Social 操作或已发送的插件通知核对出站事件，保留原发布版本。按 `cursor`、`limit` 与 `kind=all|image|document|code` 筛选。正文下载另核[精确版本](#上传与原文件下载)。
 
-`GET /works` 按 `group=active|ended` 和 `origin=all|this_entry|other` 分页列出可见根 Work，默认 `active` 和 `all`。`/works/{id}/steps` 投影当前 Work 效果与等待，不恢复旧执行状态机，不返回私有工具参数或原内部调用键。每步的 `kind` 按原调用（历史名称先映射到当前工具）分类，未知工具为 `tool` 并给出 `tool` 名，不再归入“其他”；`action` 只返回外部 Agent 调用记录的协议枚举；`detail` 只含结构化公开事实（终端退出码与执行位置、文本是否送出与目标类型、记录跨度）。跨资源引用（外部 Agent 的 `operation_id`）在生成前按查看者当前对该电脑的读取权限核验，能读 Work（actor 同人物族或私聊所有者同人物族）不等于能读其设备操作。旧字段 `category`／`label` 保留给旧客户端。分类只是展示，不参与授权或 Work 完成。实际 HTTP DTO 从服务端统一导出，客户端不再维护另一份产品模型。
+`GET /works` 按 `group=active|ended` 和 `origin=all|this_entry|other` 分页列出可见根 Work，默认 `active` 和 `all`。工作详情和步骤的 `wait.conditions` 用 `question` 表示等待被问者回答，区别于等待一般消息的 `conversation`。原问题事件 ID 只用于运行时匹配。`/works/{id}/steps` 投影当前 Work 效果与等待，不恢复旧执行状态机，不返回私有工具参数或原内部调用键。每步的 `kind` 按原调用（历史名称先映射到当前工具）分类，未知工具为 `tool` 并给出 `tool` 名，不再归入“其他”；`action` 只返回外部 Agent 调用记录的协议枚举；`detail` 只含结构化公开事实（终端退出码与执行位置、文本是否送出与目标类型、记录跨度）。跨资源引用（外部 Agent 的 `operation_id`）在生成前按查看者当前对该电脑的读取权限核验，能读 Work（actor 同人物族或私聊所有者同人物族）不等于能读其设备操作。旧字段 `category`／`label` 保留给旧客户端。分类只是展示，不参与授权或 Work 完成。实际 HTTP DTO 从服务端统一导出，客户端不再维护另一份产品模型。
 
 `/stream` 只同步活动根 Work（没有父 Work、未进入终态），先过滤终态再聚合步骤提示；按状态索引只读活动 Work，历史 Work 再多也不增加每次同步读取的行。`works` 参数已从 `/stream` 删除，仍带 `works=active` 的 Desktop 按未声明的查询参数忽略，结果与不带参数相同。`home` 按需读取一次：`home?works=active` 只返回活动根 Work，省略参数返回全部可见 Work。事件页的 `work_ids` 仅按本页内部事件、原 Work 触发来源或真实已送达 Social 回执关联，再核当前 Work ACL。历史终态卡片不依赖活动 Home，当前已打开的详情与目录可由既有提交提示复读，不逐提交扫描整份历史步骤。
 

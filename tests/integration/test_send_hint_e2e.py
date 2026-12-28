@@ -375,7 +375,12 @@ async def test_proactive_final_text_attempts_both_carry_the_hint(database, tmp_p
             "state": "failed",
             "reason": "no_delivery",
             "attempts": 2,
-            "result_json": {"messages_sent": 0, "model_requests": 1, "tool_calls": 0},
+            "result_json": {
+                "deliveries": [],
+                "messages_sent": 0,
+                "model_requests": 1,
+                "tool_calls": 0,
+            },
         }
     ], rows
     (turn,) = await scene.rows(proactive_turns)

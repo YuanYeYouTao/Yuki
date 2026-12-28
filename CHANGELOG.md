@@ -1,6 +1,13 @@
 # 更新日志
 
-## 未发布
+## 4.2.1
+
+- 支持在私聊里一键更新。配套 Desktop 按连接开启授权后，Yuki 可以查看这台电脑能更新的项目，按选择交给原安装端执行，重启后也能按编号查结果。超级管理员可以更新由 Desktop 托管的服务端。仅通过网址配对的服务端仍由主机管理员更新。
+- Opt in per connection on a compatible Desktop to check and install selected updates through private chat. The original installer runs each update and reports the result, which survives a Bot restart. Only superusers can request managed server upgrades. URL-only deployments still need their host administrator.
+
+从 4.2.0 到本版的 [全部 PR 与功能说明](docs/releases/v4.2.1.md) 涵盖私聊配置模型和密钥、画图与改图、技能和随包手册、电脑文件互传、任务续接与夜间记忆整理。数据库从 `0181` 升至 `0187`。升级前请按[升级指南](docs/upgrade-4.2.1.md)备份，核对文件共享权限，并为 Plugin API 10.0 准备兼容插件。
+
+The [4.2.1 release notes](docs/releases/v4.2.1.en.md) cover all PRs since 4.2.0, including model setup in chat, drawing and editing, skills, the built-in handbook, file sharing, task recovery and nightly memory. See the [upgrade guide](docs/upgrade-4.2.1.en.md) for the migration from `0181` to `0187`, file permissions and Plugin API 10.0.
 
 ### 新功能 / New
 
@@ -91,8 +98,8 @@
 
 ### 升级要注意 / Before you upgrade
 
-- 数据库自动升到 `0186`，已有的记忆和聊天记录不变。新订阅请求按当时的账户和费率估算额度，改名、换型号或删除配置后保留原估算。旧记录缺少这些信息，仍按原方式估算。首次启动会拍一份整机快照并重建一次环境容器：工作区文件和已装软件保留，正在运行的命令会中断，不重跑。升级后第一次请求会重建一次提示缓存。
-- The database upgrades automatically to `0186`. Existing memories and chat history stay intact. New plan requests retain their original account and credit estimate when profiles change. Older calls still use the previous estimate. The first start takes a snapshot of the whole computer and rebuilds its container once: workspace files and installed software stay, running commands are interrupted and not repeated. The first request afterwards rebuilds the prompt cache once.
+- 数据库自动升到 `0187`，已有的记忆和聊天记录不变。新订阅请求按当时的账户和费率估算额度，改名、换型号或删除配置后保留原估算。旧记录缺少这些信息，仍按原方式估算。首次启动会拍一份整机快照并重建一次环境容器：工作区文件和已装软件保留，正在运行的命令会中断，不重跑。升级后第一次请求会重建一次提示缓存。
+- The database upgrades automatically to `0187`. Existing memories and chat history stay intact. New plan requests retain their original account and credit estimate when profiles change. Older calls still use the previous estimate. The first start takes a snapshot of the whole computer and rebuilds its container once: workspace files and installed software stay, running commands are interrupted and not repeated. The first request afterwards rebuilds the prompt cache once.
 - `.env` 里写着 `MEMORY_DREAM_MAX_MODEL_CALLS_PER_RUN=24`、`MEMORY_DREAM_MAX_CLUSTERS_PER_RUN=24` 或 `VISION_MAX_FRAMES_PER_TURN=16` 的，会继续用旧值。建议删掉这几行，新的默认是 48、48 和 32。直连 Claude 最多带 20 张图。
 - An `.env` that sets `MEMORY_DREAM_MAX_MODEL_CALLS_PER_RUN=24`, `MEMORY_DREAM_MAX_CLUSTERS_PER_RUN=24` or `VISION_MAX_FRAMES_PER_TURN=16` keeps those values. Remove the lines to get the new defaults: 48, 48 and 32. A direct Claude connection carries at most 20 images.
 - 模型用途 `memory_extraction` 和历史记忆重建已删除。旧配置里写着它们也能正常启动。
