@@ -68,6 +68,7 @@ class EmojiDeliveryService:
         self.library = library
         self.intents = EmojiIntentRepository(social.database)
         self._wake = asyncio.Event()
+        self._discovery_revision = 0
         self._stop = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._deliveries: dict[str, asyncio.Task[None]] = {}
@@ -83,8 +84,13 @@ class EmojiDeliveryService:
         )
         self.wake()
 
-    def wake(self) -> None:
-        self._wake.set()
+    def wake(self, identity: str | None = None) -> None:
+        """Use an acknowledged ID directly. Discover unknown or interrupted admissions."""
+        if identity is None:
+            self._discovery_revision += 1
+            self._wake.set()
+            return
+        self._dispatch(identity)
 
     async def close(self) -> None:
         self._stop.set()
@@ -216,14 +222,11 @@ class EmojiDeliveryService:
         capture = current_result_capture.get()
         if capture is not None and not (capture.work_id and capture.effect_key):
             capture = None
-        receipt = await self.intents.admit(
+        return await self.intents.admit(
             prepared=prepared,
             work_effect=capture if not prepared.has_text else None,
             session=session,
         )
-        if session is None:
-            self.wake()
-        return receipt
 
     async def project(self, context: SocialContext) -> dict[str, Any] | None:
         intent = await self.intents.find(context.turn_id, context.call_id)
@@ -320,25 +323,37 @@ class EmojiDeliveryService:
             cursor = None
             while pending := await self.intents.pending(cursor, active=self._deliveries):
                 for intent in pending:
-                    if intent.id not in self._deliveries:
-                        task = asyncio.create_task(
-                            self._run_intent(intent), name=f"social-illustration:{intent.id}"
-                        )
-                        self._deliveries[intent.id] = task
-                        task.add_done_callback(partial(self._finished, intent.id))
+                    self._dispatch(intent.id)
                 cursor = (pending[-1].created_at, pending[-1].id)
             await self._wake.wait()
 
-    def _finished(self, identity: str, task: asyncio.Task[None]) -> None:
+    def _dispatch(self, identity: str) -> None:
+        """Start the same durable owner from admission or rediscovery."""
+        if not self.running or self._stop.is_set() or identity in self._deliveries:
+            return
+        # A direct admission must not inherit the caller's Work, lease or trace.
+        owner = contextvars.Context()
+        task = asyncio.create_task(
+            self._run_intent(identity), name=f"social-illustration:{identity}", context=owner
+        )
+        self._deliveries[identity] = task
+        task.add_done_callback(
+            partial(self._finished, identity, self._discovery_revision), context=owner
+        )
+
+    def _finished(self, identity: str, revision: int, task: asyncio.Task[None]) -> None:
         self._deliveries.pop(identity, None)
         if not task.cancelled() and task.exception() is not None:
             logger.error("social_illustration_task_failed", exc_info=task.exception())
-        self.wake()
+            self._wake.set()
+        elif task.cancelled() or revision != self._discovery_revision:
+            # A text completion may have woken discovery while it skipped this owner.
+            self._wake.set()
 
-    async def _run_intent(self, intent: EmojiIntent) -> None:
+    async def _run_intent(self, identity: str) -> None:
         async def resume() -> None:
             async with self.social.database.read_session() as session:
-                current = await self.intents.get(intent.id, session=session)
+                current = await self.intents.get(identity, session=session)
             if not current.closed:
                 await self._deliver(current)
 
@@ -469,6 +484,9 @@ class EmojiDeliveryService:
             phase = "text_dispatch_check"
             async with self.social.database.read_session() as session:
                 text_finished = await EmojiIntentRepository._text_dispatch_finished(session, intent)
+                if not text_finished:
+                    # Selection or publication may have outlived this source.
+                    await validate_source(session, intent.source)
             phase_started = _mark(intent.id, "text_dispatch_checked", started, phase_started)
             if not text_finished:
                 phase = "waiting_for_text"

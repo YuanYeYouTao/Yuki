@@ -1415,14 +1415,20 @@ class SocialService:
         error: str | None,
     ) -> dict[str, Any]:
         if source is not None:
+            committed_id = None
             try:
                 prepared = self.emoji_delivery.prepare_admission(args, context, target, source)
                 if context.delivery_choice is None and context.before_delivery is None:
                     # Keep ordinary intent commits and their acknowledgement with the owner.
-                    return await self.emoji_delivery.admit(prepared=prepared)
-                async with self.database.immediate_session() as writer:
-                    await check_new_plan(writer, context.delivery_choice, context.before_delivery)
-                    return await self.emoji_delivery.admit(prepared=prepared, session=writer)
+                    receipt = await self.emoji_delivery.admit(prepared=prepared)
+                else:
+                    async with self.database.immediate_session() as writer:
+                        await check_new_plan(
+                            writer, context.delivery_choice, context.before_delivery
+                        )
+                        receipt = await self.emoji_delivery.admit(prepared=prepared, session=writer)
+                committed_id = receipt["intent_id"]
+                return receipt
             except (MoveChanged, TurnSupersededError):
                 raise
             except Exception as exc:  # noqa: BLE001
@@ -1445,7 +1451,7 @@ class SocialService:
                     "social_emoji_admission_failed category=%s", error
                 )
             finally:
-                self.emoji_delivery.wake()
+                self.emoji_delivery.wake(committed_id)
         return {"status": "not_accepted", "error": error or "emoji_delivery_unavailable"}
 
     async def _replay_emoji(
