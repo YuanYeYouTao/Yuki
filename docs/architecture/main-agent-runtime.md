@@ -476,7 +476,13 @@ Yuki 自己取消的请求（被新消息打断、正常停机）在 `recover_fa
 该轮本地验证、合并及上线证据见[实施交付记录](../operations/work-context-delivery-2026-10-03.md)。
 结果由调用方取得不代表 QQ 已发送；只有实际网关回执可以确认发送。
 
-Journal 保留 dispatched、response、paired 的独立持久边界。保存只批量插入缺少的对象与 blob，
+Journal 保留 dispatched、response、paired 的独立持久边界。Host 首次接纳业务工具时，原响应、已付请求和
+新 Work 在同一事务内提交。执行紧接的首段调用直接沿用本次提交。跨控制调用后的尾段、只读控制产生的新结果键
+和后续模型响应仍按当时的实际状态保存。接纳成功不代替执行时核验或预算扣取。见[含中断恢复的首次接纳](../../tests/integration/test_execution_continuity_e2e.py)
+和[多轮检查点对照](../../tests/integration/test_work_response_checkpoint_e2e.py)。
+
+在原协议锁内核验文件，使用同一读快照准备旧 journal、待接入媒体与本 Work 已持有的协议引用。
+发布时仍核原租约、来源和代次。保存只批量插入缺少的对象与 blob，
 按引用差额增删当前 Work 的 refs：manifest 的 `held` 列出它读取的协议对象（transcript 项、
 continuation、pending、metadata、模型观察；压缩未完成时另含压缩前链所持对象），上一版持有而
 新版不再持有的对象释放引用，GC 宽限期后回收，占用随当前链而非唤醒次数累计（#766）。媒体 blob、

@@ -98,10 +98,26 @@ class ConversationScopeRepository:
                 return None
             return await hydrate_scope_state_from_canonical(session, scope, conversation)
 
-    async def generation_matches(self, conversation_id: str, generation: int) -> bool:
+    async def generation_matches(
+        self, conversation_id: str, generation: int, *, actor_person_id: str | None = None
+    ) -> bool:
+        """A person dispatch checks the original actor and turn in the same read."""
+        from yuki.identity.person_identity import person_enabled_condition
+
+        current = select(CanonicalConversationModel.generation).where(
+            CanonicalConversationModel.id == conversation_id
+        )
         async with self._database.read_session() as session:
-            conversation = await session.get(CanonicalConversationModel, conversation_id)
-            return conversation is not None and int(conversation.generation) == generation
+            if actor_person_id is None:
+                return await session.scalar(current) == generation
+            enabled, actual = (
+                await session.execute(
+                    select(person_enabled_condition(actor_person_id), current.scalar_subquery())
+                )
+            ).one()
+            if not enabled:
+                raise PermissionError("main_person_disabled")
+            return bool(actual == generation)
 
     async def _prompt_scope(
         self,

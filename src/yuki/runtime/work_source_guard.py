@@ -326,6 +326,14 @@ class WorkSourceGuard:
                     if reused and verified is not None
                     else added_ids
                 )
+                if reused and not query_ids and privacy is None:
+                    # This fresh read just proved all scalar dependencies. There was
+                    # no scan, cross-conversation input or observation to recheck.
+                    if control is not None:
+                        await control.repository._assert_lease_readonly(session, control.lease)
+                    if work_session is not None:
+                        work_session.source_revision = source.prompt_source_revision
+                    return True
                 if query_ids:
                     extra = (
                         await session.execute(

@@ -1315,19 +1315,19 @@ class ChatService:
             if runtime.before_model_request is not None:
                 await runtime.before_model_request()
             actor = runtime.actor_context
-            if (
-                actor is not None
-                and actor.principal_kind == "person"
-                and actor.person_id is not None
-            ):
+            person = (
+                actor.person_id if actor is not None and actor.principal_kind == "person" else None
+            )
+            snapshot = runtime.turn_snapshot
+            if snapshot is not None:
+                if not await self.validate_turn_snapshot(snapshot, actor_person_id=person):
+                    raise TurnSupersededError("turn generation changed before model invocation")
+            elif person is not None:
                 from yuki.identity.person_identity import person_enabled_condition
 
                 async with self._ledger._database.read_session() as session:
-                    if not await session.scalar(select(person_enabled_condition(actor.person_id))):
+                    if not await session.scalar(select(person_enabled_condition(person))):
                         raise PermissionError("main_person_disabled")
-            snapshot = runtime.turn_snapshot
-            if snapshot is not None and not await self.validate_turn_snapshot(snapshot):
-                raise TurnSupersededError("turn generation changed before model invocation")
 
         await emit_chat_preparation()
         result = await self.runtime.main_turns.run(
@@ -1350,11 +1350,18 @@ class ChatService:
             sent_current_texts=tuple(backend.sent_current_texts),
         )
 
-    async def validate_turn_snapshot(self, snapshot: ConversationTurnSnapshot) -> bool:
+    async def validate_turn_snapshot(
+        self, snapshot: ConversationTurnSnapshot, *, actor_person_id: str | None = None
+    ) -> bool:
         control = current_work_control.get()
         # Accepted Work and scheduled occurrences are not superseded by later
         # user input; their generation still fences them.
-        return (
+        current = await self._conversation_scopes.generation_matches(
+            snapshot.conversation_id,
+            snapshot.generation,
+            actor_person_id=actor_person_id,
+        )
+        return current and (
             (control is not None and control.current is not None)
             or snapshot.automation_run_id is not None
             or snapshot.proactive_turn_id is not None
@@ -1362,9 +1369,6 @@ class ChatService:
                 snapshot.scope_key,
                 snapshot.coordinator_version,
             )
-        ) and await self._conversation_scopes.generation_matches(
-            snapshot.conversation_id,
-            snapshot.generation,
         )
 
     async def run_effect(

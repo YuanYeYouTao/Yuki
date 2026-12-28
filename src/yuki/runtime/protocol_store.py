@@ -334,35 +334,15 @@ class ProtocolStore:
         }
 
     @asynccontextmanager
-    async def publication(self, work_id: str) -> AsyncIterator[tuple[dict[str, Any], ...]]:
-        """Prepare bounded rows before acquiring SQLite's writer fence."""
+    async def verified_files(self) -> AsyncIterator[tuple[str, ...]]:
+        """Hold the GC fence from file verification through the publisher's commit."""
         async with timed_lock(self._lock, "protocol"):
             published = False
             try:
                 digests = tuple(sorted(self.prepared_refs))
-                owned: set[str] = set()
                 if digests:
                     await _finish_thread(self._verify_prepared, digests)
-                    async with self.database.read_session() as reader:
-                        for offset in range(0, len(digests), 256):
-                            owned.update(
-                                await reader.scalars(
-                                    select(refs.c.sha256).where(
-                                        refs.c.work_id == work_id,
-                                        refs.c.sha256.in_(digests[offset : offset + 256]),
-                                    )
-                                )
-                            )
-                yield tuple(
-                    {
-                        "sha256": digest,
-                        "byte_size": self.prepared_sizes[digest],
-                        "prepared_at": time.time(),
-                        "deleting": False,
-                    }
-                    for digest in digests
-                    if digest not in owned
-                )
+                yield digests
                 published = True
             finally:
                 # Extra protocol objects may be prepared outside this manifest
@@ -372,6 +352,42 @@ class ProtocolStore:
                     self.prepared_refs.clear()
                     self.prepared_sizes.clear()
                 self._prepared_sources.clear()
+
+    async def prepare_refs(
+        self, reader: AsyncSession, work_id: str, digests: tuple[str, ...]
+    ) -> tuple[dict[str, Any], ...]:
+        """Read existing owners on the publisher's snapshot under verified_files."""
+        owned: set[str] = set()
+        for offset in range(0, len(digests), 256):
+            owned.update(
+                await reader.scalars(
+                    select(refs.c.sha256).where(
+                        refs.c.work_id == work_id,
+                        refs.c.sha256.in_(digests[offset : offset + 256]),
+                    )
+                )
+            )
+        return tuple(
+            {
+                "sha256": digest,
+                "byte_size": self.prepared_sizes[digest],
+                "prepared_at": time.time(),
+                "deleting": False,
+            }
+            for digest in digests
+            if digest not in owned
+        )
+
+    @asynccontextmanager
+    async def publication(self, work_id: str) -> AsyncIterator[tuple[dict[str, Any], ...]]:
+        """Prepare bounded rows before acquiring SQLite's writer fence."""
+        async with self.verified_files() as digests:
+            if digests:
+                async with self.database.read_session() as reader:
+                    prepared = await self.prepare_refs(reader, work_id, digests)
+                yield prepared
+            else:
+                yield ()
 
     @staticmethod
     async def _can_own_refs(session: AsyncSession, work_id: str) -> bool:
