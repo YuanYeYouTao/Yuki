@@ -2,11 +2,11 @@
 name: web-search
 kind: feature
 summary: 联网搜索和读网页：查最新消息、价格、版本，打开你给的链接。
-keywords: 全局搜索后端, 默认搜索连接, 备用模型单独联网, 搜索模式, Tavily 密钥, model search, 搜索, 上网, 联网, 查一下, 搜一下, 新闻, 最新, 网页, 链接, 打开网址, 总结这篇文章, google, 百度, search, web_search, read_webpage
+keywords: 全局搜索后端, 默认搜索连接, 备用模型单独联网, 搜索模式, DeepSeek 独立搜索, DeepSeek 搜索密钥, DeepSeek Fetch, Tavily 密钥, model search, 搜索, 上网, 联网, 查一下, 搜一下, 新闻, 最新, 网页, 链接, 打开网址, 总结这篇文章, google, 百度, search, web_search, read_webpage
 ---
 ## 做什么
 
-- 搜索公开信息，带上来源。可以限定最近一天、一周、一月、一年，或者一段日期，也可以只搜新闻。
+- 搜索公开信息，带上来源。可以限定最近一天、一周、一月、一年，或者一段日期。仅搜新闻取决于服务商是否支持。
 - 打开一个公开网页，读正文。
 
 遇到会变的事，比如价格、版本、赛果、谁在任，她应该先查再答。
@@ -19,11 +19,14 @@ keywords: 全局搜索后端, 默认搜索连接, 备用模型单独联网, 搜�
 
 ## 怎么改联网搜索
 
-超级管理员用 `/ai admin model search` 查看已保存的全局设置和各模型的选择。改动是否要重启看回执。
+超级管理员可以在本人私聊说“主聊天模型和插件都别动，只把主聊天的联网搜索换成 DeepSeek 独立接口”。可以在同一条消息里另起一行给专用密钥，明确允许使用它。她会核对各用途的连接。同一份模型配置被多个用途共用时，先分开配置再改。换搜索服务也会改变读网页时接收网址的服务商。
+
+用 `/ai admin model search` 查看已保存的选择，用 `/ai admin model show` 核对已加载的配置。改密钥或独立连接段需重启。修改全局后端可能同时影响主聊、插件会话和插件直接调用。
 
 - `/ai admin model search mode disabled` 关闭联网。模式还可选 native、tavily、both，写 auto 恢复部署设置。
-- `/ai admin model search backend model` 选择模型搜索后端，或用 tavily 选择已配好密钥的 Tavily。用 auto 恢复部署的后端选择。
-- 已有独立搜索连接时，超级管理员本人私聊发 `/ai secret connection search <密钥>` 设置 Tavily 密钥，请及时撤回平台原消息。重启后生效。填密钥不会自动开启搜索或切换后端。
+- `/ai admin model search backend model` 选择模型搜索。选外部服务可把 model 换为 deepseek 或 tavily。用 auto 恢复部署的后端选择。
+- 给已有独立搜索连接换密钥时，超级管理员本人私聊发 `/ai secret connection search.deepseek <密钥>` 设置 DeepSeek 搜索密钥，或发 `/ai secret connection search <密钥>` 设置 Tavily 密钥。请及时撤回平台原消息。填密钥不会自动开启搜索或切换后端。
+- `/ai admin model search profile main auto external deepseek` 只让 main 用 DeepSeek 独立搜索和读页，解除它原来的模型搜索连接。换回时恢复原选择，只有原来未指定时才用 auto。
 - `/ai admin model search default <配置名>` 指定全局默认搜索连接。写 auto 取消指定。已有的单独搜索设置优先，如需让主配置 main 使用全局默认，发 `/ai admin model search profile main auto`。
 - `/ai admin model search profile spare wide bridge` 让 spare 通过 wide 单独搜索，无须先把 spare 切到主位。这里也能选 native、both、external 或 auto，取决于协议和模型能力。`/ai admin model search profile spare auto` 恢复自动选择。
 
@@ -34,12 +37,13 @@ keywords: 全局搜索后端, 默认搜索连接, 备用模型单独联网, 搜�
 ## 限制
 
 - 要登录、付费或不公开的网页读不到。需要登录的可以试[她的浏览器](computer-screen.md)。
-- 搜索用的是模型服务商的搜索能力。少数服务商没有带来源的搜索接口，那时要另配一个 Tavily 密钥，否则搜不了，只能读网页。
+- 可以用模型服务商自带的搜索，也可以另配 DeepSeek 或 Tavily。独立搜索和读页可能分别计费。搜到链接也可能读不到正文。
+- DeepSeek 独立搜索不能限定只搜新闻。DeepSeek Fetch 只收到选中的公开网址，不发送阅读问题。
 - 没有真实来源时会报失败，不会拿记忆冒充搜索结果。
 - 搜索词只写问题需要的内容，不会带上聊天记录。
 
 ## 相关
 
 - 工具：`web_search`、`read_webpage`。
-- 设置：`/ai admin config list web`，例如 `web.search_max_results`，默认 5 条，只在用 Tavily 搜索时有效。
+- 设置：`/ai admin config list web`，例如 `web.search_max_results`，默认请求 5 条。实际来源数由上游决定。
 - 搜索走哪条连接在模型配置里，见[模型](models.md)。

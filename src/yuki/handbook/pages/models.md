@@ -69,7 +69,7 @@ keywords: 模型参数, 恢复模型默认值, 模型协议, 模型能力, 新�
 - `/ai secret provider <新配置名> custom <模型ID> <协议> <地址> <密钥>` 在自定义地址新建配置。协议可填 `responses`、`chat_completions`、`anthropic_messages` 或 `gemini`。地址可以是带路径前缀的基础地址。例如 `/ai secret provider night custom example responses https://example.org/api/v3 <密钥>`。也可以填对应的完整端点，Gemini 地址中的型号要与填写的型号一致，地址里请勿带认证信息、查询参数或片段。
 - 旧命令 `/ai secret auto <供应商预设或完整端点> <模型ID> <密钥>` 仍可用。预设以供应商名建配置。地址以 /responses、/chat/completions、/messages 或 /models/<模型ID>:generateContent 结尾时，按对应协议建立名为 `custom` 的配置。只有基础地址或名称已占用时，用上面的 `provider` 命令明确指定协议和新名称。每条命令独立处理，不暂存密钥。保存不会自动试连。
 - `/ai secret model <配置名> <密钥>` 给已有 API 配置填密钥，包括[画图](drawing.md)、夜间整理和自省用的配置。比如刚建的 fast 就填 fast。
-- `/ai secret connection <embedding|vision|asr|search> <密钥>` 给已有独立连接换密钥。四选一，依次是记忆向量、识图、语音识别和 Tavily 搜索。
+- `/ai secret connection <embedding|vision|asr|search|search.deepseek> <密钥>` 给已有独立连接换密钥。依次是记忆向量、识图、语音识别、Tavily 和 DeepSeek 独立搜索。切换后端见[联网搜索](web-search.md)。
 - `/ai secret semantic <连接名> <密钥>` 给已有的[语义接话](group-participation.md)连接换密钥。
 - `/ai secret embedding <基础地址> <模型名> <维度> <密钥>` 一次新建 OpenAI 兼容的[记忆向量连接](memory-admin.md)。已有连接不会被覆盖。
 
