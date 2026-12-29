@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+AGENT_PROGRESS = "agent-progress"
 _DIRECTORY = ("agent-shares", "computer-access")
 _CHANGE = "receipt_areas"
 _NOTIFY = "commit_notification"
@@ -14,6 +15,11 @@ _NOTIFY = "commit_notification"
 def notify_only(session: AsyncSession, callback: Callable[[], None]) -> None:
     """A standalone writer knows its only effect. Mixed writes keep full invalidation."""
     session.info[_NOTIFY] = callback
+
+
+def mark_agent_update(session: AsyncSession, people: set[str], *, progress_only: bool) -> None:
+    """An operation can change outside the active-roots snapshot, even with receipts."""
+    session.info[AGENT_PROGRESS] = (people, progress_only)
 
 
 def directory_change(session: AsyncSession) -> None:
@@ -92,6 +98,17 @@ class CommitHints:
 
     def committed(self, session: AsyncSession) -> None:
         changes = session.info.get(_CHANGE)
+        if update := session.info.get(AGENT_PROGRESS):
+            people, progress_only = update
+            targets = {q for person in people for q in self._people.get(person, ())}
+            for queue in targets:
+                self._readers[queue].refresh.add(AGENT_PROGRESS)
+            # A mixed commit keeps the audience above, but shares the one wakeup below.
+            if progress_only and not changes:
+                self.generation += 1
+                for queue in targets:
+                    self._wake(queue)
+                return
         if not changes and (notify := session.info.get(_NOTIFY)):
             notify()
             return

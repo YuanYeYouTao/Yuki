@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Executable
 
 from yuki.persistence.commit_hints import notify_only
-from yuki.persistence.database import Database
+from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.sqlite_diagnostics import TimingSummary
 
 logger = logging.getLogger(__name__)
@@ -39,20 +39,19 @@ class DiagnosticWrite:
     activity_conversation_id: str | None = None
 
     async def execute(self, session: AsyncSession) -> bool:
+        # Standalone diagnostics only affect the activity of their original conversation.
+        notify_only(
+            session,
+            lambda: self.database.commit_hints.publish_activity(self.activity_conversation_id),
+        )
         # Cached literal INSERTs retain their first payload after the original
         # reservation ends. Diagnostics must release that private body too.
         result = await session.execute(self.statement, execution_options={"compiled_cache": None})
         return getattr(result, "rowcount", 0) != 0
 
     async def commit(self) -> bool:
-        # Standalone diagnostics only affect the activity of their original conversation.
         async with self.database.immediate_session() as session:
-            notify_only(
-                session,
-                lambda: self.database.commit_hints.publish_activity(self.activity_conversation_id),
-            )
-            accepted = await self.execute(session)
-        return accepted
+            return await self.execute(session)
 
 
 class DiagnosticWriter:
@@ -64,6 +63,7 @@ class DiagnosticWriter:
         self._queue: asyncio.Queue[_Write] = asyncio.Queue(max_records)
         self._max_bytes = max_bytes
         self._bytes = 0
+        self._workspace = 0
         self._task: asyncio.Task[None] | None = None
         self._closing = False
         self.dropped = 0
@@ -95,8 +95,8 @@ class DiagnosticWriter:
     def capacity(self) -> int:
         """Synchronous admission check; callers must not await before submit.
 
-        This prevents copying a payload when the queue is already full. Bytes
-        include the active item until its actual worker/commit has finished.
+        This is the budget for a complete candidate, including its encoder
+        workspace. The active item still owns its snapshot through commit.
         """
         if self._task is None or self._task.done() or self._closing or self._queue.full():
             return 0
@@ -112,22 +112,37 @@ class DiagnosticWriter:
         )
 
     def submit(
-        self, kind: str, size: int, prepare: Callable[[], Awaitable[DiagnosticWrite]]
+        self,
+        kind: str,
+        size: int,
+        prepare: Callable[[], Awaitable[DiagnosticWrite]],
+        *,
+        workspace: int = 0,
     ) -> bool:
-        if size < 0:
+        # All snapshots can coexist. Only one prepare/commit runs at a time.
+        retained = size - workspace
+        workspace = max(workspace, self._workspace)
+        if retained < 0:
             raise ValueError("invalid_diagnostic_size")
         if (
             self._task is None
             or self._task.done()
             or self._closing
             or self._queue.full()
-            or self._bytes + size > self._max_bytes
+            or self._bytes + retained + workspace > self._max_bytes
         ):
             self.drop(kind)
             return False
-        self._bytes += size
-        self._queue.put_nowait(_Write(kind, size, prepare, time.monotonic()))
+        self._workspace = workspace
+        self._bytes += retained
+        self._queue.put_nowait(_Write(kind, retained, prepare, time.monotonic()))
         return True
+
+    def _release(self, item: _Write) -> None:
+        self._bytes -= item.size
+        if self._queue.empty():
+            self._workspace = 0
+        self._queue.task_done()
 
     async def _consume(self) -> None:
         while True:
@@ -135,41 +150,34 @@ class DiagnosticWriter:
             try:
                 await self._prepare_and_commit(item)
             finally:
-                self._bytes -= item.size
-                self._queue.task_done()
+                self._release(item)
                 # The active item owns its reservation through encoder/commit
                 # completion, then the idle consumer retains no payload.
                 del item
 
     async def _prepare_and_commit(self, item: _Write) -> None:
         prepared: DiagnosticWrite | None = None
+        accepted = False
         started = time.monotonic()
         self._queue_wait.record(started - item.enqueued_at)
         try:
             prepared = await item.prepare()
             writing = time.monotonic()
             try:
-                accepted = await prepared.commit()
+                # Keep the INSERT outcome through transaction exit. A cancellation
+                # may arrive during COMMIT and propagate after it is confirmed.
+                async with prepared.database.immediate_session() as session:
+                    accepted = await prepared.execute(session)
             finally:
                 self.record_phase("diagnostic_write", time.monotonic() - writing)
-            # Publish after transaction exit, never from rowcount alone.
-            if accepted:
-                self.committed += 1
-                if prepared.committed:
-                    prepared.committed()
+            self._settle(item.kind, prepared, accepted)
+        except asyncio.CancelledError as exc:
+            if prepared is not None and write_failure_committed(exc):
+                self._settle(item.kind, prepared, accepted)
             else:
-                if prepared.failed:
+                self.dropped += 1
+                if prepared is not None and prepared.failed:
                     prepared.failed()
-                self.failures += 1
-                logger.warning(
-                    "diagnostic_discarded kind=%s coverage_incomplete=true "
-                    "reason=privacy_or_source_changed",
-                    item.kind,
-                )
-        except asyncio.CancelledError:
-            self.dropped += 1
-            if prepared is not None and prepared.failed:
-                prepared.failed()
             raise
         except Exception as exc:  # noqa: BLE001
             if prepared is not None and prepared.failed:
@@ -177,6 +185,21 @@ class DiagnosticWriter:
             self._failed(item.kind, exc)
         finally:
             self._commit_call.record(time.monotonic() - started)
+
+    def _settle(self, kind: str, prepared: DiagnosticWrite, accepted: bool) -> None:
+        if accepted:
+            self.committed += 1
+            if prepared.committed:
+                prepared.committed()
+        else:
+            if prepared.failed:
+                prepared.failed()
+            self.failures += 1
+            logger.warning(
+                "diagnostic_discarded kind=%s coverage_incomplete=true "
+                "reason=privacy_or_source_changed",
+                kind,
+            )
 
     def _failed(self, kind: str, exc: Exception) -> None:
         self.failures += 1
@@ -202,7 +225,7 @@ class DiagnosticWriter:
             logger.warning(
                 "diagnostic_shutdown_incomplete pending=%d bytes=%d",
                 self._queue.qsize(),
-                self._bytes,
+                self._bytes + self._workspace,
             )
         finally:
             self._task.cancel()
@@ -220,14 +243,13 @@ class DiagnosticWriter:
                 self._task = None
                 while not self._queue.empty():
                     item = self._queue.get_nowait()
-                    self._bytes -= item.size
+                    self._release(item)
                     self.dropped += 1
-                    self._queue.task_done()
 
     async def health(self) -> dict[str, Any]:
         return dict(
             pending=self._queue.qsize(),
-            bytes=self._bytes,
+            bytes=self._bytes + self._workspace,
             dropped=self.dropped,
             failures=self.failures,
             committed=self.committed,

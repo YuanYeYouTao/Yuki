@@ -34,6 +34,7 @@ from yuki.external_agents.db_models import (
     AgentOperationModel,
 )
 from yuki.external_agents.errors import ExternalAgentArgumentError
+from yuki.external_agents.identity import notify_people
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.identity.person_identity import (
     person_enabled_condition,
@@ -41,7 +42,6 @@ from yuki.identity.person_identity import (
     person_root_id,
     same_person_id,
 )
-from yuki.persistence.commit_hints import mark_change
 from yuki.persistence.models import MembershipModel
 
 if TYPE_CHECKING:
@@ -59,6 +59,11 @@ _STATE_TEXT = {
     "device_revoked": "授权所在的电脑已移除或换了主人",
     "instance_removed": "授权使用的实例已从机主电脑上删除",
 }
+
+
+def shared_run_state(result: dict[str, Any]) -> dict[str, Any]:
+    """The fields from an operation receipt visible on the owner's grant."""
+    return {key: result.get(key) for key in ("pending", "status", "executed")}
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,9 +323,7 @@ class AgentShares:
                     "operation_id": run.id,
                     "action": run.action,
                     "created_at": iso(run.created_at),
-                    "pending": json.loads(run.result_json or "{}").get("pending"),
-                    "status": json.loads(run.result_json or "{}").get("status"),
-                    "executed": json.loads(run.result_json or "{}").get("executed"),
+                    **shared_run_state(json.loads(run.result_json or "{}")),
                     "detached": run.detached_at is not None,
                 }
                 for run in runs
@@ -392,8 +395,7 @@ class AgentShares:
         )
         async with self.database.immediate_session() as writer:
             writer.add(grant)
-            for person in (owner, current):
-                mark_change(writer, "agent-shares", person=person)
+            await notify_people(writer, "agent-shares", owner, current)
         async with self.database.read_session() as session:
             stored = await session.get(AgentGrantModel, grant.id)
             assert stored is not None
@@ -430,8 +432,7 @@ class AgentShares:
         async with self.database.read_session() as session:
             grant = await self._owned(session, owner, grant_id)
         async with self.database.immediate_session() as writer:
-            for person in (owner, grant.grantee_person_id):
-                mark_change(writer, "agent-shares", person=person)
+            await notify_people(writer, "agent-shares", owner, grant.grantee_person_id)
             await writer.execute(
                 update(AgentGrantModel)
                 .where(AgentGrantModel.id == grant.id, AgentGrantModel.revoked_at.is_(None))

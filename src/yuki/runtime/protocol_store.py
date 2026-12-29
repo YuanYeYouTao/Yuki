@@ -142,10 +142,10 @@ class ProtocolStore:
         self._prepared_sources[digest] = lambda: content
         return digest
 
-    async def put_record(self, record: ChatMessage | FunctionCallOutput) -> str:
-        """Only deeply immutable, non-media ordinary records can skip encoding."""
+    async def put_record(self, record: ChatMessage | FunctionCallOutput) -> str | None:
+        """Leave mutable and media-bearing records for journal externalization."""
         if not self.cacheable_record(record):
-            raise ValueError("work_protocol_record_not_cacheable")
+            return None
         # Weak keys use message equality, which ignores these serialization hints.
         hints: RenderingHints = (
             (record.cache_breakpoint, record.chat_span)
@@ -407,12 +407,7 @@ class ProtocolStore:
                 )
             )
         return tuple(
-            {
-                "sha256": digest,
-                "byte_size": self.prepared_sizes[digest],
-                "prepared_at": time.time(),
-                "deleting": False,
-            }
+            {"sha256": digest, "byte_size": self.prepared_sizes[digest]}
             for digest in digests
             if digest not in owned
         )
@@ -470,21 +465,31 @@ class ProtocolStore:
         for offset in range(0, len(prepared), 128):
             batch = prepared[offset : offset + 128]
             digests = tuple(item["sha256"] for item in batch)
-            added_sizes = tuple(
-                await session.scalars(
-                    insert(objects).on_conflict_do_nothing().returning(objects.c.byte_size), batch
+            published_at = time.time()
+            added = {
+                digest: size
+                for digest, size in await session.execute(
+                    insert(objects)
+                    .values(prepared_at=published_at)
+                    .on_conflict_do_nothing()
+                    .returning(objects.c.sha256, objects.c.byte_size),
+                    batch,
                 )
-            )
-            if owns_refs and any(size > self.policy.object_max_bytes for size in added_sizes):
+            }
+            if owns_refs and any(size > self.policy.object_max_bytes for size in added.values()):
                 raise ValueError("work_protocol_object_capacity")
-            added_objects = added_objects or bool(added_sizes)
+            added_objects = added_objects or bool(added)
             if not owns_refs:
                 continue
-            await session.execute(
-                update(objects)
-                .where(objects.c.sha256.in_(digests))
-                .values(prepared_at=time.time(), deleting=False)
-            )
+            # Only an existing object can carry an earlier GC claim. A fresh row
+            # already has this publication time and the schema's live default.
+            reused = [digest for digest in digests if digest not in added]
+            if reused:
+                await session.execute(
+                    update(objects)
+                    .where(objects.c.sha256.in_(reused))
+                    .values(prepared_at=published_at, deleting=False)
+                )
             await session.execute(
                 insert(refs).on_conflict_do_nothing(),
                 [{"work_id": work_id, "sha256": digest} for digest in digests],

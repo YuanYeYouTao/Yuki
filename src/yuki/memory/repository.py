@@ -83,7 +83,7 @@ class PreparedMemoryEvidence:
     fact_ids: tuple[int, ...]
     rows: dict[int, tuple[MemoryEvidence, ...]]
     copies: dict[object, PreparedEvidenceCopy]
-    relation_scopes: tuple[tuple[tuple[int, ...], tuple[tuple[Any, ...], ...]], ...]
+    relation_scope: tuple[tuple[int, ...], tuple[tuple[Any, ...], ...]]
     dream_bundles: dict[tuple[int, ...], tuple[MemoryEvidenceCreate, ...]]
     targets: list[tuple[MemoryFact | MemoryFactCreate, MemoryFactCanonicalOwners]]
 
@@ -347,34 +347,12 @@ class MemoryFactRepository:
     ) -> PreparedMemoryEvidence:
         """Read the complete two-hop evidence dependency before entering the writer."""
         identities = set(fact_ids)
-        relation = MemoryFactRelationModel
-        scopes = []
         for _ in range(2):
             selected = tuple(sorted(identities))
-            rows = (
-                tuple(
-                    tuple(row)
-                    for row in await session.execute(
-                        select(
-                            relation.id,
-                            relation.source_fact_id,
-                            relation.target_fact_id,
-                            relation.relation_type,
-                        )
-                        .where(
-                            or_(
-                                relation.source_fact_id.in_(selected),
-                                relation.target_fact_id.in_(selected),
-                            )
-                        )
-                        .order_by(relation.id)
-                    )
-                )
-                if selected
-                else ()
-            )
-            scopes.append((selected, rows))
+            rows = await self._relation_rows(selected, session)
             identities.update(value for row in rows for value in (row[1], row[2]))
+            if len(identities) == len(selected):
+                break
         await self.prepare_evidence_rows(tuple(sorted(identities)), session=session)
         copies: dict[object, PreparedEvidenceCopy] = {}
         bundles: dict[tuple[int, ...], tuple[MemoryEvidenceCreate, ...]] = {}
@@ -387,44 +365,47 @@ class MemoryFactRepository:
                 for identity in sorted(identities)
             },
             copies,
-            tuple(scopes),
+            (selected, rows),
             bundles,
             [],
         )
+
+    @staticmethod
+    async def _relation_rows(
+        selected: tuple[int, ...], session: AsyncSession
+    ) -> tuple[tuple[Any, ...], ...]:
+        if not selected:
+            return ()
+        relation = MemoryFactRelationModel
+        rows = await session.execute(
+            select(
+                relation.id,
+                relation.source_fact_id,
+                relation.target_fact_id,
+                relation.relation_type,
+            )
+            .where(
+                or_(
+                    relation.source_fact_id.in_(selected),
+                    relation.target_fact_id.in_(selected),
+                )
+            )
+            .order_by(relation.id)
+        )
+        return tuple(tuple(row) for row in rows)
 
     async def use_prepared_write(
         self, prepared: PreparedMemoryEvidence, *, session: AsyncSession
     ) -> None:
         """Recheck current members and source qualification without re-rendering evidence."""
-        relation = MemoryFactRelationModel
         for target, owners in prepared.targets:
             if await resolve_fact_canonical_owners(session, target) != owners:
                 raise MemoryPartitionResolutionError("memory_target_changed")
-        for selected, original in prepared.relation_scopes:
-            current = (
-                tuple(
-                    tuple(row)
-                    for row in await session.execute(
-                        select(
-                            relation.id,
-                            relation.source_fact_id,
-                            relation.target_fact_id,
-                            relation.relation_type,
-                        )
-                        .where(
-                            or_(
-                                relation.source_fact_id.in_(selected),
-                                relation.target_fact_id.in_(selected),
-                            )
-                        )
-                        .order_by(relation.id)
-                    )
-                )
-                if selected
-                else ()
-            )
-            if current != original:
-                raise MemoryPartitionResolutionError("memory_relationships_changed")
+        # Every hop keeps the preceding endpoints. Rechecking all edges of the
+        # last scope catches changes to the first hop as well as the second.
+        selected, original = prepared.relation_scope
+        if await self._relation_rows(selected, session) != original:
+            raise MemoryPartitionResolutionError("memory_relationships_changed")
         expected = tuple(item for rows in prepared.rows.values() for item in rows)
         actual_ids = (
             set(

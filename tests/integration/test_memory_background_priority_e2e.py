@@ -56,6 +56,7 @@ from tests.support.memory_resident_scene import ResidentScene, build_dream_worke
 
 from yuki.concurrency import ConcurrencyManager
 from yuki.domain.messages import ChatMessage, ChatRequest
+from yuki.execution_trace.recorder import TraceRecorder
 from yuki.memory.self_reflection.repository import SelfReflectionRepository
 from yuki.memory.self_reflection.service import SelfReflectionService
 from yuki.memory.self_reflection.worker import SelfReflectionWorker
@@ -73,6 +74,7 @@ from yuki.model_runtime.pool import ModelClientPool, create_model_provider
 from yuki.model_runtime.profiles import ModelProfileCatalog
 from yuki.model_runtime.repository import ModelInvocationRepository
 from yuki.model_runtime.routes import ModelRouter
+from yuki.persistence.diagnostic_writer import DiagnosticWriter
 from yuki.persistence.models import MemorySelfReflectionRunModel
 
 ARTIFACT = (
@@ -202,7 +204,9 @@ def _reply(kind: str, payload: dict[str, Any]) -> str:
     return '{"actions": []}'
 
 
-def _executor(database, upstream: _Upstream, *, quiet: float = 0.0) -> TaskModelExecutor:
+def _executor(
+    database, upstream: _Upstream, *, quiet: float = 0.0, writer: DiagnosticWriter | None = None
+) -> TaskModelExecutor:
     client = httpx.AsyncClient(
         base_url="http://upstream.test/v1", transport=httpx.MockTransport(upstream.handle)
     )
@@ -236,7 +240,8 @@ def _executor(database, upstream: _Upstream, *, quiet: float = 0.0) -> TaskModel
                 for profile in profiles.values()
             },
         ),
-        invocations=ModelInvocationRepository(database),
+        invocations=ModelInvocationRepository(database, writer=writer),
+        traces=TraceRecorder(database, writer=writer) if writer else None,
         max_concurrency=CONCURRENCY,
         self_reflection_quiet_seconds=quiet,
     )

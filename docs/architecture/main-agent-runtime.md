@@ -482,8 +482,10 @@ Journal 保留 dispatched、response、paired 的独立持久边界。Host 首�
 和[多轮检查点对照](../../tests/integration/test_work_response_checkpoint_e2e.py)。
 
 在原协议锁内核验文件，使用同一读快照准备旧 journal、待接入媒体与本 Work 已持有的协议引用。
-发布时仍核原租约、来源和代次。保存只批量插入缺少的对象与 blob，
-按引用差额增删当前 Work 的 refs：manifest 的 `held` 列出它读取的协议对象（transcript 项、
+发布时仍核原租约、来源和代次。保存只批量插入缺少的对象与 blob。
+协议对象在 writer 插入时取得发布时间，按实际新增字节计量。同批复用的旧对象单独刷新时间并撤销
+旧删除标记。已无权保留引用的工作只登记新对象供 GC 回收。当前 Work 的 refs 按引用差额增删。
+manifest 的 `held` 列出它读取的协议对象（transcript 项、
 continuation、pending、metadata、模型观察；压缩未完成时另含压缩前链所持对象），上一版持有而
 新版不再持有的对象释放引用，GC 宽限期后回收，占用随当前链而非唤醒次数累计（#766）。媒体 blob、
 效果回执对象、pending/staged 输入媒体及离线割接保留的旧 journal 所读对象不按差额释放，保留到 Work
@@ -856,6 +858,11 @@ work_id 或 usage 不授予恢复、控制或预算权。查询不重计旧累�
 | `{"question_event_id": id}` | 被问的人对该已送达问题的答复，消息、插件通知或本人日程开的工作都可以等。id 是出站内部事件号，按[答复回执](../../src/yuki/runtime/work_replies.py)定位原 Work，见[问了谁就等谁](#问了谁就等谁) |
 | `{"seconds": n}` 或 `{"at": 带时区时间}` | 有限秒数或带时区的绝对时刻 |
 | `{"plugin_event": {plugin_id, event_type, source?}}` | 获准插件在同一会话发布的匹配事件 |
+
+[待处理输入判定](../../src/yuki/runtime/work_repository.py)只复用 SQL 表达式结构。
+每次执行仍从当前事务读取等待、回答和子项归属。仅完成时额外核对未读子项交回的结果。
+同一工作先后收到回答、插话和子项结果时，先前查询不能替后续决定认领输入。
+见[输入与检查点复验](../../tests/integration/test_runtime_checkpoint_reuse_e2e.py)。
 
 #### 直接请求唤醒观察者
 

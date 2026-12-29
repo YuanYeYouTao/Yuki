@@ -5,7 +5,15 @@ from datetime import UTC, datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.identity.credentials import DeviceCredentials, DevicePrincipal
+from yuki.identity.person_identity import current_person_ids
+from yuki.persistence.commit_hints import mark_change
 from yuki.persistence.database import Database
+
+
+async def notify_people(session: AsyncSession, area: str, *people: str) -> None:
+    """A grant or operation keeps its original actors. Notify their current devices."""
+    for person in (await current_person_ids(session, people)).values():
+        mark_change(session, area, person=person)
 
 
 class ConnectorIdentityService:

@@ -25,6 +25,7 @@ from yuki.execution_trace.recorder import TraceRecorder
 from yuki.identity.authority import person_is_superuser
 from yuki.identity.db_models import IdentityBindingModel
 from yuki.identity.person_identity import person_family_condition
+from yuki.persistence.commit_hints import AGENT_PROGRESS
 from yuki.persistence.event_view import event_view
 from yuki.persistence.repositories import EventLedgerRepository
 from yuki.runtime.work_schema_v1 import effects, work
@@ -442,12 +443,17 @@ class ClientViews:
                 if changed:
                     yield frame("receipts", {"areas": changed})
                 unchanged = current == previous
-                if None in refresh and unchanged:
+                progress = AGENT_PROGRESS in refresh
+                if progress:
+                    # Older SDKs ignore non-empty areas, but need child Work changes.
+                    refresh.remove(AGENT_PROGRESS)
+                    yield frame("refresh", {} if refresh else {"scope": AGENT_PROGRESS})
+                elif None in refresh and unchanged:
                     # Unscoped writes can also affect management and historical works.
                     yield frame("refresh", {})
-                elif unchanged or "me" in refresh:
-                    # Old clients use refresh for the catalog. Modern clients already
-                    # received the directory scopes above, including mixed batches.
+                if "me" in refresh or (unchanged and not progress and None not in refresh):
+                    # An open link-code list needs its own invalidation even alongside
+                    # a generic refresh. Receipts already cover directory updates.
                     if specific := sorted(area for area in refresh if area is not None):
                         yield frame("refresh", {"areas": specific})
                 if current.get("computer_revision") != previous.get("computer_revision"):
@@ -470,6 +476,7 @@ class ClientViews:
                     yield frame("sync", {**current, "replacement": True})
                 elif (
                     None in refresh
+                    and not progress
                     and not unchanged
                     and current["activity"] != previous["activity"]
                     and current["works"] == previous["works"]

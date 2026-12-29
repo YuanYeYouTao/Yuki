@@ -44,9 +44,11 @@ from yuki.domain.messages import ChatMessage
 from yuki.execution_trace.recorder import TraceRecorder
 from yuki.llm import chatgpt_plan
 from yuki.persistence.diagnostic_writer import DiagnosticWriter
+from yuki.runtime.protocol_schema import objects
 from yuki.runtime.protocol_store import ProtocolStore
 from yuki.runtime.work_budget_schema import budgets
 from yuki.runtime.work_journal import decode_transcript
+from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import journal, work
 from yuki.services.turn_execution import _PrimaryDispatch
 
@@ -67,6 +69,22 @@ class Sample:
         self.engine = database.engine.sync_engine
         for kind in ("read_session", "immediate_session"):
             monkeypatch.setattr(database, kind, self.watch_sessions(getattr(database, kind)))
+        predicate = WorkRepository._business_input_clause
+        classify = ProtocolStore.cacheable_record
+
+        def checked(**options):
+            start = time.perf_counter()
+            result = predicate(**options)
+            self.counts["predicate_us"] += round((time.perf_counter() - start) * 1e6)
+            self.counts["predicate_requests"] += 1
+            return result
+
+        def classified(record):
+            self.counts["record_classifications"] += 1
+            return classify(record)
+
+        monkeypatch.setattr(WorkRepository, "_business_input_clause", staticmethod(checked))
+        monkeypatch.setattr(ProtocolStore, "cacheable_record", staticmethod(classified))
         timing = database._record_timing
         put = ProtocolStore.put
         verify = ProtocolStore._verify
@@ -155,6 +173,8 @@ class Sample:
         self.counts["sql"] += 1
         if statement == "BEGIN IMMEDIATE":
             self.counts["begin_us"] += round((time.perf_counter() - self.begin) * 1e6)
+        if context.isupdate and context.compiled.statement.table is objects:
+            self.counts["object_updates"] += 1
         if context.isinsert and context.compiled.statement.table.name == journal.name:
             self.mark(context.compiled_parameters[0]["phase"])
 
