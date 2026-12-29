@@ -243,6 +243,7 @@ async def test_handshake_refusals_park_but_server_failures_let_connector_reconne
 async def test_empty_device_transport_changes_wake_existing_hint_without_work(bridge, monkeypatch):
     hints = bridge.database.commit_hints
     queue = hints.subscribe()
+    areas = hints.follow_receipts(queue, set(), {bridge.actor})
     attach_entered, attach_release = asyncio.Event(), asyncio.Event()
     original_attach = bridge.service.connections.attach
 
@@ -266,13 +267,17 @@ async def test_empty_device_transport_changes_wake_existing_hint_without_work(br
                 queue.get_nowait()
             offline = (await bridge.http.get("/agents/v1/devices", headers=bridge.headers)).json()
             assert offline["devices"][0]["online"] is False
+            areas.clear()
             attach_release.set()
             assert await asyncio.wait_for(queue.get(), 5) is True
+            assert areas == {"agent-shares", "computer-access"}
+            areas.clear()
             await socket.send(json.dumps({"type": "ping"}))
             assert json.loads(await socket.recv())["type"] == "pong"
             online = (await bridge.http.get("/agents/v1/devices", headers=bridge.headers)).json()
             assert online["devices"][0]["online"] is True
         assert await asyncio.wait_for(queue.get(), 5) is True
+        assert areas == {"agent-shares", "computer-access"}
         offline = (await bridge.http.get("/agents/v1/devices", headers=bridge.headers)).json()
         assert offline["devices"][0]["online"] is False
         assert (await bridge.http.get("/agents/v1/operations", headers=bridge.headers)).json() == {

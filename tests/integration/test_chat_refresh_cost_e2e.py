@@ -191,17 +191,18 @@ async def test_personal_wakeups_and_private_writes(app_env, database, monkeypatc
             kind, payload = decode(await anext(stream))
             assert kind == "receipts"
             assert set(payload["areas"]) == {"agent-shares", "computer-access"}
+            assert decode(await anext(stream)) == ("refresh", {"areas": ["catalog"]})
             kind, payload = decode(await anext(stream))
             assert kind == "work" and payload["work_id"] == current.row["id"]
             observed = asyncio.Event()
-            sync = views.sync
+            activities = views._activities
 
-            async def observe(actor):
-                snapshot = await sync(actor)
+            async def observe(session, identities):
+                snapshot = await activities(session, identities)
                 observed.set()
                 return snapshot
 
-            monkeypatch.setattr(views, "sync", observe)
+            monkeypatch.setattr(views, "_activities", observe)
             hints.publish_activity(principal.conversation_id)
             read = asyncio.create_task(anext(stream))
             await observed.wait()

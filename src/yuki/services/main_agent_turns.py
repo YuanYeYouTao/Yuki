@@ -242,6 +242,7 @@ class MainAgentTurnService:
                     async def publish(writer: AsyncSession) -> None:
                         nonlocal snapshot
                         snapshot = await publication(writer)
+                        notify_only(writer, repository.database.commit_hints.internal_commit)
 
                     def stage() -> None:
                         if guard is not None and selected_guard is not None:
@@ -274,9 +275,6 @@ class MainAgentTurnService:
                         stage()
                         try:
                             async with repository.database.immediate_session() as writer:
-                                notify_only(
-                                    writer, repository.database.commit_hints.internal_commit
-                                )
                                 await publish(writer)
                         except BaseException:
                             rollback()
@@ -442,6 +440,10 @@ class MainAgentTurnService:
                     async def publish(session: AsyncSession) -> None:
                         nonlocal snapshot
                         snapshot = await projection_publication(session)
+                        if not (business_inputs and inputs):
+                            # This boundary publishes only prompt material alongside
+                            # a private dispatch checkpoint, never a public input.
+                            notify_only(session, repository.database.commit_hints.internal_commit)
                         committed_inputs.clear()
                         if business_inputs:
                             assert ordinary_activation is not None or not inputs

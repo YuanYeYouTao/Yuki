@@ -25,6 +25,10 @@ class Outbox:
                 "CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, path TEXT NOT NULL, "
                 "body TEXT NOT NULL, state TEXT NOT NULL, result TEXT, problem TEXT)"
             )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS requests_unsettled ON requests(state) "
+                "WHERE state IN ('submitted','accepted')"
+            )
             db.commit()
         path.chmod(0o600)
 
@@ -90,6 +94,10 @@ class Outbox:
             ).fetchone()
         if row is None:
             raise KeyError(identity)
+        return self._decode(row)
+
+    @staticmethod
+    def _decode(row: tuple[Any, ...]) -> dict[str, Any]:
         return {
             "request_id": row[0],
             "path": row[1],
@@ -111,12 +119,22 @@ class Outbox:
             )
             db.commit()
 
-    def pending(self) -> list[dict[str, Any]]:
+    def unsettled(self) -> list[str]:
+        """Drafts have never been submitted and require no server reconciliation."""
         with closing(sqlite3.connect(self.path)) as db:
-            ids = [
+            return [
                 row[0]
                 for row in db.execute(
-                    "SELECT id FROM requests WHERE state != 'result' ORDER BY rowid"
+                    "SELECT id FROM requests WHERE state IN ('submitted','accepted') ORDER BY rowid"
                 )
             ]
-        return [self.get(identity) for identity in ids]
+
+    def pending(self) -> list[dict[str, Any]]:
+        with closing(sqlite3.connect(self.path)) as db:
+            return [
+                self._decode(row)
+                for row in db.execute(
+                    "SELECT id,path,body,state,result,problem FROM requests "
+                    "WHERE state != 'result' ORDER BY rowid"
+                )
+            ]

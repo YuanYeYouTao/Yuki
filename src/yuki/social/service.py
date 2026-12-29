@@ -49,11 +49,13 @@ from yuki.identity.person_identity import (
     current_person_id,
     person_enabled_condition,
     person_family_condition,
+    person_root_id,
     same_person_condition,
     same_person_id,
 )
 from yuki.identity.routing import PresenceRouter, ResolvedSend, RouteSendError
 from yuki.llm.base import LLMEmptyResponseError
+from yuki.persistence import commit_hints
 from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.models import ChatEventModel
 from yuki.persistence.repository_helpers import _event_record
@@ -64,6 +66,7 @@ from yuki.persistence.scoped_event_uow import (
 )
 from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.work_moves import DeliveryChoice, MoveChanged, delivery_choice
+from yuki.runtime.work_notifications import delivery_readers, mark_works, work_readers
 from yuki.services.message_splitter import OutboundMessageSplitter
 from yuki.services.renderer import sanitize_model_output
 from yuki.services.turn_coordinator import TurnSupersededError
@@ -1738,6 +1741,18 @@ class SocialService:
                         target_id=str(target.id),
                     )
                     await self._validate_reply_route(session, context, target, route)
+                    readers = []
+                    if (
+                        reservation is not None
+                        and work_control is not None
+                        and work_control.current
+                    ):
+                        readers = await work_readers(session, work_control.current["id"])
+                    recipient = (
+                        await session.scalar(select(person_root_id(str(target.id))))
+                        if local and target.kind == "person"
+                        else None
+                    )
                     if prepared_emoji is not None:
                         illustration = await self.emoji_delivery.admit(
                             prepared=prepared_emoji, session=session
@@ -1765,6 +1780,13 @@ class SocialService:
                                 session=session,
                             )
                         self.router.validate_prepared_connection(route)
+                        if action == "send":
+                            mark_works(session, readers)
+                            commit_hints.mark_change(
+                                session, "delivery", conversation=context.conversation_id
+                            )
+                            if prepared_emoji is None and context.original_part is None:
+                                commit_hints.scope_commit(session)
                         if local:
                             from yuki.social.confirmed_content import content_sources_retained
 
@@ -1793,6 +1815,10 @@ class SocialService:
                                 reply_to_event_id=args.get("reply_to"),
                                 prepared=prepared_append,
                             )
+                            if recipient is not None:
+                                commit_hints.mark_conversation_change(
+                                    session, appended.scope.id, people={recipient}
+                                )
                             settlement = await self.receipts.finish(
                                 receipt.operation_id,
                                 status=OperationStatus.SUCCEEDED,
@@ -2013,6 +2039,12 @@ class SocialService:
                         ),
                         person_id=getattr(context.actor, "person_id", None),
                     )
+                    readers = await delivery_readers(session, operation_id)
+                    recipient = (
+                        await session.scalar(select(person_root_id(str(target.id))))
+                        if target.kind == "person" and content is not None and sources_kept
+                        else None
+                    )
                     if content is not None and sources_kept:
                         appended = await self._append_delivery(
                             session,
@@ -2025,6 +2057,10 @@ class SocialService:
                             reference=reference,
                             reply_to_event_id=reply_to_event_id,
                             prepared=prepared_append,
+                        )
+                    if recipient is not None and appended is not None:
+                        commit_hints.mark_conversation_change(
+                            session, appended.scope.id, people={recipient}
                         )
                     settlement = await self.receipts.finish(
                         operation_id,
@@ -2040,6 +2076,9 @@ class SocialService:
                         if context.original_part is not None
                         else None,
                     )
+                    if action == "send":
+                        mark_works(session, readers)
+                        commit_hints.scope_commit(session)
         except BaseException as exc:
             try:
                 persisted = await self.receipts.get(operation_id)

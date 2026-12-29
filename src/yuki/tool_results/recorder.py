@@ -27,6 +27,7 @@ from yuki.identity.memory_guard import refuse_legacy_live_event
 from yuki.identity.person_identity import person_root_id
 from yuki.memory.partition import MemoryPartitionResolutionError, resolve_memory_partition_for_event
 from yuki.memory.self_origin import resolve_self_origin, self_execution_origin_sql
+from yuki.persistence.commit_hints import notify_only
 from yuki.persistence.database import Database
 from yuki.persistence.models import (
     ChatEventModel,
@@ -345,6 +346,9 @@ class ToolReceiptRepository:
                         return
 
                     raise MemoryPartitionResolutionError("tool_receipt_source_changed")
+                # Only the memory reflector consumes this evidence. The actual Work
+                # step and its public receipt are committed by their own writers.
+                notify_only(session, self._database.commit_hints.internal_commit)
 
     @staticmethod
     def _audit_source_guard(audit_source: tuple[str, int, int]) -> Any:

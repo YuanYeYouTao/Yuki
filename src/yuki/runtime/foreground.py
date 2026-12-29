@@ -14,7 +14,7 @@ import json
 from collections.abc import Collection
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, case, func, or_, select, true, update
+from sqlalchemy import Update, and_, case, func, or_, select, true, update
 from sqlalchemy.sql import ColumnElement
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
@@ -25,6 +25,7 @@ from yuki.conversation.ordinary_admission import (
 )
 from yuki.conversation.ordinary_admission_db_models import OrdinaryTurnAdmissionModel
 from yuki.identity.authority import person_is_superuser
+from yuki.persistence.commit_hints import mark_change
 from yuki.persistence.database import write_failure_committed
 from yuki.persistence.models import ChatEventModel
 from yuki.persistence.repository_helpers import _event_record
@@ -88,6 +89,14 @@ async def is_closed(session: AsyncSession, work_id: str, event_id: int) -> bool:
     return await _is(session, work_id, event_id, "closed")
 
 
+async def _change_disposition(writer: AsyncSession, change: Update) -> bool:
+    # Only a changed original input can invalidate a single-message receipt.
+    entries = set(await writer.scalars(change.returning(inputs.c.conversation_id)))
+    for entry in entries:
+        mark_change(writer, "delivery", conversation=entry)
+    return bool(entries)
+
+
 async def close_seen(session: AsyncSession, work_id: str, event_ids: Collection[int]) -> None:
     """Main ended a round that showed these requests: they are hers, answered or not.
 
@@ -95,7 +104,8 @@ async def close_seen(session: AsyncSession, work_id: str, event_ids: Collection[
     person never received it, so that request stays open.
     """
     if event_ids:
-        await session.execute(
+        await _change_disposition(
+            session,
             update(inputs)
             .where(
                 inputs.c.work_id == work_id,
@@ -104,7 +114,7 @@ async def close_seen(session: AsyncSession, work_id: str, event_ids: Collection[
                 inputs.c.state == "consumed",
                 inputs.c.effect_key.is_(None),
             )
-            .values(disposition="closed")
+            .values(disposition="closed"),
         )
 
 
@@ -135,7 +145,7 @@ async def resolve_event(
                 (inputs.c.state.in_(("pending", "staged")), "cancelled"), else_=inputs.c.state
             )
         )
-    return await session.scalar(change.returning(inputs.c.id)) is not None
+    return await _change_disposition(session, change)
 
 
 async def bind_answer(
@@ -328,14 +338,15 @@ async def settle_answer(writer: AsyncSession, work_id: str, key: str, dispositio
     target = inputs.c.effect_key == key
     if disposition == "answered":
         target = and_(effects.c.effect_key == key, temporary_reply())
-    await writer.execute(
+    await _change_disposition(
+        writer,
         update(inputs)
         .where(
             inputs.c.work_id == work_id,
             inputs.c.disposition == "sending",
             target,
         )
-        .values(disposition=disposition)
+        .values(disposition=disposition),
     )
 
 
@@ -457,10 +468,11 @@ async def _continue(repository: WorkRepository, row: Any) -> None:
             )
     if original is None:
         async with repository.database.immediate_session() as writer:
-            await writer.execute(
+            await _change_disposition(
+                writer,
                 update(inputs)
                 .where(inputs.c.id == row["id"], inputs.c.disposition == "open")
-                .values(disposition="withdrawn", state="cancelled")
+                .values(disposition="withdrawn", state="cancelled"),
             )
         return
     encoded = source.encode()

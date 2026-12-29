@@ -22,6 +22,7 @@ from yuki.domain.messages import ChatMessage, ChatTool, ToolCall
 from yuki.execution_trace.phases import turn_detail
 from yuki.identity.authority import person_is_superuser
 from yuki.identity.person_identity import same_person_condition, same_person_id
+from yuki.persistence import commit_hints
 from yuki.persistence.database import (
     write_failure_committed,
     write_failure_phase,
@@ -38,6 +39,7 @@ from yuki.runtime.subagent_repository import SubagentRepository
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_budget_schema import budgets
 from yuki.runtime.work_management import WorkManagementError, manage_work
+from yuki.runtime.work_notifications import admission_people, mark_works, work_readers
 from yuki.runtime.work_query_schema import user_request_root
 from yuki.runtime.work_repository import WorkConflict, WorkLease, WorkRepository, move_work
 from yuki.runtime.work_schema_v1 import effects, inputs, work
@@ -2101,6 +2103,9 @@ class WorkControl:
         from yuki.runtime.work_budget import charge, limit
 
         identity = identity or str(uuid4())
+        people = await admission_people(
+            writer, self.lease.conversation_id, self.source.actor_person_id
+        )
         admitted = await self.repository.accept_in_session(
             writer,
             self.lease,
@@ -2123,6 +2128,13 @@ class WorkControl:
         if admitted["id"] == identity and (models is not None or tools is not None):
             # An explicit caller limit is a total for this root and its workers.
             await limit(writer, identity, models=models, tools=tools)
+        commit_hints.mark_work_change(
+            writer,
+            admitted["id"],
+            people=people,
+            conversations={self.lease.conversation_id},
+        )
+        commit_hints.scope_commit(writer)
         return admitted
 
     async def admit_business_segment(
@@ -2310,6 +2322,10 @@ class WorkControl:
                 )
             ):
                 raise ValueError("work_input_withdrawn")
+            people = await admission_people(
+                writer, self.lease.conversation_id, source.actor_person_id
+            )
+            previous = await work_readers(writer, parent)
             queued = await self.repository.accept_in_session(
                 writer,
                 self.lease,
@@ -2325,6 +2341,11 @@ class WorkControl:
                     writer, parent, call_key, "assignment:" + queued["id"]
                 )
             await resolve_event(writer, parent, event_id, "transferred", effect_key=call_key)
+            mark_works(writer, previous)
+            commit_hints.mark_work_change(
+                writer, queued["id"], people=people, conversations={self.lease.conversation_id}
+            )
+            commit_hints.scope_commit(writer)
         self.handoff_work_id = queued["id"]
         return {
             "id": queued["id"],

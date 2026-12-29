@@ -35,7 +35,7 @@ async def changed(service, condition):
 
 
 @pytest.mark.parametrize("revocation", ["person", "device"])
-@pytest.mark.parametrize("observation", ["live", "cold", "overflow"])
+@pytest.mark.parametrize("observation", ["live", "cold", "burst"])
 async def test_real_revocation_returns_same_release_key_once_and_keeps_watch_alive(
     app_env, database, tmp_path, revocation, observation, monkeypatch
 ):
@@ -75,7 +75,7 @@ async def test_real_revocation_returns_same_release_key_once_and_keeps_watch_ali
                 lambda: (service.snapshot or {}).get("control", {}).get("lease_id") == lease,
             )
         hints = database.commit_hints
-        if observation == "overflow":
+        if observation == "burst":
             # First observe the real authorized lease. This also waits until the
             # authority watcher has finished its prior reads and waits for hints.
             observed = asyncio.Event()
@@ -100,20 +100,18 @@ async def test_real_revocation_returns_same_release_key_once_and_keeps_watch_ali
             else:
                 await app_env.identity.revoke(principal, principal.device_id, str(uuid4()))
 
-        if observation == "overflow":
-            # Lose only this domain action's disposable notifications; its real
-            # identity/role SQL and durable receipts still commit normally.
-            with monkeypatch.context() as patch:
-                patch.setattr(hints, "publish", lambda: None)
-                await revoke()
-            assert manager.computer.control()["holder"] == "human"
-            queue = next(iter(hints.subscribers))
-            for _ in range(queue.maxsize + 1):
+        if observation == "burst":
+            # Exceed the old subscriber queue capacity while the lease is still valid.
+            # Only after the observer has handled the burst do we revoke the device.
+            observed.clear()
+            ordinary = hints.subscribe()
+            for _ in range(ordinary.maxsize + 1):
                 hints.publish()
-            await asyncio.wait_for(service._tasks[1], 10)
-            assert not service._streams
-        else:
-            await revoke()
+            hints.unsubscribe(ordinary)
+            await asyncio.wait_for(observed.wait(), 10)
+            assert not service._tasks[1].done()
+            assert manager.computer.control()["holder"] == "human"
+        await revoke()
         if observation == "cold":
             assert not service._tasks and not service._streams
             await service.start()
@@ -136,10 +134,7 @@ async def test_real_revocation_returns_same_release_key_once_and_keeps_watch_ali
         original = manager.computer.request_get(key)
         assert original["control"] == {"holder": "none"}
         assert original["by"] == "system"
-        if observation == "overflow":
-            assert not service._tasks[0].done() and service._tasks[1].done()
-        else:
-            assert all(not task.done() for task in service._tasks)
+        assert all(not task.done() for task in service._tasks)
     finally:
         await service.close()
         server.close()

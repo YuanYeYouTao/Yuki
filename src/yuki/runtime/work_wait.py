@@ -40,6 +40,7 @@ from yuki.identity.person_identity import (
     same_person_condition,
     same_person_id,
 )
+from yuki.persistence.commit_hints import scope_commit
 from yuki.persistence.models import ChatEventModel
 from yuki.plugin_host.db_models import PluginBackgroundTargetGrantModel
 from yuki.plugin_host.notification_entry import (
@@ -48,6 +49,7 @@ from yuki.plugin_host.notification_entry import (
     require_publication_entry,
 )
 from yuki.plugin_host.ownership import PluginOwnershipError
+from yuki.runtime.work_notifications import mark_card, work_access_rows
 from yuki.runtime.work_repository import (
     TERMINAL,
     WorkConflict,
@@ -277,36 +279,31 @@ class WorkWaitRepository:
         async with self.repository.database.immediate_session() as session:
             await self.repository._assert_lease(session, lease)
             row = (
-                (
-                    await session.execute(
-                        select(
-                            work.c.id,
-                            work.c.generation,
-                            work.c.state,
-                            func.json_extract(
-                                work.c.checkpoint_json, "$.accepted_control.wait_id"
-                            ).label("accepted_wait"),
-                            func.coalesce(
-                                func.json_extract(work.c.source_json, "$.principal_kind"), "person"
-                            ).label("source_kind"),
-                            func.json_extract(work.c.source_json, "$.actor_person_id").label(
-                                "source_person_id"
-                            ),
-                        ).where(
-                            work.c.id == work_id,
-                            work.c.conversation_id == lease.conversation_id,
-                            work.c.generation == lease.generation,
-                            work.c.state.not_in(("completed", "failed", "cancelled")),
-                        )
+                await session.execute(
+                    work_access_rows()
+                    .add_columns(
+                        func.json_extract(
+                            work.c.checkpoint_json, "$.accepted_control.wait_id"
+                        ).label("accepted_wait"),
+                        func.coalesce(
+                            func.json_extract(work.c.source_json, "$.principal_kind"), "person"
+                        ).label("source_kind"),
+                        func.json_extract(work.c.source_json, "$.actor_person_id").label(
+                            "source_person_id"
+                        ),
+                    )
+                    .where(
+                        work.c.id == work_id,
+                        work.c.conversation_id == lease.conversation_id,
+                        work.c.generation == lease.generation,
+                        work.c.state.not_in(("completed", "failed", "cancelled")),
                     )
                 )
-                .mappings()
-                .first()
-            )
+            ).first()
             if row is None:
                 raise WorkConflict("wait_work_source_changed")
             original_kind, original_principal = wait_principal(
-                row["source_kind"], row["source_person_id"]
+                row.source_kind, row.source_person_id
             )
             if principal_kind != original_kind or (
                 principal_id != original_principal
@@ -329,7 +326,7 @@ class WorkWaitRepository:
                     raise WorkConflict("wait_call_conflict")
                 if existing["status"] != "active" and not (
                     existing["status"] in {"delivered", "expired"}
-                    and existing["id"] == row["accepted_wait"]
+                    and existing["id"] == row.accepted_wait
                 ):
                     raise WorkConflict("wait_already_resolved")
                 return dict(existing)
@@ -433,12 +430,14 @@ class WorkWaitRepository:
                 )
             # Only wake-class facts (requests, terminal, lost executor) that arrived
             # before this wait are signalled again; progress never was an input.
-            pending_runs = await session.scalars(
-                select(func.json_extract(inputs.c.payload_json, "$.external_run_id")).where(
-                    inputs.c.work_id == work_id,
-                    inputs.c.state == "pending",
-                    func.json_extract(inputs.c.payload_json, "$.external_run_id").is_not(None),
-                    func.json_extract(inputs.c.payload_json, "$.wake") == 1,
+            pending_runs = list(
+                await session.scalars(
+                    select(func.json_extract(inputs.c.payload_json, "$.external_run_id")).where(
+                        inputs.c.work_id == work_id,
+                        inputs.c.state == "pending",
+                        func.json_extract(inputs.c.payload_json, "$.external_run_id").is_not(None),
+                        func.json_extract(inputs.c.payload_json, "$.wake") == 1,
+                    )
                 )
             )
             binding = {
@@ -459,6 +458,13 @@ class WorkWaitRepository:
                 )
             if answered:
                 await self._advance(session, binding, normalized, now)
+            mark_card(
+                session,
+                row,
+                delivery=bool(questions or pending_runs),
+                details_only=not (answered or pending_runs),
+            )
+            scope_commit(session)
             return {
                 "id": identity,
                 "work_id": work_id,

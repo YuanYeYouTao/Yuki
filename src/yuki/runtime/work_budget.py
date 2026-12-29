@@ -28,11 +28,15 @@ async def limit(
 
 
 async def charge(session: AsyncSession, identity: str, *, models: int, tools: int) -> None:
+    await charge_root(session, await budget_root_id(session, identity), models=models, tools=tools)
+
+
+async def charge_root(session: AsyncSession, root: str, *, models: int, tools: int) -> None:
+    """The root was resolved in this same writer, including for a child activation."""
     if models < 0 or tools < 0:
         raise ValueError("invalid_work_budget_charge")
     if not models and not tools:
         return
-    root = await budget_root_id(session, identity)
     # An old Work without a budget starts at its existing counts. For an
     # established tree, charge only the shared counters under the original limits.
     accepted = await session.scalar(

@@ -52,6 +52,7 @@ from yuki.identity.receipt_compat import (
     transport_receipt,
 )
 from yuki.identity.routing import PresenceRouter
+from yuki.persistence.commit_hints import notify_only
 from yuki.persistence.database import Database, write_failure_committed, write_failure_phase
 from yuki.persistence.models import ChatEventModel
 from yuki.persistence.repository_helpers import _event_record
@@ -538,6 +539,14 @@ class CanonicalIngressResolver:
             author_assignment_id=author.assignment_id,
             allow_write=allow_write,
         )
+        if (
+            allow_write
+            and presence.platform in LOCAL_CLIENT_PLATFORMS
+            and hydrated.conversation_id == overlay.conversation_id
+        ):
+            # The local entry, binding, presence and current owner were already
+            # checked above in this writer. Only its transport alias was missing.
+            notify_only(session, self._database.commit_hints.internal_commit)
         reply_to_yuki, reply_author_kind, reply_event_id = await resolve_canonical_reply(
             session,
             conversation_id=hydrated.conversation_id,

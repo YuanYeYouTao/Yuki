@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from bisect import bisect_left
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing
+from operator import itemgetter
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -43,6 +45,15 @@ def _work_links(home: dict[str, Any]) -> dict[int, dict[str, tuple[int, str | No
         for event in events:
             links.setdefault(event, {})[work["work_id"]] = work["revision"], work.get("admission")
     return links
+
+
+def _contains_event(events: list[dict[str, Any]], ids: set[int]) -> bool:
+    # Personal event pages arrive in increasing internal event order.
+    for identity in ids:
+        i = bisect_left(events, identity, key=itemgetter("event_id"))
+        if i < len(events) and events[i]["event_id"] == identity:
+            return True
+    return False
 
 
 class PersonalClient:
@@ -404,7 +415,11 @@ class PersonalClient:
             else {}
         )
         old_links, links = _work_links(self.snapshot), _work_links(home)
-        links_changed = old_links != links
+        changed = {
+            identity
+            for identity in old_links.keys() | links.keys()
+            if old_links.get(identity) != links.get(identity)
+        }
         collected = {}
         for entry in (home["main"], *home["entries"]):
             identity = entry["conversation_id"]
@@ -413,20 +428,17 @@ class PersonalClient:
                 original[key] == entry[key]
                 for key in ("binding_id", "status", "generation", "revision")
             )
-            cached = self.events.get(identity, ())
-            if unchanged and links_changed:
-                unchanged = all(
-                    old_links.get(event["event_id"]) == links.get(event["event_id"])
-                    for event in cached
-                )
-            rows = list(cached) if unchanged else []
+            cached = self.events.get(identity, [])
+            if unchanged and changed:
+                unchanged = not _contains_event(cached, changed)
             if (
                 unchanged
                 and original is not None
                 and original["latest_event_id"] == entry["latest_event_id"]
             ):
-                collected[identity] = rows
+                collected[identity] = cached
                 continue
+            rows = list(cached) if unchanged else []
             after = rows[-1]["event_id"] if rows else 0
             version = entry["generation"], entry["revision"]
             while True:
@@ -446,17 +458,14 @@ class PersonalClient:
                 after = page["next_after"]
             collected[identity] = rows
         self.events, self.snapshot = collected, home
-        for row in self.outbox.pending():
-            if row["state"] in {"submitted", "accepted"}:
-                try:
-                    await self.resolve(row["request_id"])
-                except ClientProblem as exc:
-                    if exc.code == "unauthenticated":
-                        raise
-                    original = self.outbox.get(row["request_id"])
-                    self.outbox.update(
-                        row["request_id"], original["state"], original["result"], exc.code
-                    )
+        for request_id in self.outbox.unsettled():
+            try:
+                await self.resolve(request_id)
+            except ClientProblem as exc:
+                if exc.code == "unauthenticated":
+                    raise
+                original = self.outbox.get(request_id)
+                self.outbox.update(request_id, original["state"], original["result"], exc.code)
         return home
 
     async def watch(
@@ -479,7 +488,10 @@ class PersonalClient:
                     or (event == "work" and data["work_id"] in linked)
                 ):
                     original = await self.receipt(event_id)
-                    linked = {item["work_id"] for item in original.get("works") or []}
+                    works = original.get("works")
+                    if works is None and original.get("work"):
+                        works = [original["work"]]
+                    linked = {item["work_id"] for item in works or ()}
                     yield original
 
     async def _hints(self, reconnect_delay: float) -> AsyncGenerator[tuple[str, dict[str, Any]]]:

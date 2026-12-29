@@ -53,12 +53,14 @@ from yuki.identity.db_models import IdentityBindingModel, PresenceModel, SpaceBi
 from yuki.identity.ingress import IngressPreAdmit
 from yuki.identity.person_identity import person_family_condition, same_person_id
 from yuki.identity.person_state import ObservationChanged
+from yuki.persistence.commit_hints import mark_change, scope_commit
 from yuki.persistence.database import write_failure_committed
 from yuki.persistence.history_search import prepare_terms
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.subagent_schema import children as executor_records
 from yuki.runtime.work_budget_schema import budgets
 from yuki.runtime.work_management import WorkManagementError, manage_work
+from yuki.runtime.work_notifications import mark_works, work_readers
 from yuki.runtime.work_queries import request_texts
 from yuki.runtime.work_query_schema import work_statuses
 from yuki.runtime.work_recovery_schema import deliveries
@@ -1066,6 +1068,7 @@ class ClientWorks:
                         }
                         if waiting and input_lease is None:
                             return None
+                        readers = await work_readers(writer, identity, parents=True)
                         appended = await request_gateway.processor._canonical_uow.append_inbound(
                             source.message,
                             source,
@@ -1109,6 +1112,11 @@ class ClientWorks:
                             result,
                             resource=str(appended.event.id),
                         )
+                        mark_works(writer, readers, delivery=True)
+                        mark_change(
+                            writer, "delivery", conversation=current_principal.conversation_id
+                        )
+                        scope_commit(writer)
                         return {**result, "replay": False}
 
                 async with self.database.immediate_session() as writer:
