@@ -87,6 +87,10 @@ class CommitHints:
                 pending.update(_DIRECTORY)
         self.publish()
 
+    def internal_commit(self) -> None:
+        """Lease and accounting writes advance maintenance without changing personal views."""
+        self.generation += 1
+
     def publish(self) -> None:
         self.generation += 1
         for queue in tuple(self.subscribers):

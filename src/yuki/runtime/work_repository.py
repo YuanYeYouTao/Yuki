@@ -311,7 +311,9 @@ class WorkRepository:
         ):
             return None
 
-        async with self.database.immediate_session() as session:
+        async with self.database.immediate_session(
+            notify=self.database.commit_hints.internal_commit
+        ) as session:
             now = (func.julianday("now") - 2440587.5) * 86400
             candidate = insert(scope).from_select(
                 ("conversation_id", "generation", "owner", "lease_until", "fence"),
@@ -364,7 +366,9 @@ class WorkRepository:
             raise ValueError("invalid_work_lease_duration")
         if not await self.valid(lease):
             return False
-        async with self.database.immediate_session() as session:
+        async with self.database.immediate_session(
+            notify=self.database.commit_hints.internal_commit
+        ) as session:
             return (
                 await session.execute(
                     update(self._lease_table(lease))
@@ -388,7 +392,9 @@ class WorkRepository:
         # A live lease still uses the full fence at SQL execution after waiting.
         if not await self.valid(lease):
             return
-        async with self.database.immediate_session() as session:
+        async with self.database.immediate_session(
+            notify=self.database.commit_hints.internal_commit
+        ) as session:
             await session.execute(
                 update(self._lease_table(lease))
                 .where(self._fence(lease))

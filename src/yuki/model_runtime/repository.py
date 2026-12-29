@@ -171,7 +171,9 @@ class ModelInvocationRepository:
             return None
         async with self._database.read_session() as session:
             await stamp_conversation_correlation(session, row, canonical_conversation_id)
-        async with self._database.immediate_session() as session:
+        async with self._database.immediate_session(
+            notify=self._database.commit_hints.internal_commit
+        ) as session:
             session.add(row)
             await session.flush()
             recorded = self._record(row)
