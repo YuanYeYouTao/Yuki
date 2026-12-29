@@ -25,6 +25,7 @@ from yuki.identity.db_models import (
     SpaceBindingModel,
 )
 from yuki.identity.person_identity import person_enabled_condition, person_root_id
+from yuki.persistence.commit_hints import notify_only
 from yuki.persistence.database import Database
 from yuki.persistence.models import ChatEventModel
 from yuki.persistence.repository_helpers import _event_record
@@ -461,7 +462,11 @@ class OrdinaryAdmissionRepository:
         interrupted_request: str | None = None,
     ) -> bool:
         if session is None:
+            # A standalone ordinary admission leaves the visible event intact.
+            # Work input disposition and coupled writes keep their own notifications.
             async with self.database.immediate_session() as owned:
+                if work_id is None and input_id is None:
+                    notify_only(owned, self.database.commit_hints.internal_commit)
                 return await self.commit(
                     prepared,
                     session=owned,

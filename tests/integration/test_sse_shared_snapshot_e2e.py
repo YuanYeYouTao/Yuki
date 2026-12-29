@@ -403,7 +403,7 @@ async def test_link_code_refresh_over_http_does_not_scale_reads_with_streams(
             statements.clear()
             (await client.post("link-codes")).raise_for_status()
             received = await asyncio.gather(*(next_frame(reader) for reader in readers))
-            assert received == [("refresh", {})] * size
+            assert received == [("refresh", {"areas": ["me"]})] * size
             phases.append({"streams": size, "syncs": len(calls), "sql": len(statements)})
         (await client.delete("devices/" + device["device_id"])).raise_for_status()
         assert await asyncio.gather(*(anext(reader, None) for reader in readers)) == [None] * size
@@ -578,3 +578,37 @@ async def test_plain_stream_and_sdk_watch_follow_active_work_change_and_end(
     assert observed["change_frame"] == ["work", changing.row["revision"] + 1]
     assert observed["end_frame"] in {"sync", "work"}
     assert not database.commit_hints.subscribers
+
+
+async def test_sdk_refreshes_associations_without_a_message_edit(app_env, database, tmp_path):
+    """C13: a stable event cursor cannot certify that its work is unchanged."""
+    device, _ = await owner(app_env, database)
+    current = await seeded(app_env, database)
+    identity = current.row["id"]
+    revisions = []
+    async with live(app_env.app) as url:
+        sdk = PersonalClient(url, device["token"], Outbox(tmp_path / "associations.sqlite"))
+        watch = sdk.watch()
+        try:
+            # "failed" changes only a terminal record outside the root snapshot.
+            for state in (None, "completed", "failed", "queued"):
+                if state:
+                    async with database.immediate_session() as writer:
+                        await writer.execute(
+                            update(work)
+                            .where(work.c.id == identity)
+                            .values(state=state, revision=work.c.revision + 1)
+                        )
+                snapshot = await asyncio.wait_for(anext(watch), 10)
+                row = next(item for item in snapshot["works"] if item["work_id"] == identity)
+                message = next(
+                    item
+                    for item in sdk.events[current.event.canonical_conversation_id]
+                    if item["event_id"] == current.event.id
+                )
+                revisions.append([row["revision"], message["work_card_revisions"][identity]])
+        finally:
+            await watch.aclose()
+            await sdk.close()
+    artifact("sdk_associations", {"revisions": revisions})
+    assert all(home == page for home, page in revisions)

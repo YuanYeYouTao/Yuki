@@ -59,7 +59,14 @@ def _serve():
         principal = ClientPrincipal("test-device", *("test",) * 6)
         identity = SimpleNamespace(database=db, authenticate=AsyncMock(return_value=principal))
         views = ClientViews(identity, None)
-        views.sync = AsyncMock(return_value={"conversations": [], "works": [], "activity": []})
+        views.sync = AsyncMock(
+            return_value={
+                "person_id": principal.person_id,
+                "conversations": [],
+                "works": [],
+                "activity": [],
+            }
+        )
         app = ApplicationContainer.__new__(ApplicationContainer)
         app.database = db
         app.external_agents = ExternalAgentService(db, SandboxTaskRepository(db))

@@ -244,7 +244,22 @@ class Event(PublicProjection):
     work_card_revisions: dict[str, int] = Field(default_factory=dict)
 
 
+class EventWorkCard(BaseModel):
+    work_id: str
+    root_id: str
+    state: str
+    revision: int
+    goal: str
+    updated_at: float
+    source: WorkSource
+    wait: WorkWait | None
+    delegation_state: str | None
+    question: str | None
+    artifacts: list[Artifact]
+
+
 class Events(PublicProjection):
+    work_cards: dict[str, EventWorkCard] = Field(default_factory=dict)
     generation: int
     revision: int
     items: list[Event]

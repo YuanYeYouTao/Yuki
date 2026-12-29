@@ -19,7 +19,7 @@ from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.gateway.social import TransportEffectError, TransportReceipt
 from yuki.identity.db_models import CanonicalPersonModel, CanonicalSpaceModel
 from yuki.identity.person_identity import same_person_id
-from yuki.persistence.commit_hints import mark_change
+from yuki.persistence.commit_hints import mark_change, notify_only
 from yuki.persistence.database import Database
 from yuki.persistence.models import ChatEventModel
 from yuki.persistence.unit_of_work import optional_session
@@ -358,7 +358,14 @@ class SocialOperationRepository:
                         raise SocialError("idempotency_conflict")
                     if work_effect is None:
                         return self._receipt(existing)
+            # A Work effect can change steps too. Only a standalone plan is
+            # confined to the original request's delivery projection.
             async with self.database.immediate_session() as session:
+                if work_effect is None:
+                    notify_only(
+                        session,
+                        lambda: self.database.commit_hints.delivery_changed(source_conversation_id),
+                    )
                 target_row = await session.get(
                     CanonicalPersonModel if target.kind == "person" else CanonicalSpaceModel,
                     str(target.id),
@@ -447,7 +454,14 @@ class SocialOperationRepository:
             part_digests = tuple(
                 payload_hash("send_message", target, part, source_conversation_id) for part in parts
             )
+            # A Work effect can change steps too. Only a standalone plan is
+            # confined to the original request's delivery projection.
             async with self.database.immediate_session() as session:
+                if work_effect is None:
+                    notify_only(
+                        session,
+                        lambda: self.database.commit_hints.delivery_changed(source_conversation_id),
+                    )
                 row = await session.scalar(
                     select(SocialOperationModel).where(
                         SocialOperationModel.source_turn_id == source_turn_id,

@@ -32,6 +32,7 @@ from yuki.model_runtime.usage import (
     ModelUsageSource,
     ModelUsageStats,
 )
+from yuki.persistence.commit_hints import notify_only
 from yuki.persistence.database import Database
 from yuki.persistence.diagnostic_writer import DiagnosticWrite, DiagnosticWriter
 from yuki.runtime.observability import claim_runtime_turn_id
@@ -171,9 +172,8 @@ class ModelInvocationRepository:
             return None
         async with self._database.read_session() as session:
             await stamp_conversation_correlation(session, row, canonical_conversation_id)
-        async with self._database.immediate_session(
-            notify=self._database.commit_hints.internal_commit
-        ) as session:
+        async with self._database.immediate_session() as session:
+            notify_only(session, self._database.commit_hints.internal_commit)
             session.add(row)
             await session.flush()
             recorded = self._record(row)

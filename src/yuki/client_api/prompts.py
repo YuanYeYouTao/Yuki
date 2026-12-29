@@ -19,7 +19,7 @@ from yuki.conversation.canonical_db_models import ControlCommandReceiptModel
 from yuki.conversation.ordinary_admission_db_models import OrdinaryTurnAdmissionModel
 from yuki.gateway.providers.app.ingress import AppGateway
 from yuki.identity.person_identity import same_person_condition, same_person_id
-from yuki.persistence.commit_hints import mark_change
+from yuki.persistence.commit_hints import notify_only
 from yuki.persistence.models import AdminOperationEventModel, ChatEventModel
 from yuki.runtime.activation_bindings import ActiveWorkBindings
 from yuki.runtime.work_management import manage_work
@@ -196,6 +196,12 @@ class ClientPrompts:
                 source_segments = original.segments_json
                 bound = fingerprint("message", principal.conversation_id, message_payload(original))
             async with self.identity.database.immediate_session() as writer:
+                notify_only(
+                    writer,
+                    lambda: self.identity.database.commit_hints.delivery_changed(
+                        principal.conversation_id
+                    ),
+                )
                 event = await writer.get(ChatEventModel, event_id)
                 if (
                     event is None
@@ -223,7 +229,6 @@ class ClientPrompts:
                     "sent_messages": result.sent_messages if result is not None else 0,
                     "error_category": type(error).__name__ if error is not None else None,
                 }
-                mark_change(writer, "delivery", conversation=principal.conversation_id)
                 await self.identity.receipts.record_personal_command(
                     writer,
                     principal_id=principal.device_id,

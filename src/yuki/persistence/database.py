@@ -6,7 +6,7 @@ import asyncio
 import logging
 import sqlite3
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -351,9 +351,7 @@ class Database:
             return False
 
     @asynccontextmanager
-    async def immediate_session(  # noqa: C901, PLR0912
-        self, *, notify: Callable[[], None] | None = None
-    ) -> AsyncIterator[AsyncSession]:
+    async def immediate_session(self) -> AsyncIterator[AsyncSession]:  # noqa: C901, PLR0912
         """Admit one writer before checkout; release only after its actual exit."""
         started = time.monotonic()
         committed = False
@@ -464,10 +462,7 @@ class Database:
         # This is synchronous after owner release: cancellation cannot lose a
         # successful final wakeup, and savepoint release never publishes one.
         if committed and changed:
-            if notify is None:
-                self.commit_hints.committed(session)
-            else:
-                notify()
+            self.commit_hints.committed(session)
         if cancellation is not None:
             cancellation.add_note(f"database_write_phase:{phase}")
             if committed:

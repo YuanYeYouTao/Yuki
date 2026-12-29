@@ -44,6 +44,7 @@ from yuki.conversation.canonical_db_models import (
 )
 from yuki.domain.messages import ChatImage
 from yuki.identity.person_identity import person_root_id
+from yuki.persistence.commit_hints import notify_only
 from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.effect_schema import UNRESOLVED_EFFECT, lifecycle_role_clause
@@ -311,9 +312,8 @@ class WorkRepository:
         ):
             return None
 
-        async with self.database.immediate_session(
-            notify=self.database.commit_hints.internal_commit
-        ) as session:
+        async with self.database.immediate_session() as session:
+            notify_only(session, self.database.commit_hints.internal_commit)
             now = (func.julianday("now") - 2440587.5) * 86400
             candidate = insert(scope).from_select(
                 ("conversation_id", "generation", "owner", "lease_until", "fence"),
@@ -366,9 +366,8 @@ class WorkRepository:
             raise ValueError("invalid_work_lease_duration")
         if not await self.valid(lease):
             return False
-        async with self.database.immediate_session(
-            notify=self.database.commit_hints.internal_commit
-        ) as session:
+        async with self.database.immediate_session() as session:
+            notify_only(session, self.database.commit_hints.internal_commit)
             return (
                 await session.execute(
                     update(self._lease_table(lease))
@@ -392,9 +391,8 @@ class WorkRepository:
         # A live lease still uses the full fence at SQL execution after waiting.
         if not await self.valid(lease):
             return
-        async with self.database.immediate_session(
-            notify=self.database.commit_hints.internal_commit
-        ) as session:
+        async with self.database.immediate_session() as session:
+            notify_only(session, self.database.commit_hints.internal_commit)
             await session.execute(
                 update(self._lease_table(lease))
                 .where(self._fence(lease))

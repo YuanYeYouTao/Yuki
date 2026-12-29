@@ -54,7 +54,7 @@ from yuki.identity.person_identity import (
     same_person_id,
 )
 from yuki.persistence.command_receipts import CommandReceiptRepository
-from yuki.persistence.commit_hints import directory_change
+from yuki.persistence.commit_hints import directory_change, notify_only
 from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.models import AdminOperationEventModel
 
@@ -382,6 +382,9 @@ class ClientIdentityService:
     ) -> dict[str, Any]:
         async with self.database.immediate_session() as session:
             current = await self.require_principal(session, principal)
+            notify_only(
+                session, lambda: self.database.commit_hints.profile_changed(current.person_id)
+            )
             return await self._issue_code(
                 session,
                 person_id=current.request_person_id,
