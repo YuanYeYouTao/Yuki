@@ -29,7 +29,12 @@ def describe(rows, works):
     events = [
         (round((timestamp(e["created_at"]) - start).total_seconds() * 1000, 3), e) for e in rows
     ]
-    first = next((t for t, e in events if t >= 0 and e["confirmed"]), None)
+    deliveries = {}
+    for t, e in events:
+        if t >= 0 and e["confirmed"]:
+            deliveries.setdefault(e["delivered_event_id"], t)
+    first = next(iter(deliveries.values()), None)
+    ended = None
     ends = {}
     requests = []
     dropped = None
@@ -40,6 +45,7 @@ def describe(rows, works):
             continue
         data = json.loads(gzip.decompress(e["metrics"]))["data"]
         if e["kind"] == "turn_end":
+            ended = t
             dropped = data.get("record_failures")
         else:
             transport = data.get("nested_seconds", {}).get("transport")
@@ -76,7 +82,10 @@ def describe(rows, works):
     return dict(
         entry="chat" if incoming else ("activation" if root["activation_id"] else "other"),
         work=works.setdefault(root["work_id"], len(works)) if root["work_id"] else None,
+        deliveries=len(deliveries),
         to_delivery_ms=first,
+        last_delivery_ms=max(deliveries.values()) if deliveries and dropped == 0 else None,
+        turn_end_ms=ended,
         provider_ms=model if complete else None,
         tool_only_ms=round(both - model, 3) if complete else None,
         outside_ms=round(first - both, 3) if complete else None,
@@ -91,7 +100,7 @@ def sample(db, since, limit):
     data = db.execute(
         """
         SELECT t.created_at,t.kind,t.conversation_id,t.turn_id,t.source_event_id,
-               t.work_id,t.activation_id,t.operation_id,
+               t.work_id,t.activation_id,t.operation_id,t.delivered_event_id,
                CASE WHEN t.kind='social_delivery' THEN EXISTS (
                  SELECT 1 FROM chat_events c WHERE c.id=t.delivered_event_id
                    AND c.direction='outbound' AND c.canonical_conversation_id=t.conversation_id
