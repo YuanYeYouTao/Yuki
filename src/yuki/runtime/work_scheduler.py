@@ -10,14 +10,13 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from sqlalchemy import RowMapping, func, or_, select, text
+from sqlalchemy import RowMapping, func, or_, select
 
 from yuki.automation.repository import AutomationRepository
 from yuki.persistence.sqlite_diagnostics import TimingSummary
 from yuki.runtime.execution_receipts import PROCESS_ID
 from yuki.runtime.protocol_store import ProtocolStore
-from yuki.runtime.subagent_schema import children
-from yuki.runtime.work_recovery_schema import recovery
+from yuki.runtime.work_ready import pending_mail, runnable, runnable_roots
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import inputs, scope, work
 from yuki.runtime.work_wait import WorkWaitRepository
@@ -44,6 +43,7 @@ class WorkScheduler:
         self._resume = resume
         # One task per conversation scope; it resumes that scope's selected items in order.
         self._in_flight: dict[str, asyncio.Task[None]] = {}
+        self._selection_ready = asyncio.Event()
         self._selection_cursor: str | None = None
         # A scope that just skipped its oldest runnable root gives it the
         # next slot. Like the cursor, this only affects order, never eligibility.
@@ -92,6 +92,7 @@ class WorkScheduler:
         if self._worker is None:
             self._accepting = True
 
+            await self._waits.repair_revoked_waits()
             await self.repository.repair_abandoned_inputs(PROCESS_ID)
             self._worker = asyncio.create_task(self._loop(), name="runtime-work-scheduler")
 
@@ -190,6 +191,14 @@ class WorkScheduler:
             finally:
                 self._selection_worker = self._wait_worker = None
 
+    def wake_after_yield(self, conversation_id: str) -> None:
+        """Select again after the old lease and its in-flight slot are both free."""
+        current = self._in_flight.get(conversation_id)
+        if current is None:
+            self._selection_ready.set()
+        else:
+            current.add_done_callback(lambda _: self._selection_ready.set())
+
     async def _selection_loop(self) -> None:
         while True:
             try:
@@ -197,7 +206,12 @@ class WorkScheduler:
             except Exception as exc:  # noqa: BLE001
                 self._last_error = type(exc).__name__
                 logger.warning("work_scheduler_failed category=%s", self._last_error)
-            await asyncio.sleep(2)
+            try:
+                async with asyncio.timeout(2):
+                    await self._selection_ready.wait()
+            except TimeoutError:
+                pass
+            self._selection_ready.clear()
 
     async def _wait_loop(self) -> None:
         while True:
@@ -267,38 +281,8 @@ class WorkScheduler:
             return []
         with self._timed("selection"):
             async with self.repository.database.read_session() as session:
-                runnable = text("(runtime_work.state IN ('queued', 'running')) = 1")
                 oldest = func.json_each(json.dumps(tuple(self._oldest_next))).table_valued("value")
-                query = (
-                    select(
-                        work.c.id,
-                        work.c.conversation_id,
-                        work.c.generation,
-                        work.c.source_key,
-                        work.c.source_json,
-                        work.c.goal,
-                        work.c.revision,
-                        work.c.state,
-                    )
-                    .outerjoin(recovery, recovery.c.work_id == work.c.id)
-                    .where(
-                        runnable,
-                        or_(
-                            func.json_extract(work.c.source_json, "$.owner").in_(
-                                ("plugin_invocation", "automation", "plugin_background")
-                            ),
-                            func.json_extract(work.c.source_json, "$.origin").in_(
-                                ("user_message", "autonomous_group", "self_initiative")
-                            ),
-                        ),
-                        work.c.id.not_in(select(children.c.work_id)),
-                        or_(
-                            recovery.c.work_id.is_(None),
-                            recovery.c.not_before <= time.time(),
-                        ),
-                    )
-                    .order_by(work.c.updated, work.c.id)
-                )
+                query = runnable_roots()
                 rows: list[RowMapping] = []
                 cursor = self._selection_cursor
                 for wrap in (False, True) if cursor is not None else (False,):
@@ -337,15 +321,8 @@ class WorkScheduler:
                     # Seek only this scope's pending mailbox, never the input
                     # history. Direct messages outrank signals on a priority turn.
                     ready = (
-                        eligible.join_from(work, inputs, inputs.c.work_id == work.c.id)
-                        .where(
-                            scopes.c.conversation_id.not_in(select(oldest.c.value)),
-                            inputs.c.conversation_id == scopes.c.conversation_id,
-                            inputs.c.state == "pending",
-                            inputs.c.ready.is_(True),
-                            inputs.c.kind.in_(("message", "control", "subagent")),
-                        )
-                        .order_by(None)
+                        pending_mail(eligible, scopes.c.conversation_id)
+                        .where(scopes.c.conversation_id.not_in(select(oldest.c.value)))
                         .order_by((inputs.c.kind == "message").desc(), inputs.c.id)
                         .scalar_subquery()
                     )
@@ -353,7 +330,9 @@ class WorkScheduler:
                         (
                             await session.execute(
                                 select(
-                                    *query.selected_columns, (head != work.c.id).label("advanced")
+                                    *query.selected_columns,
+                                    (head != work.c.id).label("advanced"),
+                                    eligible.offset(1).exists().label("backlog"),
                                 )
                                 .select_from(
                                     scopes.outerjoin(
@@ -399,6 +378,7 @@ class WorkScheduler:
         return started
 
     async def _run_scope(self, conversation_id: str, item: dict[str, Any]) -> None:
+        backlog = item.pop("backlog", False)
         try:
             try:
                 with self._timed("resume"):
@@ -410,5 +390,14 @@ class WorkScheduler:
                 logger.warning("work_resume_failed category=%s", category)
             # Health reflects only this run's own outcome.
             self._last_error = category
+            if not category and backlog:
+                # A lease conflict also returns None. Do not spin on an
+                # unchanged head. Only a real handoff advances the queue.
+                async with self.repository.database.read_session() as reader:
+                    revision = await reader.scalar(
+                        select(work.c.revision).where(work.c.id == item["id"])
+                    )
+                if revision != item["revision"]:
+                    self._selection_ready.set()
         finally:
             self._in_flight.pop(conversation_id, None)

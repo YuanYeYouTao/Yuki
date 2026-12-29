@@ -99,6 +99,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from sqlalchemy import select
 from tests.integration.test_delegation_next_result_e2e import Device
 from tests.integration.test_external_agent_bridge import accepted_work, directory, settled
@@ -677,5 +678,207 @@ async def test_releasing_a_running_round_does_not_bring_back_the_earlier_result(
             "release_completed": ["completed", "completed"],
             "cancel_completed": ["completed", "completed"],
         }
+    finally:
+        await peer.close()
+
+
+# I7: an ACP turn broke after none, part or all of its effects. A later
+# completion must not rewrite it. The original operation and run are needed to
+# attribute any surviving evidence even after the card shows the newest round.
+@pytest.mark.parametrize("case", ["empty", "partial", "saved", "unverifiable"])
+async def test_lost_result_keeps_the_original_operation_and_evidence(bridge, tmp_path, case):
+    from tests.integration.test_acp_lost_turn_e2e import LOST, _acp_scene
+
+    peer, instance, session = await _acp_scene(bridge)
+    try:
+        async with accepted_work(bridge) as control:
+            parent = control.current["id"]
+            record, original = await _delegate(bridge, control, instance, session)
+            artifacts = {"empty": [], "partial": ["a"], "saved": ["a", "b"], "unverifiable": ["a"]}[
+                case
+            ]
+            for name in artifacts:
+                (tmp_path / name).write_text(original.id)
+                if case != "unverifiable":
+                    await peer.event(original.id, "progress", {"text": name})
+            await peer.event(original.id, "progress", LOST)
+            resumed = await control.tool_outcome(
+                "manage_task", {"action": "resume", "id": record, "text": "核对余项"}, "continue"
+            )
+            assert resumed.ok, resumed
+            await settled(bridge)
+            first, second = [c["id"] for c in peer.commands if c["action"] == "prompt"]
+            assert first == original.id and second != first
+            await peer.event(second, "completed", {"status": "completed", "text": "new turn"})
+            await peer.event(first, "completed", {"status": "completed", "text": "late"})
+            detail = await tasks(control, {"id": record, "view": "timeline"}, "verify")
+            view = detail["timeline"]
+            before, after = [entry for entry in view["operations"] if entry["action"] == "prompt"]
+            witnessed = [
+                event["payload"]["text"]
+                for event in view["events"]
+                if event["operation_id"] == first
+                and event["kind"] == "progress"
+                and "text" in event["payload"]
+                and (tmp_path / event["payload"]["text"]).read_text() == first
+            ]
+            write(
+                "lost-" + case,
+                {
+                    "prior_status": before["status"],
+                    "reason": before.get("reason"),
+                    "same_run": before.get("run_id") == original.run_id,
+                    "same_parent": before.get("parent_work_id") == parent,
+                    "next_status": after["status"],
+                    "prompts": 2,
+                    "real_files": artifacts,
+                    "evidenced_files": witnessed,
+                    "published": await notices(bridge, parent, record),
+                },
+                {},
+            )
+            assert before["status"] == "unknown" and before["pending"] is False
+            assert after["status"] == "completed"
+            assert len(await notices(bridge, parent, record)) == 1
+            assert [e["operation_id"] for e in view["events"] if e.get("result")] == [second]
+            assert sorted(witnessed) == ([] if case == "unverifiable" else artifacts)
+            assert before.get("run_id") == original.run_id and original.run_id
+            assert before.get("parent_work_id") == parent and before.get("reason") == LOST["reason"]
+    finally:
+        await peer.close()
+
+
+# I9: a new delegation and a subsequent read should show the available inputs
+# before the first refusal. A changed declaration or a real ending wins over
+# that snapshot. Original-operation controls are decided at the endpoint.
+@pytest.mark.parametrize(
+    "declared", ["queue", "steer", "both", "neither", "changed", "ended", "observe"]
+)
+async def test_model_can_distinguish_native_input_modes(bridge, declared):
+    peer = Device(bridge)
+    selected = {"queue": {"queue"}, "steer": {"steer"}, "neither": set()}.get(
+        declared, {"queue", "steer"}
+    )
+    peer.capabilities = [
+        c for c in peer.capabilities if c not in {"queue", "steer"} or c in selected
+    ]
+    await peer.start()
+    try:
+        instance, session = await directory(bridge)
+        async with accepted_work(bridge) as control:
+            root = control.current["id"]
+            observe = declared == "observe"
+            args = {"goal": "核对产物", "executor": {"agent": instance}, "session": session}
+            if observe:
+                args["relationship"] = "observe"
+            start = await control.tool_outcome("start_subtask", args, "begin")
+            assert start.ok, start
+            await settled(bridge)
+            record = start.data["id"]
+            detail = await tasks(control, {"id": record}, "look")
+            first = start.data.get("capabilities")
+            card = detail["card"]
+            initial = set(card["executor"]["capabilities"])
+            assert initial.intersection({"queue", "steer"}) == selected
+            if declared == "changed":
+                peer.capabilities.remove("queue")
+                peer.catalog_ready.clear()
+                await peer.catalog()
+                await asyncio.wait_for(peer.catalog_ready.wait(), 5)
+            if declared == "ended":
+                prompt = next(item for item in peer.commands if item["action"] == "prompt")
+                await peer.fact(prompt["id"], "completed", {"status": "completed", "text": "one"})
+            before = len(peer.commands)
+            mode = "steer" if declared == "steer" else "queue"
+            call = await control.tool_outcome(
+                "message_task", {"id": record, "text": "追补一项", "mode": mode}, "addition"
+            )
+            await settled(bridge)
+            actions = [command["action"] for command in peer.commands[before:]]
+            reread = (await tasks(control, {"id": record}, "again"))["card"]
+            write(
+                "modes-" + declared,
+                {
+                    "first": first,
+                    "detail": sorted(initial),
+                    "mode": mode,
+                    "refusal": call.error_code,
+                    "actions": actions,
+                    "after": reread["executor"]["capabilities"],
+                    "resume": reread.get("can_resume"),
+                },
+                {},
+            )
+            if declared in {"changed", "neither", "observe", "ended"}:
+                assert not actions and not call.ok
+                assert call.error_code == {
+                    "ended": "delegation_finished_use_resume",
+                    "observe": "observe_only",
+                }.get(declared, "unsupported_action")
+            else:
+                assert call.ok and actions == [mode]
+            assert first and set(first) == initial
+            assert detail.get("parent") == (None if observe else root)
+            assert reread["can_resume"] == (declared == "ended")
+            if declared == "changed":
+                assert "queue" not in reread["executor"]["capabilities"]
+    finally:
+        await peer.close()
+
+
+# A changed catalog can preserve prompt while dropping the delegation's model
+# or scope. Querying and resuming must agree without stripping either choice.
+@pytest.mark.parametrize("lost", ["model", "model_all", "scope"])
+async def test_resume_uses_the_original_requirements_in_the_live_catalog(bridge, lost):
+    peer = Device(bridge)
+    peer.capabilities.extend(["model", "model_all"])
+    await peer.start()
+    try:
+        instance, _ = await directory(bridge)
+        async with accepted_work(bridge) as control:
+            args = {
+                "goal": "保留模型与范围",
+                "executor": {
+                    "agent": instance,
+                    "model": "custom",
+                    "model_scope": "main" if lost != "model_all" else "all",
+                },
+                "cwd": "/work",
+            }
+            start = await control.tool_outcome("start_subtask", args, "begin")
+            assert start.ok, start
+            await settled(bridge)
+            record = start.data["id"]
+            prompt = next(item for item in peer.commands if item["action"] == "prompt")
+            await peer.fact(prompt["id"], "completed", {"status": "completed", "text": "ready"})
+            first = (await tasks(control, {"id": record}, "before"))["card"]
+            peer.capabilities.remove(lost)
+            peer.catalog_ready.clear()
+            await peer.catalog()
+            await asyncio.wait_for(peer.catalog_ready.wait(), 5)
+            after = (await tasks(control, {"id": record}, "after"))["card"]
+            call = await control.tool_outcome(
+                "manage_task", {"id": record, "action": "resume", "text": "继续"}, "resume"
+            )
+            write(
+                "dropped-" + lost,
+                {
+                    "before": first.get("can_resume"),
+                    "after": after.get("can_resume"),
+                    "error": call.error_code,
+                },
+                {},
+            )
+            assert (
+                not call.ok
+                and call.error_code
+                == {
+                    "model": "model_unsupported",
+                    "model_all": "model_scope_unsupported",
+                    "scope": "connector_outdated",
+                }[lost]
+            )
+            assert sum(c["action"] == "prompt" for c in peer.commands) == 1
+            assert first["can_resume"] and not after["can_resume"]
     finally:
         await peer.close()

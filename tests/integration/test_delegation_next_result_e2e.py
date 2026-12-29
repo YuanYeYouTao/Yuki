@@ -1638,3 +1638,133 @@ async def test_offline_after_an_unticked_next_result_wakes_any_once(database, br
         assert s.check("signals", len(signals)) == 2
 
     await _run(s, body)
+
+
+# I3. A parent waiting for X + plugin never asked that Y should stop it.
+# Failure: Y's permission or an ordinary progress card wakes P, an X card
+# is itself reported as completion, revocation loses the run, or reconnect
+# buys an extra turn for an already delivered request.
+# A timeline can also supply the exact native run, not only the delegation.
+# The original and competing approvals must behave the same on both references.
+@pytest.mark.parametrize("order", ["before", "between", "after", "specific"])
+async def test_only_the_requested_run_interrupts_mixed_wait(database, bridge, order):
+    from tests.integration.test_plugin_wait_entry_e2e import grant
+    from tests.support.notification_fixture import BRANCH, PLUGIN, install
+
+    from yuki_plugin_sdk.models import NotificationTarget
+
+    s = await _open(f"mixed_wait_{order}", database, bridge)
+
+    async def body(s: Scene) -> None:
+        env = bridge.env
+        repo = await install(database)
+        target = NotificationTarget(
+            target_type="group",
+            target_id=env.space,
+            conversation_id=env.context.conversation_id,
+        )
+        await grant(repo, target, env.presence, env.person)
+
+        def exact(results):
+            (prompt,) = results["timeline"]["timeline"]["operations"]
+            return "wait", {"for": [{"run": prompt["run_id"]}, BRANCH]}, "original"
+
+        def park(results):
+            if order == "specific":
+                s.responder.steps.append(exact)
+                return "get_tasks", {"id": results["X"]["id"], "view": "timeline"}, "timeline"
+            return "wait", {"for": [{"run": results["X"]["id"]}, BRANCH]}, "original"
+
+        async def permission(key):
+            fact = await s.peer.fact(
+                s.ops[key],
+                "permission",
+                {
+                    "native_request_id": f"ask-{key}",
+                    "tool": "Read",
+                    "connection_id": "first",
+                    "options": ["allow", "deny"],
+                },
+            )
+            await s.peer.replay(fact)
+
+        await s.begin("检查两份材料，先等 X", "XY", park)
+        await s.peer.fact(s.ops["X"], "progress", {"text": "X 正在检查"})
+        assert await s.tick("progress") == 0
+        if order == "before":
+            await repo.revoke_target(plugin_id=PLUGIN, target=target)
+        await permission("Y")
+        assert (await s.parent())["state"] == "waiting_external"
+        assert (await s.waits_view())[0]["status"] == "active"
+        assert await s.drain("other_approval") == 0
+        if order == "between":
+            await repo.revoke_target(plugin_id=PLUGIN, target=target)
+        await permission("X")
+        if order in {"after", "specific"}:
+            await repo.revoke_target(plugin_id=PLUGIN, target=target)
+        assert await s.tick("requested_approval") == 0
+        assert (await s.parent())["state"] == "queued"
+        assert not any(c["matched"] for c in json.loads((await s.bindings())[0]["conditions_json"]))
+        cards = [m["child"] for m in await s.mailbox() if m["kind"] == "card"]
+        assert s.check("actual_approvals", cards) == ["Y", "X"]
+        request = _card(await s.rows(inputs, inputs.c.work_id == s.labels["P"]), s.labels["X"])
+        s.responder.steps = [
+            (
+                "message_task",
+                {
+                    "id": s.labels["X"],
+                    "reply_to": request["permission_id"],
+                    "answer": "allow",
+                    "text": "可以读取",
+                },
+                "answer",
+            ),
+            s.wait("remaining", "X"),
+        ]
+        assert await s.drain("approval") == 2
+        ended = await s.peer.fact(s.ops["X"], "completed", {"status": "completed", "text": "done"})
+        await s.peer.replay(ended)
+        assert await s.tick("actual_completion") == 1
+        assert await s.tick("replay") == 0
+        assert _signal(await s.mailbox())["matched"][0]["run"] == "X"
+
+    await _run(s, body)
+
+
+# The original X is already finished. A later, self-started X must not
+# cancel the wait on its predecessor, even before the due driver has run.
+@pytest.mark.parametrize("matched", [False, True])
+async def test_followup_request_keeps_prior_batch_wait(database, bridge, matched):
+    s = await _open(f"followup_keeps_batch_{matched}", database, bridge)
+
+    async def body(s: Scene) -> None:
+        await s.begin("等两份原始结果", "XY", s.wait("batch", "X", "Y", all=True))
+        await s.peer.fact(s.ops["X"], "completed", {"status": "completed", "text": "X"})
+        if matched:
+            assert await s.tick("partial_before") == 0
+        await s.peer.fact(
+            s.ops["X"], "progress", {"status": "running", "self_started": True}, turn="next"
+        )
+        await s.peer.fact(
+            s.ops["X"],
+            "permission",
+            {
+                "native_request_id": "second-turn",
+                "tool": "Read",
+                "connection_id": "second",
+                "options": ["allow", "deny"],
+            },
+            turn="next",
+        )
+        assert (await s.parent())["state"] == "waiting_external"
+        assert (await s.waits_view())[0]["status"] == "active"
+        assert [m["child"] for m in await s.mailbox() if m["kind"] == "card"] == ["X"]
+        assert await s.drain("new_request") == 0
+        await s.peer.fact(s.ops["Y"], "completed", {"status": "completed", "text": "Y"})
+        assert await s.tick("originals") == 1
+        assert s.check("matched", [m["run"] for m in _signal(await s.mailbox())["matched"]]) == [
+            "X",
+            "Y",
+        ]
+
+    await _run(s, body)

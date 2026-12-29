@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import case, delete, func, select, text, true, update
+from sqlalchemy import ColumnElement, and_, case, delete, func, select, text, true, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -39,12 +39,24 @@ _RESULT_STATES = {"completed", "failed", "cancelled", "suspended", "waiting_user
 _CLOSED_ROOT = ("completed", "cancelled")
 
 
-def explicitly_paused_workers() -> Select[Any]:
-    """Explicit operator pauses block independent worker leases in that subtree only."""
-    tree = rooted_tree(
-        select(work.c.id).where(work.c.state == "suspended", work.c.reason == "operator_paused")
+def local_worker_pending(*, subtree: Select[Any] | None = None) -> ColumnElement[bool]:
+    """A local worker the scheduler still owes a slot, even if a retry is delayed.
+
+    Parent settlement only considers pauses in its own subtree. Its own running
+    activation already excludes a pause further up the lineage.
+    """
+    paused = select(work.c.id).where(
+        work.c.state == "suspended", work.c.reason == "operator_paused"
     )
-    return select(tree.c.work_id)
+    if subtree is not None:
+        paused = paused.where(work.c.id.in_(subtree))
+    tree = rooted_tree(paused)
+    return and_(
+        work.c.state.in_(("queued", "running")),
+        children.c.archived_at.is_(None),
+        children.c.executor_json.is_(None),
+        children.c.work_id.not_in(select(tree.c.work_id)),
+    )
 
 
 class SubagentRepository:
@@ -123,15 +135,15 @@ class SubagentRepository:
             row = (
                 (
                     await session.execute(
-                        select(work.c.conversation_id, work.c.generation, work.c.state).where(
-                            work.c.id == identity, work.c.id.not_in(explicitly_paused_workers())
-                        )
+                        select(work.c.conversation_id, work.c.generation)
+                        .join(children, children.c.work_id == work.c.id)
+                        .where(work.c.id == identity, local_worker_pending())
                     )
                 )
                 .mappings()
                 .first()
             )
-            if row is None or row["state"] not in {"queued", "running"}:
+            if row is None:
                 return None
             actual = await session.scalar(
                 select(CanonicalConversationModel.generation).where(

@@ -943,3 +943,245 @@ async def test_public_speech_of_a_running_delegation_buys_no_request(acp_stage, 
 
 async def _is(read, expected) -> bool:
     return await read() == expected
+
+
+# I5–I6: queued, retrying or reclaimable local work has no current lease.
+# Failure: parent completion drops it or waits for a notice that never comes
+# when the child is paused, cancelled, starts its own wait, or enters recovery.
+# Same-batch dispatch and multiple pending siblings exercise the pre-claim gap.
+@pytest.mark.parametrize(
+    "case", ["queued", "same_batch", "retry", "expired", "pause", "cancel", "wait", "siblings"]
+)
+async def test_parent_ends_before_worker_gets_a_slot(stage, case):
+    from time import time
+
+    from yuki.runtime.work_recovery_schema import recovery
+
+    s = stage
+    spawn = ("start_subtask", {"goal": "检查 A"}, "A")
+    ending = finish("finish")
+    if case == "same_batch":
+        await s.open(end=[spawn, ending])
+        (child,) = await s.rows(children)
+        s.labels["A"] = child["work_id"]
+    else:
+
+        async def end():
+            identity = s.provider.results["A"]["id"]
+            if case == "expired":
+                assert await s.executor.children.acquire(identity)
+                async with s.database.immediate_session() as writer:
+                    await writer.execute(
+                        update(children).where(children.c.work_id == identity).values(lease_until=0)
+                    )
+            if case == "retry":
+                async with s.database.immediate_session() as writer:
+                    await writer.execute(
+                        recovery.insert().values(
+                            work_id=identity,
+                            activation_id=str(uuid4()),
+                            attempts=1,
+                            not_before=time() + 3600,
+                            updated=time(),
+                        )
+                    )
+            return ending
+
+        siblings = (("start_subtask", {"goal": "检查 B"}, "B"),) if case == "siblings" else ()
+        await s.open(middle=(spawn, *siblings), end=end)
+        for label in ("A", "B") if siblings else ("A",):
+            s.labels[label] = s.provider.results[label]["id"]
+    facts = await s.record("no_worker_slot")
+    assert facts["states"]["P"] == DEFERRED, facts
+    await _quiet(s)
+    if case == "retry":
+        async with s.database.immediate_session() as writer:
+            await writer.execute(
+                update(recovery).where(recovery.c.work_id == s.labels["A"]).values(not_before=0)
+            )
+    if case in {"cancel", "pause"}:
+        (row,) = await s.rows(work, work.c.id == s.labels["A"])
+        async with s.database.immediate_session() as writer:
+            await manage_work(writer, row["id"], row["revision"], case)
+        await _quiet(s)
+        facts = await s.record("operator_stopped_worker")
+        assert facts["states"]["P"] == COMPLETED, facts
+        return
+    s.provider.worker_steps = [
+        ("wait", {"for": [{"seconds": 3600}]}, "w-wait") if case == "wait" else finish("w-finish")
+    ]
+    await s.executor.run(s.labels["A"])
+    if case == "wait":
+        await _quiet(s)
+        facts = await s.record("independent_wait")
+        assert facts["states"]["P"] == COMPLETED, facts
+        return
+    if case == "siblings":
+        s.provider.worker_steps = [finish("w-finish-b")]
+        await s.executor.run(s.labels["B"])
+        await _reads_once_and_ends(s, "A", "B")
+    else:
+        await _reads_once_and_ends(s, "A")
+
+
+# I8. Three failed original delegations, then one or two successors. Fail if
+# a late old fact, generic success, loss of public history or restart drops
+# a requirement, substitutes a result version or repeats an external effect.
+@pytest.mark.parametrize("handoff", ["all", "partial", "generic", "split", "parent", "redirect"])
+async def test_successor_results_preserve_the_original_requirements(stage, handoff):
+    from yuki.conversation.canonical_db_models import CanonicalConversationModel
+    from yuki.conversation.frozen_fragments import FrozenFragments
+    from yuki.conversation.projections import PromptProjectionRepository
+    from yuki.runtime.work_activation import current_work_control
+
+    s = stage
+
+    def wait_for(labels):
+        async def wait():
+            return (
+                "wait",
+                {"all": True, "for": [{"run": s.provider.results[k]["id"]} for k in labels]},
+                "wait-" + labels,
+            )
+
+        return wait
+
+    await s.open("A", "B", "C", end=wait_for("ABC"))
+    await s.peer.fact(s.ops["A"], "progress", {"text": "artifact-A"})
+    if handoff == "parent":
+        # C collected data but never checked it. P can verify the original
+        # evidence itself once the public conversation has been compacted.
+        await s.peer.fact(s.ops["C"], "progress", {"text": "artifact-C"})
+    returns = []
+    for label in "ABC":
+        returns.append(
+            await s.peer.fact(
+                s.ops[label], "completed", {"status": "failed", "text": f"{label} 缺少额度"}
+            )
+        )
+    assert await s.tick("initial_failures") == 1
+    successors = "DE" if handoff == "split" else "D"
+    s.provider.steps = [
+        (
+            "start_subtask",
+            {
+                "goal": f"{label} 核对 A 的已有产物，接续检查 B 和 C"
+                if label == "D"
+                else "E 交叉校验 B 并补齐 C",
+                "executor": {"agent": s.instance},
+                "cwd": f"/{label}",
+            },
+            label,
+        )
+        for label in successors
+    ] + [wait_for(successors)]
+    assert await s.drain("reassign") == len(successors) + 1
+    await s.know(*successors)
+    await s.record("reassigned")
+    s.assemble()
+    artifacts = {}
+    for label in successors:
+        body = {
+            "all": "artifact-B artifact-C",
+            "partial": "artifact-B",
+            "generic": "处理完毕",
+            "parent": "artifact-B",
+            "redirect": "artifact-B",
+            "split": "artifact-B" if label == "D" else "artifact-B-review artifact-C",
+        }[handoff]
+        artifacts[label] = body
+        await s.peer.fact(s.ops[label], "completed", {"status": "completed", "text": body})
+    await s.peer.replay(returns[1])
+    assert await s.tick("returned") == 1
+    await s.record("successor_result")
+    if handoff == "redirect":
+
+        async def redirect():
+            return (
+                "manage_task",
+                {
+                    "action": "resume",
+                    "id": s.labels["P"],
+                    "event_id": current_work_control.get().source.trigger_event_id,
+                },
+                "redirect",
+            )
+
+        s.provider.steps = [redirect]
+        await s.harness.processor.handle(
+            scene._group(s.bridge.env, "取消检查 C", "change"), MemorySender()
+        )
+
+    # Compact the real public projection with a deliberately lossy summary.
+    parent = await s.parent()
+    async with s.database.read_session() as reader:
+        conversation = await reader.get(CanonicalConversationModel, parent["conversation_id"])
+    projections = PromptProjectionRepository(s.database)
+    current = await projections.read(conversation.id)
+    publication = await projections.prepare_commit(
+        view_key=conversation.id,
+        conversation_id=conversation.id,
+        generation=conversation.generation,
+        expected_source_revision=conversation.prompt_source_revision,
+        starts_after_event_id=conversation.starts_after_event_id,
+        context_key="handoff",
+        fragments=FrozenFragments.load([]),
+        expected_epoch=current.epoch_id,
+        expected_revision=current.revision,
+        rebuild_reason="compact",
+        selected_summary_text="在做核查",
+        selected_summary_coverage=conversation.last_event_id,
+        selected_summary_kind="compact",
+        selected_summary_renderer=2,
+    )
+    async with s.database.immediate_session() as writer:
+        await publication(writer)
+    s.assemble()
+    before = len(s.provider.entered)
+    labels = "ABC" + successors
+    s.provider.steps = [
+        ("get_tasks", {"parent": s.labels["P"], "status": "all"}, "children"),
+        ("get_tasks", {"id": s.labels["A"], "view": "timeline"}, "old-trace"),
+        *(("get_tasks", {"id": s.labels[k]}, "read-" + k) for k in labels),
+    ]
+    if handoff == "parent":
+        s.provider.steps.append(
+            ("get_tasks", {"id": s.labels["C"], "view": "timeline"}, "verify-C")
+        )
+    s.provider.steps.append(
+        finish("settle", "核对 C 的原证据" if handoff == "parent" else "按各项证据结算")
+    )
+    await s.drain("read_after_compact")
+    await s.record("seen")
+    assert not s.provider.steps
+    requests = s.provider.entered[before:]
+    assert requests and GOAL in scene._plain(requests[0])
+    if handoff == "redirect":
+        assert "取消检查 C" in scene._plain(requests[0])
+    listing = s.provider.results["children"]["tasks"]
+    evidence = {}
+    for label in labels:
+        (item,) = [c for c in listing if c["id"] == s.labels[label]]
+        assert item["result_ref"]["get_tasks"] == {"id": s.labels[label]}
+        revision = item["result_ref"]["revision"]
+        actual = await s.rows(
+            inputs, inputs.c.source_key == f"worker-result:{s.labels[label]}:{revision}"
+        )
+        detail = s.provider.results["read-" + label]
+        assert len(actual) == 1 and actual[0]["state"] == "consumed"
+        assert label in detail["goal"]
+        evidence[label] = {"state": detail["result"]["state"], "revision": revision}
+        assert evidence[label]["state"] == ("failed" if label in "ABC" else "completed")
+        if label in artifacts:
+            assert artifacts[label] in str(detail["result"])
+            evidence[label]["returned"] = artifacts[label]
+    if handoff == "parent":
+        assert "artifact-C" in str(s.provider.results["verify-C"]["timeline"])
+        assert "artifact-C" in scene._plain(requests[-1])
+        evidence["C"]["verified_by"] = "P"
+    s.check("read_by_parent", evidence)
+    assert "artifact-A" in str(s.provider.results["old-trace"]["timeline"])
+    assert sum(item["action"] == "prompt" for item in s.peer.commands) == len(labels)
+    s.assemble()
+    await _quiet(s)
+    assert await s.state() == COMPLETED

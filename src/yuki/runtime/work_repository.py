@@ -10,7 +10,7 @@ import json
 import re
 import time
 from collections.abc import Awaitable, Callable, Collection, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -49,6 +49,7 @@ from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.effect_schema import UNRESOLVED_EFFECT, lifecycle_role_clause
 from yuki.runtime.subagent_schema import children, media, media_refs
 from yuki.runtime.work_query_schema import OPEN_WORK, source_scope_column, user_request_root
+from yuki.runtime.work_ready import eligible_mail
 from yuki.runtime.work_recovery_schema import recovery
 from yuki.runtime.work_schema_v1 import (
     WORK_STATES,
@@ -102,6 +103,8 @@ class WorkLease:
     fence: int
     owner: str
     work_id: str | None = None
+    # Scheduling hint only. Prior mail already participated in root selection.
+    initial_mail: str = field(default="[]", compare=False, repr=False)
 
 
 def encode_json(value: Any) -> str:
@@ -202,6 +205,39 @@ async def wake_unwaited(
     )
 
 
+def waiting_for_another_run(owner: Any, child: Any, card: Any) -> ColumnElement[bool]:
+    """An explicit wait on other runs keeps this request in the original mailbox."""
+    item = func.json_each(waits.c.conditions_json).table_valued("value")
+    registered = func.json_extract(item.c.value, "$.run_id")
+    # The tool accepts both an entire delegation and a specific native run.
+    # An unowned request has no native run; only the record can match it.
+    requested = func.json_extract(card, "$.run_id")
+    batch = func.json_each(item.c.value, "$.native_runs").table_valued("value")
+    dependent = and_(
+        func.json_extract(item.c.value, "$.matched").is_(None),
+        func.json_extract(item.c.value, "$.native_terminal").is_(None),
+        or_(registered == child, registered == func.coalesce(requested, child)),
+        or_(
+            requested.is_(None),
+            func.json_type(item.c.value, "$.native_runs").is_(None),
+            requested.in_(select(batch.c.value).correlate(item)),
+        ),
+    )
+    return (
+        select(waits.c.id)
+        .select_from(waits.join(item, true()))
+        .where(
+            waits.c.work_id == owner,
+            waits.c.status == "active",
+            func.json_extract(item.c.value, "$.kind") == "owned_run",
+        )
+        .group_by(waits.c.id)
+        .having(func.max(dependent) == 0)
+        .correlate(inputs)
+        .exists()
+    )
+
+
 class WorkRepository:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -255,6 +291,10 @@ class WorkRepository:
                     select(
                         CanonicalConversationModel.generation,
                         scope.c.generation.label("scope_generation"),
+                        eligible_mail(conversation_id)
+                        .with_only_columns(func.json_group_array(inputs.c.id))
+                        .scalar_subquery()
+                        .label("initial_mail"),
                         (scope.c.lease_until > (func.julianday("now") - 2440587.5) * 86400).label(
                             "occupied"
                         ),
@@ -307,7 +347,14 @@ class WorkRepository:
                 .first()
             )
             return (
-                WorkLease(conversation_id, generation, row["cancel_epoch"], row["fence"], owner)
+                WorkLease(
+                    conversation_id,
+                    generation,
+                    row["cancel_epoch"],
+                    row["fence"],
+                    owner,
+                    initial_mail=observed.initial_mail,
+                )
                 if row
                 else None
             )
@@ -659,7 +706,17 @@ class WorkRepository:
                         child_kind == "subagent_question",
                         # A delegation's request or lost executor needs the parent's
                         # decision exactly like a child's question (taskbook §4.6).
-                        child_kind == "external_agent_card",
+                        and_(
+                            child_kind == "external_agent_card",
+                            or_(
+                                func.json_extract(child_fact, "$.pending").is_(None),
+                                ~waiting_for_another_run(
+                                    inputs.c.work_id,
+                                    func.json_extract(inputs.c.payload_json, "$.child_id"),
+                                    child_fact,
+                                ),
+                            ),
+                        ),
                         returned if completing else false(),
                     ),
                 ),
@@ -701,6 +758,7 @@ class WorkRepository:
 
     @staticmethod
     def _owned_execution_clause(identity: str, *, completing: bool = False) -> Any:
+        from yuki.runtime.subagent_repository import local_worker_pending
         from yuki.runtime.work_tree import descendants
         from yuki.sandbox.db_models import SandboxTaskRunModel
 
@@ -730,9 +788,13 @@ class WorkRepository:
             .where(
                 children.c.work_id.in_(owned),
                 children.c.work_id != identity,
-                children.c.owner.is_not(None),
-                children.c.lease_until > (func.julianday("now") - 2440587.5) * 86400,
-                work.c.state == "running",
+                local_worker_pending(subtree=owned)
+                if completing
+                else and_(
+                    children.c.owner.is_not(None),
+                    children.c.lease_until > (func.julianday("now") - 2440587.5) * 86400,
+                    work.c.state == "running",
+                ),
             )
             .exists(),
             # A worker's ending commits before its result reaches this mailbox.
@@ -1575,8 +1637,21 @@ class WorkRepository:
         }
         if generation is not None:
             values["generation"] = generation
+        # A direct turn can already have an accepted send before any Work
+        # acquires this conversation. Its first hard cancellation is still real.
+        boundary = insert(scope).from_select(
+            ("conversation_id", "generation", "cancel_epoch", "fence"),
+            select(
+                CanonicalConversationModel.id,
+                literal(generation)
+                if generation is not None
+                else CanonicalConversationModel.generation,
+                literal(1),
+                literal(1),
+            ).where(CanonicalConversationModel.id == conversation_id),
+        )
         await session.execute(
-            update(scope).where(scope.c.conversation_id == conversation_id).values(**values)
+            boundary.on_conflict_do_update(index_elements=[scope.c.conversation_id], set_=values)
         )
         # Only the open Work this boundary cancels, read from the open-Work index;
         # finished Work and their workers keep their rows.

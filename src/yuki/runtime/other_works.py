@@ -203,6 +203,8 @@ def _state(row: RowMapping, now: float) -> str:
     if row["conditions_json"] is None or not row["state"].startswith("waiting_"):
         return _STATES[row["state"]]
     pending = [c for c in json.loads(row["conditions_json"]) if c["matched"] is None]
+    if not pending and row["deadline"] is not None:
+        return f"等到截止时间 {view_clock(row['deadline'], now)}"
     signals = {
         "conversation": "新消息",
         "question": "对方回答",

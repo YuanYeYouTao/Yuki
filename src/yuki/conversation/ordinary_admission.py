@@ -461,8 +461,6 @@ class OrdinaryAdmissionRepository:
         interrupted_request: str | None = None,
     ) -> bool:
         if session is None:
-            if await self.get(prepared.event.id) is not None:
-                return False
             async with self.database.immediate_session() as owned:
                 return await self.commit(
                     prepared,
