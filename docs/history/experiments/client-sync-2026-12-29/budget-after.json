@@ -1,0 +1,83 @@
+[
+  {
+    "unrelated": 0,
+    "affected": 2,
+    "vm": 248,
+    "plan": [
+      "SEARCH runtime_work USING INDEX sqlite_autoindex_runtime_work_1 (id=?)",
+      "LIST SUBQUERY 8",
+      "MATERIALIZE work_roots",
+      "SETUP",
+      "MATERIALIZE work_ancestors",
+      "SETUP",
+      "SEARCH runtime_work USING INDEX sqlite_autoindex_runtime_work_1 (id=?)",
+      "RECURSIVE STEP",
+      "SCAN work_ancestors",
+      "SEARCH parent_work USING INDEX sqlite_autoindex_runtime_work_1 (id=?)",
+      "SCAN work_ancestors",
+      "RECURSIVE STEP",
+      "SCAN work_roots",
+      "SEARCH rooted_child USING INDEX ix_runtime_work_parent (parent_work_id=?)",
+      "SCAN work_roots",
+      "SEARCH canonical_conversations USING INDEX sqlite_autoindex_canonical_conversations_1 (id=?)",
+      "CORRELATED SCALAR SUBQUERY 6",
+      "SEARCH persons_1 USING INDEX sqlite_autoindex_persons_1 (id=?)",
+      "CORRELATED SCALAR SUBQUERY 7",
+      "SEARCH persons_2 USING INDEX sqlite_autoindex_persons_1 (id=?)"
+    ]
+  },
+  {
+    "unrelated": 1024,
+    "affected": 2,
+    "vm": 244,
+    "plan": [
+      "SEARCH runtime_work USING INDEX sqlite_autoindex_runtime_work_1 (id=?)",
+      "LIST SUBQUERY 8",
+      "MATERIALIZE work_roots",
+      "SETUP",
+      "MATERIALIZE work_ancestors",
+      "SETUP",
+      "SEARCH runtime_work USING INDEX sqlite_autoindex_runtime_work_1 (id=?)",
+      "RECURSIVE STEP",
+      "SCAN work_ancestors",
+      "SEARCH parent_work USING INDEX sqlite_autoindex_runtime_work_1 (id=?)",
+      "SCAN work_ancestors",
+      "RECURSIVE STEP",
+      "SCAN work_roots",
+      "SEARCH rooted_child USING INDEX ix_runtime_work_parent (parent_work_id=?)",
+      "SCAN work_roots",
+      "SEARCH canonical_conversations USING INDEX sqlite_autoindex_canonical_conversations_1 (id=?)",
+      "CORRELATED SCALAR SUBQUERY 6",
+      "SEARCH persons_1 USING INDEX sqlite_autoindex_persons_1 (id=?)",
+      "CORRELATED SCALAR SUBQUERY 7",
+      "SEARCH persons_2 USING INDEX sqlite_autoindex_persons_1 (id=?)"
+    ]
+  },
+  {
+    "unrelated": 8192,
+    "affected": 2,
+    "vm": 244,
+    "plan": [
+      "SEARCH runtime_work USING INDEX sqlite_autoindex_runtime_work_1 (id=?)",
+      "LIST SUBQUERY 8",
+      "MATERIALIZE work_roots",
+      "SETUP",
+      "MATERIALIZE work_ancestors",
+      "SETUP",
+      "SEARCH runtime_work USING INDEX sqlite_autoindex_runtime_work_1 (id=?)",
+      "RECURSIVE STEP",
+      "SCAN work_ancestors",
+      "SEARCH parent_work USING INDEX sqlite_autoindex_runtime_work_1 (id=?)",
+      "SCAN work_ancestors",
+      "RECURSIVE STEP",
+      "SCAN work_roots",
+      "SEARCH rooted_child USING INDEX ix_runtime_work_parent (parent_work_id=?)",
+      "SCAN work_roots",
+      "SEARCH canonical_conversations USING INDEX sqlite_autoindex_canonical_conversations_1 (id=?)",
+      "CORRELATED SCALAR SUBQUERY 6",
+      "SEARCH persons_1 USING INDEX sqlite_autoindex_persons_1 (id=?)",
+      "CORRELATED SCALAR SUBQUERY 7",
+      "SEARCH persons_2 USING INDEX sqlite_autoindex_persons_1 (id=?)"
+    ]
+  }
+]
