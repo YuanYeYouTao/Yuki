@@ -859,6 +859,9 @@ class AgentToolService:
                     )
                     from yuki.social.models import SocialError
 
+                    if name == "send":
+                        # The original tool call owns this decision, not the delivery payload.
+                        arguments.pop("end_turn", None)
                     try:
                         social_result = await invoke_social(
                             self.social_service, name, arguments, runtime

@@ -238,6 +238,15 @@ def execution_evidence(  # noqa: C901, PLR0912
     return {
         "tool": tool,
         **(
+            {"end_turn": True}
+            if tool == "send"
+            and isinstance(args, dict)
+            and args.get("end_turn") is True
+            and outcome.ok
+            and status == "succeeded"
+            else {}
+        ),
+        **(
             {"action": args.get("action")}
             if reading in {"use_coding_agent", "get_coding_agents", "local_device"}
             and isinstance(args, dict)

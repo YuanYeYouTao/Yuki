@@ -1596,6 +1596,9 @@ class TurnExecution:
             await self.state.control.session.save("paired")
             if self.state.control.accepted_ending() in {"waiting_external", "waiting_user"}:
                 return End(self._accepted_result(request_index + 1))
+        return self._final_result(request_index, content)
+
+    def _final_result(self, request_index: int, content: str) -> End:
         return End(
             AgentRunResult(
                 text=content,
@@ -1727,8 +1730,16 @@ class TurnExecution:
         coordinated = self.state.coordinated
         batch = coordinated.calls
         public_results = []
+        control = self.runtime.work_control
+        # A Work has its own decisions, even when its send is the last call.
+        end_turn = (
+            self.runtime.origin is TurnOrigin.USER_MESSAGE
+            and (control is None or (control.current is None and control.lease.work_id is None))
+            and bool(batch)
+        )
         for call, result, _ in batch:
             fact = coordinated.evidence.get(call.id, {})
+            end_turn = end_turn and fact.get("end_turn") is True
             outcome = coordinated.outcomes.get(call.id)
             reused = call.id in coordinated.reused_ids
             if (
@@ -1784,15 +1795,13 @@ class TurnExecution:
             tuple((call.id, result) for call, result, _ in batch)
         )
         self.state.response_observation["results"] = public_results
-        if self.runtime.work_control is not None and self.runtime.work_control.session is not None:
-            control = self.runtime.work_control
-            assert control.session is not None
-            await self.runtime.work_control.session.save("paired")
+        if control is not None and control.session is not None:
+            await control.session.save("paired")
             # Only a decision made in this activation ends its tool loop.
             # An older wait may still be active while Main answers an aside.
             if control.ending is not None and control.accepted_ending() is not None:
                 return End(self._accepted_result(request_index + 1))
-            if self.runtime.work_control.handoff_work_id is not None:
+            if control.handoff_work_id is not None:
                 return End(
                     AgentRunResult(
                         text="",
@@ -1814,10 +1823,12 @@ class TurnExecution:
                         model_requests=request_index + 1,
                         suppress_delivery=True,
                         work_state="queued"
-                        if self.runtime.work_control.ending == "foreground_yield"
-                        else self.runtime.work_control.ending,
+                        if control.ending == "foreground_yield"
+                        else control.ending,
                     )
                 )
+        if end_turn:
+            return self._final_result(request_index, "")
         if self.state.coordinated.reused_count == len(batch) and batch:
             logger.info(
                 "agent_tool_batch_reused reused_calls=%d tool_calls_used=%d",
