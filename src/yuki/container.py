@@ -345,6 +345,7 @@ class ApplicationContainer:
             emoji_library=self.emoji_library,
         )
         self.emoji_delivery = self.social_service.emoji_delivery
+        self.gateway_registry.on_ready = self.social_service.wake_deliveries
         self.resident_memory = ResidentMemory(self.database)
         self.episode_index = EpisodeIndex(self.database, timezone=settings.memory_dream_timezone)
         self.skill_directory = SkillDirectory(self.database)
@@ -413,6 +414,7 @@ class ApplicationContainer:
             self.work_resumer.resume,
             chat_admission_enabled=self.settings.runtime_work_enabled,
         )
+        self.runtime.bindings.on_yield = self.work_scheduler.wake_after_yield
         children = SubagentRepository(works)
         self._plugin_contexts: dict[str, HostPluginContext] = {}
         self.subagent_execution = SubagentExecution(
@@ -931,6 +933,11 @@ class ApplicationContainer:
         )
         self.plugin_module.register_lifecycle(self.plugins, self.lifecycle)
         self.lifecycle.register("main_agent_manifest", start=self._freeze_main_manifest)
+        self.lifecycle.register(
+            "social_delivery",
+            start=self.social_service.start_deliveries,
+            close=self.social_service.close_deliveries,
+        )
         self.lifecycle.register(
             "emoji_delivery", start=self.emoji_delivery.start, close=self.emoji_delivery.close
         )

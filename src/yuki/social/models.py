@@ -86,3 +86,4 @@ class SocialReceipt(BaseModel):
     # Local proof carried from preparation to its dispatch CAS, never model output.
     payload_hash: str | None = Field(default=None, exclude=True)
     prepared: dict[str, Any] | None = Field(default=None, exclude=True)
+    part_ids: tuple[str, ...] = Field(default=(), exclude=True)

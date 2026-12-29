@@ -16,6 +16,7 @@ keywords: 编辑器, zed, acp, 命令行, 脚本调用, api, 接口, 二次开�
 
 - 先配对：把绑定码放进环境变量 `YUKI_CLIENT_CODE`，运行 `yuki client pair --label <名称>`，再把得到的凭据放进 `YUKI_CLIENT_TOKEN`。她不在这台电脑上时，还要用 `YUKI_CLIENT_URL` 写明地址。
 - 发消息：`yuki client send <文字>`。看动态：`yuki client watch`。
+- 从自己的历史中找到内部事件号后，用 `yuki client receipt <event_id>` 查原消息，或用 `yuki client watch --event-id <event_id>` 跟踪这条消息的回执与关联任务。换设备也能查，不用复制原设备里的草稿和请求号。
 - 接编辑器：在编辑器里把 `yuki acp` 设成 Agent 的启动命令。
 - 导出接口说明：`yuki client openapi --output <文件>`。
 

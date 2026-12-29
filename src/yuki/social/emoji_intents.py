@@ -13,14 +13,10 @@ from sqlalchemy import or_, select, true, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from yuki.conversation.canonical_db_models import CanonicalConversationModel
-from yuki.identity.person_identity import person_enabled_condition
 from yuki.persistence.database import Database
-from yuki.persistence.models import ChatEventModel
 from yuki.persistence.unit_of_work import optional_session
-from yuki.runtime.subagent_schema import children
-from yuki.runtime.work_schema_v1 import scope, work
 from yuki.social.db_models import SocialEmojiIntentModel, SocialOperationModel
+from yuki.social.delivery_source import validate_source as validate_source
 from yuki.social.models import SocialError, SocialTarget
 from yuki.social.repository import payload_hash
 from yuki.social.source_keys import social_call_key, social_source_key
@@ -94,46 +90,6 @@ def project_intent(intent: EmojiIntent, receipt: dict[str, Any] | None) -> dict[
         if dispatched:
             return {"intent_id": intent.id, **receipt}
     return project_admission(intent.id, intent.error_category)
-
-
-async def validate_source(session: AsyncSession, source: dict[str, Any]) -> None:
-    """Recheck revocation, never the lifetime of an already completed activation."""
-    context = source["context"]
-    conversation = await session.get(CanonicalConversationModel, context["conversation_id"])
-    if conversation is None or conversation.generation != source["generation"]:
-        raise SocialError("emoji_source_obsolete")
-    cancel_epoch = await session.scalar(
-        select(scope.c.cancel_epoch).where(scope.c.conversation_id == conversation.id)
-    )
-    if (cancel_epoch or 0) != source["cancel_epoch"]:
-        raise SocialError("emoji_source_cancelled")
-    work_id = source.get("work_id")
-    if work_id is not None:
-        original = (
-            (await session.execute(select(work.c.state).where(work.c.id == work_id)))
-            .mappings()
-            .first()
-        )
-        child_epoch = await session.scalar(
-            select(children.c.cancel_epoch).where(children.c.work_id == work_id)
-        )
-        if (
-            original is None
-            or original["state"] == "cancelled"
-            or child_epoch != source.get("work_cancel_epoch")
-        ):
-            raise SocialError("emoji_source_cancelled")
-    event_id = context.get("trigger_event_id") or context.get("caused_by_event_id")
-    if event_id is not None:
-        event = await session.get(ChatEventModel, event_id)
-        if event is None or event.canonical_conversation_id != conversation.id:
-            raise SocialError("emoji_source_removed")
-    actor = context.get("actor")
-    person_id = actor.get("person_id") if actor is not None else None
-    if person_id is not None and not await session.scalar(
-        select(person_enabled_condition(person_id))
-    ):
-        raise SocialError("permission_denied")
 
 
 class EmojiIntentRepository:
@@ -371,6 +327,9 @@ class EmojiIntentRepository:
         parent = await session.get(SocialOperationModel, operation_id)
         if parent is None:
             return True
+        if parent.action == "send_message_sequence" and parent.dispatch_source_json is not None:
+            # May still advance, including when a predecessor awaits confirmation.
+            return False
         if parent.status in {"succeeded", "failed", "uncertain"}:
             return True
         if parent.action != "send_message_sequence":

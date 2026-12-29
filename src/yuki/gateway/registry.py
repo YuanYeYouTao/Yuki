@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -81,6 +82,7 @@ class GatewayConnectionRegistry:
         self._account_generation: dict[tuple[str, str], int] = {}
         self._account_presence: dict[tuple[str, str], str] = {}
         self._pins: dict[str, str] = {}
+        self.on_ready: Callable[[], None] | None = None
 
     def project_inbound(
         self, resolution: ConnectionResolution, message: InboundMessage, yuki_ids: frozenset[str]
@@ -132,6 +134,8 @@ class GatewayConnectionRegistry:
                 self._account_generation[account] = live.generation
                 if presence_id:
                     self._bind_locked(account, presence_id)
+                if live.presence_id and self.on_ready:
+                    self.on_ready()
                 return self._snapshot(live)
             if self._live_ids_for_account(account):
                 raise GatewayConnectionConflict
@@ -160,6 +164,8 @@ class GatewayConnectionRegistry:
                 self._index_presence(bound_presence, live.connection_id)
                 self._account_presence[account] = bound_presence
                 self._refresh_pin(bound_presence)
+                if self.on_ready:
+                    self.on_ready()
             return self._snapshot(live)
 
     def disconnect(self, bot: object) -> ConnectionSnapshot | None:
@@ -210,7 +216,10 @@ class GatewayConnectionRegistry:
                 for connection_id in self._live_ids_for_presence(presence)
             ):
                 raise GatewayConnectionConflict
+            changed = self._account_presence.get(account) != presence
             self._bind_locked(account, presence)
+            if changed and account_connections and self.on_ready:
+                self.on_ready()
 
     def resolve_by_handle(self, bot: object) -> ConnectionResolution:
         """Reverse an event Bot handle to its exact connection. Never first-item."""

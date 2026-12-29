@@ -238,6 +238,17 @@ async def test_text_failure_ends_its_dispatch_without_requiring_success_for_imag
     assert result["emoji"]["status"] == "accepted"
     text = await env.service.receipts.find(context.turn_id, f"{sequence_prefix(context.call_id)}0")
     assert text.status == ("uncertain" if uncertain else "failed")
+    if uncertain:
+        from yuki.gateway.social import TransportEffectError
+
+        # A later original ACK can still unlock the body. The illustration may
+        # leave only after that dependency has actually stopped.
+        intent = await delivery.intents.find(context.turn_id, context.call_id)
+        async with database.read_session() as reader:
+            assert not await delivery.intents._text_dispatch_finished(reader, intent)
+        await env.service.settle_delivery(
+            text.operation_id, TransportEffectError("rejected", uncertain=False)
+        )
     await delivery.start()
     try:
         assert (await settle(delivery, context))["status"] == "succeeded"
@@ -342,7 +353,7 @@ async def test_obsolete_source_closes_while_its_text_transport_is_still_pending(
 
 @pytest.mark.parametrize("cancel_source", [False, True])
 @pytest.mark.parametrize("clean_shutdown", [False, True])
-async def test_shutdown_between_text_parts_preserves_original_image_without_resending_text(
+async def test_shutdown_between_text_parts_keeps_image_behind_original_tail(
     database, tmp_path, monkeypatch, cancel_source, clean_shutdown
 ):
     env = await social_env(database, tmp_path)
@@ -377,26 +388,27 @@ async def test_shutdown_between_text_parts_preserves_original_image_without_rese
         sending.cancel()
         with pytest.raises(asyncio.CancelledError):
             await sending
-    assert await env.service.receipts.recover_interrupted() == (0 if clean_shutdown else 1)
+    await env.service.receipts.recover_interrupted()
     parent = await env.service.receipts.get(original.source["after_operation_id"])
-    assert parent.status == "failed"
-    assert parent.error_category == ("CancelledError" if clean_shutdown else "process_interrupted")
+    assert parent.status == "prepared"
     suffix = sequence_prefix(context.call_id)
     first = await env.service.receipts.find(context.turn_id, f"{suffix}0")
     second = await env.service.receipts.find(context.turn_id, f"{suffix}1")
     assert first.status == "succeeded" and second.status == "prepared"
     await delivery.close()
     restarted, _ = make_delivery(env)
+    monkeypatch.setattr("yuki.social.service.random.uniform", lambda *_: 0)
+    await env.service.resume_deliveries()
     await restarted.start()
     try:
         result = await settle(restarted, context)
         current = await restarted.intents.find(context.turn_id, context.call_id)
         assert current.source == original.source
         assert result["status"] == ("failed" if cancel_source else "succeeded")
-        assert len(messages(env)) == 1 + int(not cancel_source)
+        assert len(messages(env)) == (1 if cancel_source else 3)
         replay = await env.service.execute("send", arguments, context)
-        assert replay["status"] == "uncertain"  # The second text was never dispatched.
-        assert len(messages(env)) == 1 + int(not cancel_source)
+        assert replay["status"] == ("uncertain" if cancel_source else "succeeded")
+        assert len(messages(env)) == (1 if cancel_source else 3)
     finally:
         await restarted.close()
 

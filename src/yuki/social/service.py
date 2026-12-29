@@ -26,8 +26,10 @@ from yuki.domain.conversations import ConversationScope
 from yuki.execution_trace.phases import model_detail
 from yuki.gateway.local_clients import LOCAL_CLIENT_PLATFORMS
 from yuki.gateway.social import (
+    TransportEffectError,
     TransportMedia,
     TransportMessage,
+    TransportReceipt,
     TransportTarget,
     prepared_transport,
     separate_image,
@@ -50,7 +52,7 @@ from yuki.identity.person_identity import (
     same_person_condition,
     same_person_id,
 )
-from yuki.identity.routing import PresenceRouter, ResolvedSend
+from yuki.identity.routing import PresenceRouter, ResolvedSend, RouteSendError
 from yuki.llm.base import LLMEmptyResponseError
 from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.models import ChatEventModel
@@ -82,6 +84,7 @@ from yuki.social.repository import (
 
 if TYPE_CHECKING:
     from yuki.emoji.library import EmojiLibrary
+    from yuki.social.continuation import OriginalEntry
     from yuki.workspace.service import WorkspaceService
 
 
@@ -119,6 +122,9 @@ class SocialContext:
     target_presence_id: str | None = None
     prepared_content: dict[str, Any] | None = None
     delivery_choice: DeliveryChoice | None = None
+    dispatch_source: dict[str, Any] | None = None
+    original_part: SocialReceipt | None = None
+    reservation_tail: tuple[tuple[str, str, str], ...] = ()
 
 
 def _self_scene(context: SocialContext) -> bool:
@@ -194,6 +200,60 @@ class SocialService:
         from yuki.emoji.delivery import EmojiDeliveryService
 
         self.emoji_delivery = EmojiDeliveryService(self, emoji_library)
+        # A targeted confirmation can arrive before its original owner releases
+        # the plan. The bool asks that owner to recheck the committed successor.
+        self._dispatching: dict[str, bool] = {}
+        self._resume_task: asyncio.Task[None] | None = None
+        self._resume_requested = False
+        self._running = False
+
+    @staticmethod
+    async def _part_delay(snapshot: Any) -> None:
+        delay = random.uniform(snapshot.reply.delay_min_seconds, snapshot.reply.delay_max_seconds)
+        if delay > 0:
+            await asyncio.sleep(delay)
+
+    async def start_deliveries(self) -> None:
+        self._running = True
+        self.wake_deliveries()
+
+    async def close_deliveries(self) -> None:
+        self._running = False
+        if self._resume_task is not None:
+            self._resume_task.cancel()
+            await asyncio.gather(self._resume_task, return_exceptions=True)
+
+    def wake_deliveries(self) -> None:
+        """Coalesce connection and ownership handoffs. The plan owns durability."""
+        if not self._running:
+            return
+        self._resume_requested = True
+        if self._resume_task is None or self._resume_task.done():
+            import contextvars
+
+            self._resume_task = asyncio.create_task(
+                self._drain_deliveries(), name="social:resume", context=contextvars.Context()
+            )
+
+    async def _drain_deliveries(self) -> None:
+        while self._running and self._resume_requested:
+            self._resume_requested = False
+            try:
+                await self.resume_deliveries()
+            except Exception:
+                logging.getLogger(__name__).exception("social_resume_failed")
+
+    async def resume_deliveries(self) -> None:
+        from yuki.social.continuation import resume_deliveries
+
+        await resume_deliveries(self)
+
+    async def settle_delivery(
+        self, operation_id: str, proof: TransportReceipt | TransportEffectError
+    ) -> SocialReceipt:
+        from yuki.social.continuation import settle_delivery
+
+        return await settle_delivery(self, operation_id, proof)
 
     @staticmethod
     async def require_notification_recipient(
@@ -290,6 +350,7 @@ class SocialService:
                     context.proactive_turn_id,
                     conversation_id=context.conversation_id,
                     presence_id=context.presence_id,
+                    admitted=context.original_part is not None,
                     session=session,
                 )
             except PermissionError as exc:
@@ -666,8 +727,12 @@ class SocialService:
             "conversation_id": route.conversation_id,
             "platform": route.platform,
             "kind": route.kind,
+            "route_generation": route.route_generation,
             "thread_id": route.thread_id,
             "provider_id": route.connection.snapshot.provider,
+            "sender_account_id": route.sender_account_id,
+            "external_target_id": route.external_target_id,
+            "source_event_id": route.source_event_id,
             "local_ledger": "local_ledger" in route.connection.snapshot.capabilities,
         }
 
@@ -889,6 +954,13 @@ class SocialService:
             return None
         return event.native_message_id
 
+    def _connection_changed(self, route: ResolvedSend) -> bool:
+        try:
+            self.router.validate_prepared_connection(route)
+        except RouteSendError:
+            return True
+        return False
+
     async def _send_message_sequence(  # noqa: C901, PLR0912
         self,
         args: dict[str, Any],
@@ -1043,44 +1115,77 @@ class SocialService:
             work_effect=capture if context.parent_operation_id is None else None,
             choice=context.delivery_choice,
         )
-        if dispatch:
+        if dispatch and parent.operation_id not in self._dispatching:
+            from yuki.runtime.work_activation import current_work_control
+            from yuki.runtime.work_repository import WorkConflict, encode_json
+            from yuki.social.delivery_source import capture_source
+
             prefix = sequence_prefix(context.call_id)
+            self._dispatching[parent.operation_id] = False
+            index = 0
+            complete = False
             try:
-                for index, part in enumerate(planned):
-                    if index and snapshot is not None:
-                        delay = random.uniform(
-                            snapshot.reply.delay_min_seconds, snapshot.reply.delay_max_seconds
+                source = await capture_source(self.database, context)
+                source["reply_to_event_id"] = args.get("reply_to")
+                control = current_work_control.get()
+                tail: tuple[tuple[str, str, str], ...] = ()
+                if control is not None and control.current is not None:
+                    tail = tuple(
+                        (
+                            parent.part_ids[i],
+                            "artifact" if planned[i].media else "message",
+                            encode_json(
+                                {
+                                    "target": target.model_dump(mode="json"),
+                                    "arguments": part_arguments[i],
+                                }
+                            ),
                         )
-                        if delay > 0:
-                            await asyncio.sleep(delay)
+                        for i in range(1, len(planned))
+                    )
+                for index, part in enumerate(planned):
+                    if index:
+                        await self._part_delay(snapshot)
                     part_context = replace(
                         context,
                         call_id=f"{prefix}{index}",
                         sequence_part_index=index,
                         parent_operation_id=parent.operation_id,
+                        dispatch_source=source,
+                        reservation_tail=tail if index == 0 else (),
                     )
-                    try:
-                        result = await send(part, part_context, part_arguments[index])
-                    except Exception as exc:
-                        if not index:
-                            raise
-                        # A later preflight cannot erase a confirmed original part.
-                        logging.getLogger(__name__).warning(
-                            "social_sequence_preflight_failed category=%s", type(exc).__name__
-                        )
-                        await self.receipts.stop_sequence(parent.operation_id, type(exc).__name__)
-                        if args.get("sticker"):
-                            self.emoji_delivery.wake()
-                        break
+                    result = await send(part, part_context, part_arguments[index])
                     if result.get("status") != OperationStatus.SUCCEEDED.value:
                         break
-            except asyncio.CancelledError:
-                # A host shutdown ends this dispatch loop, not the accepted
-                # illustration. Unsent child receipts remain prepared.
-                await self.receipts.stop_sequence(parent.operation_id, "CancelledError")
+                else:
+                    complete = True
+            except Exception as exc:
+                # A lost connection is not a rejection. Only a still-unclaimed
+                # position can be stopped; a confirmed prefix remains confirmed.
+                disconnected = (
+                    index and isinstance(exc, RouteSendError) and self._connection_changed(route)
+                )
+                if (
+                    not disconnected
+                    and not isinstance(exc, WorkConflict)
+                    and (index or isinstance(exc, (SocialError, RouteSendError, PermissionError)))
+                ):
+                    await self.receipts.stop_sequence(
+                        parent.operation_id, type(exc).__name__, index=index
+                    )
+                if not index:
+                    raise
+                logging.getLogger(__name__).warning(
+                    "social_sequence_preflight_failed category=%s", type(exc).__name__
+                )
+            finally:
+                del self._dispatching[parent.operation_id]
                 if args.get("sticker"):
                     self.emoji_delivery.wake()
-                raise
+                # Cancellation at a delay or in a commit can leave a live tail.
+                # A new connection may already be ready by this point.
+                if not complete:
+                    self.wake_deliveries()
         result = await self._sequence_result(parent, context)
         if illustration is not None:
             result["emoji"] = illustration
@@ -1282,6 +1387,10 @@ class SocialService:
                         prior.prepared.get("message") or _prepared_parts(prior.prepared)[0]
                     )
                 )
+            elif context.prepared_content is None and "@" not in message.text:
+                from yuki.social.content import PreparedContent
+
+                prepared = PreparedContent(TransportMessage(text=message.text))
             elif context.prepared_content is not None:
                 from yuki.social.content import PreparedContent
 
@@ -1483,7 +1592,7 @@ class SocialService:
         if capture is not None and not (capture.work_id and capture.effect_key):
             capture = None
         with model_detail("social_preparation"):
-            receipt = await self.receipts.prepare(
+            receipt = context.original_part or await self.receipts.prepare(
                 before_delivery=context.before_delivery
                 if context.parent_operation_id is None
                 else None,
@@ -1548,6 +1657,31 @@ class SocialService:
             from yuki.persistence.scoped_event_uow import prepare_append
 
             prepared_append = await prepare_append(content or "", segments=ledger_segments or ())
+        dispatch_source = context.dispatch_source
+        source_json = None
+        if dispatch_source is not None and context.sequence_part_index == 0:
+            source_json = encode_json(dispatch_source)
+        elif action == "send" and not local and context.parent_operation_id is None:
+            # A direct send can require a late physical ACK, never a successor.
+            # Keep only the references needed to settle it, without an extra read.
+            source_json = encode_json(
+                {
+                    "context": {
+                        "turn_id": context.turn_id,
+                        "call_id": context.call_id,
+                        "conversation_id": context.conversation_id,
+                        "origin": context.origin,
+                        "trigger_event_id": context.trigger_event_id,
+                        "caused_by_event_id": context.caused_by_event_id,
+                    },
+                    "actor_person_id": getattr(context.actor, "person_id", None),
+                    "reply_to_event_id": args.get("reply_to"),
+                    "work_id": work_control.current["id"]
+                    if work_control is not None and work_control.current is not None
+                    else None,
+                    "effect_key": capture.effect_key if capture is not None else None,
+                }
+            )
         # Probes and preparation never serialize unrelated social operations.
         # The durable prepared -> executing CAS is the sole dispatch owner.
         claimed = False
@@ -1555,6 +1689,15 @@ class SocialService:
             with model_detail("social_claim"):
                 async with self.database.immediate_session() as session:
                     await self._validate_person_context(context, session=session)
+                    if dispatch_source is not None:
+                        from yuki.social.delivery_source import validate_delivery
+
+                        await validate_delivery(
+                            session,
+                            dispatch_source,
+                            receipt.operation_id,
+                            resume=context.original_part is not None,
+                        )
                     if context.deferred_emoji_id is not None:
                         await self.emoji_delivery.validate_claim(
                             session, context.deferred_emoji_id, target, route
@@ -1599,24 +1742,28 @@ class SocialService:
                         illustration = await self.emoji_delivery.admit(
                             prepared=prepared_emoji, session=session
                         )
-                    if reservation is not None and work_control is not None:
-                        await reserve(
-                            work_control,
-                            receipt.operation_id,
-                            "artifact" if params["message"].media is not None else "message",
-                            reservation,
-                            session=session,
-                        )
                     claimed = await self.receipts.claim(
                         receipt.operation_id,
                         presence_id=route.presence_id,
                         session=session,
                         expected_payload_hash=receipt.payload_hash,
-                        parent_operation_id=context.parent_operation_id,
+                        parent_operation_id=context.parent_operation_id
+                        if context.sequence_part_index is not None
+                        else None,
                         sequence_part_index=context.sequence_part_index,
                         resume_local=resume_local,
+                        dispatch_source=source_json,
                     )
                     if claimed:
+                        if reservation is not None and work_control is not None:
+                            await reserve(
+                                work_control,
+                                receipt.operation_id,
+                                "artifact" if params["message"].media is not None else "message",
+                                reservation,
+                                tail=context.reservation_tail,
+                                session=session,
+                            )
                         self.router.validate_prepared_connection(route)
                         if local:
                             from yuki.social.confirmed_content import content_sources_retained
@@ -1652,7 +1799,13 @@ class SocialService:
                                 event_id=appended.event.id,
                                 session=session,
                             )
-                            await self._record_work_delivery(settlement.receipt, session=session)
+                            await self._record_work_delivery(
+                                settlement.receipt,
+                                session=session,
+                                source=context.dispatch_source
+                                if context.original_part is not None
+                                else None,
+                            )
         except BaseException as exc:
             if local and isinstance(exc, Exception):
                 try:
@@ -1678,7 +1831,13 @@ class SocialService:
                                 error_category="dispatch_not_entered",
                                 session=session,
                             )
-                            await self._record_work_delivery(settled.receipt, session=session)
+                            await self._record_work_delivery(
+                                settled.receipt,
+                                session=session,
+                                source=context.dispatch_source
+                                if context.original_part is not None
+                                else None,
+                            )
                 except Exception as cleanup:  # noqa: BLE001
                     exc.add_note(
                         f"unattempted social settlement deferred: {type(cleanup).__name__}"
@@ -1736,7 +1895,7 @@ class SocialService:
     async def _append_delivery(
         self,
         session: AsyncSession,
-        route: ResolvedSend,
+        route: ResolvedSend | OriginalEntry,
         target: SocialTarget,
         context: SocialContext,
         params: dict[str, Any],
@@ -1806,6 +1965,7 @@ class SocialService:
         dispatched = False
         confirmed = False
         reference = None
+        transport_receipt = None
         try:
             self.router.validate_prepared_connection(route)
             dispatched = True
@@ -1873,14 +2033,31 @@ class SocialService:
                         event_id=appended.event.id if appended is not None else None,
                         session=session,
                     )
-                    await self._record_work_delivery(settlement.receipt, session=session)
+                    await self._record_work_delivery(
+                        settlement.receipt,
+                        session=session,
+                        source=context.dispatch_source
+                        if context.original_part is not None
+                        else None,
+                    )
         except BaseException as exc:
             try:
                 persisted = await self.receipts.get(operation_id)
             except Exception as probe:  # noqa: BLE001
                 exc.add_note(f"local receipt lookup failed: {type(probe).__name__}")
             else:
-                if persisted.status is OperationStatus.SUCCEEDED:
+                if persisted.status is OperationStatus.UNCERTAIN and action == "send":
+                    # The original adapter may return after the owner was fenced.
+                    # A real acknowledgement (including definitive rejection) is
+                    # evidence about this attempt, never permission to repeat it.
+                    if confirmed and transport_receipt is not None:
+                        persisted = await self.settle_delivery(operation_id, transport_receipt)
+                    elif isinstance(exc, TransportEffectError) and not exc.uncertain:
+                        persisted = await self.settle_delivery(operation_id, exc)
+                    if not isinstance(exc, Exception):
+                        raise
+                    return persisted
+                if persisted.status in {OperationStatus.SUCCEEDED, OperationStatus.FAILED}:
                     if not isinstance(exc, Exception):
                         raise
                     await self._record_work_delivery(persisted)
@@ -1899,7 +2076,13 @@ class SocialService:
                             error_category=None if confirmed else type(exc).__name__[:64],
                             session=session,
                         )
-                        await self._record_work_delivery(settlement.receipt, session=session)
+                        await self._record_work_delivery(
+                            settlement.receipt,
+                            session=session,
+                            source=context.dispatch_source
+                            if context.original_part is not None
+                            else None,
+                        )
             except Exception as secondary:
                 exc.add_note(f"social receipt reconciliation deferred: {type(secondary).__name__}")
                 raise exc from secondary
@@ -1965,14 +2148,16 @@ class SocialService:
         return await self._receipt_result(prior, context)
 
     @staticmethod
-    async def _record_work_delivery(receipt: Any, *, session: AsyncSession | None = None) -> None:
+    async def _record_work_delivery(
+        receipt: Any, *, session: AsyncSession | None = None, source: dict[str, Any] | None = None
+    ) -> None:
         from yuki.runtime.delivery_intents import record
         from yuki.runtime.effect_outcomes import current_result_capture
         from yuki.runtime.foreground import settle_answer
         from yuki.runtime.work_activation import current_work_control
 
         control = current_work_control.get()
-        if control is None or control.current is None or receipt.status is OperationStatus.PREPARED:
+        if receipt.status is OperationStatus.PREPARED:
             return
         state = (
             "accepted"
@@ -1981,6 +2166,27 @@ class SocialService:
             if receipt.status is OperationStatus.FAILED
             else "unknown"
         )
+        if source is not None and session is not None:
+            from yuki.runtime.delivery_intents import record_original
+
+            if identity := source.get("work_id"):
+                if source.get("effect_key") and state != "unknown":
+                    await settle_answer(
+                        session,
+                        identity,
+                        source["effect_key"],
+                        "answered" if state == "accepted" else "open",
+                    )
+                await record_original(
+                    session,
+                    receipt.operation_id,
+                    state,
+                    receipt.model_dump(mode="json", exclude={"prepared"}),
+                    work_id=identity,
+                )
+            return
+        if control is None or control.current is None:
+            return
         if session is not None:
             # The tool journal is published later. Settle the foreground input
             # with the physical receipt, under the original (possibly split) call.

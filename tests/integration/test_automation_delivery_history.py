@@ -224,7 +224,7 @@ async def test_split_parent_is_not_an_extra_sent_part(database, tmp_path):
     assert observed.delivery["sequences"] == [
         {
             "operation_id": parent.id,
-            "status": "uncertain",
+            "status": "unknown",
             "planned_parts": 3,
         }
     ]

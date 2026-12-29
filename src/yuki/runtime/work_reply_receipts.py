@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuki.runtime.work_schema_v1 import effects, inputs
 from yuki.runtime.work_tree import descendants
 from yuki.social.db_models import SocialOperationModel as Social
-from yuki.social.repository import sequence_prefix
+from yuki.social.repository import delivery_facts_many, sequence_prefix
 
 _SEND_COLUMNS = (
     Social.source_turn_id,
@@ -68,7 +68,7 @@ async def accepted_deliveries(
     """Read only the closed location's default plans and their physical receipts."""
     plans = (
         await session.execute(
-            select(*_SEND_COLUMNS, Social.planned_parts, Social.prepared_json)
+            select(Social.id, Social.prepared_json)
             .select_from(effects)
             .join(Social, Social.id == func.substr(_DOMAIN, 8))
             .where(
@@ -81,33 +81,21 @@ async def accepted_deliveries(
             .order_by(Social.created_at, Social.id)
         )
     ).all()
-    turns = {p.source_turn_id for p in plans if p.planned_parts}
-    children = {}
-    if turns:
-        children = {
-            (part.source_turn_id, part.tool_call_id): part
-            for part in await session.execute(_physical_sends(turns))
-        }
-    return [_delivery_view(plan, children) for plan in plans]
+    facts = await delivery_facts_many(session, (plan.id for plan in plans))
+    return [_delivery_view(plan, facts[plan.id]) for plan in plans]
 
 
-def _delivery_view(plan: Any, children: dict[tuple[str, str], Any]) -> dict[str, Any]:
+def _delivery_view(plan: Any, facts: dict[str, Any]) -> dict[str, Any]:
     prepared = json.loads(plan.prepared_json)
     route = prepared["route"]
     parts = []
     result = {"platform": route["platform"], "conversation_id": route["conversation_id"]}
-    if plan.planned_parts and plan.status == "failed":
+    if facts["stopped"]:
         result["stopped"] = True
-    for index, layout in enumerate(prepared["parts"]):
-        physical = plan
-        if plan.planned_parts:
-            key = f"{sequence_prefix(plan.tool_call_id)}{index}"
-            physical = children.get((plan.source_turn_id, key))
-            if physical is None or not part_of(plan, physical):
-                physical = None
-        part = {"status": physical.status if physical else "not_sent"}
-        if physical and physical.event_id:
-            part["event_id"] = physical.event_id
+    for layout, physical in zip(prepared["parts"], facts["parts"], strict=False):
+        part = {"status": physical["status"]}
+        if physical.get("event_id"):
+            part["event_id"] = physical["event_id"]
         if layout["text"]:
             part["text_planned"] = True
         if layout["media"] and prepared["artifact"]:

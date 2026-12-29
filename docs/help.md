@@ -2,7 +2,8 @@
 
 她会做什么、怎么跟她说、谁能用、每个 `/ai` 命令，都写在随包发布的[功能手册](../src/yuki/handbook/pages/)里，一个功能一页，Yuki 自己查的也是这一份。先看[命令一览](../src/yuki/handbook/pages/commands.md)和[设置](../src/yuki/handbook/pages/settings.md)，想知道她怎样运转看[整体组成](../src/yuki/handbook/pages/arch-overview.md)。本页只写部署者在服务器上要做的事。
 
-当前源码 Alembic head 为 `0187`，Plugin API 为 `10.0`。
+当前源码 Alembic head 为 `0189`，Plugin API 为 `10.0`。
+从 4.2.1 的 `0187` 升级源码前，先停旧服务并备份数据库与媒体。`0188` 为[出站计划](architecture/provider-output-boundary.md#升级与验收)保留可接续的原发送依据，不给旧记录补发权限。`0189` 允许从原事件取回个人客户端的请求号，旧记录缺少依据时保留未知。回退前先核对在途和未决回执，避免覆盖新消息或重复投递。
 人物、账号、空间与会话的关系见[当前架构](architecture/canonical-runtime.md)，
 版本迁移见 [4.2.1 升级指南](upgrade-4.2.1.md)。
 
