@@ -48,6 +48,7 @@ from yuki.runtime.protocol_store import ProtocolStore
 from yuki.runtime.work_budget_schema import budgets
 from yuki.runtime.work_journal import decode_transcript
 from yuki.runtime.work_schema_v1 import journal, work
+from yuki.services.turn_execution import _PrimaryDispatch
 
 
 def save(name, payload):
@@ -70,6 +71,9 @@ class Sample:
         put = ProtocolStore.put
         verify = ProtocolStore._verify
         compare = ChatMessage.__eq__
+        fingerprint = ChatMessage.__hash__
+        select_boundary = _PrimaryDispatch.__post_init__
+        selecting = False
         send = httpx.AsyncClient.send
         stream = chatgpt_plan._events
 
@@ -89,14 +93,24 @@ class Sample:
             self.counts["verified"] += 1
             return verify(store, digest)
 
+        def selected(dispatch):
+            nonlocal selecting
+            selecting = True
+            try:
+                select_boundary(dispatch)
+            finally:
+                selecting = False
+
         def compared(message, other):
             self.counts["message_equality"] += 1
-            frame = sys._getframe(1)
-            if frame.f_code.co_name in ("<genexpr>", "<listcomp>"):
-                frame = frame.f_back
-            if frame.f_code.co_name == "__post_init__":
+            if selecting:
                 self.counts["boundary_comparisons"] += 1
             return compare(message, other)
+
+        def hashed(message):
+            if selecting:
+                self.counts["boundary_hashes"] += 1
+            return fingerprint(message)
 
         async def sent(client, request, *args, **kwargs):
             if not request.url.path.endswith("/responses"):
@@ -119,6 +133,8 @@ class Sample:
         monkeypatch.setattr(ProtocolStore, "put", encoded)
         monkeypatch.setattr(ProtocolStore, "_verify", verified)
         monkeypatch.setattr(ChatMessage, "__eq__", compared)
+        monkeypatch.setattr(ChatMessage, "__hash__", hashed)
+        monkeypatch.setattr(_PrimaryDispatch, "__post_init__", selected)
         monkeypatch.setattr(httpx.AsyncClient, "send", sent)
         monkeypatch.setattr(chatgpt_plan, "_events", decoded)
 
