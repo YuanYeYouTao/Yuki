@@ -1,0 +1,427 @@
+{
+  "base": "648dd214",
+  "desktop": "9ec9170",
+  "windows_utc": [
+    {
+      "begin": "16:22:00",
+      "end_exclusive": "16:23:00",
+      "get.total": 143,
+      "get.me": 51,
+      "get.status": 46,
+      "get.events": 46,
+      "external.progress": 15
+    },
+    {
+      "begin": "16:24:00",
+      "end_exclusive": "16:32:00",
+      "get.total": 0,
+      "get.me": 0,
+      "get.status": 0,
+      "get.events": 0,
+      "external.progress": 162
+    },
+    {
+      "begin": "16:32:30",
+      "end_exclusive": "16:33:30",
+      "get.total": 192,
+      "get.me": 68,
+      "get.status": 61,
+      "get.events": 63,
+      "external.progress": 11
+    }
+  ],
+  "previous_scale_medians": [
+    {
+      "people": 2,
+      "online": 1,
+      "confirmation_ms": 937.443,
+      "return_ms": 1031.865,
+      "min_ms": 801.5,
+      "max_ms": 996.2,
+      "snapshot_sql": 840.0,
+      "unrelated_refresh": 0.0,
+      "unrelated_sql": 0,
+      "wake": 124.0,
+      "runtime_sql": [
+        [
+          650,
+          632
+        ],
+        [
+          650,
+          632
+        ],
+        [
+          650,
+          632
+        ]
+      ],
+      "broad": 70.0
+    },
+    {
+      "people": 16,
+      "online": 0,
+      "confirmation_ms": 494.161,
+      "return_ms": 541.708,
+      "min_ms": 493.3,
+      "max_ms": 520.0,
+      "snapshot_sql": 0.0,
+      "unrelated_refresh": 0.0,
+      "unrelated_sql": 0,
+      "wake": 0.0,
+      "runtime_sql": [
+        [
+          650,
+          632
+        ],
+        [
+          650,
+          632
+        ],
+        [
+          650,
+          632
+        ]
+      ],
+      "broad": 70.0
+    },
+    {
+      "people": 16,
+      "online": 1,
+      "confirmation_ms": 822.884,
+      "return_ms": 907.009,
+      "min_ms": 816.5,
+      "max_ms": 932.7,
+      "snapshot_sql": 840.0,
+      "unrelated_refresh": 0.0,
+      "unrelated_sql": 0,
+      "wake": 124.0,
+      "runtime_sql": [
+        [
+          650,
+          632
+        ],
+        [
+          650,
+          632
+        ],
+        [
+          650,
+          632
+        ]
+      ],
+      "broad": 70.0
+    },
+    {
+      "people": 16,
+      "online": 2,
+      "confirmation_ms": 1057.36,
+      "return_ms": 1172.231,
+      "min_ms": 1051.9,
+      "max_ms": 1491.0,
+      "snapshot_sql": 1330.0,
+      "unrelated_refresh": 70.0,
+      "unrelated_sql": 490,
+      "wake": 194.0,
+      "runtime_sql": [
+        [
+          650,
+          632
+        ],
+        [
+          650,
+          632
+        ],
+        [
+          650,
+          632
+        ]
+      ],
+      "broad": 70.0
+    },
+    {
+      "people": 16,
+      "online": 4,
+      "confirmation_ms": 1578.571,
+      "return_ms": 1761.391,
+      "min_ms": 1539.0,
+      "max_ms": 1618.7,
+      "snapshot_sql": 2296.0,
+      "unrelated_refresh": 210.0,
+      "unrelated_sql": 1470,
+      "wake": 334.0,
+      "runtime_sql": [
+        [
+          650,
+          632
+        ],
+        [
+          650,
+          632
+        ],
+        [
+          650,
+          632
+        ]
+      ],
+      "broad": 70.0
+    },
+    {
+      "people": 16,
+      "online": 8,
+      "confirmation_ms": 3954.33,
+      "return_ms": 4453.227,
+      "min_ms": 3598.1,
+      "max_ms": 4161.6,
+      "snapshot_sql": 4270.0,
+      "unrelated_refresh": 490.0,
+      "unrelated_sql": 3430,
+      "wake": 614.0,
+      "runtime_sql": [
+        [
+          650,
+          632
+        ],
+        [
+          650,
+          632
+        ],
+        [
+          650,
+          632
+        ]
+      ],
+      "broad": 70.0
+    },
+    {
+      "people": 16,
+      "online": 16,
+      "confirmation_ms": 7705.587,
+      "return_ms": 8785.04,
+      "min_ms": 6588.2,
+      "max_ms": 9453.1,
+      "snapshot_sql": 7973.0,
+      "unrelated_refresh": 1039.0,
+      "unrelated_sql": 7273,
+      "wake": 1174.0,
+      "runtime_sql": [
+        [
+          650,
+          632
+        ],
+        [
+          650,
+          632
+        ],
+        [
+          650,
+          632
+        ]
+      ],
+      "broad": 70.0
+    }
+  ],
+  "two_apps": {
+    "previous": {
+      "models": 5,
+      "changed_commits": 80,
+      "broadcasts": 45,
+      "actor": 133,
+      "observer": 124,
+      "total": 257,
+      "messages": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "result": "completed"
+    },
+    "dual": {
+      "models": 5,
+      "changed_commits": 80,
+      "broadcasts": 45,
+      "actor": 132,
+      "observer": 131,
+      "total": 263,
+      "messages": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "result": "completed"
+    },
+    "dualInternal": {
+      "models": 5,
+      "changed_commits": 80,
+      "broadcasts": 35,
+      "actor": 100,
+      "observer": 97,
+      "total": 197,
+      "messages": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "result": "completed"
+    },
+    "dualInternal2": {
+      "models": 5,
+      "changed_commits": 80,
+      "broadcasts": 35,
+      "actor": 103,
+      "observer": 97,
+      "total": 200,
+      "messages": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "result": "completed"
+    },
+    "dual2": {
+      "models": 5,
+      "changed_commits": 80,
+      "broadcasts": 45,
+      "actor": 134,
+      "observer": 119,
+      "total": 253,
+      "messages": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "result": "completed"
+    }
+  },
+  "concurrent": {
+    "forward-one": {
+      "revision": "648dd214",
+      "tasks": 1,
+      "global_publishes": 35,
+      "idle_refresh": 35,
+      "idle_sql": 245,
+      "runtime_sql": 712,
+      "sse_sql": 910,
+      "wall_ms": 1071.035,
+      "all_drained_ms": 1075.13,
+      "overlap_ms": 0.0,
+      "write_enter_ms": {
+        "median": 0.754,
+        "max": 7.873
+      },
+      "receipt_ms": [
+        900.37
+      ],
+      "completed_and_verified": 1
+    },
+    "forward-serial": {
+      "revision": "648dd214",
+      "tasks": 2,
+      "global_publishes": 70,
+      "idle_refresh": 70,
+      "idle_sql": 490,
+      "runtime_sql": 1425,
+      "sse_sql": 1820,
+      "wall_ms": 1608.599,
+      "all_drained_ms": 1610.895,
+      "overlap_ms": 0.0,
+      "write_enter_ms": {
+        "median": 0.724,
+        "max": 7.969
+      },
+      "receipt_ms": [
+        692.474,
+        625.443
+      ],
+      "completed_and_verified": 2
+    },
+    "forward-parallel": {
+      "revision": "648dd214",
+      "tasks": 2,
+      "global_publishes": 70,
+      "idle_refresh": 70,
+      "idle_sql": 490,
+      "runtime_sql": 1425,
+      "sse_sql": 1771,
+      "wall_ms": 1555.373,
+      "all_drained_ms": 1560.615,
+      "overlap_ms": 1122.903,
+      "write_enter_ms": {
+        "median": 1.915,
+        "max": 87.19
+      },
+      "receipt_ms": [
+        1207.208,
+        1359.186
+      ],
+      "completed_and_verified": 2
+    },
+    "reverse-parallel": {
+      "revision": "648dd214",
+      "tasks": 2,
+      "global_publishes": 70,
+      "idle_refresh": 70,
+      "idle_sql": 490,
+      "runtime_sql": 1425,
+      "sse_sql": 1750,
+      "wall_ms": 1739.292,
+      "all_drained_ms": 1743.31,
+      "overlap_ms": 1321.892,
+      "write_enter_ms": {
+        "median": 2.154,
+        "max": 77.896
+      },
+      "receipt_ms": [
+        1332.647,
+        1543.184
+      ],
+      "completed_and_verified": 2
+    },
+    "reverse-serial": {
+      "revision": "648dd214",
+      "tasks": 2,
+      "global_publishes": 70,
+      "idle_refresh": 70,
+      "idle_sql": 490,
+      "runtime_sql": 1425,
+      "sse_sql": 1820,
+      "wall_ms": 1531.765,
+      "all_drained_ms": 1534.217,
+      "overlap_ms": 0.0,
+      "write_enter_ms": {
+        "median": 0.644,
+        "max": 7.345
+      },
+      "receipt_ms": [
+        630.033,
+        589.159
+      ],
+      "completed_and_verified": 2
+    },
+    "reverse-one": {
+      "revision": "648dd214",
+      "tasks": 1,
+      "global_publishes": 35,
+      "idle_refresh": 35,
+      "idle_sql": 245,
+      "runtime_sql": 712,
+      "sse_sql": 910,
+      "wall_ms": 954.625,
+      "all_drained_ms": 959.155,
+      "overlap_ms": 0.0,
+      "write_enter_ms": {
+        "median": 0.671,
+        "max": 7.901
+      },
+      "receipt_ms": [
+        787.54
+      ],
+      "completed_and_verified": 1
+    }
+  }
+}

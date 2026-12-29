@@ -1,0 +1,137 @@
+tx,writer,phase,publication,target_statements_with_changes,sql_count,admission_wait_us,transaction_inclusive_us,hint,generation_before,generation_after,actor_batch,other_batch
+1,identity/canonical_uow:615.append_inbound,,,INSERT canonical_event_receipts; INSERT account_name_observations; INSERT chat_events; UPDATE account_assignments; INSERT chat_history_fts; UPDATE canonical_conversations,17,159,5706,publish,0,1,1,1
+2,conversation/ordinary_admission:467.commit,,,INSERT ordinary_turn_admissions,3,263,7535,internal_commit,1,2,,
+3,runtime/work_repository:316.acquire,,,INSERT runtime_work_scopes,2,255,1699,internal_commit,2,3,,
+4,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1191,4045,publish_activity,4,5,3,
+5,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1774,2731,publish_activity,5,6,4,
+6,services/main_agent_turns:276.commit_projection,,,INSERT prompt_projections; INSERT prompt_projection_chunks,7,426,3247,internal_commit,6,7,,
+7,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,320,1753,publish_activity,7,8,5,
+8,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT model_invocations,2,487,3973,no publish,8,8,,
+9,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,315,2958,publish_activity,8,9,6,
+10,runtime/work_journal:456.save,response,WorkControl.admit_execution.<locals>.admit,INSERT runtime_work; INSERT runtime_work_budgets; UPDATE runtime_work; INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; INSERT runtime_work_journal,15,207,5964,publish,9,10,7,2
+11,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,6400,1175,publish_activity,10,11,8,
+12,runtime/work_repository:2302.prepare_effect,,,INSERT runtime_work_effects,4,7010,3764,publish,11,12,9,3
+13,runtime/work_repository:2431.admit_dispatch,,,UPDATE runtime_work_effects; INSERT runtime_work_budgets; UPDATE runtime_work,7,463,10331,publish,12,13,10,4
+14,runtime/work_repository:2919.record_effect,,,UPDATE runtime_work_effects,2,216,1095,publish,13,14,11,5
+15,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,2072,3744,publish_activity,14,15,12,
+16,runtime/work_journal:456.save,paired,,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,9,391,2967,publish,15,16,13,6
+17,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,216,1616,publish_activity,16,17,14,
+18,runtime/work_repository:1182.checkpoint,,,INSERT runtime_work_budgets; UPDATE runtime_work,5,626,4241,publish,17,18,15,7
+19,runtime/work_journal:456.save,dispatched,,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,9,194,1974,publish,18,19,16,8
+20,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1432,2474,publish_activity,19,20,17,
+21,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT model_invocations,2,2029,1933,no publish,20,20,,
+22,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,642,2039,publish_activity,20,21,18,
+23,runtime/work_journal:456.save,response,,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,10,333,6534,publish,21,22,19,9
+24,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1127,3340,publish_activity,22,23,20,
+25,runtime/work_repository:2302.prepare_effect,,,INSERT runtime_work_effects,4,2058,3944,publish,23,24,21,10
+26,runtime/work_repository:2431.admit_dispatch,,,UPDATE runtime_work_effects; INSERT runtime_work_budgets; UPDATE runtime_work,7,718,7014,publish,24,25,22,11
+27,runtime/work_repository:2919.record_effect,,,UPDATE runtime_work_effects,2,164,913,publish,25,26,23,12
+28,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1472,3214,publish_activity,26,27,24,
+29,runtime/work_journal:456.save,paired,,INSERT runtime_protocol_objects; UPDATE runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,10,309,2508,publish,27,28,25,13
+30,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,280,1452,publish_activity,28,29,26,
+31,runtime/work_repository:1182.checkpoint,,,INSERT runtime_work_budgets; UPDATE runtime_work,5,560,3088,publish,29,30,27,14
+32,runtime/work_journal:456.save,dispatched,,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,9,163,2076,publish,30,31,28,15
+33,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1276,3226,publish_activity,31,32,29,
+34,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT model_invocations,2,1099,2104,no publish,32,32,,
+35,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,356,1836,publish_activity,32,33,30,
+36,runtime/work_journal:456.save,response,,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,10,235,5686,publish,33,34,31,16
+37,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,972,2601,publish_activity,34,35,32,
+38,runtime/work_repository:2302.prepare_effect,,,INSERT runtime_work_effects,4,653,2791,publish,35,36,33,17
+39,runtime/work_repository:2431.admit_dispatch,,,UPDATE runtime_work_effects; INSERT runtime_work_budgets; UPDATE runtime_work,7,396,6851,publish,36,37,34,18
+40,runtime/work_repository:2919.record_effect,,,UPDATE runtime_work_effects,2,155,492,publish,37,38,35,19
+41,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1369,3587,publish_activity,38,39,36,
+42,runtime/work_journal:456.save,paired,,INSERT runtime_protocol_objects; UPDATE runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,10,345,2201,publish,39,40,37,20
+43,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,439,1676,publish_activity,40,41,38,
+44,runtime/work_repository:1182.checkpoint,,,INSERT runtime_work_budgets; UPDATE runtime_work,5,551,3970,publish,41,42,39,21
+45,runtime/work_journal:456.save,dispatched,,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,9,158,1809,publish,42,43,40,22
+46,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1018,5249,publish_activity,43,44,41,
+47,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT model_invocations,2,465,2066,no publish,44,44,,
+48,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,430,2535,publish_activity,44,45,42,
+49,runtime/work_journal:456.save,response,,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,10,342,5155,publish,45,46,43,23
+50,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1047,3078,publish_activity,46,47,44,
+51,runtime/work_repository:2302.prepare_effect,,,INSERT runtime_work_effects,4,1186,2890,publish,47,48,45,24
+52,runtime/work_repository:2431.admit_dispatch,,,UPDATE runtime_work_effects; INSERT runtime_work_budgets; UPDATE runtime_work,7,784,7364,publish,48,49,46,25
+53,runtime/work_repository:2919.record_effect,,,UPDATE runtime_work_effects,2,163,715,publish,49,50,47,26
+54,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1243,3227,publish_activity,50,51,48,
+55,runtime/work_journal:456.save,paired,,INSERT runtime_protocol_objects; UPDATE runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,10,310,2310,publish,51,52,49,27
+56,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,476,1416,publish_activity,52,53,50,
+57,runtime/work_repository:1182.checkpoint,,,INSERT runtime_work_budgets; UPDATE runtime_work,5,726,3352,publish,53,54,51,28
+58,runtime/work_journal:456.save,dispatched,,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,9,165,1892,publish,54,55,52,29
+59,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1537,2339,publish_activity,55,56,53,
+60,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT model_invocations,2,2925,1929,no publish,56,56,,
+61,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,410,2112,publish_activity,56,57,54,
+62,runtime/work_journal:456.save,response,,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,10,401,5103,publish,57,58,55,30
+63,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,656,3765,publish_activity,58,59,56,
+64,runtime/work_repository:2302.prepare_effect,,,INSERT runtime_work_effects,4,2250,2684,publish,59,60,57,31
+65,runtime/work_repository:2431.admit_dispatch,,,UPDATE runtime_work_effects; INSERT runtime_work_budgets; UPDATE runtime_work,7,641,7339,publish,60,61,58,32
+66,runtime/work_repository:2919.record_effect,,,UPDATE runtime_work_effects,2,129,519,publish,61,62,59,33
+67,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1368,3100,publish_activity,62,63,60,
+68,runtime/work_journal:456.save,paired,,INSERT runtime_protocol_objects; UPDATE runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,10,314,2342,publish,63,64,61,34
+69,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,185,1499,publish_activity,64,65,62,
+70,runtime/work_repository:1182.checkpoint,,,INSERT runtime_work_budgets; UPDATE runtime_work,5,988,3505,publish,65,66,63,35
+71,runtime/work_journal:456.save,dispatched,,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,9,148,1707,publish,66,67,64,36
+72,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,959,4047,publish_activity,67,68,65,
+73,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT model_invocations,2,289,2237,no publish,68,68,,
+74,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,543,2288,publish_activity,68,69,66,
+75,runtime/work_journal:456.save,response,,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,10,326,5049,publish,69,70,67,37
+76,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1099,2661,publish_activity,70,71,68,
+77,runtime/work_repository:2302.prepare_effect,,,INSERT runtime_work_effects,4,2283,3625,publish,71,72,69,38
+78,runtime/work_repository:2431.admit_dispatch,,,UPDATE runtime_work_effects; INSERT runtime_work_budgets; UPDATE runtime_work,7,958,6247,publish,72,73,70,39
+79,runtime/work_repository:2919.record_effect,,,UPDATE runtime_work_effects,2,134,496,publish,73,74,71,40
+80,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1279,3192,publish_activity,74,75,72,
+81,runtime/work_journal:456.save,paired,,INSERT runtime_protocol_objects; UPDATE runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,10,1040,2719,publish,75,76,73,41
+82,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,177,3180,publish_activity,76,77,74,
+83,runtime/work_repository:1182.checkpoint,,,INSERT runtime_work_budgets; UPDATE runtime_work,5,1895,3833,publish,77,78,75,42
+84,runtime/work_journal:456.save,dispatched,,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,9,145,2208,publish,78,79,76,43
+85,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,876,3015,publish_activity,79,80,77,
+86,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT model_invocations,2,2769,2380,no publish,80,80,,
+87,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,661,2462,publish_activity,80,81,78,
+88,runtime/work_journal:456.save,response,,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,10,387,6893,publish,81,82,79,44
+89,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1251,2736,publish_activity,82,83,80,
+90,runtime/work_repository:2302.prepare_effect,,,INSERT runtime_work_effects,4,2426,3240,publish,83,84,81,45
+91,runtime/work_repository:2431.admit_dispatch,,,UPDATE runtime_work_effects; INSERT runtime_work_budgets; UPDATE runtime_work,7,502,9931,publish,84,85,82,46
+92,runtime/work_repository:2919.record_effect,,,UPDATE runtime_work_effects,2,185,735,publish,85,86,83,47
+93,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1359,3393,publish_activity,86,87,84,
+94,runtime/work_journal:456.save,paired,,INSERT runtime_protocol_objects; UPDATE runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,10,361,2573,publish,87,88,85,48
+95,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,356,1862,publish_activity,88,89,86,
+96,runtime/work_repository:1182.checkpoint,,,INSERT runtime_work_budgets; UPDATE runtime_work,5,756,5112,publish,89,90,87,49
+97,runtime/work_journal:456.save,dispatched,,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,9,233,2365,publish,90,91,88,50
+98,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1339,3674,publish_activity,91,92,89,
+99,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT model_invocations,2,362,1937,no publish,92,92,,
+100,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,424,1829,publish_activity,92,93,90,
+101,runtime/work_journal:456.save,response,,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,10,1001,5791,publish,93,94,91,51
+102,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1242,2861,publish_activity,94,95,92,
+103,runtime/work_repository:2302.prepare_effect,,,INSERT runtime_work_effects,4,2378,3016,publish,95,96,93,52
+104,runtime/work_repository:2431.admit_dispatch,,,UPDATE runtime_work_effects; INSERT runtime_work_budgets; UPDATE runtime_work,7,1068,11146,publish,96,97,94,53
+105,runtime/work_repository:2919.record_effect,,,UPDATE runtime_work_effects,2,199,604,publish,97,98,95,54
+106,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,3424,3400,publish_activity,98,99,96,
+107,runtime/work_journal:456.save,paired,,INSERT runtime_protocol_objects; UPDATE runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,10,426,2840,publish,99,100,97,55
+108,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,186,1525,publish_activity,100,101,98,
+109,runtime/work_repository:1182.checkpoint,,,INSERT runtime_work_budgets; UPDATE runtime_work,5,250,4436,publish,101,102,99,56
+110,runtime/work_journal:456.save,dispatched,,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,9,155,1699,publish,102,103,100,57
+111,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1261,3197,publish_activity,103,104,101,
+112,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT model_invocations,2,2138,54466,no publish,104,104,,
+113,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1640,2267,publish_activity,104,105,102,
+114,runtime/work_journal:456.save,response,,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,10,820,4618,publish,105,106,103,58
+115,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,2884,3203,publish_activity,106,107,104,
+116,runtime/work_repository:2302.prepare_effect,,,INSERT runtime_work_effects,4,2507,4057,publish,107,108,105,59
+117,runtime/work_repository:2431.admit_dispatch,,,UPDATE runtime_work_effects; INSERT runtime_work_budgets; UPDATE runtime_work,7,1490,10315,publish,108,109,106,60
+118,social/repository:363.prepare,,,INSERT social_operation_receipts; UPDATE runtime_work_effects,6,202,3161,publish,109,110,107,61
+119,social/service:1690._effect,,,UPDATE social_operation_receipts; INSERT runtime_delivery_intents; UPDATE runtime_work,21,546,21340,publish,110,111,108,62
+120,social/service:2002._dispatch_claimed,,,INSERT canonical_event_receipts; INSERT chat_events; INSERT chat_history_fts; UPDATE canonical_conversations; UPDATE social_operation_receipts; UPDATE runtime_delivery_intents,18,1321,12334,publish,111,112,109,63
+121,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1371,3292,publish_activity,112,113,110,
+122,runtime/work_repository:2919.record_effect,,,UPDATE runtime_work_effects,3,341,3181,publish,113,114,111,64
+123,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,2567,2807,publish_activity,114,115,111,
+124,runtime/work_journal:456.save,paired,,INSERT runtime_protocol_objects; UPDATE runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,10,212,2809,publish,115,116,112,65
+125,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,278,1138,publish_activity,116,117,113,
+126,runtime/work_repository:1182.checkpoint,,,INSERT runtime_work_budgets; UPDATE runtime_work,5,217,3635,publish,117,118,114,66
+127,runtime/work_journal:456.save,dispatched,MainAgentTurnService.compose.<locals>.observation_boundary.<locals>.prepare_boundary.<locals>.publish,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,11,212,3115,publish,118,119,115,67
+128,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1561,4746,publish_activity,119,120,116,
+129,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT model_invocations,2,1365,3153,no publish,120,120,,
+130,runtime/work_repository:1118.accept_control,,,UPDATE runtime_work,3,1091,3935,publish,120,121,117,68
+131,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,5467,3434,publish_activity,121,122,117,
+132,runtime/work_journal:456.save,paired,,INSERT runtime_protocol_objects; INSERT runtime_protocol_refs; DELETE runtime_protocol_refs; INSERT runtime_work_journal,9,239,2619,publish,122,123,118,69
+133,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,3700,4451,publish_activity,124,125,119,
+134,persistence/diagnostic_writer:169._prepare_and_commit,,,INSERT execution_trace_entries,2,1866,4409,publish_activity,125,126,119,
+135,runtime/work_repository:662.transition,,,UPDATE runtime_work; INSERT runtime_work_recovery,8,776,11137,publish,126,127,120,70
+136,runtime/work_repository:395.release,,,UPDATE runtime_work_scopes,2,1057,4078,internal_commit,127,128,,
