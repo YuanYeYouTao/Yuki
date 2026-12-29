@@ -14,7 +14,7 @@ Failure cases, written before the fix:
 
 The stream syncs only active root Works (#808, the full works mode is removed):
 11. A plain /stream still syncs ended or child Works.
-12. sync() still reads history: from 1 to 2001 ended Works (each with a tool effect) its SQL
+12. sync() still reads history: as ended Works accumulate (each with a tool effect) its SQL
     statements, the Works it reports, or the SQLite VM steps of its statements grow.
 13. A client still sending works=active (Desktop) is refused, or its first frame differs from
     a plain connection's.
@@ -420,22 +420,24 @@ async def test_sync_reads_only_active_roots_however_long_the_history(app_env, da
     env = app_env
     _, _, principal, views = await setup_views(env, database)
     current = await seeded(env, database)
-    template = dict((await seeded(env, database, state="completed")).row)
     reads = capture_reads(database)
-    rows, steps, timings, history = [], {}, {}, 1
+    rows, steps, timings, history = [], {}, {}, 0
     for size in HISTORY:
-        await add_history(database, template, history, size)
+        # Include the first ended Work in the same series, with its tool step.
+        # A separate random root can leave the active key last in the index
+        # only for the baseline, changing SQLite's final range check.
+        await add_history(database, current.row, history, size)
         history = size
         reads.clear()
         snapshot = await views.sync(principal)
         measured = list(reads)
+        assert [item["work_id"] for item in snapshot["works"]] == [current.row["id"]]
         steps[str(size)], plans = replay(database.engine.url.database, measured)
         rows.append(
             {
                 "history_works": size,
                 "synced_works": len(snapshot["works"]),
                 "sql_statements": len(measured),
-                # Random IDs can tip a bloom filter by a step between runs, never within one.
                 "extra_vm_steps": steps[str(size)] - steps[str(HISTORY[0])],
                 "work_plans": plans,
             }
@@ -449,7 +451,6 @@ async def test_sync_reads_only_active_roots_however_long_the_history(app_env, da
     artifact("history_scale", {"history": rows})
     # Absolute steps and wall time vary by run and machine; history_scale.json must repeat.
     artifact("history_scale_timing", {"vm_steps": steps, "median_sync_ms": timings, "runs": 21})
-    assert [item["work_id"] for item in snapshot["works"]] == [current.row["id"]]
     costs = [
         {key: row[key] for key in ("synced_works", "sql_statements", "extra_vm_steps")}
         for row in rows
