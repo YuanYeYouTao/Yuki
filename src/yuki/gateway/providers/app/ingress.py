@@ -145,6 +145,7 @@ class AppGateway:
     ) -> InboundMessage:
         return InboundMessage(
             native_message_id=None,
+            client_request_id=request_id,
             ingress_key=request_message_key(
                 binding.external_account_id,
                 request_id,

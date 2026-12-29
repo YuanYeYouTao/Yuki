@@ -65,6 +65,7 @@ from yuki.client_api.responses import (
     AgentShareRequests,
     AgentShareRevocation,
     AgentShareStop,
+    AnswerReceipt,
     ComputerAccessOverview,
     DelegationPage,
     Events,
@@ -689,6 +690,12 @@ def attach_client_api(app: FastAPI, resolve: Callable[[], ClientApi]) -> None:  
     async def share_requests(actor: Actor) -> Any:
         return {"data": await shares().requests(actor)}
 
+    @router.get(
+        "/agent-shares/requests/{permission_id}/answer", response_model=Envelope[AnswerReceipt]
+    )
+    async def share_answer_receipt(permission_id: int, request_id: UUID4, actor: Actor) -> Any:
+        return {"data": await shares().answer_receipt(actor, str(permission_id), str(request_id))}
+
     @router.post(
         "/agent-shares/requests/{permission_id}/answer",
         response_model=Envelope[AgentShareAnswerReceipt],
@@ -720,6 +727,19 @@ def attach_client_api(app: FastAPI, resolve: Callable[[], ClientApi]) -> None:  
     @router.get("/delegations", response_model=Envelope[DelegationPage])
     async def delegations_page(actor: Actor, group: Literal["active", "ended"] = "active") -> Any:
         return {"data": await works().delegations(actor, group)}
+
+    @router.get(
+        "/works/{identity}/native-requests/{permission_id}/answer",
+        response_model=Envelope[AnswerReceipt],
+    )
+    async def native_answer_receipt(
+        identity: UUID4, permission_id: str, request_id: UUID4, actor: Actor
+    ) -> Any:
+        return {
+            "data": await works().answer_receipt(
+                actor, str(identity), permission_id, str(request_id)
+            )
+        }
 
     @router.post(
         "/works/{identity}/native-requests/{permission_id}/answer",
@@ -779,6 +799,15 @@ def attach_client_api(app: FastAPI, resolve: Callable[[], ClientApi]) -> None:  
                 actor, str(body.request_id), body.text, body.attachments, body.agent_target
             )
         }
+
+    @router.get(
+        "/events/{event_id}/request",
+        response_model=Envelope[RequestReceipt],
+        response_model_exclude_unset=True,
+    )
+    async def event_request(event_id: int, actor: Actor) -> Any:
+        requests = ClientRequests(resolve().identity, prompts=resolve().prompts)
+        return {"data": await requests.by_event(actor, event_id)}
 
     @router.get(
         "/requests/{request_id}",

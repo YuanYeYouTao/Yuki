@@ -515,6 +515,7 @@ class CanonicalIngressUnitOfWork:
                             transport_namespace=transport_namespace(scope),
                             event_type=message.event_type[:64],
                             ingress_key=message.ingress_key,
+                            client_request_id=message.client_request_id,
                             canonical_event_id=canonical_event_id,
                             created_at=now,
                             observed_at=now,

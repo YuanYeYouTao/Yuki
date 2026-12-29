@@ -15,6 +15,7 @@ from sqlalchemy import func, literal, or_, select, update
 
 from yuki.client_api.errors import ClientError
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
+from yuki.external_agents.answers import settlement
 from yuki.external_agents.db_models import (
     AgentEventModel,
     AgentExecutionModel,
@@ -127,24 +128,6 @@ def _model_refusal(
             "实例不能保证主会话与全部内部子代理都用指定模型。本次未派发。",
         )
     return None
-
-
-def _refusal_code(attempt: AgentOperationModel) -> Any:
-    error = json.loads(attempt.result_json or "{}").get("error")
-    return error.get("code") if isinstance(error, dict) else error
-
-
-def _answer_outcome(attempt: AgentOperationModel) -> str:
-    """answered: the callback consumed it; gone: the device says no such wait remains;
-    pending: no receipt yet; refused: any other receipt (retried, never "answered")."""
-    if attempt.result_json is None:
-        return "pending"
-    result = json.loads(attempt.result_json)
-    if result.get("error") is None and result.get("response_submitted") is True:
-        return "answered"
-    if _refusal_code(attempt) == "request_resolved":
-        return "gone"
-    return "refused"
 
 
 def unowned_wait(
@@ -268,7 +251,6 @@ class ExternalAgentService:
             synchronize=True,
         ):
             return
-        self.database.commit_hints.publish()
         await self.repository.connection_event(device_id, connection.id, True)
         # A connection may follow a lost write or a restart: settle released sessions
         # and write unconfirmed answers again under their own IDs (#645), in background.
@@ -276,7 +258,7 @@ class ExternalAgentService:
 
     async def disconnect(self, connection: DeviceConnection) -> None:
         if self.connections.detach(connection) and not self._stopping:
-            self.database.commit_hints.publish()
+            await self.repository.catalog_changed(connection.device_id)
             await self.repository.connection_event(connection.device_id, connection.id, False)
 
     async def update_catalog(
@@ -332,13 +314,20 @@ class ExternalAgentService:
         if device_capabilities is not None:
             connection.device_capabilities = device_capabilities
         # These facts live in memory only; readers of the generation see them as a change.
-        self.database.commit_hints.publish()
+        await self.repository.catalog_changed(device_id)
         reported |= {local_id: connection.owners[local_id] for local_id in appeared}
         if reported:
             # After the memory above: a wait registered with the earlier owners commits
             # before this writer, a later one reads the new ones.
             await self.repository.owners_reported(device_id, reported)
         return True
+
+    def declared_capabilities(self, device_id: str, local_id: str) -> list[str] | None:
+        """What the live connection declared. Missing evidence is not a refusal."""
+        if not self.connections.online(device_id):
+            return None
+        declared = self.connections.get(device_id).declared.get(local_id)
+        return sorted(declared) if declared is not None else None
 
     def held_owners(self, device_id: str, local_id: str) -> frozenset[str] | None:
         """Operations whose native owner the instance's live process holds (memory only).
@@ -1721,7 +1710,11 @@ class ExternalAgentService:
                 by_wait.setdefault(attempt.id.split(":")[3], []).append(attempt)
             for wait in await self.repository.unowned_requests(instance, native_session):
                 mine = by_wait.get(wait["permission_id"], [])
-                if any(_answer_outcome(item) in {"answered", "gone"} for item in mine):
+                if any(
+                    settlement(json.loads(item.result_json)) in {"submitted", "resolved"}
+                    for item in mine
+                    if item.result_json
+                ):
                     continue
                 last = mine[-1] if mine else None
                 if last is not None and last.result_json is None:

@@ -38,6 +38,7 @@ from yuki.identity.person_identity import (
     current_person_id,
     person_family_condition,
 )
+from yuki.persistence.commit_hints import directory_change
 from yuki.persistence.models import MembershipModel, PersonAliasModel
 from yuki.persistence.repository_records import GroupSetting, PrivateUserSetting
 from yuki.time.formatting import stored_utc
@@ -403,6 +404,7 @@ def prepare_canonical_person_observation(
                 return
             apply_canonical_space_observation(space, space_binding, name=group_name, now=now)
             if membership is None:
+                directory_change(active)
                 active.add(
                     MembershipModel(
                         canonical_person_id=binding.person_id,
@@ -636,6 +638,8 @@ async def set_canonical_person_enabled(
     person = await session.get(CanonicalPersonModel, await current_person_id(session, person_id))
     if person is None:
         raise CanonicalIdentityError("missing_canonical_owner")
+    if person.enabled != enabled:
+        directory_change(session)
     person.enabled = enabled
     person.updated_at = now
     person.revision += 1

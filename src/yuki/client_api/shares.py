@@ -97,6 +97,15 @@ class ClientShares(_Granting):
     async def requests(self, principal: ClientPrincipal) -> dict[str, Any]:
         return {"requests": await self.shares.requests(await self._person(principal))}
 
+    async def answer_receipt(
+        self, principal: ClientPrincipal, permission_id: str, request_id: str
+    ) -> dict[str, str]:
+        async with self.works.database.read_session() as reader:
+            current = await self.works.identity.require_principal(reader, principal)
+            return await self.shares.answer_receipt(
+                reader, current.person_id, permission_id, f"{current.device_id}:{request_id}"
+            )
+
     async def answer(
         self,
         principal: ClientPrincipal,

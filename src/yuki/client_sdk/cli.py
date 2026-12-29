@@ -35,7 +35,8 @@ def add_client_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
     pair = commands.add_parser("pair")
     pair.add_argument("--code-env", default="YUKI_CLIENT_CODE")
     pair.add_argument("--label", required=True)
-    for name in ("me", "home", "watch", "pending", "link-code"):
+    commands.add_parser("watch").add_argument("--event-id", type=int)
+    for name in ("me", "home", "pending", "link-code"):
         commands.add_parser(name)
     message = commands.add_parser("send")
     message.add_argument("text")
@@ -57,6 +58,7 @@ def add_client_parser(subparsers: argparse._SubParsersAction[argparse.ArgumentPa
     upload.add_argument("--request-id")
     for name in ("retry", "request", "work", "revoke"):
         commands.add_parser(name).add_argument("id")
+    commands.add_parser("receipt", help="按原消息事件号只读核对").add_argument("event_id", type=int)
     events = commands.add_parser("events")
     events.add_argument("conversation_id")
     events.add_argument("--after", type=int, default=0)
@@ -99,11 +101,13 @@ async def client_command(args: argparse.Namespace) -> int:  # noqa: C901, PLR091
         elif action == "work":
             data = await client.get(f"works/{args.id}")
         elif action == "request":
-            data = await client.get(f"requests/{args.id}")
+            data = await client.query(args.id)
+        elif action == "receipt":
+            data = await client.receipt(args.event_id)
         elif action == "pending":
             data = client.outbox.pending()
         elif action == "watch":
-            async for snapshot in client.watch():
+            async for snapshot in client.watch(event_id=args.event_id):
                 print(json.dumps(snapshot, ensure_ascii=False), flush=True)
             return 0
         elif action == "artifact":

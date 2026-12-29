@@ -129,6 +129,7 @@ class CharacterRepository:
                     "computer",
                     "computer_snapshots",
                     "managed_updates",
+                    "message_receipts",
                 ],
             }
 

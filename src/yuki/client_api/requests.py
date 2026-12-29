@@ -15,6 +15,7 @@ from yuki.client_api.prompts import message_payload
 from yuki.client_api.works import input_result, personal_work
 from yuki.conversation.canonical_db_models import (
     CanonicalConversationModel,
+    CanonicalEventReceiptModel,
     ControlCommandReceiptModel,
 )
 from yuki.conversation.ordinary_admission_db_models import OrdinaryTurnAdmissionModel
@@ -27,6 +28,7 @@ from yuki.runtime.work_recovery_schema import deliveries
 from yuki.runtime.work_reply_receipts import sends_while_shown, temporary_answers
 from yuki.runtime.work_schema_v1 import effects
 from yuki.social.db_models import SocialOperationModel
+from yuki.social.repository import delivery_facts_many
 
 if TYPE_CHECKING:
     from yuki.client_api.prompts import ClientPrompts
@@ -116,6 +118,42 @@ class ClientRequests:
         ):
             raise ClientError("not_found")
         return event
+
+    async def by_event(self, principal: ClientPrincipal, event_id: int) -> dict[str, Any]:
+        """A second device knows its own original event, never the sender's outbox."""
+        async with self.identity.database.read_session() as reader:
+            principal = await self.identity.require_principal(reader, principal)
+            event = await reader.get(ChatEventModel, event_id)
+            if (
+                event is None
+                or event.canonical_conversation_id != principal.conversation_id
+                or event.origin != "user_message"
+                or event.direction != "inbound"
+                or event.suppression_status != "keeper"
+            ):
+                raise ClientError("not_found")
+            receipt = CanonicalEventReceiptModel
+            uid = await reader.scalar(
+                select(receipt.client_request_id).where(
+                    receipt.canonical_event_id == event.canonical_event_id,
+                    receipt.client_request_id.is_not(None),
+                )
+            )
+            if uid is None:
+                command = ControlCommandReceiptModel
+                uid = await reader.scalar(
+                    select(command.request_id).where(
+                        command.operation_kind == "client.message",
+                        command.operation_ref == principal.conversation_id,
+                        command.result_resource_id == str(event_id),
+                    )
+                )
+        if uid is None:
+            raise ClientError("not_found")
+        result = await self.get(principal, uid)
+        if result.get("event_id") != event_id:
+            raise ClientError("not_found")
+        return result
 
     async def get(self, principal: ClientPrincipal, request_id: str) -> dict[str, Any]:
         # Observe the live owner before reading receipts: it may commit its
@@ -207,8 +245,18 @@ class ClientRequests:
         # A live activation can finish after the first SQLite snapshot began.
         # Read its confirmed sends in a fresh snapshot after observing its exit.
         async with self.identity.database.read_session() as reader:
-            result_ids = await _confirmed_results(reader, principal, event.id, request_id, work_ids)
-        return {**facts, "result_event_ids": result_ids}
+            current = await self.identity.require_principal(reader, principal)
+            original = await self.message(reader, current, request_id)
+            if (
+                original is None
+                or original.id != event.id
+                or original.segments_json != event.segments_json
+            ):
+                raise ClientError("not_found")
+            result_ids, plans = await _confirmed_results(
+                reader, current, event.id, request_id, work_ids
+            )
+        return {**facts, "result_event_ids": result_ids, "deliveries": plans}
 
 
 async def _confirmed_results(
@@ -217,7 +265,7 @@ async def _confirmed_results(
     event_id: int,
     request_id: str,
     work_ids: list[str],
-) -> list[int]:
+) -> tuple[list[int], list[dict[str, Any]]]:
     """Follow original sends only. Temporary answers belong to their own request."""
     conversation = principal.conversation_id
     admission = await session.get(OrdinaryTurnAdmissionModel, event_id)
@@ -249,28 +297,83 @@ async def _confirmed_results(
         direct |= await sends_while_shown(session, admission.work_id, admission.input_id)
     if direct:
         sources.append(select(social.id).where(social.event_id.in_(direct)))
-    query = (
-        select(ChatEventModel.id)
-        .join(social, social.event_id == ChatEventModel.id)
-        .join(
-            CanonicalConversationModel,
-            CanonicalConversationModel.id == ChatEventModel.canonical_conversation_id,
-        )
+    selected = (
+        select(func.coalesce(social.parent_operation_id, social.id))
         .where(
             social.id.in_(union_all(*sources)),
             social.source_conversation_id == conversation,
-            social.status == "succeeded",
-            ChatEventModel.direction == "outbound",
-            ChatEventModel.suppression_status == "keeper",
-            CanonicalConversationModel.kind == "private",
-            person_family_condition(CanonicalConversationModel.person_id, principal.person_id),
+            social.action.in_(("send_message", "send_message_sequence")),
+            social.target_kind == "person",
+            person_family_condition(social.target_id, principal.person_id),
         )
-        .order_by(ChatEventModel.id)
+        .order_by(social.created_at, social.id)
     )
+    # ACP receipts never include another entry's private delivery.
     if principal.platform == "acp":
-        query = query.where(ChatEventModel.canonical_conversation_id == conversation)
-    return [
-        outbound
-        for outbound in await session.scalars(query)
-        if answers.get(outbound, event_id) == event_id
-    ]
+        selected = selected.where(
+            or_(
+                func.json_extract(social.prepared_json, "$.route.conversation_id") == conversation,
+                social.original_conversation_id == conversation,
+            )
+        )
+    plans = await delivery_facts_many(session, await session.scalars(selected))
+    return await _visible_parts(session, principal, event_id, answers, plans)
+
+
+async def _visible_parts(
+    session: AsyncSession,
+    principal: ClientPrincipal,
+    event_id: int,
+    answers: dict[int, int],
+    plans: dict[str, dict[str, Any]],
+) -> tuple[list[int], list[dict[str, Any]]]:
+    conversation = principal.conversation_id
+    parts = [item for plan in plans.values() for item in plan["parts"]]
+    children = {
+        item.get("operation_id")
+        for key, plan in plans.items()
+        for item in plan["parts"]
+        if item.get("operation_id") != key
+    }
+    events = [part["event_id"] for part in parts if part.get("event_id") is not None]
+    visible: dict[int, str] = {}
+    if events:
+        ids = func.json_each(json.dumps(events)).table_valued("value")
+        query = (
+            select(ChatEventModel.id, CanonicalConversationModel.id)
+            .join(
+                CanonicalConversationModel,
+                CanonicalConversationModel.id == ChatEventModel.canonical_conversation_id,
+            )
+            .where(
+                ChatEventModel.id.in_(select(ids.c.value)),
+                ChatEventModel.direction == "outbound",
+                ChatEventModel.suppression_status == "keeper",
+                CanonicalConversationModel.kind == "private",
+                person_family_condition(CanonicalConversationModel.person_id, principal.person_id),
+            )
+        )
+        if principal.platform == "acp":
+            query = query.where(ChatEventModel.canonical_conversation_id == conversation)
+        visible = {
+            e: entry
+            for e, entry in await session.execute(query)
+            if answers.get(e, event_id) == event_id
+        }
+    summaries = []
+    for key, plan in plans.items():
+        if key in children or any(
+            part.get("event_id") is not None and part["event_id"] not in visible
+            for part in plan["parts"]
+        ):
+            continue
+        summary = []
+        for index, part in enumerate(plan["parts"]):
+            state = part["status"]
+            value = {"index": index, "status": "uncertain" if state == "unknown" else state}
+            if part.get("event_id") in visible:
+                value["event_id"] = part["event_id"]
+                value["conversation_id"] = visible[part["event_id"]]
+            summary.append(value)
+        summaries.append({"total": plan["total"], "parts": summary})
+    return sorted(visible), summaries

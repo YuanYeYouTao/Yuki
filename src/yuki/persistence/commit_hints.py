@@ -2,10 +2,29 @@
 
 import asyncio
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
+_CHANGE = "receipt_areas"
+_DIRECTORY = ("agent-shares", "computer-access")
+
+
+def directory_change(session: AsyncSession) -> None:
+    """Only invalidate the two name pickers. Their GETs still resolve current membership."""
+    for area in _DIRECTORY:
+        mark_change(session, area)
+
+
+def mark_change(
+    session: AsyncSession, area: str, *, conversation: str | None = None, person: str | None = None
+) -> None:
+    """Invalidate a reader's projection only after the surrounding commit succeeds."""
+    session.info.setdefault(_CHANGE, set()).add((conversation, person, area))
+
 
 class CommitHints:
     def __init__(self) -> None:
         self._closed = False
+        self._readers: dict[asyncio.Queue[bool], tuple[set[str], set[str], set[str]]] = {}
         # Counts publishes; a read started after generation N saw every change hinted by N.
         self.generation = 0
         self.subscribers: set[asyncio.Queue[bool]] = set()
@@ -21,6 +40,27 @@ class CommitHints:
 
     def unsubscribe(self, queue: asyncio.Queue[bool]) -> None:
         self.subscribers.discard(queue)
+        self._readers.pop(queue, None)
+
+    def follow_receipts(
+        self, queue: asyncio.Queue[bool], conversations: set[str], people: set[str]
+    ) -> set[str]:
+        pending: set[str] = set()
+        self._readers[queue] = conversations, people, pending
+        return pending
+
+    def committed(self, session: AsyncSession) -> None:
+        changes = session.info.get(_CHANGE)
+        if changes:
+            for conversations, people, pending in self._readers.values():
+                pending.update(
+                    area
+                    for conversation, person, area in changes
+                    if (conversation is None and person is None)
+                    or conversation in conversations
+                    or person in people
+                )
+        self.publish()
 
     def follow_activity(
         self, queue: asyncio.Queue[bool], previous: set[str], current: set[str]
@@ -39,6 +79,13 @@ class CommitHints:
             self.generation += 1
             for queue in tuple(self._activity.get(conversation_id, ())):
                 self._wake(queue)
+
+    def catalog_changed(self, affected: set[str]) -> None:
+        # The picker and received grants show the availability of this computer.
+        for _, people, pending in self._readers.values():
+            if not people.isdisjoint(affected):
+                pending.update(_DIRECTORY)
+        self.publish()
 
     def publish(self) -> None:
         self.generation += 1

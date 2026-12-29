@@ -26,6 +26,7 @@ from yuki.identity.person_identity import (
     person_root_id,
     same_person_id,
 )
+from yuki.persistence.commit_hints import mark_change
 from yuki.workspace.store import WorkspaceError
 
 if TYPE_CHECKING:
@@ -235,6 +236,8 @@ class ComputerGrants:
             if standing is not None:
                 identity = standing
             else:
+                for person in (owner, current):
+                    mark_change(writer, "computer-access", person=person)
                 writer.add(
                     ClientDeviceGrantModel(
                         id=identity,
@@ -256,6 +259,8 @@ class ComputerGrants:
             if grant is None or not await same_person_id(session, grant.owner_person_id, owner):
                 raise ClientError("not_found")
         async with self.database.immediate_session() as writer:
+            for person in (owner, grant.grantee_person_id):
+                mark_change(writer, "computer-access", person=person)
             await writer.execute(
                 update(ClientDeviceGrantModel)
                 .where(

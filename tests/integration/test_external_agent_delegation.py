@@ -362,10 +362,16 @@ async def test_f19_desktop_answer_settles_directly_once_and_yuki_cannot_answer_a
             )
             principal = await bridge.chat.authenticate(bridge.chat_device["token"])
             works = ClientWorks(bridge.chat, {}, external_agents=bridge.service)
+            request_id = str(uuid4())
             receipt = await works.answer(
-                principal, identity, card["permission_id"], str(uuid4()), "allow", None
+                principal, identity, card["permission_id"], request_id, "allow", None
             )
             assert receipt["permission_id"] == card["permission_id"]
+            assert receipt["settlement"] in {"in_flight", "submitted"}
+            await settled(bridge)
+            assert await works.answer_receipt(
+                principal, identity, card["permission_id"], request_id
+            ) == {"settlement": "submitted"}
             await settled(bridge)
             responds = [item for item in computer.commands if item["action"] == "respond"]
             assert len(responds) == 1 and responds[0]["arguments"]["option_id"] == "allow"

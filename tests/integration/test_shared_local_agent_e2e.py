@@ -727,6 +727,21 @@ async def _publish(bridge, ctx, cases):
         "publish_no_environment_0110": published_codex.status_code,
         "publish_host_0109": published_claude.status_code,
     }
+    # A change on this peer only invalidates the owner and its current grantees.
+    hints = bridge.database.commit_hints
+    queues = [hints.subscribe() for _ in range(3)]
+    try:
+        owner, grantee, unrelated = [
+            hints.follow_receipts(queue, set(), {person})
+            for queue, person in zip(queues, (ctx["a"], b, c), strict=True)
+        ]
+        box = ctx["a_box"]
+        await box.publish_catalog(box.entries)
+        assert owner == {"agent-shares", "computer-access"}
+        assert "agent-shares" in grantee and not unrelated
+    finally:
+        for queue in queues:
+            hints.unsubscribe(queue)
     grant = published_codex.json()["data"]
     ctx["grants"] = {"codex": grant["id"], "claude": published_claude.json()["data"]["id"]}
     replay = await desk.post(
@@ -859,6 +874,7 @@ async def _approvals(bridge, ctx, cases, control, shared_id):
         "permission",
         {
             "native_request_id": "approve-1",
+            "native_method": "item/commandExecution/requestApproval",
             "tool": "Bash",
             "native_request": {"command": "pytest -q"},
             "options": ["allow", "deny"],
@@ -884,16 +900,26 @@ async def _approvals(bridge, ctx, cases, control, shared_id):
     names = {"user-10002": "B", "test-10002": "B"}
     a_list = (await desk.get("/client/v1/agent-shares/requests", headers=desks["A"])).json()
     c_list = (await desk.get("/client/v1/agent-shares/requests", headers=desks["C"])).json()
+    assert a_list["data"]["requests"][0]["native_method"] == "item/commandExecution/requestApproval"
     c_answer = await desk.post(
         f"/client/v1/agent-shares/requests/{permission['permission_id']}/answer",
         json={"request_id": str(uuid4()), "option_id": "allow"},
         headers=desks["C"],
     )
+    answer_path = f"/client/v1/agent-shares/requests/{permission['permission_id']}/answer"
+    choice_id = str(uuid4())
     answer = await desk.post(
-        f"/client/v1/agent-shares/requests/{permission['permission_id']}/answer",
-        json={"request_id": str(uuid4()), "option_id": "allow"},
+        answer_path,
+        json={"request_id": choice_id, "option_id": "allow"},
         headers=desks["A"],
     )
+    assert answer.json()["data"]["settlement"] in {"in_flight", "submitted"}
+    await settled(bridge)
+    receipt = await desk.get(answer_path, params={"request_id": choice_id}, headers=desks["A"])
+    assert receipt.json()["data"] == {"settlement": "submitted"}
+    for other in ("B", "C"):
+        denied = await desk.get(answer_path, params={"request_id": choice_id}, headers=desks[other])
+        assert denied.status_code == 404
     await settled(bridge)
     again = await desk.post(
         f"/client/v1/agent-shares/requests/{permission['permission_id']}/answer",

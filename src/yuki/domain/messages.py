@@ -300,6 +300,7 @@ class InboundMessage:
     group_name: str = ""
     # Transport variants of this delivery only. The original receipt keeps event_type.
     receipt_aliases: tuple[str, ...] = ()
+    client_request_id: str | None = None
 
     @property
     def source_key(self) -> str:

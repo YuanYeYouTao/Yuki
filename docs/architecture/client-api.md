@@ -3,11 +3,13 @@
 个人入口使用原 Bot HTTP 服务的 `/client/v1`。operator 与个人设备使用不同凭据，
 聊天设备凭据解析当前 Person，保留原设备与 App 入口。角色资料与头像写入、SOUL 原文读写／重载、服务器电脑详细环境／画面／文件／控制和 SELF 安排目录要求该设备原 Person 当前为超管；公开名称／头像、本人安排和基础电脑可用性仍可读取。Person 私有资料、安排创建者、Work、Native 设备与实际电脑租约仍认原归属。超管的聊天设备 token 可访问原 `/admin/v1`，按 Person 当前能力授权；它不变成 operator 凭据，也不继承 operator 单独声明的能力。公开服务沿部署提供 HTTPS。
 
-`GET /meta` 公开当前角色名称、`api_revision`、`connector_protocol`、`server_revision` 和能力声明。当前个人 API 为 [revision 21](../../src/yuki/client_api/version.py)，`connector_protocol` 公布最高支持协议，`GET /agents/v1/devices` 同时公布最低协议。镜像构建记录完整提交，未标记的部署和源码运行返回 `server_revision=null`。相同 `server_version` 不能证明是同一构建，也不授予部署权限。请求模型与方法见[路由](../../src/yuki/client_api/http.py)。
+`GET /meta` 公开当前角色名称、`api_revision`、`connector_protocol`、`server_revision` 和能力声明。当前个人 API 为 [revision 22](../../src/yuki/client_api/version.py)，`connector_protocol` 公布最高支持协议，`GET /agents/v1/devices` 同时公布最低协议。镜像构建记录完整提交，未标记的部署和源码运行返回 `server_revision=null`。相同 `server_version` 不能证明是同一构建，也不授予部署权限。请求模型与方法见[路由](../../src/yuki/client_api/http.py)。
 
 [按人共享 Agent](#授权他人使用我的-agent)自 revision 18 引入，revision 19 的授权按实例和 Person 确定，`candidates` 替代旧 `groups`，授权不再包含 `scope`、`environment`、`group` 或 `environment_changed` 状态。revision 20 增加[让别人和我的电脑互传文件](#让别人和我的电脑互传文件)。
 
 ## 由原安装端执行更新
+
+revision 22 声明 `message_receipts`，增加从原入站事件只读查看请求、按段核对投递、按原操作查审批和 `receipts` 流提示。旧服务没有相应字段时只能展示已有证据，不能推断已发、未发或已批准。
 
 revision 21 在 `GET /meta` 声明 `managed_updates`。安装端沿本人已配对的聊天设备身份交接更新。只上报自己能核实的本机信息，旧设备不声明的能力保持未知。安装方持有真实安装渠道、部署授权和本地开关。服务端不持有安装端的登录凭据，不下发下载地址或脚本。
 
@@ -123,6 +125,7 @@ reset 的 sha256/size 明确为 null。同一 UUID 按原个人入口命名空�
 | `POST /devices/{id}/delete {request_id}` | 设备 Bearer；删除本人已撤销的聊天设备记录；未撤销返回 `precondition_failed`（先撤销），Connector 设备同样拒绝 |
 | `POST /messages {request_id, text, attachments:[media_id,...], agent_target?}` | App 普通消息；返回内部 event_id、conversation_id 与 replay |
 | `GET /requests/{request_id}` | 原消息／命令查询，先核本人归属，不重新派发 |
+| `GET /events/{event_id}/request` | 从本人原 App 入站事件查同一回执，不需要发送设备的 UUID 或本地草稿 |
 
 每个原 App 入口由服务器生成账号、Binding 和独立 Conversation；多设备进入同一入口时共用会话。
 人物归并保留各原 App Binding、Conversation 和设备所属，不自动建新 App 或切换默认会话。
@@ -195,6 +198,16 @@ Main 的生命周期由服务器持有；客户端关闭连接不会终止 Main�
 QQ 已派发消息也按派发时的绑定记录事实，发送途中转移不会将出站事件改记到新 Person。
 
 
+### 从另一台设备查回执
+
+消息入账、轮次结束、投递确认和工作完成分别取证。原入站能查到即表示已接收。轮次 `turn.state` 可为 `running`、`ended`、`unknown`。服务中断后可能已有确认段而轮次未知，也可能正常结束而没有输出。无 Work 的原轮次不会因查询、重连或同号重放再次执行。相关根工作列在 `works`，临时插话单独显示 `input_disposition`。
+
+`deliveries` 逐项返回计划的 `total` 和 `parts`。每段由从零开始的 `index` 和 `status` 标识，区分 `not_sent`、`uncertain`、`succeeded`、`failed`。已领取但尚无最终回执的段对外统一显示为 `uncertain`，执行中与结果未知的区别保存在原操作上。只有已确认且本人仍有权读的输出提供内部 `event_id` 及所在 `conversation_id`。可从另一入口查看原私聊，ACP 仅限原会话。确认投递不代表用户已读。设备失权或原事件不可见后不得继续显示原详情。
+
+0189 起首次入账在原事件回执中保存请求关联。旧记录可沿已有个人消息完成回执反查，缺少关联时返回 `not_found`。查询不向另一端复制本地队列，也不触发重试。看不到原消息时不猜测请求号。
+
+个人委派与共享资源审批的两个 `/answer` 路径支持以原设备身份 `GET`，查询参数为原回答的 `request_id`。提交与查询的 `settlement` 区分仍在处理（`in_flight`）、原生端已接收该回答（`submitted`）、原问题已失效或另行解决（`resolved`）、失败（`failed`）与结果未知（`unknown`）。收到 HTTP 响应、关闭提醒、问题从列表消失都不足以认定批准。核对状态不再次回答，授权仍按原问题与当前人物执行。
+
 ## 原 Work 的个人访问与补充
 
 `GET /home` 列出可见 Work（原 actor 与本人同人，或原私聊归本人），省略 `works=active` 时也含子项和终态。`GET /works/{id}` 返回来源入口、结果投递
@@ -238,6 +251,8 @@ Work 的来源、预算、子任务数和原投递结果按这批 Work 一起读
 `conversation`、`work`、`activity`、`character`、`computer` 变化提示；活动 Work 进入终态即离开快照，流随之发出不再含它的 sync。子 Work 和已结束 Work 不在快照内，单独变化时只收到 `refresh`。事实仍须经对应 GET 读取。Last-Event-ID 不作为
 持久事实游标；每次重连都重新 sync。同一轮已排队的唤醒合成一次最新快照，不重复扫描中间状态。同一凭据解析结果的多条连接共享这份快照。读开始前已发布的提示都已覆盖，读开始后到达的提示再读下一份。新连接的首个 sync 仍各自现读，并成为该共享快照，之后的唤醒不会退回更旧的读数。
 
+同批有新消息和回执变化时也发 `receipts`。其中 `areas` 只列需要复核的范围，可含 `delivery`、`approvals`、`agent-shares`、`computer-access`，不带聊天内容、人物或审批答案。按当前可见对象向原接口取事实。投递变化只复核已打开或未结算的原请求。连接器上下线和目录变更按机主及相关授权通知，人物资料变化同时影响两处候选人列表。重连按 `sync` 重新读取。旧客户端仍可处理已有的通用提示。
+
 服务端允许同一设备并发订阅，不设额外的连接数上限。每条连接独立接收提示。当前执行活动和单独写入的轨迹只唤醒快照中含该会话的订阅。发现新入口期间的活动仍会补读。SQLite 无行变更的写事务不广播，独立模型计量也不刷新聊天。其他已变更的提交、电脑上下线和控制状态变化仍在进程内通知。连接快照未改变时以 `refresh` 提示复核快照之外的资料，包括配对、审批及子委派。15 秒静默时发送 keepalive 注释。
 
 主库 owner 在根事务确认提交并释放 writer 后同步唤醒进程内订阅，不执行 I/O；
@@ -273,7 +288,7 @@ kind 为 file、image、video 或 record。服务器流式写设备／请求暂�
 
 主包提供 client_sdk.PersonalClient，所有操作经 HTTP；不直接访问服务器数据库、模型或工具。
 yuki client 支持 pair、me、home、send、input、cancel、upload、artifact、request、
-retry、pending、watch、link-code、revoke。URL 取 YUKI_CLIENT_URL，设备凭据取
+retry、pending、receipt、watch、link-code、revoke。URL 取 YUKI_CLIENT_URL，设备凭据取
 YUKI_CLIENT_TOKEN；配对码取 YUKI_CLIENT_CODE，pair 的首次响应返回设备 token。
 凭据不放命令参数或 outbox。--state 选择本地 outbox 文件，文件权限为 0600。
 `--entry-binding <内部 App Binding ID>` 或 `YUKI_CLIENT_ENTRY_BINDING` 显式选择原入口；
@@ -304,7 +319,9 @@ normalized payload])，JSON 按键排序、默认 ASCII 转义、无多余空白
 其余命令 target 沿原回执。当前 Person 只负责授权，不参与重算已有请求。
 结果事件 ID 只取原 Social 来源和本人可读出站，不从平台消息号重建关联。
 
-watch 每次连接先消费 sync，再用公开 GET／事件 keyset 重建本人全部入口与 Work 快照；
+单条只读使用 `yuki client receipt <event_id>` 或 SDK 的 `receipt(event_id)`。持续跟踪用 `watch --event-id <event_id>` 或 `watch(event_id=...)`，只在重连、投递变化或原关联工作变化时查该消息，不遍历全部历史或重置本地提交状态。
+
+无参数 watch 每次连接先消费 sync，再用公开 GET／事件 keyset 重建本人全部入口与 Work 快照；
 提示不作为事实，只有 sync、入口、Work 与活动提示触发重建，`refresh` 不触发。结束、超时或 unavailable 会重连，即使丢的是最终提示也会重新核对。
 历史删除或变化会重读投影；身份／权限错误停止并交给调用者处理。上传保留文件摘要，
 重传前检查本地原件，下载核对收到字节的原版本摘要。
@@ -410,7 +427,7 @@ Agent 目录按当前连接的实例报告显示可选模型。仅在实例可�
   - 同一 `request_id` 重放返回原授权；换实例或换人重放返回 `idempotency_conflict`。
 - 授权状态在每次新效果处按事实重读：`active`、`revoked`、`device_revoked`（设备移除或换了主人）或 `instance_removed`。改名、短暂离线、连接器升级、更换运行环境都不改变状态。
 - `POST /agent-shares/{id}/revoke`（`stop` 可选）：立即停止被授权人的新输入；已登记未写出的输入不再派发，回执记 `executed: false`；本授权下的待审批请求以 deny 回答；每个仍在进行的委派向其父 Work 发一次 `external_agent_share_ended` 通知。`stop: true` 或 `POST /agent-shares/{id}/stop` 只是对原操作发原生 cancel，是否停止以原操作回执为准。撤销后到达的结果按原操作结算，正文不转交父 Work，时间线也不再显示撤销后的原生事件（`share_revoked_at`）。撤销后到达的提问只告知父 Work 一次（`withheld: share_revoked`），不转原文、不进入 `waiting_user`；撤销前已在等回答的记录回到 `waiting_external`（`reason=share_revoked`），已撤销记录的 `pending[]` 只留 `resource_owner` 项。多条待审批各用自己的 deny 请求 ID。
-- `GET /agent-shares/requests` 只列机主资源上的待审批（`kind=permission`）：授权名、被授权人名称、`tool`、`request`、`options`、`received_at`，不含委派 brief 或被授权人 Work 的其他内容。`POST /agent-shares/requests/{permission_id}/answer` 与个人委派直答共用一次消费的 respond 回执，先答者生效。业务提问（`kind=question`）仍交给发起委派的被授权人 Work。服务器不向机主推送待审批：Desktop 只在授权页打开时随 SSE `refresh` 重读；被授权人一侧的卡片 `status_line` 写明在等机主审批。
+- `GET /agent-shares/requests` 只列机主资源上的待审批（`kind=permission`）：授权名、被授权人名称、`tool`、`native_method`、`request`、`options`、`received_at`，不含委派 brief 或被授权人 Work 的其他内容。`POST /agent-shares/requests/{permission_id}/answer` 与个人委派直答共用一次消费的 respond 回执，先答者生效。业务提问（`kind=question`）仍交给发起委派的被授权人 Work。服务器不向机主推送待审批：Desktop 只在授权页打开时随 SSE `refresh` 重读；被授权人一侧的卡片 `status_line` 写明在等机主审批。
 - 被授权人在 `get_tasks(agents={})` 的 `shared[]` 里看到授权：`agent`（授权 ID）、`shared_name`、`driver`、`provider`、`online`、`state` 与 `allowed: ["delegate", "resume"]`，不含设备。授权 ID 可用作 `start_subtask` 的 `executor.agent`，也可用作 `get_tasks(agents={agent: 授权 ID})` 列出、读取实例上的会话。
 
 ## 让别人和我的电脑互传文件

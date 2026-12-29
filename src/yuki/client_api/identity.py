@@ -54,6 +54,7 @@ from yuki.identity.person_identity import (
     same_person_id,
 )
 from yuki.persistence.command_receipts import CommandReceiptRepository
+from yuki.persistence.commit_hints import directory_change
 from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.models import AdminOperationEventModel
 
@@ -548,6 +549,8 @@ class ClientIdentityService:
             return old
         if device.revoked_at is None:
             device.revoked_at = datetime.now(UTC)
+            if device.purpose == "connector":
+                directory_change(session)
             # An unclaimed installation can no longer start. Keep all prior dispatches intact.
             await session.execute(
                 update(UpdateOperationModel)
