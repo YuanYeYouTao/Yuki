@@ -45,6 +45,7 @@ from yuki.deployment_setup.connection_check import (
     check_connection,
 )
 from yuki.model_runtime import ModelCapability, ModelTask
+from yuki.model_runtime.connections import SEARCH_TARGETS
 from yuki.model_runtime.models import (
     OPTIONAL_TASKS,
     ModelProfile,
@@ -52,6 +53,7 @@ from yuki.model_runtime.models import (
     ModelSearchMode,
 )
 from yuki.model_runtime.profiles import load_model_profile_catalog, parse_model_profile_catalog
+from yuki.model_runtime.search_routes import SEARCH_TASKS, local_backend
 from yuki.persistence.database import Database
 from yuki.persistence.instance_lock import ApplicationAlreadyActiveError, SQLiteApplicationLock
 from yuki.plugin_host.discovery import PluginDiscovery
@@ -513,8 +515,17 @@ def build_model_profiles(
             continue
         profile = "background_tasks" if flash_enabled and task in _FLASH_TASKS else "primary_agent"
         lines.append(f'{task.value} = "{profile}"')
-    if search_backend == "tavily":
-        lines.insert(1, 'search_backend = "tavily"')
+    if search_backend in SEARCH_TARGETS.values():
+        lines.insert(1, f'search_backend = "{search_backend}"')
+    if search_backend == "deepseek":
+        lines.extend(
+            (
+                "",
+                "[search]",
+                'tavily_api_key_env = "TAVILY_API_KEY"',
+                'deepseek_api_key_env = "DEEPSEEK_SEARCH_API_KEY"',
+            )
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -554,29 +565,13 @@ def validate_configuration(paths: SetupPaths, configuration: SetupConfiguration)
             search_backend=settings.web_search_backend,
             stored=not configuration.write_model_profiles,
         )
-        if settings.web.mode is not WebMode.DISABLED:
+        mode = (catalog.search.mode if catalog.search else None) or settings.web.mode
+        if mode is not WebMode.DISABLED:
             backend = catalog.search_backend or settings.web_search_backend
-            tool_profiles = [
-                catalog.profiles[catalog.routes[task].profile_id]
-                for task in (ModelTask.CHAT_AGENT, ModelTask.PLUGIN_AGENT_SESSION)
-            ]
-            for profile in tool_profiles:
-                if profile.search_mode is ModelSearchMode.BRIDGE or (
-                    profile.search_connection is not None
-                    and profile.search_mode is not ModelSearchMode.NATIVE
-                ):
+            for task in SEARCH_TASKS:
+                profile = catalog.profiles[catalog.routes[task].profile_id]
+                if local_backend(catalog, backend, profile) == "model":
                     effective_search_profile(catalog, backend, profile)
-            needs_default = any(
-                profile.search_connection is None
-                and profile.search_mode in {None, ModelSearchMode.EXTERNAL, ModelSearchMode.BOTH}
-                for profile in tool_profiles
-            )
-            if (
-                needs_default
-                and catalog.search_connection
-                and backend in {"model", "deepseek_anthropic"}
-            ):
-                effective_search_profile(catalog, backend)
         _validate_endpoints(
             environment,
             flash_enabled=any(

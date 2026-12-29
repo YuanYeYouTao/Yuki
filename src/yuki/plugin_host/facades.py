@@ -96,6 +96,7 @@ from yuki.time.formatting import stored_utc
 from yuki.vision.models import VisualObservation
 from yuki.web.base import WebSearchError, WebSearchProvider, normalize_public_url
 from yuki.web.models import WebSearchRequest
+from yuki.web.route_context import web_model_task
 from yuki_plugin_sdk.api import DEFAULT_FEATURES
 from yuki_plugin_sdk.context import (
     AgentFacade,
@@ -1659,12 +1660,14 @@ class _WebFacade:
             raise FeatureUnavailableError("web search service is unavailable")
         runtime = await _runtime_snapshot(self._host, invocation)
         try:
-            response = await provider.search(
-                WebSearchRequest(
-                    query=query,
-                    max_results=runtime.web.search_max_results,
+            # Direct SDK calls have no model profile, even inside a main-agent plugin tool.
+            with web_model_task(None):
+                response = await provider.search(
+                    WebSearchRequest(
+                        query=query,
+                        max_results=runtime.web.search_max_results,
+                    )
                 )
-            )
         except WebSearchError as exc:
             return PluginResult(ok=False, error_code=f"web.{exc.code}", detail=exc.detail)
         data = {
@@ -1687,10 +1690,8 @@ class _WebFacade:
         if provider is None:
             raise FeatureUnavailableError("web read service is unavailable")
         try:
-            source = await provider.extract(
-                normalize_public_url(url),
-                question,
-            )
+            with web_model_task(None):
+                source = await provider.extract(normalize_public_url(url), question)
         except WebSearchError as exc:
             return PluginResult(ok=False, error_code=f"web.{exc.code}", detail=exc.detail)
         return PluginResult(

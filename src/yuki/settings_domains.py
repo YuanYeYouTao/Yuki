@@ -75,6 +75,7 @@ class ModelRuntimeSettings(DomainSettings):
     vision_api_key: str = Field(default="", repr=False)
     asr_api_key: str = Field(default="", repr=False)
     tavily_api_key: str = Field(default="", repr=False)
+    deepseek_search_api_key: str = Field(default="", repr=False)
     execution_trace_retention_days: int = Field(default=14, ge=1, le=365)
     execution_trace_max_payload_bytes: int = Field(
         default=16 * 1024 * 1024, ge=1024, le=64 * 1024 * 1024
@@ -215,6 +216,7 @@ class WebSettings(DomainSettings):
     web_enabled: bool
     web_mode: WebMode | None = None
     tavily_api_key: str
+    deepseek_search_api_key: str = Field(default="", repr=False)
     web_search_backend: Literal[SearchBackend, "deepseek_anthropic"] = "model"
     web_search_bridge_state_path: Path = Path("data/web-search-bridge.sqlite3")
     web_search_depth: str

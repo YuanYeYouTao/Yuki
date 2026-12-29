@@ -47,7 +47,15 @@ class TavilyWebSearchProvider(ExternalWebProvider):
             payload["end_date"] = request.end_date.isoformat()
 
         data = await self._post_json("/search", payload)
-        candidates, partial = search_results(data, self.name, query)
+        candidates, partial = search_results(
+            data,
+            self.name,
+            query,
+            summaries=("content",),
+            body="raw_content",
+            dates=("published_at", "published_date"),
+            ranking="score",
+        )
         return WebSearchResponse(
             query=query,
             sources=candidates,

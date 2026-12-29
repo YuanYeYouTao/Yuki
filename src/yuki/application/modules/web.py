@@ -167,7 +167,7 @@ class TaskRoutedWebSearchProvider:
         if profile_id := current_web_profile.get():
             return self._by_profile(profile_id)
         task = current_web_model_task.get()
-        return self.bridges.get(task, self.default) if task is not None else self.default
+        return self.bridges.get(task) if task is not None else self.default
 
     async def search(self, request: WebSearchRequest) -> WebSearchResponse:
         selected = self._selected()
@@ -207,7 +207,10 @@ class WebModule:
         clients: ModelClientPool | None = None,
         invocations: ModelInvocationRepository | None = None,
     ) -> None:
-        self._credentials = {"tavily": settings.tavily_api_key}
+        self._credentials = {
+            "tavily": settings.tavily_api_key,
+            "deepseek": settings.deepseek_search_api_key,
+        }
         if catalog is not None and catalog.search is not None:
             self._credentials = {
                 provider: clients.api_key_for_alias(alias)
@@ -295,9 +298,9 @@ class WebModule:
                     bridges[task] = provider
             default = resolve(sdk_backend(catalog, backend))
         else:
-            default = resolve(
-                backend if settings.mode is not WebMode.NATIVE and backend != "model" else None
-            )
+            default = resolve(backend if backend in external else None)
+            if default is not None:
+                bridges = {task: default for task in SEARCH_TASKS}
         return TaskRoutedWebSearchProvider(
             default,
             bridges,
@@ -347,7 +350,7 @@ class WebModule:
     def _deepseek(self) -> DeepSeekWebSearchProvider:
         settings = self._settings
         return DeepSeekWebSearchProvider(
-            api_key=self._credentials.get("deepseek", ""),
+            api_key=self._credentials["deepseek"],
             timeout_seconds=settings.web_timeout_seconds,
             max_retries=settings.web_max_retries,
             global_concurrency=settings.web_global_concurrency,

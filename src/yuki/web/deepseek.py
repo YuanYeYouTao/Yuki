@@ -61,7 +61,15 @@ class DeepSeekWebSearchProvider(ExternalWebProvider):
                 "need_content": False,
             },
         )
-        sources, partial = search_results(data, self.name, query)
+        sources, partial = search_results(
+            data,
+            self.name,
+            query,
+            summaries=("snippet", "summary"),
+            body="content",
+            dates=("date",),
+            ranking="rerank_score",
+        )
         return WebSearchResponse(
             query=query,
             sources=sources,

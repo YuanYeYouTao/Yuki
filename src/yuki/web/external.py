@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -154,15 +155,21 @@ def text(value: Any) -> str:
 
 
 def search_results(
-    data: dict[str, Any], provider: str, query: str
+    data: dict[str, Any],
+    provider: str,
+    query: str,
+    *,
+    summaries: tuple[str, ...],
+    body: str,
+    dates: tuple[str, ...],
+    ranking: str,
 ) -> tuple[tuple[WebSearchSource, ...], bool]:
     results = data.get("results")
     if not isinstance(results, list):
         raise WebSearchError("invalid_response", "联网服务返回结构无效")
     if not results:
         raise WebSearchError("empty_results", "没有找到可用的联网结果")
-    seen = set()
-    sources = []
+    sources: dict[str, WebSearchSource] = {}
     partial = bool(data.get("failed_results"))
     for item in results:
         if not isinstance(item, dict):
@@ -173,35 +180,35 @@ def search_results(
         except WebSearchError:
             partial = True
             continue
-        if url in seen:
-            continue
-        seen.add(url)
-        if provider == "tavily":
-            snippet = text(item.get("content"))
-            content = text(item.get("raw_content"))
-            published = item.get("published_at") or item.get("published_date")
-            score = item.get("score")
-        else:
-            snippets = dict.fromkeys(text(item.get(key)) for key in ("snippet", "summary"))
-            snippet = "\n".join(filter(None, snippets))
-            content = text(item.get("content"))
-            published = item.get("date")
-            score = item.get("rerank_score")
-        sources.append(
-            WebSearchSource(
-                source_id=_source_id(url, query),
-                provider=provider,
-                url=url,
-                domain=urlsplit(url).hostname or "",
-                title=text(item.get("title")),
-                snippet=snippet,
-                relevant_content=content,
-                published_at=_parse_datetime(published),
-                provider_score=float(score)
-                if isinstance(score, int | float) and not isinstance(score, bool)
-                else None,
-            )
+        snippets = dict.fromkeys(text(item.get(key)) for key in summaries)
+        snippet = "\n".join(filter(None, snippets))
+        published = next((item[field] for field in dates if item.get(field)), None)
+        score = item.get(ranking)
+        source = WebSearchSource(
+            source_id=_source_id(url, query),
+            provider=provider,
+            url=url,
+            domain=urlsplit(url).hostname or "",
+            title=text(item.get("title")),
+            snippet=snippet,
+            relevant_content=text(item.get(body)),
+            published_at=_parse_datetime(published),
+            provider_score=float(score)
+            if isinstance(score, int | float) and not isinstance(score, bool)
+            else None,
         )
+        if first := sources.get(url):
+            source = replace(
+                first,
+                title=first.title or source.title,
+                snippet=first.snippet or source.snippet,
+                relevant_content=first.relevant_content or source.relevant_content,
+                published_at=first.published_at or source.published_at,
+                provider_score=source.provider_score
+                if first.provider_score is None
+                else first.provider_score,
+            )
+        sources[url] = source
     if not sources:
         raise WebSearchError("no_sources", "搜索结果中没有可核验的公开链接")
-    return tuple(sources), partial
+    return tuple(sources.values()), partial

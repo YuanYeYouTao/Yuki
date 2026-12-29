@@ -68,6 +68,7 @@ def recover_native_web_response(
         sources.append(
             WebSearchSource(
                 source_id=f"native-{source_hash}",
+                provider="native",
                 title=citation.title,
                 url=url,
                 domain=host,
@@ -83,6 +84,7 @@ def recover_native_web_response(
         query=query,
         sources=tuple(sources),
         provider_request_id=None,
+        provider="native",
         latency_seconds=0,
         partial_failure=not sources
         or any(event.status is NativeToolStatus.FAILED for event in events),

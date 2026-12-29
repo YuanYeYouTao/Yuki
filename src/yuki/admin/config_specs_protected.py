@@ -57,6 +57,16 @@ def protected_config_specs() -> tuple[ConfigSpec, ...]:
     )
     secret = (
         _spec(
+            "web.deepseek_search_api_key",
+            "DeepSeek 独立搜索 API Key",
+            "仅确认部署环境是否已配置。实际使用的密钥引用见独立搜索连接。",
+            value_type="string",
+            mode=ConfigApplyMode.SECRET,
+            getter=_configured("deepseek_search_api_key"),
+            category="secret",
+            sensitive=True,
+        ),
+        _spec(
             "web.tavily_api_key",
             "Tavily API Key",
             "只能确认是否已配置，不能读取或修改。",

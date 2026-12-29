@@ -286,6 +286,7 @@ class Settings(BaseSettings):
     web_enabled: bool = True
     web_mode: WebMode | None = None
     tavily_api_key: str = Field(default="", repr=False)
+    deepseek_search_api_key: str = Field(default="", repr=False)
     web_search_backend: Literal[SearchBackend, "deepseek_anthropic"] = "model"
     web_search_bridge_state_path: Path = Path("data/web-search-bridge.sqlite3")
     web_search_depth: str = "advanced"

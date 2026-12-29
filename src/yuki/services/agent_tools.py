@@ -9,7 +9,8 @@ from collections.abc import Awaitable, Callable, Set
 from contextlib import AbstractContextManager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
+from time import perf_counter
 from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import select
@@ -1706,17 +1707,18 @@ class AgentToolService:
                 error="invalid_arguments", detail="recency 必须是 day、week、month 或 year"
             )
         time_range = cast(WebSearchTimeRange | None, time_range_value)
-        start_date = self._search_day(arguments.get("since"), "since", end=False)
-        end_date = self._search_day(arguments.get("until"), "until", end=True)
-        if start_date is not None and end_date is not None and start_date > end_date:
+        start = self._search_time(arguments.get("since"), "since")
+        end = self._search_time(arguments.get("until"), "until")
+        if start is not None and end is not None and start >= end:
             return self._result(error="invalid_time_range", detail="since 必须早于 until")
         response = await provider.search(
             WebSearchRequest(
                 query=query,
                 topic=topic,
                 time_range=time_range,
-                start_date=start_date,
-                end_date=end_date,
+                start_date=start.date() if start else None,
+                # The tool's exclusive instant maps to an inclusive local calendar day.
+                end_date=(end - timedelta(microseconds=1)).date() if end else None,
                 max_results=self._runtime().web.search_max_results,
             )
         )
@@ -1736,12 +1738,13 @@ class AgentToolService:
         question = " ".join((question_value or "读取用户指定的网页").split())
         if not question:
             return self._result(error="invalid_question", detail="question 不能为空")
+        started = perf_counter()
         source = await provider.extract(normalized, question)
         response = WebSearchResponse(
             query=question,
             sources=(source,),
             provider_request_id=None,
-            latency_seconds=0,
+            latency_seconds=perf_counter() - started,
             partial_failure=False,
             provider=source.provider,
         )
@@ -1809,8 +1812,8 @@ class AgentToolService:
         return result
 
     @staticmethod
-    def _search_day(value: Any, name: str, *, end: bool) -> date | None:
-        """A timezone-qualified boundary as the provider's UTC+8 search day."""
+    def _search_time(value: Any, name: str) -> datetime | None:
+        """Compare qualified instants before reducing them to UTC+8 calendar days."""
         if value is None:
             return None
         message = f"{name} 必须是带时区的 ISO-8601 时间"
@@ -1822,9 +1825,7 @@ class AgentToolService:
             raise WebSearchError("invalid_time", message) from exc
         if moment.tzinfo is None:
             raise WebSearchError("invalid_time", message)
-        local = moment.astimezone(timezone(timedelta(hours=8)))
-        # until is exclusive; the provider's end date is inclusive.
-        return (local - timedelta(microseconds=1)).date() if end else local.date()
+        return moment.astimezone(timezone(timedelta(hours=8)))
 
     @staticmethod
     def _optional_string(value: Any) -> str | None:

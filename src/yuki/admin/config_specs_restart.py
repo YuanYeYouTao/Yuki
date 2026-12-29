@@ -86,7 +86,7 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _spec(
             "web.global_concurrency",
             "联网全局并发",
-            "重启后 Tavily 客户端同时请求数。",
+            "重启后每个外部搜索后端允许的并发请求数。",
             aliases=("联网并发数",),
             value_type="integer",
             scopes=_G,
@@ -326,12 +326,12 @@ def restart_config_specs() -> tuple[ConfigSpec, ...]:
         _startup(
             "web.timeout_seconds",
             "网页请求超时",
-            "网页读取和 Tavily 请求的超时秒数。模型搜索使用所选模型的超时。",
+            "直读网页、Tavily 和 DeepSeek 独立接口的请求超时秒数。模型搜索使用所选模型的超时。",
         ),
         _startup(
             "web.max_retries",
-            "Tavily 重试次数",
-            "Tavily 请求失败后的最多重试次数，0 表示不重试。",
+            "外部搜索重试次数",
+            "Tavily 和 DeepSeek 独立接口在连接未建立或收到 429 时最多重试几次。0 表示不重试。",
         ),
         _startup("vision.max_download_bytes", "图片下载大小", "单张图片下载的最大字节数。"),
         _startup(
