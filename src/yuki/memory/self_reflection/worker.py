@@ -158,7 +158,8 @@ class SelfReflectionWorker:
         rows = await self.control.cycle_runs(cycle["id"])
         snapshot = await self.control.snapshot()
         completed = [r for r in rows if r["status"] == "completed"]
-        deferred, failed = [], []
+        deferred: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
         for row in rows:
             if row["status"] == "failed":
                 target = (

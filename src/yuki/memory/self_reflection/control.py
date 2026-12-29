@@ -40,7 +40,7 @@ BATCHES_PER_PAGE = 5
 def progress_page(cycle: dict[str, Any], page: int) -> list[tuple[str, dict[str, Any]]]:
     """Keep existing failure pagination. Older deferred counts carry no traceable IDs."""
     start = (page - 1) * BATCHES_PER_PAGE
-    entries = []
+    entries: list[tuple[str, dict[str, Any]]] = []
     for label, group in (("失败", "failures"), ("延后", "deferred")):
         rows = cycle.get(group, [])
         end = start + BATCHES_PER_PAGE - len(entries)
