@@ -91,6 +91,11 @@ class Sample:
 
         def compared(message, other):
             self.counts["message_equality"] += 1
+            frame = sys._getframe(1)
+            if frame.f_code.co_name in ("<genexpr>", "<listcomp>"):
+                frame = frame.f_back
+            if frame.f_code.co_name == "__post_init__":
+                self.counts["boundary_comparisons"] += 1
             return compare(message, other)
 
         async def sent(client, request, *args, **kwargs):
@@ -390,3 +395,53 @@ async def test_reused_observation_still_verified(database):
         async with store.publication("owner"):
             pytest.fail("published a corrupted object")
     save("verification", dict(missing_repaired=True, corrupt_refused=True))
+
+
+@pytest.mark.parametrize("arrivals", [1, 8, 16])
+async def test_arrivals_share_the_next_dispatch(database, tmp_path, monkeypatch, arrivals):
+    # During a paid call, new directed messages must remain in public order. No
+    # amount of equal payloads permits consuming the next admission by accident.
+    def respond(request):
+        step = len(provider.requests)
+        if step <= 2:
+            return scene._call("set_short_note", {"slot": 1, "text": str(step)}, f"note{step}")
+        # More than one page of pending admissions can reject the first send.
+        previous = scene._tool_results(request).get(f"say{step - 1}", {})
+        if step == 3 or previous.get("error") == "new_input_before_execution":
+            return scene._call("send", {"text": "sent once"}, f"say{step}")
+        return "done"
+
+    provider = scene.ScriptedProvider(respond, pauses=(2,))
+    env, harness, _, _ = await scene._private_scene(database, tmp_path, provider)
+
+    async def receive(identity):
+        return await harness.processor.handle(
+            scene._private(env, identity, identity), MemorySender()
+        )
+
+    first = asyncio.create_task(receive("start"))
+    await provider.wait(2)
+    keys = [f"part-{index:02d}" for index in range(arrivals)]
+    try:
+        for key in keys:
+            accepted = await receive(key)
+            assert accepted.reason == "work_input_queued"
+    finally:
+        provider.release[2].set()
+    with Sample(database, monkeypatch) as sample:
+        result = await asyncio.wait_for(first, 10)
+        sample.mark("returned")
+    request = scene._plain(provider.requests[2])
+    positions = [request.index(key) for key in keys]
+    save(
+        f"boundary-{arrivals}",
+        dict(
+            events=sample.events,
+            arrived=arrivals,
+            ordered=positions == sorted(positions),
+            sent=len(scene._private_sends(env)),
+        ),
+    )
+    assert result.reason == "chat" and len(scene._private_sends(env)) == 1
+    assert positions == sorted(positions)
+    assert scene._tool_results(provider.requests[2])["note2"]["executed"] is False
