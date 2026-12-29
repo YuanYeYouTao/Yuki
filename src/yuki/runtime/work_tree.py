@@ -60,10 +60,10 @@ async def ancestor_work_ids(session: AsyncSession, work_id: str) -> list[str]:
     return list(await session.scalars(ancestors(work_id)))
 
 
-async def budget_root_id(session: AsyncSession, work_id: str) -> str:
+def budget_root_query(work_id: str | SQLColumnExpression[str | None]) -> Select[Any]:
     lineage = _lineage(work_id)
-    return str(
-        (
-            await session.execute(select(lineage.c.id).where(lineage.c.parent_work_id.is_(None)))
-        ).scalar_one()
-    )
+    return select(lineage.c.id).where(lineage.c.parent_work_id.is_(None))
+
+
+async def budget_root_id(session: AsyncSession, work_id: str) -> str:
+    return str((await session.execute(budget_root_query(work_id))).scalar_one())

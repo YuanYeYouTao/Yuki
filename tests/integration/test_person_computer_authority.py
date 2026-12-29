@@ -12,6 +12,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from fastapi import FastAPI, WebSocket
+from tests.integration.test_computer_stream_authority_e2e import ManagerWire
 from tests.unit.test_admin_api import admin as admin_fixture
 from tests.unit.test_app_messages import app_env as app_fixture
 from tests.unit.test_client_works import owner
@@ -31,7 +32,7 @@ app_env = app_fixture
 
 @pytest.mark.skipif(os.name != "posix", reason="Real Manager uses a Linux Unix socket")
 async def test_superuser_revocation_keeps_original_lease_receipts_and_closes_stream(
-    app_env, database, tmp_path
+    app_env, database, tmp_path, monkeypatch
 ):
     device, person_id = await owner(app_env, database)
     async with database.immediate_session() as session:
@@ -53,10 +54,23 @@ async def test_superuser_revocation_keeps_original_lease_receipts_and_closes_str
     async def send(frame):
         await frames.put(frame)
 
-    async def receive():
-        return {"type": "websocket.connect"}
+    incoming = asyncio.Queue()
+    incoming.put_nowait({"type": "websocket.connect"})
+    stream = WebSocket(
+        {"type": "websocket", "headers": [(b"sec-websocket-protocol", b"binary")]},
+        incoming.get,
+        send,
+    )
+    original = computer.sandbox.stream
+    display = ManagerWire()
 
-    stream = WebSocket({"type": "websocket", "headers": []}, receive, send)
+    def transport(method, args):
+        if method == "display_stream":
+            return display.stream(method, args)
+        return original(method, args)
+
+    monkeypatch.setattr(computer.sandbox, "stream", transport)
+    proxy = None
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
@@ -77,10 +91,8 @@ async def test_superuser_revocation_keeps_original_lease_receipts_and_closes_str
             )
             ticket = await client.post("/client/v1/computer/display-tickets")
             assert ticket.status_code == 200
-            principal = await app_env.identity.authenticate(device["token"])
-            await stream.accept()
+            proxy = asyncio.create_task(computer.display(stream, ticket.json()["data"]["ticket"]))
             assert (await frames.get())["type"] == "websocket.accept"
-            computer._streams[stream] = principal
             async with database.immediate_session() as session:
                 person = await session.get(CanonicalPersonModel, person_id)
                 person.is_superuser = False
@@ -90,6 +102,7 @@ async def test_superuser_revocation_keeps_original_lease_receipts_and_closes_str
             assert (
                 await client.get("/client/v1/computer/files/content?path=original.txt")
             ).status_code == 403
+            await changed(computer, lambda: computer.snapshot["control"]["holder"] == "none")
             released = manager.computer.request_get(release_key(lease_id))
             assert released["control"] == {"holder": "none"}
             assert released["by"] == "system"
@@ -103,12 +116,8 @@ async def test_superuser_revocation_keeps_original_lease_receipts_and_closes_str
             (tmp_path / "computer-authority-evidence.json").write_text(
                 json.dumps(
                     {
-                        "person_id": person_id,
-                        "device_id": principal.device_id,
-                        "request_id": request_id,
-                        "lease_id": lease_id,
-                        "release_key": release_key(lease_id),
-                        "release": released,
+                        "release": released["reason"],
+                        "original_receipt_preserved": True,
                         "stream_close": 1008,
                         "ticket_precedes_revocation": True,
                     },
@@ -117,7 +126,9 @@ async def test_superuser_revocation_keeps_original_lease_receipts_and_closes_str
                 encoding="utf-8",
             )
     finally:
-        computer._streams.clear()
+        if proxy:
+            proxy.cancel()
+            await asyncio.gather(proxy, return_exceptions=True)
         await computer.close()
         server.close()
         await server.wait_closed()

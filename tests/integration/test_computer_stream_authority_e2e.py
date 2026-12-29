@@ -3,7 +3,7 @@
 - Hydrating the device (including its credential hash) and entry for every file block,
   screen block and RFB input repeatedly reads data irrelevant to authorization.
 - Checking hints alone loses revocation from another database owner, downloads absent
-  from the observer, or a ticket used after the observer's queue overflowed.
+  from the observer, or a ticket used after a burst of unrelated notifications.
 - Checking only the root revives disabled original people or revoked devices. Checking
   only the source misses root disablement or loss of the current superuser role.
 - Losing the selected ACP entry, conflating an App with ACP, or treating disabled
@@ -160,7 +160,7 @@ async def test_download_rechecks_the_original_device_and_current_person(
 
 
 @pytest.mark.parametrize("direction", ["screen", "input"])
-async def test_display_rechecks_both_directions_after_observer_overflow(
+async def test_display_rechecks_both_directions_after_unrelated_burst(
     database, external, direction, reads, request
 ):
     identity, device, actor = await paired(database)
@@ -181,9 +181,11 @@ async def test_display_rechecks_both_directions_after_observer_overflow(
             )
             ticket = result.raise_for_status().json()["data"]
             hints = database.commit_hints
-            for _ in range(next(iter(hints.subscribers)).maxsize + 1):
+            ordinary = hints.subscribe()
+            for _ in range(ordinary.maxsize + 1):
                 hints.publish()
-            await computer._tasks[1]
+            hints.unsubscribe(ordinary)
+            assert not computer._tasks[1].done()
             endpoint = url.replace("http:", "ws:") + ticket["ws_path"]
             async with connect(
                 endpoint + "?ticket=" + ticket["ticket"], subprotocols=["binary"], proxy=None

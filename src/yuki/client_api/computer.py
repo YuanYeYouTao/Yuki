@@ -14,7 +14,8 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import WebSocket, WebSocketDisconnect
-from sqlalchemy import select
+from sqlalchemy import func, literal, select
+from sqlalchemy.orm import aliased
 from starlette.websockets import WebSocketState
 
 from yuki.client_api import snowluma_display
@@ -28,13 +29,32 @@ from yuki.client_api.computer_commands import (
 from yuki.client_api.db_models import ClientDeviceModel
 from yuki.client_api.errors import ClientError
 from yuki.client_api.identity import ClientIdentityService, ClientPrincipal
-from yuki.client_api.rfb import RfbInputFilter, RfbProtocolError
+from yuki.client_api.rfb import RfbInputFilter
 from yuki.identity.authority import person_is_superuser
 from yuki.identity.db_models import CanonicalPersonModel
-from yuki.identity.person_identity import current_person_id
 from yuki.runtime.work_schema_v1 import work
 from yuki.sandbox.client import SandboxClient
 from yuki.sandbox.protocol import read_protocol_line
+
+
+class _Display:
+    """The ASGI request owns the transport. Other tasks only signal changes."""
+
+    def __init__(self, qq: bool) -> None:
+        self.qq = qq
+        self.changed = asyncio.Event()
+        self.closed: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+    async def run(self, *tasks: asyncio.Task[None]) -> int:
+        try:
+            done, _ = await asyncio.wait([*tasks, self.closed], return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+            return 1012 if self.closed.done() else 1000
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 class ClientComputer:
@@ -43,27 +63,37 @@ class ClientComputer:
         self.commands = ComputerCommands(identity, sandbox)
         self.snapshot: dict[str, Any] | None = None
         self.connected = False
-        self.revision = 0
+        self.revision = self._public_revision = 0
         self._tickets: dict[str, tuple[float, ClientPrincipal, bool, bool]] = {}
-        self._qq_streams: set[WebSocket] = set()
         self._qq_controller: WebSocket | None = None
         self._online: dict[str, int] = {}
-        self._streams: dict[WebSocket, ClientPrincipal] = {}
+        self._streams: dict[WebSocket, _Display] = {}
         self._tasks: list[asyncio.Task[None]] = []
-        self._input_updates: dict[WebSocket, Callable[[], Awaitable[None]]] = {}
-        self._authority_lock = asyncio.Lock()
+        self._lease_lock = asyncio.Lock()
+        self._revoked_lease: tuple[str, str] | None = None
         self._lifecycle_lock = asyncio.Lock()
 
-    def device_connection(self, device_id: str, delta: int) -> None:
+    def visible_revision(self, privileged: bool) -> int:
+        return self.revision if privileged else self._public_revision
+
+    def device_connection(
+        self, device_id: str, delta: int, *, exclude: asyncio.Queue[bool] | None = None
+    ) -> None:
         previous = self._online.get(device_id, 0)
         current = previous + delta
         if current:
             self._online[device_id] = current
         else:
             self._online.pop(device_id, None)
-        if bool(previous) != bool(current):
+        # Only a human controller's online flag appears in control_view.
+        control = (self.snapshot or {}).get("control", {})
+        if (
+            bool(previous) != bool(current)
+            and control.get("holder") == "human"
+            and control["device_id"] == device_id
+        ):
             self.revision += 1
-            self.identity.database.commit_hints.publish()
+            self.identity.database.commit_hints.computer_changed(holders_only=True, exclude=exclude)
 
     def control_view(self, control: dict[str, Any]) -> dict[str, Any]:
         result = public_control(control)
@@ -305,7 +335,7 @@ class ClientComputer:
                     if task.done():
                         task.result()
                 await self._close_locked()
-            if not self._tasks:
+            if not self._tasks and not self.identity.database.commit_hints.closed:
                 self._tasks = [
                     asyncio.create_task(self._watch()),
                     asyncio.create_task(self._authority_watch()),
@@ -321,17 +351,25 @@ class ClientComputer:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
         self.connected = False
-        await self._close_streams()
+        self._close_streams()
+        # A cancelled observer may have issued the return without seeing its receipt.
+        if self._revoked_lease:
+            await self._return_lease(*self._revoked_lease)
 
-    async def _close_streams(self, *, sandbox_only: bool = False) -> None:
-        for socket in tuple(self._streams):
-            if sandbox_only and socket in self._qq_streams:
+    def _close_streams(self, *, sandbox_only: bool = False) -> None:
+        for screen in self._streams.values():
+            if sandbox_only and screen.qq:
                 continue
-            if socket.application_state != WebSocketState.DISCONNECTED:
-                await socket.close(code=1012)
+            if not screen.closed.done():
+                screen.closed.set_result(None)
+
+    def _environment_changed(self) -> None:
+        self.revision += 1
+        self._public_revision = self.revision
+        self.identity.database.commit_hints.computer_changed()
 
     async def _watch(self) -> None:
-        while True:
+        while not self.identity.database.commit_hints.closed:
             try:
                 async with self.sandbox.stream("control_watch", {}) as (snapshot, reader, _):
                     while True:
@@ -340,94 +378,105 @@ class ClientComputer:
                         ):
                             raise ValueError("invalid_control_snapshot")
                         self.snapshot, self.connected = snapshot, True
-                        self.revision += 1
+                        self._environment_changed()
                         await self._authority_changed()
-                        self.identity.database.commit_hints.publish()
                         snapshot = json.loads(await read_protocol_line(reader))
             except NotImplementedError:
                 return
             except (OSError, ValueError, TimeoutError) as exc:
                 if self.connected:
-                    self.revision += 1
                     self.connected, self.snapshot = False, None
-                    await self._close_streams(sandbox_only=True)
-                    self.identity.database.commit_hints.publish()
+                    self._close_streams(sandbox_only=True)
+                    self._environment_changed()
                 if isinstance(exc, ValueError) and str(exc) == "unknown_method":
                     return
                 await asyncio.sleep(1)
 
     async def _authority_watch(self) -> None:
-        queue = self.identity.database.commit_hints.subscribe()
+        hints = self.identity.database.commit_hints
+        queue = hints.subscribe_authority()
         try:
             await self._authority_changed()
             while await queue.get():
                 await self._authority_changed()
-            await self._close_streams()
+            self._close_streams()
             await self._authority_changed()
         finally:
-            self.identity.database.commit_hints.unsubscribe(queue)
+            hints.unsubscribe(queue)
 
-    async def _authority_changed(self) -> None:  # noqa: C901
-        async with self._authority_lock:
-            for socket, principal in tuple(self._streams.items()):
-                try:
-                    await self.authenticate(principal)
-                except ClientError:
-                    if socket.application_state != WebSocketState.DISCONNECTED:
-                        await socket.close(code=1008)
-                else:
-                    update = self._input_updates.get(socket)
-                    if update:
-                        try:
-                            await update()
-                        except (OSError, RfbProtocolError):
-                            if socket.application_state != WebSocketState.DISCONNECTED:
-                                await socket.close(code=1012)
-            control = (self.snapshot or {}).get("control", {})
+    async def _release_reason(self, control: dict[str, Any]) -> str | None:
+        # The device may have been deleted. Retain the original person in that
+        # case, and read the current root and qualification in the same snapshot.
+        device, person = ClientDeviceModel, CanonicalPersonModel
+        root = aliased(person)
+        holder = select(literal(control["device_id"]).label("device_id")).subquery()
+        async with self.identity.database.read_session() as reader:
+            found, revoked, source, enabled, active, privileged = (
+                await reader.execute(
+                    select(
+                        device.id,
+                        device.revoked_at,
+                        person.id,
+                        person.enabled,
+                        root.enabled,
+                        root.is_superuser,
+                    )
+                    .select_from(holder)
+                    .outerjoin(device, device.id == holder.c.device_id)
+                    .outerjoin(
+                        person, person.id == func.coalesce(device.person_id, control["person_id"])
+                    )
+                    .outerjoin(
+                        root, root.id == func.coalesce(person.merged_into_person_id, person.id)
+                    )
+                )
+            ).one()
+        if source is None:
+            return "person_forgotten"
+        if not enabled or not active:
+            return "person_disabled"
+        if found is None or revoked is not None:
+            return "device_revoked"
+        return None if privileged else "superuser_revoked"
+
+    async def _authority_changed(self) -> None:
+        for screen in self._streams.values():
+            screen.changed.set()
+        # Serialize only the original Manager lease and its return receipt.
+        async with self._lease_lock:
+            if self.snapshot is None:
+                return
+            control = self.snapshot["control"]
+            lease = control.get("lease_id")
+            # A lost connection says nothing about the original lease. Only
+            # a different Manager snapshot supersedes its observed revocation.
+            if self._revoked_lease and self._revoked_lease[0] != lease:
+                self._revoked_lease = None
             if control.get("holder") != "human":
                 return
-            async with self.identity.database.read_session() as reader:
-                device = await reader.get(ClientDeviceModel, control["device_id"])
-                person = await reader.get(
-                    CanonicalPersonModel, device.person_id if device else control["person_id"]
-                )
-                root = (
-                    await reader.get(
-                        CanonicalPersonModel, await current_person_id(reader, person.id)
-                    )
-                    if person
-                    else None
-                )
-                reason = (
-                    "person_forgotten"
-                    if person is None
-                    else "person_disabled"
-                    if not person.enabled or root is None or not root.enabled
-                    else "device_revoked"
-                    if device is None or device.revoked_at is not None
-                    else "superuser_revoked"
-                    if not await person_is_superuser(reader, person.id)
-                    else None
-                )
-            if reason:
-                key = release_key(control["lease_id"])
-                saved = await self.sandbox.execute(
-                    "control_request_get", {"key": key}, request_id=key
-                )
-                if saved.get("error") != "unknown_request":
-                    return
-                await self.sandbox.execute(
-                    "control_set",
-                    {
-                        "action": "return",
-                        "lease_id": control["lease_id"],
-                        "actor": {"system": True},
-                        "reason": reason,
-                    },
-                    request_id=key,
-                )
+            if not self._revoked_lease:
+                reason = await self._release_reason(control)
+                if reason:
+                    self._revoked_lease = (control["lease_id"], reason)
+            if self._revoked_lease:
+                await self._return_lease(*self._revoked_lease)
 
-    async def display(self, socket: WebSocket, ticket: str) -> None:  # noqa: C901, PLR0912
+    async def _return_lease(self, lease: str, reason: str) -> None:
+        key = release_key(lease)
+        saved = await self.sandbox.execute("control_request_get", {"key": key}, request_id=key)
+        if saved.get("error") == "unknown_request":
+            await self.sandbox.execute(
+                "control_set",
+                {
+                    "action": "return",
+                    "lease_id": lease,
+                    "actor": {"system": True},
+                    "reason": reason,
+                },
+                request_id=key,
+            )
+
+    async def display(self, socket: WebSocket, ticket: str) -> None:  # noqa: C901
         if "binary" not in socket.headers.get("sec-websocket-protocol", "").replace(" ", "").split(
             ","
         ):
@@ -454,69 +503,84 @@ class ClientComputer:
             if self._qq_controller is socket:
                 self._qq_controller = None
             raise
-        if qq:
-            self._qq_streams.add(socket)
-        self._streams[socket] = principal
+        screen = self._streams[socket] = _Display(qq)
         self.device_connection(principal.device_id, 1)
-        parser, lock = RfbInputFilter(authenticated=qq), asyncio.Lock()
-        tasks: list[asyncio.Task[None]] = []
+        code = 1000
         try:
             source = (
                 snowluma_display.screen(socket) if qq else self.sandbox.stream("display_stream", {})
             )
             async with source as (_, reader, writer):
-
-                async def input_update() -> None:
-                    control = (self.snapshot or {}).get("control", {})
-                    async with lock:
-                        writer.write(
-                            parser.set_holder(
-                                self._qq_controller is socket
-                                if qq
-                                else self.connected
-                                and control.get("holder") == "human"
-                                and control.get("device_id") == principal.device_id
-                            )
-                        )
-                        await writer.drain()
-
-                self._input_updates[socket] = input_update
-                await input_update()
-
-                async def send() -> None:
-                    while True:
-                        data = await socket.receive_bytes()
-                        await self.authenticate(principal)
-                        await input_update()
-                        async with lock:
-                            writer.write(parser.feed(data))
-                            await writer.drain()
-
-                async def receive() -> None:
-                    while data := await reader.read(65536):
-                        await self.authenticate(principal)
-                        await socket.send_bytes(data)
-
-                tasks = [asyncio.create_task(send()), asyncio.create_task(receive())]
-                try:
-                    done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                    for task in done:
-                        task.result()
-                finally:
-                    for task in tasks:
-                        task.cancel()
-                    await asyncio.gather(*tasks, return_exceptions=True)
-                    async with lock:
-                        writer.write(parser.close())
-                        await writer.drain()
-        except (OSError, EOFError, ValueError, ClientError, WebSocketDisconnect, RfbProtocolError):
+                code = await self._relay(socket, principal, screen, reader, writer)
+        except ClientError:
+            code = 1008
+        except (OSError, EOFError, ValueError, WebSocketDisconnect):
             pass
         finally:
-            self._qq_streams.discard(socket)
             if self._qq_controller is socket:
                 self._qq_controller = None
-            self._streams.pop(socket, None)
+            self._streams.pop(socket)
             self.device_connection(principal.device_id, -1)
-            self._input_updates.pop(socket, None)
             if socket.application_state != WebSocketState.DISCONNECTED:
-                await socket.close()
+                await socket.close(code=code)
+
+    def _holds_input(self, socket: WebSocket, screen: _Display, device: str) -> bool:
+        if screen.qq:
+            return self._qq_controller is socket
+        control = (self.snapshot or {}).get("control", {})
+        return (
+            self.connected
+            and control.get("holder") == "human"
+            and control.get("device_id") == device
+            and (not self._revoked_lease or self._revoked_lease[0] != control.get("lease_id"))
+        )
+
+    async def _relay(
+        self,
+        socket: WebSocket,
+        principal: ClientPrincipal,
+        screen: _Display,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> int:
+        parser = RfbInputFilter(authenticated=screen.qq)
+
+        def update_holder() -> None:
+            # Parser transitions and writes are synchronous on this event loop.
+            # Only the input producer waits for backpressure. An outstanding
+            # drain must never prevent a revocation from ending this connection.
+            if released := parser.set_holder(
+                self._holds_input(socket, screen, principal.device_id)
+            ):
+                writer.write(released)
+
+        async def policy() -> None:
+            while True:
+                # Clear before the read. A change during authorization gets another pass.
+                screen.changed.clear()
+                await self.authenticate(principal)
+                update_holder()
+                await screen.changed.wait()
+
+        async def send() -> None:
+            while True:
+                data = await socket.receive_bytes()
+                await self.authenticate(principal)
+                update_holder()
+                writer.write(parser.feed(data))
+                await writer.drain()
+
+        async def receive() -> None:
+            while data := await reader.read(65536):
+                await self.authenticate(principal)
+                await socket.send_bytes(data)
+
+        try:
+            return await screen.run(
+                asyncio.create_task(policy()),
+                asyncio.create_task(send()),
+                asyncio.create_task(receive()),
+            )
+        finally:
+            if released := parser.close():
+                writer.write(released)

@@ -45,11 +45,22 @@ from yuki.conversation.canonical_db_models import (
 )
 from yuki.domain.messages import ChatImage
 from yuki.identity.person_identity import person_root_id
+from yuki.persistence import commit_hints
 from yuki.persistence.commit_hints import notify_only
 from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.effect_schema import UNRESOLVED_EFFECT, lifecycle_role_clause
 from yuki.runtime.subagent_schema import children, media, media_refs
+from yuki.runtime.work_notifications import (
+    admission_people,
+    changed_cards,
+    mark_card,
+    mark_effect,
+    mark_input,
+    mark_works,
+    work_access_rows,
+    work_readers,
+)
 from yuki.runtime.work_query_schema import OPEN_WORK, source_scope_column, user_request_root
 from yuki.runtime.work_ready import eligible_mail
 from yuki.runtime.work_recovery_schema import recovery
@@ -441,7 +452,12 @@ class WorkRepository:
     ) -> dict[str, Any]:
         source_json = source.encode()
         async with self.database.immediate_session() as session:
-            return await self.accept_in_session(
+            people = await admission_people(session, lease.conversation_id, source.actor_person_id)
+            for related in (parent_work_id, handoff_from):
+                if related is not None:
+                    for card in await work_readers(session, related, parents=True):
+                        mark_card(session, card, details_only=True)
+            admitted = await self.accept_in_session(
                 session,
                 lease,
                 source_key=source_key,
@@ -453,6 +469,14 @@ class WorkRepository:
                 handoff_from=handoff_from,
                 initial_state=initial_state,
             )
+            commit_hints.mark_work_change(
+                session,
+                admitted["id"],
+                people=people,
+                conversations={lease.conversation_id},
+            )
+            commit_hints.scope_commit(session)
+            return admitted
 
     async def accept_in_session(  # noqa: C901, PLR0912
         self,
@@ -546,7 +570,7 @@ class WorkRepository:
                     or source.space_id != initiative_run.space_id
                 ):
                     raise WorkConflict("invalid_self_work_admission")
-        await session.execute(
+        request_created = await session.scalar(
             insert(work)
             .values(
                 id=identity or str(uuid4()),
@@ -563,7 +587,11 @@ class WorkRepository:
                 updated=now,
             )
             .on_conflict_do_nothing(index_elements=[work.c.source_key])
+            .returning(user_request_root())
         )
+        if request_created and source.trigger_event_id is not None:
+            # Also covers handoff and foreground admission in an outer writer.
+            commit_hints.mark_change(session, "delivery", conversation=lease.conversation_id)
         row = (
             (await session.execute(select(work).where(work.c.source_key == source_key)))
             .mappings()
@@ -661,7 +689,8 @@ class WorkRepository:
             raise ValueError("invalid_work_reason")
         async with self.database.immediate_session() as session:
             await self._assert_lease(session, lease)
-            return await self.commit_state(
+            readers = await work_readers(session, identity, parents=True)
+            result = await self.commit_state(
                 session,
                 lease,
                 identity,
@@ -671,6 +700,11 @@ class WorkRepository:
                 goal=goal,
                 exit_reason=exit_reason,
             )
+            mark_works(session, readers, delivery=True)
+            # Stopping owned executions may also affect other grants and screens.
+            if result["state"] not in {"failed", "cancelled"}:
+                commit_hints.scope_commit(session)
+            return result
 
     @staticmethod
     @cache
@@ -1117,7 +1151,11 @@ class WorkRepository:
         """Persist, or retire, the one host-owned accepted lifecycle decision."""
         async with self.database.immediate_session() as session:
             await self._assert_lease(session, lease)
-            return await self.set_accepted_control(session, lease, identity, control)
+            readers = await work_readers(session, identity)
+            result = await self.set_accepted_control(session, lease, identity, control)
+            mark_works(session, readers)
+            commit_hints.scope_commit(session)
+            return result
 
     async def set_accepted_control(
         self,
@@ -1181,10 +1219,17 @@ class WorkRepository:
                 )
         async with self.database.immediate_session() as session:
             await self._assert_lease(session, lease)
+            root, readers = await changed_cards(
+                session,
+                self.database.commit_hints,
+                identity,
+                budget=bool(models or tools),
+                compare_move=payload is not None,
+            )
             if models or tools:
-                from yuki.runtime.work_budget import charge
+                from yuki.runtime.work_budget import charge_root
 
-                await charge(session, identity, models=models, tools=tools)
+                await charge_root(session, root, models=models, tools=tools)
             row = (
                 await session.execute(
                     update(work)
@@ -1209,6 +1254,16 @@ class WorkRepository:
             ).first()
             if row is None:
                 raise WorkConflict("work_checkpoint_obsolete")
+            for card in readers:
+                # An omitted checkpoint retains the current move. A replacement may clear it.
+                mark_card(
+                    session,
+                    card,
+                    details_only=card.id != identity
+                    or payload is None
+                    or payload.get("move_id") == card.move_id,
+                )
+            commit_hints.scope_commit(session)
 
     async def patch_context_note(
         self,
@@ -1343,12 +1398,21 @@ class WorkRepository:
                     if not matches(existing_row):
                         raise WorkConflict("work_input_conflict")
                     return int(existing_row["id"])
+        standalone = session is None
         transaction = (
             self.database.immediate_session()
             if session is None
             else optional_session(self.database, session, write=True)
         )
         async with transaction as session:
+            await mark_input(
+                session,
+                work_id,
+                conversation_id,
+                standalone=standalone,
+                foreground=foreground,
+                resume=resume is not None,
+            )
             if resume is not None:
                 owned, _payload = resume
                 await self._assert_lease(session, owned)
@@ -1601,6 +1665,8 @@ class WorkRepository:
             ).all()
             if len(rows) != len(ids):
                 raise WorkConflict("work_input_already_staged")
+            # Mailbox transport state is private. The request reports disposition.
+            notify_only(session, self.database.commit_hints.internal_commit)
 
     async def consume(self, lease: WorkLease, attempt_id: str) -> None:
         async with self.database.immediate_session() as session:
@@ -1615,6 +1681,7 @@ class WorkRepository:
                 )
                 .values(state="consumed")
             )
+            notify_only(session, self.database.commit_hints.internal_commit)
 
     async def cancel(
         self,
@@ -2266,9 +2333,11 @@ class WorkRepository:
                             else_=inputs.c.disposition,
                         ),
                     )
-                    .returning(inputs.c.work_id)
+                    .returning(inputs.c.work_id, inputs.c.conversation_id, inputs.c.disposition)
                 )
             ).first()
+            if changed is not None and changed.disposition == "withdrawn":
+                commit_hints.mark_change(session, "delivery", conversation=changed.conversation_id)
             if changed is None or changed.work_id is None:
                 return
             await session.execute(
@@ -2301,9 +2370,11 @@ class WorkRepository:
         )
         async with self.database.immediate_session() as session:
             await self._assert_lease(session, lease)
+            personal = bool(self.database.commit_hints.subscribers)
+            query = work_access_rows() if personal else select(work.c.id)
             row = (
                 await session.execute(
-                    select(work.c.id).where(
+                    query.where(
                         work.c.id == identity,
                         work.c.conversation_id == lease.conversation_id,
                         work.c.generation == lease.generation,
@@ -2329,6 +2400,12 @@ class WorkRepository:
                     .returning(effects.c.effect_key)
                 )
             ).first()
+            if inserted is not None:
+                if personal:
+                    mark_effect(session, [row], identity, kind, inserted=True, updated=now)
+                    commit_hints.scope_commit(session)
+                else:
+                    notify_only(session, self.database.commit_hints.publish_personal)
             return inserted is not None
 
     async def undispatched_intent(self, identity: str, key: str) -> bool:
@@ -2426,7 +2503,7 @@ class WorkRepository:
             "revision": invocation["revision"] + 1,
         }
         serialized = encode_json(receipt)
-        from yuki.runtime.work_budget import charge as charge_budget
+        from yuki.runtime.work_budget import charge_root
 
         async with self.database.immediate_session() as writer:
             await self._assert_lease(writer, lease)
@@ -2442,6 +2519,14 @@ class WorkRepository:
                     ),
                 )
                 await check_dispatch(writer, response_key, pending)
+            root, readers = await changed_cards(
+                writer,
+                self.database.commit_hints,
+                identity,
+                budget=charge,
+                receipt=answer is not None and answer.get("reply_to") is not None,
+            )
+            effect_updated = time.time()
             changed = await writer.scalar(
                 update(effects)
                 .where(
@@ -2450,7 +2535,7 @@ class WorkRepository:
                     effects.c.state == "prepared",
                     effects.c.receipt_json == original["receipt_json"],
                 )
-                .values(receipt_json=serialized, updated=time.time())
+                .values(receipt_json=serialized, updated=effect_updated)
                 .returning(effects.c.effect_key)
             )
             if changed is None:
@@ -2466,9 +2551,13 @@ class WorkRepository:
                 await attribute_dispatch(writer, identity, key, arguments, presented)
             if answer is not None:
                 await bind_answer(writer, identity, key, answer, presented)
+            mark_effect(
+                writer, readers, identity, original["kind"], inserted=False, updated=effect_updated
+            )
+            commit_hints.scope_commit(writer)
             if not charge:
                 return True
-            await charge_budget(writer, identity, models=0, tools=1)
+            await charge_root(writer, root, models=0, tools=1)
             updated = await writer.scalar(
                 update(work)
                 .where(
@@ -2942,6 +3031,15 @@ class WorkRepository:
                         or privacy != privacy_generation
                     ):
                         raise WorkConflict("work_effect_media_source_changed")
+                send = candidate.get("invocation", {}).get("tool_id") == "send"
+                _, readers = await changed_cards(
+                    writer,
+                    self.database.commit_hints,
+                    existing["work_id"],
+                    budget=False,
+                    receipt=send,
+                )
+                effect_updated = time.time()
                 changed = await writer.scalar(
                     update(effects)
                     .where(
@@ -2949,10 +3047,20 @@ class WorkRepository:
                         effects.c.state == existing["state"],
                         effects.c.receipt_json == existing["receipt_json"],
                     )
-                    .values(state=state, receipt_json=serialized, updated=time.time())
+                    .values(state=state, receipt_json=serialized, updated=effect_updated)
                     .returning(effects.c.effect_key)
                 )
-                if changed is not None and candidate.get("invocation", {}).get("tool_id") == "send":
+                if changed is not None:
+                    mark_effect(
+                        writer,
+                        readers,
+                        existing["work_id"],
+                        existing["kind"],
+                        inserted=False,
+                        updated=effect_updated,
+                    )
+                    commit_hints.scope_commit(writer)
+                if changed is not None and send:
                     from yuki.runtime.foreground import record_answer
 
                     await record_answer(writer, existing["work_id"], key, history_source)

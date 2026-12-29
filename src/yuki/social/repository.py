@@ -19,11 +19,12 @@ from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.gateway.social import TransportEffectError, TransportReceipt
 from yuki.identity.db_models import CanonicalPersonModel, CanonicalSpaceModel
 from yuki.identity.person_identity import same_person_id
-from yuki.persistence.commit_hints import mark_change, notify_only
+from yuki.persistence.commit_hints import mark_change, scope_commit
 from yuki.persistence.database import Database
 from yuki.persistence.models import ChatEventModel
 from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.work_moves import DeliveryChoice
+from yuki.runtime.work_notifications import mark_works, work_readers
 from yuki.social.db_models import SocialEmojiIntentModel, SocialOperationModel
 from yuki.social.models import OperationStatus, SocialError, SocialReceipt, SocialTarget
 from yuki.social.source_keys import social_call_key, social_source_key
@@ -358,14 +359,8 @@ class SocialOperationRepository:
                         raise SocialError("idempotency_conflict")
                     if work_effect is None:
                         return self._receipt(existing)
-            # A Work effect can change steps too. Only a standalone plan is
-            # confined to the original request's delivery projection.
             async with self.database.immediate_session() as session:
-                if work_effect is None:
-                    notify_only(
-                        session,
-                        lambda: self.database.commit_hints.delivery_changed(source_conversation_id),
-                    )
+                readers = await work_readers(session, work_effect.work_id) if work_effect else []
                 target_row = await session.get(
                     CanonicalPersonModel if target.kind == "person" else CanonicalSpaceModel,
                     str(target.id),
@@ -415,6 +410,9 @@ class SocialOperationRepository:
                     await WorkRepository.bind_domain_receipt(
                         session, work_effect.work_id, work_effect.effect_key, f"social:{row.id}"
                     )
+                mark_works(session, readers)
+                mark_change(session, "delivery", conversation=source_conversation_id)
+                scope_commit(session)
             return self._receipt(row)
 
     async def prepare_sequence(  # noqa: C901
@@ -454,14 +452,8 @@ class SocialOperationRepository:
             part_digests = tuple(
                 payload_hash("send_message", target, part, source_conversation_id) for part in parts
             )
-            # A Work effect can change steps too. Only a standalone plan is
-            # confined to the original request's delivery projection.
             async with self.database.immediate_session() as session:
-                if work_effect is None:
-                    notify_only(
-                        session,
-                        lambda: self.database.commit_hints.delivery_changed(source_conversation_id),
-                    )
+                readers = await work_readers(session, work_effect.work_id) if work_effect else []
                 row = await session.scalar(
                     select(SocialOperationModel).where(
                         SocialOperationModel.source_turn_id == source_turn_id,
@@ -545,6 +537,9 @@ class SocialOperationRepository:
                     await WorkRepository.bind_domain_receipt(
                         session, work_effect.work_id, work_effect.effect_key, f"social:{row.id}"
                     )
+                mark_works(session, readers)
+                mark_change(session, "delivery", conversation=source_conversation_id)
+                scope_commit(session)
             return self._receipt(row).model_copy(update={"part_ids": part_ids}), dispatch
 
     async def claim(  # noqa: C901

@@ -1,10 +1,9 @@
-"""Unsupported protocol is not a retry loop; lost authority hints close input."""
+"""Unsupported protocol is not a retry loop; authority signals may coalesce, shutdown is final."""
 
 import asyncio
 from contextlib import asynccontextmanager
 
 import pytest
-from starlette.websockets import WebSocketState
 from tests.support.client_identity import client_identity_service
 
 from yuki.client_api.computer import ClientComputer
@@ -33,50 +32,6 @@ async def test_unsupported_observer_stops_and_only_explicit_start_tries_again(da
         await computer.start()
         await asyncio.wait_for(computer._tasks[0], 1)
         assert sandbox.calls == 2
-    finally:
-        await computer.close()
-
-
-class ConnectedSandbox:
-    def __init__(self):
-        self.started = asyncio.Queue()
-        self.calls = 0
-
-    @asynccontextmanager
-    async def stream(self, _method, _arguments):
-        self.calls += 1
-        self.started.put_nowait(self.calls)
-        yield {"control": {"holder": "none"}}, asyncio.StreamReader(), None
-
-
-class DisplaySocket:
-    application_state = WebSocketState.CONNECTED
-
-    async def close(self, **_arguments):
-        self.application_state = WebSocketState.DISCONNECTED
-
-
-async def test_authority_overflow_closes_display_and_explicit_start_restores_observation(database):
-    sandbox = ConnectedSandbox()
-    computer = ClientComputer(client_identity_service(database), sandbox)
-    socket = DisplaySocket()
-
-    async def current_authority():
-        pass  # Actual owner/device revocation is covered by test_computer_authority.
-
-    computer._authority_changed = current_authority
-    computer._streams[socket] = None
-    try:
-        await computer.start()
-        assert await sandbox.started.get() == 1
-        # Publish without yielding: exercise the real bounded CommitHints overflow.
-        for _ in range(65):
-            database.commit_hints.publish()
-        await asyncio.wait_for(computer._tasks[1], 1)
-        assert socket.application_state is WebSocketState.DISCONNECTED
-        await computer.start()
-        assert await sandbox.started.get() == 2
-        assert not any(task.done() for task in computer._tasks)
     finally:
         await computer.close()
 
@@ -111,15 +66,10 @@ async def test_concurrent_restart_and_close_leave_one_observer_then_no_orphan_su
     try:
         await computer.start()
         await sandbox.started.get()
-        queues = hints.subscribers - previous
-        assert len(queues) == 1
-        for _ in range(max(queue.maxsize for queue in queues) + 1):
-            hints.publish()
-        await computer._tasks[1]
+        await computer.close()
         await asyncio.gather(computer.start(), computer.start())
         await sandbox.started.get()
         assert sandbox.peak == 1 and len(sandbox.active) == 1
-        assert len(hints.subscribers - previous) == 1
         await asyncio.gather(computer.start(), computer.close(), computer.start(), computer.close())
     finally:
         await computer.close()

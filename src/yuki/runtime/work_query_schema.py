@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from sqlalchemy import ColumnElement, Index, and_, func, literal_column, or_, text
+from sqlalchemy import ColumnElement, Index, Text, and_, func, literal_column, or_, text
 
 from yuki.runtime.work_schema_v1 import WORK_STATES, inputs, work
 from yuki.runtime.work_source import SOURCE_SCOPE_FIELDS
@@ -94,4 +94,19 @@ Index(
     work.c.state,
     work.c.updated.desc(),
     work.c.id.desc(),
+)
+
+
+def root_actor_column() -> Any:
+    # Match the text affinity of the Person family subquery. Without the cast,
+    # SQLite cannot probe this expression index for IN (SELECT persons.id ...).
+    return source_scope_column("actor_person_id").cast(Text)
+
+
+Index(
+    "ix_runtime_work_root_actor_state",
+    root_actor_column(),
+    work.c.state,
+    work.c.id,
+    sqlite_where=work.c.parent_work_id.is_(None),
 )

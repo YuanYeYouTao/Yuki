@@ -53,14 +53,16 @@ from yuki.identity.db_models import IdentityBindingModel, PresenceModel, SpaceBi
 from yuki.identity.ingress import IngressPreAdmit
 from yuki.identity.person_identity import person_family_condition, same_person_id
 from yuki.identity.person_state import ObservationChanged
+from yuki.persistence.commit_hints import mark_change, scope_commit
 from yuki.persistence.database import write_failure_committed
 from yuki.persistence.history_search import prepare_terms
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.subagent_schema import children as executor_records
 from yuki.runtime.work_budget_schema import budgets
 from yuki.runtime.work_management import WorkManagementError, manage_work
+from yuki.runtime.work_notifications import mark_works, work_readers
 from yuki.runtime.work_queries import request_texts
-from yuki.runtime.work_query_schema import work_statuses
+from yuki.runtime.work_query_schema import root_actor_column, work_statuses
 from yuki.runtime.work_recovery_schema import deliveries
 from yuki.runtime.work_reply_receipts import temporary_answers
 from yuki.runtime.work_repository import TERMINAL, WorkLease, WorkRepository, encode_json
@@ -86,16 +88,18 @@ def shown_goal(goal: str, request: str | None) -> dict[str, str | None]:
     return {"goal": request or "", "goal_source": "request" if request else None}
 
 
-def work_access(person_id: str) -> Any:
-    return or_(
-        person_family_condition(
-            func.json_extract(work.c.source_json, "$.actor_person_id"), person_id
-        ),
+def _audiences(person_id: str) -> tuple[Any, Any]:
+    return (
+        person_family_condition(root_actor_column(), person_id),
         and_(
             CanonicalConversationModel.kind == "private",
             person_family_condition(CanonicalConversationModel.person_id, person_id),
         ),
     )
+
+
+def work_access(person_id: str) -> Any:
+    return or_(*_audiences(person_id))
 
 
 def _visible_works(person_id: str) -> Any:
@@ -115,8 +119,27 @@ def _states(group: str) -> tuple[str, ...]:
     return work_statuses("terminal" if group == "ended" else "active")
 
 
-def root_work_query(person_id: str, group: str = "active") -> Any:
-    return _roots(person_id).where(work.c.state.in_(_states(group)))
+def root_work_query(
+    person_id: str, group: str = "active", *, identities: set[str] | None = None
+) -> Any:
+    states = work.c.state.in_(_states(group))
+    if identities is not None:
+        return _roots(person_id).where(states, work.c.id.in_(identities))
+    if group == "ended":
+        # Preserve the ordered state/updated range for history and recent failures.
+        return _roots(person_id).where(states)
+    # OR across the join scans every active Work. Drive the two indexed lookups
+    # independently. IN retains a root once even when both audiences include it.
+    actor, private = _audiences(person_id)
+    entries = select(CanonicalConversationModel.id).where(private)
+    ids = select(work.c.id).where(states)
+    candidates = union_all(
+        ids.where(func.likely(work.c.parent_work_id.is_(None)), actor),
+        ids.where(
+            func.likely(work.c.parent_work_id.is_(None)), work.c.conversation_id.in_(entries)
+        ),
+    )
+    return select(work).where(work.c.id.in_(candidates))
 
 
 async def personal_work(session: AsyncSession, person_id: str, identity: str) -> dict[str, Any]:
@@ -1066,6 +1089,7 @@ class ClientWorks:
                         }
                         if waiting and input_lease is None:
                             return None
+                        readers = await work_readers(writer, identity, parents=True)
                         appended = await request_gateway.processor._canonical_uow.append_inbound(
                             source.message,
                             source,
@@ -1109,6 +1133,11 @@ class ClientWorks:
                             result,
                             resource=str(appended.event.id),
                         )
+                        mark_works(writer, readers, delivery=True)
+                        mark_change(
+                            writer, "delivery", conversation=current_principal.conversation_id
+                        )
+                        scope_commit(writer)
                         return {**result, "replay": False}
 
                 async with self.database.immediate_session() as writer:

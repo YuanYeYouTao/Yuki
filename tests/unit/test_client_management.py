@@ -813,7 +813,9 @@ async def test_commit_refresh_and_computer_hint_use_existing_sse_lifecycle(manag
     principal = await case.env.identity.authenticate(device["token"])
     changes = []
     computer = SimpleNamespace(
-        revision=7, device_connection=lambda identity, delta: changes.append((identity, delta))
+        revision=7,
+        visible_revision=lambda privileged: computer.revision,
+        device_connection=lambda identity, delta, **kwargs: changes.append((identity, delta)),
     )
     case.views.computer = computer
     stream = case.views.stream(principal)

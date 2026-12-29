@@ -142,13 +142,18 @@ class TraceRecorder:
         self.max_payload_bytes = max_payload_bytes
         self.writer = writer
         self.record_failures = 0
-        self._live_spans: dict[str, LiveTraceSpan] = {}
+        self._live_spans: dict[str, dict[str, LiveTraceSpan]] = {}
 
     def live_spans(self, conversation_id: str) -> tuple[LiveTraceSpan, ...]:
         """A read-only, restart-ephemeral view; never used for recovery or effects."""
-        return tuple(
-            span for span in self._live_spans.values() if span.conversation_id == conversation_id
-        )
+        return tuple(self._live_spans.get(conversation_id, {}).values())
+
+    def end_live_span(self, conversation: str, operation: str) -> None:
+        spans = self._live_spans[conversation]
+        del spans[operation]
+        if not spans:
+            del self._live_spans[conversation]
+        self.database.commit_hints.publish_activity(conversation)
 
     async def coverage(self) -> TraceCoverage:
         try:
@@ -470,9 +475,10 @@ async def trace_span(
     )
     metric_token = current_metrics.set({}) if parent is None else None
     token = current_trace.set(scope)
-    live = family in {"chat_processing", "turn"}
-    if live:
-        recorder._live_spans[scope.operation_id] = LiveTraceSpan(
+    conversation = scope.conversation_id
+    if conversation is not None and family in {"chat_processing", "turn"}:
+        spans = recorder._live_spans.setdefault(conversation, {})
+        spans[scope.operation_id] = LiveTraceSpan(
             turn_id=scope.turn_id,
             operation_id=scope.operation_id,
             conversation_id=scope.conversation_id,
@@ -480,7 +486,9 @@ async def trace_span(
             origin=scope.origin,
             started_at=datetime.now(UTC),
         )
-        recorder.database.commit_hints.publish_activity(scope.conversation_id)
+        recorder.database.commit_hints.publish_activity(conversation)
+    else:
+        spans = None
     failures_before = scope.coverage.failures
     try:
         if record_start:
@@ -517,9 +525,8 @@ async def trace_span(
                     },
                 )
     finally:
-        if live:
-            recorder._live_spans.pop(scope.operation_id, None)
-            recorder.database.commit_hints.publish_activity(scope.conversation_id)
+        if spans is not None and conversation is not None:
+            recorder.end_live_span(conversation, scope.operation_id)
         current_trace.reset(token)
         if metric_token is not None:
             current_metrics.reset(metric_token)

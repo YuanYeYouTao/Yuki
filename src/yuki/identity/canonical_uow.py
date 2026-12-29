@@ -12,6 +12,7 @@ from functools import partial
 from typing import Any, cast
 from uuid import uuid4
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,6 +41,7 @@ from yuki.identity.db_models import (
 )
 from yuki.identity.errors import CanonicalIdentityError
 from yuki.identity.ingress import IngressPreAdmit
+from yuki.identity.person_identity import person_root_id
 from yuki.identity.person_state import (
     ObservationChanged,
     PreparedPersonObservation,
@@ -58,6 +60,7 @@ from yuki.identity.receipt_compat import (
     transport_receipt,
 )
 from yuki.identity.routing import PresenceRouter
+from yuki.persistence import commit_hints
 from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.history_search import prepare_terms
 from yuki.persistence.history_search_index import replace_event
@@ -497,6 +500,12 @@ class CanonicalIngressUnitOfWork:
             conversation = await session.get(CanonicalConversationModel, conversation_id)
             if conversation is None:
                 raise CanonicalIdentityError("unclassified")
+            # The original private owner can have merged since this entry was bound.
+            owner = (
+                await session.scalar(select(person_root_id(conversation.person_id)))
+                if conversation.person_id is not None
+                else None
+            )
             ingress_presence = await session.get(PresenceModel, presence_id)
             if ingress_presence is None:
                 raise CanonicalIdentityError("unclassified")
@@ -577,6 +586,8 @@ class CanonicalIngressUnitOfWork:
                     reply_snapshots=reply_snapshots,
                 )
             trip("after_canonical_append")
+            if owner is not None:
+                commit_hints.mark_conversation_change(session, conversation_id, people={owner})
             state = await hydrate_scope_state_from_canonical(session, scope, conversation)
             return ScopedAppendResult(event=event, scope=state, created=True)
 
@@ -613,7 +624,14 @@ class CanonicalIngressUnitOfWork:
                 )
             try:
                 async with self._database.immediate_session() as writer:
-                    return await append(writer)
+                    result = await append(writer)
+                    if (
+                        result.created
+                        and not new_generation
+                        and message.scope_type is ScopeType.PRIVATE
+                    ):
+                        commit_hints.scope_commit(writer)
+                    return result
             except ObservationChanged as exc:
                 if write_failure_committed(exc) is not False:
                     raise

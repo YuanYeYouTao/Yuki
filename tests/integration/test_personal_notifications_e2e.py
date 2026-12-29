@@ -99,9 +99,13 @@ async def capture(case):
                     elif kind == "refresh" and payload.get("areas"):
                         frames.extend(payload["areas"])
                     elif kind == "refresh" and payload.get("scope"):
-                        assert payload == {"scope": "agent-progress"}
-                        frames.append(payload["scope"])
+                        assert payload in ({"scope": "agent-progress"}, {"scope": "work"})
+                        frames.append(
+                            "work-refresh" if payload["scope"] == "work" else payload["scope"]
+                        )
                     else:
+                        if kind == "work":
+                            result[name].setdefault("works", []).append(payload)
                         frames.append(kind)
                     # End only after the server has consumed the queued batch. Remaining
                     # frames of that commit are yielded before it reads the EOF marker.

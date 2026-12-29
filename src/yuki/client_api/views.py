@@ -7,7 +7,8 @@ import hashlib
 import json
 import time
 import weakref
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing
 from datetime import UTC, datetime
 from typing import Any
 
@@ -18,6 +19,7 @@ from yuki.character.repository import CharacterRepository
 from yuki.character.soul import CharacterSoul
 from yuki.client_api.errors import ClientError
 from yuki.client_api.identity import ClientIdentityService, ClientPrincipal
+from yuki.client_api.sync_events import Frame, SharedSnapshot, Snapshot, StreamState
 from yuki.client_api.works import ClientWorks, root_work_query, work_access
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.execution_trace.db_models import ExecutionTraceEntryModel
@@ -25,7 +27,7 @@ from yuki.execution_trace.recorder import TraceRecorder
 from yuki.identity.authority import person_is_superuser
 from yuki.identity.db_models import IdentityBindingModel
 from yuki.identity.person_identity import person_family_condition
-from yuki.persistence.commit_hints import AGENT_PROGRESS
+from yuki.persistence.commit_hints import Queue, Updates
 from yuki.persistence.event_view import event_view
 from yuki.persistence.repositories import EventLedgerRepository
 from yuki.runtime.work_schema_v1 import effects, work
@@ -47,15 +49,6 @@ async def personal_conversation(
     return row
 
 
-class _SharedSnapshot:
-    """One reader's latest sync(), reused by its streams until the next commit hint."""
-
-    def __init__(self) -> None:
-        self.lock = asyncio.Lock()
-        self.generation = -1
-        self.value: dict[str, Any] = {}
-
-
 class ClientViews:
     def __init__(
         self,
@@ -71,29 +64,28 @@ class ClientViews:
         self.character, self.soul = character, soul
         self.computer = computer
         self.database = identity.database
-        self._snapshots: weakref.WeakValueDictionary[ClientPrincipal, _SharedSnapshot] = (
+        self._snapshots: weakref.WeakValueDictionary[ClientPrincipal, SharedSnapshot] = (
             weakref.WeakValueDictionary()
         )
 
     async def _entries(
-        self, session: AsyncSession, principal: ClientPrincipal
+        self, session: AsyncSession, principal: ClientPrincipal, entries: set[str] | None = None
     ) -> list[dict[str, Any]]:
-        rows = (
-            await session.execute(
-                select(CanonicalConversationModel, IdentityBindingModel)
-                .join(
-                    IdentityBindingModel,
-                    CanonicalConversationModel.identity_binding_id == IdentityBindingModel.id,
-                )
-                .where(
-                    CanonicalConversationModel.kind == "private",
-                    person_family_condition(
-                        CanonicalConversationModel.person_id, principal.person_id
-                    ),
-                )
-                .order_by(IdentityBindingModel.created_at, IdentityBindingModel.id)
+        query = (
+            select(CanonicalConversationModel, IdentityBindingModel)
+            .join(
+                IdentityBindingModel,
+                CanonicalConversationModel.identity_binding_id == IdentityBindingModel.id,
             )
-        ).all()
+            .where(
+                CanonicalConversationModel.kind == "private",
+                person_family_condition(CanonicalConversationModel.person_id, principal.person_id),
+            )
+            .order_by(IdentityBindingModel.created_at, IdentityBindingModel.id)
+        )
+        if entries is not None:
+            query = query.where(CanonicalConversationModel.id.in_(entries))
+        rows = (await session.execute(query)).all()
         return [
             {
                 "conversation_id": row.id,
@@ -320,49 +312,50 @@ class ClientViews:
             )
         return result
 
-    async def sync(self, principal: ClientPrincipal) -> dict[str, Any]:
+    async def _roots(
+        self, session: AsyncSession, person: str, identities: set[str] | None = None
+    ) -> list[dict[str, Any]]:
+        query = root_work_query(person, identities=identities).with_only_columns(
+            work.c.id,
+            work.c.revision,
+            func.json_extract(work.c.checkpoint_json, "$.move_id").label("move_id"),
+        )
+        rows = (await session.execute(query)).all()
+        if not rows:
+            return []
+        requested = func.json_each(json.dumps([row.id for row in rows])).table_valued("value")
+        tokens = {
+            row[0]: f"{row[1]}:{row[2]}"
+            for row in await session.execute(
+                select(effects.c.work_id, func.count(), func.max(effects.c.updated))
+                .where(effects.c.work_id.in_(select(requested.c.value)), effects.c.kind == "tool")
+                .group_by(effects.c.work_id)
+            )
+        }
+        return [
+            {
+                "work_id": row.id,
+                "revision": row.revision,
+                "steps_token": tokens.get(row.id, "0:0"),
+                **({"move_id": row.move_id} if row.move_id else {}),
+            }
+            for row in rows
+        ]
+
+    async def sync(self, principal: ClientPrincipal) -> Snapshot:
         async with self.database.read_session() as session:
             principal = await self.identity.require_principal(session, principal)
             entries = await self._entries(session, principal)
-            rows = (
-                await session.execute(
-                    root_work_query(principal.person_id).with_only_columns(
-                        work.c.id,
-                        work.c.revision,
-                        func.json_extract(work.c.checkpoint_json, "$.move_id").label("move_id"),
-                    )
-                )
-            ).all()
-            requested_works = func.json_each(json.dumps([row.id for row in rows])).table_valued(
-                "value"
-            )
-            step_tokens = {
-                row[0]: f"{row[1]}:{row[2]}"
-                for row in await session.execute(
-                    select(effects.c.work_id, func.count(), func.max(effects.c.updated))
-                    .where(
-                        effects.c.work_id.in_(select(requested_works.c.value)),
-                        effects.c.kind == "tool",
-                    )
-                    .group_by(effects.c.work_id)
-                )
-            }
-            result: dict[str, Any] = {
-                "person_id": principal.person_id,
-                "conversations": entries,
-                "works": [
-                    {
-                        "work_id": row.id,
-                        "revision": row.revision,
-                        "steps_token": step_tokens.get(row.id, "0:0"),
-                        **({"move_id": row.move_id} if row.move_id else {}),
-                    }
-                    for row in rows
-                ],
-                "activity": await self._activities(
+            result = Snapshot(
+                person_id=principal.person_id,
+                conversations=entries,
+                works=await self._roots(session, principal.person_id),
+                activity=await self._activities(
                     session, tuple(item["conversation_id"] for item in entries)
                 ),
-            }
+            )
+            if self.computer is not None or self.soul is not None:
+                result.privileged = await person_is_superuser(session, principal.source_person_id)
             if self.character is not None:
                 current = await self.character.current(session)
                 hint: dict[str, Any] = {
@@ -370,125 +363,158 @@ class ClientViews:
                     "revision": current.revision,
                     "avatar_revision": current.avatar_revision,
                 }
-                if self.soul is not None and await person_is_superuser(
-                    session, principal.source_person_id
-                ):
+                if self.soul is not None and result.privileged:
                     hint["soul"] = {
                         "revision": self.soul.revision,
                         "active_revision": self.soul.settings.active_soul_revision,
                     }
                 result["character"] = hint
             if self.computer is not None:
-                result["computer_revision"] = self.computer.revision
+                result["computer_revision"] = self.computer.visible_revision(result.privileged)
             return result
 
-    async def stream(self, principal: ClientPrincipal) -> AsyncIterator[str]:  # noqa: C901, PLR0912
+    async def _delta(self, principal: ClientPrincipal, updates: Updates) -> Snapshot:
+        async with self.database.read_session() as session:
+            current = await self.identity.require_principal(session, principal)
+            result = Snapshot(person_id=current.person_id)
+            if updates.entries:
+                result["conversations"] = await self._entries(session, current, updates.entries)
+            if updates.works:
+                result["works"] = await self._roots(session, current.person_id, updates.works)
+            if updates.activity:
+                result["activity"] = await self._activities(session, tuple(updates.activity))
+            if updates.computer:
+                result.privileged = await person_is_superuser(session, current.source_person_id)
+                result["computer_revision"] = self.computer.visible_revision(result.privileged)
+            return result
+
+    async def _read(
+        self,
+        principal: ClientPrincipal,
+        shared: SharedSnapshot,
+        state: StreamState | None,
+        version: int,
+        updates: Updates,
+    ) -> tuple[Snapshot, bool, int]:
         hints = self.database.commit_hints
-        queue = hints.subscribe()
-        watched: set[str] = set()
-        areas = hints.follow_receipts(
-            queue, watched, {principal.person_id, principal.source_person_id}
-        )
-        shared = self._snapshots.setdefault(principal, _SharedSnapshot())
-        sequence = 0
-        if self.computer is not None:
-            self.computer.device_connection(principal.device_id, 1)
+        async with shared.lock:
+            generation = hints.generation
+            if state is not None and shared.generation >= version:
+                return shared.value, True, shared.generation
+            if (
+                state is not None
+                and not updates.general
+                and updates.entries <= state.collections["conversations"].keys()
+            ):
+                steps = state.step_rows(updates)
+                key = (
+                    version,
+                    frozenset(updates.entries),
+                    frozenset(updates.activity),
+                    frozenset(updates.works),
+                    updates.computer,
+                )
+                if key != shared.delta_key:
+                    shared.delta = await self._delta(principal, updates)
+                    shared.delta_key = key
+                delta = Snapshot(shared.delta)
+                delta.privileged = shared.delta.privileged
+                if steps:
+                    delta["works"] = [*delta.get("works", ()), *steps]
+                if not updates.computer:
+                    delta.privileged = shared.value.privileged
+                if delta["person_id"] == state.person and not state.removed(updates, delta):
+                    return delta, False, generation
+            shared.value = await self.sync(principal)
+            shared.generation = generation
+            shared.delta_key = ()
+            return shared.value, True, generation
 
-        async def snapshot(*, fresh: bool = False) -> dict[str, Any]:
-            # A sync started at this generation already covers every hint up to it,
-            # so streams woken by the same commit share one read.
-            async with shared.lock:
-                generation = self.database.commit_hints.generation
-                if fresh or shared.generation != generation:
-                    shared.value = await self.sync(principal)
-                    shared.generation = generation
-                hints.follow_people(queue, {shared.value["person_id"], principal.source_person_id})
-                conversations = {item["conversation_id"] for item in shared.value["activity"]}
-                if conversations != watched:
-                    # A first activity may have landed while discovering a new entry.
-                    if shared.generation != hints.generation and queue.empty():
-                        queue.put_nowait(True)
-                    hints.follow_activity(queue, watched, conversations)
-                    watched.clear()
-                    watched.update(conversations)
-                return shared.value
+    async def _valid(self, principal: ClientPrincipal, snapshot: Snapshot, read_at: int) -> bool:
+        # A concurrent general write may have revoked access even on the very first read.
+        if read_at >= self.database.commit_hints.general:
+            return True
+        async with self.database.read_session() as session:
+            current = await self.identity.require_principal(session, principal)
+            if current.person_id != snapshot["person_id"]:
+                return False
+            if self.computer is not None or self.soul is not None:
+                return snapshot.privileged == await person_is_superuser(
+                    session, current.source_person_id
+                )
+        return True
 
-        def frame(kind: str, data: Any) -> str:
-            nonlocal sequence
-            sequence += 1
-            return (
-                f"id: {sequence}\nevent: {kind}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
-            )
-
+    async def _next_update(self, queue: Queue) -> bool | None:
         try:
-            # Each (re)connect reads afresh, catching writes that never hinted, and
-            # shares that newer read so later wakeups never step back from it.
-            previous = await snapshot(fresh=True)
-            yield frame("sync", previous)
-            while True:
-                try:
-                    available = await asyncio.wait_for(queue.get(), 15)
-                except TimeoutError:
-                    yield ": keepalive\n\n"
+            available = await asyncio.wait_for(queue.get(), 15)
+        except TimeoutError:
+            return None
+        while available and not queue.empty():
+            available = queue.get_nowait()
+        return available
+
+    async def _batches(
+        self, principal: ClientPrincipal, queue: Queue
+    ) -> AsyncGenerator[tuple[list[Frame], Snapshot, int] | None]:
+        hints = self.database.commit_hints
+        shared = self._snapshots.setdefault(principal, SharedSnapshot())
+        state: StreamState | None = None
+        watched: set[str] = set()
+        while queue in hints.subscribers:
+            if state is not None:
+                available = await self._next_update(queue)
+                if available is None:
+                    yield None
                     continue
                 if not available:
-                    break
-                while not queue.empty():
-                    if not queue.get_nowait():
-                        return
-                changed = sorted(areas)
-                areas.clear()
-                refresh = hints.take_refresh(queue)
-                current = await snapshot()
-                if changed:
-                    yield frame("receipts", {"areas": changed})
-                unchanged = current == previous
-                progress = AGENT_PROGRESS in refresh
-                if progress:
-                    # Older SDKs ignore non-empty areas, but need child Work changes.
-                    refresh.remove(AGENT_PROGRESS)
-                    yield frame("refresh", {} if refresh else {"scope": AGENT_PROGRESS})
-                elif None in refresh and unchanged:
-                    # Unscoped writes can also affect management and historical works.
-                    yield frame("refresh", {})
-                if "me" in refresh or (unchanged and not progress and None not in refresh):
-                    # An open link-code list needs its own invalidation even alongside
-                    # a generic refresh. Receipts already cover directory updates.
-                    if specific := sorted(area for area in refresh if area is not None):
-                        yield frame("refresh", {"areas": specific})
-                if current.get("computer_revision") != previous.get("computer_revision"):
-                    yield frame("computer", {"revision": current["computer_revision"]})
-                if current.get("character") != previous.get("character"):
-                    yield frame("character", current["character"])
-                replace = current["person_id"] != previous["person_id"]
-                for category, key, event_kind in (
-                    ("conversations", "conversation_id", "conversation"),
-                    ("works", "work_id", "work"),
-                    ("activity", "conversation_id", "activity"),
-                ):
-                    old = {item[key]: item for item in previous[category]}
-                    for item in current[category]:
-                        if item != old.get(item[key]):
-                            yield frame(event_kind, item)
-                    if old.keys() - {item[key] for item in current[category]}:
-                        replace = True
-                if replace:
-                    yield frame("sync", {**current, "replacement": True})
-                elif (
-                    None in refresh
-                    and not progress
-                    and not unchanged
-                    and current["activity"] != previous["activity"]
-                    and current["works"] == previous["works"]
-                    and current["conversations"] == previous["conversations"]
-                ):
-                    # An activity change cannot account for a concurrent unscoped commit.
-                    yield frame("refresh", {})
-                previous = current
+                    return
+            generation, updates = hints.take(queue)
+            current, full, read_at = await self._read(principal, shared, state, generation, updates)
+            if queue not in hints.subscribers:
+                return
+            if full:
+                hints.follow_people(queue, {current["person_id"], principal.source_person_id})
+                if self.computer is not None:
+                    hints.follow_control(queue, current.privileged)
+                conversations = {item["conversation_id"] for item in current["activity"]}
+                if conversations - watched and read_at != hints.generation:
+                    hints.rediscover(queue)
+                hints.follow_activity(queue, conversations)
+                watched = conversations
+            if state is None:
+                state = StreamState(current)
+                yield [("sync", current)], current, read_at
+            else:
+                yield state.apply(current, updates, full=full), current, read_at
+
+    async def stream(self, principal: ClientPrincipal) -> AsyncIterator[str]:
+        hints = self.database.commit_hints
+        queue = hints.subscribe()
+        if queue not in hints.subscribers:
+            return
+        hints.follow_receipts(queue, set(), {principal.person_id, principal.source_person_id})
+        sequence = 0
+        if self.computer is not None:
+            self.computer.device_connection(principal.device_id, 1, exclude=queue)
+        try:
+            async with aclosing(self._batches(principal, queue)) as batches:
+                async for batch in batches:
+                    if batch is None:
+                        yield ": keepalive\n\n"
+                        continue
+                    frames, snapshot, read_at = batch
+                    for kind, data in frames:
+                        if (
+                            not await self._valid(principal, snapshot, read_at)
+                            or queue not in hints.subscribers
+                        ):
+                            return
+                        sequence += 1
+                        payload = json.dumps(data, ensure_ascii=False)
+                        yield f"id: {sequence}\nevent: {kind}\ndata: {payload}\n\n"
         except ClientError:
             return
         finally:
-            hints.follow_activity(queue, watched, set())
             hints.unsubscribe(queue)
             if self.computer is not None:
                 self.computer.device_connection(principal.device_id, -1)

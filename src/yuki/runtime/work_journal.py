@@ -26,6 +26,7 @@ from yuki.domain.messages import (
     ToolFunction,
 )
 from yuki.execution_trace.phases import collect_phase_metrics
+from yuki.persistence.commit_hints import notify_only
 from yuki.runtime.protocol_store import ProtocolStore
 from yuki.runtime.subagent_schema import media, media_refs
 from yuki.runtime.work_media import externalize, hydrate, references
@@ -485,6 +486,9 @@ class WorkJournal:
                         raise WorkConflict("context_compaction_source_changed")
                 if publication is not None:
                     await publication(session)
+                else:
+                    # Only protocol references and the private recovery checkpoint.
+                    notify_only(session, self.repository.database.commit_hints.internal_commit)
                 if phase == "response":
                     from yuki.runtime.work_recovery_schema import recovery
 
