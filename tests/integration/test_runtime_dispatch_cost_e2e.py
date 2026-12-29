@@ -445,3 +445,97 @@ async def test_arrivals_share_the_next_dispatch(database, tmp_path, monkeypatch,
     assert result.reason == "chat" and len(scene._private_sends(env)) == 1
     assert positions == sorted(positions)
     assert scene._tool_results(provider.requests[2])["note2"]["executed"] is False
+
+
+async def test_live_storage_policy_at_the_next_checkpoint(database, tmp_path, monkeypatch):
+    # Narrow reads must still follow the current global overrides after the turn
+    # starts. The deployment's physical capacity is independent of a Person.
+    provider = scene.ScriptedProvider(
+        lambda _: (
+            scene._call("set_short_note", {"slot": 1, "text": "tune"}, "note")
+            if len(provider.requests) == 1
+            else "done"
+        ),
+        pauses=(2,),
+    )
+    env, harness, chat, _ = await scene._private_scene(database, tmp_path, provider)
+    config = chat._runtime_config
+    resolve = config._resolve
+    refresh = ProtocolStore.refresh_policy
+    phases = []
+    reads = 0
+
+    def counted(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        return resolve(*args, **kwargs)
+
+    async def checked(store):
+        start = reads
+        await refresh(store)
+        phases.append(dict(resolved=reads - start, limit=store.policy.object_max_bytes))
+
+    monkeypatch.setattr(config, "_resolve", counted)
+    monkeypatch.setattr(ProtocolStore, "refresh_policy", checked)
+    first = asyncio.create_task(
+        harness.processor.handle(scene._private(env, "storage policy", "policy"), MemorySender())
+    )
+    await provider.wait(2)
+    try:
+        before = (await config.snapshot()).work_storage
+        changed = await config.set_override(
+            "storage.protocol_object_max_bytes",
+            before.object_max_bytes // 2,
+            scope_type="global",
+            scope_id="",
+            actor_user_id="10001",
+            trigger_message_id="policy-edit",
+        )
+        assert changed.success
+        current = (await config.snapshot()).work_storage
+    finally:
+        provider.release[2].set()
+    result = await asyncio.wait_for(first, 10)
+    save("live-policy", {"samples": phases, "requests": len(provider.requests)})
+    assert result.reason == "chat"
+    assert phases[0]["limit"] == before.object_max_bytes
+    assert phases[-1]["limit"] == current.object_max_bytes != before.object_max_bytes
+
+
+async def test_pool_wait_does_not_block_checkin(database, monkeypatch):
+    # An occupied pool blocks checkout, not SQLite. A second writer must remain
+    # outside the pool, and cancelling that waiter must not drop the first commit.
+    engine = database.engine
+    pool = engine.sync_engine.pool
+    waiting = asyncio.Event()
+    acquired = asyncio.Event()
+
+    async def write():
+        waiting.set()
+        async with database.immediate_session() as session:
+            acquired.set()
+            await session.execute(text("CREATE TABLE pool_sample (n INTEGER)"))
+            await session.execute(text("INSERT INTO pool_sample VALUES(1)"))
+
+    async with AsyncExitStack() as held:
+        for _ in range(pool.size() + pool._max_overflow):
+            await held.enter_async_context(engine.connect())
+        with Sample(database, monkeypatch) as sample:
+            one = asyncio.create_task(write())
+            await waiting.wait()
+            waiting.clear()
+            two = asyncio.create_task(write())
+            await waiting.wait()
+            await asyncio.sleep(0.02)
+            sample.mark("saturated")
+            assert not acquired.is_set() and sample.counts["checkouts"] == 0
+            two.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await two
+            sample.mark("first_checkin")
+            await held.aclose()
+            await asyncio.wait_for(one, 10)
+            sample.mark("committed")
+    async with database.read_session() as reader:
+        assert await reader.scalar(text("SELECT COUNT(*) FROM pool_sample")) == 1
+    save("pool", sample.events)
