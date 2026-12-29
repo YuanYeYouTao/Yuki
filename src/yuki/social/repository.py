@@ -106,12 +106,14 @@ def delivery_summary(
         part: dict[str, Any] = {"status": model_status(state)}
         if row is None:
             part["error"] = "missing_receipt"
-        elif state != "prepared":
+        else:
+            # A reserved slot identifies a child even before an attempt (including pre-0188).
             part["operation_id"] = row.id
-            if row.event_id is not None:
-                part["event_id"] = row.event_id
-            if row.error_category is not None:
-                part["error"] = row.error_category
+            if state != "prepared":
+                if row.event_id is not None:
+                    part["event_id"] = row.event_id
+                if row.error_category is not None:
+                    part["error"] = row.error_category
         parts.append(part)
     total = parent.planned_parts if split else direct_count
     return {

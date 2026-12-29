@@ -46,6 +46,68 @@ async def send(env, token, uid):
     return response.json()["data"]
 
 
+@pytest.mark.parametrize("first", ["prepared", "failed"])
+async def test_legacy_sequence_counts_unattempted_slots_once(app_env, database, first):
+    """0187 has only the original slot keys. Keep the same turn's separate send."""
+    from sqlalchemy import text
+
+    from yuki.social.repository import sequence_prefix
+
+    env = app_env
+    device, _ = await owner(env, database)
+    actor = await env.identity.authenticate(device["token"])
+    uid = str(uuid4())
+    event = (await send(env, device["token"], uid))["event_id"]
+    await drain(env)
+    calls = len(env.calls)
+    headers = bearer(device["token"])
+    path = f"/client/v1/events/{event}/request"
+    original = (await env.client.get(path, headers=headers)).json()["data"]
+    assert len(original["result_event_ids"]) == 1
+    prefix = sequence_prefix("old")
+    async with database.immediate_session() as session:
+        for key, action, state, count in (
+            ("old", "send_message_sequence", first, 2),
+            (prefix + "0", "send_message", first, None),
+            (prefix + "1", "send_message", "prepared", None),
+        ):
+            await session.execute(
+                text("""
+                    INSERT INTO social_operation_receipts
+                        (id, source_turn_id, tool_call_id, source_conversation_id, action,
+                         payload_hash, target_kind, target_id, status, created_at, updated_at,
+                         planned_parts)
+                    VALUES (:id, :turn, :key, :conversation, :action, 'hash', 'person', :person,
+                            :state, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, :count)
+                """),
+                dict(
+                    id=str(uuid4()),
+                    turn=f"{actor.conversation_id}:event:{event}",
+                    key=key,
+                    conversation=actor.conversation_id,
+                    action=action,
+                    person=actor.person_id,
+                    state=state,
+                    count=count,
+                ),
+            )
+    for url in (path, f"/client/v1/requests/{uid}"):
+        result = (await env.client.get(url, headers=headers)).json()["data"]
+        deliveries = result["deliveries"]
+        evidence(f"legacy-{first}", deliveries=deliveries, calls=len(env.calls) - calls)
+        assert result["result_event_ids"] == original["result_event_ids"]
+        assert len(env.calls) == calls
+        assert len(deliveries) == 2
+        assert original["deliveries"][0] in deliveries
+        assert {
+            "total": 2,
+            "parts": [
+                {"index": 0, "status": "not_sent" if first == "prepared" else first},
+                {"index": 1, "status": "not_sent"},
+            ],
+        } in deliveries
+
+
 async def test_from_synced_history_without_local_request(app_env, database, tmp_path):
     env = app_env
     a, _ = await owner(env, database)
