@@ -28,7 +28,8 @@ def replay(path):
             CREATE TABLE chat_events (id INTEGER PRIMARY KEY,
                 canonical_conversation_id TEXT, direction TEXT);
             INSERT INTO chat_events VALUES
-                (1,'private','outbound'),(2,'other','outbound'),(3,'private','inbound');
+                (1,'private','outbound'),(2,'other','outbound'),(3,'private','inbound'),
+                (4,'private','outbound');
         """)
 
         def add(t, turn, kind, op="root", delivery=None, **data):
@@ -59,6 +60,8 @@ def replay(path):
         add(6, 1, "social_delivery", "t", 3)
         add(7, 1, "social_delivery", "t", 1)
         add(8, 1, "tool_end", "t")
+        add(8.1, 1, "social_delivery", "t2", 4)
+        add(8.3, 1, "social_delivery", "t2", 4)
         add(9, 1, "turn_end", record_failures=0)
         add(10, 2, "turn_start")
         add(11, 2, "provider_start", "p")
@@ -79,6 +82,9 @@ def replay(path):
     result = json.loads(raw)
     a, b, c = result["turns"]
     assert a["entry"] == "chat" and a["to_delivery_ms"] == 6000
+    assert (a["deliveries"], a["last_delivery_ms"], a["turn_end_ms"]) == (2, 7100, 8000)
+    assert b["deliveries"] == 1 and b["last_delivery_ms"] is None
+    assert c["deliveries"] == 0 and c["last_delivery_ms"] is None
     assert (a["provider_ms"], a["tool_only_ms"], a["outside_ms"]) == (2000, 2000, 2000)
     assert a["requests"][0]["cached"] == 70 and a["requests"][0]["transport_ms"] == 800
     assert b["entry"] == "activation" and b["unpaired"] == 1 and b["outside_ms"] is None
