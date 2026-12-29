@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 from sqlalchemy import select
+from tests.support.subagents_helpers import pause_worker
 from tests.support.work_runner_helpers import case, run, tool
 
 from yuki.domain.messages import ChatResponse
@@ -18,15 +19,6 @@ from yuki.runtime.work_repository import WorkConflict
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_source import MessageWorkSource, parse_work_source
 from yuki.runtime.work_wait import WorkWaitRepository
-
-
-async def pause_worker(workers, identity):
-    lease = await workers.acquire(identity)
-    row = await workers.repository.get(identity)
-    await workers.repository.transition(
-        lease, identity, row["revision"], "suspended", reason="operator_paused"
-    )
-    await workers.repository.release(lease)
 
 
 async def worker_case(database, tmp_path, calls, *, close_parent=False, wait_parent=False):

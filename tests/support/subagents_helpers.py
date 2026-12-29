@@ -14,7 +14,16 @@ async def read_results(repository, lease, work_id):
         await repository.consume(lease, "read-results")
 
 
-async def stack(database, tmp_path):
+async def pause_worker(workers, identity):
+    lease = await workers.acquire(identity)
+    row = await workers.repository.get(identity)
+    await workers.repository.transition(
+        lease, identity, row["revision"], "suspended", reason="operator_paused"
+    )
+    await workers.repository.release(lease)
+
+
+async def parent_stack(database, tmp_path):
     env = await social_env(database, tmp_path)
     repository = WorkRepository(database)
     lease = await repository.acquire(env.context.conversation_id, 1)
@@ -22,6 +31,11 @@ async def stack(database, tmp_path):
         lease, source_key="parent", source=message_source(), goal="draw"
     )
     workers = SubagentRepository(repository)
+    return repository, workers, lease, parent
+
+
+async def stack(database, tmp_path):
+    repository, workers, lease, parent = await parent_stack(database, tmp_path)
     identity = await workers.start(
         lease, parent["id"], "spawn", {"goal": "draw"}, admission_enabled=True
     )
