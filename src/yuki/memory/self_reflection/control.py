@@ -38,7 +38,8 @@ FAILURES_PER_PAGE = 5
 
 
 def failure_page(cycle: dict[str, Any], page: int) -> list[dict[str, Any]]:
-    return cycle.get("failures", [])[(page - 1) * FAILURES_PER_PAGE : page * FAILURES_PER_PAGE]
+    failures: list[dict[str, Any]] = cycle.get("failures", [])
+    return failures[(page - 1) * FAILURES_PER_PAGE : page * FAILURES_PER_PAGE]
 
 
 class ReflectionDailyLimit(RuntimeError):
