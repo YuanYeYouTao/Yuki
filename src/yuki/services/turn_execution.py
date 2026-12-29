@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
+from itertools import chain
 from typing import Any
 
 from yuki.agent_core import (
@@ -189,22 +190,32 @@ class _PrimaryDispatch:
     prepared: bool = field(default=False, init=False)
     selected_boundary: ContextBoundary | None = field(default=None, init=False)
 
+    def _missing_renderings(self, boundary: ContextBoundary) -> set[ChatMessage]:
+        # Candidate renderings normally sit at the tail. Index only that batch,
+        # and stop once the frozen request accounts for all of it. Compaction
+        # can replace a candidate, or leave a different but equal instance.
+        missing = {message for _, message in boundary.fragments if message.response_item is None}
+        if self.business_inputs:
+            missing.update(item for item in boundary.current_inputs if item.response_item is None)
+        for item in chain(reversed(self.sequence.items), reversed(self.sequence.messages)):
+            if not missing:
+                break
+            if isinstance(item, ChatMessage) and item.response_item is None:
+                missing.discard(item)
+        return missing
+
     def __post_init__(self) -> None:
         # Capacity compaction may replace a candidate with a summary. Only a
         # rendering present in this frozen primary request can be published.
         if self.boundary is None:
             return
-        messages = (*self.sequence.messages, *self.sequence.items)
-        # A burst of inputs would otherwise scan the entire prefix per fragment.
-        # Opaque payloads can contain dictionaries and retain their exact equality.
-        ordinary_messages = {
-            item
-            for item in messages
-            if isinstance(item, ChatMessage) and item.response_item is None
-        }
+        missing = self._missing_renderings(self.boundary)
 
         def included(message: ChatMessage) -> bool:
-            return message in (ordinary_messages if message.response_item is None else messages)
+            if message.response_item is not None:
+                # Opaque provider payloads can contain dictionaries.
+                return message in self.sequence.messages or message in self.sequence.items
+            return message not in missing
 
         if not all(included(message) for _, message in self.boundary.fragments):
             return
@@ -1759,7 +1770,8 @@ class TurnExecution:
                 "call_id": call.id,
                 "name": call.function.name,
                 "arguments": call.function.arguments,
-                "output": result,
+                # Host-selected pixels belong only to the separate media observation.
+                "output": str(result),
                 "executed": observed_execution(fact, reused=reused),
             }
             if self.state.control is not None and self.state.control.session is not None:
