@@ -31,7 +31,7 @@ from yuki.capabilities.runtime import TurnCapabilityRuntime
 from yuki.capabilities.validation import UNDECLARED_TOOL
 from yuki.client_api.errors import ClientError
 from yuki.domain.conversations import ScopeType
-from yuki.domain.messages import ChatImage, ToolCall, ToolFunction
+from yuki.domain.messages import ChatImage, ToolCall
 from yuki.llm.base import LLMError
 from yuki.memory.enums import MemoryScopeType
 from yuki.persistence.database import write_failure_phase
@@ -320,10 +320,10 @@ class MainAgentBackend(AgentToolBackend):
                 return _refused_result(name, "capability_not_allowed")
             return _refused_result(name, "unknown_capability")
         binding = descriptor.binding
-        effective_descriptor = self._effective_descriptor(call, descriptor)
+        effective_descriptor = self._effective_descriptor(arguments_json, descriptor)
         config = self._runtime.runtime_config
         assert config is not None
-        mutating = self._is_mutating_call(call)
+        mutating = effective_descriptor.risk is not CapabilityRisk.READ
         execution_runtime = self._request_runtime()
         if mutating and execution_runtime.turn_token is not None:
             await self._service._turn_coordinator.mark_mutation_started(
@@ -341,12 +341,8 @@ class MainAgentBackend(AgentToolBackend):
 
                 async def invoke_binding() -> ToolExecutionResult:
                     nonlocal binding_started
-                    binding_runtime = replace(
-                        execution_runtime,
-                        actor_is_superuser=await self._service._person_is_superuser(
-                            execution_runtime.actor_person_id
-                        ),
-                    )
+                    # Each provider checks live authority at its own execution boundary.
+                    binding_runtime = execution_runtime
                     host = self._plugin_host
                     try:
                         await self._require_plugin_domain(effective_descriptor, parsed)
@@ -393,6 +389,7 @@ class MainAgentBackend(AgentToolBackend):
                 outcome = await self._service.run_effect(
                     None if name == "send" else execution_runtime.turn_snapshot,
                     lambda: invoke_effect(invoke_binding),
+                    shared=effective_descriptor.parallel_safe and not mutating,
                 )
             except (asyncio.CancelledError, WorkBudgetExceeded):
                 raise
@@ -683,19 +680,9 @@ class MainAgentBackend(AgentToolBackend):
             return ""
         return body
 
-    def _is_mutating_call(self, call: ToolCall) -> bool:
-        entry = (
-            self._catalog.by_model_name(call.function.name) if self._catalog is not None else None
-        )
-        descriptor = entry.descriptor if entry is not None else None
-        return bool(
-            descriptor is not None
-            and self._effective_descriptor(call, descriptor).risk is not CapabilityRisk.READ
-        )
-
     @staticmethod
     def _effective_descriptor(
-        call: ToolCall,
+        arguments_json: str,
         descriptor: CapabilityDescriptor,
     ) -> CapabilityDescriptor:
         """Use a gateway target descriptor for risk/commit coordination."""
@@ -704,18 +691,22 @@ class MainAgentBackend(AgentToolBackend):
         if not callable(resolver):
             return descriptor
         try:
-            arguments = json.loads(call.function.arguments)
+            arguments = json.loads(arguments_json)
         except json.JSONDecodeError:
             return descriptor
         if not isinstance(arguments, dict):
             return descriptor
-        target = resolver({str(key): value for key, value in arguments.items()})
-        return target or descriptor
+        return resolver(arguments) or descriptor
 
-    def parallel_safe(self, name: str, runtime: AgentRuntime) -> bool:
+    def parallel_safe(self, call: ToolCall, runtime: AgentRuntime) -> bool:
         del runtime
-        entry = self._catalog.by_model_name(name) if self._catalog is not None else None
-        return bool(entry is not None and entry.descriptor.parallel_safe)
+        entry = (
+            self._catalog.by_model_name(call.function.name) if self._catalog is not None else None
+        )
+        return (
+            entry is not None
+            and self._effective_descriptor(call.function.arguments, entry.descriptor).parallel_safe
+        )
 
     def is_side_effecting(
         self,
@@ -732,11 +723,9 @@ class MainAgentBackend(AgentToolBackend):
         descriptor = entry.descriptor if entry is not None else None
         if descriptor is None:
             return True
-        call = ToolCall(
-            id="cache-classification",
-            function=ToolFunction(name=name, arguments=arguments_json),
+        return (
+            self._effective_descriptor(arguments_json, descriptor).risk is not CapabilityRisk.READ
         )
-        return self._effective_descriptor(call, descriptor).risk is not CapabilityRisk.READ
 
     def counts_toward_limit(self, name: str, runtime: AgentRuntime) -> bool:
         """Keep local response controls and Artifact reads outside the business budget."""

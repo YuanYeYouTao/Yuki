@@ -21,6 +21,7 @@ from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.effect_outcomes import current_result_capture
 from yuki.runtime.protocol_schema import refs
+from yuki.runtime.protocol_store import ProtocolStore
 from yuki.runtime.work_journal import JournalUnavailable
 from yuki.runtime.work_repository import WorkConflict
 from yuki.runtime.work_schema_v1 import effects
@@ -266,20 +267,20 @@ async def test_receipt_writer_publishes_only_prepared_metadata(database, tmp_pat
     await control.repository.prepare_effect(control.lease, control.current["id"], key, "tool")
     entering_receipt_writer = False
     published_files = []
-    original_publish = session.journal.objects._publish
+    original_publish = ProtocolStore._publish
     original_record = control.repository.record_effect
 
-    def publish(digest, content):
+    def publish(store, digest, content):
         assert not entering_receipt_writer, "pixels must be written before the receipt writer"
         published_files.append(digest)
-        return original_publish(digest, content)
+        return original_publish(store, digest, content)
 
     async def record(*args, **kwargs):
         nonlocal entering_receipt_writer
         entering_receipt_writer = True
         return await original_record(*args, **kwargs)
 
-    monkeypatch.setattr(session.journal.objects, "_publish", publish)
+    monkeypatch.setattr(ProtocolStore, "_publish", publish)
     monkeypatch.setattr(control.repository, "record_effect", record)
     await session.journal.record_effect(
         key, "accepted", {"result": MediaResultText('{"ok":true}', (_image(control, "pixels"),))}

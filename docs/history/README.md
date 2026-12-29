@@ -15,6 +15,8 @@
 
 ## 2026-12
 
+- [12-29 首响与工具调度任务书](2026-12/speed-plan.md) · [并行](2026-12/speed-tools-study.md) · [上下文](2026-12/speed-context-study.md) · [独立搜索](2026-12/speed-search-study.md) · [群语音](2026-12/speed-voice-study.md) · [图片](2026-12/speed-media-study.md) · [多人对照](experiments/first-reply-2026-12-29/) · [检索对照](experiments/speed-search-2026-12-29/)
+
 - [12-29 主对话显式结束本轮任务书与复审](2026-12/send-end-turn.md)
 
 - [12-29 个人增量同步与通知重构任务书](2026-12/Yuki-个人增量同步与通知重构任务书-2026-12-29.md) · [设计复审](2026-12/Yuki-个人增量同步与通知设计复审-2026-12-29.md) · [隔离实验与复跑](experiments/client-sync-2026-12-29/README.md)

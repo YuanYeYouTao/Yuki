@@ -33,6 +33,7 @@ from pathlib import Path
 
 import pytest
 
+from yuki.sandbox.client import SandboxClient
 from yuki.sandbox.persistent import PersistentManager
 from yuki.workspace.store import WorkspaceStore
 
@@ -213,6 +214,49 @@ async def scene(tmp_path):
                 channel.process.terminate()
                 await channel.process.wait()
         await item.manager.close()
+
+
+@pytest.mark.parametrize("private", [False, True])
+async def test_only_initial_observation_is_optional(scene, private):
+    observed = []
+
+    async def observe(run_id):
+        observed.append(run_id)
+        return scene.manager.get(run_id)
+
+    class Values:
+        async def for_command(self, source, names):
+            return FAKES
+
+    scene.manager.wait_result = observe
+    args = scene.args("print('finished')")
+    if not private:
+        del args["secrets"]
+    with tempfile.TemporaryDirectory(prefix="yk-") as folder:
+        socket = Path(folder) / "m.sock"
+        client = SandboxClient(socket)
+        client.command_secrets = Values()
+        async with await asyncio.start_unix_server(scene.manager.serve, str(socket)):
+
+            async def start(key, **options):
+                return await client.execute("terminal_exec", args | options, request_id=key)
+
+            first = await start("first", wait_for_result=False)
+            assert first.get("status") == "queued", first
+            assert await start("first", wait_for_result=False) == first
+            second = await start("second")
+            assert observed == [second["run_id"]]
+            assert second["run_id"] != first["run_id"]
+            for receipt in (first, second):
+                run = await scene.launch()
+                assert run == receipt["run_id"]
+                await scene.ended()
+                result = await client.execute(
+                    "terminal_read", {"run_id": run}, request_id="read-" + run
+                )
+                assert result["status"] == "succeeded" and "finished" in result["output"]
+            assert scene.manager.queue.empty()
+            scene.verify()
 
 
 async def test_a_split_then_background_output_never_records_the_values(scene):

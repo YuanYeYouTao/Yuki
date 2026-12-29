@@ -529,6 +529,9 @@ class ConfigFileService:
                     previous = old_profiles.get(source, {})
                     if not isinstance(previous, dict):
                         raise ValueError("invalid previous profile")
+                    # Older editors can omit the reader. Null explicitly restores inheritance.
+                    if source == name and "read_backend" in previous:
+                        profile.setdefault("read_backend", previous["read_backend"])
                     if "headers" in previous:
                         profile["headers"] = previous["headers"]
                 document = normalize_model_profile_document(

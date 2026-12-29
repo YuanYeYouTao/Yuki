@@ -286,6 +286,7 @@
   {"question": "怎么把联网搜索换成 DeepSeek 独立搜索，插件不动", "page": "web-search"},
   {"question": "在哪里设置 DeepSeek 搜索密钥", "page": "web-search"},
   {"question": "DeepSeek Fetch 会把阅读问题发出去吗", "page": "web-search"},
+  {"question": "怎么把读网页改成本地直读，搜索仍用 DeepSeek", "page": "web-search"},
   {"question": "语义接话密钥在哪里换", "page": "group-participation"},
   {"question": "怎么给语义连接补一把 key", "page": "group-participation"},
   {"question": "怎么切换订阅账户", "page": "chatgpt-plan"},

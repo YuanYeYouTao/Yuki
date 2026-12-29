@@ -24,7 +24,11 @@ from sqlalchemy.ext.asyncio import (
 from yuki.persistence.commit_hints import CommitHints
 from yuki.persistence.history_search_index import CREATE_HISTORY_FTS, DELETE_HISTORY_TRIGGER
 from yuki.persistence.metadata import Base
-from yuki.persistence.sqlite_connection import CursorClosingConnection, SQLiteConnection
+from yuki.persistence.sqlite_connection import (
+    CursorClosingConnection,
+    SQLiteConnection,
+    install_buffered_calls,
+)
 from yuki.persistence.sqlite_diagnostics import install_sqlite_diagnostics
 from yuki.persistence.vec1 import load_vec1
 from yuki.runtime import work_schema_v1 as _work_schema
@@ -123,6 +127,7 @@ class Database:
         if url.startswith("sqlite+aiosqlite:///"):
             event.listen(self.engine.sync_engine, "connect", self._configure_sqlite_connection)
 
+            install_buffered_calls(self.engine.sync_engine)
             self.sqlite_diagnostics = install_sqlite_diagnostics(self.engine.sync_engine)
         self.commit_hints = CommitHints()
         self._sessions = async_sessionmaker(

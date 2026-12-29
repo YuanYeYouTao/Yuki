@@ -61,15 +61,6 @@ class DeepSeekResponsesProvider(JSONHTTPProvider):
     def _video_part(self, video: ChatVideo) -> dict[str, Any]:
         return {"type": "input_video", "video_url": video.data_url}
 
-    def _parse(self, response: httpx.Response, request: ChatRequest, payload: Any) -> ChatResponse:
-        return self._parse_response(
-            payload,
-            self._request_continuation(request),
-            function_outputs=(),
-            allowed_tool_names=frozenset(tool.name for tool in request.tools),
-            latency=0.0,
-        )
-
     @classmethod
     def _usage_diagnostics(cls, payload: dict[str, Any]) -> dict[str, object]:
         return {"usage": cls._reported_usage(payload)}
@@ -80,7 +71,7 @@ class DeepSeekResponsesProvider(JSONHTTPProvider):
                 "provider cannot disable declared native tools for this request"
             )
         instructions, inputs = self._convert_messages(request.messages)
-        continuation_items = self._continuation_items(self._request_continuation(request))
+        continuation_items = self._merge_continuation(request)
         payload: dict[str, Any] = {
             "model": request.model,
             "input": [*inputs, *continuation_items],
@@ -217,34 +208,6 @@ class DeepSeekResponsesProvider(JSONHTTPProvider):
                 blocks[-1]["prompt_cache_breakpoint"] = {"mode": "explicit"}
         return "\n\n".join(leading), inputs
 
-    def _request_continuation(self, request: ChatRequest) -> ProviderContinuation | None:
-        delta = request.continuation_items
-        if not request.continuation and not delta:
-            return None
-        items = self._continuation_items(request.continuation)
-        for item in delta:
-            if isinstance(item, FunctionCallOutput):
-                items = list(
-                    self._merge_continuation(
-                        ProviderContinuation(
-                            provider=self.provider_name, protocol="responses", payload=tuple(items)
-                        ),
-                        (item,),
-                        [],
-                    )
-                )
-            else:
-                # Tail controls stay input messages, including system/developer roles.
-                # Never promote a leading control delta into top-level instructions.
-                _, converted = self._convert_messages((item,), leading_instructions=False)
-                items.extend({"type": "message", **value} for value in converted)
-        return ProviderContinuation(
-            provider=self.provider_name,
-            protocol="responses",
-            payload=tuple(items),
-            profile_id=request.continuation.profile_id if request.continuation else "",
-        )
-
     def _continuation_items(
         self, continuation: ProviderContinuation | None
     ) -> list[dict[str, Any]]:
@@ -294,14 +257,8 @@ class DeepSeekResponsesProvider(JSONHTTPProvider):
             if value is not None
         }
 
-    def _parse_response(  # noqa: C901, PLR0912
-        self,
-        payload: Any,
-        previous: ProviderContinuation | None,
-        *,
-        function_outputs: tuple[FunctionCallOutput, ...] = (),
-        allowed_tool_names: frozenset[str] = frozenset(),
-        latency: float,
+    def _parse(  # noqa: C901, PLR0912
+        self, response: httpx.Response, request: ChatRequest, payload: Any
     ) -> ChatResponse:
         if not isinstance(payload, dict):
             raise LLMInvalidResponseError("provider returned a non-object response")
@@ -348,7 +305,6 @@ class DeepSeekResponsesProvider(JSONHTTPProvider):
                 raise LLMNativeToolError("custom_tool_call is not supported")
 
         content = messages[-1].strip() if messages else ""
-        continuation_output = output
         response_status = (
             ModelResponseStatus.INCOMPLETE
             if status == "incomplete"
@@ -362,7 +318,7 @@ class DeepSeekResponsesProvider(JSONHTTPProvider):
         continuation = ProviderContinuation(
             provider=self.provider_name,
             protocol="responses",
-            payload=self._merge_continuation(previous, function_outputs, continuation_output),
+            payload=tuple(self._merge_continuation(request, output)),
         )
         usage = payload.get("usage")
         usage = usage if isinstance(usage, dict) else {}
@@ -379,7 +335,7 @@ class DeepSeekResponsesProvider(JSONHTTPProvider):
         incomplete_reason = self._error_category(incomplete) if status == "incomplete" else None
         return ChatResponse(
             content=content,
-            latency_seconds=latency,
+            latency_seconds=0.0,
             provider_request_id=(payload.get("id") if isinstance(payload.get("id"), str) else None),
             tool_calls=() if duplicate_call_ids else tuple(calls),
             reasoning_content="\n".join(reasoning) or None,
@@ -522,37 +478,62 @@ class DeepSeekResponsesProvider(JSONHTTPProvider):
         )
 
     def _merge_continuation(
+        self, request: ChatRequest, output: list[Any] | None = None
+    ) -> list[dict[str, Any]]:
+        merged = self._continuation_items(request.continuation)
+        if not request.continuation_items and not output:
+            return merged
+
+        # Index this replay once. Legacy collisions only reject a new result
+        # for that identity. Opaque result values may be lists or dictionaries.
+        seen: dict[tuple[str, str], object] = {}
+        for prior in merged:
+            self._remember(seen, prior, replay=True)
+        for delta in request.continuation_items:
+            if isinstance(delta, FunctionCallOutput):
+                result = {
+                    "type": "function_call_output",
+                    "call_id": delta.call_id,
+                    "output": delta.output,
+                }
+                if self._remember(seen, result):
+                    merged.append(result)
+            else:
+                # Even identical controls are occurrences. Keep them between
+                # results, including any original provider items they carry.
+                _, converted = self._convert_messages((delta,), leading_instructions=False)
+                for entry in converted:
+                    message = {"type": "message", **entry}
+                    self._remember(seen, message, replay=True)
+                    merged.append(message)
+        for item in output or ():
+            if (
+                isinstance(item, dict)
+                and item.get("type") in _CONTINUATION_TYPES
+                and self._remember(seen, item)
+            ):
+                merged.append(dict(item))
+        return merged
+
+    def _remember(
         self,
-        previous: ProviderContinuation | None,
-        function_outputs: tuple[FunctionCallOutput, ...],
-        output: list[Any],
-    ) -> tuple[dict[str, Any], ...]:
-        merged = self._continuation_items(previous)
-        seen = {self._item_identity(item) for item in merged}
-        new_items: list[Any] = [
-            {
-                "type": "function_call_output",
-                "call_id": item.call_id,
-                "output": item.output,
-            }
-            for item in function_outputs
-        ]
-        new_items.extend(output)
-        for item in new_items:
-            if not isinstance(item, dict) or item.get("type") not in _CONTINUATION_TYPES:
-                continue
-            identity = self._item_identity(item)
-            if identity in seen:
-                if item.get("type") == "function_call_output" and any(
-                    self._item_identity(previous_item) == identity
-                    and previous_item.get("output") != item.get("output")
-                    for previous_item in merged
-                ):
-                    raise LLMInvalidRequestError("conflicting results for the same tool call")
-                continue
-            seen.add(identity)
-            merged.append(dict(item))
-        return tuple(merged)
+        seen: dict[tuple[str, str], object],
+        item: dict[str, Any],
+        *,
+        replay: bool = False,
+    ) -> bool:
+        """Return whether the identity is new, keeping original occurrences intact."""
+        identity = self._item_identity(item)
+        value = item.get("output")
+        if identity not in seen:
+            seen[identity] = value
+            return True
+        if identity[0] == "function_call_output" and seen[identity] != value:
+            if not replay:
+                raise LLMInvalidRequestError("conflicting results for the same tool call")
+            # No future JSON value can agree with both original results.
+            seen[identity] = object()
+        return False
 
     @staticmethod
     def _item_identity(item: dict[str, Any]) -> tuple[str, str]:

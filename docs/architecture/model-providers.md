@@ -106,7 +106,7 @@ Gemini 的 Google Search 与函数工具混用曾在 Cloud Code 代理上返回 
 这一组合；兼容协议或能力声明都不证明当前端点真实可用。
 
 顶层 `search_backend="model"` 与 `search_connection="连接ID"` 明确选择本地搜索的独立模型；
-`search_backend="tavily"` 和 `search_backend="deepseek"` 分别选择 Tavily 与 DeepSeek 独立搜索和读页。缺省后端为 `model`，填入密钥不改变后端。`[search].mode` 明确设置时为运行模式来源，`disabled` 关闭
+`search_backend="tavily"` 和 `search_backend="deepseek"` 分别选择 Tavily 与 DeepSeek 独立搜索。缺省后端为 `model`，填入密钥不改变后端。`[search].mode` 明确设置时为运行模式来源，`disabled` 关闭
 联网工具；选择后端或填入密钥不会自动开启。模式、密钥和非聊天连接变更均需要重启。
 该字段缺失或为 `null` 的过渡文档继续使用原 `WEB_MODE`；原开关也未设置时，旧
 `WEB_ENABLED=true` 使用 `native`、`false` 关闭。文档标准化、Provider 构造、工具目录及
@@ -148,9 +148,14 @@ Chat / Responses 保留主协议，生成共用原密钥引用的独立 Messages
 
 搜索和网页读取分开。搜索只返回供应商已有的真实来源、内容和总结，不自动追加 HTTP 抓页或
 Tavily Extract 或 DeepSeek Fetch，也不要求供应商返回 raw_content。`read_webpage` 明确读取选定的公开 URL，
-可读取历史链接，无须先在本轮重新搜索；
-模型搜索及无搜索后端时的网页读取复用经过公共地址、DNS 与重定向检查的 HTTP 下载器，
-显式外部搜索后端则使用各自的提取接口。返回正文保持原来源，
+可读取历史链接，无须先在本轮重新搜索。调用方 Profile 的 `read_backend` 可指定 `direct`、
+`tavily` 或 `deepseek`，与搜索后端独立。未指定时，模型搜索或无搜索后端默认直读，
+外部搜索默认沿用同一服务的提取接口。直读沿用公网地址、DNS 和重定向检查。
+原生独占模式不声明两个本地函数。SDK 直调沿自己的默认搜索选择读页，不继承调用者的覆盖。
+旧端保存同名 Profile 时省略该字段会保留原值，新端明确传 null 恢复跟随。该选择不影响
+主请求指纹或独立模型搜索缓存键。同一 Runner 内的同键 Bridge 查询先等在途调用退出，
+再查原缓存。只复用实际写入的完整结果，各自核验授权、记录工具回执，辅助模型只按真实请求计量。
+返回正文保持原来源，
 不因提取失败改变搜索供应商或推翻原搜索结果。插件 `WEB_SEARCH` 与 `WEB_READ` 继续分别授权。
 本机网页下载使用标准代理发现，按每跳原网站匹配 `NO_PROXY`，保持校验后的固定公网 IP、
 原 Host 与目标 TLS 名称；HTTPS 代理的 TLS 独立校验代理域名。网页沿已有 Web 超时，模型
@@ -244,6 +249,11 @@ Claude 手动思考预算必须小于输出预算；实际协议参数、认证�
 Gemini 3 各型号支持的 thinkingLevel 可能不同，不支持的档位由服务明确拒绝。
 Claude 思考开启时不支持强制调用特定工具，适配为 auto；结构化任务仍由现有 Runner
 严格检查恰好一个 emit_result 及 schema，不增加隐藏模型调用。
+
+Responses 在构造请求和解析回复时，各按原条目类型和标识建立一次局部索引。
+每次新工具结果与对应原件比对，同号同结果沿用，同号冲突按原调用拒绝。
+没有标识的消息保留每次出现的位置。原件、控制消息、图片与工具回执保持原顺序，
+索引不跨请求共享。API 和 ChatGPT 订阅在此处遵循同一规则。
 
 Gemini 组装一次请求时转换一次基础历史，并在该 payload 内按原 call ID 索引工具调用，
 将工具回执接回原生名称、ID 和签名。索引不跨请求保存，不重新解释已付 continuation，

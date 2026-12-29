@@ -19,7 +19,7 @@ from yuki.model_runtime.models import (
 from yuki.model_runtime.pool import ModelClientPool, create_model_provider
 from yuki.model_runtime.profiles import ModelProfileCatalog
 from yuki.model_runtime.repository import ModelInvocationRepository
-from yuki.model_runtime.search_routes import SEARCH_TASKS, local_backend, sdk_backend
+from yuki.model_runtime.search_routes import SEARCH_TASKS, local_backend, read_backend, sdk_backend
 from yuki.settings_domains import WebSettings
 from yuki.web.base import WebPageExtractor, WebSearchError, WebSearchProvider
 from yuki.web.bridge_state import BridgeState
@@ -145,43 +145,49 @@ class HotWebSearchProvider:
                 raise error
 
 
+@dataclass(frozen=True, slots=True)
+class _WebRoute:
+    search: WebSearchProvider | None
+    reader: WebPageExtractor
+
+
 class TaskRoutedWebSearchProvider:
-    """Choose a declared bridge by the invoking model task, never by query text."""
+    """Resolve both tools from the invoking model's route, never from query text."""
 
     def __init__(
         self,
-        default: WebSearchProvider | None,
-        bridges: Mapping[ModelTask, WebSearchProvider],
+        default: _WebRoute,
+        routes: Mapping[ModelTask, _WebRoute],
         *,
         extractor: WebPageExtractor,
-        by_profile: Callable[[str], WebSearchProvider | None],
+        by_profile: Callable[[str], _WebRoute],
         providers: Mapping[tuple[str, str], WebSearchProvider],
     ) -> None:
         self.default = default
-        self.bridges = bridges
-        self.extractor = extractor
+        self.routes = routes
+        self._direct = _WebRoute(None, extractor)
         self._by_profile = by_profile
         self._providers = providers
 
-    def _selected(self) -> WebSearchProvider | None:
+    def _selected(self) -> _WebRoute:
         if profile_id := current_web_profile.get():
             return self._by_profile(profile_id)
         task = current_web_model_task.get()
-        return self.bridges.get(task) if task is not None else self.default
+        return self.routes.get(task, self._direct) if task is not None else self.default
 
     async def search(self, request: WebSearchRequest) -> WebSearchResponse:
-        selected = self._selected()
+        selected = self._selected().search
         if selected is None:
             raise WebSearchError("search_unavailable", "当前模型未配置可用的联网搜索后端")
         return await selected.search(request)
 
     async def extract(self, url: str, query: str) -> WebSearchSource:
-        return await (self._selected() or self.extractor).extract(url, query)
+        return await self._selected().reader.extract(url, query)
 
     async def close(self) -> None:
         unique = {
             id(item): item
-            for item in (*self._providers.values(), self.extractor)
+            for item in (*self._providers.values(), self._direct.reader)
             if item is not None
         }
         errors = await asyncio.gather(
@@ -257,18 +263,14 @@ class WebModule:
         # Resolve active consumers now and inactive, restored work heads on demand.
         # A memory-only configuration is not a web consumer until it is selected.
         providers: dict[tuple[str, str], WebSearchProvider] = {}
-        selected: dict[str, WebSearchProvider | None] = {}
+        selected: dict[str, _WebRoute] = {}
 
         external: dict[str, Callable[[], WebSearchProvider]] = {
             "tavily": self._tavily,
             "deepseek": self._deepseek,
         }
 
-        def resolve(
-            target: str | None, owner: ModelProfile | None = None
-        ) -> WebSearchProvider | None:
-            if target is None:
-                return None
+        def resolve(target: str, owner: ModelProfile | None = None) -> WebSearchProvider:
             if target == "model":
                 if not catalog or not clients:
                     raise ValueError("Native search requires a configured model connection")
@@ -282,35 +284,42 @@ class WebModule:
                 providers[key] = external[target]()
             return providers[key]
 
-        def by_profile(name: str) -> WebSearchProvider | None:
+        direct = DirectPageExtractor(
+            state=BridgeState(settings.web_search_bridge_state_path),
+            timeout_seconds=settings.web_timeout_seconds,
+            doh_url=settings.web_doh_url,
+        )
+
+        def route(target: str | None, owner: ModelProfile | None = None) -> _WebRoute:
+            search = resolve(target, owner) if target is not None else None
+            reader = read_backend(owner, target)
+            if reader == "direct":
+                # A model Bridge already owns a direct reader with the same web settings.
+                return _WebRoute(
+                    search, search if isinstance(search, NativeSearchBridge) else direct
+                )
+            return _WebRoute(search, resolve(reader))
+
+        def by_profile(name: str) -> _WebRoute:
             if name not in selected:
                 if not catalog or name not in catalog.profiles:
                     raise WebSearchError("search_unavailable", "本轮模型已不在搜索目录中")
                 owner = catalog.profiles[name]
-                selected[name] = resolve(local_backend(catalog, backend, owner), owner)
+                selected[name] = route(local_backend(catalog, backend, owner), owner)
             return selected[name]
 
-        bridges: dict[ModelTask, WebSearchProvider] = {}
         if catalog is not None:
-            for task in SEARCH_TASKS:
-                provider = by_profile(catalog.routes[task].profile_id)
-                if provider is not None:
-                    bridges[task] = provider
-            default = resolve(sdk_backend(catalog, backend))
+            routes = {task: by_profile(catalog.routes[task].profile_id) for task in SEARCH_TASKS}
+            default = route(sdk_backend(catalog, backend))
         else:
-            default = resolve(backend if backend in external else None)
-            if default is not None:
-                bridges = {task: default for task in SEARCH_TASKS}
+            default = route(backend if backend in external else None)
+            routes = dict.fromkeys(SEARCH_TASKS, default)
         return TaskRoutedWebSearchProvider(
             default,
-            bridges,
+            routes,
             by_profile=by_profile,
             providers=providers,
-            extractor=DirectPageExtractor(
-                state=BridgeState(settings.web_search_bridge_state_path),
-                timeout_seconds=settings.web_timeout_seconds,
-                doh_url=settings.web_doh_url,
-            ),
+            extractor=direct,
         )
 
     def _native_bridge(self, profile: ModelProfile, clients: ModelClientPool) -> NativeSearchBridge:

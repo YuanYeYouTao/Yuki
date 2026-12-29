@@ -94,6 +94,22 @@ tavily_api_key_env = "TAVILY_API_KEY"
 只有主聊或插件会话至少一方继承顶层本地搜索时才有对应默认搜索，否则只能本地读页。
 因此即使只改主聊，也要检查 SDK 是否仍有继承者。全局关闭时这些工具均不可用。
 
+网页读取可在主聊或插件会话各自使用的 Profile 下单独选择。超级管理员可私聊说
+“保持现有模型，主聊用 DeepSeek 搜索，读网页直接访问原站”。同一配置名供多个用途使用时，
+先核对使用者。以下示例以 `main` 为配置名。
+
+```text
+/ai admin model search profile main auto external deepseek
+/ai admin model edit main read_backend direct
+/ai admin model show
+```
+
+`read_backend` 可选 `direct`（Yuki 服务器直读）、`tavily`（Tavily Extract）或
+`deepseek`（DeepSeek Fetch）。后两者会收到所选网址，沿各自的独立凭据执行。
+`/ai admin model unset main read_backend` 恢复默认选择。用独立模型搜索或无搜索服务时默认直读，
+外部搜索默认由同一家读网页。只用内联原生搜索的模型不声明本地读页工具。插件 SDK 直调
+保持自己的默认选择。若要回退到不认识该字段的旧版，先撤销各 Profile 的读页覆盖。
+
 超级管理员可用私聊工具 `model apply` 的 `connections["search.deepseek"].key`
 指定本人消息中的密钥行。`search` 仍只代表 Tavily。也可用
 `/ai secret connection search.deepseek <密钥>`。添加密钥不会切换服务。
@@ -121,7 +137,7 @@ tavily_api_key_env = "TAVILY_API_KEY"
 搜索只返回上游已经提供的来源、正文和总结；不追加网页抓取、DeepSeek Fetch 或 Tavily Extract，
 不自动开启 `include_raw_content`。`read_webpage` 是单独的页面提取，可明确读取历史 URL，
 不要求链接先出现在当前输入或本轮搜索中。
-模型搜索和未配置搜索后端时的网页读取复用公共地址校验、DNS 固定和重定向检查的 HTTP
+直读复用公共地址校验、DNS 固定和重定向检查的 HTTP
 下载器，提取 HTML 或纯文本，不因存在外部服务密钥而切换提取后端。
 该下载器默认使用标准系统/环境代理，支持 HTTP、HTTPS 与 SOCKS5 代理；网页下载沿
 `WEB_TIMEOUT_SECONDS`，不借用搜索模型的超时。原网站域名用于 `NO_PROXY` 和 TLS 校验，
@@ -156,7 +172,11 @@ tavily_api_key_env = "TAVILY_API_KEY"
 检索结果缓存位于 `WEB_SEARCH_BRIDGE_STATE_PATH`，与模型前缀缓存分开，按实际搜索连接、
 模型、参数及凭据隔离。缓存不代替执行处的来源、权限或预算核验。仅修改任务路由或搜索 Profile 时，当前 Runner 保留固定选择。新根使用新路由，等待中的 Work 唤醒时按实际恢复出的模型链选择搜索。更改 `[search]` 连接段或其有效密钥时按[配置加载规则](architecture/model-providers.md#非聊天模型连接)重启。
 
-新版独立搜索缓存使用 `independent-native-search-v3`，明确读页使用 `direct-page-v3`
+同一轮中并发的同键 Bridge 请求按现有缓存键等候。只有写入缓存的完整结果可供后一调用复用。
+每个工具仍有自己的权限判断和回执。若在完整结果写缓存时取消，已开始的 SQLite 操作结束后才交给下一调用重新检查。失败、结果不完整及未能缓存的结果不共享。
+不同查询、条件、连接或凭据照常独立。REST 检索和提取仍按各次真实请求执行。
+
+独立搜索缓存使用 `independent-native-search-v3`，明确读页使用 `direct-page-v3`
 URL/问题键（来源字段语义变化后不复用旧条目）；旧缓存自然到期，保留时间不变。这与模型前缀缓存无关。
 迁移 `0130` 删除 `web.extract_max_results`、`web.source_max_runs_per_conversation`
 在全部 scope 的现行覆盖，保留管理历史；对应环境变量与热配置已退出，不提供兼容开关。

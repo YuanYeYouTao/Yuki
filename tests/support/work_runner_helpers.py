@@ -58,8 +58,8 @@ async def case(database, tmp_path, responses, *, send_status="succeeded"):
     )
 
     class Backend(StubAgentBackend):
-        def parallel_safe(self, name, runtime):
-            return name == "read_fixture"
+        def parallel_safe(self, call, runtime):
+            return call.function.name == "read_fixture"
 
         def is_side_effecting(self, name, arguments, runtime):
             return name != "read_fixture"

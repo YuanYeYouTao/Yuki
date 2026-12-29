@@ -35,6 +35,7 @@ PROFILE_PARAMETERS = (
     "timeout_seconds",
     "connect_timeout_seconds",
     "max_retries",
+    "read_backend",
     "image_auto",
     "image_edit_model",
     "image_aspect",
@@ -153,7 +154,8 @@ def _model_fields(
 
 def _update(profile: dict[str, Any], fields: dict[str, Any]) -> None:
     for key, value in fields.items():
-        if value is None:
+        # A missing read_backend means an older editor. Pass an explicit clear to storage.
+        if value is None and key != "read_backend":
             profile.pop(key, None)
         else:
             profile[key] = value
@@ -274,6 +276,7 @@ class ProfileEdit:
                 raise _refuse("画图只支持 API 连接。")
             profile.update(timeout_seconds=IMAGE_TIMEOUT_SECONDS, capabilities=[])
             profile.pop("search_mode", None)
+            profile.pop("read_backend", None)
             profile.pop("search_backend", None)
             profile.pop("search_connection", None)
         elif profile.get("search_connection") == self.source:

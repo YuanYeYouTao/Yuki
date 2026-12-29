@@ -650,27 +650,42 @@ class WorkRepository:
             )
             return dict(row) if row else None
 
-    async def active(self, conversation_id: str, generation: int) -> list[dict[str, Any]]:
-        async with self.database.read_session() as session:
-            rows = (
-                (
-                    await session.execute(
-                        select(work)
-                        .where(
-                            work.c.conversation_id == conversation_id,
-                            work.c.generation == generation,
-                            OPEN_WORK,
-                            ~select(children.c.work_id)
-                            .where(children.c.work_id == work.c.id)
-                            .exists(),
-                        )
-                        .order_by(work.c.created)
-                    )
+    async def active(
+        self,
+        conversation_id: str,
+        generation: int,
+        *,
+        work_id: str | None = None,
+        source_key: str | None = None,
+        trigger_event_id: int | None = None,
+        session: AsyncSession | None = None,
+    ) -> list[dict[str, Any]]:
+        # The original event ID and source key are global. A conversation predicate
+        # here makes SQLite walk the entire open-scope index instead of both keys.
+        match = work.c.conversation_id == conversation_id
+        if work_id is not None:
+            match = work.c.id == work_id
+        elif source_key is not None:
+            match = work.c.source_key == source_key
+            if (
+                trigger_event_id is not None
+                and source_key == f"event:{conversation_id}:{trigger_event_id}"
+            ):
+                trigger = func.json_extract(
+                    work.c.source_json, literal_column("'$.trigger_event_id'")
                 )
-                .mappings()
-                .all()
-            )
-            return [dict(row) for row in rows]
+                match = or_(match, trigger == trigger_event_id)
+        statement = select(work).where(
+            match,
+            work.c.generation == generation,
+            OPEN_WORK,
+            ~select(children.c.work_id).where(children.c.work_id == work.c.id).exists(),
+        )
+        if work_id is None and source_key is None:
+            statement = statement.order_by(work.c.created)
+        async with optional_session(self.database, session, write=False) as reader:
+            rows = (await reader.execute(statement)).mappings()
+            return [dict(row) for row in rows if row["conversation_id"] == conversation_id]
 
     async def transition(
         self,

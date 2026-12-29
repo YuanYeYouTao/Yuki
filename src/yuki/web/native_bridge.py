@@ -8,6 +8,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import asdict, replace
 from urllib.parse import urlsplit
 
@@ -29,6 +30,7 @@ from yuki.llm.base import (
     LLMTimeoutError,
     LLMUnavailableError,
 )
+from yuki.media.io import media_io
 from yuki.model_runtime.dispatch_guard import check_model_dispatch
 from yuki.model_runtime.models import ModelProfile
 from yuki.model_runtime.repository import ModelInvocationRepository
@@ -40,6 +42,7 @@ from yuki.runtime.work_activation import current_work_control
 from yuki.web.base import WebPageExtractor, WebSearchError, normalize_public_url
 from yuki.web.bridge_state import BridgeState
 from yuki.web.models import WebSearchRequest, WebSearchResponse, WebSearchSource
+from yuki.web.route_context import current_search_locks
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +76,7 @@ class NativeSearchBridge:
             json.dumps(
                 {
                     "version": "independent-native-search-v3",
-                    "profile": profile.model_dump(mode="json"),
+                    "profile": profile.model_dump(mode="json", exclude={"read_backend"}),
                     "credential": credential,
                 },
                 sort_keys=True,
@@ -90,6 +93,14 @@ class NativeSearchBridge:
             self._namespace
             + json.dumps(asdict(normalized_request), sort_keys=True, default=str).encode()
         ).hexdigest()
+        # Recheck the original durable cache, never another call's task or error.
+        locks = current_search_locks.get()
+        async with locks.setdefault(key, asyncio.Lock()) if locks is not None else nullcontext():
+            return await self._cached_search(key, normalized_request)
+
+    async def _cached_search(
+        self, key: str, normalized_request: WebSearchRequest
+    ) -> WebSearchResponse:
         cached = await asyncio.to_thread(self.state.access, key)
         if (
             isinstance(cached, WebSearchResponse)
@@ -101,7 +112,8 @@ class NativeSearchBridge:
         # An incomplete native response may recover on the next request;
         # do not pin that partial receipt for ten minutes.
         if not result.partial_failure:
-            await asyncio.to_thread(self.state.access, key, result)
+            # A cancelled caller must not release the key while SQLite is still publishing.
+            await media_io(self.state.access, key, result)
         return result
 
     async def _search(self, request: WebSearchRequest) -> WebSearchResponse:  # noqa: C901, PLR0912

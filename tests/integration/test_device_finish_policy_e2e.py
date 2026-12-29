@@ -94,8 +94,9 @@ async def ended(tasks, run):
 
 
 @pytest.mark.parametrize("policy", ["wait", "keep", "close"])
+@pytest.mark.parametrize("immediate", [False, True])
 async def test_on_finish_means_the_same_on_the_own_computer(
-    bridge, tmp_path, monkeypatch, program, policy
+    bridge, tmp_path, monkeypatch, program, policy, immediate
 ):
     tools, tasks = tools_for(bridge.database, bridge), bridge.service.tasks
     async with (
@@ -125,7 +126,17 @@ async def test_on_finish_means_the_same_on_the_own_computer(
                 **options,
             )
 
-        started = await launch(f"device-{policy}", on_finish=policy)
+        observations = []
+        connection = bridge.service.connections.get(bridge.device["device_id"])
+        request = connection.request
+
+        async def trace(command, *args, **kwargs):
+            observations.append(command["action"])
+            return await request(command, *args, **kwargs)
+
+        monkeypatch.setattr(connection, "request", trace)
+        options = {"wait_for_result": False} if immediate else {}
+        started = await launch(f"device-{policy}", on_finish=policy, **options)
         assert started.ok, started
         run = started.data["run_id"]
         [sent] = [
@@ -135,6 +146,8 @@ async def test_on_finish_means_the_same_on_the_own_computer(
             )
         ]
         assert "on_finish" not in sent["arguments"]
+        assert "wait_for_result" not in sent["arguments"]
+        assert observations == (["exec"] if immediate else ["exec", "read"])
         # A later status of the same run replaces the stored progress.
         again = await tools.sandbox_client.execute(
             "get_code_run_by_request",
@@ -163,7 +176,8 @@ async def test_on_finish_means_the_same_on_the_own_computer(
         assert after == ("queued" if policy == "wait" else "completed")
         await scheduler.cancel_commands()
         record(
-            policy,
+            policy + ("-immediate" if immediate else ""),
+            observations=observations,
             sent=sorted(sent["arguments"]),
             state_after_finish=state,
             running_after_finish=running,

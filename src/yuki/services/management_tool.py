@@ -111,7 +111,9 @@ class ManagementTool:
     @staticmethod
     def reads(arguments: dict[str, object]) -> bool:
         """The catalog's own mark decides whether this exact call may change anything."""
-        return not changes_something(command_line(arguments))
+        return isinstance(arguments.get("command"), str) and not changes_something(
+            command_line(arguments)
+        )
 
     async def execute(self, name: str, arguments: str, runtime: ToolRuntime) -> ToolExecutionResult:
         del name

@@ -25,8 +25,8 @@ class IdentityBackend(StubAgentBackend):
         self.started = []
         self.completed = []
 
-    def parallel_safe(self, name, runtime):
-        return name == "read"
+    def parallel_safe(self, call, runtime):
+        return call.function.name == "read"
 
     def is_side_effecting(self, name, arguments, runtime):
         return name != "read"

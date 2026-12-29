@@ -1139,6 +1139,7 @@ class PersistentManager:
         *,
         service_name: str | None = None,
         secret_env: dict[str, str] | None = None,
+        wait_for_result: bool = True,
     ) -> dict[str, Any]:
         if method not in EXECUTION_TOOLS | {"service"}:
             return {"error": "unknown_method"}
@@ -1179,7 +1180,9 @@ class PersistentManager:
         if secret_env:
             self._secret_envs[identity] = secret_env
         self.queue.put_nowait(identity)
-        return self.get(identity) if method == "service" else await self.wait_result(identity)
+        if method == "service" or not wait_for_result:
+            return self.get(identity)
+        return await self.wait_result(identity)
 
     def cancel_process(self, identity: str) -> None:
         directory = FileWorkspace(self.runtime_root)
@@ -1789,10 +1792,20 @@ class PersistentManager:
                 ):
                     return {"error": "secrets_unavailable", "retryable": False}
                 return await self.submit(
-                    "terminal_exec", args, request.get("request_id", ""), secret_env=values
+                    "terminal_exec",
+                    args,
+                    request.get("request_id", ""),
+                    secret_env=values,
+                    wait_for_result=request.get("wait_for_result") is not False,
                 )
             if method in EXECUTION_TOOLS:
-                return await self.submit(method, dict(args), request.get("request_id", ""))
+                return await self.submit(
+                    method,
+                    dict(args),
+                    request.get("request_id", ""),
+                    wait_for_result=method != "terminal_exec"
+                    or request.get("wait_for_result") is not False,
+                )
             if method in {
                 "workspace_media_read",
                 "workspace_media_validate",

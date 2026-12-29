@@ -162,6 +162,7 @@ class InProcessToolProvider:
             descriptor,
             effect=CapabilityEffect.READ_STATE,
             risk=CapabilityRisk.READ,
+            parallel_safe=True,
             idempotency=CapabilityIdempotency.IDEMPOTENT,
         )
         return replace(

@@ -35,7 +35,7 @@ def refusal_evidence(code: str) -> dict[str, Any]:
 class CoordinatedToolBackend(Protocol):
     async def execute_call(self, invocation: Invocation) -> str: ...
 
-    def parallel_safe(self, name: str, runtime: Any) -> bool: ...
+    def parallel_safe(self, call: ToolCall, runtime: Any) -> bool: ...
 
     def is_side_effecting(self, name: str, arguments: str, runtime: Any) -> bool:
         return True
@@ -116,6 +116,10 @@ class ToolInvocationCoordinator:
             )
         }
         service = InvocationService()
+        side_effects = {
+            call.id: backend.is_side_effecting(call.function.name, call.function.arguments, runtime)
+            for call in calls
+        }
 
         async def admit(call: ToolCall) -> bool:
             nonlocal counted_executions
@@ -156,9 +160,7 @@ class ToolInvocationCoordinator:
             async def invoke() -> str:
                 return await backend.execute_call(invocations[call.id])
 
-            side_effecting = backend.is_side_effecting(
-                call.function.name, call.function.arguments, runtime
-            )
+            side_effecting = side_effects[call.id]
             from yuki.runtime.effect_outcomes import (
                 ResultCapture,
                 captured_evidence,
@@ -191,10 +193,7 @@ class ToolInvocationCoordinator:
                     counted_executions -= 1
 
         def is_parallel_safe(call: ToolCall) -> bool:
-            # Delivery must finish before a subsequent read-safe stretch can start.
-            if call.function.name == "send":
-                return False
-            return backend.parallel_safe(call.function.name, runtime)
+            return not side_effects[call.id] and backend.parallel_safe(call, runtime)
 
         index = 0
         while index < len(calls):
@@ -250,20 +249,24 @@ async def _execute_stretch(
 
     def abort() -> None:
         for child in children:
-            child.cancel()  # a no-op for the failed call, which has finished
+            # Parent cancellation already started the child’s receipt cleanup.
+            if not child.cancelling():
+                child.cancel()
 
     async def run(call: ToolCall) -> None:
         nonlocal failure
         try:
             await execute_one(call)
         except (Exception, asyncio.CancelledError) as error:
-            if isinstance(error, asyncio.CancelledError) and _cancel_requested():
-                raise
             if failure is None:
                 failure = error
                 # After this call finishes, as a TaskGroup aborts: a sibling whose
                 # database statement already returned still gets its step first.
                 asyncio.get_running_loop().call_soon(abort)
+            # TaskGroup propagates cancellation of its parent, but a child
+            # cancelling itself must also be reported to the awaiting turn.
+            if isinstance(error, asyncio.CancelledError):
+                raise
 
     try:
         async with asyncio.TaskGroup() as group:
@@ -275,13 +278,6 @@ async def _execute_stretch(
     if failure is not None:
         # Outside the handler, so the call keeps its own cause and context.
         raise failure
-
-
-def _cancel_requested() -> bool:
-    """Whether this task was cancelled, rather than raising CancelledError itself."""
-    task = asyncio.current_task()
-    assert task is not None
-    return task.cancelling() > 0
 
 
 def _attach_batch_results(

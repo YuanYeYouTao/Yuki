@@ -7,13 +7,14 @@ serialized; the entries after it are an ordered delta, never regrouped by role.
 from __future__ import annotations
 
 import json
+from bisect import bisect_left
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from yuki.capabilities.media import result_images
@@ -172,6 +173,9 @@ class TurnTranscript:
         self._entries: list[ChatMessage | FunctionCallOutput | ProviderContinuation] = list(
             messages
         )
+        # Only accept appends checkpoints. Keep offsets, never a second copy of
+        # provider state, so each result can find its representation in O(1).
+        self._checkpoints: list[int] = []
 
     def finalize_initial(
         self,
@@ -191,10 +195,9 @@ class TurnTranscript:
 
     @property
     def continuation(self) -> ProviderContinuation | None:
-        return next(
-            (item for item in reversed(self._entries) if isinstance(item, ProviderContinuation)),
-            None,
-        )
+        if not self._checkpoints:
+            return None
+        return cast(ProviderContinuation, self._entries[self._checkpoints[-1]])
 
     def append(self, message: ChatMessage) -> None:
         self._entries.append(message)
@@ -208,6 +211,9 @@ class TurnTranscript:
         result = TurnTranscript(())
         result.chain_id = self.chain_id
         result._entries = deepcopy(self._entries[:boundary])
+        result._checkpoints = self._checkpoints[
+            : bisect_left(self._checkpoints, len(result._entries))
+        ]
         result._layout_fork = self._layout_fork
         result._layout_public_initial = self._layout_public_initial
         result._layout_host_initial = self._layout_host_initial
@@ -228,6 +234,7 @@ class TurnTranscript:
         ):
             raise LLMInvalidRequestError("continuation contract changed within a turn")
         self._entries.append(deepcopy(continuation))
+        self._checkpoints.append(len(self._entries) - 1)
 
     def append_result(self, call_id: str, result: str) -> None:
         if self.continuation is None:
@@ -263,9 +270,7 @@ class TurnTranscript:
             self.append(observation)
 
     def request(self) -> TranscriptRequest:
-        checkpoints = [
-            i for i, item in enumerate(self._entries) if isinstance(item, ProviderContinuation)
-        ]
+        checkpoints = self._checkpoints
         if not checkpoints:
             return TranscriptRequest(
                 messages=tuple(item for item in self._entries if isinstance(item, ChatMessage)),

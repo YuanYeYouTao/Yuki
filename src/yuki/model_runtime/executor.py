@@ -188,6 +188,8 @@ def _serialized_profile(profile: ModelProfile) -> dict[str, Any]:
         "max_input_tokens",
         "context_window_tokens",
         "connect_timeout_seconds",
+        # A local page reader never changes the provider-facing request.
+        "read_backend",
         "credit_rates",
         # Image requests are independent of a chat continuation on the same profile.
         "image_auto",

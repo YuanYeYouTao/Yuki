@@ -14,7 +14,7 @@ from yuki.llm.vendor_policy import (
     ChatWireOptions,
     supports_native_search,
 )
-from yuki.web.models import ExternalSearchBackend
+from yuki.web.models import ExternalSearchBackend, ReadBackend
 
 
 class ModelTask(StrEnum):
@@ -215,6 +215,7 @@ class ModelProfile(_FrozenModel):
     search_mode: ModelSearchMode | None = None
     search_connection: str | None = None
     search_backend: ExternalSearchBackend | None = None
+    read_backend: ReadBackend | None = None
     capabilities: frozenset[ModelCapability] = frozenset()
     wire_options: ChatWireOptions | None = None
     headers: dict[str, str] = Field(default_factory=dict, repr=False)

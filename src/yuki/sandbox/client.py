@@ -209,10 +209,16 @@ class SandboxClient:
         execution = name in EXECUTION_TOOLS
         wire_args = args
         if name == "terminal_exec":
-            wire_args = {key: value for key, value in args.items() if key != "on_finish"}
+            wire_args = {
+                key: value
+                for key, value in args.items()
+                if key not in {"on_finish", "wait_for_result"}
+            }
             if source is not None and source.get("work_id"):
                 wire_args["env"] = {"YUKI_WORK_ID": source["work_id"]}
         frame: dict[str, Any] = {"method": name, "args": wire_args, "request_id": request_id}
+        if name == "terminal_exec" and args.get("wait_for_result") is False:
+            frame["wait_for_result"] = False
         if private:
             # A Manager without the private transport must never start a plain command.
             frame.update(method="terminal_exec_private", secret_env=private)

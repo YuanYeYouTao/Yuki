@@ -549,7 +549,13 @@ class SocialService:
         }
 
     async def target(
-        self, kind: str, target_id: Any, context: SocialContext, *, validate: bool = True
+        self,
+        kind: str,
+        target_id: Any,
+        context: SocialContext,
+        *,
+        validate: bool = True,
+        session: AsyncSession | None = None,
     ) -> SocialTarget:
         """An explicit internal Person/Space ID, or the current one of that kind."""
         if target_id:
@@ -565,43 +571,57 @@ class SocialService:
         except ValidationError as exc:
             raise SocialError("invalid_target_id") from exc
         if kind == "person":
-            async with self.database.read_session() as session:
-                raw = await current_person_id(session, str(target.id))
+            async with optional_session(self.database, session, write=False) as reader:
+                raw = await current_person_id(reader, str(target.id))
             target = target.model_copy(update={"id": UUID(raw)})
         if validate:
-            await self.check_target(target)
+            await self.check_target(target, session=session)
         return target
 
     async def send_target(
-        self, selected: dict[str, Any], context: SocialContext
+        self, selected: dict[str, Any], context: SocialContext, session: AsyncSession
     ) -> tuple[SocialTarget, str | None, str | None]:
         """Resolve send's single-key target into (subject, chosen conversation, binding)."""
         if not selected:
             kind = "space" if context.space_id else "person"
-            return await self.target(kind, None, context, validate=False), None, None
+            return (
+                await self.target(kind, None, context, validate=False, session=session),
+                None,
+                None,
+            )
         (key, value), *rest = selected.items()
         if rest or not isinstance(value, str) or not value:
             raise SocialError("invalid_target")
         if key in {"person_id", "space_id"}:
             kind = "person" if key == "person_id" else "space"
-            return await self.target(kind, value, context, validate=False), None, None
-        async with self.database.read_session() as session:
-            if key == "conversation_id":
-                conversation = await session.get(CanonicalConversationModel, value)
-                if conversation is None or not (conversation.space_id or conversation.person_id):
-                    raise SocialError("target_not_found")
-                kind = "space" if conversation.space_id else "person"
-                owner = conversation.space_id or conversation.person_id
-                return await self.target(kind, owner, context, validate=False), value, None
-            if key == "binding_id":
-                binding = await session.get(IdentityBindingModel, value)
-                if binding is None:
-                    raise SocialError("binding_unavailable")
-                if binding.person_id is None:
-                    raise SocialError("binding_requires_person")
-                person = binding.person_id
+            return (
+                await self.target(kind, value, context, validate=False, session=session),
+                None,
+                None,
+            )
+        if key == "conversation_id":
+            conversation = await session.get(CanonicalConversationModel, value)
+            if conversation is None or not (conversation.space_id or conversation.person_id):
+                raise SocialError("target_not_found")
+            kind = "space" if conversation.space_id else "person"
+            owner = conversation.space_id or conversation.person_id
+            return (
+                await self.target(kind, owner, context, validate=False, session=session),
+                value,
+                None,
+            )
         if key == "binding_id":
-            return await self.target("person", person, context, validate=False), None, value
+            binding = await session.get(IdentityBindingModel, value)
+            if binding is None:
+                raise SocialError("binding_unavailable")
+            if binding.person_id is None:
+                raise SocialError("binding_requires_person")
+            person = binding.person_id
+            return (
+                await self.target("person", person, context, validate=False, session=session),
+                None,
+                value,
+            )
         raise SocialError("invalid_target")
 
     async def check_target(
@@ -1344,16 +1364,17 @@ class SocialService:
         if not isinstance(selected, dict):
             raise SocialError("invalid_target")
         with model_detail("social_preparation"):
-            target, selected_entry, selected_binding = await self.send_target(selected, context)
-            if selected and context.origin == "plugin_background":
-                async with self.database.read_session() as reader:
+            async with self.database.read_session() as reader:
+                target, selected_entry, selected_binding = await self.send_target(
+                    selected, context, reader
+                )
+                if selected and context.origin == "plugin_background":
                     await self.require_notification_recipient(
                         reader, context, target.kind, str(target.id)
                     )
+                known_event_id = await self.check_target(target, session=reader)
             if context.delivery_choice is not None and context.delivery_choice.conversation:
                 selected_entry = context.delivery_choice.conversation
-        with model_detail("social_preparation"):
-            known_event_id = await self.check_target(target)
             original_route = (
                 prior.prepared.get("route") if prior is not None and prior.prepared else None
             )

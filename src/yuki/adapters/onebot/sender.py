@@ -6,6 +6,7 @@ import asyncio
 import base64
 import contextlib
 import logging
+import shutil
 from typing import Any, cast
 
 from nonebot.adapters.onebot.v11 import Bot, Message, MessageEvent, MessageSegment
@@ -16,6 +17,18 @@ from yuki.adapters.onebot.message_id import parse_message_id
 from yuki.domain.messages import AttachmentKind, OutboundMessage, OutboundSendReceipt
 
 logger = logging.getLogger(__name__)
+
+
+async def image_file(content: bytes) -> str:
+    """One Base64 stream. Yield between complete triples without copying the input."""
+    source = memoryview(content)
+    size = 3 * shutil.COPY_BUFSIZE  # type: ignore[attr-defined]
+    parts = ["base64://"]
+    for offset in range(0, len(source), size):
+        if offset:
+            await asyncio.sleep(0)
+        parts.append(base64.b64encode(source[offset : offset + size]).decode("ascii"))
+    return "".join(parts)
 
 
 class OneBotSendError(RuntimeError):
@@ -57,7 +70,7 @@ class OneBotRouteSender(OneBotMediaAdapter):
             payload.append(
                 {
                     "type": "image",
-                    "data": {"file": "base64://" + base64.b64encode(media.content).decode("ascii")},
+                    "data": {"file": await image_file(media.content)},
                 }
             )
         monitor = process_onebot_monitor()
@@ -113,9 +126,7 @@ class OneBotSender(OneBotMediaAdapter):
                     payload += MessageSegment.text(message.text)
                 for media in message.media:
                     if media.kind is AttachmentKind.IMAGE:
-                        content = media.content
-                        encoded = base64.b64encode(content).decode("ascii")
-                        segment = MessageSegment.image(file=f"base64://{encoded}")
+                        segment = MessageSegment.image(file=await image_file(media.content))
                         if media.emoji_id:
                             segment.data["sub_type"] = 1
                         payload += segment

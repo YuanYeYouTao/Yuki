@@ -791,6 +791,7 @@ class ChatService:
                     and inbound.conversation_id
                     and turn_snapshot
                 ):
+                    from yuki.identity.authority import person_is_superuser
                     from yuki.runtime.work_activation import (
                         activate_work,
                         current_work_control,
@@ -802,19 +803,28 @@ class ChatService:
                     work_source_key = (
                         f"event:{inbound.conversation_id}:{turn_snapshot.trigger_event_id}"
                     )
-                    work_source = MessageWorkSource(
-                        direct=direct,
-                        actor_user_id=inbound.sender.user_id,
-                        actor_person_id=inbound.person_id,
-                        principal_kind="person",
-                        origin=TurnOrigin.USER_MESSAGE,
-                        trigger_event_id=turn_snapshot.trigger_event_id,
-                        bot_user_id=inbound.bot_user_id,
-                        generation=turn_snapshot.generation,
-                        conversation_id=inbound.conversation_id,
-                        actor_is_superuser=await self._person_is_superuser(inbound.person_id),
-                        presence_id=inbound.presence_id,
-                    )
+                    async with self._ledger._database.read_session() as reader:
+                        work_source = MessageWorkSource(
+                            direct=direct,
+                            actor_user_id=inbound.sender.user_id,
+                            actor_person_id=inbound.person_id,
+                            principal_kind="person",
+                            origin=TurnOrigin.USER_MESSAGE,
+                            trigger_event_id=turn_snapshot.trigger_event_id,
+                            bot_user_id=inbound.bot_user_id,
+                            generation=turn_snapshot.generation,
+                            conversation_id=inbound.conversation_id,
+                            actor_is_superuser=await person_is_superuser(reader, inbound.person_id),
+                            presence_id=inbound.presence_id,
+                        )
+                        has_candidate = await work_candidate_available(
+                            self._work_repository,
+                            work_conversation_id,
+                            turn_snapshot.generation,
+                            work_source_key,
+                            work_source,
+                            session=reader,
+                        )
 
                     async def validate_work() -> None:
                         if not await self.validate_turn_snapshot(turn_snapshot):
@@ -859,13 +869,7 @@ class ChatService:
                             )
                         )
 
-                    if await work_candidate_available(
-                        self._work_repository,
-                        work_conversation_id,
-                        turn_snapshot.generation,
-                        work_source_key,
-                        work_source,
-                    ):
+                    if has_candidate:
                         work_control = await start_work()
                         if work_control.current is None:
                             # The hint can become stale. Releasing the empty lease
@@ -1371,6 +1375,8 @@ class ChatService:
         self,
         snapshot: ConversationTurnSnapshot | None,
         effect: Callable[[], Awaitable[_EffectResult]],
+        *,
+        shared: bool = False,
     ) -> _EffectResult:
         if snapshot is None:
             return await effect()
@@ -1378,6 +1384,7 @@ class ChatService:
             async with self._effect_gate.permit(
                 snapshot,
                 validate=self.validate_turn_snapshot,
+                shared=shared,
                 timeout_seconds=self._settings.conversation_effect_gate_timeout_seconds,
             ):
                 return await effect()

@@ -28,6 +28,13 @@ def local_backend(catalog: ModelProfileCatalog, backend: str, profile: ModelProf
     return "model" if catalog.search_connection else None
 
 
+def read_backend(profile: ModelProfile | None, search: str | None) -> str:
+    """An unset reader follows the local search service, including Bridge's direct reader."""
+    if profile and profile.read_backend and profile.search_mode is not ModelSearchMode.NATIVE:
+        return profile.read_backend
+    return search if search and search in SEARCH_TARGETS.values() else "direct"
+
+
 def sdk_backend(catalog: ModelProfileCatalog, backend: str) -> str | None:
     """Only an inherited local route activates a shared default for context-free SDK calls."""
     for task in SEARCH_TASKS:
@@ -53,7 +60,7 @@ def search_consumers(
             local_backend(catalog, backend, profile) if profile else sdk_backend(catalog, backend)
         )
         search = selected
-        read = selected if selected in SEARCH_TARGETS.values() else "direct"
+        read: str | None = read_backend(profile, selected)
         connection = None
         if mode is WebMode.DISABLED:
             search = read = "disabled"
