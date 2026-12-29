@@ -390,12 +390,11 @@ class WorkJournal:
         encoded_items: list[dict[str, Any]] = []
         item_digests: list[str | None] = []
         for record in (*request.messages, *request.items):
-            if self.objects.cacheable_record(record):
-                item_digests.append(await self.objects.put_record(record))
-                encoded_items.append({})  # The existing manifest carries its verified digest.
-            else:
-                item_digests.append(None)
-                encoded_items.append(ProtocolStore._encoded_record(record))
+            digest = await self.objects.put_record(record)
+            item_digests.append(digest)
+            encoded_items.append(
+                {} if digest is not None else ProtocolStore._encoded_record(record)
+            )
         encoded_transcript = {
             "chain_id": transcript.chain_id,
             "messages_count": len(request.messages),

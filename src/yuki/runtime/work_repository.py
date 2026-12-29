@@ -12,6 +12,7 @@ import time
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from functools import cache
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -672,7 +673,10 @@ class WorkRepository:
             )
 
     @staticmethod
+    @cache
     def _business_input_clause(*, completing: bool = False) -> ColumnElement[bool]:
+        # Only the expression tree is shared. All mailbox, child and wait facts
+        # are still read from the calling transaction.
         # Child instructions and questions are business input. Progress and
         # completion notices remain auxiliary, including receipts saved before upgrade.
         child_text = func.json_extract(inputs.c.payload_json, "$.text")
