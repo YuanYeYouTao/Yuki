@@ -14,6 +14,12 @@ from yuki.admin.authority.principal import ControlPrincipal
 from yuki.admin.control_resolution import ControlAccess, ControlPrincipalLookupError
 from yuki.admin.models import AdminActor
 from yuki.capabilities.invocation import current_invocation
+from yuki.capabilities.models import (
+    CapabilityDescriptor,
+    CapabilityEffect,
+    CapabilityIdempotency,
+    CapabilityRisk,
+)
 from yuki.capabilities.results import ToolExecutionResult
 from yuki.domain.messages import ChatTool, InboundMessage
 from yuki.persistence.models import ChatEventModel
@@ -65,11 +71,12 @@ def command_line(arguments: dict[str, object]) -> str:
     return str(arguments["command"]).strip()
 
 
-def changes_something(line: str) -> bool:
+def command_target(line: str) -> Parsed | None:
     try:
-        return parse(line).command.changes
+        return parse(line)
     except CommandRefused:
-        return False
+        # Help, manual, search and refusals never execute an administrative action.
+        return None
 
 
 def admin_actor(
@@ -109,16 +116,31 @@ class ManagementTool:
         return (MANAGEMENT_TOOL,)
 
     @staticmethod
-    def reads(arguments: dict[str, object]) -> bool:
-        """The catalog's own mark decides whether this exact call may change anything."""
-        return isinstance(arguments.get("command"), str) and not changes_something(
-            command_line(arguments)
+    def target_descriptor(
+        descriptor: CapabilityDescriptor, arguments: dict[str, object]
+    ) -> CapabilityDescriptor | None:
+        """Preserve who may read, including reads with observable accounting."""
+        if not isinstance(arguments.get("command"), str):
+            return None
+        target = command_target(command_line(arguments))
+        if target is not None and target.command.changes:
+            return None
+        ordered = target is not None and target.command.ordered
+        return replace(
+            descriptor,
+            effect=CapabilityEffect.READ_STATE,
+            risk=CapabilityRisk.READ,
+            parallel_safe=not ordered,
+            idempotency=(
+                CapabilityIdempotency.CONDITIONAL if ordered else CapabilityIdempotency.IDEMPOTENT
+            ),
         )
 
     async def execute(self, name: str, arguments: str, runtime: ToolRuntime) -> ToolExecutionResult:
         del name
         line = command_line(json.loads(arguments))
-        changes = changes_something(line)
+        target = command_target(line)
+        changes = target is not None and target.command.changes
         try:
             data = await self._answer(line, runtime)
         except CommandRefused as exc:

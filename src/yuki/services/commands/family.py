@@ -17,7 +17,7 @@ WHO_MAY: dict[Who, str] = {
 
 @dataclass(frozen=True, slots=True)
 class Command:
-    """One command. ``changes`` marks a write; reads never record anything."""
+    """One command. ``changes`` marks an administrative change."""
 
     name: str
     summary: str
@@ -35,6 +35,8 @@ class Command:
     message_only: bool = False
     # The caller's sample message when the example refers to their original text.
     example_message: str = ""
+    # A query can record usage or a control receipt that the next call observes.
+    ordered: bool = False
 
     @property
     def requires_message(self) -> bool:

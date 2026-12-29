@@ -355,7 +355,7 @@ class ChatService:
                     source=CapabilityTrustSource.CORE,
                     definitions=self._management_tools.definitions,
                     execute=self._management_tools.execute,
-                    reads=self._management_tools.reads,
+                    target_descriptor=self._management_tools.target_descriptor,
                 )
             )
         if self._tool_artifacts is not None:

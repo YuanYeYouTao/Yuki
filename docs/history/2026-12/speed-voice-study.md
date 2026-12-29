@@ -25,7 +25,3 @@
 [开放群 E2E](../../../tests/integration/test_open_group_voice_e2e.py)在修改前四种开关组合均失败，每组前三条未呼叫的语音收到三次公开提示，第四条显式呼叫收到一次提示。修改后同组的被动提示降为零，显式提示仍为一次。每组仍有四个原事件、四次语音准备、三种原错误类别、零普通接纳、零模型请求。另一例关闭自动回复，原语音转写仍可读，未调用 Main，未发送。
 
 上述五例和 `test_auto_reply_merge.py`、`test_work_reply_media_e2e.py`、`test_participation_name_call_priority.py`、`test_processor_foreground_exits.py` 共 61 项通过。复跑时检查本地 `test-results/speed/voice-auto-*-semantic-*.json` 与 `voice-observed.json`。此轮另存 `voice-before.json`、`voice-red.txt` 和 `voice-green.txt`。合成回执只证明发送与准备次数，未实测外部服务耗时或计费。#800 中按需降低开放群转写成本的部分仍待评估。
-
-## 复验
-
-合成故障下，自动回复与语义参与两项开关的四种组合各投入 3 条被动语音，旧版每组公开报错 3 次。去掉提前发送后每组 0 次，仍按原事件准备语音。显式呼叫对照与接续、换代等相关 61 项通过。可用 `python -m pytest tests/integration/test_open_group_voice_e2e.py tests/unit/test_auto_reply_merge.py` 复查。ASR 调用次数没有因这项改动而下降。
