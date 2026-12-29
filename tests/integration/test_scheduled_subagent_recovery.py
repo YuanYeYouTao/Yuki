@@ -320,6 +320,7 @@ async def test_self_child_runs_and_continues_after_parent_and_original_initiativ
 ):
     from tests.conftest import build_harness, make_settings
     from tests.support.fixed_contract_fixture import bind_main_contract
+    from tests.support.subagents_helpers import pause_worker
     from tests.unit.test_self_initiative_runtime import self_source
 
     from yuki.conversation.autonomy_db_models import InitiativeRunModel
@@ -343,6 +344,8 @@ async def test_self_child_runs_and_continues_after_parent_and_original_initiativ
                     ),
                 ),
             )
+        if len(provider.requests) == 3:
+            return "Nested SELF observation."
         return "SELF child checked the actual source."
 
     provider = FakeLLMProvider(respond)
@@ -373,12 +376,15 @@ async def test_self_child_runs_and_continues_after_parent_and_original_initiativ
     identity = await workers.start(
         lease, parent["id"], "self-child", {"goal": "check independently"}, admission_enabled=True
     )
+    await pause_worker(workers, identity)
     await repository.accept_control(
         lease, parent["id"], {"action": "complete", "call_key": "parent-done", "result": "retained"}
     )
     current = await repository.get(parent["id"])
     await repository.transition(lease, parent["id"], current["revision"], "completed")
+    assert (await repository.get(parent["id"]))["state"] == "completed"
     await admissions.record_feedback(source.initiative_run_id, sequence=1, outcome="no_reply")
+    await workers.resume(lease, parent["id"], identity, key="start-self-child")
     await repository.release(lease)
     executor = make_child_executor(
         repository,
@@ -389,7 +395,8 @@ async def test_self_child_runs_and_continues_after_parent_and_original_initiativ
     )
     assert await executor.run(identity) is None
     before = await repository.get(identity)
-    assert before["state"] == "completed" and before["model_requests"] == 2
+    assert before["reason"] == "work_owned_execution_pending"
+    assert before["state"] == "waiting_external" and before["model_requests"] == 2
     async with database.read_session() as session:
         nested = (
             (await session.execute(select(work).where(work.c.parent_work_id == identity)))
@@ -403,6 +410,12 @@ async def test_self_child_runs_and_continues_after_parent_and_original_initiativ
     assert await executor.run(nested["id"]) is None
     assert (await repository.get(nested["id"]))["state"] == "completed"
     assert (await repository.get(nested["id"]))["model_requests"] == 1
+    assert (await repository.get(identity))["state"] == "queued"
+    assert await executor.run(identity) is None
+    assert (await repository.get(identity))["state"] == "completed"
+    assert any(
+        "Nested SELF observation." in (m.content or "") for m in provider.requests[3].messages
+    )
     worker_tools = {tool.name for tool in provider.requests[0].tools}
     assert worker_tools == {tool.name for tool in provider.requests[2].tools}
     assert {"manage_task", "start_subtask", "send"} <= worker_tools
@@ -413,11 +426,11 @@ async def test_self_child_runs_and_continues_after_parent_and_original_initiativ
     await repository.release(lease)
     assert await executor.run(identity) is None
     after = await repository.get(identity)
-    assert after["state"] == "completed" and after["model_requests"] == 3
+    assert after["state"] == "completed" and after["model_requests"] == 4
     assert after["source_json"] == before["source_json"]
     assert (await repository.get(parent["id"]))["state"] == "completed"
     assert (await repository.get(parent["id"]))["model_requests"] == 0
-    assert len(provider.requests) == 4
+    assert len(provider.requests) == 5
     async with database.read_session() as session:
         assert (await session.get(InitiativeRunModel, source.initiative_run_id)).state == "no_reply"
         budget = (
@@ -425,7 +438,7 @@ async def test_self_child_runs_and_continues_after_parent_and_original_initiativ
             .mappings()
             .one()
         )
-        assert budget["models"] == 4
+        assert budget["models"] == 5
 
 
 async def test_expired_worker_does_not_repurchase_response_lost_with_process(database, tmp_path):
