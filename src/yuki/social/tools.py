@@ -56,6 +56,13 @@ def social_tool_definitions() -> tuple[ChatTool, ...]:
             "结果 status 为 unknown 或部分分条已成功时不要重发。",
             {
                 "text": {"type": "string"},
+                "end_turn": {
+                    "type": "boolean",
+                    "description": (
+                        "本批只有 send、每条都设 true 且全部送达时结束普通对话本轮。"
+                        "已有任务的完成或等待仍用 manage_task 或 wait。"
+                    ),
+                },
                 "file": {
                     "type": "object",
                     "description": "要发送的一个文件；多个文件分多次调用",

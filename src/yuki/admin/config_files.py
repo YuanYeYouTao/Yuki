@@ -10,7 +10,8 @@ import tempfile
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from types import GenericAlias
+from typing import TYPE_CHECKING, Any, get_args, get_origin
 
 import tomlkit
 from pydantic import TypeAdapter, ValidationError
@@ -68,7 +69,13 @@ if TYPE_CHECKING:
 
 MAX_CONFIG_BYTES = 256 * 1024
 _PUBLIC_PROFILE_FIELDS: dict[str, TypeAdapter[Any]] = {
-    name: TypeAdapter(field.annotation)
+    # Preserve the order of editable TOML arrays while validating each member
+    # against the same element type the runtime uses for its frozen sets.
+    name: TypeAdapter(
+        GenericAlias(list, get_args(field.annotation))
+        if get_origin(field.annotation) is frozenset
+        else field.annotation
+    )
     for name, field in ModelProfile.model_fields.items()
     if name not in {"id", "headers"}
 }

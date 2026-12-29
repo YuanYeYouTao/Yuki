@@ -39,7 +39,8 @@ S17 a waiting Work wakes on the new route, loses its original fallback or repeat
 S18 a removed or edited profile is resurrected from a checkpoint or the change of
     route goes unexplained when the previous provider contract is gone.
 S19 an intervening profile or key change redirects a paid test, live edit, switch or
-    later fallback probe to a different connection, or replay pays for a rejected probe.
+    later fallback probe to a different connection, replay pays for a rejected probe,
+    or rotating only the key reorders the saved capability arrays.
 
 Reproduce: ``uv run pytest -q tests/integration/test_yuki_model_switch_e2e.py``.
 """
@@ -241,6 +242,9 @@ async def test_probe_uses_the_original_bundle_revision(
     if key_only:
         initial = await files.read()
         initial["document"]["profiles"][target]["api_key_env"] = "TEST_ONLY"
+        # Same capabilities in opposite orders. A key-only save must preserve both
+        # arrays, regardless of this process's hash seed.
+        initial["document"]["profiles"][target]["capabilities"].reverse()
         await files.save(
             initial["revision"],
             {"document": initial["document"], "api_keys": {"TEST_ONLY": "synthetic-a"}},
@@ -287,6 +291,7 @@ async def test_probe_uses_the_original_bundle_revision(
         "error": refused["error"],
         "replay": replayed.error_code,
         "probes": expected_probes,
+        "profile_file_unchanged": scene.profiles.read_bytes() == original,
     }
 
 
