@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Executable
 
 from yuki.persistence.commit_hints import notify_only
-from yuki.persistence.database import Database
+from yuki.persistence.database import Database, write_failure_committed
 from yuki.persistence.sqlite_diagnostics import TimingSummary
 
 logger = logging.getLogger(__name__)
@@ -39,20 +39,19 @@ class DiagnosticWrite:
     activity_conversation_id: str | None = None
 
     async def execute(self, session: AsyncSession) -> bool:
+        # Standalone diagnostics only affect the activity of their original conversation.
+        notify_only(
+            session,
+            lambda: self.database.commit_hints.publish_activity(self.activity_conversation_id),
+        )
         # Cached literal INSERTs retain their first payload after the original
         # reservation ends. Diagnostics must release that private body too.
         result = await session.execute(self.statement, execution_options={"compiled_cache": None})
         return getattr(result, "rowcount", 0) != 0
 
     async def commit(self) -> bool:
-        # Standalone diagnostics only affect the activity of their original conversation.
         async with self.database.immediate_session() as session:
-            notify_only(
-                session,
-                lambda: self.database.commit_hints.publish_activity(self.activity_conversation_id),
-            )
-            accepted = await self.execute(session)
-        return accepted
+            return await self.execute(session)
 
 
 class DiagnosticWriter:
@@ -158,33 +157,27 @@ class DiagnosticWriter:
 
     async def _prepare_and_commit(self, item: _Write) -> None:
         prepared: DiagnosticWrite | None = None
+        accepted = False
         started = time.monotonic()
         self._queue_wait.record(started - item.enqueued_at)
         try:
             prepared = await item.prepare()
             writing = time.monotonic()
             try:
-                accepted = await prepared.commit()
+                # Keep the INSERT outcome through transaction exit. A cancellation
+                # may arrive during COMMIT and propagate after it is confirmed.
+                async with prepared.database.immediate_session() as session:
+                    accepted = await prepared.execute(session)
             finally:
                 self.record_phase("diagnostic_write", time.monotonic() - writing)
-            # Publish after transaction exit, never from rowcount alone.
-            if accepted:
-                self.committed += 1
-                if prepared.committed:
-                    prepared.committed()
+            self._settle(item.kind, prepared, accepted)
+        except asyncio.CancelledError as exc:
+            if prepared is not None and write_failure_committed(exc):
+                self._settle(item.kind, prepared, accepted)
             else:
-                if prepared.failed:
+                self.dropped += 1
+                if prepared is not None and prepared.failed:
                     prepared.failed()
-                self.failures += 1
-                logger.warning(
-                    "diagnostic_discarded kind=%s coverage_incomplete=true "
-                    "reason=privacy_or_source_changed",
-                    item.kind,
-                )
-        except asyncio.CancelledError:
-            self.dropped += 1
-            if prepared is not None and prepared.failed:
-                prepared.failed()
             raise
         except Exception as exc:  # noqa: BLE001
             if prepared is not None and prepared.failed:
@@ -192,6 +185,21 @@ class DiagnosticWriter:
             self._failed(item.kind, exc)
         finally:
             self._commit_call.record(time.monotonic() - started)
+
+    def _settle(self, kind: str, prepared: DiagnosticWrite, accepted: bool) -> None:
+        if accepted:
+            self.committed += 1
+            if prepared.committed:
+                prepared.committed()
+        else:
+            if prepared.failed:
+                prepared.failed()
+            self.failures += 1
+            logger.warning(
+                "diagnostic_discarded kind=%s coverage_incomplete=true "
+                "reason=privacy_or_source_changed",
+                kind,
+            )
 
     def _failed(self, kind: str, exc: Exception) -> None:
         self.failures += 1
@@ -217,7 +225,7 @@ class DiagnosticWriter:
             logger.warning(
                 "diagnostic_shutdown_incomplete pending=%d bytes=%d",
                 self._queue.qsize(),
-                self._bytes,
+                self._bytes + self._workspace,
             )
         finally:
             self._task.cancel()
