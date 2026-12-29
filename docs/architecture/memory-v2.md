@@ -380,7 +380,10 @@ system 消息末尾的“经历目录”（`memory.episode_index`，静态贡献
   Memory mutation 与 Dream 先用 `Database.read_session()` 的只读快照
   准备实际证据、复制目标和两跳关系，再关闭 reader，进入统一 FIFO 的 `immediate_session()`。
   writer 在取得连接前排队，不把 reader 升级为 writer，也不再由 Memory 自己重试 BUSY。
-  当前事务重新核验原证据 ID/字段、来源资格、复制目标与关系成员，不能只比较条数或 fact.updated_at。
+  关系查询沿来源和目标两个方向扩展，每一跳保留此前所有端点。端点集合没有扩大时，
+  下一跳已由本次查询覆盖。写入时按最后一次查询的端点集合重新读取全部相连关系，
+  逐项核对关系 ID、来源、目标与类型，覆盖前一跳。原证据 ID 和字段、来源资格、复制目标
+  仍在当前事务核验，关系条数相同或 fact.updated_at 未变都不足以证明来源有效。
   不相关的数据库提交不会使准备自动失效；实际来源、选择或权限改变仍拒绝原变更。
   同一归并集合用于当前人物权限，原 raw owner、来源和指纹保持原件。
   事实、证据、状态事件与原 mutation/operation/request 回执一次提交；未知提交先读原回执，
