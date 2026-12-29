@@ -242,3 +242,32 @@ async def test_approvals_refresh_candidate_names_without_refreshing_all_messages
             evidence("directory", frame=frame)
     finally:
         await stream.aclose()
+
+
+async def test_committed_turn_beats_lingering_app_callback(app_env, database, monkeypatch):
+    """C3. The last hint can arrive while the gateway still owns its settling task."""
+    env = app_env
+    owner_a, _ = await owner(env, database)
+    uid = str(uuid4())
+    finish = env.gateway.on_finished
+    committed, release = asyncio.Event(), asyncio.Event()
+
+    async def held(*args):
+        await finish(*args)
+        committed.set()
+        await release.wait()
+
+    monkeypatch.setattr(env.gateway, "on_finished", held)
+    try:
+        sent = await send(env, owner_a["token"], uid)
+        await asyncio.wait_for(committed.wait(), 10)
+        path = f"/client/v1/events/{sent['event_id']}/request"
+        result = await env.client.get(path, headers=bearer(owner_a["token"]))
+        facts = result.json()["data"]
+        assert env.gateway.tasks
+        evidence("last-hint", turn=facts["turn"], confirmed=facts["result_event_ids"])
+        assert facts["turn"]["state"] == "ended"
+        assert len(facts["result_event_ids"]) == 1
+    finally:
+        release.set()
+        await drain(env)

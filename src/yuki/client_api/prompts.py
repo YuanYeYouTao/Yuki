@@ -250,9 +250,9 @@ class ClientPrompts:
         *,
         running: bool,
     ) -> dict[str, Any]:
-        if running:
-            turn: dict[str, Any] = {"state": "running", "outcome": None}
-        elif receipt is not None and receipt.operation_kind == "client.message":
+        # The last commit hint can arrive before the gateway callback returns.
+        turn: dict[str, Any]
+        if receipt is not None and receipt.operation_kind == "client.message":
             if receipt.effective_state_json is not None:
                 saved = json.loads(receipt.effective_state_json)
             else:
@@ -266,7 +266,7 @@ class ClientPrompts:
             if saved.get("error_category") is not None:
                 turn["error_category"] = saved["error_category"]
         else:
-            turn = {"state": "unknown", "outcome": None}
+            turn = {"state": "running" if running else "unknown", "outcome": None}
         links = []
         for linked in await request_roots(session, principal, event):
             tree = await descendant_work_ids(session, linked["id"], include_self=True)
