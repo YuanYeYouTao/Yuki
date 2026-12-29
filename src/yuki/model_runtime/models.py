@@ -14,6 +14,7 @@ from yuki.llm.vendor_policy import (
     ChatWireOptions,
     supports_native_search,
 )
+from yuki.web.models import ExternalSearchBackend
 
 
 class ModelTask(StrEnum):
@@ -213,6 +214,7 @@ class ModelProfile(_FrozenModel):
     structured_output_mode: StructuredOutputMode = StructuredOutputMode.FUNCTION_TOOL
     search_mode: ModelSearchMode | None = None
     search_connection: str | None = None
+    search_backend: ExternalSearchBackend | None = None
     capabilities: frozenset[ModelCapability] = frozenset()
     wire_options: ChatWireOptions | None = None
     headers: dict[str, str] = Field(default_factory=dict, repr=False)
@@ -263,6 +265,13 @@ class ModelProfile(_FrozenModel):
             has_functions=ModelCapability.TOOLS in self.capabilities,
         ):
             raise ValueError("native web search is unavailable for this provider and protocol")
+        if self.search_backend and (
+            self.search_connection
+            or self.search_mode not in {ModelSearchMode.EXTERNAL, ModelSearchMode.BOTH}
+        ):
+            raise ValueError(
+                "an external search backend requires external/both without a model override"
+            )
         if self.search_mode in {ModelSearchMode.NATIVE, ModelSearchMode.BOTH}:
             if ModelCapability.NATIVE_WEB_SEARCH not in self.capabilities:
                 raise ValueError("native search mode requires native_web_search capability")

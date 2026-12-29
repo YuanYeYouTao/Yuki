@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from yuki.domain.audio import ASRProtocol
-from yuki.web.models import WebMode
+from yuki.web.models import ExternalSearchBackend, WebMode
 
 
 class _ModelConnection(BaseModel):
@@ -47,6 +47,14 @@ class SearchConnection(BaseModel):
 
     mode: WebMode | None = None
     tavily_api_key_env: str = ""
+    deepseek_api_key_env: str | None = None
+
+
+# Existing "search" key references belong to Tavily regardless of the active route.
+SEARCH_TARGETS: dict[str, ExternalSearchBackend] = {
+    "search": "tavily",
+    "search.deepseek": "deepseek",
+}
 
 
 CONNECTION_MODELS: dict[
@@ -60,4 +68,11 @@ CONNECTION_MODELS: dict[
     "vision": VisionConnection,
     "asr": ASRConnection,
     "search": SearchConnection,
+}
+
+
+# Public credential destination -> document section and alias field.
+CONNECTION_KEYS = {
+    **{name: (name, "api_key_env") for name in CONNECTION_MODELS if name != "search"},
+    **{name: ("search", f"{backend}_api_key_env") for name, backend in SEARCH_TARGETS.items()},
 }

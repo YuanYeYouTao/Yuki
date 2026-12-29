@@ -39,7 +39,7 @@ from yuki.settings_domains import (
     validate_direct_command_bindings,
 )
 from yuki.skills import DEFAULT_SKILL_SEATS
-from yuki.web.models import WebMode
+from yuki.web.models import SearchBackend, WebMode
 
 DEFAULT_EMBEDDING_MAX_CHARACTERS = 4000
 
@@ -286,7 +286,7 @@ class Settings(BaseSettings):
     web_enabled: bool = True
     web_mode: WebMode | None = None
     tavily_api_key: str = Field(default="", repr=False)
-    web_search_backend: Literal["tavily", "model", "deepseek_anthropic"] = "model"
+    web_search_backend: Literal[SearchBackend, "deepseek_anthropic"] = "model"
     web_search_bridge_state_path: Path = Path("data/web-search-bridge.sqlite3")
     web_search_depth: str = "advanced"
     web_search_max_results: int = 5

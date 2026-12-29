@@ -13,7 +13,7 @@ from yuki.admin.operations.model_profiles import PROFILE_PARAMETERS
 from yuki.admin.operations.models import CHAT_ROUTE, ModelOperations
 from yuki.config import Settings
 from yuki.identity.canonical_repository import find_identity_binding
-from yuki.model_runtime.connections import CONNECTION_MODELS
+from yuki.model_runtime.connections import CONNECTION_KEYS, CONNECTION_MODELS, SEARCH_TARGETS
 from yuki.model_runtime.models import ModelCapability, ModelProtocol, ModelTask
 from yuki.model_runtime.provider_presets import PROVIDER_PRESETS
 from yuki.persistence.models import ChatEventModel
@@ -25,7 +25,6 @@ from yuki.services.commands.family import CommandRefused, UsageProblem
 from yuki.services.commands.model_secrets import _field, _key_slot, _targets
 from yuki.services.commands.model_settings import api_provider, check_base_url, custom_endpoint
 from yuki.services.commands.results import Caller, result_view
-from yuki.web.models import WebMode
 
 
 class _Source(BaseModel):
@@ -180,10 +179,13 @@ def _profile(name: str, fields: dict[str, Any], text: str) -> dict[str, Any]:
 def _connection(
     document: dict[str, Any], name: str, fields: dict[str, Any], text: str, *, has_key: bool
 ) -> None:
-    target: dict[str, Any] = document.setdefault(name, {})
+    section, _ = CONNECTION_KEYS[name]
+    target: dict[str, Any] = document.setdefault(
+        section, {"tavily_api_key_env": "TAVILY_API_KEY"} if section == "search" else {}
+    )
     if fields.keys() - (
-        set(CONNECTION_MODELS[name].model_fields)
-        - {"base_url_env", "api_key_env", "tavily_api_key_env"}
+        set(CONNECTION_MODELS[section].model_fields)
+        - {"base_url_env", *(field for _, field in CONNECTION_KEYS.values())}
     ):
         raise UsageProblem("独立连接字段无效。")
     if "base_url" in fields:
@@ -194,12 +196,8 @@ def _connection(
             raise UsageProblem("更换接收地址请指定新密钥来源。")
         target.pop("base_url_env", None)
     elif has_key:
-        # The search credential belongs to Tavily even when the search mode is "both".
         _require_destination(
-            text,
-            name if target else None,
-            target.get("base_url"),
-            WebMode.TAVILY if name == "search" else None,
+            text, name if target else None, target.get("base_url"), SEARCH_TARGETS.get(name)
         )
     target.update(fields)
 
@@ -226,7 +224,7 @@ def _prepare(
             target = targets[kind].get(name)
             if kind == "model" and target is None:
                 document["profiles"][name] = _profile(name, fields, text)
-            elif kind == "connection" and name in CONNECTION_MODELS:
+            elif kind == "connection" and name in CONNECTION_KEYS:
                 _connection(document, name, fields, text, has_key=selection is not None)
             elif not target or fields or selection is None:
                 raise UsageProblem("已有模型或语义连接只在这里换密钥，修改参数请用对应编辑命令。")

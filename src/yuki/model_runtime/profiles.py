@@ -28,7 +28,7 @@ from yuki.model_runtime.models import (
     StructuredOutputMode,
 )
 from yuki.model_runtime.search_defaults import normalize_model_search_document
-from yuki.web.models import WebMode
+from yuki.web.models import SearchBackend, WebMode
 
 if TYPE_CHECKING:
     from yuki.config import Settings
@@ -64,7 +64,7 @@ class _ProfileDocument(BaseModel):
     # Optional ordered fallback profiles per task; absent or empty means none.
     fallbacks: dict[str, list[str]] = Field(default_factory=dict)
     oauth_accounts: dict[str, OAuthAccount] = Field(default_factory=dict)
-    search_backend: Literal["tavily", "model"] | None = None
+    search_backend: SearchBackend | None = None
     search_connection: str | None = None
     embedding: EmbeddingConnection | None = None
     vision: VisionConnection | None = None
@@ -80,7 +80,7 @@ class ModelProfileCatalog(BaseModel):
     profiles: dict[str, ModelProfile]
     routes: dict[ModelTask, ModelRoute]
     oauth_accounts: dict[str, OAuthAccount] = Field(default_factory=dict)
-    search_backend: Literal["tavily", "model"] | None = None
+    search_backend: SearchBackend | None = None
     search_connection: str | None = None
     embedding: EmbeddingConnection | None = None
     vision: VisionConnection | None = None

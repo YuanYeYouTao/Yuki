@@ -7,6 +7,9 @@ from datetime import date, datetime
 from enum import StrEnum
 from typing import Literal
 
+ExternalSearchBackend = Literal["tavily", "deepseek"]
+SearchBackend = Literal["model", ExternalSearchBackend]
+
 WebSearchTopic = Literal["general", "news"]
 WebSearchTimeRange = Literal["day", "week", "month", "year"]
 
@@ -44,7 +47,7 @@ class WebSearchSource:
     relevant_content: str
     published_at: datetime | None = None
     provider_score: float | None = None
-    provider: str = "tavily"
+    provider: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,7 +59,7 @@ class WebSearchResponse:
     provider_request_id: str | None
     latency_seconds: float
     partial_failure: bool = False
-    provider: str = "tavily"
+    provider: str = ""
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     cached_prompt_tokens: int | None = None
