@@ -108,13 +108,17 @@ def _hints(updates: Updates, changed: list[Frame], replace: bool) -> list[Frame]
     if updates.receipts:
         frames.append(("receipts", {"areas": sorted(updates.receipts)}))
     progress = AGENT_PROGRESS in updates.refresh
-    general = None in updates.refresh
-    kinds = {kind for kind, _ in changed}
     # A revision-stable budget, a child or a historical Work has no active-root frame.
-    missing = (updates.works | updates.details | updates.steps.keys()) - {
-        data["work_id"] for kind, data in changed if kind == "work"
-    }
-    if general and (progress or missing or not (kinds - {"activity"})) and not replace:
+    affected = updates.works | updates.details | updates.steps.keys()
+    missing = affected - {data["work_id"] for kind, data in changed if kind == "work"}
+    # A concrete frame can cover one unscoped change. It cannot account for
+    # another writer (e.g. a device disappearing from me alongside a Work edit).
+    mixed = updates.general > 1 or progress or affected or updates.entries or updates.computer
+    if (
+        updates.general
+        and not replace
+        and (mixed or all(kind == "activity" for kind, _ in changed))
+    ):
         frames.append(("refresh", {}))
     elif progress and (missing or updates.refresh != {AGENT_PROGRESS}):
         frames.append(("refresh", {}))
@@ -122,7 +126,7 @@ def _hints(updates: Updates, changed: list[Frame], replace: bool) -> list[Frame]
         frames.append(("refresh", {"scope": AGENT_PROGRESS}))
     elif missing and not replace:
         frames.append(("refresh", {"scope": WORK}))
-    areas = sorted(a for a in updates.refresh if a and a != AGENT_PROGRESS)
+    areas = sorted(updates.refresh - {AGENT_PROGRESS})
     if areas:
         frames.append(("refresh", {"areas": areas}))
     return frames

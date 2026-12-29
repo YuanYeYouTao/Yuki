@@ -11,6 +11,13 @@ D. Delivery-only and local activity read the whole snapshot. An already-known Wo
 E. An unchanged SDK Home can recopy every cached event, or reuse a changed entry.
    Original event watch and full Home need different signals. A stream may not see a
    second change during a scoped read. Further cases in the joint X01-X06 matrix.
+F. Another paired device revokes itself. A Work step arrives before the reader drains
+   the two commits, in either order. The step must not conceal the directory change,
+   nor may a directory refresh replace the actual updated Work projection. Repeat
+   with a plain root revision while both source commits have an unknown scope.
+G. Resolving an unknown submission decodes the same local request twice. A delayed receipt
+   must still match the original body. Neither a missing nor a conflicting receipt permits
+   a local rewrite or another submission. Public query remains read-only.
 """
 
 import asyncio
@@ -207,6 +214,44 @@ async def test_sdk_reuses_unchanged_history_and_only_resolves_sent(app_env, data
     evidence("sdk", {"before": len(rows), "after": len(sdk.events[entry])})
 
 
+async def test_sdk_resolves_unknown_request_once_and_verifies_late_receipt(
+    app_env, database, tmp_path, monkeypatch
+):
+    from tests.integration.test_phase2_client_receipts import send
+    from tests.unit.test_app_messages import drain
+    from tests.unit.test_client_works import owner
+
+    from yuki.client_sdk import ClientProblem, Outbox, PersonalClient
+
+    device, _ = await owner(app_env, database)
+    box = Outbox(tmp_path / "unknown.sqlite")
+    sdk = PersonalClient("http://test", device["token"], box, http=app_env.client)
+    identity = await sdk.prepare_message("original local body")
+    box.update(identity, "submitted")
+    read = box.get
+    original = read(identity)
+    reads = []
+
+    def counted(request_id):
+        reads.append(request_id)
+        return read(request_id)
+
+    monkeypatch.setattr(box, "get", counted)
+    assert await sdk.resolve(identity) == original
+    missing_reads = len(reads)
+    assert not app_env.calls
+    await send(app_env, device["token"], identity)
+    await drain(app_env)
+    calls = len(app_env.calls)
+    for lookup in (sdk.query, sdk.resolve):
+        with pytest.raises(ClientProblem, match="request_conflict"):
+            await lookup(identity)
+        assert read(identity) == original
+    assert len(app_env.calls) == calls
+    evidence("sdk-unknown", {"missing_reads": missing_reads, "conflict_verified": True})
+    assert missing_reads == 1
+
+
 @pytest.mark.parametrize("length", [0, 1000])
 async def test_step_projection_does_not_reread_a_long_history(app_env, database, length):
     """Insert, update a prior step, tie, backwards clock and coalesced writes.
@@ -380,3 +425,81 @@ async def test_wait_and_resume_do_not_refresh_unrelated_desktop(app_env, databas
     finally:
         for stream in streams:
             await stream.aclose()
+
+
+@pytest.mark.parametrize("first", ["step", "revoke"])
+@pytest.mark.parametrize("scoped", [True, False])
+async def test_device_revocation_and_work_step_both_survive_coalescing(
+    app_env, database, first, scoped
+):
+    """The observer issued neither operation. Its open device list follows general refresh."""
+    from uuid import uuid4
+
+    from tests.unit.test_client_api import bearer
+    from tests.unit.test_client_works import owner
+
+    observer, person, actor, views = await setup_views(app_env, database)
+    second, same = await owner(app_env, database)
+    assert same == person
+    other = await app_env.identity.authenticate(second["token"])
+    item = await seeded(app_env, database, retain_lease=True)
+    target = item.row["id"]
+    stream = views.stream(actor)
+
+    async def revoked():
+        result = await app_env.client.get("/client/v1/me", headers=bearer(observer["token"]))
+        assert result.status_code == 200
+        records = result.json()["data"]["devices"]
+        return (
+            next(d for d in records if d["device_id"] == other.device_id)["revoked_at"] is not None
+        )
+
+    try:
+        async with asyncio.timeout(8):
+            assert not await revoked()
+            kind, initial = decode(await anext(stream))
+            assert kind == "sync"
+            for change in ("step", "revoke") if first == "step" else ("revoke", "step"):
+                if change == "step" and not scoped:
+                    async with database.immediate_session() as session:
+                        await bump(session, target)
+                elif change == "step":
+                    assert await item.repository.prepare_effect(
+                        item.lease, target, str(uuid4()), "tool"
+                    )
+                else:
+                    await app_env.identity.revoke(other, other.device_id, str(uuid4()))
+            assert await revoked()
+            current = await views.sync(actor)
+            assert current["works"] != initial["works"]
+            # An independent delivery wake after the first frame delimits the whole
+            # previous batch without assuming a particular order or a silence timeout.
+            batch = [decode(await anext(stream))]
+            database.commit_hints.delivery_changed(actor.conversation_id)
+            while True:
+                kind, data = decode(await anext(stream))
+                if kind == "receipts" and "delivery" in data["areas"]:
+                    break
+                batch.append((kind, data))
+            step_seen = any(
+                kind == "work" and data["work_id"] == target and data in current["works"]
+                for kind, data in batch
+            )
+            directory_seen = any(
+                kind == "sync"
+                or (kind == "refresh" and not data.get("scope") and not data.get("areas"))
+                for kind, data in batch
+            )
+            evidence(
+                f"mixed-device-{first}-{scoped}",
+                {
+                    "revocation_visible_in_me": True,
+                    "frames": [kind for kind, _ in batch],
+                    "step_visible": step_seen,
+                    "directory_wake": directory_seen,
+                },
+            )
+            assert step_seen and directory_seen
+    finally:
+        await stream.aclose()
+        await item.repository.release(item.lease)

@@ -142,7 +142,8 @@ def mark_change(
 @dataclass
 class Updates:
     receipts: set[str] = field(default_factory=set)
-    refresh: set[str | None] = field(default_factory=set)
+    refresh: set[str] = field(default_factory=set)
+    general: int = 0
     activity: set[str] = field(default_factory=set)
     works: set[str] = field(default_factory=set)
     steps: dict[str, list[StepChange]] = field(default_factory=dict)
@@ -234,7 +235,7 @@ class CommitHints:
 
     def rediscover(self, queue: Queue) -> None:
         """A new subscription may have missed activity while learning its entries."""
-        self._readers[queue].pending.refresh.add(None)
+        self._readers[queue].pending.general += 1
         if queue.empty():
             self._wake(queue)
 
@@ -357,7 +358,7 @@ class CommitHints:
         self.general = self.generation
         for queue in tuple(self.subscribers):
             if reader := self._readers.get(queue):
-                reader.pending.refresh.add(None)
+                reader.pending.general += 1
             self._wake(queue)
 
     def _wake(self, queue: Queue) -> None:

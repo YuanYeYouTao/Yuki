@@ -293,7 +293,10 @@ async def test_commit_during_shared_sync_is_never_served_stale(app_env, database
         await dropped
     gate.set()
     await asyncio.wait_for(pending, 10)
-    kind, data = decode(await asyncio.wait_for(woken, 10))
+    # Both unscoped writes reached the late reader together. The general
+    # invalidation must not suppress the newest concrete revision, or vice versa.
+    assert decode(await asyncio.wait_for(woken, 10)) == ("refresh", {})
+    kind, data = decode(await asyncio.wait_for(anext(late), 10))
     assert (kind, data["work_id"], data["revision"]) == ("work", item.row["id"], latest)
     await asyncio.wait_for(until_work(first, item.row["id"], latest), 10)
     for stream in (first, late, abandoned):

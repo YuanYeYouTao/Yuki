@@ -315,13 +315,11 @@ class ClientViews:
     async def _roots(
         self, session: AsyncSession, person: str, identities: set[str] | None = None
     ) -> list[dict[str, Any]]:
-        query = root_work_query(person).with_only_columns(
+        query = root_work_query(person, identities=identities).with_only_columns(
             work.c.id,
             work.c.revision,
             func.json_extract(work.c.checkpoint_json, "$.move_id").label("move_id"),
         )
-        if identities is not None:
-            query = query.where(work.c.id.in_(identities))
         rows = (await session.execute(query)).all()
         if not rows:
             return []
@@ -405,7 +403,7 @@ class ClientViews:
                 return shared.value, True, shared.generation
             if (
                 state is not None
-                and None not in updates.refresh
+                and not updates.general
                 and updates.entries <= state.collections["conversations"].keys()
             ):
                 steps = state.step_rows(updates)

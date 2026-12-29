@@ -250,7 +250,10 @@ class PersonalClient:
             row = self.outbox.get(identity)
         except KeyError:
             return await self.get(f"requests/{identity}")
-        original = await self.get(f"requests/{identity}")
+        return await self._verified_request(row)
+
+    async def _verified_request(self, row: dict[str, Any]) -> dict[str, Any]:
+        original = await self.get(f"requests/{row['request_id']}")
         if original["found"]:
             self._verify(row, original)
         return original
@@ -260,7 +263,7 @@ class PersonalClient:
         row = self.outbox.get(identity)
         if row["state"] == "draft":
             return row
-        original = await self.query(identity)
+        original = await self._verified_request(row)
         if not original["found"]:
             return row
         if row["path"].startswith("character/soul") and original["status"] not in {
