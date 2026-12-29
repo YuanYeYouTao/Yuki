@@ -735,6 +735,14 @@ async def test_mixed_quote_during_all_wait(database, room, monkeypatch, interrup
         )
     )
     assert "answer" not in scene._tool_results(request)
+    # An answer held by the all-of wait is not new work, even for a completing turn.
+    lease = await repo.acquire(a["conversation_id"], a["generation"])
+    assert lease is not None
+    try:
+        for completing in (True, False):
+            assert not await repo.has_pending_business_inputs(lease, a["id"], completing=completing)
+    finally:
+        await repo.release(lease)
     assert await WorkWaitRepository(repo).deliver_due(datetime.now(UTC).timestamp() + 900) == 1
     await _drain(app)
     assert (await repo.get(a["id"]))["state"] == "completed"
