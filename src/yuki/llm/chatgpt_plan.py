@@ -196,19 +196,25 @@ class ChatGPTPlanProvider(OpenAIResponsesProvider):
         items: list[dict[str, Any]] = []
         try:
             for event in _events(response.content):
-                kind = event.get("type")
-                started = started or kind == "response.output_item.added"
-                if kind == "response.failed":
-                    failure = event["response"].get("error") or {}
-                elif kind == "error":
+                kind = event["type"]
+                started = started or kind == "response.output_item.added" or kind.endswith(".delta")
+                if kind == "error":
                     failure = event.get("error") or event
-                if body is None:
-                    if kind == "response.output_item.done":
-                        items.append(event["item"])
-                    elif kind in _TERMINAL:
+                elif kind == "response.output_item.done":
+                    started = True
+                    items.append(event["item"])
+                elif kind in _TERMINAL:
+                    terminal = event["response"]
+                    if kind == "response.failed":
+                        # Refusals can omit output and still carry billable usage.
+                        failure = terminal.get("error") or {}
+                        started = started or bool(terminal.get("output"))
+                        body = body or terminal
+                    elif body is None:
                         # A hosted search can leave the terminal output empty.
-                        terminal = event["response"]
+                        started = True
                         body = {**terminal, "output": terminal["output"] or items}
+                        items = []
         except (ValueError, KeyError, TypeError, AttributeError):
             return body or {}, LLMInvalidResponseError("provider returned an invalid event stream")
         if failure is None and body is not None:
