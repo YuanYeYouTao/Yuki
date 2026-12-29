@@ -5,13 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
-from functools import partial
 from typing import Any, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from sqlalchemy import Select, and_, func, or_, select, update
+from sqlalchemy import Row, Select, and_, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -56,7 +55,7 @@ from yuki.external_agents.identity import ConnectorIdentityService, notify_peopl
 from yuki.external_agents.sharing import NEW_INPUT, GrantUse, check_use, shared_run_state
 from yuki.identity.credentials import require_person
 from yuki.identity.person_identity import person_family_condition, person_root_id, same_person_id
-from yuki.persistence.commit_hints import mark_change, notify_only
+from yuki.persistence.commit_hints import mark_agent_update, mark_change
 from yuki.persistence.database import Database
 from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.work_repository import TERMINAL, WorkLease, WorkRepository, move_work
@@ -175,13 +174,11 @@ def original_use(row: AgentOperationModel) -> GrantUse | None:
     return GrantUse(grant, row.work_id) if isinstance(grant, str) else None
 
 
-def _event_sources(operation_ids: str, *, progress: bool) -> Select[Any]:
+def _event_sources(operation_ids: str) -> Select[Any]:
     """Recheck the same indexed sources in the writer, including current read ownership."""
     op = AgentOperationModel
     selected = func.json_each(operation_ids).table_valued("value")
     query = select(op.id, op.work_id).where(op.id.in_(select(selected.c.value))).order_by(op.id)
-    if not progress:
-        return query
     # As for personal Work reads, include both the actor and a private entry's owner.
     # A host call can be made on a different Work from the one holding the operation.
     entry = CanonicalConversationModel
@@ -200,6 +197,17 @@ def _event_sources(operation_ids: str, *, progress: bool) -> Select[Any]:
         .outerjoin(entry, and_(entry.id == work.c.conversation_id, entry.kind == "private"))
         .order_by(work.c.id)
     )
+
+
+def _operation_readers(sources: Iterable[Row[Any]]) -> set[str]:
+    """A revoked grant cuts later events off the grantee's card."""
+    return {
+        person
+        for row in sources
+        if row.revoked_at is None
+        for person in (row.actor, row.work_actor, row.private_owner)
+        if person is not None
+    }
 
 
 class AgentRepository:
@@ -826,11 +834,19 @@ class AgentRepository:
             if final_receipt(previous) or encode(previous) == serialized:
                 return original
         async with self.database.immediate_session() as session:
-            row = await session.get(AgentOperationModel, identity)
-            if row is None:
+            query = _event_sources(encode([identity])).add_columns(
+                AgentOperationModel, person_root_id(AgentGrantModel.owner_person_id).label("owner")
+            )
+            sources = (await session.execute(query)).all()
+            if not sources:
                 raise ValueError("external_agent_not_found")
+            row: AgentOperationModel = sources[0].AgentOperationModel
             await self._bind_native(session, row, result)
             await self._project(session, row, result, serialized)
+            readers = _operation_readers(sources)
+            if owner := sources[0].owner:
+                readers.add(owner)
+            mark_agent_update(session, readers, progress_only=False)
             if (
                 row.run_id is not None
                 and final_receipt(result)
@@ -1228,14 +1244,7 @@ class AgentRepository:
         operation_ids = encode(
             [event[0]["operation_id"] for event in prepared if event[0].get("operation_id")]
         )
-        progress = all(
-            event.get("operation_id")
-            and not wake
-            and isinstance(state, dict)
-            and not final_receipt(state)
-            for event, _, _, state, _, wake in prepared
-        )
-        source_query = _event_sources(operation_ids, progress=progress)
+        source_query = _event_sources(operation_ids)
         while True:
             async with self.database.read_session() as reader:
                 sources = (await reader.execute(source_query)).all()
@@ -1258,6 +1267,7 @@ class AgentRepository:
                 if changed:
                     continue
                 updated: set[str] = set()
+                progress = True
                 for event, payload_json, original_wire, state, state_json, wake in prepared:
                     instance = await session.scalar(
                         select(AgentInstanceModel).where(
@@ -1329,6 +1339,14 @@ class AgentRepository:
                         if kept != payload_json and not same_legacy_fact:
                             raise ValueError("external_agent_event_conflict")
                         continue
+                    # A replay has no new effects, even beside an accepted event.
+                    if (
+                        operation is None
+                        or wake
+                        or not isinstance(state, dict)
+                        or final_receipt(state)
+                    ):
+                        progress = False
                     details = event.get("payload")
                     if event["kind"] in {"permission", "question"} or (
                         isinstance(details, dict) and resolution_key(details) is not None
@@ -1428,21 +1446,10 @@ class AgentRepository:
                             prepared_waits=prepared_waits,
                             request=request,
                         )
-                if progress:
-                    # Revocation cuts off later events on the grantee's card. The
-                    # device still owns its original timeline. Receipt marks in a
-                    # mixed transaction take precedence over this narrow hint.
-                    readers = {device.person_id}
-                    for row in sources:
-                        if row.id in updated and row.revoked_at is None:
-                            readers.update(
-                                person
-                                for person in (row.actor, row.work_actor, row.private_owner)
-                                if person is not None
-                            )
-                    notify_only(
-                        session, partial(self.database.commit_hints.agent_progress, readers)
-                    )
+                if updated:
+                    readers = _operation_readers(row for row in sources if row.id in updated)
+                    readers.add(device.person_id)
+                    mark_agent_update(session, readers, progress_only=progress)
             return
 
     async def _settle_record(

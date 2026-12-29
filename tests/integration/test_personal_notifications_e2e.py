@@ -7,6 +7,14 @@ Failure cases specified before implementation:
   invalidates every chat. Duplicate event replays publish again. Scope leaks private IDs.
 - A scoped hint swallows a different commit, a mixed event batch hides a question,
   or a stale receipt gets classified as progress. Original facts must survive a merge.
+- A change in shared execution state and a different active root arrive in one
+  SSE drain. A Work frame for that root hides the changed delegated child from the
+  actor; forwarding the receipt separately doubles the wake count or generation.
+  The same gap occurs with a terminal, standalone receipt or approval. Replaying
+  an old batch must not wake any reader or advance the generation. A replayed
+  approval must not broaden real progress arriving in that same batch. Two
+  subscriptions for the same credential must each wake once.
+  An unrelated root change on its own must not force another generic read.
 - Only one device of a merged grant owner learns that an open resource approval ended.
   A grantee can answer it; an unrelated person learns of it. A real business question
   loses its eligible reader or another device can read the original device's answer.
@@ -26,6 +34,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import update
 from tests.integration.test_shared_local_agent_e2e import (
     Peer,
     _conversation,
@@ -48,6 +57,7 @@ from yuki.external_agents.computer_sharing import RECEIVE_FILES, ComputerGrants
 from yuki.external_agents.db_models import AgentGrantModel, AgentOperationModel
 from yuki.external_agents.sharing import AgentShares
 from yuki.plugin_host.repository import PluginStateRepository, PluginVersionConflictError
+from yuki.runtime.work_schema_v1 import work
 
 RESULTS = Path(__file__).resolve().parents[2] / "test-results/phase3-followup/client"
 OWNERS = ("owner", "current_owner")
@@ -317,6 +327,91 @@ async def test_revocation_and_stop_follow_both_current_people(bridge):
         assert all("agent-progress" in late[key]["frames"] for key in OWNERS)
 
 
+def next_frame(first, offset, kind, payload):
+    number = first["sequence"] + offset
+    return {
+        **first,
+        "event_id": str(uuid4()),
+        "sequence": number,
+        "kind": kind,
+        "payload": payload,
+        "operation_state": {
+            **first["operation_state"],
+            **payload,
+            "pending": kind != "completed",
+            "state_sequence": number,
+        },
+    }
+
+
+@pytest.mark.parametrize("kind", ["progress", "question", "completed", "receipt"])
+async def test_shared_progress_coalesced_with_another_active_root(bridge, kind):
+    async with shared(bridge) as case:
+        actor = case.readers["current_actor"]
+        entry = await _conversation(bridge, "inbound-10005-private")
+        async with _work(bridge, actor.person_id, entry) as other:
+            root = other.current["id"]
+
+        async def revise_root():
+            async with bridge.database.immediate_session() as writer:
+                await writer.execute(
+                    update(work).where(work.c.id == root).values(revision=work.c.revision + 1)
+                )
+
+        first = await case.peer.event(case.op.id, "progress", {"status": "running"})
+
+        batch = [next_frame(first, 1, "progress", {"status": "running", "executed": True})]
+        if kind == "question":
+            batch.append(
+                next_frame(first, 2, kind, {"native_request_id": "mixed", "question": "fixture"})
+            )
+        elif kind == "completed":
+            batch.append(next_frame(first, 2, kind, {"status": "completed", "text": "complete"}))
+        elif kind == "receipt":
+            final = next_frame(first, 2, "completed", {"status": "completed", "text": "complete"})
+            batch = [{**final, "kind": "receipt", "payload": {"result": final["operation_state"]}}]
+        before = await case.works.get(actor, case.child)
+        assert root != before["parent_work_id"]
+        async with capture(case) as single:
+            await revise_root()
+        async with capture(case) as mixed:
+            await bridge.service.receive_events(bridge.device["device_id"], batch)
+            await revise_root()
+        after = await case.works.get(actor, case.child)
+        async with capture(case) as replay:
+            await bridge.service.receive_events(bridge.device["device_id"], batch)
+        save(f"coalesced-{kind}", {"single": single, "mixed": mixed, "replay": replay})
+        assert replay["generation"] == 0
+        assert all(not replay[key]["wakes"] for key in case.readers)
+        assert before["delegation"] != after["delegation"]
+        assert single["generation"] == 1 and mixed["generation"] == 2
+        assert all(mixed[key]["wakes"] == 2 for key in case.readers)
+        assert mixed["other"]["frames"] == single["other"]["frames"]
+        assert all("agent-shares" in mixed[key]["frames"] for key in OWNERS)
+        expected = ["refresh", "work"]
+        if kind == "question":
+            expected.insert(0, "approvals")
+        for key in ACTORS:
+            assert single[key]["frames"] == ["work"]
+            assert sorted(mixed[key]["frames"]) == expected
+
+
+async def test_replayed_request_with_fresh_progress_notifies_each_subscription_once(bridge):
+    async with shared(bridge) as case:
+        case.readers["second_stream"] = case.readers["current_actor"]
+        first = await case.peer.event(
+            case.op.id, "question", {"native_request_id": "old", "question": "fixture"}
+        )
+        fresh = next_frame(first, 1, "progress", {"status": "running"})
+        async with capture(case) as changed:
+            await bridge.service.receive_events(bridge.device["device_id"], [first, fresh])
+        save("replayed-request", changed)
+        assert changed["generation"] == 1
+        assert not changed["other"]["wakes"]
+        for key in (*ACTORS, *OWNERS, "second_stream"):
+            assert changed[key] == {"frames": ["agent-progress"], "wakes": 1}
+
+
 async def test_progress_coalesced_with_approval_or_shared_operation_change(bridge):
     async with shared(bridge) as case:
         before = await case.shares.overview(case.owner)
@@ -327,24 +422,13 @@ async def test_progress_coalesced_with_approval_or_shared_operation_change(bridg
         after = await case.shares.overview(case.owner)
         assert before != after
 
-        def next_frame(offset, kind, payload):
-            number = event["sequence"] + offset
-            return {
-                **event,
-                "event_id": str(uuid4()),
-                "sequence": number,
-                "kind": kind,
-                "payload": payload,
-                "operation_state": {**event["operation_state"], "state_sequence": number},
-            }
-
         async with capture(case) as mixed:
             await bridge.service.receive_events(
                 bridge.device["device_id"],
                 [
-                    next_frame(1, "progress", {"status": "running"}),
+                    next_frame(event, 1, "progress", {"status": "running"}),
                     next_frame(
-                        2, "question", {"native_request_id": "mixed", "question": "fixture"}
+                        event, 2, "question", {"native_request_id": "mixed", "question": "fixture"}
                     ),
                 ],
             )

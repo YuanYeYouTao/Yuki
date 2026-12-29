@@ -17,6 +17,11 @@ def notify_only(session: AsyncSession, callback: Callable[[], None]) -> None:
     session.info[_NOTIFY] = callback
 
 
+def mark_agent_update(session: AsyncSession, people: set[str], *, progress_only: bool) -> None:
+    """An operation can change outside the active-roots snapshot, even with receipts."""
+    session.info[AGENT_PROGRESS] = (people, progress_only)
+
+
 def directory_change(session: AsyncSession) -> None:
     """Only invalidate the two name pickers. Their GETs still resolve current membership."""
     for area in _DIRECTORY:
@@ -93,6 +98,17 @@ class CommitHints:
 
     def committed(self, session: AsyncSession) -> None:
         changes = session.info.get(_CHANGE)
+        if update := session.info.get(AGENT_PROGRESS):
+            people, progress_only = update
+            targets = {q for person in people for q in self._people.get(person, ())}
+            for queue in targets:
+                self._readers[queue].refresh.add(AGENT_PROGRESS)
+            # A mixed commit keeps the audience above, but shares the one wakeup below.
+            if progress_only and not changes:
+                self.generation += 1
+                for queue in targets:
+                    self._wake(queue)
+                return
         if not changes and (notify := session.info.get(_NOTIFY)):
             notify()
             return
@@ -124,13 +140,6 @@ class CommitHints:
             self.generation += 1
             for queue in tuple(self._activity.get(conversation_id, ())):
                 self._wake(queue)
-
-    def agent_progress(self, people: set[str]) -> None:
-        """Only the original operation and its related Work projections changed."""
-        self.generation += 1
-        for queue in {q for person in people for q in self._people.get(person, ())}:
-            self._readers[queue].refresh.add(AGENT_PROGRESS)
-            self._wake(queue)
 
     def catalog_changed(self, affected: set[str]) -> None:
         # The picker and received grants show the availability of this computer.
