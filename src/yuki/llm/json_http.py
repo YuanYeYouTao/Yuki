@@ -153,13 +153,16 @@ class JSONHTTPProvider(LLMProvider):
     async def _authorize(self, request: httpx.Request) -> None:
         """Attach a credential that must be current when the request is dispatched."""
 
-    def _check(self, response: httpx.Response) -> None:
-        """Raise the provider's explicit failure of one received response."""
-        check_provider_response(response)
-
-    def _decode(self, response: httpx.Response) -> Any:
-        """The response object of one received body; ``ValueError`` when it has none."""
-        return response.json()
+    def _decode(self, response: httpx.Response) -> tuple[Any, LLMError | None]:
+        """Return this attempt's body and any refusal together, including billed errors."""
+        try:
+            check_provider_response(response)
+        except LLMError as error:
+            try:
+                return response.json(), error
+            except ValueError:
+                return {}, error
+        return response.json(), None
 
     def _request_headers(self) -> dict[str, str]:
         return {
@@ -285,22 +288,22 @@ class JSONHTTPProvider(LLMProvider):
             if phases is not None:
                 phases.attempts += 1
             response: httpx.Response | None = None
+            failure_status = "failed"
             positive_usage = False
             completion_tokens: int | None = None
             try:
                 with model_detail("transport"):
                     response = await self._client.send(prepared.request)
                 try:
-                    self._check(response)
-                except LLMError as exc:
-                    try:
-                        payload = self._decode(response)
-                    except ValueError:
-                        payload = {}
+                    body, rejection = self._decode(response)
+                except ValueError as exc:
+                    failure_status = "unknown"
+                    raise LLMInvalidResponseError("provider returned invalid JSON") from exc
+                if rejection is not None:
                     # The native mapping exposes nested cache and reasoning counts.
                     # Raw counts also matter: Claude input without cache counters
                     # establishes acceptance even though the total is unknown.
-                    data = payload if isinstance(payload, dict) else {}
+                    data = body if isinstance(body, dict) else {}
                     diagnostics = self._usage_diagnostics(data)
                     usage = diagnostics.get("usage")
                     positive_usage = any(
@@ -314,16 +317,16 @@ class JSONHTTPProvider(LLMProvider):
                         if attempts is not None:
                             attempts.reported_usage(usage.get("total_tokens"), usage=usage)
                         completion_tokens = usage.get("completion_tokens")
-                        exc.diagnostics.update(diagnostics)
+                        rejection.diagnostics.update(diagnostics)
                     if positive_usage:
                         # Preserve this physical rejection's evidence even when
                         # aggregate counters lack coverage for an earlier attempt.
-                        exc.diagnostics["rejection_reported_usage"] = True
-                        if isinstance(exc, RetryableProviderError):
+                        rejection.diagnostics["rejection_reported_usage"] = True
+                        if isinstance(rejection, RetryableProviderError):
                             raise LLMUnavailableError(
-                                "LLM is temporarily unavailable", diagnostics=exc.diagnostics
-                            ) from exc
-                    raise
+                                "LLM is temporarily unavailable", diagnostics=rejection.diagnostics
+                            ) from rejection
+                    raise rejection
             except BaseException as exc:
                 if (
                     attempts is not None
@@ -332,17 +335,10 @@ class JSONHTTPProvider(LLMProvider):
                 ):
                     attempts.not_accepted += 1
                 if finish is not None:
-                    await finish("failed", completion_tokens)
+                    await finish(failure_status, completion_tokens)
                 if isinstance(exc, Exception):
                     await self._record_full_attempt(prepared, response)
                 raise
-            try:
-                body = self._decode(response)
-            except ValueError as exc:
-                if finish is not None:
-                    await finish("unknown", None)
-                await self._record_full_attempt(prepared, response)
-                raise LLMInvalidResponseError("provider returned invalid JSON") from exc
             mapping = body if isinstance(body, dict) else {}
             diagnostics = self._usage_diagnostics(mapping)
             if finish is not None:
