@@ -473,6 +473,11 @@ async def test_followup_and_business_deliveries(database, acp_runtime, case, aft
     # its outcome too. A later round's business sends are not.
     shared = case == "business" and not after_wait
     assert followup["result_event_ids"] == (primary if shared else temporary)
+    for request in (original, followup):
+        assert (
+            sorted(part["event_id"] for plan in request["deliveries"] for part in plan["parts"])
+            == request["result_event_ids"]
+        )
     if case == "moved":
         assert [item["event_id"] for item in destination_events] == primary
         assert [item["event_id"] for item in source] == temporary
@@ -598,3 +603,73 @@ async def test_notice_borrowing_source_is_not_a_requested_goal(
     status = await settled(env, session, request)
     assert [item["work_id"] for item in status["works"]] == [a]
     evidence["notice/" + operation] = {"notice": "queued", "requested": 1}
+
+
+# Before the first confirmed physical event, the plan must already belong to
+# the explicit aside. A refusal can reopen the input, and a later answer can
+# replace its first effect key. Neither changes the earlier attempt's owner.
+# The ordinary unquoted sends in test_followup_and_business_deliveries are
+# the control for a closed request and a Work that has moved to another session.
+@pytest.mark.parametrize("case", ["sent", "refused", "retry", "partial", "moved"])
+async def test_temporary_plan_is_attached_before_confirmation(
+    database, acp_runtime, monkeypatch, evidence, case
+):
+    from yuki.social.models import SocialError
+
+    env = acp_runtime
+    session, first, owner = await prepare_resumable_work(env, queue_input=False)
+    headers = selected(env, session)
+    second = str(uuid4())
+    submitted = await env.http.post(
+        "/client/v1/messages", headers=headers, json={"request_id": second, "text": "Aside B"}
+    )
+    submitted.raise_for_status()
+    event = (await settled(env, session, second))["event_id"]
+    if case == "moved":
+        target = await new_session(env)
+        move = await env.http.post(
+            f"/client/v1/works/{owner}/move",
+            headers=headers,
+            json={
+                "request_id": str(uuid4()),
+                "conversation_id": target["session_id"],
+                "previous_id": None,
+            },
+        )
+        move.raise_for_status()
+
+    async def states(request):
+        result = await settled(env, session, request)
+        return [[part["status"] for part in plan["parts"]] for plan in result["deliveries"]]
+
+    before = []
+    send = env.app.social_service._effect
+
+    async def pause(name, args, context, *rest, **kwargs):
+        if context.sequence_part_index == 0:
+            before.append([await states(first), await states(second)])
+            if len(before) == 1 and case in {"refused", "retry"}:
+                raise SocialError("prepared_route_changed")
+        if context.sequence_part_index == 1 and case == "partial":
+            raise SocialError("prepared_route_changed")
+        return await send(name, args, context, *rest, **kwargs)
+
+    monkeypatch.setattr(env.app.social_service, "_effect", pause)
+    steps = [("send", {"text": "first\nsecond", "reply_to": event})]
+    if case == "retry":
+        steps.append(("send", {"text": "replacement\nanswer", "reply_to": event}))
+    steps.append(("wait", {"for": [{"message": True}]}))
+    env.provider._responder = scripted(steps)
+    repo = WorkRepository(database)
+    await env.app.work_resumer.resume(await repo.get(owner))
+    after = [await states(first), await states(second)]
+    evidence[f"original-plan/{case}"] = {"before": before, "after": after}
+    prepared = ["not_sent", "not_sent"]
+    completed = ["succeeded", "succeeded"]
+    expected = {
+        "refused": [prepared],
+        "retry": [prepared, completed],
+        "partial": [["succeeded", "not_sent"]],
+    }.get(case, [completed])
+    assert before == [[[], [prepared] * (index + 1)] for index in range(len(expected))]
+    assert after == [[], expected]

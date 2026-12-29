@@ -25,7 +25,7 @@ from yuki.identity.person_identity import person_family_condition, same_person_i
 from yuki.identity.receipt_compat import transport_receipt
 from yuki.persistence.models import AdminOperationEventModel, ChatEventModel
 from yuki.runtime.work_recovery_schema import deliveries
-from yuki.runtime.work_reply_receipts import sends_while_shown, temporary_answers
+from yuki.runtime.work_reply_receipts import sends_while_shown, temporary_plans
 from yuki.runtime.work_schema_v1 import effects
 from yuki.social.db_models import SocialOperationModel
 from yuki.social.repository import delivery_facts_many
@@ -269,9 +269,6 @@ async def _confirmed_results(
     """Follow original sends only. Temporary answers belong to their own request."""
     conversation = principal.conversation_id
     admission = await session.get(OrdinaryTurnAdmissionModel, event_id)
-    answers = await temporary_answers(
-        session, work_ids, input_id=admission.input_id if admission else None
-    )
     turns = (
         f"{conversation}:event:{event_id}",
         f"{principal.platform}:{principal.binding_id}:"
@@ -292,11 +289,16 @@ async def _confirmed_results(
                 ),
             )
         )
-    direct = {outbound for outbound, request in answers.items() if request == event_id}
+    owners = set(work_ids)
+    direct: set[str] = set()
     if admission is not None and admission.work_id and admission.input_id is not None:
-        direct |= await sends_while_shown(session, admission.work_id, admission.input_id)
+        owners.add(admission.work_id)
+        direct = await sends_while_shown(session, admission.work_id, admission.input_id)
+    answers = await temporary_plans(session, owners)
+    direct.update(plan for plan, request in answers.items() if request == event_id)
     if direct:
-        sources.append(select(social.id).where(social.event_id.in_(direct)))
+        plans_for_input = func.json_each(json.dumps(list(direct))).table_valued("value")
+        sources.append(select(plans_for_input.c.value))
     selected = (
         select(func.coalesce(social.parent_operation_id, social.id))
         .where(
@@ -324,18 +326,27 @@ async def _visible_parts(
     session: AsyncSession,
     principal: ClientPrincipal,
     event_id: int,
-    answers: dict[int, int],
+    answers: dict[str, int],
     plans: dict[str, dict[str, Any]],
 ) -> tuple[list[int], list[dict[str, Any]]]:
     conversation = principal.conversation_id
-    parts = [item for plan in plans.values() for item in plan["parts"]]
     children = {
         item.get("operation_id")
         for key, plan in plans.items()
         for item in plan["parts"]
         if item.get("operation_id") != key
     }
-    events = [part["event_id"] for part in parts if part.get("event_id") is not None]
+    plans = {
+        key: plan
+        for key, plan in plans.items()
+        if key not in children and answers.get(key, event_id) == event_id
+    }
+    events = [
+        part["event_id"]
+        for plan in plans.values()
+        for part in plan["parts"]
+        if part.get("event_id") is not None
+    ]
     visible: dict[int, str] = {}
     if events:
         ids = func.json_each(json.dumps(events)).table_valued("value")
@@ -355,14 +366,10 @@ async def _visible_parts(
         )
         if principal.platform == "acp":
             query = query.where(ChatEventModel.canonical_conversation_id == conversation)
-        visible = {
-            e: entry
-            for e, entry in await session.execute(query)
-            if answers.get(e, event_id) == event_id
-        }
+        visible = {e: entry for e, entry in await session.execute(query)}
     summaries = []
-    for key, plan in plans.items():
-        if key in children or any(
+    for plan in plans.values():
+        if any(
             part.get("event_id") is not None and part["event_id"] not in visible
             for part in plan["parts"]
         ):

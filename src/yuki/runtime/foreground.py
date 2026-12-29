@@ -169,25 +169,28 @@ async def bind_answer(
     # A bare send remains the Work's delivery, even with only one open aside.
     if reply_to is None:
         return
-    shown = select(inputs.c.id).where(
-        inputs.c.work_id == work_id,
-        inputs.c.event_id == reply_to,
-        inputs.c.state.in_(("staged", "consumed")),
+    disposition = await writer.scalar(
+        select(inputs.c.disposition).where(
+            inputs.c.work_id == work_id,
+            inputs.c.event_id == reply_to,
+            inputs.c.state.in_(("staged", "consumed")),
+        )
     )
-    if await writer.scalar(shown.where(inputs.c.disposition.in_(("open", "closed")))):
+    if disposition not in ("open", "closed", "sending", "answered"):
+        return
+    if disposition in ("open", "closed"):
         await resolve_event(writer, work_id, int(reply_to), "sending", effect_key=key)
-    elif await writer.scalar(shown.where(inputs.c.disposition.in_(("sending", "answered")))):
-        # Retain the first answer's effect key. A further explicit reply has
-        # its own delivery plan, including any physical parts.
-        await writer.execute(
-            update(effects)
-            .where(effects.c.work_id == work_id, effects.c.effect_key == key)
-            .values(
-                receipt_json=func.json_set(
-                    effects.c.receipt_json, "$.invocation.answered_event_id", int(reply_to)
-                )
+    # The input tracks its current answer. Retain each attempt on its own
+    # effect too: a refusal can reopen the input and a retry replaces its key.
+    await writer.execute(
+        update(effects)
+        .where(effects.c.work_id == work_id, effects.c.effect_key == key)
+        .values(
+            receipt_json=func.json_set(
+                effects.c.receipt_json, "$.invocation.answered_event_id", int(reply_to)
             )
         )
+    )
 
 
 async def attribute_dispatch(
