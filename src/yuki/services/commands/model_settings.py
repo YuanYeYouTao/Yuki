@@ -73,7 +73,8 @@ def describe(catalog: ModelProfileCatalog, action: str, name: str) -> dict[str, 
     options = adapter_options(profile.provider, profile.protocol, profile.wire_options)
     values = profile.model_dump(
         mode="json",
-        include=set(PROFILE_PARAMETERS) | {"provider", "search_mode", "search_connection"},
+        include=set(PROFILE_PARAMETERS)
+        | {"provider", "search_mode", "search_connection", "search_backend"},
     )
     values.update(
         profile=name,

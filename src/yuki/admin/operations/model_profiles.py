@@ -274,6 +274,7 @@ class ProfileEdit:
                 raise _refuse("画图只支持 API 连接。")
             profile.update(timeout_seconds=IMAGE_TIMEOUT_SECONDS, capabilities=[])
             profile.pop("search_mode", None)
+            profile.pop("search_backend", None)
             profile.pop("search_connection", None)
         elif profile.get("search_connection") == self.source:
             profile["search_connection"] = name

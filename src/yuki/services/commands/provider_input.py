@@ -405,7 +405,9 @@ async def inventory(
                 "provider": p.provider,
                 "protocol": p.protocol.value,
                 "model": catalog.public_model(name),
-                "search_connection": p.search_connection or catalog.search_connection,
+                "search_mode": p.search_mode,
+                "search_connection": p.search_connection,
+                "search_backend": p.search_backend,
             }
             for name, p in catalog.profiles.items()
         }

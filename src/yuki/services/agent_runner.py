@@ -316,8 +316,15 @@ class AgentRunner:
         tools: AgentToolBackend | None,
     ) -> AgentRunResult:
         with (
-            web_model_task(self._task),
             await self.pin_models(runtime.work_control),
+            # pin_models has resolved a resumable original chain or replaced it with
+            # today's chain. The same route head must own the local web tools.
+            web_model_task(
+                self._task,
+                runtime.work_control.model_route["chain"][0]
+                if runtime.work_control and runtime.work_control.model_route
+                else None,
+            ),
             tools.pin_web_provider() if tools is not None else nullcontext(),
         ):
             async with trace_span(

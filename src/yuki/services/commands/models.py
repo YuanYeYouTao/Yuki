@@ -129,6 +129,8 @@ class ModelCommands:
         """The running configuration; names and order only, never addresses or keys."""
         catalog = self._executor.router.catalog
         route = catalog.routes[ModelTask.CHAT_AGENT]
+        consumers = search_consumers(catalog, self._settings.web)
+        main_search = consumers[ModelTask.CHAT_AGENT]
         fact = (await model_fallback_facts(self._executor, self._model_invocations)).get(
             f"model_fallback:{CHAT_ROUTE}"
         )
@@ -141,12 +143,11 @@ class ModelCommands:
             "routes": {task.value: list(item.chain) for task, item in catalog.routes.items()},
             "image_generation": image_status(self._executor),
             "connections": {
-                "search_consumers": search_consumers(catalog, self._settings.web),
+                "search_consumers": consumers,
                 "search": {
-                    "backend": catalog.search_backend or self._settings.web_search_backend,
-                    "mode": catalog.profiles[route.profile_id].search_mode,
-                    "profile": catalog.profiles[route.profile_id].search_connection
-                    or catalog.search_connection,
+                    "backend": main_search["search"],
+                    "mode": main_search["mode"],
+                    "profile": main_search["connection"],
                 },
                 "embedding": catalog.embedding.model
                 if catalog.embedding and catalog.embedding.enabled
