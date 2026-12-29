@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import select, update
 from tests.support.automation_unified_delivery_helpers import setup_run
 from tests.support.runtime_execution import make_child_executor
-from tests.support.subagents_helpers import stack
+from tests.support.subagents_helpers import pause_worker, stack
 from tests.support.work_sources import message_source
 from tests.unit.test_plugin_native_media import environment
 
@@ -192,11 +192,15 @@ async def test_real_worker_completion_keeps_original_tail_and_late_parent_mail(
     database, tmp_path, close_parent
 ):
     case, repository, parent, child = await _message_child(database, tmp_path)
+    workers = SubagentRepository(repository)
     if close_parent:
+        await pause_worker(workers, child)
         lease = await repository.acquire(parent["conversation_id"], parent["generation"])
         await repository.transition(lease, parent["id"], parent["revision"], "completed")
+        await workers.resume(lease, parent["id"], child, key="continue-original")
         await repository.release(lease)
     parent_before = await repository.get(parent["id"])
+    assert (parent_before["state"] == "completed") is close_parent
     calls = (
         ("manage_task", {"action": "finish", "result": "verified child result"}),
         ("send", {"text": "actual tail delivery"}),
@@ -222,13 +226,30 @@ async def test_real_worker_completion_keeps_original_tail_and_late_parent_mail(
         router=case.env.router,
     )
     assert await executor.run(child) is None
+    deferred = await repository.get(child)
+    assert (deferred["state"], deferred["reason"]) == (
+        "waiting_external",
+        "work_owned_execution_pending",
+    )
+    async with database.read_session() as reader:
+        nested = list(await reader.scalars(select(work.c.id).where(work.c.parent_work_id == child)))
+        early = list(
+            await reader.scalars(
+                select(inputs.c.source_key).where(inputs.c.work_id == parent["id"])
+            )
+        )
+    assert len(nested) == 1 and (await repository.get(nested[0]))["state"] == "queued"
+    assert len(early) == 1 and not early[0].startswith("worker-result:")
+    assert sum(action == "send_group_msg" for action, _ in case.env.bot.calls) == 1
+    # An explicit pause lets the accepted finish settle without a new model turn.
+    await pause_worker(workers, nested[0])
+    assert await executor.run(child) is None
     settled = await repository.get(child)
     assert settled["state"] == "completed"
     assert json.loads(settled["checkpoint_json"])["sync_result"] == "verified child result"
     assert sum(action == "send_group_msg" for action, _ in case.env.bot.calls) == 1
     assert await repository.get(parent["id"]) == parent_before
     async with database.read_session() as reader:
-        nested = list(await reader.scalars(select(work.c.id).where(work.c.parent_work_id == child)))
         mail = list(
             (
                 await reader.execute(select(inputs).where(inputs.c.work_id == parent["id"]))
@@ -237,10 +258,9 @@ async def test_real_worker_completion_keeps_original_tail_and_late_parent_mail(
         owned_effects = list(
             (await reader.execute(select(effects).where(effects.c.work_id == child))).mappings()
         )
-    assert len(nested) == 1 and (await repository.get(nested[0]))["state"] == "queued"
+    assert (await repository.get(nested[0]))["state"] == "suspended"
     assert len(mail) == 2
     assert all(row["state"] == "accepted" for row in owned_effects)
-    workers = SubagentRepository(repository)
     result = await workers.related(parent["id"], child, include_checkpoint=True)
     assert json.loads(result["result_json"])["text"] == "verified child result"
     # The actual executor has no paid corrective request after an accepted finish.
