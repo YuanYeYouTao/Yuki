@@ -13,6 +13,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+# Fixed encoder workspace. A serial consumer needs one, regardless of queue depth.
+CODEC_WORKSPACE_BYTES = 512 * 1024
 OPAQUE_KEYS = frozenset({"encrypted_content", "signature", "thoughtSignature"})
 
 
@@ -42,7 +44,7 @@ def freeze_payload(value: object, capacity: int) -> tuple[object, int]:  # noqa:
     an admitted tree; immutable strings/bytes need not be duplicated.
     """
 
-    used, nodes = 512 * 1024, 0
+    used, nodes = CODEC_WORKSPACE_BYTES, 0
     ancestors: set[int] = set()
 
     def inspect(  # noqa: C901, PLR0912

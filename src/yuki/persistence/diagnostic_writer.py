@@ -64,6 +64,7 @@ class DiagnosticWriter:
         self._queue: asyncio.Queue[_Write] = asyncio.Queue(max_records)
         self._max_bytes = max_bytes
         self._bytes = 0
+        self._workspace = 0
         self._task: asyncio.Task[None] | None = None
         self._closing = False
         self.dropped = 0
@@ -95,8 +96,8 @@ class DiagnosticWriter:
     def capacity(self) -> int:
         """Synchronous admission check; callers must not await before submit.
 
-        This prevents copying a payload when the queue is already full. Bytes
-        include the active item until its actual worker/commit has finished.
+        This is the budget for a complete candidate, including its encoder
+        workspace. The active item still owns its snapshot through commit.
         """
         if self._task is None or self._task.done() or self._closing or self._queue.full():
             return 0
@@ -112,22 +113,37 @@ class DiagnosticWriter:
         )
 
     def submit(
-        self, kind: str, size: int, prepare: Callable[[], Awaitable[DiagnosticWrite]]
+        self,
+        kind: str,
+        size: int,
+        prepare: Callable[[], Awaitable[DiagnosticWrite]],
+        *,
+        workspace: int = 0,
     ) -> bool:
-        if size < 0:
+        # All snapshots can coexist. Only one prepare/commit runs at a time.
+        retained = size - workspace
+        workspace = max(workspace, self._workspace)
+        if retained < 0:
             raise ValueError("invalid_diagnostic_size")
         if (
             self._task is None
             or self._task.done()
             or self._closing
             or self._queue.full()
-            or self._bytes + size > self._max_bytes
+            or self._bytes + retained + workspace > self._max_bytes
         ):
             self.drop(kind)
             return False
-        self._bytes += size
-        self._queue.put_nowait(_Write(kind, size, prepare, time.monotonic()))
+        self._workspace = workspace
+        self._bytes += retained
+        self._queue.put_nowait(_Write(kind, retained, prepare, time.monotonic()))
         return True
+
+    def _release(self, item: _Write) -> None:
+        self._bytes -= item.size
+        if self._queue.empty():
+            self._workspace = 0
+        self._queue.task_done()
 
     async def _consume(self) -> None:
         while True:
@@ -135,8 +151,7 @@ class DiagnosticWriter:
             try:
                 await self._prepare_and_commit(item)
             finally:
-                self._bytes -= item.size
-                self._queue.task_done()
+                self._release(item)
                 # The active item owns its reservation through encoder/commit
                 # completion, then the idle consumer retains no payload.
                 del item
@@ -220,14 +235,13 @@ class DiagnosticWriter:
                 self._task = None
                 while not self._queue.empty():
                     item = self._queue.get_nowait()
-                    self._bytes -= item.size
+                    self._release(item)
                     self.dropped += 1
-                    self._queue.task_done()
 
     async def health(self) -> dict[str, Any]:
         return dict(
             pending=self._queue.qsize(),
-            bytes=self._bytes,
+            bytes=self._bytes + self._workspace,
             dropped=self.dropped,
             failures=self.failures,
             committed=self.committed,

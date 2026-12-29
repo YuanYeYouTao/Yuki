@@ -19,6 +19,7 @@ from sqlalchemy.sql import Executable
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.execution_trace.db_models import ExecutionTraceEntryModel, ExecutionTraceStateModel
 from yuki.execution_trace.payload import (
+    CODEC_WORKSPACE_BYTES,
     EncodedPayload,
     HTTPResponseSnapshot,
     PayloadCapacityError,
@@ -244,6 +245,7 @@ class TraceRecorder:
                     lambda: self._prepare_write(
                         coverage, original_privacy_generation, values, snapshot, delivery
                     ),
+                    workspace=CODEC_WORKSPACE_BYTES,
                 ):
                     coverage.failures += 1
                     self.record_failures += 1

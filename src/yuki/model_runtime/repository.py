@@ -10,7 +10,7 @@ from sqlalchemy import and_, case, func, insert, literal, or_, select
 
 from yuki.conversation.correlation import stamp_conversation_correlation
 from yuki.execution_trace.db_models import ExecutionTraceStateModel
-from yuki.execution_trace.payload import PayloadCapacityError, freeze_payload
+from yuki.execution_trace.payload import CODEC_WORKSPACE_BYTES, PayloadCapacityError, freeze_payload
 from yuki.execution_trace.recorder import _trace_source_guards, current_trace
 from yuki.model_runtime.db_models import ModelInvocationModel
 from yuki.model_runtime.models import (
@@ -168,10 +168,12 @@ class ModelInvocationRepository:
                 "model_invocation",
                 reserved,
                 lambda: self._prepare_write(frozen, privacy_generation, on_commit),
+                workspace=CODEC_WORKSPACE_BYTES,
             )
             return None
-        async with self._database.read_session() as session:
-            await stamp_conversation_correlation(session, row, canonical_conversation_id)
+        if canonical_conversation_id is not None:
+            async with self._database.read_session() as session:
+                await stamp_conversation_correlation(session, row, canonical_conversation_id)
         async with self._database.immediate_session() as session:
             notify_only(session, self._database.commit_hints.internal_commit)
             session.add(row)
