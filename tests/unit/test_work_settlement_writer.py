@@ -1243,57 +1243,34 @@ async def test_ordinary_publication_failure_rolls_back_ready_admission_and_wake(
 async def test_late_conversation_delivery_keeps_its_id_and_all_readable_signal_refs(
     database, tmp_path
 ):
-    from datetime import UTC, datetime
     from uuid import uuid4
+
+    from tests.support.notification_fixture import PLUGIN, install
 
     from yuki.conversation.canonical_db_models import CanonicalConversationModel
     from yuki.persistence.models import ChatEventModel
-    from yuki.plugin_host.db_models import (
-        PluginBackgroundTargetGrantModel,
-        PluginInstallationModel,
-    )
+    from yuki_plugin_sdk.models import NotificationTarget
 
     repository, lease, control = await _running_work(database, tmp_path)
-    now = datetime.now(UTC)
-    async with database.immediate_session() as writer:
-        original = await writer.scalar(select(ChatEventModel))
+    notifications = await install(database)
+    async with database.read_session() as reader:
+        original = await reader.scalar(select(ChatEventModel))
         values = {
             column.name: getattr(original, column.name)
             for column in ChatEventModel.__table__.columns
             if column.name != "id"
         }
-        conversation = await writer.get(CanonicalConversationModel, lease.conversation_id)
-        writer.add(
-            PluginInstallationModel(
-                plugin_id="synthetic-wait",
-                name="synthetic",
-                version="1",
-                plugin_api="2.0",
-                yuki_requires="*",
-                manifest_hash="0" * 64,
-                entrypoint="unused",
-                status="approved",
-                enabled=True,
-                discovered_at=now,
-                updated_at=now,
-            )
+        conversation = await reader.get(CanonicalConversationModel, lease.conversation_id)
+        target = NotificationTarget(
+            target_type="group", target_id=conversation.space_id, conversation_id=conversation.id
         )
-        await writer.flush()
-        writer.add(
-            PluginBackgroundTargetGrantModel(
-                plugin_id="synthetic-wait",
-                target_type="group",
-                target_id="20001",
-                bot_user_id="80001",
-                enabled=True,
-                created_by_user_id="10001",
-                canonical_target_space_id=conversation.space_id,
-                canonical_created_by_person_id=original.author_person_id,
-                canonical_presence_id=original.ingress_presence_id,
-                created_at=now,
-                updated_at=now,
-            )
-        )
+    await notifications.grant_target(
+        plugin_id=PLUGIN,
+        target=target,
+        bot_user_id=values["bot_user_id"],
+        created_by_user_id=values["author_person_id"],
+        presence_id=values["ingress_presence_id"],
+    )
     wait = WorkWaitRepository(repository)
     registered = await wait.register(
         lease,
@@ -1303,7 +1280,7 @@ async def test_late_conversation_delivery_keeps_its_id_and_all_readable_signal_r
         mode="all",
         conditions=[
             {"kind": "conversation"},
-            {"kind": "plugin_event", "plugin_id": "synthetic-wait", "event_type": "done"},
+            {"kind": "plugin_event", "plugin_id": PLUGIN, "event_type": "done"},
         ],
         deadline_at=None,
     )
@@ -1332,12 +1309,12 @@ async def test_late_conversation_delivery_keeps_its_id_and_all_readable_signal_r
                 "author_kind": "system",
                 "author_person_id": None,
                 "origin": "plugin_background",
-                "source_plugin_id": "synthetic-wait",
+                "source_plugin_id": PLUGIN,
                 "external_source": "synthetic",
                 "external_event_key": "done-1",
                 "external_event_type": "done",
                 "external_payload_json": "{}",
-                "external_target_id": "20001",
+                "external_target_id": target.target_id,
                 "external_resume_wait": True,
             }
         )
