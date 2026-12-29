@@ -1,0 +1,332 @@
+{
+  "deepseek/search": {
+    "n": 6,
+    "median": 0.807,
+    "p95": 1.529,
+    "rows": [
+      {
+        "case": "release",
+        "seconds": 1.529,
+        "error": null,
+        "returned": 4,
+        "first_exact_in_five": null,
+        "anchor": null
+      },
+      {
+        "case": "docs",
+        "seconds": 0.771,
+        "error": null,
+        "returned": 5,
+        "first_exact_in_five": null,
+        "anchor": null
+      },
+      {
+        "case": "paper",
+        "seconds": 0.843,
+        "error": null,
+        "returned": 5,
+        "first_exact_in_five": null,
+        "anchor": null
+      },
+      {
+        "case": "community",
+        "seconds": 0.983,
+        "error": null,
+        "returned": 5,
+        "first_exact_in_five": null,
+        "anchor": null
+      },
+      {
+        "case": "zh",
+        "seconds": 0.732,
+        "error": null,
+        "returned": 5,
+        "first_exact_in_five": null,
+        "anchor": null
+      },
+      {
+        "case": "recent",
+        "seconds": 0.764,
+        "error": null,
+        "returned": 5,
+        "first_exact_in_five": null,
+        "anchor": null
+      }
+    ]
+  },
+  "direct/read": {
+    "n": 6,
+    "median": 1.53,
+    "p95": 2.875,
+    "rows": [
+      {
+        "case": "release",
+        "seconds": 1.552,
+        "error": null,
+        "returned": 2748,
+        "first_exact_in_five": null,
+        "anchor": true
+      },
+      {
+        "case": "docs",
+        "seconds": 2.875,
+        "error": null,
+        "returned": 51546,
+        "first_exact_in_five": null,
+        "anchor": true
+      },
+      {
+        "case": "paper",
+        "seconds": 1.508,
+        "error": null,
+        "returned": 4904,
+        "first_exact_in_five": null,
+        "anchor": true
+      },
+      {
+        "case": "community",
+        "seconds": 1.324,
+        "error": "http_error",
+        "returned": null,
+        "first_exact_in_five": null,
+        "anchor": null
+      },
+      {
+        "case": "zh",
+        "seconds": 1.372,
+        "error": null,
+        "returned": 33364,
+        "first_exact_in_five": null,
+        "anchor": true
+      },
+      {
+        "case": "recent",
+        "seconds": 2.598,
+        "error": null,
+        "returned": 323932,
+        "first_exact_in_five": null,
+        "anchor": true
+      }
+    ]
+  },
+  "tavily/search": {
+    "n": 6,
+    "median": 2.2255,
+    "p95": 3.438,
+    "rows": [
+      {
+        "case": "release",
+        "seconds": 3.438,
+        "error": null,
+        "returned": 5,
+        "first_exact_in_five": 1,
+        "anchor": null
+      },
+      {
+        "case": "docs",
+        "seconds": 2.272,
+        "error": null,
+        "returned": 5,
+        "first_exact_in_five": null,
+        "anchor": null
+      },
+      {
+        "case": "paper",
+        "seconds": 2.179,
+        "error": null,
+        "returned": 5,
+        "first_exact_in_five": null,
+        "anchor": null
+      },
+      {
+        "case": "community",
+        "seconds": 2.142,
+        "error": null,
+        "returned": 5,
+        "first_exact_in_five": 1,
+        "anchor": null
+      },
+      {
+        "case": "zh",
+        "seconds": 1.981,
+        "error": null,
+        "returned": 5,
+        "first_exact_in_five": null,
+        "anchor": null
+      },
+      {
+        "case": "recent",
+        "seconds": 2.285,
+        "error": null,
+        "returned": 5,
+        "first_exact_in_five": 1,
+        "anchor": null
+      }
+    ]
+  },
+  "flash/search": {
+    "n": 6,
+    "median": 6.293,
+    "p95": 9.58,
+    "rows": [
+      {
+        "case": "release",
+        "seconds": 6.382,
+        "error": null,
+        "returned": 10,
+        "first_exact_in_five": null,
+        "anchor": null
+      },
+      {
+        "case": "docs",
+        "seconds": 4.401,
+        "error": null,
+        "returned": 18,
+        "first_exact_in_five": null,
+        "anchor": null
+      },
+      {
+        "case": "paper",
+        "seconds": 6.204,
+        "error": null,
+        "returned": 10,
+        "first_exact_in_five": null,
+        "anchor": null
+      },
+      {
+        "case": "community",
+        "seconds": 9.58,
+        "error": null,
+        "returned": 18,
+        "first_exact_in_five": null,
+        "anchor": null
+      },
+      {
+        "case": "zh",
+        "seconds": 5.677,
+        "error": null,
+        "returned": 17,
+        "first_exact_in_five": null,
+        "anchor": null
+      },
+      {
+        "case": "recent",
+        "seconds": 7.182,
+        "error": null,
+        "returned": 10,
+        "first_exact_in_five": null,
+        "anchor": null
+      }
+    ]
+  },
+  "tavily/read": {
+    "n": 6,
+    "median": 0.753,
+    "p95": 2.547,
+    "rows": [
+      {
+        "case": "release",
+        "seconds": 2.547,
+        "error": null,
+        "returned": 1206,
+        "first_exact_in_five": null,
+        "anchor": true
+      },
+      {
+        "case": "docs",
+        "seconds": 0.598,
+        "error": null,
+        "returned": 58537,
+        "first_exact_in_five": null,
+        "anchor": true
+      },
+      {
+        "case": "paper",
+        "seconds": 0.897,
+        "error": null,
+        "returned": 4097,
+        "first_exact_in_five": null,
+        "anchor": false
+      },
+      {
+        "case": "community",
+        "seconds": 0.346,
+        "error": null,
+        "returned": 20665,
+        "first_exact_in_five": null,
+        "anchor": true
+      },
+      {
+        "case": "zh",
+        "seconds": 0.62,
+        "error": null,
+        "returned": 42776,
+        "first_exact_in_five": null,
+        "anchor": true
+      },
+      {
+        "case": "recent",
+        "seconds": 0.886,
+        "error": null,
+        "returned": 408171,
+        "first_exact_in_five": null,
+        "anchor": true
+      }
+    ]
+  },
+  "deepseek/read": {
+    "n": 6,
+    "median": 8.0025,
+    "p95": 21.707,
+    "rows": [
+      {
+        "case": "release",
+        "seconds": 21.707,
+        "error": null,
+        "returned": 237,
+        "first_exact_in_five": null,
+        "anchor": false
+      },
+      {
+        "case": "docs",
+        "seconds": 3.959,
+        "error": null,
+        "returned": 49844,
+        "first_exact_in_five": null,
+        "anchor": true
+      },
+      {
+        "case": "paper",
+        "seconds": 0.469,
+        "error": null,
+        "returned": 3188,
+        "first_exact_in_five": null,
+        "anchor": true
+      },
+      {
+        "case": "community",
+        "seconds": 12.046,
+        "error": "provider_rejected",
+        "returned": null,
+        "first_exact_in_five": null,
+        "anchor": null
+      },
+      {
+        "case": "zh",
+        "seconds": 3.952,
+        "error": null,
+        "returned": 32755,
+        "first_exact_in_five": null,
+        "anchor": true
+      },
+      {
+        "case": "recent",
+        "seconds": 16.738,
+        "error": null,
+        "returned": 331908,
+        "first_exact_in_five": null,
+        "anchor": true
+      }
+    ]
+  }
+}
