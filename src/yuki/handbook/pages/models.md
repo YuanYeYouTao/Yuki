@@ -47,6 +47,10 @@ keywords: 模型参数, 恢复模型默认值, 模型协议, 模型能力, 新�
 
 可以。说清要换哪些原连接、是否包括备用。她会查已存和正在用的配置，按实际用途修改。只换主用时会保留备用。向量、语音、看图、画图、搜索和语义接话各有自己的连接和协议，不能从聊天成功推断这些能力。普通聊天能否直接看图取决于主模型。
 
+可以请她把各用途的首选、备用、共享密钥、绘图自动选择，以及主会话、插件会话和插件直接调用的搜索和读页去向分别列出来。未设置绘图路由时，可用的自动选择见当前绘图状态。更换共享配置里的密钥会影响引用该配置的所有用途。需要保留的用途可以继续使用原配置，其他用途单独建档。
+
+保存后可以再问“哪些已经加载，哪些还要重启，有哪些实际请求能确认”。只换路由可以复用原密钥。配置写入、运行时加载、试连、真实业务调用各自有独立依据。独立连接需要重启时，语义观察可能已经单独加载。想改回时，按最新目录恢复原选择和备用顺序，原来由系统选绘图连接的可以恢复自动选择。若旧密钥已被覆盖且没有其他引用，需要重新提供。
+
 超级管理员可私聊用 `/ai admin model inventory` 查看保存和生效情况。`/ai admin model apply <JSON>` 按指定字段保存。日常直接说需求即可，Yuki 使用同一入口。可以问“哪些已经生效”。改独立连接可能让模型目录等到重启后才加载，语义接话单独看结果。已经开始的工作沿用原请求。保存成功不代表业务已验证。
 
 旧版向导创建的记忆配置有时要求调用工具，却没声明工具能力。可以请 Yuki 检查自省和 Dream 缺少哪些能力。若主备都支持用普通文本返回 JSON，可按实际配置名使用 `/ai admin model edit nightly structured_output_mode text_json`。也可以换用已具备所需能力的配置。修复前对应记忆请求会在发送前报错，其他用途可以继续运行。
@@ -65,7 +69,7 @@ keywords: 模型参数, 恢复模型默认值, 模型协议, 模型能力, 新�
 - `/ai secret provider <新配置名> custom <模型ID> <协议> <地址> <密钥>` 在自定义地址新建配置。协议可填 `responses`、`chat_completions`、`anthropic_messages` 或 `gemini`。地址可以是带路径前缀的基础地址。例如 `/ai secret provider night custom example responses https://example.org/api/v3 <密钥>`。也可以填对应的完整端点，Gemini 地址中的型号要与填写的型号一致，地址里请勿带认证信息、查询参数或片段。
 - 旧命令 `/ai secret auto <供应商预设或完整端点> <模型ID> <密钥>` 仍可用。预设以供应商名建配置。地址以 /responses、/chat/completions、/messages 或 /models/<模型ID>:generateContent 结尾时，按对应协议建立名为 `custom` 的配置。只有基础地址或名称已占用时，用上面的 `provider` 命令明确指定协议和新名称。每条命令独立处理，不暂存密钥。保存不会自动试连。
 - `/ai secret model <配置名> <密钥>` 给已有 API 配置填密钥，包括[画图](drawing.md)、夜间整理和自省用的配置。比如刚建的 fast 就填 fast。
-- `/ai secret connection <embedding|vision|asr|search> <密钥>` 给已有独立连接换密钥。四选一，依次是记忆向量、识图、语音识别和 Tavily 搜索。
+- `/ai secret connection <embedding|vision|asr|search|search.deepseek> <密钥>` 给已有独立连接换密钥。依次是记忆向量、识图、语音识别、Tavily 和 DeepSeek 独立搜索。切换后端见[联网搜索](web-search.md)。
 - `/ai secret semantic <连接名> <密钥>` 给已有的[语义接话](group-participation.md)连接换密钥。
 - `/ai secret embedding <基础地址> <模型名> <维度> <密钥>` 一次新建 OpenAI 兼容的[记忆向量连接](memory-admin.md)。已有连接不会被覆盖。
 

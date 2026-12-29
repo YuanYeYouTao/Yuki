@@ -4,28 +4,30 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
 from yuki.application.lifecycle import LifecycleRegistry
 from yuki.llm.base import LLMProvider
+from yuki.model_runtime.connections import CONNECTION_KEYS, SEARCH_TARGETS
 from yuki.model_runtime.models import (
     ModelProfile,
-    ModelSearchMode,
     ModelTask,
 )
 from yuki.model_runtime.pool import ModelClientPool, create_model_provider
 from yuki.model_runtime.profiles import ModelProfileCatalog
 from yuki.model_runtime.repository import ModelInvocationRepository
+from yuki.model_runtime.search_routes import SEARCH_TASKS, local_backend, sdk_backend
 from yuki.settings_domains import WebSettings
 from yuki.web.base import WebPageExtractor, WebSearchError, WebSearchProvider
 from yuki.web.bridge_state import BridgeState
+from yuki.web.deepseek import DeepSeekWebSearchProvider
 from yuki.web.models import WebMode, WebSearchRequest, WebSearchResponse, WebSearchSource
 from yuki.web.native_bridge import NativeSearchBridge
 from yuki.web.page_extractor import DirectPageExtractor
-from yuki.web.route_context import current_web_model_task
+from yuki.web.route_context import current_web_model_task, current_web_profile
 from yuki.web.search_config import effective_search_profile
 from yuki.web.tavily import TavilyWebSearchProvider
 
@@ -152,14 +154,20 @@ class TaskRoutedWebSearchProvider:
         bridges: Mapping[ModelTask, WebSearchProvider],
         *,
         extractor: WebPageExtractor,
+        by_profile: Callable[[str], WebSearchProvider | None],
+        providers: Mapping[tuple[str, str], WebSearchProvider],
     ) -> None:
         self.default = default
         self.bridges = bridges
         self.extractor = extractor
+        self._by_profile = by_profile
+        self._providers = providers
 
     def _selected(self) -> WebSearchProvider | None:
+        if profile_id := current_web_profile.get():
+            return self._by_profile(profile_id)
         task = current_web_model_task.get()
-        return self.bridges.get(task, self.default) if task is not None else self.default
+        return self.bridges.get(task) if task is not None else self.default
 
     async def search(self, request: WebSearchRequest) -> WebSearchResponse:
         selected = self._selected()
@@ -173,7 +181,7 @@ class TaskRoutedWebSearchProvider:
     async def close(self) -> None:
         unique = {
             id(item): item
-            for item in (self.default, *self.bridges.values(), self.extractor)
+            for item in (*self._providers.values(), self.extractor)
             if item is not None
         }
         errors = await asyncio.gather(
@@ -199,15 +207,22 @@ class WebModule:
         clients: ModelClientPool | None = None,
         invocations: ModelInvocationRepository | None = None,
     ) -> None:
+        self._credentials = {
+            "tavily": settings.tavily_api_key,
+            "deepseek": settings.deepseek_search_api_key,
+        }
         if catalog is not None and catalog.search is not None:
+            self._credentials = {
+                provider: clients.api_key_for_alias(alias)
+                if clients and (alias := getattr(catalog.search, CONNECTION_KEYS[name][1]))
+                else ""
+                for name, provider in SEARCH_TARGETS.items()
+            }
             settings = settings.model_copy(
                 update={
                     "web_mode": catalog.search.mode
                     if catalog.search.mode is not None
                     else settings.mode,
-                    "tavily_api_key": clients.api_key_for_alias(catalog.search.tavily_api_key_env)
-                    if clients
-                    else "",
                 }
             )
         self._settings = settings
@@ -239,59 +254,58 @@ class WebModule:
             if catalog
             else settings.web_search_backend
         )
-        bridge_profiles: dict[ModelTask, ModelProfile] = {}
-        needs_default = catalog is None and settings.mode is not WebMode.NATIVE
+        # Resolve active consumers now and inactive, restored work heads on demand.
+        # A memory-only configuration is not a web consumer until it is selected.
+        providers: dict[tuple[str, str], WebSearchProvider] = {}
+        selected: dict[str, WebSearchProvider | None] = {}
+
+        external: dict[str, Callable[[], WebSearchProvider]] = {
+            "tavily": self._tavily,
+            "deepseek": self._deepseek,
+        }
+
+        def resolve(
+            target: str | None, owner: ModelProfile | None = None
+        ) -> WebSearchProvider | None:
+            if target is None:
+                return None
+            if target == "model":
+                if not catalog or not clients:
+                    raise ValueError("Native search requires a configured model connection")
+                profile = effective_search_profile(catalog, backend, owner)
+                key = (target, profile.id)
+                if key not in providers:
+                    providers[key] = self._native_bridge(profile, clients)
+                return providers[key]
+            key = (target, "")
+            if key not in providers:
+                providers[key] = external[target]()
+            return providers[key]
+
+        def by_profile(name: str) -> WebSearchProvider | None:
+            if name not in selected:
+                if not catalog or name not in catalog.profiles:
+                    raise WebSearchError("search_unavailable", "本轮模型已不在搜索目录中")
+                owner = catalog.profiles[name]
+                selected[name] = resolve(local_backend(catalog, backend, owner), owner)
+            return selected[name]
+
+        bridges: dict[ModelTask, WebSearchProvider] = {}
         if catalog is not None:
-            # The structured emit_result tool is not a web-search consumer.
-            for task in (ModelTask.CHAT_AGENT, ModelTask.PLUGIN_AGENT_SESSION):
-                profile = catalog.profiles[catalog.routes[task].profile_id]
-                if profile.search_mode is ModelSearchMode.BRIDGE or (
-                    profile.search_connection is not None
-                    and profile.search_mode is not ModelSearchMode.NATIVE
-                ):
-                    bridge_profiles[task] = effective_search_profile(catalog, backend, profile)
-                elif profile.search_mode in {ModelSearchMode.EXTERNAL, ModelSearchMode.BOTH} or (
-                    profile.search_mode is None
-                    and (
-                        backend == "tavily"
-                        or catalog.search_connection is not None
-                        or settings.mode in {WebMode.TAVILY, WebMode.BOTH}
-                    )
-                ):
-                    needs_default = True
-        selected_default = None
-        if (
-            needs_default
-            and backend != "tavily"
-            and catalog is not None
-            and catalog.search_connection is not None
-        ):
-            selected_default = effective_search_profile(catalog, backend)
-        if clients is None and (bridge_profiles or selected_default is not None):
-            raise ValueError("Native search requires a configured model connection")
-        by_profile: dict[str, NativeSearchBridge] = {}
-
-        def bridge(profile: ModelProfile) -> NativeSearchBridge:
-            assert clients is not None
-            existing = by_profile.get(profile.id)
-            if existing is None:
-                existing = self._native_bridge(profile, clients)
-                by_profile[profile.id] = existing
-            return existing
-
-        default: WebSearchProvider | None = (
-            bridge(selected_default)
-            if selected_default is not None
-            else self._tavily()
-            if needs_default and backend == "tavily"
-            else None
-        )
-        bridges = {task: bridge(profile) for task, profile in bridge_profiles.items()}
-        if default is not None and not bridges and settings.mode is not WebMode.NATIVE:
-            return default
+            for task in SEARCH_TASKS:
+                provider = by_profile(catalog.routes[task].profile_id)
+                if provider is not None:
+                    bridges[task] = provider
+            default = resolve(sdk_backend(catalog, backend))
+        else:
+            default = resolve(backend if backend in external else None)
+            if default is not None:
+                bridges = {task: default for task in SEARCH_TASKS}
         return TaskRoutedWebSearchProvider(
             default,
             bridges,
+            by_profile=by_profile,
+            providers=providers,
             extractor=DirectPageExtractor(
                 state=BridgeState(settings.web_search_bridge_state_path),
                 timeout_seconds=settings.web_timeout_seconds,
@@ -326,8 +340,17 @@ class WebModule:
     def _tavily(self) -> TavilyWebSearchProvider:
         settings = self._settings
         return TavilyWebSearchProvider(
-            api_key=settings.tavily_api_key,
+            api_key=self._credentials["tavily"],
             search_depth=settings.web_search_depth,
+            timeout_seconds=settings.web_timeout_seconds,
+            max_retries=settings.web_max_retries,
+            global_concurrency=settings.web_global_concurrency,
+        )
+
+    def _deepseek(self) -> DeepSeekWebSearchProvider:
+        settings = self._settings
+        return DeepSeekWebSearchProvider(
+            api_key=self._credentials["deepseek"],
             timeout_seconds=settings.web_timeout_seconds,
             max_retries=settings.web_max_retries,
             global_concurrency=settings.web_global_concurrency,

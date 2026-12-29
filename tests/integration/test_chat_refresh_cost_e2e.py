@@ -142,3 +142,233 @@ async def test_unchanged_sources_and_generation_change(app_env, database):
     assert not await guard.check(None, database=database)
     save("source", {"initial": initial, "warm": warm, "changed_rejected": True})
     assert warm < initial
+
+
+async def test_personal_wakeups_and_private_writes(app_env, database, monkeypatch):
+    """C01–06: unrelated credentials sleep. Maintenance still sees commits.
+    Directory invalidation and real work can coalesce without losing either.
+    An activity-only nudge cannot masquerade as a management change.
+    """
+    from yuki.model_runtime.repository import ModelInvocationRepository
+
+    _, _, principal, views = await setup_views(app_env, database)
+    current = await seeded(app_env, database, retain_lease=True)
+    hints = database.commit_hints
+    stages = {}
+    async with aclosing(views.stream(principal)) as stream:
+        assert decode(await anext(stream))[0] == "sync"
+        (queue,) = hints.subscribers
+        generation = hints.generation
+        await ModelInvocationRepository(database).record(
+            task="web_search",
+            profile_id="fixture",
+            provider="local",
+            model="fixture",
+            success=True,
+            prompt_tokens=1,
+            completion_tokens=1,
+            total_tokens=2,
+            cached_prompt_tokens=None,
+            latency_seconds=0.01,
+            error_category=None,
+        )
+        stages["meter"] = queue.qsize()
+        assert await current.repository.renew(current.lease)
+        await current.repository.release(current.lease)
+        stages["lease"] = queue.qsize() - stages["meter"]
+        stages["commits"] = hints.generation - generation
+        before = queue.qsize()
+        hints.catalog_changed({"different-person"})
+        stages["different"] = queue.qsize() - before
+        hints.catalog_changed({principal.person_id})
+        async with database.immediate_session() as writer:
+            await writer.execute(
+                update(work)
+                .where(work.c.id == current.row["id"])
+                .values(revision=work.c.revision + 1)
+            )
+        async with asyncio.timeout(5):
+            kind, payload = decode(await anext(stream))
+            assert kind == "receipts"
+            assert set(payload["areas"]) == {"agent-shares", "computer-access"}
+            kind, payload = decode(await anext(stream))
+            assert kind == "work" and payload["work_id"] == current.row["id"]
+            observed = asyncio.Event()
+            sync = views.sync
+
+            async def observe(actor):
+                snapshot = await sync(actor)
+                observed.set()
+                return snapshot
+
+            monkeypatch.setattr(views, "sync", observe)
+            hints.publish_activity(principal.conversation_id)
+            read = asyncio.create_task(anext(stream))
+            await observed.wait()
+            async with database.immediate_session() as writer:
+                await writer.execute(
+                    update(work)
+                    .where(work.c.id == current.row["id"])
+                    .values(revision=work.c.revision + 1)
+                )
+            stages["after_activity"] = decode(await read)[0]
+        save("personal_wakeups", stages)
+        assert stages == {
+            "meter": 0,
+            "lease": 0,
+            "commits": 3,
+            "different": 0,
+            "after_activity": "work",
+        }
+    assert not hints.subscribers
+
+
+async def test_event_page_batches_visible_summaries(app_env, database):
+    """C07/C08/C12: bounded round trips, no hidden card or fabricated detail.
+    Each visible title has the same contents as the original authorized GET,
+    even for a long title. An explicit empty map differs from an old server.
+    """
+    device, _, principal, views = await setup_views(app_env, database)
+    first = await seeded(app_env, database, state="completed")
+    path = f"/client/v1/conversations/{first.event.canonical_conversation_id}/events"
+    queries = []
+    event.listen(database.engine.sync_engine, "before_cursor_execute", lambda *_: queries.append(1))
+    evidence, pages = [], []
+    expected = {}
+    for size in (0, 1, 12):
+        while len(expected) < size:
+            item = await seeded(app_env, database, state="completed")
+            identity = item.row["id"]
+            title = f"request-{len(expected)}-" + "长" * 300
+            async with database.immediate_session() as writer:
+                await writer.execute(update(work).where(work.c.id == identity).values(goal=title))
+            expected[identity] = await views.works.get(principal, identity)
+        queries.clear()
+        result = await app_env.client.get(
+            path, headers=bearer(device["token"]), params={"after": first.event.id}
+        )
+        result.raise_for_status()
+        page = result.json()["data"]
+        cards = page.get("work_cards")
+        pages.append((cards, expected.copy()))
+        evidence.append(
+            {
+                "visible": size,
+                "cards": len(cards) if cards is not None else None,
+                "sql": len(queries),
+                "page_bytes": len(result.content),
+                "full_detail_bytes": len(json.dumps(expected, ensure_ascii=False).encode()),
+            }
+        )
+    save("page_cost", evidence)
+    for cards, details in pages:
+        assert cards is not None and cards.keys() == details.keys()
+        for identity, card in cards.items():
+            original = details[identity]
+            for key in ("work_id", "state", "goal", "revision", "updated_at", "source", "wait"):
+                assert card.get(key) == original[key]
+            assert card["root_id"] == original["budget"]["root_id"]
+            assert "budget" not in card and "results" not in card
+    assert evidence[1]["sql"] == evidence[2]["sql"]
+
+
+async def test_parallel_personal_reads_and_delivery(app_env, database, monkeypatch):
+    """C14/R02: fixed simultaneous HTTP batches and two app entries share a process.
+
+    The link prompt, a quiet stream or another person's request must never be
+    mistaken for delivery. Measure acceptance and full delivery separately.
+    """
+    import time
+    from collections import Counter
+    from contextlib import AsyncExitStack
+    from uuid import uuid4
+
+    import httpx
+    from tests.integration.test_client_continuation import live
+    from tests.integration.test_sse_shared_snapshot_e2e import next_frame
+    from tests.unit.test_app_messages import drain
+    from tests.unit.test_client_works import owner
+
+    devices = [
+        (await owner(app_env, database, account=account))[0] for account in ("1001", "1001", "1002")
+    ]
+    measurements = []
+    counts = Counter()
+    wake = database.commit_hints._wake
+
+    def counted(queue):
+        counts["wake"] += 1
+        wake(queue)
+
+    def sql(*_):
+        counts["sql"] += 1
+
+    def checkout(*_):
+        counts["checkout"] += 1
+
+    monkeypatch.setattr(database.commit_hints, "_wake", counted)
+    event.listen(database.engine.sync_engine, "before_cursor_execute", sql)
+    event.listen(database.engine.sync_engine, "checkout", checkout)
+    async with live(app_env.app) as url, AsyncExitStack() as stack:
+        clients = []
+        streams = []
+        for device in devices:
+            client = await stack.enter_async_context(
+                httpx.AsyncClient(
+                    base_url=url + "/client/v1/", headers=bearer(device["token"]), trust_env=False
+                )
+            )
+            clients.append(client)
+            response = await stack.enter_async_context(client.stream("GET", "stream"))
+            streams.append(response.aiter_lines())
+            assert (await next_frame(streams[-1]))[0] == "sync"
+        entries = [((await client.get("home")).json()["data"]["main"]) for client in clients]
+        ids = [entry["conversation_id"] for entry in entries]
+        assert ids[0] == ids[1] != ids[2]
+        paths = [
+            (client, path)
+            for client, identity in zip(clients[1:], ids[1:], strict=True)
+            for path in ("me", "character/status", f"conversations/{identity}/events?limit=50")
+        ]
+
+        async def post(index, sequence, start):
+            receipt = await clients[index].post(
+                "messages",
+                json={"request_id": str(uuid4()), "text": f"turn {sequence} from device {index}"},
+            )
+            receipt.raise_for_status()
+            assert receipt.json()["data"]["conversation_id"] == ids[index]
+            return round(1000 * (time.perf_counter() - start), 2)
+
+        for sequence, (peers, requests) in enumerate(((1, 0), (1, 1), (1, 6), (2, 6))):
+            counts.clear()
+            start = time.perf_counter()
+            active = (0,) if peers == 1 else (0, 2)
+            output = await asyncio.gather(
+                *(post(index, sequence, start) for index in active),
+                *(client.get(path) for client, path in paths[:requests]),
+            )
+            for read in output[peers:]:
+                read.raise_for_status()
+            await drain(app_env)
+            assert counts["wake"] and len(database.commit_hints.subscribers) == len(streams)
+            measurements.append(
+                {
+                    "sequence": sequence,
+                    "background_gets": requests,
+                    "accepted_ms": output[:peers],
+                    "drained_ms": round(1000 * (time.perf_counter() - start), 2),
+                    **counts,
+                }
+            )
+        for index in (1, 2):
+            page = (await clients[index].get(f"conversations/{ids[index]}/events")).json()["data"]
+            incoming = [row["text"] for row in page["items"] if row["direction"] == "inbound"]
+            outgoing = [row["text"] for row in page["items"] if row["direction"] == "outbound"]
+            assert incoming == (
+                [f"turn {sequence} from device 0" for sequence in range(4)]
+                if index == 1
+                else ["turn 3 from device 2"]
+            )
+            assert outgoing == ["App reply"] * len(incoming)
+    save("concurrent", measurements)

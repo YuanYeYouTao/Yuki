@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 
 from fastapi import Request
 from sqlalchemy import func, select
@@ -37,6 +38,15 @@ class DeliveryPeer:
         await asyncio.to_thread(
             self.path.write_text, json.dumps({"event": self.event, "calls": self.calls})
         )
+        if port := os.environ.get("YUKI_TEST_PEER_PORT"):
+            reader, writer = await asyncio.open_connection("127.0.0.1", int(port))
+            try:
+                writer.write((json.dumps(self.calls[-1]) + "\n").encode())
+                await writer.drain()
+                return {"message_id": int(await reader.readline())}
+            finally:
+                writer.close()
+                await writer.wait_closed()
         if len(self.calls) == 3:
             raise TransportEffectError("response_lost", uncertain=True)
         return {"message_id": 1000 + len(self.calls)}
@@ -107,14 +117,17 @@ class DeliveryPeer:
         async def facts():
             if self.joint and self.joint.observer.done():
                 self.joint.observer.result()
+            layout = await parts()
             return {
+                "operations": [p.get("operation_id") for p in layout],
+                "web": self.joint.web if self.joint else [],
                 "joint": self.joint.timeline if self.joint else [],
                 "parent_id": self.joint.parent if self.joint else None,
                 "permission_id": self.joint.permission if self.joint else None,
                 "work_id": self.joint.delegation if self.joint and self.joint.permission else None,
                 "calls": self.calls,
                 "event_id": self.event,
-                "parts": [p["status"] for p in await parts()],
+                "parts": [p["status"] for p in layout],
             }
 
         @app.post("/__test/delivery-confirm")

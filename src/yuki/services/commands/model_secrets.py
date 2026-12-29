@@ -4,7 +4,7 @@ from typing import Any
 from uuid import uuid4
 
 from yuki.admin.operations.models import ModelOperations
-from yuki.model_runtime.connections import CONNECTION_MODELS
+from yuki.model_runtime.connections import CONNECTION_KEYS, SEARCH_ENV_ALIASES, SEARCH_TARGETS
 from yuki.model_runtime.models import ModelProtocol
 from yuki.services.commands.family import CommandRefused, UsageProblem
 from yuki.services.commands.model_settings import api_provider, check_base_url, custom_endpoint
@@ -19,7 +19,7 @@ _GUIDE = (
     "超管私聊可直接提供地址、模型和密钥，普通正文进入对话和历史。model apply 只引用原文。"
     f"{_PROVIDER_GUIDE}"
     "换密钥用 /ai secret model <配置名> <密钥>、"
-    "/ai secret connection <embedding|vision|asr|search> <密钥> 或 "
+    "/ai secret connection <embedding|vision|asr|search|search.deepseek> <密钥> 或 "
     "/ai secret semantic <连接名> <密钥>。新建兼容向量连接用 "
     "/ai secret embedding <基础地址> <模型名> <维度> <密钥>。"
     "不要把密钥放进工具参数。手动填值后可另行试连。"
@@ -29,13 +29,17 @@ _GUIDE = (
 def _targets(document: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {
         "model": document["profiles"],
-        "connection": {k: document[k] for k in CONNECTION_MODELS if k in document},
+        "connection": {
+            name: document[section]
+            for name, (section, _) in CONNECTION_KEYS.items()
+            if section in document
+        },
         "semantic": document.get("semantic_observation", {}).get("connections", {}),
     }
 
 
 def _field(kind: str, name: str) -> str:
-    return "tavily_api_key_env" if (kind, name) == ("connection", "search") else "api_key_env"
+    return CONNECTION_KEYS[name][1] if kind == "connection" else "api_key_env"
 
 
 def key_status(current: dict[str, Any]) -> dict[str, Any]:
@@ -106,6 +110,8 @@ def _provider(action: str, parts: list[str], name: str) -> list[str]:
 
 
 def _key_slot(document: dict[str, Any], kind: str, name: str) -> str:
+    if kind == "connection" and name in SEARCH_TARGETS:
+        document.setdefault("search", SEARCH_ENV_ALIASES.copy())
     targets = _targets(document)
     target = targets[kind].get(name)
     if target is None:
@@ -113,7 +119,7 @@ def _key_slot(document: dict[str, Any], kind: str, name: str) -> str:
     if target.get("oauth_account"):
         raise UsageProblem("订阅配置使用已登录账户，未保存密钥。")
     field = _field(kind, name)
-    alias: str = target.get(field, "")
+    alias: str = target.get(field) or ""
     # A clone can share its parent's alias. Only rotate a private, exclusive slot in place.
     references = sum(
         item.get(_field(group, label)) == alias

@@ -17,8 +17,14 @@ from pydantic import TypeAdapter, ValidationError
 
 from yuki.config import Settings
 from yuki.memory.embedding.runtime import MemoryEmbeddingRuntime
-from yuki.model_runtime.connections import CONNECTION_MODELS, SearchConnection
+from yuki.model_runtime.connections import (
+    CONNECTION_KEYS,
+    CONNECTION_MODELS,
+    SEARCH_ENV_ALIASES,
+    SEARCH_TARGETS,
+)
 from yuki.model_runtime.executor import TaskModelExecutor
+from yuki.model_runtime.image_routes import image_route
 from yuki.model_runtime.models import (
     OPTIONAL_TASKS,
     ModelProfile,
@@ -166,15 +172,11 @@ class ConfigFileService:
         self, catalog: ModelProfileCatalog | None, keys: Mapping[str, str]
     ) -> dict[str, tuple[Any, str | None]]:
         identity: dict[str, tuple[Any, str | None]] = {}
-        for name in CONNECTION_MODELS:
-            connection = getattr(catalog, name) if catalog else None
+        for name, (section, field) in CONNECTION_KEYS.items():
+            connection = getattr(catalog, section) if catalog else None
             if connection is None:
                 continue
-            alias = (
-                connection.tavily_api_key_env
-                if isinstance(connection, SearchConnection)
-                else connection.api_key_env
-            )
+            alias = getattr(connection, field) or ""
             key = keys.get(
                 alias, model_secret_environment(self._settings).get(alias, os.getenv(alias, ""))
             )
@@ -188,7 +190,11 @@ class ConfigFileService:
             item = connection.model_dump(
                 mode="json", include={"model", "enabled", "provider", "protocol", "mode"}
             )
-            if getattr(connection, "api_key_env", "") and not fingerprint:
+            if name in SEARCH_TARGETS:
+                item.update(provider=SEARCH_TARGETS[name], enabled=bool(fingerprint))
+            if (
+                name in SEARCH_TARGETS or bool(getattr(connection, "api_key_env", ""))
+            ) and not fingerprint:
                 item.update(enabled=False, reason="missing_key")
             result[name] = item
         return result
@@ -201,6 +207,11 @@ class ConfigFileService:
             return normalize_semantic_section(raw["semantic_observation"]), True
         except SemanticConfigError:
             return None, False
+
+    @property
+    def loaded_semantic_route(self) -> str | None:
+        loaded = self._semantic.semantic_loaded_for_compare() if self._semantic else None
+        return loaded.get("route") if isinstance(loaded, Mapping) else None
 
     def _semantic_matches(
         self, section: dict[str, Any] | None, keys: Mapping[str, str], *, valid: bool
@@ -296,7 +307,11 @@ class ConfigFileService:
         }
         try:
             text = "" if content is None else content.decode("utf-8")
-            result["search_backend"] = self._settings.web_search_backend
+            result["search_backend"] = (
+                "model"
+                if self._settings.web_search_backend == "deepseek_anthropic"
+                else self._settings.web_search_backend
+            )
             secret_bytes, saved_keys = await asyncio.to_thread(read_model_secrets, path)
             result["revision"] = _bundle_revision(content, secret_bytes)
             # Headers are kept server-side even for content-authorized readers.
@@ -380,18 +395,19 @@ class ConfigFileService:
             result["connection_schemas"] = {
                 name: model.model_json_schema() for name, model in CONNECTION_MODELS.items()
             }
-            result["saved_connection_keys"] = []
+            if "search" not in raw:
+                fields = result["connection_schemas"]["search"]["properties"]
+                for field, alias in SEARCH_ENV_ALIASES.items():
+                    fields[field]["default"] = alias
             for name, model in CONNECTION_MODELS.items():
                 if name in raw:
                     connection = model.model_validate(raw[name])
                     result["document"][name] = connection.model_dump(mode="json")
-                    alias = (
-                        connection.tavily_api_key_env
-                        if isinstance(connection, SearchConnection)
-                        else connection.api_key_env
-                    )
-                    if alias in saved_keys:
-                        result["saved_connection_keys"].append(name)
+            result["saved_connection_keys"] = [
+                name
+                for name, (section, field) in CONNECTION_KEYS.items()
+                if result["document"].get(section, {}).get(field) in saved_keys
+            ]
             if content is not None:
                 saved = self._catalog_from(text)
                 result["missing_capabilities"] = saved.missing_capabilities()
@@ -462,14 +478,10 @@ class ConfigFileService:
                 except SemanticConfigError as exc:
                     raise ValueError(exc.category) from exc
                 referenced_keys = semantic_key_envs(semantic_section)
-                for name in CONNECTION_MODELS:
-                    section = document.get(name)
-                    if isinstance(section, dict):
-                        referenced_keys.add(
-                            section.get(
-                                "tavily_api_key_env" if name == "search" else "api_key_env", ""
-                            )
-                        )
+                for section, field in CONNECTION_KEYS.values():
+                    connection = document.get(section)
+                    if isinstance(connection, dict) and connection.get(field):
+                        referenced_keys.add(connection[field])
                 for name, value in updates.items():
                     if (
                         type(name) is not str
@@ -531,6 +543,13 @@ class ConfigFileService:
                     raise ValueError("file too large")
                 if self._model_executor is not None:
                     pending_pool = self._make_pool(saved_keys)
+                    if applied is not None:
+                        # An omitted image route can still pick a different credential.
+                        # Resolve the actual candidate while the new pool is available.
+                        applied["drawing"] = {
+                            "before": self._model_executor.image_route().selection,
+                            "saved": image_route(pending_catalog, pending_pool).selection,
+                        }
                 if pending_pool is not None and (
                     self._connection_identity(pending_catalog, saved_keys)
                     != self._loaded_connection_identity
@@ -607,6 +626,9 @@ class ConfigFileService:
                         )
                     if applied is not None:
                         applied["models"] = "applied" if pending_pool else "saved_pending_restart"
+                        if "drawing" in applied:
+                            drawing = applied["drawing"]
+                            drawing["running"] = drawing["saved" if pending_pool else "before"]
                         applied["semantic"] = self._semantic_matches(
                             semantic_section, saved_keys, valid=semantic_usable
                         )

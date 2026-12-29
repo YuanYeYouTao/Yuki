@@ -10,7 +10,7 @@ DashScope 默认提供，不要求前端虚构连接。启用时仍需要真实�
 同一 v3 `model_profiles.toml` bundle 可包含 `[embedding]`、`[vision]`、`[asr]` 与 `[search]`。
 前三段显式保存 `enabled`、端点、模型和 `api_key_env`；视觉使用现有 Chat Completions 适配，
 ASR 可明确选择 `chat_completions`、`audio_transcriptions`，或 `deepseek`、`minimax`、`xai`、`gemini` 各自的转写接口；Embedding 使用 DashScope 原生
-或 OpenAI 兼容 `/embeddings`。`[search]` 保存 `tavily_api_key_env` 与可选的 `mode`；
+或 OpenAI 兼容 `/embeddings`。`[search]` 分别用 `tavily_api_key_env` 与 `deepseek_api_key_env` 引用外部搜索密钥，另有可选的 `mode`。
 `mode` 使用原有 `disabled/native/tavily/both`，与已有搜索路由共同确定运行方式。
 
 段存在时采用该段，不用旧设置补全；`enabled=false` 明确关闭，不退回另一套连接。
@@ -106,8 +106,7 @@ Gemini 的 Google Search 与函数工具混用曾在 Cloud Code 代理上返回 
 这一组合；兼容协议或能力声明都不证明当前端点真实可用。
 
 顶层 `search_backend="model"` 与 `search_connection="连接ID"` 明确选择本地搜索的独立模型；
-`search_backend="tavily"` 则选择 Tavily 外部搜索。缺省后端为 `model`，不从 Tavily 密钥或
-旧隐式默认值选择外部搜索。`[search].mode` 明确设置时为运行模式来源，`disabled` 关闭
+`search_backend="tavily"` 和 `search_backend="deepseek"` 分别选择 Tavily 与 DeepSeek 独立搜索和读页。缺省后端为 `model`，填入密钥不改变后端。`[search].mode` 明确设置时为运行模式来源，`disabled` 关闭
 联网工具；选择后端或填入密钥不会自动开启。模式、密钥和非聊天连接变更均需要重启。
 该字段缺失或为 `null` 的过渡文档继续使用原 `WEB_MODE`；原开关也未设置时，旧
 `WEB_ENABLED=true` 使用 `native`、`false` 关闭。文档标准化、Provider 构造、工具目录及
@@ -115,13 +114,15 @@ Gemini 的 Google Search 与函数工具混用曾在 Cloud Code 代理上返回 
 每个主连接的 `search_mode` 可选 `external`、`bridge`、`native` 或在协议允许时选 `both`：
 
 - `external` 使用本地搜索后端；主 Profile 的 `search_connection` 优先选择该独立模型，
-  未指定时使用顶层后端及连接，可以是独立原生搜索模型，也可以是 Tavily。
+  也可通过 Profile 的 `search_backend` 选 `tavily` 或 `deepseek`，两种覆盖互斥。均未指定时才继承顶层后端及连接。
 - `bridge` 强制使用指定的独立原生搜索连接，主协议可为 Chat、Gemini、Anthropic 或 Responses。
   主 Profile 的 `search_connection` 优先于顶层选择；两处都未指定时，仅自身支持原生搜索的
   Profile 可沿用自身，普通 Chat 主连接必须明确选择搜索连接。
 - `native` 将搜索内联到当前模型请求，`both` 在协议允许时保留内联搜索和本地搜索函数。
-  `both` 的本地搜索也优先使用主 Profile 的 `search_connection`，`native` 不使用该本地连接。
+  `both` 的本地搜索也按 `external` 解析。`native` 不使用本地连接。
   内联须声明 `native_web_search` 能力。Claude 原生工具与本地 `web_search` 同名，不能同时声明。
+
+插件 SDK 直调不继承调用它的 Agent。主聊或插件会话至少一方继承全局本地搜索时，SDK 才使用该默认搜索。两者均未继承时仅支持直读。旧 Work 按恢复的模型链确定 Profile。
 
 独立搜索连接支持 Gemini GenerateContent、Anthropic Messages 与 Responses，不要求主模型
 切换协议。选择该连接即是明确的搜索配置，不要求为了独立搜索向主请求增加原生工具。
@@ -142,14 +143,14 @@ Chat / Responses 保留主协议，生成共用原密钥引用的独立 Messages
 `groundingMetadata.groundingChunks[].web`，Anthropic 中与 `server_tool_use` 关联的
 `web_search_tool_result`，以及 Responses 的 `web_search_call.action.sources` 和引用 annotations。
 正文 URL 或“已搜索”的陈述不生成来源。没有真实来源或搜索请求失败时直接返回错误，
-**独立模型搜索绝不退到 Tavily 搜索**；显式选择 Tavily 后端仍正常执行 Tavily 搜索。
+各后端均不在失败后隐式切换。
 `provider_summary` 作为上游模型总结，不冒充网页原文或逐来源摘录。
 
 搜索和网页读取分开。搜索只返回供应商已有的真实来源、内容和总结，不自动追加 HTTP 抓页或
-Tavily Extract，也不要求供应商返回 raw_content。`read_webpage` 明确读取选定的公开 URL，
+Tavily Extract 或 DeepSeek Fetch，也不要求供应商返回 raw_content。`read_webpage` 明确读取选定的公开 URL，
 可读取历史链接，无须先在本轮重新搜索；
 模型搜索及无搜索后端时的网页读取复用经过公共地址、DNS 与重定向检查的 HTTP 下载器，
-不按 Tavily key 自动选择提取后端。显式 Tavily 后端保留其搜索与提取，返回正文保持原来源，
+显式外部搜索后端则使用各自的提取接口。返回正文保持原来源，
 不因提取失败改变搜索供应商或推翻原搜索结果。插件 `WEB_SEARCH` 与 `WEB_READ` 继续分别授权。
 本机网页下载使用标准代理发现，按每跳原网站匹配 `NO_PROXY`，保持校验后的固定公网 IP、
 原 Host 与目标 TLS 名称；HTTPS 代理的 TLS 独立校验代理域名。网页沿已有 Web 超时，模型
@@ -159,13 +160,13 @@ Tavily Extract，也不要求供应商返回 raw_content。`read_webpage` 明确
 整理展示或保存 artifact，不为保有来源额外抓页。
 来源的 `snippet` 是上游摘录，`relevant_content` 只放取得的正文，二者皆无即引用链接；
 日期约束只标 `date_filter_unverified`，不算 `partial_failure`。字段与错误类别见
-[独立原生搜索](../deepseek-search-bridge.md)。本机 DNS 被 fake-ip 代理改写成
+[搜索和读页](../deepseek-search-bridge.md)。本机 DNS 被 fake-ip 代理改写成
 `198.18.0.0/15` 时，网页读取可经部署配置的 `WEB_DOH_URL` 取真实地址，再按同一公网校验固定连接。
 
-搜索请求沿搜索 Profile 的超时、输出预算与显式限额，沿原 Work 计入辅助请求预算；
-超时或未知付费结果不盲目重试。Tavily/网页请求的 `WEB_TIMEOUT_SECONDS` 默认 180 秒，
+模型搜索请求沿搜索 Profile 的超时、输出预算与显式限额，沿原 Work 计入辅助请求预算；
+超时或未知付费结果不盲目重试。Tavily、DeepSeek 独立接口和直读的 `WEB_TIMEOUT_SECONDS` 默认 180 秒，
 显式旧值继续生效。模型配置热保存同时切换独立搜索连接，已开始的 Runner 保持原固定连接
-至该轮结束。配置示例、协议边界和升级方法见[独立原生搜索](../deepseek-search-bridge.md)。
+至该轮结束。配置示例、协议边界和升级方法见[搜索和读页](../deepseek-search-bridge.md)。
 
 ## Chat 供应商预设
 
@@ -276,6 +277,8 @@ DeepSeek Responses 与其他协议保留各自的声明方式。
 
 **普通私聊。** 用户粘贴的明文按普通消息进入聊天模型、上下文和事件历史。Main 按本人请求决定是否调用管理工具，先查看 `model inventory` 中保存值、当前路由、主备和共用关系。接入新值时由 `model apply` 沿原委托及本工作已接收的本人补充取原件。只传事件引用、行和分隔，不在调用、回执或回复中重复值。已存密钥不提供明文读接口。
 
+私聊目录从 ModelTask、实际路由要求和独立连接定义投影可选用途、首备、共享引用与运行选择。自动绘图复用绘图执行器的当前选择，搜索与读页按调用方分别解析。保存回执以原操作记录变更前、保存后及当时加载的路由，列出本次指定密钥的目标。未显式配置的可选路由用空链表示。回放时不按今天的目录改写旧回执。
+
 **保存范围。** 新增指定预设或明确地址、协议和型号，移除协议已附带的请求路径，保留自定义根路径。自定义地址不复制其他连接的头和密钥。主用与备用分别提交。只新增不改变画图自动选择，旧档案仍按原顺序参与，显式画图路由优先。新增档案默认不声称工具或结构化能力。记忆按所选主档案的请求校验，function_tool 要求 tools，json_schema 要求 structured_output，text_json 两者都不要求。
 
 已存的记忆主档案缺少所选模式要求的能力时，保持原选择。模型目录用 `missing_capabilities` 按用途列出缺项。该记忆请求在派发前报错，聊天仍可启动，管理员可以修改无关配置或逐项修复。新配置和改用其他档案仍须满足实际请求要求。[旧向导升级说明](../install.md#升级)列出历史配置差异。
@@ -288,7 +291,7 @@ DeepSeek Responses 与其他协议保留各自的声明方式。
 | --- | --- |
 | `/ai secret provider <新配置名> <供应商> <模型ID> <密钥>` | 按供应商预设建新的 API Profile，与密钥一同保存。保留已有路由。 |
 | `/ai secret model <配置名> <密钥>` | 已建的 API Profile，包括画图、记忆整理和自省使用的配置。订阅沿用账户登录。 |
-| `/ai secret connection <embedding\|vision\|asr\|search> <密钥>` | 已建的独立连接。search 只更新 Tavily 密钥，保留联网模式和搜索后端。 |
+| `/ai secret connection <embedding\|vision\|asr\|search\|search.deepseek> <密钥>` | search 只更新 Tavily 密钥，search.deepseek 只更新 DeepSeek 独立密钥。保留联网模式和搜索后端。 |
 | `/ai secret semantic <连接名> <密钥>` | 已建的语义接话连接，保留当前选择。 |
 | `/ai secret embedding <基础地址> <模型名> <维度> <密钥>` | 一次新建 OpenAI 兼容的记忆向量连接和凭据。已有 `[embedding]` 时保留原连接，换密钥用 `/ai secret connection embedding`。 |
 
@@ -336,13 +339,14 @@ chat_agent = ["backup"]
   一次续期；请求被取消时，已换到的新令牌仍会保存。续期进入终态才标记为需要重新登录，网络故障不清除凭据。
 - [适配器](../../src/yuki/llm/chatgpt_plan.py)只在订阅路线上改请求：`stream=true`，不发 `max_output_tokens`，
   函数工具放进名为 `yuki` 的 namespace，`system` 项改为 `developer`，不用 `instructions`；
-  同一轮的消息顺序见[下文](#订阅路线的缓存顺序)。事件流整体收完再解析，
+  同一轮的消息顺序见[下文](#订阅路线的缓存顺序)。事件流整体收完，只遍历一次并检查终帧之后的错误。
+  托管搜索终帧的输出数组为空时按原次序使用完整的 `output_item.done` 项。
   没有终止事件就是结果未知，不重发、不切换。401 且本次拒绝没有报告正用量时，可在原账户内尝试续期一次。重发仍预留原 Work 的请求预算。总量、缓存、推理或其他用量分项有正数时不续期重发，也不切换备用。
 - 联网搜索默认 `bridge`，由订阅自己的连接另发一次搜索请求，结果作为 `web_search` 的回执留在本轮历史。
   不用 `native`：OpenAI 只让执行搜索的那次请求看到结果，回放时即使带上 `results` 模型也读不到。
   Yuki 用 `send` 发言后还有下一次请求，模型在那里只看到自己的话、看不到出处，会当成编造而道歉、
   重查、再改口。显式写 `native` 仍按配置执行。
-- 搜索后终止事件不列输出，以流里已完成的项为准；模型写进正文和工具参数的私有引用标记会去掉，
+- 模型写进正文和工具参数的私有引用标记会去掉，
   来源仍由 `citations` 提供。所有 OpenAI Responses 连接都这样处理。
 - 额度用完（`subscription_sharing_usage_limit_exceeded` 等）归为 `LLMQuotaExhaustedError`。它也可能在流里到达：
   还没有任何输出和用量时按未受理处理，可以切换；已有输出或用量就不切换，避免买两次。
@@ -607,7 +611,7 @@ HTTP 用量的 unknown_usage 还计入已有 unknown_usage_request_count>0 的�
 没有供应商账单或可靠的原生工具价格，费用显示为未知，不从 Token 用量推算为零。
 独立原生搜索另记一条 `model_invocations.task=web_search`，归入搜索连接与模型，
 记录上游返回的输入、输出、缓存 Token 和实际 HTTP 请求数；无可信 grounding 记失败，
-失败不会转为 Tavily 搜索；没有上游用量时保留未知。
+失败不会切换后端。没有上游用量时保留未知。外部 REST 只计原工具调用与实际 HTTP 尝试。
 
 缓存查证使用实际物理 HTTP 请求及上游返回的 usage，缺字段保留未知。
 删除旧应用层 cache-shape 代理哈希与常态 WireRequestObserver 全量哈希/链路缓存；

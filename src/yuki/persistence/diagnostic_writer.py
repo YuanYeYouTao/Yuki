@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Executable
 
+from yuki.persistence.commit_hints import notify_only
 from yuki.persistence.database import Database
 from yuki.persistence.sqlite_diagnostics import TimingSummary
 
@@ -45,11 +46,11 @@ class DiagnosticWrite:
 
     async def commit(self) -> bool:
         # Standalone diagnostics only affect the activity of their original conversation.
-        async with self.database.immediate_session(
-            notify=lambda: self.database.commit_hints.publish_activity(
-                self.activity_conversation_id
+        async with self.database.immediate_session() as session:
+            notify_only(
+                session,
+                lambda: self.database.commit_hints.publish_activity(self.activity_conversation_id),
             )
-        ) as session:
             accepted = await self.execute(session)
         return accepted
 

@@ -26,6 +26,7 @@ def model_secret_environment(settings: Settings | ModelRuntimeSettings) -> dict[
         "VISION_API_KEY": settings.vision_api_key,
         "ASR_API_KEY": settings.asr_api_key,
         "TAVILY_API_KEY": settings.tavily_api_key,
+        "DEEPSEEK_SEARCH_API_KEY": settings.deepseek_search_api_key,
     }
 
 

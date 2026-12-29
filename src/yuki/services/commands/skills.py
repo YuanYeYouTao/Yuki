@@ -28,7 +28,7 @@ from yuki.admin.operations.base import CommandExecutor
 from yuki.config import Settings
 from yuki.identity.authority import person_is_superuser
 from yuki.identity.person_identity import person_enabled_condition, same_person_id
-from yuki.model_runtime.connections import CONNECTION_MODELS, SearchConnection
+from yuki.model_runtime.connections import CONNECTION_KEYS
 from yuki.model_runtime.secrets import model_secret_environment, read_model_secrets
 from yuki.persistence.command_receipts import CommandSuccess
 from yuki.sandbox.command_secrets import CommandSecrets
@@ -135,14 +135,9 @@ class SkillCommands:
         values = set(model_secret_environment(settings).values())
         if catalog:
             aliases = {profile.api_key_env for profile in catalog.profiles.values()}
-            for name in CONNECTION_MODELS:
-                connection = getattr(catalog, name)
-                if connection:
-                    aliases.add(
-                        connection.tavily_api_key_env
-                        if isinstance(connection, SearchConnection)
-                        else connection.api_key_env
-                    )
+            for section, field in CONNECTION_KEYS.values():
+                if connection := getattr(catalog, section):
+                    aliases.add(getattr(connection, field))
             values.update(os.getenv(name, "") for name in aliases if name)
 
         def contains_secret() -> bool:

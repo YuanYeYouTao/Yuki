@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Iterator
 from dataclasses import replace
 from itertools import groupby
@@ -42,7 +41,6 @@ _SESSION = {"session-id": "yuki"}
 # as they are, so that line is found again; with a Work's blocks they fit the 21 places.
 _SEPARATE_LINES = 8
 _BEARER = "Bearer "
-_LINE = re.compile(r"\r\n|\n|\r")
 _TERMINAL = frozenset({"response.completed", "response.incomplete", "response.failed"})
 # What a refusal inside a stream means, as the same code does before one.
 _REFUSALS: dict[object, type[LLMError]] = {
@@ -56,7 +54,8 @@ _REFUSALS: dict[object, type[LLMError]] = {
 def _events(content: bytes) -> Iterator[dict[str, Any]]:
     """Decode a whole server-sent event body; an unfinished last event is dropped."""
     data: list[str] = []
-    for line in _LINE.split(content.decode("utf-8")):
+    lines = content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    for line in lines.split("\n"):
         if line.startswith("data:"):
             data.append(line[5:].removeprefix(" "))
         elif not line and data:
@@ -187,26 +186,45 @@ class ChatGPTPlanProvider(OpenAIResponsesProvider):
             ]
         return payload
 
-    def _check(self, response: httpx.Response) -> None:
-        """Classify a failure inside a stream like the same failure before it."""
-        super()._check(response)
-        try:
-            events = list(_events(response.content))
-        except ValueError as exc:
-            raise LLMInvalidResponseError("provider returned an invalid event stream") from exc
+    def _decode(self, response: httpx.Response) -> tuple[Any, LLMError | None]:
+        """Keep the first terminal body but check the entire stream before accepting it."""
+        if response.is_error:
+            return super()._decode(response)
         started = False
         failure: dict[str, Any] | None = None
-        ended = False
-        for event in events:
-            kind = event.get("type")
-            started = started or kind == "response.output_item.added"
-            ended = ended or kind in _TERMINAL
-            if kind == "response.failed":
-                failure = event["response"].get("error") or {}
-            elif kind == "error":
-                failure = event.get("error") or event
-        if failure is None and ended:
-            return
+        body: dict[str, Any] | None = None
+        items: list[dict[str, Any]] = []
+        try:
+            for event in _events(response.content):
+                kind = event["type"]
+                started = started or kind == "response.output_item.added" or kind.endswith(".delta")
+                if kind == "error":
+                    failure = event.get("error") or event
+                elif kind == "response.output_item.done":
+                    started = True
+                    items.append(event["item"])
+                elif kind in _TERMINAL:
+                    terminal = event["response"]
+                    if kind == "response.failed":
+                        # Refusals can omit output and still carry billable usage.
+                        failure = terminal.get("error") or {}
+                        started = started or bool(terminal.get("output"))
+                        body = body or terminal
+                    elif body is None:
+                        # A hosted search can leave the terminal output empty.
+                        started = True
+                        body = {**terminal, "output": terminal["output"] or items}
+                        items = []
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return body or {}, LLMInvalidResponseError("provider returned an invalid event stream")
+        if failure is None and body is not None:
+            return body, None
+        return body or {}, self._stream_error(response, failure, started)
+
+    @staticmethod
+    def _stream_error(
+        response: httpx.Response, failure: dict[str, Any] | None, started: bool
+    ) -> LLMError:
         details = provider_error_details(response, failure)
         category = _REFUSALS.get(details.get("code"))
         if category is None and details.get("type") == "invalid_request_error":
@@ -214,20 +232,8 @@ class ChatGPTPlanProvider(OpenAIResponsesProvider):
             category = LLMInvalidRequestError
         if started or category is None:
             # Output was produced, or the outcome is unknown: never bought twice.
-            raise LLMUnavailableError("provider stream did not complete", diagnostics=details)
-        raise category("provider refused the request in its stream", diagnostics=details)
-
-    def _decode(self, response: httpx.Response) -> Any:
-        if response.is_error:
-            return super()._decode(response)
-        items: list[dict[str, Any]] = []
-        for event in _events(response.content):
-            if event.get("type") == "response.output_item.done":
-                items.append(event["item"])
-            elif event.get("type") in _TERMINAL:
-                # After a hosted search the terminal event lists no output.
-                return {**event["response"], "output": event["response"]["output"] or items}
-        raise ValueError("stream has no terminal event")
+            return LLMUnavailableError("provider stream did not complete", diagnostics=details)
+        return category("provider refused the request in its stream", diagnostics=details)
 
     def _parse_models(self, payload: Any) -> list[ProviderModel]:
         """The plan catalog has its own shape; hidden entries are not offered."""

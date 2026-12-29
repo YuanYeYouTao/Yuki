@@ -429,12 +429,22 @@ class ModelOperations:
             if change is None:
                 return outcome("model_profiles", saved, status, operation)
             detail = {**change, "consumers": applied}
+            # A pending restart can leave the complete original chain in force.
+            # Freeze what ran at save time, including on later command replay.
+            catalog = self.files.catalog
+            for task, usage in detail.get("purposes", {}).items():
+                active = catalog.routes.get(ModelTask(task)) if catalog else None
+                usage["running"] = list(active.chain) if active else []
             if status == "applied":
                 detail.setdefault("effective", "已保存并加载，未验证业务请求")
             if status == "saved_pending_restart":
                 detail["effective"] = (
                     "语义连接已立即加载，其他模型设置待重启"
-                    if applied["semantic"] and command.payload.get("action") == "semantic"
+                    if applied["semantic"]
+                    and (
+                        command.payload.get("action") == "semantic"
+                        or any(key.startswith("semantic.") for key in change.get("key_targets", []))
+                    )
                     else "已保存，重启后生效"
                 )
             args = command.payload.get("args")

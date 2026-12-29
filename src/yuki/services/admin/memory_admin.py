@@ -809,12 +809,12 @@ class MemoryAdminService:
         )
 
     async def self_reflection_status(
-        self, actor: AdminActor, run_id: str | None
+        self, actor: AdminActor, run_id: str | None, *, page: int = 1
     ) -> dict[str, Any] | None:
         await self._require_superuser(actor)
         if self._self_reflection is None:
             raise RuntimeError("Self Reflection Worker 当前不可用")
-        return await self._self_reflection.control.get(run_id)
+        return await self._self_reflection.control.get(run_id, page=page)
 
     async def self_reflection_health(self, actor: AdminActor) -> dict[str, Any] | None:
         if self._self_reflection is None:

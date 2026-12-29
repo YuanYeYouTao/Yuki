@@ -508,15 +508,25 @@ def _page_embedding(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> No
 
 
 def _page_web(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:
-    del paths
     environment = draft.environment
-    ui.info("读网页由 Yuki 自己完成；搜索沿用主模型的密钥另发请求，也可以改用 Tavily。")
+    saved = (
+        tomllib.loads(paths.model_profiles.read_text()) if paths.model_profiles.is_file() else {}
+    )
+    connection = saved.get("search", {})
+    ui.info(
+        "模型搜索另发模型请求，网页由 Yuki 直读。外部接口可能按请求收费。"
+        "搜索词和要读的网址分别发给所选服务。已指定的模型搜索连接优先。"
+    )
     web_choices = [
         ("disabled", "关闭"),
         ("native", "模型搜索与网页读取（无需其他密钥）"),
-        ("tavily", "Tavily"),
+        ("tavily", "Tavily Search / Extract"),
+        ("deepseek", "DeepSeek 独立 Search / Fetch"),
     ]
-    current = environment.get("WEB_MODE", "").casefold()
+    current = connection.get("mode", environment.get("WEB_MODE", "")).casefold()
+    backend = saved.get("search_backend", environment.get("WEB_SEARCH_BACKEND"))
+    if current in ("native", "tavily") and backend in ("deepseek", "tavily"):
+        current = backend
     if current == "both":
         web_choices.append(("both", "保留模型与外部搜索"))
     if not current:
@@ -528,17 +538,22 @@ def _page_web(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:
     if current not in {item[0] for item in web_choices}:
         current = "disabled"
     web_mode = ui.choose("Web 搜索方式", tuple(web_choices), default=current)
-    environment["WEB_MODE"] = web_mode
+    environment["WEB_MODE"] = "native" if web_mode == "deepseek" else web_mode
     environment["WEB_ENABLED"] = _bool_text(web_mode != "disabled")
     if web_mode == "native":
         environment["WEB_SEARCH_BACKEND"] = "model"
-    if web_mode == "tavily":
-        environment["WEB_SEARCH_BACKEND"] = "tavily"
-        environment["TAVILY_API_KEY"] = _ask_required_secret(
-            ui,
-            "Tavily API Key",
-            environment.get("TAVILY_API_KEY", ""),
-        )
+    credentials = {
+        "tavily": ("TAVILY_API_KEY", "Tavily API Key"),
+        "deepseek": ("DEEPSEEK_SEARCH_API_KEY", "DeepSeek 独立搜索 API Key"),
+    }
+    if web_mode in credentials:
+        environment["WEB_SEARCH_BACKEND"] = web_mode
+        alias, label = credentials[web_mode]
+        selected = connection.get(f"{web_mode}_api_key_env")
+        if selected and selected != alias:
+            ui.info("沿用已保存的独立密钥引用。可在模型连接设置中更换。")
+        else:
+            environment[alias] = _ask_required_secret(ui, label, environment.get(alias, ""))
 
 
 def _page_vision(paths: SetupPaths, ui: TerminalUI, draft: _SetupDraft) -> None:
@@ -735,10 +750,23 @@ def _review_and_commit(  # noqa: C901, PLR0912
             raise SetupValidationError(
                 "现有部署缺少模型档案，请返回区块选择并选择 basic 或 flash"
             ) from exc
-        if "web" in sections and draft.environment.get("WEB_MODE") in {"native", "tavily"}:
-            # The model save completes the search configuration for the new web settings.
+        if "web" in sections:
             document_payload = tomllib.loads(profiles)
-            document_payload["search_backend"] = draft.environment["WEB_SEARCH_BACKEND"]
+            mode = draft.environment["WEB_MODE"]
+            if mode in {"native", "tavily"}:
+                backend = draft.environment["WEB_SEARCH_BACKEND"]
+                document_payload["search_backend"] = backend
+                if backend == "deepseek":
+                    search = document_payload.setdefault(
+                        "search", {"tavily_api_key_env": "TAVILY_API_KEY"}
+                    )
+                    if not search.get("deepseek_api_key_env"):
+                        search["deepseek_api_key_env"] = "DEEPSEEK_SEARCH_API_KEY"
+                elif backend == "tavily" and "search" in document_payload:
+                    if not document_payload["search"].get("tavily_api_key_env"):
+                        document_payload["search"]["tavily_api_key_env"] = "TAVILY_API_KEY"
+            if "mode" in document_payload.get("search", {}):
+                document_payload["search"]["mode"] = mode
             profiles = tomlkit.dumps(document_payload)
             write_model_profiles = True
     platforms = prepare_platforms(paths, draft.platforms)
@@ -993,8 +1021,8 @@ def _render_summary(
     if _as_bool(environment.get("MEMORY_EMBEDDING_ENABLED", "false")):
         ui.line(f"Embedding 模型：{environment.get('MEMORY_EMBEDDING_MODEL', '未配置')}")
         ui.line("Embedding API Key：已配置")
-    if environment.get("WEB_MODE", "disabled") == "tavily":
-        ui.line("Tavily API Key：已配置")
+    if environment.get("WEB_MODE", "disabled") != "disabled":
+        ui.line("联网搜索后端 " + environment.get("WEB_SEARCH_BACKEND", "model"))
     if _as_bool(environment.get("VISION_ENABLED", "false")):
         ui.line(f"Vision 模型：{environment.get('VISION_MODEL', '未配置')}")
         ui.line("Vision API Key：已配置")

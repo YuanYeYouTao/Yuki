@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
+from itertools import chain
 from typing import Any
 
 from yuki.agent_core import (
@@ -115,7 +116,7 @@ class TurnState:
     continuation_native_tools: tuple[NativeToolDefinition, ...] = ()
     provider_pause_replay: bool = False
     observed_event_ids: set[int] = field(default_factory=set)
-    public_tail: list[ChatMessage] = field(default_factory=list)
+    public_tail: dict[ChatMessage, None] = field(default_factory=dict)
     control: WorkControl | None = None
     boundary: ContextBoundary | None = None
     definitions: tuple[ChatTool, ...] = ()
@@ -189,13 +190,34 @@ class _PrimaryDispatch:
     prepared: bool = field(default=False, init=False)
     selected_boundary: ContextBoundary | None = field(default=None, init=False)
 
+    def _missing_renderings(self, boundary: ContextBoundary) -> set[ChatMessage]:
+        # Candidate renderings normally sit at the tail. Index only that batch,
+        # and stop once the frozen request accounts for all of it. Compaction
+        # can replace a candidate, or leave a different but equal instance.
+        missing = {message for _, message in boundary.fragments if message.response_item is None}
+        if self.business_inputs:
+            missing.update(item for item in boundary.current_inputs if item.response_item is None)
+        for item in chain(reversed(self.sequence.items), reversed(self.sequence.messages)):
+            if not missing:
+                break
+            if isinstance(item, ChatMessage) and item.response_item is None:
+                missing.discard(item)
+        return missing
+
     def __post_init__(self) -> None:
         # Capacity compaction may replace a candidate with a summary. Only a
         # rendering present in this frozen primary request can be published.
         if self.boundary is None:
             return
-        messages = (*self.sequence.messages, *self.sequence.items)
-        if not all(message in messages for _, message in self.boundary.fragments):
+        missing = self._missing_renderings(self.boundary)
+
+        def included(message: ChatMessage) -> bool:
+            if message.response_item is not None:
+                # Opaque provider payloads can contain dictionaries.
+                return message in self.sequence.messages or message in self.sequence.items
+            return message not in missing
+
+        if not all(included(message) for _, message in self.boundary.fragments):
             return
         inputs = self.boundary.ordinary_inputs
         if self.business_inputs:
@@ -204,7 +226,7 @@ class _PrimaryDispatch:
             inputs = tuple(
                 candidate
                 for candidate in inputs
-                if candidate.message is None or candidate.message in messages
+                if candidate.message is None or included(candidate.message)
             )
             if self.boundary.ordinary_inputs and not inputs:
                 return
@@ -613,8 +635,8 @@ class TurnExecution:
             if self.state.boundary is not None:
                 for _, message in self.state.boundary.fragments:
                     self.state.transcript.append(message)
-                    if message not in self.state.public_tail:
-                        self.state.public_tail.append(message)
+                    # Public renderings contain no provider-owned opaque state.
+                    self.state.public_tail[message] = None
                 for message in self.state.boundary.current_inputs:
                     self.state.transcript.append(message)
 
@@ -1748,7 +1770,8 @@ class TurnExecution:
                 "call_id": call.id,
                 "name": call.function.name,
                 "arguments": call.function.arguments,
-                "output": result,
+                # Host-selected pixels belong only to the separate media observation.
+                "output": str(result),
                 "executed": observed_execution(fact, reused=reused),
             }
             if self.state.control is not None and self.state.control.session is not None:

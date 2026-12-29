@@ -2350,11 +2350,12 @@ class WorkControl:
         from yuki.runtime.other_works import HEADING, other_works
         from yuki.runtime.work_queries import WorkQueries
 
-        if others := await other_works(self):
-            state[HEADING] = others
-        if active is None:
-            queries = WorkQueries(self.repository)
-            state.update(await queries.recent(self.lease, self.source))
+        async with self.repository.database.read_session() as reader:
+            if others := await other_works(self, session=reader):
+                state[HEADING] = others
+            if active is None:
+                queries = WorkQueries(self.repository)
+                state.update(await queries.recent(reader, self.lease, self.source))
         return state
 
     async def settle(self, *, pending_inputs: bool) -> None:

@@ -109,10 +109,12 @@ class InvocationService:
         journal = session.journal
         # The original Host operation identity.
         key = identity.operation_id
-        if control.current is not None:
-            if identity.owner_execution_id != control.current["id"]:
-                raise WorkConflict("invocation_owner_conflict")
-            await control.repository.validate_invocation(key, invocation.durable_metadata())
+        if control.current is None:
+            return await execute()
+        owner = control.current["id"]
+        if identity.owner_execution_id != owner:
+            raise WorkConflict("invocation_owner_conflict")
+        metadata = invocation.durable_metadata()
 
         def refuse(error_code: str, detail: str) -> str:
             outcome = ToolExecutionResult(
@@ -129,16 +131,12 @@ class InvocationService:
                 capture.outcome = outcome
             return json.dumps(outcome.model_payload(), ensure_ascii=False)
 
-        if call.function.name == "send" and control.current is not None:
-            original_intent = await control.repository.undispatched_intent(
-                control.current["id"], key
-            )
-            if not original_intent and await journal.effect_state(key) is not None:
+        if call.function.name == "send":
+            # An existing delivery can be read even after its Work has ended.
+            if await control.repository.invocation_state(owner, key, metadata) == "recorded":
                 if not await control.repository.valid(control.lease):
                     raise WorkConflict("work_activation_obsolete")
                 return await journal.effect_result(key)
-        if control.current is None:
-            return await execute()
         if not allow_pending:
             await control.validate()
         if not await control.repository.prepare_effect(
@@ -146,7 +144,7 @@ class InvocationService:
             control.current["id"],
             key,
             "tool",
-            invocation=invocation.durable_metadata(),
+            invocation=metadata,
             outcome={
                 "tool": call.function.name,
                 "side_effecting": side_effecting,
@@ -165,10 +163,9 @@ class InvocationService:
                 ),
             },
         ):
-            await control.repository.validate_invocation(key, invocation.durable_metadata())
-            # The exact original T1 intent may continue to T2. Dispatched,
-            # settled and legacy calls only return their original receipt.
-            if not (await control.repository.undispatched_intent(control.current["id"], key)):
+            # T1 inserts only on an absent key. On conflict, validate the actual
+            # winner, including a send that raced the earlier delivery check.
+            if await control.repository.invocation_state(owner, key, metadata) != "undispatched":
                 return await journal.effect_result(key)
         charged = call.function.name not in WORK_CONTROL_NAMES and counts_toward_business_limit(
             call.function.name

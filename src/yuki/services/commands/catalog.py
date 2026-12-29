@@ -112,6 +112,12 @@ MODEL = Family(
         Command(
             "inventory",
             "私聊查看已存和运行中的模型、用途、主备、连接和本人输入编号",
+            details=(
+                "purposes 列主备与能力，shared_keys 列共享引用，running 列当前选择。"
+                "核对自动画图、看图、主聊与插件的搜索、读页和独立连接。"
+                "共享配置换密钥影响所有引用方，有排除项时另建配置。保留关闭的功能。"
+                "配置保存、加载、试连和实际使用分别核对。"
+            ),
             private=True,
             message_only=True,
         ),
@@ -120,14 +126,13 @@ MODEL = Family(
             "按本人私聊指定的目的地新增模型、换密钥、修改指定用途",
             "<JSON>",
             '{"profiles":{"night":{"base_url":"https://example.org/api/v3/responses","protocol":"responses","model":"example","key":{"line":2},"structured_output_mode":"text_json"}},"routes":{"memory_dream":"night"}}',
-            "先查 model inventory。profiles 以配置名为键，"
-            "新增需明确 protocol、model 与 base_url 或 preset，"
-            "只声明已知 capabilities。已有配置可单换 key。key 只引用本人原文，event 默认原委托，"
-            "可指定本工作补充事件号，line 从 1 开始，after 和 before 可选取行内两侧的原文。"
-            "地址在补充时用 destination_event。connections 以独立连接名为键。"
-            "routes 只改指定主用，fallbacks 指定完整备用数组，互不清空。"
-            "聊天切换仍用 use 和 fallback。"
-            "不试连，不传密钥原值。缺信息时问本人并在原工作等补充。",
+            "先查 model inventory，带 revision。共享档案有排除项时另建。"
+            "profiles 按名新增，需 protocol、model、base_url 或 preset，只报已知 capabilities。"
+            "已有档案可单换 key。只引用本人原文，event 默认原委托，可填本工作补充事件号。"
+            "line 从 1 起，after 和 before 取行内片段。补充地址用 destination_event。"
+            "connections 按名选，search 对应 Tavily，search.deepseek 对应 DeepSeek。"
+            "routes 改主用，fallbacks 填完整备用数组，互不清空。主聊用 use 和 fallback。"
+            "不试连。缺项在原工作等本人补充。",
             example_message=(
                 "https://example.org/api/v3/responses\n<example-key>\n"
                 "请新增 night，型号 example，使用 Responses 和 text_json，只切换记忆做梦。"
@@ -168,9 +173,11 @@ MODEL = Family(
             "[show|mode|backend|default|profile] [参数…]",
             "profile main auto native",
             "mode 选 disabled、native、tavily、both 或 auto。"
-            "backend 选 model、tavily 或 auto。"
+            "backend 选 model、tavily、deepseek 或 auto。"
             "default 指定配置或 auto。"
-            "profile <配置名> <搜索配置名|auto> [bridge|native|both|external|auto]。",
+            "profile <配置名> <搜索配置名|auto> [bridge|native|both|external|auto] "
+            "[deepseek|tavily]。"
+            "仅改指定配置可用 profile main auto external deepseek。",
             changes=True,
         ),
         Command(
@@ -693,11 +700,16 @@ MEMORY = Family(
         Command("embedding purge-old", "清理旧向量", changes=True, message_only=True),
         Command("maintenance status", "维护是否在运行", who="everyone"),
         Command("maintenance run", "立即维护一次", changes=True, message_only=True),
-        Command("self-reflection status", "上次结果", "[运行编号] [页码]", ""),
+        Command(
+            "self-reflection status",
+            "查周期和原批次进度，默认最近一次人工周期",
+            "[周期编号] [页码]",
+            "",
+        ),
         Command("self-reflection run", "立即整理一次，会产生费用", changes=True, message_only=True),
         Command(
             "self-reflection retry",
-            "重试失败的批次",
+            "让失败批次恢复等待",
             "<批次>",
             "12",
             changes=True,

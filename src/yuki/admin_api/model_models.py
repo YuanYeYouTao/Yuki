@@ -26,6 +26,7 @@ from yuki.model_runtime.models import (
     StructuredOutputMode,
 )
 from yuki.model_runtime.provider_presets import EmbeddingDefaults, SpeechDefaults
+from yuki.web.models import ExternalSearchBackend, SearchBackend
 
 
 @with_config(ConfigDict(extra="forbid"))
@@ -57,6 +58,7 @@ class ModelProfileDocument(TypedDict, total=False):
     reasoning_effort_env: str
     structured_output_mode: StructuredOutputMode
     search_mode: ModelSearchMode | None
+    search_backend: ExternalSearchBackend | None
     search_connection: str | None
     capabilities: list[ModelCapability]
     wire_options: ChatWireOptions | None
@@ -86,7 +88,7 @@ class ModelDocument(BaseModel):
     # Ordered fallback profiles per task; returned so a Desktop save keeps them.
     fallbacks: dict[str, list[str]] = Field(default_factory=dict)
     oauth_accounts: dict[str, OAuthAccount] = Field(default_factory=dict)
-    search_backend: Literal["model", "tavily"] | None = None
+    search_backend: SearchBackend | None = None
     search_connection: str | None = None
     semantic_observation: SemanticObservation | None = None
     embedding: EmbeddingConnection | None = None
@@ -138,7 +140,7 @@ class _ModelBundleMetadata(BaseModel):
 class ValidModelBundle(_ModelBundleMetadata):
     valid: Literal[True]
     document: ModelDocument
-    search_backend: Literal["model", "tavily"]
+    search_backend: SearchBackend
     profile_schema: dict[str, JsonValue]
     tasks: list[ModelTask]
     # Purposes that work without a route of their own; a route only overrides the default.

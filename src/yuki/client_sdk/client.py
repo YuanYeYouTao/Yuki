@@ -32,6 +32,19 @@ def _facts(path: Path) -> tuple[str, int]:
     return digest.hexdigest(), size
 
 
+def _work_links(home: dict[str, Any]) -> dict[int, dict[str, tuple[int, str | None]]]:
+    """Index only invalidations. The authorized event page owns actual associations."""
+    links: dict[int, dict[str, tuple[int, str | None]]] = {}
+    for work in home.get("works", ()):
+        trigger = work.get("trigger_event_id")
+        events = [item["event_id"] for item in work.get("results", ())]
+        if trigger is not None:
+            events.append(trigger)
+        for event in events:
+            links.setdefault(event, {})[work["work_id"]] = work["revision"], work.get("admission")
+    return links
+
+
 class PersonalClient:
     def __init__(
         self,
@@ -390,6 +403,8 @@ class PersonalClient:
             if self.snapshot
             else {}
         )
+        old_links, links = _work_links(self.snapshot), _work_links(home)
+        links_changed = old_links != links
         collected = {}
         for entry in (home["main"], *home["entries"]):
             identity = entry["conversation_id"]
@@ -398,7 +413,13 @@ class PersonalClient:
                 original[key] == entry[key]
                 for key in ("binding_id", "status", "generation", "revision")
             )
-            rows = list(self.events.get(identity, ())) if unchanged else []
+            cached = self.events.get(identity, ())
+            if unchanged and links_changed:
+                unchanged = all(
+                    old_links.get(event["event_id"]) == links.get(event["event_id"])
+                    for event in cached
+                )
+            rows = list(cached) if unchanged else []
             if (
                 unchanged
                 and original is not None
@@ -447,7 +468,10 @@ class PersonalClient:
         async with aclosing(self._hints(reconnect_delay)) as hints:
             async for event, data in hints:
                 if event_id is None:
-                    if event in {"sync", "conversation", "work", "activity"}:
+                    if event in {"sync", "conversation", "work", "activity"} or (
+                        event == "refresh" and not data.get("areas")
+                    ):
+                        # Ended or child works can change outside the active roots.
                         yield await self.refresh()
                 elif (
                     event == "sync"

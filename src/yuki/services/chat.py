@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.admin.config_service import RuntimeConfigService
-from yuki.admin.models import RuntimeConfigSnapshot, WorkStorageRuntimeConfig
+from yuki.admin.models import RuntimeConfigSnapshot
 from yuki.capabilities import (
     CapabilityTrustSource,
     InProcessToolProvider,
@@ -284,14 +284,10 @@ class ChatService:
         self.main_contract = MainAgentContract(self, short_state)
         from yuki.runtime.work_control import WorkDeployment
 
-        async def work_storage() -> WorkStorageRuntimeConfig:
-            # Physical capacity has one owner: the deployment, never a chat scope.
-            return (await runtime_config.snapshot()).work_storage
-
         self.work_deployment = WorkDeployment(
             external_agents=tools.external_agent_service,
             subagents_enabled=settings.subagents_enabled,
-            storage_policy=work_storage,
+            storage_policy=runtime_config.work_storage_policy,
         )
         runner = AgentRunner(models, concurrency, main_contract=self.main_contract)
         from yuki.runtime.activation_bindings import ActiveWorkBindings

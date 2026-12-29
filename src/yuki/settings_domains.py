@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from yuki.domain.audio import ASRProtocol
 from yuki.domain.messages import ReasoningEffort
-from yuki.web.models import WebMode
+from yuki.web.models import SearchBackend, WebMode
 
 _PLUGIN_ID = re.compile(r"^[a-z0-9](?:[a-z0-9.-]{0,126}[a-z0-9])?$")
 _COMMAND_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
@@ -75,6 +75,7 @@ class ModelRuntimeSettings(DomainSettings):
     vision_api_key: str = Field(default="", repr=False)
     asr_api_key: str = Field(default="", repr=False)
     tavily_api_key: str = Field(default="", repr=False)
+    deepseek_search_api_key: str = Field(default="", repr=False)
     execution_trace_retention_days: int = Field(default=14, ge=1, le=365)
     execution_trace_max_payload_bytes: int = Field(
         default=16 * 1024 * 1024, ge=1024, le=64 * 1024 * 1024
@@ -215,7 +216,8 @@ class WebSettings(DomainSettings):
     web_enabled: bool
     web_mode: WebMode | None = None
     tavily_api_key: str
-    web_search_backend: Literal["tavily", "model", "deepseek_anthropic"] = "model"
+    deepseek_search_api_key: str = Field(default="", repr=False)
+    web_search_backend: Literal[SearchBackend, "deepseek_anthropic"] = "model"
     web_search_bridge_state_path: Path = Path("data/web-search-bridge.sqlite3")
     web_search_depth: str
     web_search_max_results: int = Field(gt=0)

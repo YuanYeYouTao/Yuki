@@ -35,6 +35,7 @@ from yuki.client_api.work_projection import (
     step_position,
     steps_token,
     wait_view,
+    wait_views,
 )
 from yuki.conversation.canonical_db_models import (
     CanonicalConversationModel,
@@ -64,7 +65,7 @@ from yuki.runtime.work_recovery_schema import deliveries
 from yuki.runtime.work_reply_receipts import temporary_answers
 from yuki.runtime.work_repository import TERMINAL, WorkLease, WorkRepository, encode_json
 from yuki.runtime.work_schema_v1 import effects, inputs, work
-from yuki.runtime.work_source import parse_work_source
+from yuki.runtime.work_source import WorkSource, parse_work_source
 from yuki.social.db_models import SocialOperationModel
 
 if TYPE_CHECKING:
@@ -296,12 +297,10 @@ class ClientWorks:
                     result[event_id]["work_card_revisions"][work_id] = revision
         return result
 
-    async def public_many(
-        self, session: AsyncSession, rows: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
-        if not rows:
-            return []
-        ids = tuple(row["id"] for row in rows)
+    @staticmethod
+    async def _origins(
+        session: AsyncSession, rows: list[dict[str, Any]]
+    ) -> tuple[dict[str, dict[str, Any]], dict[str, WorkSource]]:
         sources = {row["id"]: parse_work_source(row["source_json"]) for row in rows}
         conversations = {
             row.id: row
@@ -353,6 +352,34 @@ class ClientWorks:
                 )
             )
         }
+        origins = {}
+        for row in rows:
+            conversation = conversations[row["conversation_id"]]
+            source = sources[row["id"]]
+            presence = presences.get(source.presence_id) if source.presence_id else None
+            binding: IdentityBindingModel | SpaceBindingModel | None = (
+                bindings.get(conversation.identity_binding_id)
+                if conversation.identity_binding_id
+                else None
+            )
+            if conversation.kind == "space":
+                binding = space_bindings.get(conversation.space_binding_id)
+            origins[row["id"]] = {
+                "conversation_id": conversation.id,
+                "kind": conversation.kind,
+                "binding_id": binding.id if binding else None,
+                "platform": presence.platform
+                if presence
+                else binding.platform
+                if binding
+                else None,
+                "display_name": binding.display_name if binding else "",
+                "space_id": conversation.space_id,
+            }
+        return origins, sources
+
+    @staticmethod
+    async def _roots(session: AsyncSession, ids: tuple[str, ...]) -> dict[str, str]:
         lineage = (
             select(work.c.id.label("origin"), work.c.id, work.c.parent_work_id)
             .where(work.c.id.in_(_values(ids)))
@@ -364,7 +391,7 @@ class ClientWorks:
                 parent, parent.c.id == lineage.c.parent_work_id
             )
         )
-        roots = {
+        return {
             str(row[0]): str(row[1])
             for row in (
                 await session.execute(
@@ -372,6 +399,131 @@ class ClientWorks:
                 )
             ).all()
         }
+
+    @staticmethod
+    async def _results(
+        session: AsyncSession, ids: tuple[str, ...]
+    ) -> dict[str, dict[int, dict[str, Any]]]:
+        domain = func.json_extract(
+            effects.c.receipt_json, literal_column("'$.invocation.original_domain_ref'")
+        )
+        links = union(
+            select(deliveries.c.work_id, deliveries.c.id.label("operation_id")).where(
+                deliveries.c.work_id.in_(_values(ids))
+            ),
+            select(effects.c.work_id, func.substr(domain, 8).label("operation_id")).where(
+                effects.c.work_id.in_(_values(ids)), domain.like("social:%")
+            ),
+        ).subquery("client_work_social")
+        result_rows = (
+            await session.execute(
+                select(
+                    links.c.work_id,
+                    ChatEventModel.id,
+                    ChatEventModel.canonical_conversation_id,
+                    ChatEventModel.content,
+                    ChatEventModel.segments_json,
+                )
+                .select_from(links)
+                .join(SocialOperationModel, SocialOperationModel.id == links.c.operation_id)
+                .join(ChatEventModel, ChatEventModel.id == SocialOperationModel.event_id)
+                .where(
+                    SocialOperationModel.status == "succeeded",
+                    ChatEventModel.direction == "outbound",
+                    ChatEventModel.author_kind == "yuki",
+                    ChatEventModel.suppression_status == "keeper",
+                )
+                .order_by(ChatEventModel.id)
+            )
+        ).all()
+        results: dict[str, dict[int, dict[str, Any]]] = {}
+        answers = await temporary_answers(session, ids)
+        for event in result_rows:
+            if event.id in answers:
+                continue
+            results.setdefault(event.work_id, {})[event.id] = {
+                "event_id": event.id,
+                "conversation_id": event.canonical_conversation_id,
+                "text": event.content,
+                "artifacts": [
+                    part["data"]
+                    for part in json.loads(event.segments_json)
+                    if isinstance(part.get("data"), dict) and part["data"].get("artifact_id")
+                ],
+            }
+        return results
+
+    async def event_cards(
+        self, session: AsyncSession, linked: dict[int, _EventWorks]
+    ) -> dict[str, dict[str, Any]]:
+        """Only the already authorized, displayed works on this page, in its read snapshot."""
+        ids = tuple(
+            dict.fromkeys(key for item in linked.values() for key in item["work_card_revisions"])
+        )
+        if not ids:
+            return {}
+        rows = [
+            dict(row)
+            for row in (
+                await session.execute(
+                    select(
+                        work.c.id,
+                        work.c.conversation_id,
+                        work.c.state,
+                        work.c.revision,
+                        work.c.goal,
+                        work.c.updated,
+                        work.c.source_json,
+                    ).where(work.c.id.in_(_values(ids)))
+                )
+            ).mappings()
+        ]
+        origins, _ = await self._origins(session, rows)
+        roots = await self._roots(session, ids)
+        results = await self._results(session, ids)
+        titles = await request_texts(session, [row["id"] for row in rows if not row["goal"]])
+        delegations = await Delegations(self.database).cards(session, ids)
+        waiting = await wait_views(session, ids, self.computer.run_kind if self.computer else None)
+        cards = {}
+        for row in rows:
+            identity = row["id"]
+            delivered = results.get(identity, {})
+            cards[identity] = {
+                "work_id": identity,
+                "root_id": roots[identity],
+                "state": row["state"],
+                "revision": row["revision"],
+                "goal": shown_goal(row["goal"], titles.get(identity))["goal"],
+                "updated_at": row["updated"],
+                "source": origins[identity],
+                "wait": waiting.get(identity),
+                "delegation_state": delegations.get(identity, {}).get("state"),
+                "question": next(reversed(delivered.values()))["text"]
+                if row["state"] == "waiting_user" and delivered
+                else None,
+                "artifacts": [
+                    {
+                        key: item[key]
+                        for key in ("artifact_id", "version", "filename", "name")
+                        if key in item
+                    }
+                    for result in delivered.values()
+                    for item in result["artifacts"]
+                    if item.get("version")
+                ],
+            }
+        return cards
+
+    async def public_many(
+        self, session: AsyncSession, rows: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        if not rows:
+            return []
+        ids = tuple(row["id"] for row in rows)
+        origins, sources = await self._origins(session, rows)
+        roots = await self._roots(session, ids)
+        results = await self._results(session, ids)
+        titles = await request_texts(session, ids, characters=240)
         from yuki.runtime.work_moves import move_view, moves
 
         location_rows = (
@@ -417,47 +569,6 @@ class ClientWorks:
                 )
             ).all()
         }
-        domain = func.json_extract(
-            effects.c.receipt_json, literal_column("'$.invocation.original_domain_ref'")
-        )
-        links = union(
-            select(deliveries.c.work_id, deliveries.c.id.label("operation_id")).where(
-                deliveries.c.work_id.in_(_values(ids))
-            ),
-            select(effects.c.work_id, func.substr(domain, 8).label("operation_id")).where(
-                effects.c.work_id.in_(_values(ids)), domain.like("social:%")
-            ),
-        ).subquery("client_work_social")
-        result_rows = (
-            await session.execute(
-                select(links.c.work_id, ChatEventModel)
-                .join(SocialOperationModel, SocialOperationModel.id == links.c.operation_id)
-                .join(ChatEventModel, ChatEventModel.id == SocialOperationModel.event_id)
-                .where(
-                    SocialOperationModel.status == "succeeded",
-                    ChatEventModel.direction == "outbound",
-                    ChatEventModel.author_kind == "yuki",
-                    ChatEventModel.suppression_status == "keeper",
-                )
-                .order_by(ChatEventModel.id)
-            )
-        ).all()
-        results: dict[str, dict[int, dict[str, Any]]] = {}
-        titles = await request_texts(session, ids, characters=240)
-        answers = await temporary_answers(session, ids)
-        for work_id, event in result_rows:
-            if event.id in answers:
-                continue
-            results.setdefault(work_id, {})[event.id] = {
-                "event_id": event.id,
-                "conversation_id": event.canonical_conversation_id,
-                "text": event.content,
-                "artifacts": [
-                    part["data"]
-                    for part in json.loads(event.segments_json)
-                    if isinstance(part.get("data"), dict) and part["data"].get("artifact_id")
-                ],
-            }
         step_counts = {
             row[0]: (row[1], f"{row[1]}:{row[2]}")
             for row in await session.execute(
@@ -469,28 +580,8 @@ class ClientWorks:
         cards = await Delegations(self.database).cards(session, ids)
         projections = []
         for row in rows:
-            conversation = conversations[row["conversation_id"]]
+            origin = origins[row["id"]]
             source = sources[row["id"]]
-            presence = presences.get(source.presence_id) if source.presence_id else None
-            binding: IdentityBindingModel | SpaceBindingModel | None = (
-                bindings.get(conversation.identity_binding_id)
-                if conversation.identity_binding_id
-                else None
-            )
-            if conversation.kind == "space":
-                binding = space_bindings.get(conversation.space_binding_id)
-            origin = {
-                "conversation_id": conversation.id,
-                "kind": conversation.kind,
-                "binding_id": binding.id if binding else None,
-                "platform": presence.platform
-                if presence
-                else binding.platform
-                if binding
-                else None,
-                "display_name": binding.display_name if binding else "",
-                "space_id": conversation.space_id,
-            }
             root = roots[row["id"]]
             budget = root_budgets.get(root)
             delivered = list(results.get(row["id"], {}).values())

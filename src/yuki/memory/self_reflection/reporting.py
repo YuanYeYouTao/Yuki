@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
+from yuki.memory.self_reflection.control import BATCHES_PER_PAGE, progress_page
 from yuki.persistence.database import Database
 from yuki.persistence.models import (
     ChatEventModel,
@@ -32,7 +33,8 @@ def format_report(cycle: dict[str, Any], *, page: int = 1) -> str:
         f"结束 {cycle.get('completed_at') or '尚未结束'}",
         f"可执行积压 {a.get('events', 0)} -> {b.get('events', 0)} 事件；"
         f"{a.get('conversations', 0)} -> {b.get('conversations', 0)} 会话。",
-        f"今日模型请求 {calls}/{limit}，剩余 {max(0, limit - calls)}（修复和传输重试也计费）。",
+        f"周期记录的当日模型请求 {calls}/{limit}，剩余 {max(0, limit - calls)}"
+        "（修复和传输重试也计费）。",
     ]
     if "duration_seconds" in cycle:
         lines.append(f"耗时 {cycle['duration_seconds']:.1f} 秒。")
@@ -49,23 +51,63 @@ def format_report(cycle: dict[str, Any], *, page: int = 1) -> str:
     for key in ("waiting_retry", "isolated", "recent_not_due", "processing"):
         entry = after.get(key, {})
         lines.append(f"{key}: {entry.get('events', 0)} 事件/{entry.get('conversations', 0)} 会话")
-    failures = cycle.get("failures", [])
-    for row in failures[(page - 1) * 5 : page * 5]:
-        lines.append(
-            f"批次 {row['id']}，事件 {row['first_event_id']}–{row['last_event_id']}："
-            f"{row['error']}；"
-            f"检查点未推进；"
-            f"{row['retry_state']}；"
-            f"下次 {row['next_attempt_at']}。"
+    total = len(cycle.get("failures", [])) + len(cycle.get("deferred", []))
+    visible = progress_page(cycle, page)
+    if total and not visible:
+        lines.append("本页没有失败或延后项。")
+    if "checked_at" in cycle:
+        schedule = (
+            f"当前配置时段 {cycle['schedule_hours']} 点（{cycle['timezone']}）"
+            if cycle["enabled"]
+            else "当前已停用自省"
         )
-    if failures:
         lines.append(
-            f"失败项第 {page}/{(len(failures) + 4) // 5} 页；"
-            f"/ai memory self-reflection status {cycle['id']} <页码>"
+            f"查询于 {cycle['checked_at']}。{schedule}。实际领取还取决于选流、前台和预算。"
         )
+    for label, row in visible:
+        lines.extend(_progress_lines(cycle, label, row))
+    command = f"/ai admin memory self-reflection status {cycle['id']}"
+    if total:
+        pages = (total + BATCHES_PER_PAGE - 1) // BATCHES_PER_PAGE
+        lines.append(f"失败和延后项第 {page}/{pages} 页。{command} <页码>")
     else:
-        lines.append(f"/ai memory self-reflection status {cycle['id']}")
+        lines.append(command)
     return "\n".join(lines)
+
+
+def _progress_lines(cycle: dict[str, Any], label: str, row: dict[str, Any]) -> list[str]:
+    lines: list[str] = []
+    source = (
+        f"回执 {row['first_receipt_id']}–{row['last_receipt_id']}"
+        if row.get("source_kind") == "initiative_tools"
+        else f"事件 {row['first_event_id']}–{row['last_event_id']}"
+    )
+    lines.append(f"批次 {row['id']}，{source}，当期{label} {row['error']}，当时检查点未推进。")
+    if "checked_at" in cycle:
+        current = cycle["current_runs"].get(str(row["id"]))
+        if current is None:
+            lines.append("当前状态未知。")
+            return lines
+        lines.append(
+            f"最近领取 {current['started_at']}，周期 {current['cycle_id'] or '未知'}，"
+            f"状态 {current['status']}，结束 {current['completed_at'] or '尚未结束'}。"
+        )
+        if current["status"] != "failed":
+            return lines
+        lines.append(f"当前未完成原因 {current['error'] or '未知'}。")
+    else:
+        current = row
+    lines.append(f"重试状态 {current['retry_state'] or '未知'}。")
+    earliest = current.get("next_attempt_at")
+    if earliest and current["retry_state"] == "waiting":
+        timing = ""
+        if "checked_at" in cycle:
+            reached = datetime.fromisoformat(earliest) <= datetime.fromisoformat(
+                cycle["checked_at"]
+            )
+            timing = "（时间条件已到）" if reached else "（尚未到）"
+        lines.append(f"最早可重试 {earliest}{timing}，实际领取时间待定。")
+    return lines
 
 
 async def deliver_report(social: SocialService, cycle: dict[str, Any]) -> dict[str, Any]:

@@ -97,6 +97,10 @@ flowchart LR
 `budget_admitted=false` 表示免扣费而非未执行。根预算累计并在每次调用的 T2 执行，
 不存在固定次数的执行限制。
 
+每个调用先核对执行所有者。T1 按原操作键准备意图，冲突时读取已提交意图并核对调用指纹。
+只有同一未派发意图可以继续到 T2。已派发或已结算的调用沿原回执读取。发送在核验新效果前
+先查已有投递，保留原 Work 结束后持有效租约读取投递结果的路径。
+
 Social 在父操作首次持久准备时，把 `social:<operation_id>` 与原 effect 的
 `invocation.original_domain_ref` 原子关联；分片、文件与附言保留各自确定性身份。
 实际 claim 再核对原 Work 的 lease、generation、状态与现行来源/目标/路由权限。

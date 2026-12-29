@@ -239,6 +239,7 @@ class ClientViews:
                 session, principal.person_id, (row.id for row in selected)
             )
             return {
+                "work_cards": await self.works.event_cards(session, linked),
                 "items": [
                     {
                         **fact,
@@ -346,6 +347,7 @@ class ClientViews:
                 )
             }
             result: dict[str, Any] = {
+                "person_id": principal.person_id,
                 "conversations": entries,
                 "works": [
                     {
@@ -399,6 +401,7 @@ class ClientViews:
                 if fresh or shared.generation != generation:
                     shared.value = await self.sync(principal)
                     shared.generation = generation
+                hints.follow_people(queue, {shared.value["person_id"], principal.source_person_id})
                 conversations = {item["conversation_id"] for item in shared.value["activity"]}
                 if conversations != watched:
                     # A first activity may have landed while discovering a new entry.
@@ -434,16 +437,24 @@ class ClientViews:
                         return
                 changed = sorted(areas)
                 areas.clear()
+                refresh = hints.take_refresh(queue)
                 current = await snapshot()
                 if changed:
                     yield frame("receipts", {"areas": changed})
-                if current == previous:
-                    # Management data can change outside this small snapshot.
+                unchanged = current == previous
+                if None in refresh and unchanged:
+                    # Unscoped writes can also affect management and historical works.
                     yield frame("refresh", {})
+                elif unchanged or "me" in refresh:
+                    # Old clients use refresh for the catalog. Modern clients already
+                    # received the directory scopes above, including mixed batches.
+                    if specific := sorted(area for area in refresh if area is not None):
+                        yield frame("refresh", {"areas": specific})
                 if current.get("computer_revision") != previous.get("computer_revision"):
                     yield frame("computer", {"revision": current["computer_revision"]})
                 if current.get("character") != previous.get("character"):
                     yield frame("character", current["character"])
+                replace = current["person_id"] != previous["person_id"]
                 for category, key, event_kind in (
                     ("conversations", "conversation_id", "conversation"),
                     ("works", "work_id", "work"),
@@ -454,7 +465,18 @@ class ClientViews:
                         if item != old.get(item[key]):
                             yield frame(event_kind, item)
                     if old.keys() - {item[key] for item in current[category]}:
-                        yield frame("sync", current)
+                        replace = True
+                if replace:
+                    yield frame("sync", {**current, "replacement": True})
+                elif (
+                    None in refresh
+                    and not unchanged
+                    and current["activity"] != previous["activity"]
+                    and current["works"] == previous["works"]
+                    and current["conversations"] == previous["conversations"]
+                ):
+                    # An activity change cannot account for a concurrent unscoped commit.
+                    yield frame("refresh", {})
                 previous = current
         except ClientError:
             return

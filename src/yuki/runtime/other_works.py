@@ -17,6 +17,7 @@ from yuki.execution_trace.db_models import ExecutionTraceStateModel
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.identity.person_identity import person_root_id, same_person_condition
 from yuki.persistence.models import ChatEventModel
+from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_context_note import next_step
@@ -28,6 +29,8 @@ from yuki.runtime.work_wait_schema import waits
 from yuki.time.formatting import view_clock
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from yuki.runtime.work_control import WorkControl
 
 HEADING = "进行中的其他工作（只供了解，不代表要你接手）"
@@ -45,7 +48,9 @@ _RESUMED_BY_ID = {"waiting_external", "waiting_user", "suspended"}
 _ORIGINS = {"self_initiative": "自主唤醒", "scheduled_automation": "定时任务"}
 
 
-async def other_works(control: WorkControl, *, resumable: bool = False) -> list[str]:
+async def other_works(
+    control: WorkControl, *, resumable: bool = False, session: AsyncSession | None = None
+) -> list[str]:
     """Newest first: ``ID｜source｜state or wait｜what it is doing｜可续接``.
 
     ``resumable`` leaves only the Works this activation could hand its message to or wake.
@@ -131,7 +136,7 @@ async def other_works(control: WorkControl, *, resumable: bool = False) -> list[
         query = query.where(own)
     if resumable:
         query = query.where(can_resume)
-    async with control.repository.database.read_session() as reader:
+    async with optional_session(control.repository.database, session, write=False) as reader:
         rows = (await reader.execute(query)).mappings().all()
     now = time.time()
     lines = [

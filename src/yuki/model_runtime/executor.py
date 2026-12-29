@@ -205,6 +205,7 @@ def _serialized_profile(profile: ModelProfile) -> dict[str, Any]:
             "headers",
             "search_mode",
             "search_connection",
+            "search_backend",
         )
         if getattr(profile, name) in (None, "", {})
     )

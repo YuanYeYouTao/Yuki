@@ -8,7 +8,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.capabilities.executions import is_execution
@@ -257,19 +257,61 @@ async def step_position(
 async def wait_view(
     session: AsyncSession, identity: str, run_kind: Callable[[str, str], str | None] | None = None
 ) -> dict[str, Any] | None:
-    row = (
-        (
-            await session.execute(
-                select(waits).where(waits.c.work_id == identity, waits.c.status == "active")
+    return (await wait_views(session, (identity,), run_kind)).get(identity)
+
+
+async def wait_views(
+    session: AsyncSession,
+    identities: tuple[str, ...],
+    run_kind: Callable[[str, str], str | None] | None = None,
+) -> dict[str, dict[str, Any]]:
+    requested = func.json_each(json.dumps(identities)).table_valued("value")
+    rows = (
+        await session.execute(
+            select(waits).where(
+                waits.c.work_id.in_(select(requested.c.value)), waits.c.status == "active"
             )
         )
-        .mappings()
-        .first()
-    )
-    if row is None:
-        return None
+    ).mappings()
+    active = {row["work_id"]: (row, json.loads(row["conditions_json"])) for row in rows}
+    owners = [
+        (identity, item["run_id"])
+        for identity, (_, items) in active.items()
+        for item in items
+        if item["kind"] == "owned_run"
+    ]
+    names: dict[tuple[str, str], set[str]] = {}
+    if owners:
+        requested = func.json_each(json.dumps(owners)).table_valued("value")
+        run = func.json_extract(effects.c.receipt_json, "$.outcome.run_id")
+        tool = func.json_extract(effects.c.receipt_json, "$.invocation.tool_id")
+        for identity, run_id, name in await session.execute(
+            select(effects.c.work_id, run, tool).where(
+                tuple_(effects.c.work_id, run).in_(
+                    select(
+                        func.json_extract(requested.c.value, "$[0]"),
+                        func.json_extract(requested.c.value, "$[1]"),
+                    )
+                )
+            )
+        ):
+            if isinstance(name, str):
+                names.setdefault((identity, run_id), set()).add(recorded_tool(name))
+    return {
+        identity: _wait_summary(row, items, names, run_kind)
+        for identity, (row, items) in active.items()
+    }
+
+
+def _wait_summary(
+    row: Any,
+    items: list[dict[str, Any]],
+    tools: dict[tuple[str, str], set[str]],
+    run_kind: Callable[[str, str], str | None] | None,
+) -> dict[str, Any]:
+    identity = row["work_id"]
     conditions = []
-    for item in json.loads(row["conditions_json"]):
+    for item in items:
         kind = item["kind"]
         summary: dict[str, Any] = {"kind": kind}
         if kind == "time_due":
@@ -277,13 +319,7 @@ async def wait_view(
         elif kind == "plugin_event":
             summary.update(plugin_id=item["plugin_id"], event_type=item["event_type"])
         elif kind == "owned_run":
-            tools = await session.scalars(
-                select(func.json_extract(effects.c.receipt_json, "$.invocation.tool_id")).where(
-                    effects.c.work_id == identity,
-                    func.json_extract(effects.c.receipt_json, "$.outcome.run_id") == item["run_id"],
-                )
-            )
-            names = {recorded_tool(name) for name in tools if isinstance(name, str)}
+            names = tools.get((identity, item["run_id"]), set())
             summary["run_kind"] = (run_kind(item["run_id"], identity) if run_kind else None) or (
                 "terminal"
                 if "run_command" in names

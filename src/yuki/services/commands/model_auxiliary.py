@@ -5,7 +5,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from yuki.admin.operations.models import ModelOperations
-from yuki.model_runtime.connections import CONNECTION_MODELS
+from yuki.model_runtime.connections import CONNECTION_MODELS, SEARCH_ENV_ALIASES, SEARCH_TARGETS
 from yuki.model_runtime.models import ModelSearchMode
 from yuki.services.commands.family import CommandRefused, UsageProblem
 from yuki.services.commands.results import Caller, changed, result_view
@@ -51,6 +51,7 @@ def _show(action: str, document: dict[str, Any]) -> dict[str, Any]:
             name: {
                 "mode": profile.get("search_mode", "auto"),
                 "connection": profile.get("search_connection", "auto"),
+                **({"backend": profile["search_backend"]} if profile.get("search_backend") else {}),
             }
             for name, profile in document["profiles"].items()
         },
@@ -78,19 +79,38 @@ def profile_search(
         _profile(document, target)
     old, old_mode = profile.get("search_connection", "auto"), profile.get("search_mode", "auto")
     mode = modes[0] if modes else ("auto" if target == "auto" else "bridge")
-    if len(modes) > 1 or (mode != "auto" and mode not in ModelSearchMode):
+    old_backend = profile.get("search_backend")
+    backend = modes[1] if len(modes) > 1 else None
+    if backend is not None and (
+        backend not in SEARCH_TARGETS.values()
+        or target != "auto"
+        or mode not in {"external", "both"}
+    ):
+        raise UsageProblem(
+            "单独选择外部后端用 auto external 或 auto both，后接 deepseek 或 tavily。"
+        )
+    if len(modes) > 2 or (mode != "auto" and mode not in ModelSearchMode):
         raise UsageProblem("搜索模式可选 auto、bridge、native、both、external。")
     for key, value in (("search_connection", target), ("search_mode", mode)):
         if value == "auto":
             profile.pop(key, None)
         else:
             profile[key] = value
+    if backend:
+        profile["search_backend"] = backend
+    else:
+        profile.pop("search_backend", None)
     command = "route search" if current else f"search profile {name}"
     return changed(
         f"{name} 的联网搜索",
-        old if current else {"connection": old, "mode": old_mode},
-        target if current else {"connection": target, "mode": mode},
-        undo=f"{prefix}model {command} {old} {old_mode}",
+        old
+        if current and not old_backend
+        else {"connection": old, "mode": old_mode, "backend": old_backend},
+        target
+        if current and not backend
+        else {"connection": target, "mode": mode, "backend": backend},
+        undo=f"{prefix}model {command} {old} {old_mode}"
+        + (f" {old_backend}" if old_backend else ""),
     )
 
 
@@ -104,7 +124,7 @@ def _search(document: dict[str, Any], parts: list[str], prefix: str) -> dict[str
     selected = None if value == "auto" else value
     if option == "mode":
         # A new section inherits the alias used by installations without a search section.
-        section = document.setdefault("search", {"tavily_api_key_env": "TAVILY_API_KEY"})
+        section = document.setdefault("search", SEARCH_ENV_ALIASES.copy())
         section["mode"] = selected
     elif option == "default":
         if selected:

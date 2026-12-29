@@ -26,6 +26,7 @@ from yuki.conversation.projections import (
 )
 from yuki.domain.messages import ChatMessage, InboundMessage
 from yuki.event_prompt import ChatEventPromptRenderer
+from yuki.persistence.commit_hints import notify_only
 from yuki.persistence.database import Database
 from yuki.persistence.event_repository import EventLedgerRepository
 from yuki.persistence.repository_records import EventRecord
@@ -273,6 +274,9 @@ class MainAgentTurnService:
                         stage()
                         try:
                             async with repository.database.immediate_session() as writer:
+                                notify_only(
+                                    writer, repository.database.commit_hints.internal_commit
+                                )
                                 await publish(writer)
                         except BaseException:
                             rollback()

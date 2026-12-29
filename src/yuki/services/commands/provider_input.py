@@ -13,19 +13,27 @@ from yuki.admin.operations.model_profiles import PROFILE_PARAMETERS
 from yuki.admin.operations.models import CHAT_ROUTE, ModelOperations
 from yuki.config import Settings
 from yuki.identity.canonical_repository import find_identity_binding
-from yuki.model_runtime.connections import CONNECTION_MODELS
-from yuki.model_runtime.models import ModelCapability, ModelProtocol, ModelTask
+from yuki.model_runtime.connections import (
+    CONNECTION_KEYS,
+    CONNECTION_MODELS,
+    SEARCH_ENV_ALIASES,
+    SEARCH_TARGETS,
+)
+from yuki.model_runtime.executor import TaskModelExecutor
+from yuki.model_runtime.models import OPTIONAL_TASKS, ModelCapability, ModelProtocol, ModelTask
+from yuki.model_runtime.profiles import ModelProfileCatalog, route_requirements
 from yuki.model_runtime.provider_presets import PROVIDER_PRESETS
+from yuki.model_runtime.search_routes import search_consumers
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_schema_v1 import inputs
 from yuki.runtime.work_wait import wait_conditions
 from yuki.runtime.work_wait_schema import waits
 from yuki.services.commands.family import CommandRefused, UsageProblem
-from yuki.services.commands.model_secrets import _field, _key_slot, _targets
+from yuki.services.commands.model_images import image_status
+from yuki.services.commands.model_secrets import _field, _key_slot, _targets, key_status
 from yuki.services.commands.model_settings import api_provider, check_base_url, custom_endpoint
 from yuki.services.commands.results import Caller, result_view
-from yuki.web.models import WebMode
 
 
 class _Source(BaseModel):
@@ -63,6 +71,13 @@ class _Changes(BaseModel):
     routes: dict[ModelTask, str] = {}
     fallbacks: dict[ModelTask, list[str]] = {}
     revision: int | None = None
+
+    def targets(self) -> tuple[tuple[str, dict[str, dict[str, Any]]], ...]:
+        return (
+            ("model", self.profiles),
+            ("connection", self.connections),
+            ("semantic", self.semantic),
+        )
 
 
 async def _sources(operations: ModelOperations, caller: Caller) -> dict[int, str]:
@@ -180,10 +195,13 @@ def _profile(name: str, fields: dict[str, Any], text: str) -> dict[str, Any]:
 def _connection(
     document: dict[str, Any], name: str, fields: dict[str, Any], text: str, *, has_key: bool
 ) -> None:
-    target: dict[str, Any] = document.setdefault(name, {})
+    section, _ = CONNECTION_KEYS[name]
+    target: dict[str, Any] = document.setdefault(
+        section, SEARCH_ENV_ALIASES.copy() if section == "search" else {}
+    )
     if fields.keys() - (
-        set(CONNECTION_MODELS[name].model_fields)
-        - {"base_url_env", "api_key_env", "tavily_api_key_env"}
+        set(CONNECTION_MODELS[section].model_fields)
+        - {"base_url_env", *(field for _, field in CONNECTION_KEYS.values())}
     ):
         raise UsageProblem("独立连接字段无效。")
     if "base_url" in fields:
@@ -194,12 +212,8 @@ def _connection(
             raise UsageProblem("更换接收地址请指定新密钥来源。")
         target.pop("base_url_env", None)
     elif has_key:
-        # The search credential belongs to Tavily even when the search mode is "both".
         _require_destination(
-            text,
-            name if target else None,
-            target.get("base_url"),
-            WebMode.TAVILY if name == "search" else None,
+            text, name if target else None, target.get("base_url"), SEARCH_TARGETS.get(name)
         )
     target.update(fields)
 
@@ -214,11 +228,7 @@ def _prepare(
 ) -> dict[str, str]:
     keys: dict[str, str] = {}
     targets = _targets(document)
-    for kind, items in (
-        ("model", changes.profiles),
-        ("connection", changes.connections),
-        ("semantic", changes.semantic),
-    ):
+    for kind, items in changes.targets():
         for name, submitted in items.items():
             fields = submitted.copy()
             selection = fields.pop("key", None)
@@ -226,7 +236,7 @@ def _prepare(
             target = targets[kind].get(name)
             if kind == "model" and target is None:
                 document["profiles"][name] = _profile(name, fields, text)
-            elif kind == "connection" and name in CONNECTION_MODELS:
+            elif kind == "connection" and name in CONNECTION_KEYS:
                 _connection(document, name, fields, text, has_key=selection is not None)
             elif not target or fields or selection is None:
                 raise UsageProblem("已有模型或语义连接只在这里换密钥，修改参数请用对应编辑命令。")
@@ -244,14 +254,35 @@ def _prepare(
     return keys
 
 
+def _chains(document: dict[str, Any]) -> dict[str, list[str]]:
+    return {
+        task.value: [document["routes"][task], *document["fallbacks"].get(task, [])]
+        if task in document["routes"]
+        else []
+        for task in ModelTask
+    }
+
+
+def _purposes(document: dict[str, Any], catalog: ModelProfileCatalog | None) -> dict[str, Any]:
+    saved = _chains(document)
+    result = {}
+    for task in ModelTask:
+        active = catalog.routes.get(task) if catalog else None
+        result[task.value] = {
+            "optional": task in OPTIONAL_TASKS,
+            "saved": saved[task],
+            "running": list(active.chain) if active else [],
+            "requires": sorted(
+                active.required_capabilities if active else route_requirements(task, None)
+            ),
+        }
+    return result
+
+
 def _summary(document: dict[str, Any], changes: _Changes) -> dict[str, Any]:
     targets = _targets(document)
     result: dict[str, Any] = {}
-    for kind, items in (
-        ("model", changes.profiles),
-        ("connection", changes.connections),
-        ("semantic", changes.semantic),
-    ):
+    for kind, items in changes.targets():
         for name in items:
             item = targets[kind].get(name)
             result[f"{kind}.{name}"] = (
@@ -259,7 +290,14 @@ def _summary(document: dict[str, Any], changes: _Changes) -> dict[str, Any]:
                 if item is None
                 else {
                     field: item[field]
-                    for field in ("enabled", "provider", "model", "protocol")
+                    for field in (
+                        "enabled",
+                        "provider",
+                        "model",
+                        "protocol",
+                        "dimensions",
+                        "request_model",
+                    )
                     if field in item
                 }
             )
@@ -285,6 +323,7 @@ async def apply_changes(operations: ModelOperations, caller: Caller, argument: s
         messages = await _sources(operations, caller)
         document = current["document"]
         change["from"] = _summary(document, changes)
+        before = _chains(document)
         try:
             keys = _prepare(document, changes, messages, caller.actor.trigger_event_id)
         except (ValueError, KeyError, TypeError, AttributeError):
@@ -293,9 +332,19 @@ async def apply_changes(operations: ModelOperations, caller: Caller, argument: s
         change.update(
             what="模型配置",
             to=_summary(document, changes),
+            purposes={
+                task: {"before": before[task], "saved": chain}
+                for task, chain in _chains(document).items()
+            },
+            key_targets=[
+                f"{kind}.{name}"
+                for kind, items in changes.targets()
+                for name, fields in items.items()
+                if fields.get("key") is not None
+            ],
             keys_updated=len(keys),
             tested=False,
-            undo="按原用途和顺序恢复，密钥需本人重新提供",
+            undo="按最新目录恢复原用途、备用顺序或自动选择。已替换的旧密钥需复用原引用或由本人补充。",
         )
         return int(current["revision"])
 
@@ -308,8 +357,21 @@ async def apply_changes(operations: ModelOperations, caller: Caller, argument: s
     return result_view(await operations.apply_models(caller.person, command, spec, change=change))
 
 
+def _loaded_references(catalog: ModelProfileCatalog) -> list[list[str]]:
+    # Generated bridge profiles exist only in the active catalog. Group
+    # references within this snapshot, never across pending key rotations.
+    active_aliases: dict[str, list[str]] = {}
+    for name, profile in catalog.profiles.items():
+        if profile.api_key_env:
+            active_aliases.setdefault(profile.api_key_env, []).append(f"model.{name}")
+    for name, (section, field) in CONNECTION_KEYS.items():
+        if active_alias := getattr(getattr(catalog, section), field, None):
+            active_aliases.setdefault(active_alias, []).append(f"connection.{name}")
+    return [users for users in active_aliases.values() if len(users) > 1]
+
+
 async def inventory(
-    operations: ModelOperations, caller: Caller, settings: Settings
+    operations: ModelOperations, caller: Caller, settings: Settings, executor: TaskModelExecutor
 ) -> dict[str, Any]:
     current = await operations.files.read()
     if not current["valid"]:
@@ -318,6 +380,7 @@ async def inventory(
     document = current["document"]
     aliases: dict[str, list[str]] = {}
     saved = {}
+    credentials = key_status(current)
     for kind, items in _targets(document).items():
         for name, item in items.items():
             label = f"{kind}.{name}"
@@ -335,9 +398,14 @@ async def inventory(
                     "structured_output_mode",
                     "image_auto",
                     "search_connection",
+                    "search_mode",
+                    "search_backend",
+                    "request_model",
+                    "dimensions",
                 )
                 if k in item
             }
+            saved[label]["credential"] = credentials[kind][name]
             # Files written outside chat may carry credentials inside the URL.
             if url := item.get("base_url"):
                 with suppress(UsageProblem):
@@ -355,11 +423,17 @@ async def inventory(
                 "provider": p.provider,
                 "protocol": p.protocol.value,
                 "model": catalog.public_model(name),
-                "search_connection": p.search_connection or catalog.search_connection,
+                "search_mode": p.search_mode,
+                "search_connection": p.search_connection,
+                "search_backend": p.search_backend,
             }
             for name, p in catalog.profiles.items()
         }
+        running["shared_keys"] = _loaded_references(catalog)
         running.update(operations.files.loaded_connections())
+        running["image_generation"] = image_status(executor)
+        running["search_consumers"] = search_consumers(catalog, settings.web)
+        running["semantic"] = operations.files.loaded_semantic_route
         if not catalog.vision:
             running["vision"] = {"enabled": settings.vision_enabled, "model": settings.vision_model}
         if not catalog.asr:
@@ -377,6 +451,10 @@ async def inventory(
         )
     return {
         "revision": current["revision"],
+        "purposes": _purposes(document, catalog),
+        "connection_options": list(CONNECTION_KEYS),
+        "search_backend": document.get("search_backend"),
+        "search_connection": document.get("search_connection"),
         "saved": saved,
         "running": running,
         "routes": document["routes"],

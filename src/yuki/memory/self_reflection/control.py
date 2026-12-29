@@ -34,6 +34,20 @@ from yuki.persistence.models import (
 )
 from yuki.time.formatting import stored_utc
 
+BATCHES_PER_PAGE = 5
+
+
+def progress_page(cycle: dict[str, Any], page: int) -> list[tuple[str, dict[str, Any]]]:
+    """Keep existing failure pagination. Older deferred counts carry no traceable IDs."""
+    start = (page - 1) * BATCHES_PER_PAGE
+    entries: list[tuple[str, dict[str, Any]]] = []
+    for label, group in (("失败", "failures"), ("延后", "deferred")):
+        rows = cycle.get(group, [])
+        end = start + BATCHES_PER_PAGE - len(entries)
+        entries.extend((label, row) for row in rows[start:end])
+        start = max(0, start - len(rows))
+    return entries
+
 
 class ReflectionDailyLimit(RuntimeError):
     pass
@@ -329,7 +343,7 @@ class ReflectionControlRepository:
             **json.loads(row.report_json),
         }
 
-    async def get(self, run_id: str | None = None) -> dict[str, Any] | None:
+    async def get(self, run_id: str | None = None, *, page: int = 1) -> dict[str, Any] | None:
         async with self.database.read_session() as session:
             query = (
                 select(Cycle).where(Cycle.id == run_id)
@@ -340,7 +354,58 @@ class ReflectionControlRepository:
                 .limit(1)
             )
             row = await session.scalar(query)
-            return self.record(row) if row else None
+            if row is None:
+                return None
+            report = self.record(row)
+            # A retry moves the original run to another cycle. Keep the signed-off
+            # report intact, and resolve only the IDs visible on the requested page.
+            ids = [item["id"] for _, item in progress_page(report, page)]
+            if not ids:
+                return report
+            current = await session.execute(
+                select(
+                    Run.id,
+                    Run.cycle_id,
+                    Run.status,
+                    Run.attempt_count,
+                    Run.started_at,
+                    Run.completed_at,
+                    Run.error_category,
+                    Run.retry_state,
+                    Run.next_attempt_at,
+                    Run.trigger_reason,
+                ).where(Run.id.in_(ids))
+            )
+            now = datetime.now(UTC)
+            report["checked_at"] = now.isoformat()
+            report["schedule_hours"] = self.settings.memory_self_reflection_schedule_hours
+            report["timezone"] = self.settings.memory_self_reflection_timezone
+            report["enabled"] = self.settings.memory_self_reflection_enabled
+            report["current_runs"] = {
+                str(run.id): {
+                    "cycle_id": run.cycle_id,
+                    "status": run.status,
+                    "attempt_count": run.attempt_count,
+                    "trigger_reason": run.trigger_reason,
+                    "started_at": stored_utc(run.started_at).isoformat(),
+                    "completed_at": stored_utc(run.completed_at).isoformat()
+                    if run.completed_at
+                    else None,
+                    **(
+                        {
+                            "error": run.error_category,
+                            "retry_state": run.retry_state,
+                            "next_attempt_at": stored_utc(run.next_attempt_at).isoformat()
+                            if run.next_attempt_at
+                            else None,
+                        }
+                        if run.status == "failed"
+                        else {}
+                    ),
+                }
+                for run in current
+            }
+            return report
 
     async def claim(self) -> dict[str, Any] | None:
         async with self.database.immediate_session() as session:
@@ -392,7 +457,28 @@ class ReflectionControlRepository:
 
     async def cycle_runs(self, cycle_id: str) -> list[dict[str, Any]]:
         async with self.database.read_session() as session:
-            rows = (await session.scalars(select(Run).where(Run.cycle_id == cycle_id))).all()
+            rows = (
+                await session.scalars(
+                    select(Run)
+                    .options(
+                        load_only(
+                            Run.id,
+                            Run.conversation_key_hash,
+                            Run.status,
+                            Run.processed_events,
+                            Run.processed_characters,
+                            Run.proposal_count,
+                            Run.committed_count,
+                            Run.error_category,
+                            Run.first_event_id,
+                            Run.last_event_id,
+                            Run.retry_state,
+                            Run.next_attempt_at,
+                        )
+                    )
+                    .where(Run.cycle_id == cycle_id)
+                )
+            ).all()
             windows = {
                 row.reflection_run_id: row
                 for row in await session.scalars(

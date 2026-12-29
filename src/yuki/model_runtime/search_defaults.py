@@ -8,6 +8,7 @@ from copy import deepcopy
 from typing import Any
 
 from yuki.llm.vendor_policy import search_endpoint
+from yuki.model_runtime.connections import SEARCH_TARGETS
 from yuki.web.models import WebMode
 
 
@@ -55,10 +56,7 @@ def normalize_model_search_document(  # noqa: C901
     backend = result.get("search_backend") or search_backend
     if web_mode is WebMode.DISABLED or backend == "deepseek_anthropic":
         return result
-    if backend == "tavily":
-        result.setdefault("search_backend", "tavily")
-        return result
-    result["search_backend"] = "model"
+    result["search_backend"] = backend
     global_connection = result.get("search_connection")
     profiles = result["profiles"]
     routed = dict.fromkeys(
@@ -72,7 +70,15 @@ def normalize_model_search_document(  # noqa: C901
             continue  # The catalog reports unknown routes with their original identity.
         protocol = profile.get("protocol", "chat_completions")
         mode = profile.get("search_mode")
-        if mode in {"native", "both"}:
+        if backend in SEARCH_TARGETS.values():
+            # Explicit REST selection must not become an inline Messages tool of
+            # the same name. Preserve pre-existing Tavily deployment semantics.
+            if mode is None and backend != "tavily":
+                profile["search_mode"] = (
+                    "bridge" if profile.get("search_connection") else "external"
+                )
+            continue
+        if mode in {"native", "both"} or profile.get("search_backend"):
             continue
         if profile.get("search_connection") or global_connection:
             if mode is None:
