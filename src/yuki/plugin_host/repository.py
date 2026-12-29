@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.identity.person_identity import current_person_ids, same_person_id
+from yuki.persistence.commit_hints import notify_only
 from yuki.persistence.database import Database
 from yuki.persistence.unit_of_work import next_updated_at, optional_session
 from yuki.plugin_host.db_models import (
@@ -611,6 +612,7 @@ class PluginStateRepository:
         expiry = stored_utc(expires_at) if expires_at is not None else None
         value_json = _json(value)
         async with self._database.immediate_session() as session:
+            notify_only(session, self._database.commit_hints.internal_commit)
             timestamp = stored_utc(now or datetime.now(UTC))
 
             owner_id = await resolve_state_owner(session, subject_user_id)
@@ -702,6 +704,7 @@ class PluginStateRepository:
         if expected_version is not None:
             statement = statement.where(PluginStateModel.version == expected_version)
         async with self._database.immediate_session() as session:
+            notify_only(session, self._database.commit_hints.internal_commit)
             result = await session.execute(statement)
             deleted = bool(cast(CursorResult[Any], result).rowcount)
         if expected_version is not None and not deleted:
@@ -726,6 +729,7 @@ class PluginStateRepository:
         if not ids:
             return 0
         async with self._database.immediate_session() as session:
+            notify_only(session, self._database.commit_hints.internal_commit)
             result = await session.execute(
                 delete(PluginStateModel).where(PluginStateModel.id.in_(ids), *eligible)
             )

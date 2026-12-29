@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+AGENT_PROGRESS = "agent-progress"
 _DIRECTORY = ("agent-shares", "computer-access")
 _CHANGE = "receipt_areas"
 _NOTIFY = "commit_notification"
@@ -123,6 +124,13 @@ class CommitHints:
             self.generation += 1
             for queue in tuple(self._activity.get(conversation_id, ())):
                 self._wake(queue)
+
+    def agent_progress(self, people: set[str]) -> None:
+        """Only the original operation and its related Work projections changed."""
+        self.generation += 1
+        for queue in {q for person in people for q in self._people.get(person, ())}:
+            self._readers[queue].refresh.add(AGENT_PROGRESS)
+            self._wake(queue)
 
     def catalog_changed(self, affected: set[str]) -> None:
         # The picker and received grants show the availability of this computer.

@@ -7,6 +7,7 @@ import json
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, cast
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -24,6 +25,7 @@ from yuki.external_agents.db_models import (
     ANSWER_CONNECTION,
     ANSWER_OPERATION,
     ANSWER_REQUEST,
+    GRANT_OF,
     AgentEventModel,
     AgentExecutionModel,
     AgentGrantModel,
@@ -50,11 +52,11 @@ from yuki.external_agents.delegation import (
     turn_lost,
 )
 from yuki.external_agents.errors import ExternalAgentArgumentError
-from yuki.external_agents.identity import ConnectorIdentityService
-from yuki.external_agents.sharing import NEW_INPUT, GrantUse, check_use
+from yuki.external_agents.identity import ConnectorIdentityService, notify_people
+from yuki.external_agents.sharing import NEW_INPUT, GrantUse, check_use, shared_run_state
 from yuki.identity.credentials import require_person
 from yuki.identity.person_identity import person_family_condition, person_root_id, same_person_id
-from yuki.persistence.commit_hints import mark_change
+from yuki.persistence.commit_hints import mark_change, notify_only
 from yuki.persistence.database import Database
 from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.work_repository import TERMINAL, WorkLease, WorkRepository, move_work
@@ -171,6 +173,33 @@ def original_use(row: AgentOperationModel) -> GrantUse | None:
     """The grant an original operation went through; ending it goes through the same one."""
     grant = json.loads(row.source_json).get("grant_id")
     return GrantUse(grant, row.work_id) if isinstance(grant, str) else None
+
+
+def _event_sources(operation_ids: str, *, progress: bool) -> Select[Any]:
+    """Recheck the same indexed sources in the writer, including current read ownership."""
+    op = AgentOperationModel
+    selected = func.json_each(operation_ids).table_valued("value")
+    query = select(op.id, op.work_id).where(op.id.in_(select(selected.c.value))).order_by(op.id)
+    if not progress:
+        return query
+    # As for personal Work reads, include both the actor and a private entry's owner.
+    # A host call can be made on a different Work from the one holding the operation.
+    entry = CanonicalConversationModel
+    return (
+        query.add_columns(
+            AgentGrantModel.revoked_at,
+            person_root_id(op.actor_person_id).label("actor"),
+            person_root_id(func.json_extract(work.c.source_json, "$.actor_person_id")).label(
+                "work_actor"
+            ),
+            person_root_id(entry.person_id).label("private_owner"),
+        )
+        .select_from(op)
+        .outerjoin(AgentGrantModel, AgentGrantModel.id == GRANT_OF)
+        .outerjoin(work, or_(work.c.id == op.work_id, work.c.id == op.issuer_work_id))
+        .outerjoin(entry, and_(entry.id == work.c.conversation_id, entry.kind == "private"))
+        .order_by(work.c.id)
+    )
 
 
 class AgentRepository:
@@ -897,17 +926,25 @@ class AgentRepository:
         row.result_json = serialized
         # A shared record can finish without generating a new permission event.
         # Its owner's open approvals must converge even if the grantee is offline.
-        if (use := original_use(row)) is not None and (not previous or final_receipt(result)):
-            grant = await session.get(AgentGrantModel, use.grant_id)
-            if grant is not None:
-                mark_change(session, "agent-shares", person=grant.owner_person_id)
+        if (use := original_use(row)) is not None and (
+            not previous
+            or final_receipt(result)
+            or shared_run_state(previous) != shared_run_state(result)
+        ):
+            owner = await session.scalar(
+                select(person_root_id(AgentGrantModel.owner_person_id))
+                .select_from(AgentGrantModel)
+                .where(AgentGrantModel.id == use.grant_id)
+            )
+            if owner is not None:
+                mark_change(session, "agent-shares", person=owner)
         if row.action == "respond":
             area = (
                 "agent-shares"
                 if json.loads(row.source_json).get("answered_via") == "resource_owner"
                 else "approvals"
             )
-            mark_change(session, area, person=row.actor_person_id)
+            await notify_people(session, area, row.actor_person_id)
         if row.run_id:
             await session.execute(
                 update(SandboxTaskRunModel)
@@ -1191,16 +1228,18 @@ class AgentRepository:
         operation_ids = encode(
             [event[0]["operation_id"] for event in prepared if event[0].get("operation_id")]
         )
-        selected = func.json_each(operation_ids).table_valued("value")
-        source_query = (
-            select(AgentOperationModel.id, AgentOperationModel.work_id)
-            .where(AgentOperationModel.id.in_(select(selected.c.value)))
-            .order_by(AgentOperationModel.id)
+        progress = all(
+            event.get("operation_id")
+            and not wake
+            and isinstance(state, dict)
+            and not final_receipt(state)
+            for event, _, _, state, _, wake in prepared
         )
+        source_query = _event_sources(operation_ids, progress=progress)
         while True:
             async with self.database.read_session() as reader:
                 sources = (await reader.execute(source_query)).all()
-                work_ids = {work_id for _, work_id in sources if work_id is not None}
+                work_ids = {row.work_id for row in sources if row.work_id is not None}
                 prepared_waits = {
                     work_id: await wait_repository.prepare_external_action(reader, work_id)
                     for work_id in work_ids
@@ -1218,6 +1257,7 @@ class AgentRepository:
                         break
                 if changed:
                     continue
+                updated: set[str] = set()
                 for event, payload_json, original_wire, state, state_json, wake in prepared:
                     instance = await session.scalar(
                         select(AgentInstanceModel).where(
@@ -1295,10 +1335,10 @@ class AgentRepository:
                     ):
                         if operation and json.loads(operation.source_json).get("grant_id"):
                             mark_change(session, "agent-shares", person=device.person_id)
-                        mark_change(
+                        await notify_people(
                             session,
                             "approvals",
-                            person=operation.actor_person_id if operation else device.person_id,
+                            operation.actor_person_id if operation else device.person_id,
                         )
                     if operation is None:
                         if (
@@ -1314,6 +1354,7 @@ class AgentRepository:
                                 str(added),
                             )
                         continue
+                    updated.add(operation.id)
                     if operation.detached_at is not None:
                         continue
                     payload = event.get("payload", {})
@@ -1347,7 +1388,7 @@ class AgentRepository:
                         lost = await self._settle_lost_turn(
                             session, operation, json.loads(instance.catalog_json).get("driver")
                         )
-                        await self._settle_record(
+                        settled = await self._settle_record(
                             session,
                             operation,
                             executor,
@@ -1358,6 +1399,8 @@ class AgentRepository:
                             permission_id=str(added),
                             detail=TURN_LOST_DETAIL if lost else None,
                         )
+                        if settled or lost:
+                            progress = False
                         continue
                     if wake and state.get("pending") is not False and pending_type != "false":
                         native_execution = event.get("execution_id")
@@ -1385,6 +1428,21 @@ class AgentRepository:
                             prepared_waits=prepared_waits,
                             request=request,
                         )
+                if progress:
+                    # Revocation cuts off later events on the grantee's card. The
+                    # device still owns its original timeline. Receipt marks in a
+                    # mixed transaction take precedence over this narrow hint.
+                    readers = {device.person_id}
+                    for row in sources:
+                        if row.id in updated and row.revoked_at is None:
+                            readers.update(
+                                person
+                                for person in (row.actor, row.work_actor, row.private_owner)
+                                if person is not None
+                            )
+                    notify_only(
+                        session, partial(self.database.commit_hints.agent_progress, readers)
+                    )
             return
 
     async def _settle_record(
@@ -1399,8 +1457,8 @@ class AgentRepository:
         wake: bool,
         permission_id: str,
         detail: str | None,
-    ) -> None:
-        """A delegation or observation record: settle it; progress only stays on file."""
+    ) -> bool:
+        """Return whether the fact crossed from the timeline into Work settlement."""
         observe = executor["relationship"] == "observe"
         native_execution = event.get("execution_id")
         request = event["kind"] in {"permission", "question"}
@@ -1445,6 +1503,9 @@ class AgentRepository:
             await self.delegations.observed_turn_end(
                 session, operation, event["event_id"], payload, card()
             )
+        else:
+            return False
+        return True
 
     async def dispatchable(self, identity: str) -> bool:
         """Whether a registered command's original source still permits writing it."""

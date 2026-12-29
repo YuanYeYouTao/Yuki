@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuki.client_api.db_models import ClientDeviceGrantModel, ClientDeviceModel
 from yuki.client_api.errors import ClientError
 from yuki.external_agents.db_models import AgentGrantModel, AgentInstanceModel
+from yuki.external_agents.identity import notify_people
 from yuki.external_agents.sharing import candidates, granted_to, iso, person_name
 from yuki.identity.person_identity import (
     person_enabled_condition,
@@ -26,7 +27,6 @@ from yuki.identity.person_identity import (
     person_root_id,
     same_person_id,
 )
-from yuki.persistence.commit_hints import mark_change
 from yuki.workspace.store import WorkspaceError
 
 if TYPE_CHECKING:
@@ -236,8 +236,7 @@ class ComputerGrants:
             if standing is not None:
                 identity = standing
             else:
-                for person in (owner, current):
-                    mark_change(writer, "computer-access", person=person)
+                await notify_people(writer, "computer-access", owner, current)
                 writer.add(
                     ClientDeviceGrantModel(
                         id=identity,
@@ -259,8 +258,7 @@ class ComputerGrants:
             if grant is None or not await same_person_id(session, grant.owner_person_id, owner):
                 raise ClientError("not_found")
         async with self.database.immediate_session() as writer:
-            for person in (owner, grant.grantee_person_id):
-                mark_change(writer, "computer-access", person=person)
+            await notify_people(writer, "computer-access", owner, grant.grantee_person_id)
             await writer.execute(
                 update(ClientDeviceGrantModel)
                 .where(
