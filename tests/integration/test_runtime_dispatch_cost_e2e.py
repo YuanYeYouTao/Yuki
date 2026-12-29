@@ -72,9 +72,9 @@ class Sample:
         predicate = WorkRepository._business_input_clause
         classify = ProtocolStore.cacheable_record
 
-        def checked(*, completing=False):
+        def checked(**options):
             start = time.perf_counter()
-            result = predicate(completing=completing)
+            result = predicate(**options)
             self.counts["predicate_us"] += round((time.perf_counter() - start) * 1e6)
             self.counts["predicate_requests"] += 1
             return result
