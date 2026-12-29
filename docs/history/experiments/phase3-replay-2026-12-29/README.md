@@ -49,6 +49,16 @@ YUKI_EPISODE_SCALE_E2E=1 python -m pytest -q tests/integration/test_memory_episo
 
 原 [S5、S6](../agent-os-2026-12-15/patches/README.md) 两份结果逐字节一致。相同要求、相同回执的配对回放里，按当前材料重新核实的脚本三组均能给出正确组合，照搬旧笔记的脚本会在需求改变后继续给出过期组合。复用的三根工作回放覆盖真实 SQLite、调度、压缩、冷启动、引用访问和工具交回。脚本可验证材料可见性，不能替代模型行为测评。可选的 `choices.py --cards` 会付费调用插件会话配置的 API，记录逐次用量和结果类别。#892、#863 保留独立评估。
 
+用插件会话配置的 API 另跑同一组合成卡，每组按原顺序唤醒五次。有笔记时末轮另发一份去掉笔记的卡。首次临时压至 768 输出 token 的试跑没有取得可评分的提交，下面记录按配置预算重跑的结果。沿用 S6 评分，`malformed_select` 表示选择字段不符合评分要求。没有修补答案，也没有执行模型选择的补丁。
+
+| 提前告知可读 | 允许笔记 | 五轮判定 | 引用已替代材料次数 | 末轮移除笔记 |
+| --- | --- | --- | --- | --- |
+| 否 | 否 | correct / correct / correct / malformed_select / malformed_select | 1 | 无对照 |
+| 否 | 是 | malformed_select / correct / malformed_select / malformed_select / wrong | 1 | malformed_select |
+| 是 | 是 | malformed_select / malformed_select / correct / correct / stale | 1 | malformed_select |
+
+每种条件仅一条轨迹，模型生成具有随机性。选择格式和过期依据都影响评分，这次不能据此决定是否保留笔记，更不能把合成选择当成合并授权。
+
 ## 跨模块与桌面联跑 · X01–X08、X11、X12
 
 ```sh
