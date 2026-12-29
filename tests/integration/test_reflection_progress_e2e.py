@@ -121,3 +121,57 @@ def _write(first, final, unknown, initial_requests, total, queries):
         ),
         "utf-8",
     )
+
+
+async def test_deferred_daily_limit_keeps_the_original_run_across_cycles(database, monkeypatch):
+    """Deferred work is neither a failed batch nor anonymous backlog.
+
+    Fail if the original ID disappears, a status read spends a request, the same
+    slot retries, the old report is overwritten or a legacy count fabricates an ID.
+    """
+    monkeypatch.setattr(fixture, "SchemaExecutor", HttpBoundaryModelExecutor)
+    make = fixture.make_settings
+    with monkeypatch.context() as small:
+        small.setattr(
+            fixture,
+            "make_settings",
+            lambda *a, **kw: make(*a, **kw, memory_self_reflection_max_daily_calls=1),
+        )
+        limited = await Scene(database).start()
+    await limited.say(private=1, group=1)
+    slot = date(2026, 1, 1)
+    assert await limited.cycle(slot) == 1
+    async with database.read_session() as reader:
+        original = (await reader.scalars(select(Cycle))).one()
+        batch = (await reader.scalars(select(Run).where(Run.status == "failed"))).one()
+        assert batch.error_category == "daily_limit_reached"
+        assert len(list(await reader.scalars(select(Request.id)))) == 1
+    assert await limited.cycle(slot) == 0
+    restarted = await Scene(database).start()
+    before = await restarted.worker.control.get(original.id)
+    assert before["deferred_batches"] == 1 and before["failed_batches"] == 0
+    waiting = format_report(before)
+    assert f"批次 {batch.id}，" in waiting and "当期延后" in waiting and "当期失败" not in waiting
+    legacy = format_report({key: value for key, value in before.items() if key != "deferred"})
+    assert f"批次 {batch.id}，" not in legacy and "延后 1" in legacy
+    assert await restarted.cycle(date(2026, 1, 2)) == 1
+    finished = format_report(await restarted.worker.control.get(original.id))
+    async with database.read_session() as reader:
+        current = await reader.get(Run, batch.id)
+        assert current.status == "completed" and current.cycle_id != original.id
+        assert current.cycle_id in finished and "completed" in finished
+        assert len(list(await reader.scalars(select(Request.id)))) == 2
+        assert (await reader.get(Cycle, original.id)).report_json == original.report_json
+    _write_deferred(waiting, finished, legacy)
+
+
+def _write_deferred(waiting, finished, legacy):
+    path = Path("test-results/phase3/management/deferred.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {"waiting": waiting, "finished": finished, "legacy": legacy},
+            ensure_ascii=False,
+            indent=2,
+        )
+    )

@@ -9,7 +9,7 @@ from typing import Any
 from sqlalchemy import func, select
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
-from yuki.memory.self_reflection.control import FAILURES_PER_PAGE, failure_page
+from yuki.memory.self_reflection.control import BATCHES_PER_PAGE, progress_page
 from yuki.persistence.database import Database
 from yuki.persistence.models import (
     ChatEventModel,
@@ -51,10 +51,10 @@ def format_report(cycle: dict[str, Any], *, page: int = 1) -> str:
     for key in ("waiting_retry", "isolated", "recent_not_due", "processing"):
         entry = after.get(key, {})
         lines.append(f"{key}: {entry.get('events', 0)} 事件/{entry.get('conversations', 0)} 会话")
-    failures = cycle.get("failures", [])
-    visible = failure_page(cycle, page)
-    if failures and not visible:
-        lines.append("本页没有失败项。")
+    total = len(cycle.get("failures", [])) + len(cycle.get("deferred", []))
+    visible = progress_page(cycle, page)
+    if total and not visible:
+        lines.append("本页没有失败或延后项。")
     if "checked_at" in cycle:
         schedule = (
             f"当前配置时段 {cycle['schedule_hours']} 点（{cycle['timezone']}）"
@@ -64,25 +64,25 @@ def format_report(cycle: dict[str, Any], *, page: int = 1) -> str:
         lines.append(
             f"查询于 {cycle['checked_at']}。{schedule}。实际领取还取决于选流、前台和预算。"
         )
-    for row in visible:
-        lines.extend(_failure_lines(cycle, row))
+    for label, row in visible:
+        lines.extend(_progress_lines(cycle, label, row))
     command = f"/ai admin memory self-reflection status {cycle['id']}"
-    if failures:
-        pages = (len(failures) + FAILURES_PER_PAGE - 1) // FAILURES_PER_PAGE
-        lines.append(f"失败项第 {page}/{pages} 页。{command} <页码>")
+    if total:
+        pages = (total + BATCHES_PER_PAGE - 1) // BATCHES_PER_PAGE
+        lines.append(f"失败和延后项第 {page}/{pages} 页。{command} <页码>")
     else:
         lines.append(command)
     return "\n".join(lines)
 
 
-def _failure_lines(cycle: dict[str, Any], row: dict[str, Any]) -> list[str]:
+def _progress_lines(cycle: dict[str, Any], label: str, row: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     source = (
         f"回执 {row['first_receipt_id']}–{row['last_receipt_id']}"
         if row.get("source_kind") == "initiative_tools"
         else f"事件 {row['first_event_id']}–{row['last_event_id']}"
     )
-    lines.append(f"批次 {row['id']}，{source}，当期失败 {row['error']}，当时检查点未推进。")
+    lines.append(f"批次 {row['id']}，{source}，当期{label} {row['error']}，当时检查点未推进。")
     if "checked_at" in cycle:
         current = cycle["current_runs"].get(str(row["id"]))
         if current is None:
@@ -94,7 +94,7 @@ def _failure_lines(cycle: dict[str, Any], row: dict[str, Any]) -> list[str]:
         )
         if current["status"] != "failed":
             return lines
-        lines.append(f"当前失败原因 {current['error'] or '未知'}。")
+        lines.append(f"当前未完成原因 {current['error'] or '未知'}。")
     else:
         current = row
     lines.append(f"重试状态 {current['retry_state'] or '未知'}。")

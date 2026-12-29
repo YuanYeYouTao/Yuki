@@ -158,8 +158,13 @@ class SelfReflectionWorker:
         rows = await self.control.cycle_runs(cycle["id"])
         snapshot = await self.control.snapshot()
         completed = [r for r in rows if r["status"] == "completed"]
-        deferred = [r for r in rows if r["error"] in ("daily_limit_reached", "preempted")]
-        failed = [r for r in rows if r["status"] == "failed" and r not in deferred]
+        deferred, failed = [], []
+        for row in rows:
+            if row["status"] == "failed":
+                target = (
+                    deferred if row["error"] in ("daily_limit_reached", "preempted") else failed
+                )
+                target.append(row)
         errors = dict(Counter(r["error"] for r in failed))
         report = {
             "attempted_batches": len(rows),
@@ -172,6 +177,7 @@ class SelfReflectionWorker:
             "committed_count": sum(r["committed"] for r in rows),
             "errors": errors,
             "failures": [{**r, "checkpoint_advanced": False} for r in failed],
+            "deferred": deferred,
             "limit_flags": {
                 "daily": exhausted,
                 "batches": len(rows) >= self._settings.memory_self_reflection_max_batches_per_run,

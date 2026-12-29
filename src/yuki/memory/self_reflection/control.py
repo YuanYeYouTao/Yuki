@@ -34,12 +34,19 @@ from yuki.persistence.models import (
 )
 from yuki.time.formatting import stored_utc
 
-FAILURES_PER_PAGE = 5
+BATCHES_PER_PAGE = 5
 
 
-def failure_page(cycle: dict[str, Any], page: int) -> list[dict[str, Any]]:
-    failures: list[dict[str, Any]] = cycle.get("failures", [])
-    return failures[(page - 1) * FAILURES_PER_PAGE : page * FAILURES_PER_PAGE]
+def progress_page(cycle: dict[str, Any], page: int) -> list[tuple[str, dict[str, Any]]]:
+    """Keep existing failure pagination. Older deferred counts carry no traceable IDs."""
+    start = (page - 1) * BATCHES_PER_PAGE
+    entries = []
+    for label, group in (("失败", "failures"), ("延后", "deferred")):
+        rows = cycle.get(group, [])
+        end = start + BATCHES_PER_PAGE - len(entries)
+        entries.extend((label, row) for row in rows[start:end])
+        start = max(0, start - len(rows))
+    return entries
 
 
 class ReflectionDailyLimit(RuntimeError):
@@ -352,7 +359,7 @@ class ReflectionControlRepository:
             report = self.record(row)
             # A retry moves the original run to another cycle. Keep the signed-off
             # report intact, and resolve only the IDs visible on the requested page.
-            ids = [item["id"] for item in failure_page(report, page)]
+            ids = [item["id"] for _, item in progress_page(report, page)]
             if not ids:
                 return report
             current = await session.execute(
