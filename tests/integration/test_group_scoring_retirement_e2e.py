@@ -26,16 +26,17 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import select, update
+from sqlalchemy import insert, select, update
 from sqlalchemy.exc import IntegrityError
 from tests.conftest import make_settings
 from tests.support.autonomy_repository_helpers import _accept, _scene
 from tests.support.semantic_participation_host_helpers import _event_and_route, _host, _message
-from tests.unit.test_participation_feedback import set_work, setup, social
+from tests.unit.test_participation_feedback import set_work, setup
 from tests.unit.test_plugin_offline_configuration import manager_for, write_configured_plugin
 
 from yuki import __version__
@@ -83,7 +84,6 @@ async def test_legacy_upgrade_and_cold_reconciliation(tmp_path, monkeypatch):
     try:
         service, _, run, task = await setup(old)
         await set_work(old, task, state="waiting_user", model_requests=3)
-        receipt = await social(old, run, "old-confirmed-send")
         repository = service.repository
         scene = await _scene(old)
         binding = await repository.get_binding(scene.conversation, 1)
@@ -91,6 +91,28 @@ async def test_legacy_upgrade_and_cold_reconciliation(tmp_path, monkeypatch):
         await repository.record_feedback(terminal.run_id, sequence=1, outcome="completed")
         now = datetime.now(UTC)
         async with old.immediate_session() as session:
+            # The 0185 receipt predates dispatch authority. An ORM flush also
+            # writes the nullable columns introduced by later migrations.
+            receipt = (
+                await session.execute(
+                    insert(SocialOperationModel)
+                    .values(
+                        id=str(uuid4()),
+                        source_turn_id=f"{run.conversation_id}:initiative:{run.run_id}",
+                        tool_call_id="old-confirmed-send",
+                        source_conversation_id=run.conversation_id,
+                        action="send_message",
+                        payload_hash="0" * 64,
+                        target_kind="space",
+                        target_id=run.space_id,
+                        presence_id=run.presence_id,
+                        status="succeeded",
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    .returning(SocialOperationModel.id)
+                )
+            ).one()
             await session.execute(update(InitiativeRunModel).values(owner="legacy"))
             await session.execute(
                 update(AutonomyBindingModel).values(
