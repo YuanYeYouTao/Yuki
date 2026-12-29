@@ -143,7 +143,10 @@ tool_receipt_id 非空索引；原 receipt、run 和证据仍是唯一事实来�
 ## 管理与健康
 
 超级管理员 `/ai admin memory self-reflection run` 以当前内部事件登记后台 manual cycle，
-立即返回 ID、积压和边界；重复事件复用原 cycle。`status [run_id] [页码]` 只读查询。
+立即返回 ID、积压和边界；重复事件复用原 cycle。`status [周期编号] [页码]` 只读查询，缺省取最近一次人工周期。
+周期报告和预算按结算时保留。查询用当前页失败项的原 run ID 批量读最近领取、周期和结果，缺记录保留未知。
+聊天显示事件范围，自主工具显示回执范围。最早可重试时间只说明等待的时间条件，配置时段、选流和预算各自生效。
+查询不修改原报告、不再次发送、不触发请求。
 开始和结束报告只有数量、时间、失败类别、事件范围与预算，不包含源正文、reasoning。
 最终报告复用 Social 的 prepared/succeeded/uncertain 回执。同一 cycle 的固定调用键不重发；
 传输结果未知时标记 unknown，不能声称端到端 exactly-once，也不能猜测失败后重新发送。

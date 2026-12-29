@@ -22,7 +22,8 @@ keywords: 管理记忆, 别人的记忆, 合并记忆, 记忆冲突, 重建索�
 整理和体检：
 
 - `/ai admin memory dream plan|list|show|status|preview|start|cancel|resume|retry|rollback`：夜间整理。
-- `/ai admin memory self-reflection status|run|retry`：自省。
+- `/ai admin memory self-reflection status [周期编号] [页码]` 查自省进度。不填编号时查最近一次人工周期。历史失败项下方会列出同一批次最近的领取和结果。查不到现状时显示未知。
+- `/ai admin memory self-reflection retry <批次编号>` 让失败批次恢复等待，保留原有额度和回执。`/ai admin memory self-reflection run` 登记一次人工周期，可能产生费用。
 - `/ai admin memory doctor`、`/ai admin memory maintenance status|run`：一致性和日常维护。
 - `/ai admin memory index status|rebuild`：全文索引。
 - `/ai admin memory embedding status|doctor|retry|rebuild|purge-old`：语义索引。

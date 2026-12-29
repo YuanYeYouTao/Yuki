@@ -208,14 +208,18 @@ class MemoryCommands:
                 return format_report(await self._memory_admin.self_reflection_run(actor))
             if len(parts) == 2 and parts[0] == "retry" and parts[1].isdigit():
                 resumed = await self._memory_admin.self_reflection_retry(actor, int(parts[1]))
-                return "已登记原批次重试，保留预算和回执。" if resumed else "没有可重试的失败批次。"
-            if parts and parts[0] == "status" and len(parts) <= 3:
-                reflection_status = await self._memory_admin.self_reflection_status(
-                    actor, parts[1] if len(parts) > 1 else None
+                return (
+                    "原批次已恢复等待，保留预算和回执。实际领取时间待定。"
+                    if resumed
+                    else "没有可重试的失败批次。"
                 )
+            if parts and parts[0] == "status" and len(parts) <= 3:
                 page = int(parts[2]) if len(parts) > 2 else 1
                 if page < 1:
                     raise ValueError("页码必须大于零")
+                reflection_status = await self._memory_admin.self_reflection_status(
+                    actor, parts[1] if len(parts) > 1 else None, page=page
+                )
                 return (
                     format_report(reflection_status, page=page)
                     if reflection_status

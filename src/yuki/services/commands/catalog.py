@@ -693,11 +693,16 @@ MEMORY = Family(
         Command("embedding purge-old", "清理旧向量", changes=True, message_only=True),
         Command("maintenance status", "维护是否在运行", who="everyone"),
         Command("maintenance run", "立即维护一次", changes=True, message_only=True),
-        Command("self-reflection status", "上次结果", "[运行编号] [页码]", ""),
+        Command(
+            "self-reflection status",
+            "查周期和原批次进度，默认最近一次人工周期",
+            "[周期编号] [页码]",
+            "",
+        ),
         Command("self-reflection run", "立即整理一次，会产生费用", changes=True, message_only=True),
         Command(
             "self-reflection retry",
-            "重试失败的批次",
+            "让失败批次恢复等待",
             "<批次>",
             "12",
             changes=True,
