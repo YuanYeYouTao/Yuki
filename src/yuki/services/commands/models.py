@@ -18,6 +18,7 @@ from yuki.model_runtime.models import (
 from yuki.model_runtime.plan_usage import plan_usage
 from yuki.model_runtime.profiles import ModelProfileCatalog, fallback_problem
 from yuki.model_runtime.repository import ModelInvocationRepository
+from yuki.model_runtime.search_routes import search_consumers
 from yuki.services.commands.catalog import CommandRefused, UsageProblem, near
 from yuki.services.commands.confirmation import Confirmable
 from yuki.services.commands.model_auxiliary import auxiliary, profile_search
@@ -50,7 +51,7 @@ class ModelCommands:
         if action in {"show", "list", "inspect", "options", "image", "plan", "stats", "keys"}:
             return await self._read(caller, action, argument)
         if action == "inventory":
-            return await inventory(self._operations, caller, self._settings)
+            return await inventory(self._operations, caller, self._settings, self._executor)
         if action == "apply":
             return await apply_changes(self._operations, caller, argument)
         if action in {"search", "connection", "semantic"}:
@@ -140,6 +141,7 @@ class ModelCommands:
             "routes": {task.value: list(item.chain) for task, item in catalog.routes.items()},
             "image_generation": image_status(self._executor),
             "connections": {
+                "search_consumers": search_consumers(catalog, self._settings.web),
                 "search": {
                     "backend": catalog.search_backend or self._settings.web_search_backend,
                     "mode": catalog.profiles[route.profile_id].search_mode,

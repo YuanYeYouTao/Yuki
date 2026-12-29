@@ -120,13 +120,16 @@ MODEL = Family(
             "按本人私聊指定的目的地新增模型、换密钥、修改指定用途",
             "<JSON>",
             '{"profiles":{"night":{"base_url":"https://example.org/api/v3/responses","protocol":"responses","model":"example","key":{"line":2},"structured_output_mode":"text_json"}},"routes":{"memory_dream":"night"}}',
-            "先查 model inventory。profiles 以配置名为键，"
+            "先查 model inventory，传回 revision。按 purposes 的主备、shared_keys 和 running 的实际"
+            "画图、看图、搜索与独立连接核对范围。共享配置换 key 会影响所有用途，"
+            "有排除项时另建配置并只改选中用途。保留关闭的功能。profiles 以配置名为键，"
             "新增需明确 protocol、model 与 base_url 或 preset，"
             "只声明已知 capabilities。已有配置可单换 key。key 只引用本人原文，event 默认原委托，"
             "可指定本工作补充事件号，line 从 1 开始，after 和 before 可选取行内两侧的原文。"
             "地址在补充时用 destination_event。connections 以独立连接名为键。"
             "routes 只改指定主用，fallbacks 指定完整备用数组，互不清空。"
-            "聊天切换仍用 use 和 fallback。"
+            "search 是 Tavily 密钥目标，search.deepseek 是 DeepSeek 搜索密钥目标。"
+            "聊天切换仍用 use 和 fallback。按回执区分已保存、已加载、待重启及未验证的用途。"
             "不试连，不传密钥原值。缺信息时问本人并在原工作等补充。",
             example_message=(
                 "https://example.org/api/v3/responses\n<example-key>\n"
@@ -168,9 +171,11 @@ MODEL = Family(
             "[show|mode|backend|default|profile] [参数…]",
             "profile main auto native",
             "mode 选 disabled、native、tavily、both 或 auto。"
-            "backend 选 model、tavily 或 auto。"
+            "backend 选 model、tavily、deepseek 或 auto。"
             "default 指定配置或 auto。"
-            "profile <配置名> <搜索配置名|auto> [bridge|native|both|external|auto]。",
+            "profile <配置名> <搜索配置名|auto> [bridge|native|both|external|auto] "
+            "[deepseek|tavily]。"
+            "仅改指定配置可用 profile main auto external deepseek。",
             changes=True,
         ),
         Command(

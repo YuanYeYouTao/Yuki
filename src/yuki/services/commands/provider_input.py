@@ -14,15 +14,19 @@ from yuki.admin.operations.models import CHAT_ROUTE, ModelOperations
 from yuki.config import Settings
 from yuki.identity.canonical_repository import find_identity_binding
 from yuki.model_runtime.connections import CONNECTION_KEYS, CONNECTION_MODELS, SEARCH_TARGETS
-from yuki.model_runtime.models import ModelCapability, ModelProtocol, ModelTask
+from yuki.model_runtime.executor import TaskModelExecutor
+from yuki.model_runtime.models import OPTIONAL_TASKS, ModelCapability, ModelProtocol, ModelTask
+from yuki.model_runtime.profiles import ModelProfileCatalog, route_requirements
 from yuki.model_runtime.provider_presets import PROVIDER_PRESETS
+from yuki.model_runtime.search_routes import search_consumers
 from yuki.persistence.models import ChatEventModel
 from yuki.runtime.work_activation import current_work_control
 from yuki.runtime.work_schema_v1 import inputs
 from yuki.runtime.work_wait import wait_conditions
 from yuki.runtime.work_wait_schema import waits
 from yuki.services.commands.family import CommandRefused, UsageProblem
-from yuki.services.commands.model_secrets import _field, _key_slot, _targets
+from yuki.services.commands.model_images import image_status
+from yuki.services.commands.model_secrets import _field, _key_slot, _targets, key_status
 from yuki.services.commands.model_settings import api_provider, check_base_url, custom_endpoint
 from yuki.services.commands.results import Caller, result_view
 
@@ -62,6 +66,13 @@ class _Changes(BaseModel):
     routes: dict[ModelTask, str] = {}
     fallbacks: dict[ModelTask, list[str]] = {}
     revision: int | None = None
+
+    def targets(self) -> tuple[tuple[str, dict[str, dict[str, Any]]], ...]:
+        return (
+            ("model", self.profiles),
+            ("connection", self.connections),
+            ("semantic", self.semantic),
+        )
 
 
 async def _sources(operations: ModelOperations, caller: Caller) -> dict[int, str]:
@@ -212,11 +223,7 @@ def _prepare(
 ) -> dict[str, str]:
     keys: dict[str, str] = {}
     targets = _targets(document)
-    for kind, items in (
-        ("model", changes.profiles),
-        ("connection", changes.connections),
-        ("semantic", changes.semantic),
-    ):
+    for kind, items in changes.targets():
         for name, submitted in items.items():
             fields = submitted.copy()
             selection = fields.pop("key", None)
@@ -242,14 +249,35 @@ def _prepare(
     return keys
 
 
+def _chains(document: dict[str, Any]) -> dict[str, list[str]]:
+    return {
+        task.value: [document["routes"][task], *document["fallbacks"].get(task, [])]
+        if task in document["routes"]
+        else []
+        for task in ModelTask
+    }
+
+
+def _purposes(document: dict[str, Any], catalog: ModelProfileCatalog | None) -> dict[str, Any]:
+    saved = _chains(document)
+    result = {}
+    for task in ModelTask:
+        active = catalog.routes.get(task) if catalog else None
+        result[task.value] = {
+            "optional": task in OPTIONAL_TASKS,
+            "saved": saved[task],
+            "running": list(active.chain) if active else [],
+            "requires": sorted(
+                active.required_capabilities if active else route_requirements(task, None)
+            ),
+        }
+    return result
+
+
 def _summary(document: dict[str, Any], changes: _Changes) -> dict[str, Any]:
     targets = _targets(document)
     result: dict[str, Any] = {}
-    for kind, items in (
-        ("model", changes.profiles),
-        ("connection", changes.connections),
-        ("semantic", changes.semantic),
-    ):
+    for kind, items in changes.targets():
         for name in items:
             item = targets[kind].get(name)
             result[f"{kind}.{name}"] = (
@@ -257,7 +285,14 @@ def _summary(document: dict[str, Any], changes: _Changes) -> dict[str, Any]:
                 if item is None
                 else {
                     field: item[field]
-                    for field in ("enabled", "provider", "model", "protocol")
+                    for field in (
+                        "enabled",
+                        "provider",
+                        "model",
+                        "protocol",
+                        "dimensions",
+                        "request_model",
+                    )
                     if field in item
                 }
             )
@@ -283,6 +318,7 @@ async def apply_changes(operations: ModelOperations, caller: Caller, argument: s
         messages = await _sources(operations, caller)
         document = current["document"]
         change["from"] = _summary(document, changes)
+        before = _chains(document)
         try:
             keys = _prepare(document, changes, messages, caller.actor.trigger_event_id)
         except (ValueError, KeyError, TypeError, AttributeError):
@@ -291,9 +327,19 @@ async def apply_changes(operations: ModelOperations, caller: Caller, argument: s
         change.update(
             what="模型配置",
             to=_summary(document, changes),
+            purposes={
+                task: {"before": before[task], "saved": chain}
+                for task, chain in _chains(document).items()
+            },
+            key_targets=[
+                f"{kind}.{name}"
+                for kind, items in changes.targets()
+                for name, fields in items.items()
+                if fields.get("key") is not None
+            ],
             keys_updated=len(keys),
             tested=False,
-            undo="按原用途和顺序恢复，密钥需本人重新提供",
+            undo="按最新目录恢复原用途、备用顺序或自动选择。已替换的旧密钥需复用原引用或由本人补充。",
         )
         return int(current["revision"])
 
@@ -307,7 +353,7 @@ async def apply_changes(operations: ModelOperations, caller: Caller, argument: s
 
 
 async def inventory(
-    operations: ModelOperations, caller: Caller, settings: Settings
+    operations: ModelOperations, caller: Caller, settings: Settings, executor: TaskModelExecutor
 ) -> dict[str, Any]:
     current = await operations.files.read()
     if not current["valid"]:
@@ -316,6 +362,7 @@ async def inventory(
     document = current["document"]
     aliases: dict[str, list[str]] = {}
     saved = {}
+    credentials = key_status(current)
     for kind, items in _targets(document).items():
         for name, item in items.items():
             label = f"{kind}.{name}"
@@ -333,9 +380,14 @@ async def inventory(
                     "structured_output_mode",
                     "image_auto",
                     "search_connection",
+                    "search_mode",
+                    "search_backend",
+                    "request_model",
+                    "dimensions",
                 )
                 if k in item
             }
+            saved[label]["credential"] = credentials[kind][name]
             # Files written outside chat may carry credentials inside the URL.
             if url := item.get("base_url"):
                 with suppress(UsageProblem):
@@ -358,6 +410,9 @@ async def inventory(
             for name, p in catalog.profiles.items()
         }
         running.update(operations.files.loaded_connections())
+        running["image_generation"] = image_status(executor)
+        running["search_consumers"] = search_consumers(catalog, settings.web)
+        running["semantic"] = operations.files.loaded_semantic_route
         if not catalog.vision:
             running["vision"] = {"enabled": settings.vision_enabled, "model": settings.vision_model}
         if not catalog.asr:
@@ -375,6 +430,10 @@ async def inventory(
         )
     return {
         "revision": current["revision"],
+        "purposes": _purposes(document, catalog),
+        "connection_options": list(CONNECTION_KEYS),
+        "search_backend": document.get("search_backend"),
+        "search_connection": document.get("search_connection"),
         "saved": saved,
         "running": running,
         "routes": document["routes"],
