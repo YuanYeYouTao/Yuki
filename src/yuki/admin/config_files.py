@@ -19,6 +19,7 @@ from yuki.config import Settings
 from yuki.memory.embedding.runtime import MemoryEmbeddingRuntime
 from yuki.model_runtime.connections import CONNECTION_KEYS, CONNECTION_MODELS, SEARCH_TARGETS
 from yuki.model_runtime.executor import TaskModelExecutor
+from yuki.model_runtime.image_routes import image_route
 from yuki.model_runtime.models import (
     OPTIONAL_TASKS,
     ModelProfile,
@@ -187,7 +188,7 @@ class ConfigFileService:
             if name in SEARCH_TARGETS:
                 item.update(provider=SEARCH_TARGETS[name], enabled=bool(fingerprint))
             if (
-                name in SEARCH_TARGETS or getattr(connection, "api_key_env", "")
+                name in SEARCH_TARGETS or bool(getattr(connection, "api_key_env", ""))
             ) and not fingerprint:
                 item.update(enabled=False, reason="missing_key")
             result[name] = item
@@ -301,7 +302,11 @@ class ConfigFileService:
         }
         try:
             text = "" if content is None else content.decode("utf-8")
-            result["search_backend"] = self._settings.web_search_backend
+            result["search_backend"] = (
+                "model"
+                if self._settings.web_search_backend == "deepseek_anthropic"
+                else self._settings.web_search_backend
+            )
             secret_bytes, saved_keys = await asyncio.to_thread(read_model_secrets, path)
             result["revision"] = _bundle_revision(content, secret_bytes)
             # Headers are kept server-side even for content-authorized readers.
@@ -529,6 +534,13 @@ class ConfigFileService:
                     raise ValueError("file too large")
                 if self._model_executor is not None:
                     pending_pool = self._make_pool(saved_keys)
+                    if applied is not None:
+                        # An omitted image route can still pick a different credential.
+                        # Resolve the actual candidate while the new pool is available.
+                        applied["drawing"] = {
+                            "before": self._model_executor.image_route().selection,
+                            "saved": image_route(pending_catalog, pending_pool).selection,
+                        }
                 if pending_pool is not None and (
                     self._connection_identity(pending_catalog, saved_keys)
                     != self._loaded_connection_identity
@@ -605,6 +617,9 @@ class ConfigFileService:
                         )
                     if applied is not None:
                         applied["models"] = "applied" if pending_pool else "saved_pending_restart"
+                        if "drawing" in applied:
+                            drawing = applied["drawing"]
+                            drawing["running"] = drawing["saved" if pending_pool else "before"]
                         applied["semantic"] = self._semantic_matches(
                             semantic_section, saved_keys, valid=semantic_usable
                         )

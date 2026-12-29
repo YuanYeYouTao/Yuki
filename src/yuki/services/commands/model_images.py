@@ -13,7 +13,7 @@ def image_status(executor: TaskModelExecutor) -> dict[str, object]:
     # first eligible one, subject to how many reference images the user supplies.
     selected = resolved.connections if route else resolved.connections[:1]
     usable = {item.profile.id: item for item in selected}
-    first = next(iter(usable), None)
+    first = resolved.selection["profile"]
     names = route.chain if route else tuple(usable)
     chain = []
     for name in names:
@@ -40,8 +40,7 @@ def image_status(executor: TaskModelExecutor) -> dict[str, object]:
                 row["format_supported"] = False
         chain.append(row)
     result: dict[str, object] = {
-        "mode": "explicit" if route else "auto",
-        "profile": first,
+        **resolved.selection,
         "model": next((row["model"] for row in chain if row["profile"] == first), None),
         "chain": chain,
     }

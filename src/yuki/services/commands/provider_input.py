@@ -352,6 +352,19 @@ async def apply_changes(operations: ModelOperations, caller: Caller, argument: s
     return result_view(await operations.apply_models(caller.person, command, spec, change=change))
 
 
+def _loaded_references(catalog: ModelProfileCatalog) -> list[list[str]]:
+    # Generated bridge profiles exist only in the active catalog. Group
+    # references within this snapshot, never across pending key rotations.
+    active_aliases: dict[str, list[str]] = {}
+    for name, profile in catalog.profiles.items():
+        if profile.api_key_env:
+            active_aliases.setdefault(profile.api_key_env, []).append(f"model.{name}")
+    for name, (section, field) in CONNECTION_KEYS.items():
+        if active_alias := getattr(getattr(catalog, section), field, None):
+            active_aliases.setdefault(active_alias, []).append(f"connection.{name}")
+    return [users for users in active_aliases.values() if len(users) > 1]
+
+
 async def inventory(
     operations: ModelOperations, caller: Caller, settings: Settings, executor: TaskModelExecutor
 ) -> dict[str, Any]:
@@ -411,6 +424,7 @@ async def inventory(
             }
             for name, p in catalog.profiles.items()
         }
+        running["shared_keys"] = _loaded_references(catalog)
         running.update(operations.files.loaded_connections())
         running["image_generation"] = image_status(executor)
         running["search_consumers"] = search_consumers(catalog, settings.web)

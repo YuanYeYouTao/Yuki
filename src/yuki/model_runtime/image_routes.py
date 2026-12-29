@@ -36,6 +36,14 @@ class ImageRoute:
     # Keep the configured head even when only a later connection can handle the request.
     head_id: str | None
 
+    @property
+    def selection(self) -> dict[str, str | None]:
+        """First available drawing connection, before any editing constraints."""
+        return {
+            "mode": "explicit" if self.head_id else "auto",
+            "profile": self.connections[0].profile.id if self.connections else None,
+        }
+
 
 def _qwen_workspace(address: str) -> bool:
     url = urlsplit(address)
