@@ -4,6 +4,7 @@ import asyncio
 import json
 import time
 
+import httpx
 from sqlalchemy import select
 from tests.support.desktop_native_work_fixture import call, pair_native_peer, request_permission
 from tests.support.notification_fixture import BRANCH, PLUGIN, install
@@ -19,7 +20,12 @@ from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_source import MessageWorkSource
 from yuki.runtime.work_wait import WorkWaitRepository
+from yuki.web.deepseek import DeepSeekWebSearchProvider
+from yuki.web.tavily import TavilyWebSearchProvider
 from yuki_plugin_sdk.models import NotificationTarget
+
+PAGE = "https://example.org/progress"
+BODY = "joint-evidence-in-original-runner"
 
 
 class JointDelivery:
@@ -32,12 +38,50 @@ class JointDelivery:
         self.worker = None
         self.parent = None
         self.original = fixture.respond
+        self.web = []
+
+    def _transport(self, request):
+        # A hot replacement between the two tools must leave the in-flight
+        # Runner on its original provider. Both endpoints are entirely local.
+        if request.url.host == "api.tavily.com":
+            self.web.append("unexpected_new_backend")
+            return httpx.Response(400)
+        if request.url.path == "/v1/tools/search":
+            self.web.append("search")
+            self.runtime.web_provider.activate(
+                TavilyWebSearchProvider(
+                    api_key="fixture",
+                    client=httpx.AsyncClient(
+                        base_url=TavilyWebSearchProvider.base_url,
+                        transport=httpx.MockTransport(self._transport),
+                    ),
+                )
+            )
+            return httpx.Response(
+                200, json={"results": [{"url": PAGE, "title": "Progress", "snippet": "read page"}]}
+            )
+        assert request.url.path == "/v1/tools/fetch" and json.loads(request.content) == {
+            "url": PAGE
+        }
+        self.web.append("fetch")
+        return httpx.Response(200, json={"title": "Progress", "content": BODY})
 
     async def start(self, base, code, entry):
         self.peer, instance, _ = await pair_native_peer(base, code)
         await self.independent_wait(entry)
         script = self.fixture.work_scenario["script"]
+        self.runtime.web_provider.activate(
+            DeepSeekWebSearchProvider(
+                api_key="fixture",
+                client=httpx.AsyncClient(
+                    base_url=DeepSeekWebSearchProvider.base_url,
+                    transport=httpx.MockTransport(self._transport),
+                ),
+            )
+        )
         script[1:1] = [
+            ("web_search", {"query": "progress"}),
+            ("read_webpage", {"url": PAGE}),
             ("start_subtask", {"goal": "核對本機進度"}),
             (
                 "start_subtask",
@@ -113,6 +157,9 @@ class JointDelivery:
             return call("manage_task", {"action": "finish", "result": "核對完成"})
         scenario = self.fixture.work_scenario
         if current and current == scenario["work_id"] and scenario["script"]:
+            if scenario["script"][0][0] == "start_subtask" and BODY in str(request.messages):
+                if "evidence_seen" not in self.web:
+                    self.web.append("evidence_seen")
             if scenario["script"][0][0] == "send":
                 if not self.worker:
                     return ChatResponse("已分派。", 0)

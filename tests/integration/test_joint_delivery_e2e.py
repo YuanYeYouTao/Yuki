@@ -130,6 +130,7 @@ async def test_joint_original_delivery(tmp_path):
             partial = ["succeeded", "succeeded", "unknown", "not_sent"]
             before = await _facts(http, lambda item: item["parts"] == partial)
             assert before["event_id"] == original["event_id"]
+            assert before["web"] == ["search", "fetch", "evidence_seen"]
             assert before["joint"] == [
                 "queued_before_return",
                 "answered_once",

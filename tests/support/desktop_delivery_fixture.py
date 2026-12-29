@@ -120,6 +120,7 @@ class DeliveryPeer:
             layout = await parts()
             return {
                 "operations": [p.get("operation_id") for p in layout],
+                "web": self.joint.web if self.joint else [],
                 "joint": self.joint.timeline if self.joint else [],
                 "parent_id": self.joint.parent if self.joint else None,
                 "permission_id": self.joint.permission if self.joint else None,
