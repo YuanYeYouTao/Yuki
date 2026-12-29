@@ -52,17 +52,7 @@ def _continuation(value: dict[str, Any]) -> ProviderContinuation:
 
 def encode_transcript(transcript: TurnTranscript) -> dict[str, Any]:
     request = transcript.request()
-    items: list[dict[str, Any]] = []
-    for item in (*request.messages, *request.items):
-        encoded = {
-            "kind": "message" if isinstance(item, ChatMessage) else "result",
-            "value": (value := asdict(item)),
-        }
-        # The hint stands beside the message: an earlier version ignores it, and the many
-        # messages without one keep their stored record.
-        if (span := value.pop("chat_span", None)) is not None:
-            encoded["chat_span"] = span
-        items.append(encoded)
+    items = [ProtocolStore._encoded_record(item) for item in (*request.messages, *request.items)]
     return {
         "chain_id": transcript.chain_id,
         "messages_count": len(request.messages),
@@ -75,8 +65,9 @@ def decode_transcript(value: dict[str, Any]) -> TurnTranscript:
     items: list[ChatMessage | FunctionCallOutput] = []
     for encoded in value["items"]:
         data = dict(encoded["value"])
-        if "chat_span" in encoded:
-            data["chat_span"] = tuple(encoded["chat_span"])
+        # Older protocol objects stored the same hint inline as a JSON list.
+        if (span := encoded.get("chat_span", data.get("chat_span"))) is not None:
+            data["chat_span"] = tuple(span)
         if encoded["kind"] == "result":
             items.append(FunctionCallOutput(**data))
             continue

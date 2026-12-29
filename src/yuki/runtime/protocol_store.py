@@ -16,7 +16,9 @@ import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field
+from functools import partial
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -42,6 +44,11 @@ _GC_BRANCH_ROWS = 64  # Each of the two branches selects at most this many candi
 GC_GRACE_SECONDS = 86400.0
 _GC_FILE_SECONDS = 0.1  # Yield after the current filesystem operation completes.
 FileIdentity = tuple[int, int, int, int, int]
+RenderingHints = tuple[bool, tuple[int, int] | None]
+
+
+def _json_bytes(value: Any) -> bytes:
+    return json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
 async def _finish_thread[T](call: Callable[..., T], *args: Any) -> T:
@@ -94,9 +101,10 @@ class ProtocolStore:
         self.prepared_sizes: dict[str, int] = {}
         self._prepared_sources: dict[str, Callable[[], bytes]] = {}
         self._identities: OrderedDict[str, FileIdentity] = OrderedDict()
-        self._records: WeakKeyDictionary[ChatMessage | FunctionCallOutput, tuple[str, int]] = (
-            WeakKeyDictionary()
-        )
+        self._records: WeakKeyDictionary[
+            ChatMessage | FunctionCallOutput, dict[RenderingHints, tuple[str, int]]
+        ] = WeakKeyDictionary()
+        self._observations: list[tuple[dict[str, Any], str, int]] = []
         directory = _directories.get(database)
         if directory is None:
             directory = _directories[database] = _ProtocolDirectory()
@@ -122,8 +130,7 @@ class ProtocolStore:
         return self.root / digest[:2] / digest[2:]
 
     async def put(self, value: Any) -> str:
-        content = json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
-        return await self.put_bytes(content)
+        return await self.put_bytes(_json_bytes(value))
 
     async def put_bytes(self, content: bytes) -> str:
         digest = hashlib.sha256(content).hexdigest()
@@ -139,26 +146,34 @@ class ProtocolStore:
         """Only deeply immutable, non-media ordinary records can skip encoding."""
         if not self.cacheable_record(record):
             raise ValueError("work_protocol_record_not_cacheable")
-        cached = self._records.get(record)
-        if cached is not None:
-            digest, size = cached
+        # Weak keys use message equality, which ignores these serialization hints.
+        hints: RenderingHints = (
+            (record.cache_breakpoint, record.chat_span)
+            if isinstance(record, ChatMessage)
+            else (False, None)
+        )
+        variants = self._records.setdefault(record, {})
+        if hints in variants:
+            digest, size = variants[hints]
             self.prepared_refs.add(digest)
             self.prepared_sizes[digest] = size
         else:
             digest = await self.put(self._encoded_record(record))
             size = self.prepared_sizes[digest]
-            self._records[record] = (digest, size)
-        self._prepared_sources[digest] = lambda: json.dumps(
-            self._encoded_record(record), ensure_ascii=False, allow_nan=False
-        ).encode("utf-8")
+            variants[hints] = (digest, size)
+        self._prepared_sources[digest] = lambda: _json_bytes(self._encoded_record(record))
         return digest
 
     @staticmethod
     def _encoded_record(record: ChatMessage | FunctionCallOutput) -> dict[str, Any]:
-        return {
+        encoded = {
             "kind": "message" if isinstance(record, ChatMessage) else "result",
-            "value": asdict(record),
+            "value": (value := asdict(record)),
         }
+        # Older readers ignore the hint beside the message.
+        if (span := value.pop("chat_span", None)) is not None:
+            encoded["chat_span"] = span
+        return encoded
 
     @staticmethod
     def cacheable_record(record: ChatMessage | FunctionCallOutput) -> bool:
@@ -245,6 +260,28 @@ class ProtocolStore:
             raise ValueError("work_protocol_object_corrupt")
         return content
 
+    async def _observation_refs(self, values: list[dict[str, Any]]) -> list[str]:
+        """Reuse only equal Host observations, never the provider's opaque transcript.
+
+        Pairing adds results to an earlier response in place. Keep a detached copy of
+        each published value, bounded by the last manifest. Strings share storage.
+        Reused files still pass through verified_files under the same GC fence.
+        """
+        current = []
+        for index, value in enumerate(values):
+            if index < len(self._observations) and self._observations[index][0] == value:
+                snapshot, digest, size = self._observations[index]
+                self.prepared_refs.add(digest)
+                self.prepared_sizes[digest] = size
+                self._prepared_sources[digest] = partial(_json_bytes, snapshot)
+            else:
+                snapshot = deepcopy(value)
+                digest = await self.put(snapshot)
+                size = self.prepared_sizes[digest]
+            current.append((snapshot, digest, size))
+        self._observations = current
+        return [digest for _, digest, _ in current]
+
     async def manifest(
         self,
         payload: dict[str, Any],
@@ -267,10 +304,12 @@ class ProtocolStore:
         metadata = dict(payload["metadata"])
         progress = dict(metadata.get("progress", {}))
         if "model_observations" in progress:
-            progress["model_observation_refs"] = [
-                await self.put(value) for value in progress.pop("model_observations")
-            ]
+            progress["model_observation_refs"] = await self._observation_refs(
+                progress.pop("model_observations")
+            )
             metadata["progress"] = progress
+        else:
+            self._observations.clear()
         pending_ref = await self.put(payload["pending"])
         metadata_ref = await self.put(metadata)
         manifest = {
