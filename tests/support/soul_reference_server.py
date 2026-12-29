@@ -323,6 +323,9 @@ async def serve(
                 runtime, root, owner_id, lambda: issue_code(nonowner_id), desktop_model
             )
             fault_fixture.attach(api)
+            from tests.support.desktop_delivery_fixture import DeliveryPeer
+
+            await DeliveryPeer(fault_fixture).attach(api)
         if computer_fixture is not None:
             computer_fixture.attach(api)
         if computer_scenario is not None:

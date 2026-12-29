@@ -362,10 +362,16 @@ async def test_f19_desktop_answer_settles_directly_once_and_yuki_cannot_answer_a
             )
             principal = await bridge.chat.authenticate(bridge.chat_device["token"])
             works = ClientWorks(bridge.chat, {}, external_agents=bridge.service)
+            request_id = str(uuid4())
             receipt = await works.answer(
-                principal, identity, card["permission_id"], str(uuid4()), "allow", None
+                principal, identity, card["permission_id"], request_id, "allow", None
             )
             assert receipt["permission_id"] == card["permission_id"]
+            assert receipt["settlement"] in {"in_flight", "submitted"}
+            await settled(bridge)
+            assert await works.answer_receipt(
+                principal, identity, card["permission_id"], request_id
+            ) == {"settlement": "submitted"}
             await settled(bridge)
             responds = [item for item in computer.commands if item["action"] == "respond"]
             assert len(responds) == 1 and responds[0]["arguments"]["option_id"] == "allow"
@@ -918,5 +924,74 @@ async def test_observed_empty_turn_status_is_distinct_from_idle_session(
             assert len(cards) == 2 and all(card["status"] == "idle" for card in cards)
             assert {card["execution_status"] for card in cards} == {"completed", "failed"}
             assert len({card["execution_id"] for card in cards}) == 2
+    finally:
+        await computer.close()
+
+
+@pytest.mark.parametrize("desktop_first", [False, True, None])
+async def test_desktop_and_yuki_race_one_native_approval(bridge, desktop_first):
+    """C4. Let both callers choose while the connector holds the first callback."""
+    from yuki.client_api.errors import ClientError
+    from yuki.client_api.works import ClientWorks
+
+    computer = await NativeComputer(bridge).start()
+    computer.hold.add("respond")
+    try:
+        instance, session_id = await directory(bridge)
+        async with accepted_work(bridge) as control:
+            identity, operation = await _delegate(bridge, control, instance, session_id)
+            await computer.event(
+                operation.id, "permission", {"native_request_id": "concurrent", "tool": "Bash"}
+            )
+            [input_row] = await _inputs(bridge, control.current["id"])
+            permission = json.loads(json.loads(input_row["payload_json"])["text"])["permission_id"]
+            principal = await bridge.chat.authenticate(bridge.chat_device["token"])
+            works = ClientWorks(bridge.chat, {}, external_agents=bridge.service)
+            uid = str(uuid4())
+
+            async def desktop():
+                try:
+                    return (await works.answer(principal, identity, permission, uid, "deny", None))[
+                        "settlement"
+                    ]
+                except ClientError as error:
+                    return error.code
+
+            async def yuki():
+                result = await control.tool_outcome(
+                    "message_task",
+                    {"id": identity, "reply_to": permission, "answer": "allow"},
+                    "yuki-choice",
+                )
+                return "accepted" if result.ok else result.error_code
+
+            if desktop_first is None:
+                desk, model = await asyncio.gather(desktop(), yuki())
+                won = desk == "in_flight"
+                mine, other = (desk, model) if won else (model, desk)
+            else:
+                first, second = (desktop, yuki) if desktop_first else (yuki, desktop)
+                mine = await first()
+                await settled(bridge)
+                other = await second()
+                won = desktop_first
+            await settled(bridge)
+            [held] = list(computer.held.values())
+            assert held["arguments"]["option_id"] == ("deny" if won else "allow")
+            await computer.answer(
+                held["id"],
+                {"status": "response_submitted", "response_submitted": True, "pending": False},
+            )
+            await settled(bridge)
+            assert [c["action"] for c in computer.commands].count("respond") == 1
+            if won:
+                assert await works.answer_receipt(principal, identity, permission, uid) == {
+                    "settlement": "submitted"
+                }
+            from tests.integration.test_phase2_client_receipts import evidence
+
+            evidence(f"approval-desktop-first-{desktop_first}", first=mine, other=other, respond=1)
+            assert mine == ("in_flight" if won else "accepted")
+            assert other == "request_already_answered"
     finally:
         await computer.close()

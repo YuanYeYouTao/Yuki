@@ -7,7 +7,6 @@ import contextvars
 import json
 import logging
 import time
-from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -16,7 +15,6 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.domain.tool_actor import ToolActor
 from yuki.emoji.models import EmojiAsset
 from yuki.gateway.social import TransportMessage, prepared_transport, transport_payload
@@ -25,9 +23,6 @@ from yuki.persistence.database import write_failure_committed, write_failure_pha
 from yuki.persistence.worker_recovery import recover_database_loop
 from yuki.runtime.effect_outcomes import current_result_capture
 from yuki.runtime.origin import TurnOrigin
-from yuki.runtime.subagent_schema import children
-from yuki.runtime.work_activation import current_work_control
-from yuki.runtime.work_schema_v1 import scope
 from yuki.social.db_models import SocialEmojiIntentModel, SocialOperationModel
 from yuki.social.emoji_intents import (
     EmojiIntent,
@@ -113,58 +108,10 @@ class EmojiDeliveryService:
     ) -> dict[str, Any]:
         """Capture real source facts before text dispatch, without retaining its runtime."""
 
-        actor = asdict(context.actor) if context.actor is not None else None
-        if actor is not None:
-            actor["instruction"] = ""
-            actor["mentioned_user_ids"] = ()
-            actor["mentioned_person_ids"] = ()
-        original = {
-            key: getattr(context, key)
-            for key in (
-                "turn_id",
-                "call_id",
-                "conversation_id",
-                "space_id",
-                "trigger_event_id",
-                "origin",
-                "caused_by_event_id",
-                "initiative_run_id",
-                "automation_run_id",
-                "conversation_key",
-            )
-        }
-        original.update(
-            actor=actor,
-            presence_id=context.presence_id,
-            reply_presence_id=context.reply_presence_id,
-        )
-        control = current_work_control.get()
-        capture = current_result_capture.get()
-        if capture is not None and not (capture.work_id and capture.effect_key):
-            capture = None
-        work_id = (
-            capture.work_id
-            if capture is not None
-            else control.current["id"]
-            if control is not None and control.current is not None
-            else None
-        )
-        async with self.social.database.read_session() as reader:
-            conversation = await reader.get(CanonicalConversationModel, context.conversation_id)
-            if conversation is None:
-                raise SocialError("emoji_source_removed")
-            epoch = await reader.scalar(
-                select(scope.c.cancel_epoch).where(scope.c.conversation_id == conversation.id)
-            )
-            child_epoch = (
-                await reader.scalar(
-                    select(children.c.cancel_epoch).where(children.c.work_id == work_id)
-                )
-                if work_id is not None
-                else None
-            )
+        from yuki.social.delivery_source import capture_source
+
         return {
-            "context": original,
+            **await capture_source(self.social.database, context),
             "content": transport_payload(TransportMessage()),
             "binding_id": route.binding_id,
             "target_presence_id": route.presence_id,
@@ -181,20 +128,6 @@ class EmojiDeliveryService:
                 # The route shows any catalog's picture stickers (the desktop).
                 "shared_stickers": "shared_stickers" in route.connection.snapshot.capabilities,
             },
-            "generation": control.lease.generation
-            if control is not None
-            else conversation.generation,
-            "cancel_epoch": (
-                control.lease.cancel_epoch
-                if control is not None and control.lease.work_id is None
-                else epoch or 0
-            ),
-            "work_id": work_id,
-            "work_cancel_epoch": (
-                control.lease.cancel_epoch
-                if control is not None and control.lease.work_id is not None
-                else child_epoch
-            ),
         }
 
     def prepare_admission(

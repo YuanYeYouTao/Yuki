@@ -381,3 +381,125 @@ async def test_scheduled_turn_can_only_yield_a_durable_root(database, tmp_path, 
     assert order == (
         ["start", "probe", "guest", "finished"] if owned else ["probe", "finished", "guest"]
     )
+
+
+# S1: B's signal is durable while A's tool is in flight, with no person queued.
+# Failure: A buys a new request before yielding to a ready B, yields to an
+# ineligible mailbox, double-runs the effect or gets stranded after B is cancelled.
+@pytest.mark.parametrize(
+    # A pending mailbox may become eligible without a new ID. Neither input
+    # preparation nor an expiring backoff should postpone it to the next tick.
+    "case",
+    ["ready", "paused", "waiting", "delayed", "cancelled", "cold", "live", "prepared", "retry_due"],
+)
+async def test_work_mailbox_at_paired_boundary(database, room, monkeypatch, case):
+    from sqlalchemy import update
+
+    from yuki.runtime.work_management import manage_work
+    from yuki.runtime.work_recovery_schema import recovery
+
+    order = []
+    plan = iter(
+        [
+            group._start("B"),
+            scene._call("wait", {"for": [{"seconds": 60}]}, "timer-b"),
+            group._start("A"),
+            scene._call("send", {"text": "A 核对中"}, "probe"),
+        ]
+    )
+
+    def respond(request):
+        order.append({"at": time.perf_counter(), "owner": provider.ownership[-1]})
+        return next(plan, "done")
+
+    provider = scene.ScriptedProvider(respond)
+    app = await room.start(provider)
+    assert await room.receive(group._qq(1, 10001, " 准备 B", at=True)) == "chat"
+    (b,) = await scene._rows(database, work)
+    prior = case in {"prepared", "retry_due"}
+    if prior:
+        assert await app.work_scheduler._waits.deliver_due(time.time() + 61) == 1
+        async with database.immediate_session() as writer:
+            if case == "prepared":
+                await writer.execute(
+                    update(inputs).where(inputs.c.work_id == b["id"]).values(ready=False)
+                )
+            else:
+                await writer.execute(
+                    update(recovery)
+                    .where(recovery.c.work_id == b["id"])
+                    .values(not_before=time.time() + 3600)
+                )
+    gate = DispatchGate(monkeypatch, app, "probe")
+    async with asyncio.timeout(20), asyncio.TaskGroup() as tasks:
+        tasks.create_task(room.receive(group._qq(2, 10001, " 准备 A", at=True)))
+        await gate.arrived.wait()
+        if case == "live":
+            # Run the production selection loop with A still inside the tool.
+            # Both turns should continue before its next periodic tick.
+            await app.work_scheduler.start()
+        before = time.perf_counter()
+        if prior:
+            async with database.immediate_session() as writer:
+                if case == "prepared":
+                    await writer.execute(
+                        update(inputs).where(inputs.c.work_id == b["id"]).values(ready=True)
+                    )
+                else:
+                    await writer.execute(
+                        update(recovery).where(recovery.c.work_id == b["id"]).values(not_before=0)
+                    )
+        else:
+            assert await app.work_scheduler._waits.deliver_due(time.time() + 61) == 1
+        (queued,) = await scene._rows(database, work, work.c.id == b["id"])
+        assert queued["state"] == "queued" and len(order) == 4
+        if case in {"paused", "waiting", "delayed"}:
+            async with database.immediate_session() as writer:
+                if case == "paused":
+                    await manage_work(writer, b["id"], queued["revision"], "pause")
+                elif case == "waiting":
+                    await writer.execute(
+                        update(work).where(work.c.id == b["id"]).values(state="waiting_external")
+                    )
+                else:
+                    await writer.execute(
+                        update(recovery)
+                        .where(recovery.c.work_id == b["id"])
+                        .values(not_before=time.time() + 3600)
+                    )
+        release = time.perf_counter()
+        gate.release.set()
+    if case == "live":
+        try:
+            async with asyncio.timeout(10):
+                while len(order) < 6 or app.work_scheduler._in_flight:  # noqa: ASYNC110
+                    await asyncio.sleep(0.01)
+        finally:
+            await app.work_scheduler.close()
+    (a,) = await scene._rows(database, work, work.c.goal == "A")
+    if case == "cold":
+        assert not await app.lifecycle._close_entries(app.lifecycle._entries)
+        app = await room.start(provider)
+    if case == "cancelled":
+        async with database.immediate_session() as writer:
+            await manage_work(writer, b["id"], queued["revision"], "cancel")
+    for _ in range(3):
+        await app.work_scheduler.drain_once()
+    final = await scene._rows(database, work)
+    labels = {item["id"]: item["goal"] for item in final}
+    observed = [labels[item["owner"]] for item in order[4:]]
+    _evidence(
+        "mailbox-" + case,
+        arrival=before,
+        release=release,
+        requests=order,
+        first_exit=a["state"],
+        observed=observed,
+        sends=_replies(room),
+    )
+    if case != "live":
+        assert a["state"] == (
+            "queued" if prior or case in {"ready", "cold", "cancelled"} else "completed"
+        )
+    assert observed == (["B", "A"] if prior or case in {"ready", "cold", "live"} else ["A"])
+    assert _replies(room) == ["A 核对中"]

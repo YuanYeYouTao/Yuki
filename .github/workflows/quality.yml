@@ -221,20 +221,40 @@ jobs:
       - name: ACP connector delegation E2E artifact (steer, resume cwd)
         if: matrix.suite == 'integration'
         run: test -s test-results/acp-connector-delegation/run.json
-      - name: External agent observability E2E artifacts (#843, ACP and Bot side)
+      - name: External agent observability and delegation E2E artifacts (#843, #844)
         if: matrix.suite == 'integration'
-        run: >-
-          test "$(ls test-results/external-agent-observability/acp-*.json
-          test-results/external-agent-observability/backend-*.json | wc -l)" -eq 9
+        run: |
+          test -s test-results/external-agent-observability/acp-after-result.json
+          python3 - <<'PY'
+          import json
+          from collections import Counter
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          root = Path("test-results")
+          cases = Counter(
+              case.attrib["classname"].rsplit(".", 1)[-1]
+              for case in ElementTree.parse(root / "integration.xml").iter("testcase")
+              if case.find("skipped") is None
+          )
+          # Each executed scenario in these suites writes its own JSON, including variants.
+          def verify(pattern, *suites):
+              files = list(root.glob(pattern))
+              expected = sum(cases[suite] for suite in suites)
+              print(pattern, len(files), "artifacts for", expected, "scenarios")
+              if not all(cases[suite] for suite in suites) or len(files) != expected:
+                  raise SystemExit(f"Check {pattern} against the integration report")
+              for path in files:
+                  json.loads(path.read_bytes())
+
+          verify("external-agent-observability/backend-*.json",
+                 "test_external_agent_observability_e2e", "test_delegation_result_review_e2e")
+          verify("delegation-next-result/*.json", "test_delegation_next_result_e2e")
+          verify("delegation-owner/*.json", "test_delegation_owner_e2e")
+          PY
       - name: Connector protocol range E2E artifacts (#825)
         if: matrix.suite == 'integration'
         run: test "$(ls test-results/connector-protocol-range/*.json | wc -l)" -eq 3
-      - name: Delegation next result E2E artifacts (#844, F1-F30)
-        if: matrix.suite == 'integration'
-        run: test "$(ls test-results/delegation-next-result/*.json | wc -l)" -eq 23
-      - name: Delegation native owner E2E artifacts (#844, O1-O16)
-        if: matrix.suite == 'integration'
-        run: test "$(ls test-results/delegation-owner/*.json | wc -l)" -eq 18
       - name: SQLite cancel rollback-on-close artifacts (F1-F6, E1-E2)
         if: matrix.suite == 'integration'
         run: test "$(ls test-results/sqlite-cancel-rollback/*.json | wc -l)" -eq 10

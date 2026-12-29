@@ -19,6 +19,7 @@ from sqlalchemy.sql.selectable import ScalarSelect
 from yuki.admin.audit import redact_audit_value
 from yuki.identity.db_models import CanonicalPersonModel
 from yuki.identity.errors import CanonicalIdentityError
+from yuki.persistence.commit_hints import directory_change
 from yuki.persistence.models import (
     AdminOperationEventModel,
     PersonAliasModel,
@@ -149,6 +150,7 @@ async def rename_person(
                 last_seen_at=now,
             )
         )
+    directory_change(session)
     person.display_name = name
     person.revision += 1
     person.updated_at = now
@@ -519,4 +521,5 @@ async def merge_persons(  # noqa: C901, PLR0912
             created_at=moment,
         )
     )
+    directory_change(session)
     return target_id

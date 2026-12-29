@@ -9,7 +9,7 @@ import pytest
 from jsonschema import validate as validate_schema
 from sqlalchemy import select, update
 from tests.support.runtime_work_helpers import _persisted_tool_receipt
-from tests.support.subagents_helpers import read_results, stack
+from tests.support.subagents_helpers import parent_stack, pause_worker, read_results, stack
 from tests.support.work_runner_helpers import derive_business_child
 from tests.support.work_sources import message_source
 
@@ -201,8 +201,12 @@ async def test_archive_rechecks_new_active_descendant_after_discovery(
             {"goal": "continue original evidence"},
             admission_enabled=True,
         )
+        # A queued descendant would defer completion. Resume it independently
+        # so the archive writer still sees two closed ancestors and a live leaf.
+        await pause_worker(workers, descendant)
         current = await repo.get(identity)
         await repo.transition(parent_lease, identity, current["revision"], "completed")
+        await workers.resume(parent_lease, identity, descendant, key="resume-descendant")
         original_child = await repo.get(identity)
         original_descendant = await repo.get(descendant)
         async with database.read_session() as reader:
@@ -1320,7 +1324,7 @@ async def test_completed_nested_artifact_remains_readable_until_retained_tree_se
     from yuki.persistence.models import ToolArtifactModel
     from yuki.tool_results.artifacts import ToolArtifactRepository
 
-    repo, workers, lease, root, _sibling = await stack(database, tmp_path)
+    repo, workers, lease, root = await parent_stack(database, tmp_path)
     branch_id = (
         await derive_business_child(
             repo, lease, root["id"], "artifact-branch", "retain child evidence"

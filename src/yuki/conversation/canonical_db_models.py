@@ -627,6 +627,11 @@ class ControlCommandReceiptModel(Base):
             name="ck_control_command_receipts_operation",
         ),
         Index(
+            "ix_control_message_event",
+            "result_resource_id",
+            sqlite_where=text("operation_kind = 'client.message'"),
+        ),
+        Index(
             "ix_control_command_receipts_principal_created",
             "principal_id",
             "created_at",
@@ -695,6 +700,7 @@ class CanonicalEventReceiptModel(Base):
     ingress_presence_id: Mapped[str] = mapped_column(String(36), nullable=False)
     event_type: Mapped[str] = mapped_column(String(64), nullable=False)
     ingress_key: Mapped[str] = mapped_column(String, nullable=False)
+    client_request_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     canonical_event_id: Mapped[str] = mapped_column(String(36), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

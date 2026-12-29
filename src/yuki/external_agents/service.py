@@ -15,6 +15,8 @@ from sqlalchemy import func, literal, or_, select, update
 
 from yuki.client_api.errors import ClientError
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
+from yuki.external_agents.answers import settlement
+from yuki.external_agents.capabilities import input_refusal, model_refusal
 from yuki.external_agents.db_models import (
     AgentEventModel,
     AgentExecutionModel,
@@ -55,8 +57,6 @@ CONNECTOR_PROTOCOL = 5
 # Actions that create a Work-owned run. Their device RPC belongs to this service,
 # never to the activation: the run, events and completion carry the outcome.
 _SUBMITTED = frozenset({"prompt", "queue", "watch"})
-# New native input checked against the instance's own declared capabilities.
-_DECLARED = frozenset({"prompt", "queue", "watch", "steer"})
 # Declared by an owner that reports the turns it starts by itself and the loss of its
 # idle native owner: only then can a parent wait for a record's next result (#844).
 FOLLOWUP = "followup"
@@ -70,18 +70,6 @@ _RELEASED = {
     "executed": False,
     "released_without_device": True,
 }
-_TOOL_ACTION = {"respond": "answer"}
-
-
-def _no_queue(declared: frozenset[str]) -> str:
-    """What the caller can still do with text this Agent does not queue."""
-    steer = "只对这一轮有效的要求用 mode=steer，其余" if "steer" in declared else ""
-    return (
-        f"这个 Agent 运行时不接收排队的要求。{steer}等这一轮结束后，"
-        "用 manage_task(action=resume, id, text) 在同一会话继续。本次未派发。"
-    )
-
-
 # Arguments that select the target; the command names its native target itself.
 _TARGET_KEYS = frozenset(
     {
@@ -108,43 +96,6 @@ _Located = tuple[
 RELEASE_REASON = "已交还给用户，Yuki 不再拥有该会话，无人可答，按交还拒绝"
 
 logger = logging.getLogger(__name__)
-
-
-def _model_refusal(
-    args: dict[str, Any], declared: frozenset[str] | None
-) -> ExternalAgentArgumentError | None:
-    if "model" not in args:
-        return None
-    if args.get("model_scope", "main") == "main":
-        if not declared or "model" not in declared:
-            return ExternalAgentArgumentError(
-                "model_unsupported",
-                "实例未声明按次指定主会话模型的能力，请核对驱动和连接器版本。本次未派发。",
-            )
-    elif not declared or "model_all" not in declared:
-        return ExternalAgentArgumentError(
-            "model_scope_unsupported",
-            "实例不能保证主会话与全部内部子代理都用指定模型。本次未派发。",
-        )
-    return None
-
-
-def _refusal_code(attempt: AgentOperationModel) -> Any:
-    error = json.loads(attempt.result_json or "{}").get("error")
-    return error.get("code") if isinstance(error, dict) else error
-
-
-def _answer_outcome(attempt: AgentOperationModel) -> str:
-    """answered: the callback consumed it; gone: the device says no such wait remains;
-    pending: no receipt yet; refused: any other receipt (retried, never "answered")."""
-    if attempt.result_json is None:
-        return "pending"
-    result = json.loads(attempt.result_json)
-    if result.get("error") is None and result.get("response_submitted") is True:
-        return "answered"
-    if _refusal_code(attempt) == "request_resolved":
-        return "gone"
-    return "refused"
 
 
 def unowned_wait(
@@ -268,7 +219,6 @@ class ExternalAgentService:
             synchronize=True,
         ):
             return
-        self.database.commit_hints.publish()
         await self.repository.connection_event(device_id, connection.id, True)
         # A connection may follow a lost write or a restart: settle released sessions
         # and write unconfirmed answers again under their own IDs (#645), in background.
@@ -276,7 +226,7 @@ class ExternalAgentService:
 
     async def disconnect(self, connection: DeviceConnection) -> None:
         if self.connections.detach(connection) and not self._stopping:
-            self.database.commit_hints.publish()
+            await self.repository.catalog_changed(connection.device_id)
             await self.repository.connection_event(connection.device_id, connection.id, False)
 
     async def update_catalog(
@@ -332,13 +282,20 @@ class ExternalAgentService:
         if device_capabilities is not None:
             connection.device_capabilities = device_capabilities
         # These facts live in memory only; readers of the generation see them as a change.
-        self.database.commit_hints.publish()
+        await self.repository.catalog_changed(device_id)
         reported |= {local_id: connection.owners[local_id] for local_id in appeared}
         if reported:
             # After the memory above: a wait registered with the earlier owners commits
             # before this writer, a later one reads the new ones.
             await self.repository.owners_reported(device_id, reported)
         return True
+
+    def declared_capabilities(self, device_id: str, local_id: str) -> list[str] | None:
+        """What the live connection declared. Missing evidence is not a refusal."""
+        if not self.connections.online(device_id):
+            return None
+        declared = self.connections.get(device_id).declared.get(local_id)
+        return sorted(declared) if declared is not None else None
 
     def held_owners(self, device_id: str, local_id: str) -> frozenset[str] | None:
         """Operations whose native owner the instance's live process holds (memory only).
@@ -421,7 +378,7 @@ class ExternalAgentService:
             allowed = False
         # A new socket or catalog may have replaced the one checked at admission.
         # An older connector would silently ignore the choice.
-        refusal = _model_refusal(
+        refusal = model_refusal(
             command["arguments"], connection.declared.get(command["instance_id"])
         )
         if not allowed or not self.connections.current(connection) or refusal:
@@ -991,13 +948,16 @@ class ExternalAgentService:
                     "该 execution_id 对应多个原操作，target 改用 operation_id。",
                 )
             target = matches[0] if matches else None
-        self._require_declared(
+        refusal = input_refusal(
             args,
             action,
-            instance,
-            connection,
-            exempt=original_control or (action == "steer" and target is not None),
+            connection.declared.get(instance.local_id),
+            exempt=original_control
+            or (action == "steer" and target is not None)
+            or instance.local_id not in connection.instances,
         )
+        if refusal is not None:
+            raise refusal
         arguments = {key: value for key, value in args.items() if key not in _TARGET_KEYS}
         native_execution = (
             json.loads(owned.result_json or "{}").get("execution_id")
@@ -1260,47 +1220,6 @@ class ExternalAgentService:
                 "answer、detach 的 target 用原 operation_id；execution_id 不能替代。",
             )
         return owned, execution, native_session, instance, session_id
-
-    @staticmethod
-    def _require_declared(
-        args: dict[str, Any],
-        action: str,
-        instance: AgentInstanceModel,
-        connection: DeviceConnection,
-        *,
-        exempt: bool,
-    ) -> None:
-        """Only the declaration this live connection made for an available instance
-        refuses early. Stored catalogs may be stale; controls of an original operation
-        (selected by operation_id or by its execution, ``exempt``) and undeclared
-        instances still go to the device, which decides.
-        """
-        declared = connection.declared.get(instance.local_id)
-        if refusal := _model_refusal(args, declared):
-            raise refusal
-        if "scope" in args and "scope" not in (declared or frozenset()):
-            # A fixed scope is never dropped silently (D2): an older connector would
-            # run the delegation without it.
-            raise ExternalAgentArgumentError(
-                "connector_outdated",
-                "这台电脑的连接器不支持委派范围，请先在 Desktop 更新连接器。本次未派发。",
-            )
-        if (
-            action in _DECLARED
-            and not exempt
-            and instance.local_id in connection.instances
-            and declared
-            and action not in declared
-        ):
-            if action == "queue":
-                raise ExternalAgentArgumentError("unsupported_action", _no_queue(declared))
-            available = "、".join(
-                _TOOL_ACTION.get(item, item) for item in sorted(declared - {"list", "get"})
-            )
-            raise ExternalAgentArgumentError(
-                "unsupported_action",
-                f"该实例声明不支持 {action}；可用动作：{available}。本次未派发。",
-            )
 
     async def _submit(
         self,
@@ -1721,7 +1640,11 @@ class ExternalAgentService:
                 by_wait.setdefault(attempt.id.split(":")[3], []).append(attempt)
             for wait in await self.repository.unowned_requests(instance, native_session):
                 mine = by_wait.get(wait["permission_id"], [])
-                if any(_answer_outcome(item) in {"answered", "gone"} for item in mine):
+                if any(
+                    settlement(json.loads(item.result_json)) in {"submitted", "resolved"}
+                    for item in mine
+                    if item.result_json
+                ):
                     continue
                 last = mine[-1] if mine else None
                 if last is not None and last.result_json is None:

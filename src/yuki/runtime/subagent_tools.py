@@ -111,11 +111,11 @@ def subagent_tools() -> tuple[ChatTool, ...]:
             description=(
                 "给子任务补充要求，或在子任务中联系父任务（省略 id）。"
                 "ask=true 表示提问并等待父任务回答；reply_to 填所回答问题的 message_id。"
-                "对编码 Agent 子任务：text 追加要求。mode 默认 queue，交给原生会话排队、由原生"
-                "决定落点：可能并入运行中的回合，也可能在回合结束后开新回合，适合下一轮收到也行的"
-                "补充；steer 只进入原执行正在运行的回合，错过即拒绝、不改为排队，适合只对这一轮"
-                "有效的要求，仅在实例 capabilities 含 steer 时可用（见 get_tasks(id) 卡片的 "
-                "executor.capabilities）。子任务已结束时用 manage_task resume 继续。"
+                "对编码 Agent，按 start_subtask 返回的 capabilities 或 get_tasks(id) 卡片的 "
+                "executor.capabilities 选择支持的模式。mode 默认 queue，需支持 queue，"
+                "原生会话可能并入本轮或排到下一轮。仅本轮有效的要求用 steer，需支持 steer，"
+                "错过本轮就拒绝。声明缺失时由执行端判定。结束或断轮后看卡片 can_resume，"
+                "能接续时用 manage_task(action=resume, id, text) 在原会话继续。"
                 "回答它的权限请求或提问时 reply_to 填卡片"
                 "里的 permission_id，answer 填所选选项 ID 或原生回答对象，text 写理由。"
                 "观察关系不能发消息或回答。"
@@ -146,7 +146,7 @@ async def needs_owner(control: Any, args: dict[str, Any]) -> bool:
     if _external(args):
         from yuki.external_agents.subtasks import prepare_external
 
-        executor, _, _ = await prepare_external(control, args)
+        executor, _, _, _ = await prepare_external(control, args)
         return bool(executor["relationship"] != "observe")
     if not control.deployment.subagents_enabled:
         raise ValueError("subagent_admission_disabled")

@@ -47,7 +47,13 @@ from yuki.runtime.proactive_schema import proactive_turns
 from yuki.services.reply_hint import reply_hint
 from yuki.services.turn_coordinator import TurnSupersededError
 from yuki.social.db_models import SocialOperationModel
-from yuki.social.repository import SocialOperationRepository, part_views, sequence_prefix
+from yuki.social.repository import (
+    SUMMARY_COLUMNS,
+    delivery_summary,
+    describe_parts,
+    part_views,
+    sequence_prefix,
+)
 
 if TYPE_CHECKING:
     from yuki.admin.config_service import RuntimeConfigService
@@ -90,6 +96,7 @@ async def validate_proactive_turn(
     *,
     conversation_id: str,
     presence_id: str | None,
+    admitted: bool = False,
     session: AsyncSession | None = None,
 ) -> None:
     """The running turn still owns this scene and its recipient may still be told."""
@@ -101,7 +108,7 @@ async def validate_proactive_turn(
         )
         if (
             row is None
-            or row["state"] != "running"
+            or (not admitted and row["state"] != "running")
             or row["conversation_id"] != conversation_id
             or row["presence_id"] != presence_id
         ):
@@ -468,9 +475,9 @@ class ProactivePrivateTurns:
     async def _receipts(self, conversation_id: str, turn_id: str) -> list[dict[str, Any]]:
         """Keep each original send and its ordered receipt IDs, without copying text."""
         async with self.database.read_session() as reader:
-            rows = list(
-                await reader.scalars(
-                    select(SocialOperationModel)
+            rows = (
+                await reader.execute(
+                    select(*SUMMARY_COLUMNS, SocialOperationModel.prepared_json)
                     .where(
                         SocialOperationModel.source_turn_id
                         == turn_source_key(conversation_id, turn_id),
@@ -479,38 +486,37 @@ class ProactivePrivateTurns:
                     )
                     .order_by(SocialOperationModel.created_at, SocialOperationModel.id)
                 )
+            ).all()
+        physical = {(item.source_turn_id, item.tool_call_id): item for item in rows}
+        children = {
+            sequence_prefix(item.tool_call_id)
+            for item in rows
+            if item.action == "send_message_sequence"
+        }
+        sends = []
+        for row in rows:
+            if (
+                row.action == "send_message"
+                and row.tool_call_id.rpartition(":")[0] + ":" in children
+            ):
+                continue
+            layout = json.loads(row.prepared_json) if row.prepared_json else {}
+            facts = delivery_summary(row, physical, direct_count=1 if "parts" in layout else None)
+            describe_parts(facts["parts"], layout)
+            parts = part_views(facts["parts"])
+            statuses = {item["status"] for item in parts}
+            status = (
+                "succeeded"
+                if facts["status"] == "succeeded"
+                else "unknown"
+                if facts["total"] is None
+                else "partial"
+                if "succeeded" in statuses
+                else "unknown"
+                if "unknown" in statuses
+                else "failed"
             )
-            children = tuple(
-                sequence_prefix(row.tool_call_id)
-                for row in rows
-                if row.action == "send_message_sequence"
-            )
-            sends = []
-            for row in rows:
-                if row.action == "send_message" and row.tool_call_id.startswith(children):
-                    continue
-                facts = await SocialOperationRepository.delivery_facts(
-                    reader,
-                    row.id,
-                    conversation_id=conversation_id,
-                    tool_call_id=row.tool_call_id,
-                    planned_file_parts=None,
-                )
-                assert facts is not None
-                parts = part_views(facts.get("parts", [facts]))
-                statuses = {item["status"] for item in parts}
-                status = (
-                    "succeeded"
-                    if facts["status"] == "succeeded"
-                    else "unknown"
-                    if statuses == {"succeeded"}
-                    else "partial"
-                    if "succeeded" in statuses
-                    else "unknown"
-                    if "unknown" in statuses
-                    else "failed"
-                )
-                sends.append({"operation_id": row.id, "status": status, "parts": parts})
+            sends.append({"operation_id": row.id, "status": status, "parts": parts})
         return sends
 
     async def _note(self, turn_id: str, reason: str) -> str:

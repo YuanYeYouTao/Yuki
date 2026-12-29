@@ -68,6 +68,7 @@ from yuki.model_runtime.models import (
 from yuki.runtime.execution_receipts import current_receipts
 from yuki.runtime.origin import TurnOrigin
 from yuki.runtime.work_control import WORK_CONTROL_NAMES, WorkControl, WorkInputsPreparing
+from yuki.runtime.work_ready import another_mailbox_ready
 from yuki.runtime.work_repository import WorkCapacityError
 from yuki.services.agent_runner import (
     AgentRunner,
@@ -409,7 +410,7 @@ class TurnExecution:
                 await session.save("paired")
                 return self._accepted_result(0)
             if pending_response:
-                self._yield_after_pairing(self.runtime.work_control)
+                await self._yield_after_pairing(self.runtime.work_control)
             if (
                 self.runtime.work_control.handoff_work_id is not None
                 or self.runtime.work_control.ending == "foreground_yield"
@@ -1674,7 +1675,7 @@ class TurnExecution:
             reused_count=self.state.coordinated.reused_count,
         )
 
-    def _yield_after_pairing(self, control: WorkControl) -> None:
+    async def _yield_after_pairing(self, control: WorkControl) -> None:
         # Another Main can queue after the last dispatch check. Workers do
         # not hold the conversation lock. An aside inside a timer must finish
         # here: settling it early would put the owner back to sleep.
@@ -1684,8 +1685,16 @@ class TurnExecution:
             and control.ending is None
             and control.handoff_work_id is None
             and not self.state.provider_pause_replay
-            and self.runner._concurrency.has_waiting_direct_turn(self.runtime.conversation_key)
             and control.accepted is None
+            and (
+                self.runner._concurrency.has_waiting_direct_turn(self.runtime.conversation_key)
+                or await another_mailbox_ready(
+                    control.repository,
+                    control.lease,
+                    control.current["id"],
+                    control.session.event_ids if control.session is not None else [],
+                )
+            )
         ):
             control.ending = "foreground_yield"
 
@@ -1769,7 +1778,7 @@ class TurnExecution:
                         suppress_delivery=True,
                     )
                 )
-            self._yield_after_pairing(control)
+            await self._yield_after_pairing(control)
             if control.ending in {
                 "foreground_yield",
                 "waiting_user",

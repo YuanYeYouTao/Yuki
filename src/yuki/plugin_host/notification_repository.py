@@ -15,18 +15,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.conversation.canonical_db_models import (
     CanonicalConversationModel,
-    SpaceActiveRouteModel,
-    SpaceBindingIngestRouteModel,
 )
 from yuki.conversation.hydrate import require_primary_alias_for_conversation
-from yuki.domain.conversations import ConversationScope
 from yuki.domain.identity import AuthorKind
 from yuki.identity.authority import require_counterpart
 from yuki.identity.db_models import (
     CanonicalPersonModel,
     IdentityBindingModel,
     PresenceModel,
-    SpaceBindingModel,
 )
 from yuki.identity.errors import CanonicalIdentityError
 from yuki.identity.person_identity import person_family_condition, person_root_id, same_person_id
@@ -44,6 +40,11 @@ from yuki.plugin_host.db_models import (
     PluginInstallationModel,
     PluginMediaArtifactModel,
     PluginNotificationOutboxModel,
+)
+from yuki.plugin_host.notification_entry import (
+    grant_presence,
+    prepare_publication_entry,
+    require_publication_entry,
 )
 from yuki.plugin_host.notification_manifest import (
     MediaIdentity,
@@ -84,7 +85,6 @@ from yuki.runtime.work_repository import (
 from yuki.runtime.work_schema_v1 import scope, work
 from yuki.runtime.work_source import PluginBackgroundWorkSource
 from yuki.runtime.work_wait import WorkWaitRepository
-from yuki.runtime.work_wait_schema import waits
 from yuki.time.formatting import stored_utc
 from yuki_plugin_sdk.errors import PluginPermissionError
 from yuki_plugin_sdk.models import (
@@ -280,7 +280,7 @@ class PluginNotificationRepository:
         async with self._database.read_session() as reader:
             await _grant_owners(reader, created_by_user_id=created_by_user_id, target=target)
             prepared_conversation = await _target_conversation(reader, target)
-            prepared_presence = await _grant_presence(reader, prepared_conversation, presence_id)
+            prepared_presence = await grant_presence(reader, prepared_conversation, presence_id)
             target = target.model_copy(update={"conversation_id": prepared_conversation.id})
             presence_id = prepared_presence.id
         async with self._database.immediate_session() as session:
@@ -291,7 +291,7 @@ class PluginNotificationRepository:
                 target=target,
             )
             conversation = await _target_conversation(session, target)
-            presence = await _grant_presence(session, conversation, presence_id)
+            presence = await grant_presence(session, conversation, presence_id)
             row = await find_grant_lineage(
                 session,
                 plugin_id=plugin_id,
@@ -336,90 +336,103 @@ class PluginNotificationRepository:
         plugin_id: str,
         target: NotificationTarget,
     ) -> bool:
-        now = datetime.now(UTC)
-        async with self._database.immediate_session() as session:
-            person_id, space_id = await resolve_grant_target_owners(
-                session,
-                target_type=target.target_type,
-                target_id=target.target_id,
-            )
-            row = await find_grant_lineage(
-                session,
-                plugin_id=plugin_id,
-                target_type=target.target_type,
-                person_id=person_id,
-                space_id=space_id,
-                conversation_id=target.conversation_id,
-            )
-            if row is None:
-                return False
-            await require_grant_readable(session, row)
-            row.enabled = False
-            row.updated_at = now
-            outbox_match = (
-                PluginNotificationOutboxModel.canonical_target_person_id
-                == row.canonical_target_person_id
-                if row.canonical_target_person_id
-                else PluginNotificationOutboxModel.canonical_target_space_id
-                == row.canonical_target_space_id
-            )
-            turn_match = (
-                PluginBackgroundTurnJobModel.canonical_target_person_id
-                == row.canonical_target_person_id
-                if row.canonical_target_person_id
-                else PluginBackgroundTurnJobModel.canonical_target_space_id
-                == row.canonical_target_space_id
-            )
-            await session.execute(
-                update(PluginNotificationOutboxModel)
-                .where(
-                    PluginNotificationOutboxModel.plugin_id == plugin_id,
-                    outbox_match,
-                    PluginNotificationOutboxModel.canonical_conversation_id
-                    == row.canonical_conversation_id,
-                    PluginNotificationOutboxModel.status.in_(("pending", "processing")),
+        waiting = WorkWaitRepository(WorkRepository(self._database))
+        while True:
+            async with self._database.read_session() as reader:
+                person_id, space_id = await resolve_grant_target_owners(
+                    reader,
+                    target_type=target.target_type,
+                    target_id=target.target_id,
                 )
-                .values(status="cancelled", lease_until=None, updated_at=now)
-            )
-            await session.execute(
-                update(PluginBackgroundTurnJobModel)
-                .where(
-                    PluginBackgroundTurnJobModel.plugin_id == plugin_id,
-                    turn_match,
-                    PluginBackgroundTurnJobModel.canonical_conversation_id
-                    == row.canonical_conversation_id,
-                    PluginBackgroundTurnJobModel.status.in_(("pending", "processing")),
+                source = await find_grant_lineage(
+                    reader,
+                    plugin_id=plugin_id,
+                    target_type=target.target_type,
+                    person_id=person_id,
+                    space_id=space_id,
+                    conversation_id=target.conversation_id,
                 )
-                .values(status="cancelled", lease_until=None, updated_at=now)
-            )
-            target_filter = (
-                person_family_condition(
-                    CanonicalConversationModel.person_id, row.canonical_target_person_id
-                )
-                if row.canonical_target_person_id
-                else CanonicalConversationModel.space_id == row.canonical_target_space_id
-            )
-            condition = func.json_each(waits.c.conditions_json).table_valued("value")
-            await session.execute(
-                update(waits)
-                .where(
-                    waits.c.status == "active",
-                    waits.c.conversation_id.in_(
-                        select(CanonicalConversationModel.id).where(
-                            target_filter,
-                            CanonicalConversationModel.id == row.canonical_conversation_id,
-                        )
-                    ),
-                    select(condition.c.value)
-                    .where(
-                        func.json_extract(condition.c.value, "$.kind") == "plugin_event",
-                        func.json_extract(condition.c.value, "$.plugin_id") == plugin_id,
+                if source is None:
+                    return False
+                await require_grant_readable(reader, source)
+                if not source.enabled:
+                    return True
+                entry_owner = (
+                    person_family_condition(
+                        CanonicalConversationModel.person_id, source.canonical_target_person_id
                     )
-                    .exists(),
+                    if source.canonical_target_person_id
+                    else CanonicalConversationModel.space_id == source.canonical_target_space_id
                 )
-                .values(status="invalidated", updated=now.timestamp())
-            )
-            return True
+                entry = select(CanonicalConversationModel.id).where(
+                    CanonicalConversationModel.id == source.canonical_conversation_id,
+                    entry_owner,
+                )
+                conversation_id = await reader.scalar(entry)
+                prepared = (
+                    await waiting.prepare_event_waits(reader, conversation_id)
+                    if conversation_id
+                    else None
+                )
+            async with self._database.immediate_session() as session:
+                row = await session.get(PluginBackgroundTargetGrantModel, source.id)
+                if (
+                    row is None
+                    or row.updated_at != source.updated_at
+                    or await session.scalar(entry) != conversation_id
+                ):
+                    continue
+                now = datetime.now(UTC)
+                if prepared is not None and conversation_id is not None:
+                    if not await waiting.event_waits_current(session, conversation_id, prepared):
+                        continue
+                    for binding in prepared.bindings:
+                        await waiting.revoke_plugin_source(
+                            session,
+                            binding,
+                            prepared.conditions[binding["id"]],
+                            {plugin_id},
+                            now.timestamp(),
+                        )
+                row.enabled = False
+                row.updated_at = now
+                outbox_match = (
+                    PluginNotificationOutboxModel.canonical_target_person_id
+                    == row.canonical_target_person_id
+                    if row.canonical_target_person_id
+                    else PluginNotificationOutboxModel.canonical_target_space_id
+                    == row.canonical_target_space_id
+                )
+                turn_match = (
+                    PluginBackgroundTurnJobModel.canonical_target_person_id
+                    == row.canonical_target_person_id
+                    if row.canonical_target_person_id
+                    else PluginBackgroundTurnJobModel.canonical_target_space_id
+                    == row.canonical_target_space_id
+                )
+                await session.execute(
+                    update(PluginNotificationOutboxModel)
+                    .where(
+                        PluginNotificationOutboxModel.plugin_id == plugin_id,
+                        outbox_match,
+                        PluginNotificationOutboxModel.canonical_conversation_id
+                        == row.canonical_conversation_id,
+                        PluginNotificationOutboxModel.status.in_(("pending", "processing")),
+                    )
+                    .values(status="cancelled", lease_until=None, updated_at=now)
+                )
+                await session.execute(
+                    update(PluginBackgroundTurnJobModel)
+                    .where(
+                        PluginBackgroundTurnJobModel.plugin_id == plugin_id,
+                        turn_match,
+                        PluginBackgroundTurnJobModel.canonical_conversation_id
+                        == row.canonical_conversation_id,
+                        PluginBackgroundTurnJobModel.status.in_(("pending", "processing")),
+                    )
+                    .values(status="cancelled", lease_until=None, updated_at=now)
+                )
+                return True
 
     async def list_grants(self, plugin_id: str) -> tuple[BackgroundTargetGrantView, ...]:
         async with self._database.read_session() as session:
@@ -474,19 +487,8 @@ class PluginNotificationRepository:
             now = datetime.now(UTC)
             target = request.target
             async with self._database.read_session() as preparation:
-                grant = await _load_enabled_grant(preparation, plugin_id=plugin_id, target=target)
-                if grant is None:
-                    raise PluginPermissionError("notification target is not granted")
-                await require_grant_readable(preparation, grant)
-                identity = await _publication_scope(preparation, grant)
-                grant_id = grant.id
-                grant_facts = (
-                    grant.canonical_target_person_id,
-                    grant.canonical_target_space_id,
-                    grant.canonical_conversation_id,
-                    grant.canonical_presence_id,
-                    grant.canonical_created_by_person_id,
-                )
+                entry = await prepare_publication_entry(preparation, plugin_id, target)
+                identity = entry.scope
                 existing = await _load_existing_external_event(
                     preparation,
                     plugin_id=plugin_id,
@@ -524,7 +526,7 @@ class PluginNotificationRepository:
                     "publication_hash": hashlib.sha256(
                         canonical_json(publication).encode()
                     ).hexdigest(),
-                    "source_person_id": grant.canonical_created_by_person_id,
+                    "source_person_id": entry.creator,
                 }
 
                 waiting = WorkWaitRepository(WorkRepository(self._database))
@@ -546,31 +548,8 @@ class PluginNotificationRepository:
                     session, cast(str, identity.conversation_id), prepared_waits
                 ):
                     continue
-                installation = await session.get(PluginInstallationModel, plugin_id)
-                if (
-                    installation is None
-                    or not installation.enabled
-                    or installation.status != "running"
-                ):
-                    raise PluginPermissionError("plugin is not running")
-                grant = await session.get(PluginBackgroundTargetGrantModel, grant_id)
-                if (
-                    grant is None
-                    or not grant.enabled
-                    or grant_facts
-                    != (
-                        grant.canonical_target_person_id,
-                        grant.canonical_target_space_id,
-                        grant.canonical_conversation_id,
-                        grant.canonical_presence_id,
-                        grant.canonical_created_by_person_id,
-                    )
-                ):
-                    raise PluginPermissionError("notification target is not granted")
-                await require_grant_readable(session, grant)
-                scope = await _publication_scope(session, grant)
-                if scope != identity:
-                    raise PluginPermissionError("notification entry changed")
+                grant = await require_publication_entry(session, entry)
+                scope = entry.scope
                 notification_id = _notification_id(
                     plugin_id, request.event_key, target.target_type, scope.conversation_id or ""
                 )
@@ -2173,96 +2152,6 @@ async def _target_conversation(
             "specify an existing conversation_id for this notification target"
         )
     return rows[0]
-
-
-async def _grant_presence(
-    session: AsyncSession, conversation: CanonicalConversationModel, presence_id: str | None
-) -> PresenceModel:
-    if conversation.kind == "private":
-        if conversation.entry_presence_id is not None:
-            if presence_id is not None and presence_id != conversation.entry_presence_id:
-                raise PluginOwnershipError(CANONICAL_OWNER_MISMATCH)
-            presence_id = conversation.entry_presence_id
-        binding: IdentityBindingModel | SpaceBindingModel | None = await session.get(
-            IdentityBindingModel, conversation.identity_binding_id
-        )
-    else:
-        binding = (
-            await session.get(SpaceBindingModel, conversation.space_binding_id)
-            if conversation.space_binding_id
-            else None
-        )
-        if presence_id is None and binding is not None:
-            route = await session.get(SpaceActiveRouteModel, conversation.space_id)
-            if route is not None and route.space_binding_id == binding.id:
-                presence_id = route.presence_id
-            else:
-                ingest = await session.get(SpaceBindingIngestRouteModel, binding.id)
-                if ingest is not None:
-                    presence_id = ingest.ingest_presence_id
-    presence = await session.get(PresenceModel, presence_id) if presence_id else None
-    if presence is None or binding is None or binding.platform != presence.platform:
-        raise PluginOwnershipError(MISSING_CANONICAL_OWNER)
-    return presence
-
-
-async def _publication_scope(
-    session: AsyncSession, grant: PluginBackgroundTargetGrantModel
-) -> ConversationScope:
-    conversation = await require_live_conversation(session, grant.canonical_conversation_id)
-    presence = await _grant_presence(session, conversation, grant.canonical_presence_id)
-    person_matches = conversation.person_id == grant.canonical_target_person_id or (
-        conversation.person_id is not None
-        and grant.canonical_target_person_id is not None
-        and await same_person_id(session, conversation.person_id, grant.canonical_target_person_id)
-    )
-    if not person_matches or conversation.space_id != grant.canonical_target_space_id:
-        raise PluginOwnershipError(CANONICAL_OWNER_MISMATCH)
-    if conversation.kind == "private":
-        binding = await session.get(IdentityBindingModel, conversation.identity_binding_id)
-        assert binding is not None
-        return ConversationScope.private(
-            presence.external_account_id,
-            binding.external_account_id,
-            platform=presence.platform,
-            presence_id=presence.id,
-            conversation_id=conversation.id,
-            thread_id=conversation.thread_id,
-        )
-    space_binding = await session.get(SpaceBindingModel, conversation.space_binding_id)
-    assert space_binding is not None
-    return ConversationScope.group(
-        presence.external_account_id,
-        space_binding.external_space_id,
-        platform=presence.platform,
-        presence_id=presence.id,
-        conversation_id=conversation.id,
-        thread_id=conversation.thread_id,
-    )
-
-
-async def _load_enabled_grant(
-    session: AsyncSession,
-    *,
-    plugin_id: str,
-    target: NotificationTarget,
-) -> PluginBackgroundTargetGrantModel | None:
-    person_id, space_id = await resolve_grant_target_owners(
-        session,
-        target_type=target.target_type,
-        target_id=target.target_id,
-    )
-    row = await find_grant_lineage(
-        session,
-        plugin_id=plugin_id,
-        target_type=target.target_type,
-        person_id=person_id,
-        space_id=space_id,
-        conversation_id=target.conversation_id,
-    )
-    if row is None or not row.enabled:
-        return None
-    return row
 
 
 def _grant_view(row: PluginBackgroundTargetGrantModel) -> BackgroundTargetGrantView:

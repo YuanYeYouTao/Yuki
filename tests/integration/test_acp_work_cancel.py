@@ -14,6 +14,7 @@ from tests.unit.test_client_api import bearer
 import yuki.client_api.prompts as prompt_service
 from yuki.domain.messages import ChatResponse, ToolCall, ToolFunction
 from yuki.runtime.subagent_repository import SubagentRepository
+from yuki.runtime.work_management import manage_work
 from yuki.runtime.work_repository import WorkRepository
 from yuki.runtime.work_schema_v1 import work
 
@@ -66,14 +67,42 @@ async def prepare_resumable_work(env, *, queue_input=True):
     return session, request_id, work_id
 
 
+async def parent_ending(repository, lease, work_id, child_id, *, completed):
+    """Exercise both histories without manufacturing a terminal state.
+
+    A paused child can be resumed independently after a real parent completion.
+    That is also the shape an older server may leave before its first worker
+    claim. A child still queued today instead defers that same parent decision.
+    """
+    if completed:
+        child = await repository.get(child_id)
+        async with repository.database.immediate_session() as writer:
+            version, _ = await manage_work(writer, child_id, child["revision"], "pause")
+    await repository.accept_control(
+        lease, work_id, {"action": "complete", "call_key": "parent-done", "result": "retained"}
+    )
+    parent = await repository.get(work_id)
+    parent = await repository.transition(lease, work_id, parent["revision"], "completed")
+    if completed:
+        assert parent["state"] == "completed"
+        assert json.loads(parent["checkpoint_json"])["sync_result"] == "retained"
+        async with repository.database.immediate_session() as writer:
+            await manage_work(writer, child_id, version, "resume")
+    else:
+        assert parent["state"] == "waiting_external"
+        assert parent["reason"] == "work_owned_execution_pending"
+    assert (await repository.get(child_id))["state"] == "queued"
+    return parent
+
+
 @pytest.mark.parametrize("cancel_waiter", [False, True])
-@pytest.mark.parametrize("work_kind", ["root", "child", "completed_parent"])
+@pytest.mark.parametrize("work_kind", ["root", "child", "completed_parent", "deferred_parent"])
 async def test_cancel_joins_original_work_tree_and_flushes_already_claimed_send(
     acp_runtime, database, monkeypatch, cancel_waiter, work_kind
 ):
     env = acp_runtime
     session, request_id, work_id = await prepare_resumable_work(
-        env, queue_input=work_kind != "completed_parent"
+        env, queue_input=work_kind in {"root", "child"}
     )
     claimed, release = asyncio.Event(), asyncio.Event()
     receipt_result = env.app.social_service._receipt_result
@@ -115,14 +144,10 @@ async def test_cancel_joins_original_work_tree_and_flushes_already_claimed_send(
             {"goal": "Send the original ACP child result"},
             admission_enabled=True,
         )
-        if work_kind == "completed_parent":
-            await repository.accept_control(
-                lease,
-                work_id,
-                {"action": "complete", "call_key": "parent-done", "result": "retained"},
+        if work_kind in {"completed_parent", "deferred_parent"}:
+            parent = await parent_ending(
+                repository, lease, work_id, execution_id, completed=work_kind == "completed_parent"
             )
-            parent = await repository.get(work_id)
-            parent = await repository.transition(lease, work_id, parent["revision"], "completed")
         await repository.release(lease)
         await env.app.subagent_execution.prepare()
         owners = [asyncio.create_task(env.app.subagent_execution.run(execution_id))]
@@ -194,8 +219,9 @@ async def test_cancel_joins_original_work_tree_and_flushes_already_claimed_send(
             await cancellation
 
 
+@pytest.mark.parametrize("completed", [True, False])
 async def test_cancel_completed_parent_stops_only_its_child_model(
-    acp_runtime, database, monkeypatch
+    acp_runtime, database, monkeypatch, completed
 ):
     env = acp_runtime
     repository = WorkRepository(database)
@@ -211,11 +237,7 @@ async def test_cancel_completed_parent_stops_only_its_child_model(
             {"goal": "Keep this original child's model separate"},
             admission_enabled=True,
         )
-        await repository.accept_control(
-            lease, work_id, {"action": "complete", "call_key": "parent-done", "result": "retained"}
-        )
-        parent = await repository.get(work_id)
-        parent = await repository.transition(lease, work_id, parent["revision"], "completed")
+        parent = await parent_ending(repository, lease, work_id, child_id, completed=completed)
         await repository.release(lease)
         prompts.append((session, request_id, parent, child_id))
     entered = {child_id: asyncio.Event() for _, _, _, child_id in prompts}
@@ -251,15 +273,21 @@ async def test_cancel_completed_parent_stops_only_its_child_model(
             assert response.status_code == 200, response.text
             facts = response.json()["data"]
             assert facts["cancelled"]
-            assert facts["work"]["state"] == "completed"
+            assert facts["work"]["state"] == ("completed" if completed else "cancelled")
             assert facts["work"]["active"] is False
             assert not facts["result_event_ids"]
             assert cancelled[child_id].is_set()
             assert len(env.provider.requests) == request_count
             assert (await repository.get(child_id))["state"] == "cancelled"
-            unchanged = await repository.get(parent["id"])
-            assert unchanged["state"] == parent["state"]
-            assert unchanged["revision"] == parent["revision"]
+            after = await repository.get(parent["id"])
+            if completed:
+                assert after["state"] == parent["state"]
+                assert after["revision"] == parent["revision"]
+                assert after["checkpoint_json"] == parent["checkpoint_json"]
+            else:
+                assert after["state"] == "cancelled"
+                assert after["revision"] > parent["revision"]
+                assert "accepted_control" not in json.loads(after["checkpoint_json"])
             other_session, other_request_id, _, other_child = prompts[1]
             assert not owners[1].done() and not cancelled[other_child].is_set()
             assert (await repository.get(other_child))["state"] == "running"

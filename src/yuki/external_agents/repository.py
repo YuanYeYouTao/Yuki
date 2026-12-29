@@ -14,9 +14,10 @@ from sqlalchemy import Select, and_, func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from yuki.client_api.db_models import ClientDeviceModel
+from yuki.client_api.db_models import ClientDeviceGrantModel, ClientDeviceModel
 from yuki.client_api.errors import ClientError
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
+from yuki.external_agents.answers import settlement
 from yuki.external_agents.cards import encode_card, external_agent_card, wake_event
 from yuki.external_agents.db_models import (
     ANSWER_COMMAND,
@@ -45,13 +46,15 @@ from yuki.external_agents.delegation import (
     owners_gone,
     release_answer,
     release_reference,
+    resolution_key,
     turn_lost,
 )
 from yuki.external_agents.errors import ExternalAgentArgumentError
 from yuki.external_agents.identity import ConnectorIdentityService
 from yuki.external_agents.sharing import NEW_INPUT, GrantUse, check_use
 from yuki.identity.credentials import require_person
-from yuki.identity.person_identity import person_family_condition, same_person_id
+from yuki.identity.person_identity import person_family_condition, person_root_id, same_person_id
+from yuki.persistence.commit_hints import mark_change
 from yuki.persistence.database import Database
 from yuki.persistence.unit_of_work import optional_session
 from yuki.runtime.work_repository import TERMINAL, WorkLease, WorkRepository, move_work
@@ -892,6 +895,19 @@ class AgentRepository:
         ):
             return
         row.result_json = serialized
+        # A shared record can finish without generating a new permission event.
+        # Its owner's open approvals must converge even if the grantee is offline.
+        if (use := original_use(row)) is not None and (not previous or final_receipt(result)):
+            grant = await session.get(AgentGrantModel, use.grant_id)
+            if grant is not None:
+                mark_change(session, "agent-shares", person=grant.owner_person_id)
+        if row.action == "respond":
+            area = (
+                "agent-shares"
+                if json.loads(row.source_json).get("answered_via") == "resource_owner"
+                else "approvals"
+            )
+            mark_change(session, area, person=row.actor_person_id)
         if row.run_id:
             await session.execute(
                 update(SandboxTaskRunModel)
@@ -1190,7 +1206,7 @@ class AgentRepository:
                     for work_id in work_ids
                 }
             async with self.database.immediate_session() as session:
-                await self.identity.require_device(session, device_id)
+                device = await self.identity.require_device(session, device_id)
                 if (await session.execute(source_query)).all() != sources:
                     continue
                 changed = False
@@ -1273,6 +1289,17 @@ class AgentRepository:
                         if kept != payload_json and not same_legacy_fact:
                             raise ValueError("external_agent_event_conflict")
                         continue
+                    details = event.get("payload")
+                    if event["kind"] in {"permission", "question"} or (
+                        isinstance(details, dict) and resolution_key(details) is not None
+                    ):
+                        if operation and json.loads(operation.source_json).get("grant_id"):
+                            mark_change(session, "agent-shares", person=device.person_id)
+                        mark_change(
+                            session,
+                            "approvals",
+                            person=operation.actor_person_id if operation else device.person_id,
+                        )
                     if operation is None:
                         if (
                             event["kind"] in {"permission", "question"}
@@ -1520,7 +1547,7 @@ class AgentRepository:
         if await executor_of(session, row.work_id) is not None:
             # A control on a delegation (an answer, a cancel) changes the record,
             # not a model's context; only a failed control is told to the parent.
-            if result.get("error") is None and row.action == "respond":
+            if row.action == "respond" and settlement(result) in {"submitted", "resolved"}:
                 await self.delegations.resolved(session, row)
             # A release's own answer is the record's fact: the settlement retries a
             # failure at the next fact; it is never handed to the parent.
@@ -1577,6 +1604,33 @@ class AgentRepository:
         async with self.database.immediate_session() as writer:
             gone = await owners_gone(writer, device_id, reported)
             await WorkWaitRepository.owner_lost(writer, set(gone), OWNER_NOT_ATTACHED)
+
+    async def catalog_changed(self, device_id: str) -> None:
+        """Only this device's owner and grantees see its current availability."""
+        hints = self.database.commit_hints
+        affected: set[str] = set()
+        if hints.subscribers:
+            agent, computer = AgentGrantModel, ClientDeviceGrantModel
+            readers = (
+                select(ClientDeviceModel.person_id.label("person"))
+                .where(ClientDeviceModel.id == device_id)
+                .union_all(
+                    select(agent.grantee_person_id)
+                    .join(AgentInstanceModel, AgentInstanceModel.id == agent.instance_id)
+                    .where(AgentInstanceModel.device_id == device_id, agent.revoked_at.is_(None)),
+                    select(computer.grantee_person_id).where(
+                        computer.device_id == device_id, computer.revoked_at.is_(None)
+                    ),
+                )
+                .subquery()
+            )
+            async with self.database.read_session() as session:
+                affected = set(
+                    await session.scalars(
+                        select(person_root_id(readers.c.person)).select_from(readers)
+                    )
+                )
+        hints.catalog_changed(affected)
 
     async def connection_event(self, device_id: str, connection_id: str, online: bool) -> None:  # noqa: C901
         """Record transport facts in original Work inputs, never in native receipts."""

@@ -119,14 +119,14 @@ async def test_concurrent_merge_regrant_preserves_new_grant_and_original_publica
             await release.wait()
 
     if first_commit == "merge":
-        prepare_presence = notifications._grant_presence
+        prepare_presence = notifications.grant_presence
 
         async def prepared_grant(*args, **kwargs):
             result = await prepare_presence(*args, **kwargs)
             await wait_after_preparation()
             return result
 
-        monkeypatch.setattr(notifications, "_grant_presence", prepared_grant)
+        monkeypatch.setattr(notifications, "grant_presence", prepared_grant)
     else:
         prepare = env.router.prepare_person_merge_routes
 

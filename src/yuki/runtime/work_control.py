@@ -104,6 +104,7 @@ _ERROR_MESSAGES = {
     ),
     "wait_time_requires_timezone": "at 和 deadline 必须是带时区的 ISO-8601 时间。",
     "invalid_wait_time": "at 和 deadline 必须是带时区的 ISO-8601 时间。",
+    "plugin_wait_target_not_granted": "此插件当前不能向本会话发布事件，请改用可用来源。",
     "wait_question_unavailable": "请用当前任务已送达的问题事件 ID 登记等待。",
     "invalid_wait_delay": "seconds 必须是有限数字。",
     "subtask_requires_current_task": (
@@ -316,7 +317,8 @@ def work_control_tools() -> tuple[ChatTool, ...]:
                 "编码 Agent 卡片区分指定、接受与实报模型。"
                 "给根任务 id 和 native_usage=true 可查本人委派中能归属到请求的分项小计，"
                 "与原生汇总、子项快照不可相加。"
-                "不给 id 列任务，默认 active。parent 列直属子项与最近发言，status=all 含结束项。"
+                '不给 id 列任务，默认 status="active"。'
+                "parent 列直属子项与最近发言，status=all 含结束项。"
                 "agents 浏览本人的电脑和其上的编码 Agent：{} 列出本人已配对的电脑"
                 "（devices[].id 即其他工具的 device；online 只表示连接器在线）、可委派的 Agent 实例"
                 "（含声明的能力；实例不是会话，不代表有打开的会话）和各电脑正在运行的委派，"
@@ -1428,12 +1430,13 @@ class WorkControl:
                 if mode == "messages":
                     return row, native
                 shown = False
-            held = (
-                self.deployment.external_agents.held_owners
-                if self.deployment.external_agents is not None
-                else None
+            service = self.deployment.external_agents
+            native["card"] = await delegations.card(
+                reader,
+                identity,
+                held_owners=service.held_owners if service else None,
+                declared=service.declared_capabilities if service else None,
             )
-            native["card"] = await delegations.card(reader, identity, held)
             if not shown:
                 result = await current_record_result(reader, identity)
                 if result is not None:

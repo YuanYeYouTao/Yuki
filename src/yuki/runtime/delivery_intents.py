@@ -26,6 +26,7 @@ async def reserve(
     payload: dict[str, Any] | str,
     *,
     count: int = 1,
+    tail: tuple[tuple[str, str, str], ...] = (),
     session: AsyncSession | None = None,
 ) -> bool:
     if control.current is None:
@@ -44,7 +45,7 @@ async def reserve(
                 work.c.id == identity,
                 work.c.conversation_id == control.lease.conversation_id,
                 work.c.generation == control.lease.generation,
-                work.c.state.not_in(TERMINAL),
+                work.c.state.not_in((*TERMINAL, "suspended")),
             )
         )
         if active is None:
@@ -93,10 +94,29 @@ async def reserve(
                     updated=now,
                 )
             )
+        # Accept a frozen sequence as one decision. Each physical operation still
+        # has its own stable delivery intent and is charged only here, not on resume.
+        if tail:
+            await session.execute(
+                insert(deliveries),
+                [
+                    dict(
+                        id=identity_key,
+                        work_id=identity,
+                        kind=part_kind,
+                        message_count=1,
+                        state="reserved",
+                        payload_json=part_payload,
+                        created=now,
+                        updated=now,
+                    )
+                    for identity_key, part_kind, part_payload in tail
+                ],
+            )
         total = await session.execute(
             update(work)
             .where(work.c.id == identity)
-            .values(sent_messages=work.c.sent_messages + count)
+            .values(sent_messages=work.c.sent_messages + count + len(tail))
             .returning(work.c.sent_messages)
         )
         control.observe_sent_messages(total.scalar_one())
@@ -111,14 +131,26 @@ async def record(
     *,
     session: AsyncSession | None = None,
 ) -> None:
-    encoded_receipt = encode_json(receipt)
     async with optional_session(control.repository.database, session, write=True) as session:
-        await session.execute(
-            update(deliveries)
-            .where(
-                deliveries.c.id == key,
-                deliveries.c.state != "accepted",
-                (deliveries.c.state != "unknown") if state != "accepted" else true(),
-            )
-            .values(state=state, receipt_json=encoded_receipt, updated=time.time())
+        await record_original(session, key, state, receipt)
+
+
+async def record_original(
+    session: AsyncSession,
+    key: str,
+    state: str,
+    receipt: dict[str, Any],
+    *,
+    work_id: str | None = None,
+) -> None:
+    """Only an original, correlated receipt may refine an unknown delivery."""
+    await session.execute(
+        update(deliveries)
+        .where(
+            deliveries.c.id == key,
+            deliveries.c.work_id == work_id if work_id is not None else true(),
+            deliveries.c.state != "accepted",
+            deliveries.c.state != "unknown" if state != "accepted" and work_id is None else true(),
         )
+        .values(state=state, receipt_json=encode_json(receipt), updated=time.time())
+    )

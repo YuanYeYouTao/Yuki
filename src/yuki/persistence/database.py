@@ -464,7 +464,10 @@ class Database:
         # This is synchronous after owner release: cancellation cannot lose a
         # successful final wakeup, and savepoint release never publishes one.
         if committed and changed:
-            (notify or self.commit_hints.publish)()
+            if notify is None:
+                self.commit_hints.committed(session)
+            else:
+                notify()
         if cancellation is not None:
             cancellation.add_note(f"database_write_phase:{phase}")
             if committed:

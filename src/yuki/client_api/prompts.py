@@ -19,6 +19,7 @@ from yuki.conversation.canonical_db_models import ControlCommandReceiptModel
 from yuki.conversation.ordinary_admission_db_models import OrdinaryTurnAdmissionModel
 from yuki.gateway.providers.app.ingress import AppGateway
 from yuki.identity.person_identity import same_person_condition, same_person_id
+from yuki.persistence.commit_hints import mark_change
 from yuki.persistence.models import AdminOperationEventModel, ChatEventModel
 from yuki.runtime.activation_bindings import ActiveWorkBindings
 from yuki.runtime.work_management import manage_work
@@ -222,6 +223,7 @@ class ClientPrompts:
                     "sent_messages": result.sent_messages if result is not None else 0,
                     "error_category": type(error).__name__ if error is not None else None,
                 }
+                mark_change(writer, "delivery", conversation=principal.conversation_id)
                 await self.identity.receipts.record_personal_command(
                     writer,
                     principal_id=principal.device_id,
@@ -248,9 +250,9 @@ class ClientPrompts:
         *,
         running: bool,
     ) -> dict[str, Any]:
-        if running:
-            turn: dict[str, Any] = {"state": "running", "outcome": None}
-        elif receipt is not None and receipt.operation_kind == "client.message":
+        # The last commit hint can arrive before the gateway callback returns.
+        turn: dict[str, Any]
+        if receipt is not None and receipt.operation_kind == "client.message":
             if receipt.effective_state_json is not None:
                 saved = json.loads(receipt.effective_state_json)
             else:
@@ -264,7 +266,7 @@ class ClientPrompts:
             if saved.get("error_category") is not None:
                 turn["error_category"] = saved["error_category"]
         else:
-            turn = {"state": "unknown", "outcome": None}
+            turn = {"state": "running" if running else "unknown", "outcome": None}
         links = []
         for linked in await request_roots(session, principal, event):
             tree = await descendant_work_ids(session, linked["id"], include_self=True)

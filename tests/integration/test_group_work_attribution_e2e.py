@@ -629,13 +629,14 @@ async def test_s17_first_read_keeps_its_own_receipt_and_can_take_work(database, 
         assert all(w["state"] == "completed" for w in await scene._rows(database, work))
 
 
-@pytest.mark.parametrize("interrupt", [False, True])
+@pytest.mark.parametrize("interrupt", [None, "pause-b", "size", "answer"])
 async def test_mixed_quote_during_all_wait(database, room, monkeypatch, interrupt):
     """Lose neither the answer to A nor the other decisions, even after a restart.
 
     A must not wake early. B must stay paused. Looking up the release message
     and sending its size must happen exactly once, including when the process
-    stops between the durable lookup receipt and the next model request.
+    stops after the pause, the lookup or the confirmed send and before
+    the next model request.
     """
     from tests.unit.test_history_dispatch_ownership import retry_due_now
 
@@ -692,18 +693,22 @@ async def test_mixed_quote_during_all_wait(database, room, monkeypatch, interrup
     async def cut(runner, batch, *args, **kwargs):
         nonlocal stop
         result = await execute(runner, batch, *args, **kwargs)
-        if interrupt and not stop and any(c.id == "size" for c in batch):
+        if interrupt and not stop and any(c.id == interrupt for c in batch):
             stop = True
-            raise LLMUnavailableError("interrupt after read receipt")
+            raise LLMUnavailableError(f"interrupt after {interrupt} receipt")
         return result
 
     monkeypatch.setattr(AgentRunner, "_execute_tool_batch", cut)
     assert await room.receive(inbound) == "work_input_queued"
     assert await room.receive(inbound) == "duplicate_delivery"
+    earlier = []
     if interrupt:
         await app.work_scheduler.drain_once()
         assert app.work_scheduler.runtime_status()["last_error_category"] == "LLMUnavailableError"
-        assert stop and not any(call["id"] == "answer" for call in room.tools)
+        assert stop and any(call["id"] == "answer" for call in room.tools) == (
+            interrupt == "answer"
+        )
+        earlier = list(provider.requests)
         assert not await app.lifecycle._close_entries(app.lifecycle._entries)
         provider = scene.ScriptedProvider(respond)
         app = await room.start(provider)
@@ -719,7 +724,7 @@ async def test_mixed_quote_during_all_wait(database, room, monkeypatch, interrup
     # not a tool message. A copy in ordinary conversation history won't do.
     request = next(
         r
-        for r in provider.requests
+        for r in [*earlier, *provider.requests]
         if any(
             "9173" in str(m.content)
             and (

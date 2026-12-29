@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
+from yuki.runtime.activation_outcome import ExitReason
 from yuki.runtime.activation_tasks import ActivationTasks
 
 if TYPE_CHECKING:
@@ -23,6 +24,7 @@ class ActiveWorkBindings:
 
     def __init__(self, executions: ActivationTasks | None = None) -> None:
         self.executions = executions if executions is not None else ActivationTasks()
+        self.on_yield: Callable[[str], None] | None = None
         self._controls: dict[str, WorkControl] = {}
         self._completions: dict[asyncio.Future[None], tuple[WorkControl, asyncio.Task[Any]]] = {}
 
@@ -60,3 +62,12 @@ class ActiveWorkBindings:
                     self._controls.pop(scope_key)
                 self._completions.pop(completed)
                 completed.set_result(None)
+                if (
+                    self.on_yield is not None
+                    and not control.lease.work_id
+                    and control.ending == "queued"
+                    and control.outcome is not None
+                    and control.outcome.reason == ExitReason.INPUT
+                    and control.outcome.failure is None
+                ):
+                    self.on_yield(control.lease.conversation_id)

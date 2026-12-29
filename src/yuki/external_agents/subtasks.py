@@ -96,8 +96,8 @@ def _input_options(executor: dict[str, Any]) -> dict[str, Any]:
 
 async def prepare_external(  # noqa: C901, PLR0912
     control: Any, args: dict[str, Any]
-) -> tuple[dict[str, Any], str | None, dict[str, Any]]:
-    """The executor, native session and arguments of a start; refusals come before any write."""
+) -> tuple[dict[str, Any], str | None, dict[str, Any], str]:
+    """Resolve native entry and arguments before writes. The local ID is not persisted."""
     relationship = args.get("relationship", "delegate")
     executor_arg = args.get("executor")
     if not isinstance(executor_arg, dict):
@@ -152,14 +152,14 @@ async def prepare_external(  # noqa: C901, PLR0912
         executor["forked_from" if args.get("fork") else "session_id"] = session_id
     if relationship == "observe" and args.get("notify_turn_end"):
         executor["notify_turn_end"] = True
-    return executor, session_id, args
+    return executor, session_id, args, instance.local_id
 
 
 async def start_external(  # noqa: C901
     control: Any, args: dict[str, Any], key: str
 ) -> dict[str, Any]:
     """Register a delegation (or observation) record, then dispatch its native action."""
-    executor, session_id, args = await prepare_external(control, args)
+    executor, session_id, args, local_id = await prepare_external(control, args)
     relationship = executor["relationship"]
     if relationship != "observe" and control.current is None:
         raise await owner_required(control)
@@ -220,6 +220,8 @@ async def start_external(  # noqa: C901
         "id": identity,
         "status": "observing" if relationship == "observe" else "running",
         "relationship": relationship,
+        "parent": parent_id,
+        "capabilities": service.declared_capabilities(executor["device_id"], local_id),
         **({"wait_for_result": {"for": [{"run": identity}]}} if relationship != "observe" else {}),
         "dispatch": {
             key: value

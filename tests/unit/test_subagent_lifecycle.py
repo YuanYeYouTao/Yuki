@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 from sqlalchemy import select
+from tests.support.subagents_helpers import pause_worker
 from tests.support.work_runner_helpers import case, run, tool
 
 from yuki.domain.messages import ChatResponse
@@ -32,9 +33,13 @@ async def worker_case(database, tmp_path, calls, *, close_parent=False, wait_par
         admission_enabled=True,
     )
     if close_parent:
+        # A queued worker now defers completion. Retain an actual closed parent
+        # by pausing this subtree, then explicitly resume the very same child.
+        await pause_worker(workers, identity)
         await parent.execute("manage_task", {"action": "finish"}, "parent-complete")
         await parent.settle(pending_inputs=False)
         assert parent.current["state"] == "completed"
+        await workers.resume(parent.lease, parent.current["id"], identity, key="resume-original")
     if wait_parent:
         waited = json.loads(await parent.execute("wait", {"for": [{"run": identity}]}, "wait"))
         assert waited.get("ok") is not False, waited
@@ -221,7 +226,8 @@ async def test_parent_complete_still_dispatches_original_child(database, tmp_pat
     assert spawned["status"] == "running"
     child = await probe.repository.get(spawned["id"])
     assert child["state"] == "queued" and child["parent_work_id"] == probe.control.current["id"]
-    assert probe.control.current["state"] == "completed"
+    assert probe.control.current["state"] == "waiting_external"
+    assert probe.control.current["reason"] == "work_owned_execution_pending"
     lease = await SubagentRepository(probe.repository).acquire(child["id"])
     assert lease is not None
     await probe.repository.release(lease)
@@ -244,6 +250,7 @@ async def test_worker_complete_keeps_mail_delivery_grandchild_and_finish_receipt
     assert probe.observed == ["send"]
     nested = await probe.repository.get(paired["spawn-grandchild"]["id"])
     assert nested["parent_work_id"] == identity and nested["state"] == "queued"
+    await pause_worker(workers, nested["id"])
     await probe.control.settle(pending_inputs=False)
     await workers.finish(probe.control.lease)
     await workers.finish(probe.control.lease)
@@ -542,8 +549,8 @@ async def test_question_and_completion_writer_order_preserves_truth(
 ):
     probe, parent, workers, identity = await worker_case(database, tmp_path, ())
     await parent.execute("manage_task", {"action": "finish"}, "parent-complete")
-    # Release the active worker lease so the parent is not merely draining an
-    # active child; the question owns the continuation in this race.
+    # Losing the lease does not retire the original worker. A later question
+    # must still reach the parent after its completion has been deferred.
     await probe.repository.release(probe.control.lease)
     allowed = asyncio.Event()
     finished = asyncio.Event()
@@ -581,9 +588,9 @@ async def test_question_and_completion_writer_order_preserves_truth(
 
     receipt, _ = await asyncio.gather(question(), complete())
     assert receipt.get("ok") is not False
-    assert (receipt.get("status") == "waiting_parent") is question_first
+    assert receipt.get("status") == "waiting_parent"
     row = await probe.repository.get(parent.current["id"])
-    assert row["state"] == ("queued" if question_first else "completed")
+    assert row["state"] == "queued"
     async with database.read_session() as reader:
         entries = list(
             await reader.scalars(select(inputs.c.id).where(inputs.c.work_id == row["id"]))

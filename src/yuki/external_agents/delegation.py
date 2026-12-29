@@ -24,6 +24,7 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Row
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from yuki.external_agents.capabilities import input_refusal
 from yuki.external_agents.cards import encode_card
 from yuki.external_agents.db_models import (
     AgentEventModel,
@@ -43,6 +44,7 @@ from yuki.runtime.work_repository import (
     WorkRepository,
     deliver_notices,
     move_work,
+    waiting_for_another_run,
 )
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_source import WorkSource, parse_work_source
@@ -344,6 +346,7 @@ class Delegations:
                 record,
                 f"delegation:{record['id']}:{scope}:request:{request_key or event_id}"[:256],
                 card,
+                request=True,
             )
             return
         if final_receipt(state):
@@ -523,7 +526,9 @@ class Delegations:
         if observe:
             await self._notice(session, record, key, card)
         else:
-            await self._tell_parent(session, record, f"delegation:{last}:{key}"[:256], card)
+            await self._tell_parent(
+                session, record, f"delegation:{last}:{key}"[:256], card, request=True
+            )
 
     async def device_offline(
         self, session: AsyncSession, operation: AgentOperationModel, event_id: str, card: str
@@ -567,7 +572,14 @@ class Delegations:
         )
 
     async def _tell_parent(
-        self, session: AsyncSession, record: Any, source_key: str, card: str, *, wake: bool = True
+        self,
+        session: AsyncSession,
+        record: Any,
+        source_key: str,
+        card: str,
+        *,
+        wake: bool = True,
+        request: bool = False,
     ) -> None:
         """Deliver a card to the parent as the child's own question would be."""
         parent_id = record["parent_work_id"]
@@ -600,6 +612,12 @@ class Delegations:
             not wake
             or created is None
             or parent["state"] not in {"waiting_external", "waiting_user"}
+            or (
+                request
+                and await session.scalar(
+                    select(waiting_for_another_run(parent_id, record["id"], card))
+                )
+            )
         ):
             return
         await session.execute(
@@ -748,6 +766,7 @@ class Delegations:
         reader: AsyncSession,
         work_id: str,
         held_owners: Callable[[str, str], frozenset[str] | None] | None = None,
+        declared: Callable[[str, str], list[str] | None] | None = None,
     ) -> dict[str, Any] | None:
         """The bounded card of one record, as get_tasks and the Client API show it.
 
@@ -755,7 +774,9 @@ class Delegations:
         status line says whether its native owner can still bring a next result, the
         fact a parent needs to choose ``wait(for=[{"run": id}])`` over a timer or its own watcher.
         """
-        cards = await self.cards(reader, (work_id,), detail=True, held_owners=held_owners)
+        cards = await self.cards(
+            reader, (work_id,), detail=True, held_owners=held_owners, declared=declared
+        )
         return cards.get(work_id)
 
     async def cards(
@@ -765,6 +786,7 @@ class Delegations:
         *,
         detail: bool = False,
         held_owners: Callable[[str, str], frozenset[str] | None] | None = None,
+        declared: Callable[[str, str], list[str] | None] | None = None,
     ) -> dict[str, dict[str, Any]]:
         """Read one set of facts for all the requested records in this snapshot.
 
@@ -856,6 +878,16 @@ class Delegations:
                 )
                 if key in boundaries:
                     card["after_result"] = {"events": late}
+                if declared is not None:
+                    await _input_options(
+                        reader,
+                        card,
+                        row[AgentInstanceModel],
+                        executor,
+                        key in revoked,
+                        operations[key],
+                        declared,
+                    )
                 await _add_owner_status(
                     reader, card, row[AgentInstanceModel], key in revoked, held_owners
                 )
@@ -903,7 +935,9 @@ class Delegations:
         )
         return {
             "order": "newest_first",
-            "operations": [operation_entry(item) for item in operations],
+            "operations": [
+                operation_entry(item, revoked=revoked is not None) for item in operations
+            ],
             "events": [
                 {
                     "cursor": row.id,
@@ -935,7 +969,7 @@ class DelegationConflict(ValueError):
         self.owner = owner
 
 
-def operation_entry(item: AgentOperationModel) -> dict[str, Any]:
+def operation_entry(item: AgentOperationModel, *, revoked: bool = False) -> dict[str, Any]:
     from yuki.external_agents.repository import execution_key
 
     source = json.loads(item.source_json)
@@ -943,6 +977,8 @@ def operation_entry(item: AgentOperationModel) -> dict[str, Any]:
     result = json.loads(item.result_json or "{}")
     entry: dict[str, Any] = {
         "operation_id": item.id,
+        "run_id": item.run_id,
+        "parent_work_id": source.get("delegation_parent_id"),
         "action": item.action,
         "status": result.get("status", "unknown"),
         "pending": result.get("pending", True),
@@ -954,6 +990,9 @@ def operation_entry(item: AgentOperationModel) -> dict[str, Any]:
         if item.session_id and item.native_execution_id:
             entry["execution_id"] = execution_key(item.session_id, item.native_execution_id)
         entry.update(
+            reason=result.get("reason")
+            if not revoked and result.get("status") == "unknown"
+            else None,
             requested_model=arguments.get("model"),
             model_scope=arguments.get("model_scope"),
             accepted_model=result.get("accepted_model"),
@@ -1038,6 +1077,36 @@ def _summary(
         if last_event is not None
         else None,
     }
+
+
+async def _input_options(
+    reader: AsyncSession,
+    card: dict[str, Any],
+    instance: AgentInstanceModel | None,
+    executor: dict[str, Any],
+    revoked: bool,
+    operations: list[Row[Any]],
+    declared: Callable[[str, str], list[str] | None],
+) -> None:
+    """Expose only the live declaration on a model read, never as dispatch authority."""
+    actions = declared(instance.device_id, instance.local_id) if instance is not None else None
+    card["executor"]["capabilities"] = actions
+    session = card["executor"]["session"]
+    resumable = (
+        session is not None
+        and not revoked
+        and card["relationship"] in OWNING
+        and (card["state"] in FOLLOWED or card["state"] == "unknown")
+        and not any(op.outstanding for op in operations)
+    )
+    if not resumable:
+        card["can_resume"] = False
+    elif not actions:
+        card["can_resume"] = None
+    else:
+        card["can_resume"] = input_refusal(
+            executor, "prompt", frozenset(actions)
+        ) is None and await Delegations.session_owner(reader, session) in {None, card["id"]}
 
 
 async def _add_owner_status(

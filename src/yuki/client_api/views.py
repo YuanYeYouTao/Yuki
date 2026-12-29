@@ -383,6 +383,9 @@ class ClientViews:
         hints = self.database.commit_hints
         queue = hints.subscribe()
         watched: set[str] = set()
+        areas = hints.follow_receipts(
+            queue, watched, {principal.person_id, principal.source_person_id}
+        )
         shared = self._snapshots.setdefault(principal, _SharedSnapshot())
         sequence = 0
         if self.computer is not None:
@@ -429,7 +432,11 @@ class ClientViews:
                 while not queue.empty():
                     if not queue.get_nowait():
                         return
+                changed = sorted(areas)
+                areas.clear()
                 current = await snapshot()
+                if changed:
+                    yield frame("receipts", {"areas": changed})
                 if current == previous:
                     # Management data can change outside this small snapshot.
                     yield frame("refresh", {})

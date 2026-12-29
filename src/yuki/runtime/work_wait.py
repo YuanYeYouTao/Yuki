@@ -35,12 +35,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.gateway.local_clients import LOCAL_CLIENT_PLATFORMS
 from yuki.identity.db_models import PresenceModel
-from yuki.identity.person_identity import same_person_condition, same_person_id
-from yuki.persistence.models import ChatEventModel
-from yuki.plugin_host.db_models import (
-    PluginBackgroundTargetGrantModel,
-    PluginInstallationModel,
+from yuki.identity.person_identity import (
+    person_enabled_condition,
+    same_person_condition,
+    same_person_id,
 )
+from yuki.persistence.models import ChatEventModel
+from yuki.plugin_host.db_models import PluginBackgroundTargetGrantModel
+from yuki.plugin_host.notification_entry import (
+    PublicationEntry,
+    prepare_publication_entry,
+    require_publication_entry,
+)
+from yuki.plugin_host.ownership import PluginOwnershipError
 from yuki.runtime.work_repository import (
     TERMINAL,
     WorkConflict,
@@ -53,6 +60,9 @@ from yuki.runtime.work_repository import (
 from yuki.runtime.work_schema_v1 import inputs, work
 from yuki.runtime.work_source import WorkSource, acting_principal
 from yuki.runtime.work_wait_schema import waits
+from yuki.time.formatting import stored_utc
+from yuki_plugin_sdk.errors import PluginPermissionError
+from yuki_plugin_sdk.models import NotificationTarget
 
 
 def _timestamp(raw: str) -> float:
@@ -190,6 +200,41 @@ class WorkWaitRepository:
                 **({"work": managed} if managed is not None else {}),
             }
 
+    async def _plugin_entries(
+        self,
+        conversation_id: str,
+        plugins: set[str],
+        call_key: str,
+    ) -> list[PublicationEntry]:
+        async with self.repository.database.read_session() as reader:
+            # Resolve only new calls. A retry reads the accepted binding below,
+            # even when its original permission has since been withdrawn.
+            if await reader.scalar(select(waits.c.id).where(waits.c.call_key == call_key)):
+                return []
+            conversation = await reader.get(CanonicalConversationModel, conversation_id)
+            if conversation is None:
+                raise WorkConflict("wait_conversation_missing")
+            if conversation.space_id is not None:
+                target = NotificationTarget(
+                    target_type="group",
+                    target_id=conversation.space_id,
+                    conversation_id=conversation_id,
+                )
+            elif conversation.person_id is not None:
+                target = NotificationTarget(
+                    target_type="private",
+                    target_id=conversation.person_id,
+                    conversation_id=conversation_id,
+                )
+            else:
+                raise ValueError("plugin_wait_target_not_granted")
+            try:
+                return [
+                    await prepare_publication_entry(reader, plugin, target) for plugin in plugins
+                ]
+            except (PluginPermissionError, PluginOwnershipError) as exc:
+                raise ValueError("plugin_wait_target_not_granted") from exc
+
     async def register(  # noqa: C901, PLR0912
         self,
         lease: WorkLease,
@@ -214,6 +259,10 @@ class WorkWaitRepository:
         )
         deadline = _timestamp(deadline_at) if deadline_at is not None else None
         principal_kind, principal_id = wait_principal(source.principal_kind, source.actor_person_id)
+        plugins = {c["plugin_id"] for c in normalized if c["kind"] == "plugin_event"}
+        entries = (
+            await self._plugin_entries(lease.conversation_id, plugins, call_key) if plugins else []
+        )
         questions = [c["question_event_id"] for c in normalized if c["kind"] == "question"]
         asked: dict[int, list[str]] = {}
         if questions:
@@ -234,6 +283,9 @@ class WorkWaitRepository:
                             work.c.id,
                             work.c.generation,
                             work.c.state,
+                            func.json_extract(
+                                work.c.checkpoint_json, "$.accepted_control.wait_id"
+                            ).label("accepted_wait"),
                             func.coalesce(
                                 func.json_extract(work.c.source_json, "$.principal_kind"), "person"
                             ).label("source_kind"),
@@ -267,33 +319,6 @@ class WorkWaitRepository:
             conversation = await session.get(CanonicalConversationModel, lease.conversation_id)
             if conversation is None:
                 raise WorkConflict("wait_conversation_missing")
-            for condition in normalized:
-                if condition["kind"] != "plugin_event":
-                    continue
-                plugin_id = condition["plugin_id"]
-                target = (
-                    PluginBackgroundTargetGrantModel.canonical_target_space_id
-                    == conversation.space_id
-                    if conversation.space_id is not None
-                    else PluginBackgroundTargetGrantModel.canonical_target_person_id
-                    == conversation.person_id
-                )
-                allowed = await session.scalar(
-                    select(PluginBackgroundTargetGrantModel.id)
-                    .join(
-                        PluginInstallationModel,
-                        PluginInstallationModel.plugin_id
-                        == PluginBackgroundTargetGrantModel.plugin_id,
-                    )
-                    .where(
-                        PluginBackgroundTargetGrantModel.plugin_id == plugin_id,
-                        PluginBackgroundTargetGrantModel.enabled.is_(True),
-                        PluginInstallationModel.enabled.is_(True),
-                        target,
-                    )
-                )
-                if allowed is None:
-                    raise PermissionError("plugin_wait_target_not_granted")
             existing = (
                 (await session.execute(select(waits).where(waits.c.call_key == call_key)))
                 .mappings()
@@ -302,9 +327,17 @@ class WorkWaitRepository:
             if existing is not None:
                 if existing["work_id"] != work_id or existing["request_json"] != request_json:
                     raise WorkConflict("wait_call_conflict")
-                if existing["status"] != "active":
+                if existing["status"] != "active" and not (
+                    existing["status"] in {"delivered", "expired"}
+                    and existing["id"] == row["accepted_wait"]
+                ):
                     raise WorkConflict("wait_already_resolved")
                 return dict(existing)
+            try:
+                for entry in entries:
+                    await require_publication_entry(session, entry)
+            except (PluginPermissionError, PluginOwnershipError) as exc:
+                raise ValueError("plugin_wait_target_not_granted") from exc
             await self._bind_delegation_runs(session, normalized, work_id, followups)
             # A new explicit wait revises the current decision. The old binding
             # remains cancelled evidence; retrying its original call key above
@@ -499,6 +532,114 @@ class WorkWaitRepository:
         )
         return rows == prepared.bindings
 
+    @classmethod
+    async def revoke_plugin_source(
+        cls,
+        writer: AsyncSession,
+        binding: dict[str, Any],
+        conditions: list[dict[str, Any]],
+        plugins: set[str],
+        now: float,
+    ) -> None:
+        """Withdraw only future matches. A required loss is a signal, never a match."""
+        remaining = []
+        for condition in conditions:
+            if (
+                condition["kind"] == "plugin_event"
+                and condition["plugin_id"] in plugins
+                and condition["matched"] is None
+            ):
+                condition["unavailable"] = "plugin_grant_revoked"
+            else:
+                remaining.append(condition)
+        if len(remaining) == len(conditions):
+            return
+        impossible = binding["mode"] == "all" or (not remaining and binding["deadline"] is None)
+        active = conditions if impossible else remaining
+        # Observe clocks at this commit. Independently owned runs continue to be
+        # observed by the normal due driver with their own versioned receipts.
+        observed = cls._observe_due(binding, active, None, now)
+        if observed is not None and observed[1] != "partial":
+            await cls._deliver(writer, binding, active, observed[1], now)
+        elif impossible:
+            await cls._deliver(writer, binding, active, "plugin_grant_revoked", now)
+        else:
+            await cls._advance(writer, binding, active, now)
+
+    async def repair_revoked_waits(self) -> None:
+        """On startup only: old revoke_target stamped the grant and wait together.
+
+        Neither invalidated status alone nor a disabled grant today proves a
+        revocation. Keep ambiguous rows untouched, including a later regrant.
+        """
+        grant = PluginBackgroundTargetGrantModel
+        conv = CanonicalConversationModel
+        active = waits.alias()
+        candidate = (
+            self._due_query("invalidated")
+            .add_columns(waits.c.updated)
+            .where(
+                work.c.state.in_(("waiting_external", "suspended", "queued", "running")),
+                waits.c.updated >= waits.c.created,
+                ~select(active.c.id)
+                .where(active.c.work_id == waits.c.work_id, active.c.status == "active")
+                .exists(),
+                work.c.conversation_id == waits.c.conversation_id,
+                work.c.generation == waits.c.generation,
+                conv.generation == waits.c.generation,
+                func.json_extract(work.c.checkpoint_json, "$.accepted_control.wait_id")
+                == waits.c.id,
+                or_(
+                    waits.c.principal_kind == "self", person_enabled_condition(waits.c.principal_id)
+                ),
+            )
+        )
+        async with self.repository.database.read_session() as reader:
+            rows = (await reader.execute(candidate)).mappings().all()
+        for binding in rows:
+            principal = wait_principal(
+                binding["work_source_kind"], binding["work_source_person_id"]
+            )
+            if principal != (binding["principal_kind"], binding["principal_id"]):
+                continue
+            conditions = json.loads(binding["conditions_json"])
+            plugins = {c["plugin_id"] for c in conditions if c["kind"] == "plugin_event"}
+            if not plugins:
+                continue
+            revoked = (
+                select(grant.plugin_id, grant.updated_at)
+                .join(conv, conv.id == grant.canonical_conversation_id)
+                .where(
+                    grant.canonical_conversation_id == binding["conversation_id"],
+                    grant.plugin_id.in_(plugins),
+                    grant.enabled.is_(False),
+                    or_(
+                        grant.canonical_target_space_id == conv.space_id,
+                        same_person_condition(grant.canonical_target_person_id, conv.person_id),
+                    ),
+                )
+            )
+            async with self.repository.database.read_session() as reader:
+                lost = (await reader.execute(revoked)).all()
+            if not any(
+                stored_utc(row.updated_at).timestamp() == binding["updated"] for row in lost
+            ):
+                continue
+            async with self.repository.database.immediate_session() as writer:
+                current = (
+                    (await writer.execute(candidate.where(waits.c.id == binding["id"])))
+                    .mappings()
+                    .first()
+                )
+                if current != binding or (await writer.execute(revoked)).all() != lost:
+                    continue
+                await writer.execute(
+                    update(waits).where(waits.c.id == binding["id"]).values(status="active")
+                )
+                await self.revoke_plugin_source(
+                    writer, dict(binding), conditions, {row.plugin_id for row in lost}, time.time()
+                )
+
     @staticmethod
     async def wake_for_request(session: AsyncSession, work_id: str) -> None:
         """A native question or permission is the input a Work waiting for its user needs.
@@ -546,7 +687,10 @@ class WorkWaitRepository:
         conditions = prepared.conditions
         if binding is None:
             await wake_unwaited(session, [work_id], reason="external_agent_requires_action")
-        elif any(c["kind"] == "owned_run" and c["run_id"] == run_id for c in conditions):
+        elif any(
+            c["kind"] == "owned_run" and c["run_id"] == run_id and c["matched"] is None
+            for c in conditions
+        ):
             await self._deliver(session, binding, conditions, "requires_action", time.time())
 
     @staticmethod
@@ -981,7 +1125,7 @@ class WorkWaitRepository:
         return WorkInputMatch(matched, "wait") if matched is not None else None
 
     @staticmethod
-    def _due_query() -> Any:
+    def _due_query(status: str = "active") -> Any:
         return (
             select(
                 waits.c.id,
@@ -1011,14 +1155,14 @@ class WorkWaitRepository:
                     CanonicalConversationModel.id == waits.c.conversation_id,
                 ).outerjoin(work, work.c.id == waits.c.work_id)
             )
-            .where(waits.c.status == "active")
+            .where(waits.c.status == status)
         )
 
     @staticmethod
     def _observe_due(
         binding: Any,
         conditions: list[dict[str, Any]],
-        states: dict[tuple[str, str], dict[str, Any]],
+        states: dict[tuple[str, str], dict[str, Any]] | None,
         now: float,
     ) -> tuple[list[dict[str, Any]], str] | None:
         if (
@@ -1041,7 +1185,7 @@ class WorkWaitRepository:
                     "observed_at": now,
                 }
                 changed = True
-            elif condition["kind"] == "owned_run":
+            elif condition["kind"] == "owned_run" and states is not None:
                 state = WorkWaitRepository._bound_run_state(binding["work_id"], condition, states)
                 if state is not None and state["status"] in {
                     "completed",

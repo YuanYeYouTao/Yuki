@@ -318,6 +318,18 @@ class LinkedWork(PublicProjection):
     active: bool
 
 
+class DeliveryPart(PublicProjection):
+    index: int
+    status: Literal["succeeded", "failed", "uncertain", "not_sent"]
+    event_id: int | None = None
+    conversation_id: str | None = None
+
+
+class DeliveryPlan(PublicProjection):
+    total: int | None = None
+    parts: list[DeliveryPart]
+
+
 class RequestReceipt(PublicProjection):
     found: bool
     operation_kind: str | None = None
@@ -335,6 +347,7 @@ class RequestReceipt(PublicProjection):
     works: list[LinkedWork] | None = None
     input_disposition: str | None = None
     result_event_ids: list[int] | None = None
+    deliveries: list[DeliveryPlan] | None = None
 
 
 class NativeSession(PublicProjection):
@@ -445,7 +458,15 @@ class WorkCancelReceipt(PublicProjection):
     replay: bool
 
 
+AnswerSettlement = Literal["in_flight", "submitted", "resolved", "failed", "unknown"]
+
+
+class AnswerReceipt(PublicProjection):
+    settlement: AnswerSettlement
+
+
 class NativeAnswerReceipt(PublicProjection):
+    settlement: AnswerSettlement | None = None
     work_id: str
     permission_id: str
     operation_id: str
@@ -561,6 +582,7 @@ class AgentShareStopReceipt(PublicProjection):
 
 
 class AgentShareAnswerReceipt(PublicProjection):
+    settlement: AnswerSettlement | None = None
     permission_id: str
     operation_id: str
     status: str
@@ -588,6 +610,7 @@ class AgentShareRequest(PublicProjection):
     # An approval is always raised by one of the grantee's operations.
     operation_id: str
     tool: str | None
+    native_method: str | None = None
     # The native request and its own options as the connector sent them (may be null).
     request: JsonValue
     options: JsonValue

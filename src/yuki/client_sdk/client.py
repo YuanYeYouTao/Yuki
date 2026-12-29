@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -213,10 +214,18 @@ class PersonalClient:
         )
         return identity
 
+    async def receipt(self, event_id: int) -> dict[str, Any]:
+        """Inspect a visible original message without submitting or claiming it."""
+        await self._bind()
+        return await self.get(f"events/{event_id}/request")
+
     async def query(self, identity: str) -> dict[str, Any]:
         """Read the authoritative original receipt without changing local state."""
         await self._bind()
-        row = self.outbox.get(identity)
+        try:
+            row = self.outbox.get(identity)
+        except KeyError:
+            return await self.get(f"requests/{identity}")
         original = await self.get(f"requests/{identity}")
         if original["found"]:
             self._verify(row, original)
@@ -429,8 +438,28 @@ class PersonalClient:
                     )
         return home
 
-    async def watch(self, *, reconnect_delay: float = 1) -> AsyncIterator[dict[str, Any]]:  # noqa: C901
+    async def watch(
+        self, *, reconnect_delay: float = 1, event_id: int | None = None
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Follow a single receipt independently of the local submission state, or all entries."""
         await self._bind()
+        linked: set[str] = set()
+        async with aclosing(self._hints(reconnect_delay)) as hints:
+            async for event, data in hints:
+                if event_id is None:
+                    if event in {"sync", "conversation", "work", "activity"}:
+                        yield await self.refresh()
+                elif (
+                    event == "sync"
+                    or (event == "receipts" and "delivery" in data["areas"])
+                    or (event == "work" and data["work_id"] in linked)
+                ):
+                    original = await self.receipt(event_id)
+                    linked = {item["work_id"] for item in original.get("works") or []}
+                    yield original
+
+    async def _hints(self, reconnect_delay: float) -> AsyncGenerator[tuple[str, dict[str, Any]]]:
+        """A dropped hint is recovered by the new stream's authoritative sync."""
         last_id = ""
         while True:
             try:
@@ -448,10 +477,7 @@ class PersonalClient:
                         elif line.startswith("event: "):
                             event = line[7:]
                         elif line.startswith("data: "):
-                            # Hints never populate facts; reconnect sync refreshes every entry.
-                            json.loads(line[6:])
-                            if event in {"sync", "conversation", "work", "activity"}:
-                                yield await self.refresh()
+                            yield event, json.loads(line[6:])
             except (httpx.TransportError, httpx.TimeoutException):
                 pass
             except ClientProblem as exc:

@@ -19,7 +19,9 @@ from yuki.model_runtime.pool import ModelClientPool
 from yuki.persistence.database import Database
 
 
-async def serve(root: Path, database_url: str, port: int, suppress_hints: bool) -> None:
+async def reference_app(
+    root: Path, database_url: str, enabled: bool, provider: FakeLLMProvider
+) -> ApplicationContainer:
     database = Database(database_url)
     profiles = write_fake_profiles(root / "models.toml")
     app = ApplicationContainer(
@@ -31,12 +33,25 @@ async def serve(root: Path, database_url: str, port: int, suppress_hints: bool) 
             workspace_directory=root / "workspace",
             conversation_media_cache_directory=root / "media",
             social_transfer_directory=root / "transfer",
-            runtime_work_enabled=True,
+            runtime_work_enabled=enabled,
         ),
         database=database,
+        owns_database=True,
     )
     await app.character.initialize("Yuki")
 
+    app.models.apply_catalog(
+        _catalog(_profile()), ModelClientPool(injected_profiles={"main": provider})
+    )
+    await app.model_invocations.writer.start()
+    await app.app_gateway.start()
+    await app._freeze_main_manifest()
+    await app.social_service.receipts.recover_interrupted()
+    await app.work_scheduler.start()
+    return app
+
+
+async def serve(root: Path, database_url: str, port: int, suppress_hints: bool) -> None:
     scripted = iter(
         (
             ("manage_task", {"action": "start", "goal": "persist original result"}),
@@ -55,16 +70,10 @@ async def serve(root: Path, database_url: str, port: int, suppress_hints: bool) 
             tool_calls=(ToolCall(str(uuid4()), ToolFunction(name, json.dumps(arguments))),),
         )
 
-    app.models.apply_catalog(
-        _catalog(_profile()), ModelClientPool(injected_profiles={"main": FakeLLMProvider(respond)})
-    )
-    await app.model_invocations.writer.start()
-    await app.app_gateway.start()
-    await app._freeze_main_manifest()
-    await app.work_scheduler.start()
+    app = await reference_app(root, database_url, True, FakeLLMProvider(respond))
     if suppress_hints:
         # Failure injection: facts commit, but this process cannot deliver its hints.
-        database.commit_hints.publish = lambda: None
+        app.database.commit_hints.publish = lambda *args: None
     http = FastAPI()
     attach_client_api(http, lambda: app.client_api)
 
@@ -79,6 +88,7 @@ async def serve(root: Path, database_url: str, port: int, suppress_hints: bool) 
             )
         ).serve()
     finally:
+        await app.work_scheduler.close()
         assert not await app.lifecycle._close_entries(app.lifecycle._entries)
 
 

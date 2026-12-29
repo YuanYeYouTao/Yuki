@@ -39,6 +39,7 @@ from yuki.client_api.work_projection import (
 from yuki.conversation.canonical_db_models import (
     CanonicalConversationModel,
 )
+from yuki.external_agents.answers import original_answer, settlement
 from yuki.external_agents.db_models import (
     AgentEventModel,
     AgentInstanceModel,
@@ -570,6 +571,20 @@ class ClientWorks:
             rows = [dict(row) for row in (await session.execute(query)).mappings()]
             return {"delegations": await self.public_many(session, rows)}
 
+    async def answer_receipt(
+        self, principal: ClientPrincipal, identity: str, permission_id: str, request_id: str
+    ) -> dict[str, str]:
+        async with self.database.read_session() as session:
+            current = await self.identity.require_principal(session, principal)
+            await personal_work(session, current.person_id, identity)
+            return await original_answer(
+                session,
+                current.person_id,
+                f"client-answer:{current.device_id}:{request_id}",
+                permission_id,
+                work_id=identity,
+            )
+
     async def answer(  # noqa: C901
         self,
         principal: ClientPrincipal,
@@ -638,6 +653,7 @@ class ClientWorks:
                 provenance={
                     "origin": "client_api",
                     "answered_via": "desktop",
+                    "answer_event_id": permission_id,
                     **({"unowned_work_id": identity} if unowned is not None else {}),
                     "answer_request": {"kind": event.kind, "tool": payload.get("tool")},
                 },
@@ -654,6 +670,7 @@ class ClientWorks:
             "permission_id": permission_id,
             "operation_id": str(result.get("operation_id", request)),
             "status": str(result.get("status", "unknown")),
+            "settlement": settlement(result),
             "replay": False,
         }
 

@@ -8,6 +8,7 @@ import pytest
 from PIL import Image
 from sqlalchemy import select
 from tests.integration.test_telegram_runtime import telegram_env as telegram_env
+from tests.support.notification_fixture import install as install
 
 from yuki.conversation.hydrate import ensure_canonical_conversation
 from yuki.gateway.providers.telegram import TelegramClient
@@ -25,30 +26,9 @@ from yuki.plugin_host.notification_delivery import (
     PlatformNotificationTransport,
     PluginNotificationOutboxWorker,
 )
-from yuki.plugin_host.notification_repository import PluginNotificationRepository
-from yuki.plugin_host.repository import PluginInstallationRepository
 from yuki.services.effect_gate import ConversationEffectGate
 from yuki.workspace.store import WorkspaceStore
-from yuki_plugin_sdk import PLUGIN_API_VERSION
 from yuki_plugin_sdk.models import NotificationTarget, PublishNotificationRequest
-
-
-async def install(database):
-    repository = PluginInstallationRepository(database)
-    await repository.upsert_discovered(
-        plugin_id="native-notification",
-        name="Fixture",
-        version="1.0",
-        plugin_api=PLUGIN_API_VERSION,
-        yuki_requires=">=3",
-        entrypoint="fixture:Plugin",
-        requested_permissions=(),
-        manifest_hash="a" * 64,
-    )
-    await repository.approve("native-notification")
-    await repository.set_enabled("native-notification", enabled=True)
-    await repository.set_status("native-notification", status="running")
-    return PluginNotificationRepository(database)
 
 
 async def test_two_topics_keep_independent_grant_receipt_and_native_delivery(

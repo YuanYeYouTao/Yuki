@@ -4,20 +4,22 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import case, func, or_, select, tuple_, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.conversation.canonical_db_models import CanonicalConversationModel
+from yuki.gateway.social import TransportEffectError, TransportReceipt
 from yuki.identity.db_models import CanonicalPersonModel, CanonicalSpaceModel
 from yuki.identity.person_identity import same_person_id
+from yuki.persistence.commit_hints import mark_change
 from yuki.persistence.database import Database
 from yuki.persistence.models import ChatEventModel
 from yuki.persistence.unit_of_work import optional_session
@@ -42,7 +44,7 @@ _ACTIONS = frozenset(
 
 def sequence_prefix(tool_call_id: str) -> str:
     """The stable child-key prefix of one send_message_sequence parent."""
-    return f"seq:{hashlib.sha256(tool_call_id.encode()).hexdigest()[:24]}:"
+    return f"seq:{hashlib.sha256(social_call_key(tool_call_id).encode()).hexdigest()[:24]}:"
 
 
 def model_status(value: object) -> object:
@@ -50,6 +52,161 @@ def model_status(value: object) -> object:
     if value in {"uncertain", "executing"}:
         return "unknown"
     return "not_sent" if value == "prepared" else value
+
+
+def delivery_status(states: list[str], *, complete: bool) -> str:
+    """The overall result preserves the old partial/unknown contract."""
+    if (
+        not complete
+        or not states
+        or any(model_status(state) in {"not_sent", "unknown"} for state in states)
+    ):
+        return "uncertain"
+    return "succeeded" if all(state == "succeeded" for state in states) else "failed"
+
+
+def ordered_children(parent: Any, by_call: dict[tuple[str, str], Any]) -> list[Any]:
+    """Look up only exact physical slots of this plan, never all sends in the turn."""
+    prefix = sequence_prefix(parent.tool_call_id)
+    parts = []
+    for index in range(parent.planned_parts or 0):
+        row = by_call.get((parent.source_turn_id, f"{prefix}{index}"))
+        if row is not None and (
+            row.action != "send_message"
+            or row.source_conversation_id != parent.source_conversation_id
+            or row.target_kind != parent.target_kind
+            or row.target_id != parent.target_id
+            or row.parent_operation_id not in (None, parent.id)
+        ):
+            row = None
+        parts.append(row)
+    return parts
+
+
+def delivery_summary(
+    parent: Any, by_call: dict[tuple[str, str], Any], *, direct_count: int | None = 1
+) -> dict[str, Any]:
+    """A content-free presentation. Never infer a total from surviving child rows."""
+    split = parent.action == "send_message_sequence"
+    rows = ordered_children(parent, by_call) if split else [parent]
+    if not split and direct_count != 1:
+        caption = by_call.get((f"social-caption:{parent.id}", "caption"))
+        if caption is not None and (
+            caption.action != "send_file_caption"
+            or caption.source_conversation_id != parent.source_conversation_id
+            or caption.target_kind != parent.target_kind
+            or caption.target_id != parent.target_id
+        ):
+            caption = None
+        if caption is not None or direct_count == 2:
+            rows.append(caption)
+    states = [row.status if row is not None else "not_sent" for row in rows]
+    parts = []
+    for row, state in zip(rows, states, strict=True):
+        part: dict[str, Any] = {"status": model_status(state)}
+        if row is None:
+            part["error"] = "missing_receipt"
+        else:
+            # A reserved slot identifies a child even before an attempt (including pre-0188).
+            part["operation_id"] = row.id
+            if state != "prepared":
+                if row.event_id is not None:
+                    part["event_id"] = row.event_id
+                if row.error_category is not None:
+                    part["error"] = row.error_category
+        parts.append(part)
+    total = parent.planned_parts if split else direct_count
+    return {
+        "operation_id": parent.id,
+        "total": total,
+        "parts": parts,
+        "status": model_status(delivery_status(states, complete=bool(total))),
+        "stopped": split and parent.status == "failed",
+        "error": parent.error_category,
+    }
+
+
+SUMMARY_COLUMNS = (
+    SocialOperationModel.id,
+    SocialOperationModel.source_turn_id,
+    SocialOperationModel.tool_call_id,
+    SocialOperationModel.source_conversation_id,
+    SocialOperationModel.action,
+    SocialOperationModel.parent_operation_id,
+    SocialOperationModel.planned_parts,
+    SocialOperationModel.target_kind,
+    SocialOperationModel.target_id,
+    SocialOperationModel.event_id,
+    SocialOperationModel.status,
+    SocialOperationModel.error_category,
+)
+
+
+async def delivery_facts_many(
+    session: AsyncSession, operation_ids: Iterable[str]
+) -> dict[str, dict[str, Any]]:
+    """Batch read authorized original operations, with no message bodies or platform IDs."""
+    original = list(dict.fromkeys(operation_ids))
+    if not original:
+        return {}
+    from yuki.runtime.work_recovery_schema import deliveries
+
+    ids = func.json_each(json.dumps(original)).table_valued("value")
+    parents = {
+        item.id: item
+        for item in await session.execute(
+            select(
+                *SUMMARY_COLUMNS,
+                case(
+                    (SocialOperationModel.action != "send_message", 1),
+                    (SocialOperationModel.parent_operation_id.is_not(None), 1),
+                    (func.json_type(SocialOperationModel.prepared_json, "$.parts") == "array", 1),
+                    else_=deliveries.c.message_count,
+                ).label("direct_count"),
+            )
+            .outerjoin(deliveries, deliveries.c.id == SocialOperationModel.id)
+            .where(SocialOperationModel.id.in_(select(ids.c.value)))
+        )
+    }
+    keys = [
+        (item.source_turn_id, f"{sequence_prefix(item.tool_call_id)}{index}")
+        for item in parents.values()
+        if item.action == "send_message_sequence"
+        for index in range(item.planned_parts or 0)
+    ]
+    keys.extend(
+        (f"social-caption:{item.id}", "caption")
+        for item in parents.values()
+        if item.direct_count != 1
+    )
+    children = {}
+    if keys:
+        selected = func.json_each(json.dumps(keys)).table_valued("value")
+        operations = await session.execute(
+            select(*SUMMARY_COLUMNS).where(
+                tuple_(SocialOperationModel.source_turn_id, SocialOperationModel.tool_call_id).in_(
+                    select(
+                        func.json_extract(selected.c.value, "$[0]"),
+                        func.json_extract(selected.c.value, "$[1]"),
+                    )
+                )
+            )
+        )
+        children = {(item.source_turn_id, item.tool_call_id): item for item in operations}
+    return {
+        key: delivery_summary(parents[key], children, direct_count=parents[key].direct_count)
+        for key in original
+        if key in parents
+    }
+
+
+def describe_parts(parts: list[dict[str, Any]], prepared: dict[str, Any]) -> None:
+    """Enrich the existing positions, without inferring a plan from surviving receipts."""
+    layouts = prepared.get("parts") or ([prepared["message"]] if "message" in prepared else [])
+    for part, layout in zip(parts, layouts, strict=False):
+        part["text_planned"] = bool(layout["text"])
+        if layout["media"] and prepared.get("artifact") is not None:
+            part.update(prepared["artifact"])
 
 
 def part_views(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -71,7 +228,7 @@ def part_views(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
             # A part never handed to the platform has no attempt to check.
             "operation_id": part.get("operation_id") if status != "not_sent" else None,
             "event_id": part.get("event_id"),
-            "error": part.get("error_category"),
+            "error": part.get("error_category") or part.get("error"),
         }
         views.append({key: value for key, value in view.items() if value is not None})
     return views
@@ -331,12 +488,14 @@ class SocialOperationRepository:
                         updated_at=now,
                     )
                     session.add(row)
+                    part_ids = tuple(str(uuid4()) for _ in part_digests)
                     for index, digest_part in enumerate(part_digests):
                         session.add(
                             SocialOperationModel(
-                                id=str(uuid4()),
+                                id=part_ids[index],
                                 source_turn_id=source_turn_id,
                                 tool_call_id=f"{prefix}{index}",
+                                parent_operation_id=row.id,
                                 source_conversation_id=source_conversation_id,
                                 action="send_message",
                                 payload_hash=digest_part,
@@ -362,6 +521,7 @@ class SocialOperationRepository:
                         child = children_by_key.get(f"{prefix}{index}")
                         if child is None or child.payload_hash != digest_part:
                             raise SocialError("idempotency_conflict")
+                    part_ids = tuple(children_by_key[f"{prefix}{i}"].id for i in range(len(parts)))
                     dispatch = row.status == "prepared" and all(
                         child.status == "prepared" for child in children
                     )
@@ -371,9 +531,9 @@ class SocialOperationRepository:
                     await WorkRepository.bind_domain_receipt(
                         session, work_effect.work_id, work_effect.effect_key, f"social:{row.id}"
                     )
-            return self._receipt(row), dispatch
+            return self._receipt(row).model_copy(update={"part_ids": part_ids}), dispatch
 
-    async def claim(
+    async def claim(  # noqa: C901
         self,
         operation_id: str,
         *,
@@ -383,22 +543,60 @@ class SocialOperationRepository:
         parent_operation_id: str | None = None,
         sequence_part_index: int | None = None,
         resume_local: bool = False,
+        dispatch_source: str | None = None,
     ) -> bool:
         """Commit the send boundary before issuing any network action."""
         async with optional_session(self.database, session, write=True) as active:
-            if parent_operation_id is not None and sequence_part_index is not None:
-                parent = await active.get(SocialOperationModel, parent_operation_id)
-                if parent is None or sequence_part_index >= (parent.planned_parts or 0):
-                    return False
+            operation = SocialOperationModel
             predicates = [
-                SocialOperationModel.id == operation_id,
-                SocialOperationModel.status
-                == (
-                    OperationStatus.EXECUTING.value
-                    if resume_local
-                    else OperationStatus.PREPARED.value
-                ),
+                operation.id == operation_id,
+                operation.parent_operation_id == parent_operation_id,
+                operation.status == ("executing" if resume_local else "prepared"),
             ]
+            if parent_operation_id is not None:
+                parent = (
+                    await active.execute(
+                        select(*SUMMARY_COLUMNS, operation.next_part, operation.presence_id).where(
+                            operation.id == parent_operation_id
+                        )
+                    )
+                ).first()
+                index = sequence_part_index
+                if (
+                    parent is None
+                    or parent.action != "send_message_sequence"
+                    or parent.status != "prepared"
+                    or index is None
+                    or not 0 <= index < (parent.planned_parts or 0)
+                ):
+                    return False
+                prefix = sequence_prefix(parent.tool_call_id)
+                predicates.extend(
+                    (
+                        operation.source_turn_id == parent.source_turn_id,
+                        operation.source_conversation_id == parent.source_conversation_id,
+                        operation.tool_call_id == f"{prefix}{index}",
+                        operation.action == "send_message",
+                        operation.target_kind == parent.target_kind,
+                        operation.target_id == parent.target_id,
+                    )
+                )
+                if index == 0:
+                    if dispatch_source is None or parent.next_part is not None:
+                        return False
+                else:
+                    if parent.next_part != index or parent.presence_id != presence_id:
+                        return False
+                    confirmed = await active.scalar(
+                        select(operation.id).where(
+                            operation.parent_operation_id == parent.id,
+                            operation.source_turn_id == parent.source_turn_id,
+                            operation.tool_call_id == f"{prefix}{index - 1}",
+                            operation.status == "succeeded",
+                        )
+                    )
+                    if confirmed is None:
+                        return False
             if resume_local:
                 predicates.extend(
                     (
@@ -420,32 +618,117 @@ class SocialOperationRepository:
                 .values(
                     status=OperationStatus.EXECUTING.value,
                     presence_id=presence_id,
+                    dispatch_source_json=dispatch_source if parent_operation_id is None else None,
                     updated_at=datetime.now(UTC),
                 )
             )
-            return cast(CursorResult[Any], result).rowcount == 1
-
-    async def stop_sequence(self, operation_id: str, error_category: str) -> None:
-        """Record a real preflight exit without claiming any unsent child step."""
-        async with self.database.immediate_session() as session:
-            await session.execute(
-                update(SocialOperationModel)
-                .where(
-                    SocialOperationModel.id == operation_id,
-                    SocialOperationModel.action == "send_message_sequence",
-                    SocialOperationModel.status == "prepared",
+            if cast(CursorResult[Any], result).rowcount != 1:
+                return False
+            if parent_operation_id is not None:
+                admission = (
+                    {"dispatch_source_json": dispatch_source, "presence_id": presence_id}
+                    if sequence_part_index == 0
+                    else {"next_part": None}
                 )
+                await active.execute(
+                    update(operation).where(operation.id == parent_operation_id).values(**admission)
+                )
+            return True
+
+    async def stop_sequence(
+        self, operation_id: str, error_category: str, *, index: int | None = None
+    ) -> None:
+        """Only the still-unclaimed slot can stop its plan."""
+        op = SocialOperationModel
+        async with self.database.immediate_session() as session:
+            match = [
+                op.id == operation_id,
+                op.action == "send_message_sequence",
+                op.status == "prepared",
+            ]
+            if index == 0:
+                match.append(op.dispatch_source_json.is_(None))
+                child = op.__table__.alias("first_step")
+                match.append(
+                    select(child.c.id)
+                    .where(
+                        child.c.parent_operation_id == operation_id,
+                        child.c.source_turn_id == op.source_turn_id,
+                        child.c.status == "prepared",
+                    )
+                    .exists()
+                )
+            elif index is not None:
+                match.append(op.next_part == index)
+            conversation = await session.scalar(
+                update(op)
+                .where(*match)
                 .values(
                     status="failed",
+                    next_part=None,
+                    dispatch_source_json=None,
                     error_category=error_category,
                     updated_at=datetime.now(UTC),
                 )
+                .returning(op.source_conversation_id)
             )
+            if conversation is not None:
+                mark_change(session, "delivery", conversation=conversation)
 
     async def finish(
         self,
         operation_id: str,
         *,
+        status: OperationStatus,
+        session: AsyncSession,
+        platform_reference: str | None = None,
+        event_id: int | None = None,
+        error_category: str | None = None,
+    ) -> SocialSettlement:
+        """Normal completion never takes an uncertain operation."""
+        return await self._settle(
+            operation_id,
+            previous=OperationStatus.EXECUTING,
+            status=status,
+            session=session,
+            platform_reference=platform_reference,
+            event_id=event_id,
+            error_category=error_category,
+        )
+
+    async def reconcile(
+        self,
+        operation_id: str,
+        *,
+        session: AsyncSession,
+        proof: TransportReceipt | TransportEffectError,
+        event_id: int | None,
+    ) -> SocialSettlement:
+        """Only original transport evidence can resolve a previously unknown attempt."""
+        if isinstance(proof, TransportReceipt):
+            return await self._settle(
+                operation_id,
+                previous=OperationStatus.UNCERTAIN,
+                session=session,
+                status=OperationStatus.SUCCEEDED,
+                event_id=event_id,
+                platform_reference=proof.reference,
+            )
+        if not isinstance(proof, TransportEffectError) or proof.uncertain:
+            raise SocialError("invalid_transition")
+        return await self._settle(
+            operation_id,
+            previous=OperationStatus.UNCERTAIN,
+            session=session,
+            status=OperationStatus.FAILED,
+            error_category=proof.category,
+        )
+
+    async def _settle(
+        self,
+        operation_id: str,
+        *,
+        previous: OperationStatus,
         status: OperationStatus,
         session: AsyncSession,
         platform_reference: str | None = None,
@@ -473,10 +756,13 @@ class SocialOperationRepository:
             update(SocialOperationModel)
             .where(
                 SocialOperationModel.id == operation_id,
-                SocialOperationModel.status == OperationStatus.EXECUTING.value,
+                SocialOperationModel.status == previous.value,
             )
             .values(
                 status=status.value,
+                dispatch_source_json=SocialOperationModel.dispatch_source_json
+                if status is OperationStatus.UNCERTAIN
+                else None,
                 platform_reference=platform_reference,
                 event_id=event_id,
                 original_event_id=event_id,
@@ -493,6 +779,31 @@ class SocialOperationRepository:
         row = result.scalar_one_or_none()
         if row is None:
             raise SocialError("invalid_transition")
+        mark_change(session, "delivery", conversation=row.source_conversation_id)
+        if row.parent_operation_id is not None and status is not OperationStatus.UNCERTAIN:
+            # The child key was checked against the exact position at claim.
+            next_part = int(row.tool_call_id.rpartition(":")[2]) + 1
+            op = SocialOperationModel
+            parent = update(op).where(
+                op.id == row.parent_operation_id,
+                op.status == "prepared",
+                op.dispatch_source_json.is_not(None),
+            )
+            if status is OperationStatus.SUCCEEDED:
+                parent = parent.values(
+                    next_part=case((op.planned_parts > next_part, next_part)),
+                    dispatch_source_json=case(
+                        (op.planned_parts > next_part, op.dispatch_source_json)
+                    ),
+                )
+            else:
+                parent = parent.values(
+                    status="failed",
+                    error_category=error_category,
+                    next_part=None,
+                    dispatch_source_json=None,
+                )
+            await session.execute(parent.values(updated_at=datetime.now(UTC)))
         return SocialSettlement(self._receipt(row, include_prepared=False), row.prepared_json)
 
     async def get(self, operation_id: str) -> SocialReceipt:
@@ -515,7 +826,7 @@ class SocialOperationRepository:
             return self._receipt(row) if row is not None else None
 
     async def recover_interrupted(self) -> int:
-        """Startup-only recovery, before admitting turns; never execute old payloads."""
+        """Fence abandoned external attempts before discovering ready successors."""
         # Only live illustration dependencies need an interrupted text owner.
         # Prepare their original plan before any UPDATE acquires the writer.
         interrupted = []
@@ -531,6 +842,7 @@ class SocialOperationRepository:
                 )
                 .where(
                     SocialEmojiIntentModel.closed.is_(False),
+                    SocialOperationModel.dispatch_source_json.is_(None),
                     SocialOperationModel.action == "send_message_sequence",
                     SocialOperationModel.status == "prepared",
                 )
@@ -564,11 +876,29 @@ class SocialOperationRepository:
                     error_category="process_interrupted",
                     updated_at=datetime.now(UTC),
                 )
+                .returning(SocialOperationModel.id, SocialOperationModel.source_conversation_id)
             )
+            lost = result.all()
+            if lost:
+                from yuki.runtime.work_recovery_schema import deliveries
+
+                for conversation_id in {row.source_conversation_id for row in lost}:
+                    mark_change(session, "delivery", conversation=conversation_id)
+                selected = func.json_each(json.dumps([row.id for row in lost])).table_valued(
+                    "value"
+                )
+                await session.execute(
+                    update(deliveries)
+                    .where(
+                        deliveries.c.id.in_(select(selected.c.value)),
+                        deliveries.c.state.in_(("reserved", "dispatching")),
+                    )
+                    .values(state="unknown", updated=datetime.now(UTC).timestamp())
+                )
             # Historical local EXECUTING receipts retain their original evidence.
             # A legal caller may settle that same local operation; startup neither
             # guesses publication from platform columns nor declares it failed.
-            recovered = cast(CursorResult[Any], result).rowcount
+            recovered = len(lost)
             steps = SocialOperationModel.__table__.alias("original_text_step")
             for identity, source_turn_id, keys in interrupted:
                 original = select(steps.c.id).where(
@@ -651,22 +981,20 @@ class SocialOperationRepository:
                 return result
             prefix = sequence_prefix(parent.tool_call_id)
             children = {
-                row.tool_call_id: row
+                (row.source_turn_id, row.tool_call_id): row
                 for row in await session.scalars(
                     select(SocialOperationModel).where(
                         SocialOperationModel.source_turn_id == parent.source_turn_id,
-                        SocialOperationModel.source_conversation_id == conversation_id,
-                        SocialOperationModel.target_kind == parent.target_kind,
-                        SocialOperationModel.target_id == parent.target_id,
-                        SocialOperationModel.action == "send_message",
-                        SocialOperationModel.tool_call_id.startswith(prefix),
+                        SocialOperationModel.tool_call_id.in_(
+                            f"{prefix}{index}" for index in range(count)
+                        ),
                     )
                 )
             }
             operations.update((row.id, row) for row in children.values())
             parts = [
-                receipt(children.get(f"{prefix}{index}"), detailed=origin is not None)
-                for index in range(count)
+                receipt(child, detailed=origin is not None)
+                for child in ordered_children(parent, children)
             ]
             result.update(
                 planned_messages=count,
@@ -699,17 +1027,9 @@ class SocialOperationRepository:
             # An unplanned legacy file/caption cannot prove whole-call success.
             complete_plan = False
         if prepared is not None and ("parts" in prepared or "message" in prepared):
-            layouts = prepared.get("parts") or [prepared["message"]]
-            attachment = prepared.get("artifact")
-            # Historical file/caption receipts have a separate caption operation,
-            # rather than the current parent's complete transport plan.
-            planned_receipts = parts if parent.action == "send_message_sequence" else parts[:1]
-            for part, layout in zip(planned_receipts, layouts, strict=True):
-                part["text_planned"] = bool(layout["text"])
-                if layout["media"] and attachment is not None:
-                    part.update(attachment)
-            if attachment is not None:
-                result.update(attachment)
+            describe_parts(parts, prepared)
+            if prepared.get("artifact") is not None:
+                result.update(prepared["artifact"])
         event_ids = [part["event_id"] for part in parts if part.get("event_id") is not None]
         selected_events = func.json_each(json.dumps(event_ids)).table_valued("value")
         anchors = (
@@ -790,14 +1110,7 @@ class SocialOperationRepository:
                     part.update(artifact_id=data["artifact_id"], attachment_kind=item["type"])
         if parent.action == "send_message":
             result.update(parts[0])
-        result["status"] = (
-            "succeeded"
-            if complete_plan and all(p["status"] == "succeeded" for p in parts)
-            else "uncertain"
-            if not complete_plan
-            or any(p["status"] in {"prepared", "executing", "uncertain", "not_sent"} for p in parts)
-            else "failed"
-        )
+        result["status"] = delivery_status([p["status"] for p in parts], complete=complete_plan)
         return result
 
     @staticmethod

@@ -1475,6 +1475,7 @@ async def test_split_send_settlement_and_restart(
     assert [item["status"] for item in partial["parts"]] == (
         ["succeeded", "unknown", "not_sent"] if failure == "unknown" else ["succeeded", "failed"]
     )
+    assert all(item.get("kind") == "text" for result in sends for item in result["parts"])
     assert len(sends) == 1 + int(also_complete)
     async with database.immediate_session() as writer:
         await writer.execute(

@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuki.client_api.db_models import ClientDeviceModel
 from yuki.client_api.errors import ClientError
+from yuki.external_agents.answers import original_answer, settlement
 from yuki.external_agents.db_models import (
     GRANT_OF,
     AgentEventModel,
@@ -40,6 +41,7 @@ from yuki.identity.person_identity import (
     person_root_id,
     same_person_id,
 )
+from yuki.persistence.commit_hints import mark_change
 from yuki.persistence.models import MembershipModel
 
 if TYPE_CHECKING:
@@ -390,6 +392,8 @@ class AgentShares:
         )
         async with self.database.immediate_session() as writer:
             writer.add(grant)
+            for person in (owner, current):
+                mark_change(writer, "agent-shares", person=person)
         async with self.database.read_session() as session:
             stored = await session.get(AgentGrantModel, grant.id)
             assert stored is not None
@@ -426,6 +430,8 @@ class AgentShares:
         async with self.database.read_session() as session:
             grant = await self._owned(session, owner, grant_id)
         async with self.database.immediate_session() as writer:
+            for person in (owner, grant.grantee_person_id):
+                mark_change(writer, "agent-shares", person=person)
             await writer.execute(
                 update(AgentGrantModel)
                 .where(AgentGrantModel.id == grant.id, AgentGrantModel.revoked_at.is_(None))
@@ -609,12 +615,28 @@ class AgentShares:
                             "grantee": await person_name(session, grant.grantee_person_id),
                             "operation_id": request["operation_id"],
                             "tool": payload.get("tool"),
+                            "native_method": payload.get("native_method"),
                             "request": payload.get("native_request"),
                             "options": payload.get("options"),
                             "received_at": request["received_at"],
                         }
                     )
             return result
+
+    async def answer_receipt(
+        self, reader: AsyncSession, owner: str, permission_id: str, request_id: str
+    ) -> dict[str, str]:
+        event = await reader.get(AgentEventModel, int(permission_id))
+        if event is None or not event.operation_id or event.kind != "permission":
+            raise ClientError("not_found")
+        target = await reader.get(AgentOperationModel, event.operation_id)
+        grant_id = json.loads(target.source_json).get("grant_id") if target else None
+        if grant_id is None:
+            raise ClientError("not_found")
+        grant = await self._owned(reader, owner, grant_id)
+        if grant.revoked_at is not None:
+            raise ClientError("not_found")
+        return await original_answer(reader, owner, f"share-answer:{request_id}", permission_id)
 
     async def answer(
         self,
@@ -681,6 +703,7 @@ class AgentShares:
                 provenance={
                     "origin": "client_api",
                     "answered_via": "resource_owner",
+                    "answer_event_id": permission_id,
                     "answer_request": {"kind": event.kind, "tool": payload.get("tool")},
                 },
                 owner_work_id=operation.work_id,
@@ -692,4 +715,5 @@ class AgentShares:
             "operation_id": str(result.get("operation_id", request_id)),
             "status": str(result.get("status", "unknown")),
             "error": result.get("error"),
+            "settlement": settlement(result),
         }

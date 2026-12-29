@@ -30,6 +30,8 @@ class SocialOperationModel(Base):
         CheckConstraint("target_kind IN ('person','space')", name="ck_social_target_kind"),
         Index("ix_social_operation_target_time", "target_id", "created_at"),
         Index("ix_social_operation_event_id", "event_id"),
+        Index("ix_social_dispatch_ready", "id", sqlite_where=text("next_part IS NOT NULL")),
+        Index("ix_social_dispatch_claims", "status", sqlite_where=text("status='executing'")),
         Index("ix_social_operation_scope_updated", "source_conversation_id", "updated_at"),
     )
 
@@ -58,6 +60,12 @@ class SocialOperationModel(Base):
     # Only new split-send parents record a plan. Historical NULL is unknowable.
     planned_parts: Mapped[int | None] = mapped_column(Integer, nullable=True)
     prepared_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Child -> frozen plan. A layout alone grants no dispatch authority. Only
+    # a validated claim keeps its original source until settled or revoked.
+    parent_operation_id: Mapped[str | None] = mapped_column(String(36))
+    dispatch_source_json: Mapped[str | None] = mapped_column(Text)
+    # A successful predecessor publishes its successor in the same transaction.
+    next_part: Mapped[int | None] = mapped_column(Integer)
 
 
 class SocialEmojiIntentModel(Base):

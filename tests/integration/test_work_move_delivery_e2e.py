@@ -162,13 +162,13 @@ async def test_move_during_delivery(database, tmp_path, monkeypatch, stage):
         assert bool(plan.get("stopped")) == (stage == "stopped")
         parts = plan["parts"]
         assert [p["status"] for p in parts] == {
-            "single": ["prepared"],
-            "accepted": ["prepared", "prepared"],
-            "sending": ["executing", "prepared"],
-            "partial": ["succeeded", "prepared"],
-            "stopped": ["succeeded", "prepared"],
+            "single": ["not_sent"],
+            "accepted": ["not_sent", "not_sent"],
+            "sending": ["unknown", "not_sent"],
+            "partial": ["succeeded", "not_sent"],
+            "stopped": ["succeeded", "not_sent"],
             "done": ["succeeded", "succeeded"],
-            "lost": ["uncertain", "prepared"],
+            "lost": ["unknown", "not_sent"],
         }[stage]
         if stage != "single":
             assert sum(part.get("attachment_kind") == "file" for part in parts) == 1

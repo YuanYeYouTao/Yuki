@@ -1,11 +1,15 @@
 """Opt-in Main model script; native transport, Work and receipts remain real."""
 
+import asyncio
 import json
+from types import SimpleNamespace
 from uuid import uuid4
 
+import httpx
+from fastapi import Request
 from sqlalchemy import select
 
-from yuki.client_api.agent_target import stored_target, tool_arguments
+from yuki.client_api.agent_target import AgentTarget, stored_target, tool_arguments
 from yuki.domain.messages import ChatResponse, FunctionCallOutput, ToolCall, ToolFunction
 from yuki.external_agents.db_models import AgentEventModel, AgentOperationModel
 from yuki.persistence.models import ChatEventModel
@@ -30,6 +34,64 @@ def target_call(target, record=None, **extra):
     return call(arguments.pop("tool"), {**arguments, **extra})
 
 
+async def _post(client, path, **args):
+    response = await client.post(path, json=args)
+    return response.raise_for_status().json()
+
+
+async def _pair_client(client, code):
+    paired = await _post(client, "client/v1/pair", code=code, device_label="Fixture control")
+    client.headers["Authorization"] = "Bearer " + paired["data"]["token"]
+
+
+async def pair_native_peer(base: str, code: str):
+    """Pair the native protocol peer with a disposable App code for this test owner."""
+    from tests.integration.test_external_agent_bridge import NativeComputer
+
+    async with httpx.AsyncClient(base_url=base + "/", trust_env=False) as client:
+        await _pair_client(client, code)
+        grant = await _post(
+            client, "client/v1/link-codes", request_id=str(uuid4()), purpose="connector"
+        )
+        device = await _post(
+            client, "agents/v1/pair", code=grant["data"]["code"], device_label="Test peer"
+        )
+        peer = await NativeComputer(
+            SimpleNamespace(
+                websocket_url=base.replace("http:", "ws:") + "/agents/v1/connect",
+                ssl=None,
+                device=device,
+            )
+        ).start()
+        catalog = (await client.get("agents/v1/devices")).raise_for_status().json()
+        instance = next(
+            row for row in catalog["instances"] if row["device_id"] == device["device_id"]
+        )
+        return peer, instance["id"], device["device_id"]
+
+
+async def request_permission(peer, operation_id: str, *, dynamic: bool = False) -> None:
+    """Only the native request is scripted. The server records its own permission ID."""
+    await peer.event(
+        operation_id,
+        "permission",
+        {
+            "native_request_id": "test-native-callback",
+            "native_method": "item/permissions/requestApproval"
+            if dynamic
+            else "item/commandExecution/requestApproval",
+            "native_request": {
+                "cwd": "/isolated/native-project",
+                **(
+                    {"permissions": {"network": {"enabled": True}}}
+                    if dynamic
+                    else {"command": "isolated-probe", "availableDecisions": ["accept", "decline"]}
+                ),
+            },
+        },
+    )
+
+
 class DesktopNativeWorkScenario:
     """Choose tools from the original App input and wait for its actual delegation."""
 
@@ -42,6 +104,9 @@ class DesktopNativeWorkScenario:
         self.operation_id = None
         self.finish_phase = 0
         self.responded = set()
+        self.prompt_ready = asyncio.Event()
+        self.peer = None
+        self.shared_target = None
 
     async def respond(self, request):
         control = current_work_control.get()
@@ -82,7 +147,7 @@ class DesktopNativeWorkScenario:
                         original = event
                         break
             segments = json.loads(original.segments_json)
-            target = stored_target(segments)
+            target = stored_target(segments) or self.shared_target
             if target is None:
                 return None
             text = segments[0]["data"]["text"]
@@ -120,6 +185,7 @@ class DesktopNativeWorkScenario:
                     )
                 ).one()
                 self.operation_id = operation.id
+                self.prompt_ready.set()
             assert operation is not None and operation.run_id is not None
             task = await reader.get(SandboxTaskRunModel, operation.id)
             assert task is not None
@@ -159,6 +225,59 @@ class DesktopNativeWorkScenario:
         async def setup(body: dict[str, str]):
             self.marker = body["marker"]
             return {"marker": self.marker}
+
+        @app.post("/__test/native-permission")
+        async def permission(request: Request, body: dict[str, str]):
+            """Attach a protocol peer and ask for a choice on an actual running delegation."""
+            base = f"http://127.0.0.1:{request.scope['server'][1]}{request.scope['root_path']}"
+            self.peer, instance_id, device_id = await pair_native_peer(base, body["code"])
+            async with httpx.AsyncClient(base_url=base + "/", trust_env=False) as client:
+                code = await _post(client, "__test/link-code")
+                await _pair_client(client, code["code"])
+                self.marker = "核對原生請求"
+                if "guest" in body:
+                    grant = await _post(
+                        client,
+                        "client/v1/agent-shares",
+                        request_id=str(uuid4()),
+                        instance_id=instance_id,
+                        grantee_person_id=body["grantee"],
+                        label="Reviewer",
+                    )
+                    # The guest's Main chooses the published grant.
+                    # The guest never authenticates as the owner of the local device.
+                    self.shared_target = AgentTarget(
+                        intent="prompt", instance_id=grant["data"]["id"]
+                    )
+                    del client.headers["Authorization"]
+                    await _pair_client(client, body["guest"])
+                    target = {}
+                else:
+                    target = {
+                        "agent_target": {
+                            "intent": "prompt",
+                            "device_id": device_id,
+                            "instance_id": instance_id,
+                            "cwd": "/isolated/native-project",
+                        }
+                    }
+                await _post(
+                    client,
+                    "client/v1/messages",
+                    request_id=str(uuid4()),
+                    text=self.marker,
+                    **target,
+                )
+                await asyncio.wait_for(self.prompt_ready.wait(), 15)
+                await request_permission(self.peer, self.operation_id, dynamic="guest" in body)
+            async with self.container.database.read_session() as reader:
+                identity = await reader.scalar(
+                    select(AgentEventModel.id).where(
+                        AgentEventModel.operation_id == self.operation_id,
+                        AgentEventModel.kind == "permission",
+                    )
+                )
+                return {"work_id": self.delegation_id, "permission_id": str(identity)}
 
         @app.post("/__test/native-disconnect")
         async def disconnect(body: dict[str, str]):
@@ -275,6 +394,13 @@ class DesktopNativeWorkScenario:
                 "work": dict(current) if current else None,
                 "delegation": dict(delegation) if delegation else None,
                 "operations": operations,
+                "native_responses": [
+                    row["arguments"]["response"]
+                    for row in self.peer.commands
+                    if row["action"] == "respond"
+                ]
+                if self.peer
+                else [],
                 "events": events,
                 "deliveries": deliveries,
                 "inputs": [dict(row) for row in mailbox],

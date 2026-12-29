@@ -49,7 +49,13 @@ _REQUIRED_COLUMNS: Mapping[str, frozenset[str]] = {
     "chat_history_fts": frozenset({"tokens"}),
     "chat_event_artifact_refs": frozenset({"event_id", "artifact_id", "version"}),
     "canonical_event_receipts": frozenset(
-        {"ingress_account_id", "transport_namespace", "ingress_presence_id", "ingress_key"}
+        {
+            "ingress_account_id",
+            "transport_namespace",
+            "ingress_presence_id",
+            "ingress_key",
+            "client_request_id",
+        }
     ),
     "ordinary_turn_admissions": frozenset(
         {
@@ -206,6 +212,9 @@ _REQUIRED_COLUMNS: Mapping[str, frozenset[str]] = {
             "tool_call_id",
             "payload_hash",
             "planned_parts",
+            "parent_operation_id",
+            "dispatch_source_json",
+            "next_part",
             "status",
             "target_id",
             "presence_id",

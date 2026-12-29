@@ -15,6 +15,7 @@ from yuki.conversation.canonical_db_models import CanonicalConversationModel
 from yuki.runtime.subagent_schema import children
 from yuki.runtime.work_repository import (
     TERMINAL,
+    WorkRepository,
     continue_lost_response,
     deliver_notices,
     encode_json,
@@ -239,6 +240,7 @@ async def manage_work(
         await session.execute(
             move_work(work.c.id == identity, state="suspended", reason="operator_paused")
         )
+        await WorkRepository.resettle_deferred(session, identity)
         return revision + 1, "suspended"
     if action in {"cancel", "fail"}:
         stopped_reason = (
@@ -313,6 +315,7 @@ async def manage_work(
                         }
                     ],
                 )
+            await WorkRepository.resettle_deferred(session, parent_id)
         return revision + 1, state
     source = {key: row[key] for key in CLASSIFICATION_KEYS}
     blocker = await resume_blocker(session, row, source, now)

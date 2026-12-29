@@ -1,18 +1,17 @@
 """E2E: a parent woken early by B's card re-waits at its original time read from get_tasks.
 
-Waits are one-shot: B asking the parent for permission wakes it before its own timer, and the
-woken Main decides to finish or wait again. To keep the original time, it copies the ``at``
-shown by ``get_tasks(id=parent)`` for the earlier ``time_due`` into ``wait(for=[{at}])``,
-with no epoch arithmetic of its own.
+The parent waits for A, B or the timer. B's permission request wakes the parent while A
+is still running. Main answers B and waits again for A or the original time. It copies
+the earlier ``time_due`` field ``at`` from ``get_tasks(id=parent)`` without epoch arithmetic.
 
 Real group ingress, real Main and WorkScheduler activations with a scripted provider, real
 SQLite, the bridge suite's native protocol double for delegations A and B. Every model argument
 is copied from a tool result or the request the model saw; the stored binding is read only to
 check the view, never to compute an argument for the model.
 
-Original waits: ``at`` — ``for=[{run:A},{at:T0}]`` with T0 at a non-whole second;
-``seconds`` — ``for=[{run:A},{seconds:600.25},{seconds:1e12},{seconds:1e300}]``, the last two
-finite but beyond what datetime can represent (ValueError and OverflowError).
+The ``at`` case uses ``for=[{run:A},{run:B},{at:T0}]`` with T0 at a non-whole second.
+The ``seconds`` case uses ``for=[{run:A},{run:B},{seconds:600.25},{seconds:1e12},{seconds:1e300}]``.
+The last two are finite but beyond what datetime can represent (ValueError and OverflowError).
 
 Failure cases, written before the implementation:
 
@@ -126,7 +125,11 @@ async def test_rewait_at_original_time_from_get_tasks(database, bridge, shape):
             start("巡检两个仓库", "parent"),
             ("start_subtask", delegate("检查A", "/a"), "A"),
             ("start_subtask", delegate("检查B", "/b"), "B"),
-            lambda _r: ("wait", {"for": [{"run": results["A"]["id"]}, *timers]}, "wait-1"),
+            lambda _r: (
+                "wait",
+                {"for": [{"run": results["A"]["id"]}, {"run": results["B"]["id"]}, *timers]},
+                "wait-1",
+            ),
         ]
         handled = await harness.processor.handle(
             scene._group(env, "巡检两个仓库，十分钟后复查", "parent"), MemorySender()

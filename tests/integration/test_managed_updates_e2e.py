@@ -124,7 +124,8 @@ async def test_handoff_and_recovery(database, tmp_path):
         outsider = await pair(scene, scene.member, "Elsewhere")
         meta = (await client.get("meta")).json()["data"]
         assert "managed_updates" in meta["capabilities"]
-        assert meta["api_revision"] >= 21
+        assert "message_receipts" in meta["capabilities"]
+        assert meta["api_revision"] >= 22
         routes = client_openapi()["paths"]
         for action in ("sync", "claim", "result"):
             assert "post" in routes["/client/v1/updates/" + action]
