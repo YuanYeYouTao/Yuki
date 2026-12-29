@@ -1,6 +1,6 @@
 """Atomic accounting shared by a root task and all its workers."""
 
-from sqlalchemy import or_, select, true, update
+from sqlalchemy import and_, or_, select, true
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,19 +33,20 @@ async def charge(session: AsyncSession, identity: str, *, models: int, tools: in
     if not models and not tools:
         return
     root = await budget_root_id(session, identity)
-    await session.execute(
+    # An old Work without a budget starts at its existing counts. For an
+    # established tree, charge only the shared counters under the original limits.
+    accepted = await session.scalar(
         insert(budgets)
         .from_select(
             ("root_id", "models", "tools"),
-            select(work.c.id, work.c.model_requests, work.c.tool_calls).where(work.c.id == root),
+            select(work.c.id, work.c.model_requests + models, work.c.tool_calls + tools).where(
+                work.c.id == root
+            ),
         )
-        .on_conflict_do_nothing(index_elements=[budgets.c.root_id])
-    )
-    accepted = (
-        await session.execute(
-            update(budgets)
-            .where(
-                budgets.c.root_id == root,
+        .on_conflict_do_update(
+            index_elements=[budgets.c.root_id],
+            set_={"models": budgets.c.models + models, "tools": budgets.c.tools + tools},
+            where=and_(
                 or_(
                     budgets.c.model_limit.is_(None),
                     budgets.c.models + models <= budgets.c.model_limit,
@@ -58,10 +59,9 @@ async def charge(session: AsyncSession, identity: str, *, models: int, tools: in
                 )
                 if tools
                 else true(),
-            )
-            .values(models=budgets.c.models + models, tools=budgets.c.tools + tools)
-            .returning(budgets.c.root_id)
+            ),
         )
-    ).first()
+        .returning(budgets.c.root_id)
+    )
     if accepted is None:
         raise WorkBudgetExceeded("work_total_budget_exhausted")

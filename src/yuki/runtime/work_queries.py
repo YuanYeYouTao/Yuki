@@ -526,7 +526,9 @@ class WorkQueries:
             for step in steps
         ]
 
-    async def recent(self, lease: WorkLease, source: WorkSource) -> dict[str, Any]:
+    async def recent(
+        self, session: AsyncSession, lease: WorkLease, source: WorkSource
+    ) -> dict[str, Any]:
         """Latest goal and latest steps share one snapshot and authorization.
 
         Keep a single bounded page of steps, always on its real owner. If the
@@ -540,20 +542,19 @@ class WorkQueries:
             columns.work_id, columns.goal_excerpt, columns.goal_complete, columns.state
         )
 
-        async with self.repository.database.read_session() as session:
-            latest = query.order_by(work.c.updated.desc(), work.c.id.desc()).limit(1)
-            row = (await session.execute(latest)).mappings().first()
-            if row is None:
-                return {}
-            named = (
-                row
-                if row["goal_excerpt"]
-                else (await session.execute(latest.where(work.c.goal != ""))).mappings().first()
-            )
-            execution = {"work_id": row["work_id"], "state": row["state"]}
-            if row is not named:
-                await self._name_requests(session, lease, source, [execution])
-            steps = await self._recent_steps(session, row["work_id"])
+        latest = query.order_by(work.c.updated.desc(), work.c.id.desc()).limit(1)
+        row = (await session.execute(latest)).mappings().first()
+        if row is None:
+            return {}
+        named = (
+            row
+            if row["goal_excerpt"]
+            else (await session.execute(latest.where(work.c.goal != ""))).mappings().first()
+        )
+        execution = {"work_id": row["work_id"], "state": row["state"]}
+        if row is not named:
+            await self._name_requests(session, lease, source, [execution])
+        steps = await self._recent_steps(session, row["work_id"])
         result = {}
         if named is not None:
             goal = dict(named)

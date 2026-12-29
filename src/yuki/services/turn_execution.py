@@ -115,7 +115,7 @@ class TurnState:
     continuation_native_tools: tuple[NativeToolDefinition, ...] = ()
     provider_pause_replay: bool = False
     observed_event_ids: set[int] = field(default_factory=set)
-    public_tail: list[ChatMessage] = field(default_factory=list)
+    public_tail: dict[ChatMessage, None] = field(default_factory=dict)
     control: WorkControl | None = None
     boundary: ContextBoundary | None = None
     definitions: tuple[ChatTool, ...] = ()
@@ -195,7 +195,18 @@ class _PrimaryDispatch:
         if self.boundary is None:
             return
         messages = (*self.sequence.messages, *self.sequence.items)
-        if not all(message in messages for _, message in self.boundary.fragments):
+        # A burst of inputs would otherwise scan the entire prefix per fragment.
+        # Opaque payloads can contain dictionaries and retain their exact equality.
+        ordinary_messages = {
+            item
+            for item in messages
+            if isinstance(item, ChatMessage) and item.response_item is None
+        }
+
+        def included(message: ChatMessage) -> bool:
+            return message in (ordinary_messages if message.response_item is None else messages)
+
+        if not all(included(message) for _, message in self.boundary.fragments):
             return
         inputs = self.boundary.ordinary_inputs
         if self.business_inputs:
@@ -204,7 +215,7 @@ class _PrimaryDispatch:
             inputs = tuple(
                 candidate
                 for candidate in inputs
-                if candidate.message is None or candidate.message in messages
+                if candidate.message is None or included(candidate.message)
             )
             if self.boundary.ordinary_inputs and not inputs:
                 return
@@ -613,8 +624,8 @@ class TurnExecution:
             if self.state.boundary is not None:
                 for _, message in self.state.boundary.fragments:
                     self.state.transcript.append(message)
-                    if message not in self.state.public_tail:
-                        self.state.public_tail.append(message)
+                    # Public renderings contain no provider-owned opaque state.
+                    self.state.public_tail[message] = None
                 for message in self.state.boundary.current_inputs:
                     self.state.transcript.append(message)
 

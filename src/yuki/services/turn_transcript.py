@@ -244,16 +244,18 @@ class TurnTranscript:
         re-reads the same pixels is a new observation.
         """
 
-        observed = [
-            entry
-            for entry in self.portable_entries()
-            if isinstance(entry, ChatMessage) and is_tool_media_observation(entry)
-        ]
+        observed: list[ChatMessage] | None = None
         seen: set[ChatImage] = set()
         for call_id, result in results:
             images = tuple(image for image in result_images(result) if image not in seen)
             if not images:
                 continue
+            if observed is None:
+                observed = [
+                    entry
+                    for entry in self._entries
+                    if isinstance(entry, ChatMessage) and is_tool_media_observation(entry)
+                ]
             observation = tool_media_observation(call_id, images)
             if observation in observed:
                 continue

@@ -1461,9 +1461,11 @@ class RuntimeConfigService:
                 pending.append(config_key)
         return tuple(pending)
 
-    async def participation_policy(self, *, group_id: str | None) -> ConversationRuntimeConfig:
-        """Read only participation keys in the original owner-resolution snapshot."""
-        keys = tuple(key for key in self.registry.keys if key.startswith("conversation."))
+    async def _section_values(
+        self, prefix: str, *, group_id: str | None = None
+    ) -> Callable[[str], ConfigValue]:
+        """Resolve a section using the same owners and restart policy as a full snapshot."""
+        keys = tuple(key for key in self.registry.keys if key.startswith(prefix))
         records, person_id, space_id = await self._repository.read_relevant_snapshot(
             user_id=None, group_id=group_id, keys=keys
         )
@@ -1481,7 +1483,14 @@ class RuntimeConfigService:
                 space_id=space_id,
             ).value
 
-        return _conversation_policy(value)
+        return value
+
+    async def participation_policy(self, *, group_id: str | None) -> ConversationRuntimeConfig:
+        return _conversation_policy(await self._section_values("conversation.", group_id=group_id))
+
+    async def work_storage_policy(self) -> WorkStorageRuntimeConfig:
+        """Physical capacity belongs to the deployment, never a chat scope."""
+        return _work_storage_policy(await self._section_values("storage."))
 
     async def snapshot(
         self,
@@ -1589,11 +1598,7 @@ class RuntimeConfigService:
                     cast(int, value("tooling.result_artifact_retention_seconds"))
                 ),
             ),
-            work_storage=WorkStorageRuntimeConfig(
-                total_max_bytes=int(cast(int, value("storage.protocol_total_max_bytes"))),
-                object_max_bytes=int(cast(int, value("storage.protocol_object_max_bytes"))),
-                disk_reserve_bytes=int(cast(int, value("storage.protocol_disk_reserve_bytes"))),
-            ),
+            work_storage=_work_storage_policy(value),
             computer=ComputerRuntimeConfig(
                 screenshot_max_dimension=int(cast(int, value("computer.screenshot_max_dimension"))),
                 screenshot_max_pixels=int(cast(int, value("computer.screenshot_max_pixels"))),
@@ -1956,6 +1961,14 @@ def _validation_reasons(exc: ValidationError) -> str:
         if error["loc"]
         else error["msg"]
         for error in exc.errors(include_input=False, include_url=False)
+    )
+
+
+def _work_storage_policy(value: Callable[[str], ConfigValue]) -> WorkStorageRuntimeConfig:
+    return WorkStorageRuntimeConfig(
+        total_max_bytes=int(cast(int, value("storage.protocol_total_max_bytes"))),
+        object_max_bytes=int(cast(int, value("storage.protocol_object_max_bytes"))),
+        disk_reserve_bytes=int(cast(int, value("storage.protocol_disk_reserve_bytes"))),
     )
 
 

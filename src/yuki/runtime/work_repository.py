@@ -12,7 +12,7 @@ import time
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from sqlalchemy import (
@@ -2330,45 +2330,40 @@ class WorkRepository:
             return inserted is not None
 
     async def undispatched_intent(self, identity: str, key: str) -> bool:
+        return await self.invocation_state(identity, key) == "undispatched"
+
+    async def invocation_state(
+        self, identity: str, key: str, expected: dict[str, Any] | None = None
+    ) -> Literal["missing", "undispatched", "recorded"]:
+        """Read the original intent and its conflict fingerprint on one snapshot."""
         async with self.database.read_session() as reader:
             row = (
-                (
-                    await reader.execute(
-                        select(effects.c.state, effects.c.receipt_json).where(
-                            effects.c.effect_key == key, effects.c.work_id == identity
-                        )
+                await reader.execute(
+                    select(effects.c.work_id, effects.c.state, effects.c.receipt_json).where(
+                        effects.c.effect_key == key
                     )
                 )
-                .mappings()
-                .first()
-            )
-        if row is None or row["state"] != "prepared":
-            return False
-        metadata = json.loads(row["receipt_json"]).get("invocation")
-        return (
-            isinstance(metadata, dict)
-            and metadata.get("version") == 1
-            and metadata.get("dispatch_started") is False
-        )
-
-    async def validate_invocation(self, key: str, expected: dict[str, Any]) -> None:
-        """The fingerprint detects changed content, never determines an effect ID."""
-        async with self.database.read_session() as reader:
-            previous_json = await reader.scalar(
-                select(effects.c.receipt_json).where(effects.c.effect_key == key)
-            )
-        if previous_json is None:
-            return
-        previous = json.loads(previous_json).get("invocation")
+            ).first()
+        if row is None:
+            return "missing"
+        if row.work_id != identity:
+            if expected is not None:
+                raise WorkConflict("invocation_owner_conflict")
+            return "missing"
+        previous = json.loads(row.receipt_json).get("invocation")
         if previous is None:
-            return  # Historical receipts are not assigned fabricated metadata.
-        stable = {
-            k: v
-            for k, v in expected.items()
-            if k not in {"dispatch_started", "budget_admitted", "revision", "original_domain_ref"}
-        }
-        if any(previous.get(k) != v for k, v in stable.items()):
-            raise WorkConflict("invocation_content_conflict")
+            return "recorded"  # Never assign metadata to historical receipts.
+        if expected is not None:
+            mutable = {"dispatch_started", "budget_admitted", "revision", "original_domain_ref"}
+            if any(previous.get(k) != v for k, v in expected.items() if k not in mutable):
+                raise WorkConflict("invocation_content_conflict")
+        if (
+            row.state == "prepared"
+            and previous.get("version") == 1
+            and previous.get("dispatch_started") is False
+        ):
+            return "undispatched"
+        return "recorded"
 
     def _interrupting_input_clause(self, tool: str, outcome: dict[str, Any]) -> ColumnElement[bool]:
         # A wait should see a pending direct request, but an existing completion

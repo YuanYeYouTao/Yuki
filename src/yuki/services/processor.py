@@ -350,10 +350,6 @@ def _same_input_source(expected: EventRecord, current: EventRecord | None) -> bo
 class MessageProcessor:
     """Admission → dedup → identity → ledger → memory → reply."""
 
-    async def _person_is_superuser(self, person_id: str | None) -> bool:
-        async with self._ledger._database.read_session() as session:
-            return await person_is_superuser(session, person_id)
-
     def __init__(
         self,
         *,
@@ -665,14 +661,12 @@ class MessageProcessor:
                 "is_self_message": message.is_self_message,
             },
         )
-        group_policy = await self._effective_group_policy(message.space_id)
-        private_policy = await self._effective_private_policy(message)
+        group_policy, private_policy, is_superuser = await self._ingress_policy(message)
         direct_match = (
             self._direct_plugin_commands.match(message.text)
             if admitted.provider not in LOCAL_CLIENT_PLATFORMS
             else None
         )
-        is_superuser = await self._person_is_superuser(message.person_id)
         decision = evaluate_message(
             message,
             self._settings,
@@ -1706,15 +1700,24 @@ class MessageProcessor:
         async with self._ledger._database.read_session() as session:
             return await canonical_group_policy(session, group_id)
 
-    async def _effective_private_policy(
+    async def _ingress_policy(
         self, message: InboundMessage
-    ) -> EffectivePrivatePolicy | None:
-        if message.scope_type is not ScopeType.PRIVATE:
-            return None
+    ) -> tuple[EffectiveGroupPolicy | None, EffectivePrivatePolicy | None, bool]:
+        """One decision reads its space, account and original Person together."""
         async with self._ledger._database.read_session() as session:
-            return await canonical_private_policy(
-                session, message.sender.user_id, platform=message.platform
+            group = (
+                await canonical_group_policy(session, message.space_id)
+                if message.space_id is not None
+                else None
             )
+            private = (
+                await canonical_private_policy(
+                    session, message.sender.user_id, platform=message.platform
+                )
+                if message.scope_type is ScopeType.PRIVATE
+                else None
+            )
+            return group, private, await person_is_superuser(session, message.person_id)
 
     async def _handle_ingress_drop(
         self, message: InboundMessage, sender: OutboundSender, reason: str
