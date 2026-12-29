@@ -50,6 +50,12 @@ class SearchConnection(BaseModel):
     deepseek_api_key_env: str | None = None
 
 
+# Only seed a new section. An explicit section can omit either service.
+SEARCH_ENV_ALIASES = {
+    "tavily_api_key_env": "TAVILY_API_KEY",
+    "deepseek_api_key_env": "DEEPSEEK_SEARCH_API_KEY",
+}
+
 # Existing "search" key references belong to Tavily regardless of the active route.
 SEARCH_TARGETS: dict[str, ExternalSearchBackend] = {
     "search": "tavily",

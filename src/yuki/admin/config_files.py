@@ -17,7 +17,12 @@ from pydantic import TypeAdapter, ValidationError
 
 from yuki.config import Settings
 from yuki.memory.embedding.runtime import MemoryEmbeddingRuntime
-from yuki.model_runtime.connections import CONNECTION_KEYS, CONNECTION_MODELS, SEARCH_TARGETS
+from yuki.model_runtime.connections import (
+    CONNECTION_KEYS,
+    CONNECTION_MODELS,
+    SEARCH_ENV_ALIASES,
+    SEARCH_TARGETS,
+)
 from yuki.model_runtime.executor import TaskModelExecutor
 from yuki.model_runtime.image_routes import image_route
 from yuki.model_runtime.models import (
@@ -390,6 +395,10 @@ class ConfigFileService:
             result["connection_schemas"] = {
                 name: model.model_json_schema() for name, model in CONNECTION_MODELS.items()
             }
+            if "search" not in raw:
+                fields = result["connection_schemas"]["search"]["properties"]
+                for field, alias in SEARCH_ENV_ALIASES.items():
+                    fields[field]["default"] = alias
             for name, model in CONNECTION_MODELS.items():
                 if name in raw:
                     connection = model.model_validate(raw[name])

@@ -5,7 +5,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from yuki.admin.operations.models import ModelOperations
-from yuki.model_runtime.connections import CONNECTION_MODELS, SEARCH_TARGETS
+from yuki.model_runtime.connections import CONNECTION_MODELS, SEARCH_ENV_ALIASES, SEARCH_TARGETS
 from yuki.model_runtime.models import ModelSearchMode
 from yuki.services.commands.family import CommandRefused, UsageProblem
 from yuki.services.commands.results import Caller, changed, result_view
@@ -124,7 +124,7 @@ def _search(document: dict[str, Any], parts: list[str], prefix: str) -> dict[str
     selected = None if value == "auto" else value
     if option == "mode":
         # A new section inherits the alias used by installations without a search section.
-        section = document.setdefault("search", {"tavily_api_key_env": "TAVILY_API_KEY"})
+        section = document.setdefault("search", SEARCH_ENV_ALIASES.copy())
         section["mode"] = selected
     elif option == "default":
         if selected:

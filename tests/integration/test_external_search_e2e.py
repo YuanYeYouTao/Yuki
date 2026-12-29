@@ -578,6 +578,13 @@ async def test_env_only_without_search_section_and_task_without_profile(
         if consumer == "default":
             response = await provider.search(REQUEST)
             assert response.provider == "deepseek" and len(sent) == 1
+            # Creating a section must preserve the two inherited aliases.
+            await scene.admin("model search mode native")
+            await scene.close()
+            await scene.start()
+            replies.append({"results": RESULTS})
+            response = await scene.app.web_provider.search(REQUEST)
+            assert response.provider == "deepseek" and len(sent) == 2
         else:
             with web_model_task(ModelTask.PLUGIN_AGENT_SESSION), pytest.raises(WebSearchError):
                 await provider.search(REQUEST)

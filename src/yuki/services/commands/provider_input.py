@@ -13,7 +13,12 @@ from yuki.admin.operations.model_profiles import PROFILE_PARAMETERS
 from yuki.admin.operations.models import CHAT_ROUTE, ModelOperations
 from yuki.config import Settings
 from yuki.identity.canonical_repository import find_identity_binding
-from yuki.model_runtime.connections import CONNECTION_KEYS, CONNECTION_MODELS, SEARCH_TARGETS
+from yuki.model_runtime.connections import (
+    CONNECTION_KEYS,
+    CONNECTION_MODELS,
+    SEARCH_ENV_ALIASES,
+    SEARCH_TARGETS,
+)
 from yuki.model_runtime.executor import TaskModelExecutor
 from yuki.model_runtime.models import OPTIONAL_TASKS, ModelCapability, ModelProtocol, ModelTask
 from yuki.model_runtime.profiles import ModelProfileCatalog, route_requirements
@@ -192,7 +197,7 @@ def _connection(
 ) -> None:
     section, _ = CONNECTION_KEYS[name]
     target: dict[str, Any] = document.setdefault(
-        section, {"tavily_api_key_env": "TAVILY_API_KEY"} if section == "search" else {}
+        section, SEARCH_ENV_ALIASES.copy() if section == "search" else {}
     )
     if fields.keys() - (
         set(CONNECTION_MODELS[section].model_fields)

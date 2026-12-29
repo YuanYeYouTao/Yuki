@@ -4,7 +4,7 @@ from typing import Any
 from uuid import uuid4
 
 from yuki.admin.operations.models import ModelOperations
-from yuki.model_runtime.connections import CONNECTION_KEYS, SEARCH_TARGETS
+from yuki.model_runtime.connections import CONNECTION_KEYS, SEARCH_ENV_ALIASES, SEARCH_TARGETS
 from yuki.model_runtime.models import ModelProtocol
 from yuki.services.commands.family import CommandRefused, UsageProblem
 from yuki.services.commands.model_settings import api_provider, check_base_url, custom_endpoint
@@ -111,7 +111,7 @@ def _provider(action: str, parts: list[str], name: str) -> list[str]:
 
 def _key_slot(document: dict[str, Any], kind: str, name: str) -> str:
     if kind == "connection" and name in SEARCH_TARGETS:
-        document.setdefault("search", {"tavily_api_key_env": "TAVILY_API_KEY"})
+        document.setdefault("search", SEARCH_ENV_ALIASES.copy())
     targets = _targets(document)
     target = targets[kind].get(name)
     if target is None:
